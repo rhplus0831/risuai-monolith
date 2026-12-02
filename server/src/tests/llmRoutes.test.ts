@@ -584,6 +584,66 @@ describe("the auxiliary operations of /proxy2", () => {
         init: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array } = {},
     ) => client.request("/proxy2", auxInit(name, url, init));
 
+    it("round trips a URI-encoded non-ASCII character id through proxy2 and injects its stored speech key", async () => {
+        await seed();
+        const id = "화자 日本語 🐈";
+        const credentialId = "character-speech";
+        const current = (await (await client.get("credentials", "main")).json()) as {
+            revision: string;
+            data: unknown[];
+        };
+        expect(
+            (
+                await client.put("credentials", "main", {
+                    baseRevision: current.revision,
+                    data: [...current.data, { id: credentialId, name: "Speech", type: "custom" }],
+                })
+            ).status,
+        ).toBe(200);
+        await writeSecret({ kind: "entry", field: "credentials", id: credentialId }, "route-speech-secret");
+        expect(
+            (
+                await client.put("characters", id, {
+                    baseRevision: null,
+                    data: {
+                        chaId: id,
+                        name: "Speaker",
+                        oaiTTSConfig: { enabled: true, credentialId, baseURL: ` ${upstream.url}/v1/// ` },
+                    },
+                })
+            ).status,
+        ).toBe(200);
+        const url = `${upstream.url}/v1/audio/speech`;
+        const response = await aux("openai-tts-character", url, {
+            headers: {
+                "risu-aux-character": encodeURIComponent(id),
+                "risu-header": encodeURIComponent(JSON.stringify({ "Content-Type": "application/json" })),
+            },
+            body: JSON.stringify({ input: "Hello", model: "tts-1", voice: "nova" }),
+        });
+        expect(response.status).toBe(200);
+        expect(Buffer.from(await response.arrayBuffer())).toEqual(Buffer.from([0x00, 0xff, 0x10, 0x7f]));
+        expect(upstreamRequests).toHaveLength(1);
+        expect(upstreamRequests[0].url).toBe("/v1/audio/speech");
+        expect(upstreamRequests[0].headers.authorization).toBe("Bearer route-speech-secret");
+        expect(upstreamRequests[0].headers).not.toHaveProperty("risu-aux-character");
+        expect(JSON.parse(upstreamRequests[0].body.toString())).toEqual({
+            input: "Hello",
+            model: "tts-1",
+            voice: "nova",
+        });
+        for (const [op, target, characterId] of [
+            ["openai-tts-character", url, "missing"],
+            ["openai-tts-character", `${upstream.url}/v2/audio/speech`, id],
+            ["openai-tts", "https://api.openai.com/v1/audio/speech", id],
+        ]) {
+            expect(
+                (await aux(op, target, { headers: { "risu-aux-character": encodeURIComponent(characterId) } })).status,
+            ).toBe(400);
+        }
+        expect(upstreamRequests).toHaveLength(1);
+    });
+
     it("injects the stored credential for each row (bearer or `key` query), replacing any the client sent, and keeps the response bytes", async () => {
         await seed();
         const rows: [string, string, string, "bearer" | "query"][] = [

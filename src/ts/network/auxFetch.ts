@@ -7,6 +7,7 @@ import { language } from "src/lang";
 
 /** Operations whose keys or targets come from the stored auxiliary settings. */
 const auxiliarySettingsOps = new Set([
+    "openai-tts-character",
     "elevenlabs-tts",
     "elevenlabs-voices",
     "novelai-tts",
@@ -36,7 +37,8 @@ const auxiliarySettingsOps = new Set([
  * With a profileId it first waits up to 30 seconds for resource writes (including the profile and named-key metadata),
  * sending `risu-aux-profile` for the discovery/account operations that support profile resolution.
  * Auxiliary settings operations also wait up to 30 seconds for resource writes and refuse to send
- * if the credential or target settings were discarded or refused during that save.
+ * if the credential or target settings were discarded or refused during that save. Character speech also checks
+ * its character save and sends the URI-encoded id in `risu-aux-character`.
  * It then waits for credential writes this tab queued (a key entered just before is used), runs
  * the plugin body interceptors for `interceptor` as `globalFetch` does, and logs the request (its
  * headers carry no credential; the JWT is in the outer request only). Returns the `Response`; a
@@ -58,6 +60,8 @@ export async function auxFetch(
         chatId?: string;
         /** Resolve discovery/account credentials through this stored model profile. */
         profileId?: string;
+        /** Character whose stored speech endpoint and named credential are used. */
+        characterId?: string;
     } = {},
 ): Promise<Response> {
     const signal = init.signal;
@@ -75,7 +79,10 @@ export async function auxFetch(
         if (
             auxiliarySettings &&
             [...result.discarded, ...result.refused].some(
-                (key) => key === "secrets/main" || (op === "novelai-image" && key === "memoryTranslateMedia/main"),
+                (key) =>
+                    key === "secrets/main" ||
+                    (op === "novelai-image" && key === "memoryTranslateMedia/main") ||
+                    (op === "openai-tts-character" && key === `characters/${init.characterId}`),
             )
         ) {
             throw new Error(language.auxSettingsSaveFailed);
@@ -125,6 +132,9 @@ export async function auxFetch(
                     "risu-url": encodeURIComponent(url),
                     "risu-header": encodeURIComponent(JSON.stringify(headers)),
                     "risu-aux-op": op,
+                    ...(init.characterId !== undefined
+                        ? { "risu-aux-character": encodeURIComponent(init.characterId) }
+                        : {}),
                     ...(profileId !== undefined ? { "risu-aux-profile": profileId } : {}),
                     ...(payload !== undefined ? { "Content-Type": "application/octet-stream" } : {}),
                 },

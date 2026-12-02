@@ -1,3 +1,4 @@
+import { characterList } from "../storage/characterStore.svelte";
 import { secretPathKey, type SecretPath } from "../../../shared/llmSecrets.ts";
 import type { Credential, ModelProfile } from "../../../shared/database.ts";
 import { resolveCredentialBinding, type CredentialRefusalReason } from "../../../shared/llm/credentialBinding.ts";
@@ -80,19 +81,24 @@ export function credentialsAccepted(modelId: string): Credential[] {
     return slot ? (settings.credentials ?? []).filter((record) => slot.accepts.includes(record.type)) : [];
 }
 
-/** A model profile to show when confirming deletion of a credential it names. */
+/** A model profile or character to show when confirming deletion of its credential. */
 export type CredentialUsage = {
-    kind: "modelProfile";
+    kind: "modelProfile" | "character";
     id: string;
     name: string;
 };
 
 /**
- * Every profile naming this credential, including profiles no preset currently uses: the delete confirmation in
+ * Every profile or character naming this credential, including profiles no preset currently uses: the delete confirmation in
  * `src/lib/Setting/Pages/ApiKeysSettings.svelte`.
  */
 export function credentialsUsing(credentialId: string): CredentialUsage[] {
-    return (settings.modelProfiles ?? [])
-        .filter((profile) => profile.credentialId === credentialId)
-        .map((profile) => ({ kind: "modelProfile", id: profile.id, name: profile.name }));
+    return [
+        ...(settings.modelProfiles ?? [])
+            .filter((profile) => profile.credentialId === credentialId)
+            .map((profile): CredentialUsage => ({ kind: "modelProfile", id: profile.id, name: profile.name })),
+        ...characterList()
+            .filter((character) => character.oaiTTSConfig?.credentialId === credentialId)
+            .map((character): CredentialUsage => ({ kind: "character", id: character.chaId, name: character.name })),
+    ];
 }

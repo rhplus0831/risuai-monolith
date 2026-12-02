@@ -591,6 +591,23 @@ describe("v3 index APIs address the character list's position", () => {
         selectCharacter(null);
     });
 
+    it("plugin getChar exposes the speech binding without a key and setChar cannot persist an incoming apiKey", async () => {
+        const api = await makeApi();
+        const copy = await api.getChar();
+        copy.oaiTTSConfig = {
+            enabled: true,
+            credentialId: "speech",
+            baseURL: "https://tts.test/v1",
+            apiKey: "plugin-plaintext-secret",
+        };
+        await api.setChar(copy, {});
+        const expected = { enabled: true, credentialId: "speech", baseURL: "https://tts.test/v1" };
+        expect(characterList().find(({ chaId }) => chaId === "d")).toHaveProperty("oaiTTSConfig", expected);
+        expect(await api.getChar()).toHaveProperty("oaiTTSConfig", expected);
+        expect(await api.getCharacter()).toHaveProperty("oaiTTSConfig", expected);
+        expect(await api.getCharacterFromIndex(1)).toHaveProperty("oaiTTSConfig", expected);
+    });
+
     it.each(["setCharacterToIndex", "setCharacter", "setChar"])(
         "%s refuses a removed read identity even with a legacy opt-in",
         async (setter) => {

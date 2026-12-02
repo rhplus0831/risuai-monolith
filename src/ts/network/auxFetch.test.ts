@@ -633,3 +633,47 @@ describe("auxFetch auxiliary settings", () => {
         expect(upstreamHeaders(sent()!.init)).toEqual({ "content-type": contentType, accept: "image/*" });
     });
 });
+
+describe("auxFetch character speech saves", () => {
+    it("waits for the character save and queued keys before sending the encoded character id", async () => {
+        vi.useFakeTimers();
+        const resources = deferred<Awaited<ReturnType<typeof deps.flushResources>>>();
+        const keys = deferred();
+        deps.flushResources.mockReturnValue(resources.promise);
+        deps.awaitSecretWrites.mockReturnValue(keys.promise);
+        const characterId = "화자 日本語 🐈";
+        const call = auxFetch("openai-tts-character", "https://tts.test/v1/audio/speech", {
+            characterId,
+            body: { input: "Hi" },
+        });
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(deps.authFetch).not.toHaveBeenCalled();
+            expect(deps.awaitSecretWrites).not.toHaveBeenCalled();
+            resources.resolve({ discarded: ["characters/another"], refused: [] });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(deps.authFetch).not.toHaveBeenCalled();
+            keys.resolve();
+            await call;
+            expect(sent()!.path).toBe("/proxy2");
+            expect(sent()!.init.headers!["risu-aux-character"]).toBe(encodeURIComponent(characterId));
+            expect(sent()!.init.headers!["risu-aux-op"]).toBe("openai-tts-character");
+            expect(upstreamHeaders(sent()!.init)).toEqual({ "Content-Type": "application/json" });
+            expect(sent()!.init.body).toBe('{"input":"Hi"}');
+        } finally {
+            resources.resolve({ discarded: [], refused: [] });
+            keys.resolve();
+            await Promise.allSettled([call]);
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(["discarded", "refused"] as const)("refuses speech when its character record was %s", async (outcome) => {
+        deps.flushResources.mockResolvedValue({ discarded: [], refused: [], [outcome]: ["characters/화자"] });
+        await expect(
+            auxFetch("openai-tts-character", "https://tts.test/v1/audio/speech", { characterId: "화자" }),
+        ).rejects.toThrow(languageEnglish.auxSettingsSaveFailed);
+        expect(deps.authFetch).not.toHaveBeenCalled();
+        expect(deps.awaitSecretWrites).not.toHaveBeenCalled();
+    });
+});

@@ -1650,3 +1650,48 @@ describe("convertUpstreamDatabase: the staged store (the import's hand-off)", ()
         }
     });
 });
+
+describe("upstream character speech credentials", () => {
+    it("converts incoming speech keys into named credentials and emits their secret values and conversion report", () => {
+        const out = convert({
+            characters: [
+                {
+                    chaId: "official",
+                    name: "Official speaker",
+                    oaiTTSConfig: {
+                        enabled: true,
+                        baseURL: " https://api.openai.com/v1/// ",
+                        apiKey: "official-speech-secret",
+                        voice: "nova",
+                    },
+                },
+                {
+                    chaId: "custom",
+                    name: "Custom speaker",
+                    oaiTTSConfig: {
+                        enabled: true,
+                        baseURL: "http://localhost:9000/v1",
+                        apiKey: "custom-speech-secret",
+                    },
+                },
+            ],
+        });
+        const credentials = record<{ id: string; type: string }[]>(out, "credentials");
+        const secrets = record<{ credentials: Record<string, { key: string }> }>(out, "llmSecrets");
+        expect(credentials).toHaveLength(2);
+        for (const [name, type, key] of [
+            ["Official speaker", "openai", "official-speech-secret"],
+            ["Custom speaker", "custom", "custom-speech-secret"],
+        ]) {
+            const config = characterNamed(out, name).data.oaiTTSConfig as { credentialId: string };
+            expect(config).not.toHaveProperty("apiKey");
+            expect(config.credentialId).toEqual(expect.any(String));
+            expect(credentials.find((entry) => entry.id === config.credentialId)).toMatchObject({ type });
+            expect(secrets.credentials[config.credentialId]).toEqual({ key });
+        }
+        expect(converted(out, "character-tts-key-to-credential")).toMatchObject({
+            count: 2,
+            examples: ["Official speaker", "Custom speaker"],
+        });
+    });
+});

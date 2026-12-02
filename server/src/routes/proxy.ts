@@ -1,3 +1,4 @@
+import { isValidResourceId } from "../../../shared/resources.ts";
 import { isRecordId } from "../../../shared/ids.ts";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { UNTRUSTED_CONTENT_CSP } from "../http/securityHeaders.ts";
@@ -63,6 +64,7 @@ const strippedProxyRequestHeaders = [
     "content-length",
     "risu-auth",
     "risu-aux-profile",
+    "risu-aux-character",
 ];
 const nullBodyStatuses = new Set([101, 204, 205, 304]);
 
@@ -183,8 +185,8 @@ export function registerProxyRoutes(
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
         clientIp: (c: Context<AppEnv>) => string | undefined;
-        /** Current `llmSecrets`, `secrets`, and `memoryTranslateMedia` records for auxiliary keys/targets. */
-        auxRecords: () => AuxRecords;
+        /** Stored auxiliary settings and, when named, the character and credential metadata. */
+        auxRecords: (characterId?: string) => AuxRecords;
         /** Resolve a stored profile's credential binding; no store reads belong in this route. */
         auxCredential?: (profileId: string) => AuxCredential;
         /** The `/hub-proxy` target (tests replace it); default `https://sv.risuai.xyz`. */
@@ -222,7 +224,18 @@ export function registerProxyRoutes(
             profileId === undefined
                 ? undefined
                 : (arg.auxCredential?.(profileId) ?? { error: "The model profile no longer exists" });
-        const plan = planAuxOp(name, urlParam, c.req.method, header, auxRecords(), profile);
+        let characterId: string | undefined;
+        const encodedCharacter = c.req.header("risu-aux-character");
+        if (encodedCharacter !== undefined) {
+            if (name !== "openai-tts-character") return c.json({ error: `${name} does not take a character` }, 400);
+            try {
+                characterId = decodeURIComponent(encodedCharacter);
+            } catch {
+                return c.json({ error: "Invalid auxiliary character id" }, 400);
+            }
+            if (!isValidResourceId(characterId)) return c.json({ error: "Invalid auxiliary character id" }, 400);
+        }
+        const plan = planAuxOp(name, urlParam, c.req.method, header, auxRecords(characterId), profile, characterId);
         if (!plan.ok) {
             return c.json({ error: plan.error }, plan.status);
         }

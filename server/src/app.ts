@@ -1068,7 +1068,7 @@ export function createServerContext(options: {
         limiter: authenticatedRouteLimiter.middleware,
         clientIp,
         hubURL: options.realm?.hubURL,
-        auxRecords: () => {
+        auxRecords: (characterId) => {
             const read = resources.readRefs(
                 [RESOURCE_KIND.llmSecrets, RESOURCE_KIND.secrets, RESOURCE_KIND.memoryTranslateMedia].map((name) => ({
                     kind: resourceKinds.get(name)!,
@@ -1078,7 +1078,18 @@ export function createServerContext(options: {
             const [llmSecrets, secrets, memoryTranslateMedia] = read.items.map(
                 (item) => (item.data ?? {}) as Record<string, unknown>,
             );
-            return { llmSecrets, secrets, memoryTranslateMedia };
+            if (characterId === undefined) return { llmSecrets, secrets, memoryTranslateMedia };
+            const characterRead = resources.readRefs([
+                { kind: resourceKinds.get(RESOURCE_KIND.characters)!, id: characterId },
+                { kind: resourceKinds.get(RESOURCE_KIND.credentials)!, id: SINGLETON_RESOURCE_ID },
+            ]);
+            return {
+                llmSecrets,
+                secrets,
+                memoryTranslateMedia,
+                character: (characterRead.items[0].data ?? undefined) as Record<string, unknown> | undefined,
+                credentials: (characterRead.items[1].data ?? []) as Credential[],
+            };
         },
         auxCredential: (profileId) => {
             const read = resources.readRefs(

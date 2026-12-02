@@ -653,19 +653,17 @@ describe("resource save journal", () => {
         expect(characterList()).toEqual([]);
     });
 
-    it("does not draft credential-bearing character text discarded by a conflict", async () => {
-        const { fake, characterStore, sync, character } = await boot();
-        const base = fake.record("characters", "c")!;
-        fake.set("characters", "c", { ...plain(base.data), desc: "remote description" });
-        characterStore.updateCharacter("c", {
-            desc: "local description",
-            oaiTTSConfig: { apiKey: "never-draft-this-key", voice: "alloy" },
-        });
-        expect((await sync.flushResources()).discarded).toContain("characters/c");
+    it("does not draft credential-bearing `providers` text (a `header::` parameter) discarded by a conflict", async () => {
+        const { fake, settings, sync } = await boot();
+        const base = fake.record("providers", "main")!;
+        const remote = [["temperature", "0.5"]];
+        fake.set("providers", "main", { ...plain(base.data), additionalParams: remote });
+        settings.providers.additionalParams = [["header::Authorization", "never-draft-this-key"]];
+        expect((await sync.flushResources()).discarded).toContain("providers/main");
         await cleanup(sync);
-        expect(character("c").desc).toBe("remote description");
+        expect(plain(settings.providers.additionalParams)).toEqual(remote);
         expect(await journal.listDrafts()).toEqual([]);
-        expect(await layers(CHARACTER)).toEqual({});
+        expect(await layers(target("providers"))).toEqual({});
     });
 
     it("releases refusals on edit and Retry and removes them on Discard", async () => {
@@ -719,12 +717,14 @@ describe("resource save journal", () => {
         pluginStorageStore.setPluginStorageItem("key", secret);
         settings.providers.additionalParams = [["header::Authorization", secret]];
         settings.customModels = [{ id: "custom", name: "Custom", params: `header::Authorization=${secret}` }] as any;
-        characterStore.updateCharacter("c", { oaiTTSConfig: { apiKey: secret, voice: "alloy" } });
+        // A character's TTS setting names a credential id, never a key: its text is free text like `ui`'s.
+        characterStore.updateCharacter("c", { oaiTTSConfig: { credentialId: "cred-tts", voice: "alloy" } });
         settings.ui.theme = secret;
         await vi.advanceTimersByTimeAsync(500);
         const own = await rows();
-        expect(own.map((row) => row.target)).toEqual([UI]);
+        expect(own.map((row) => row.target).sort()).toEqual([CHARACTER, UI].sort());
         expect((await layers(UI)).sent.text).toContain(secret);
+        expect((await layers(CHARACTER)).sent.text).toContain('"credentialId":"cred-tts"');
         expect(fake.batchBodies()[0].ops.map((op: any) => op.kind)).toEqual(
             expect.arrayContaining([
                 "llmSecrets",

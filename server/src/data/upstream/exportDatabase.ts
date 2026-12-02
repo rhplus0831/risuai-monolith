@@ -1,3 +1,4 @@
+import { CHARACTER_TTS_CREDENTIAL_TYPES } from "../../../../shared/llm/credentialSlots.ts";
 import { chatMemoryAlgorithm, chatMemoryEnabled, type ChatMemorySettings } from "../../../../shared/chatMemory.ts";
 import type {
     Chat,
@@ -357,16 +358,10 @@ export function buildUpstreamDatabase(
 
     // Credentials.
     const customModels = asList<CustomModel>(db.customModels).map((model) => ({ ...model, key: "" }));
+    const usedKeys = new Set<string>();
+    const credentials = asList<Credential>(db.credentials);
     const keys = options.includeSecrets
-        ? placeNamedKeys(
-              db,
-              modelPreset,
-              profiles,
-              customModels,
-              asList<Credential>(db.credentials),
-              storedSecrets,
-              report,
-          )
+        ? placeNamedKeys(db, modelPreset, profiles, customModels, credentials, storedSecrets, report, usedKeys)
         : { proxyKey: "" };
     if (!options.includeSecrets) {
         reportOmittedKeys(storedSecrets, report);
@@ -439,6 +434,35 @@ export function buildUpstreamDatabase(
     db.pluginCustomStorage = upstreamPluginStorage(records.get(RESOURCE_KIND.pluginStorage), plugins, report);
 
     db.characters = upstreamCharacters(characterRecords, chats, options, now, memorySettings, report);
+    const namedKeys = isPlainObject(storedSecrets.credentials) ? storedSecrets.credentials : {};
+    for (const character of db.characters as Root[]) {
+        if (!isPlainObject(character.oaiTTSConfig)) continue;
+        const config = { ...character.oaiTTSConfig };
+        const id = config.credentialId;
+        const credential = credentials.find((entry) => entry.id === id);
+        const stored = typeof id === "string" && Object.hasOwn(namedKeys, id) ? namedKeys[id] : undefined;
+        const key =
+            credential &&
+            CHARACTER_TTS_CREDENTIAL_TYPES.includes(credential.type) &&
+            isPlainObject(stored) &&
+            isKey(stored.key)
+                ? stored.key
+                : "";
+        delete config.credentialId;
+        config.apiKey = options.includeSecrets ? key : "";
+        if (key) {
+            if (options.includeSecrets) usedKeys.add(id as string);
+            else addEntry(report.excluded, "api-keys", ["oaiTTSConfig.apiKey"]);
+        }
+        character.oaiTTSConfig = config;
+    }
+    if (options.includeSecrets) {
+        for (const [id, entry] of Object.entries(namedKeys)) {
+            if (!usedKeys.has(id) && isPlainObject(entry) && isKey(entry.key)) {
+                addEntry(report.excluded, "named-keys", [credentials.find((entry) => entry.id === id)?.name ?? id]);
+            }
+        }
+    }
     if (chats.checkpointCount) addEntry(report.excluded, "checkpoints", [], chats.checkpointCount);
     if (chats.memoryCounts?.pages) {
         addEntry(report.excluded, "memory-pages", [], chats.memoryCounts.pages);
@@ -618,8 +642,8 @@ function upstreamPreset(
  * Writes the named keys the chosen model preset's slots bind into the upstream fields their models
  * read (main, then sub, then the auxiliary slots when they are on; default-backed slots reserve fields too),
  * and each custom model's key from the profiles that use it. Returns the proxy key. Only with
- * `includeSecrets`, each unplaced named key whose stored value is a string with non-whitespace
- * content is reported, including displaced bindings and entries without metadata (named by id).
+ * `includeSecrets`, adds placed keys to `used`; the caller reports unused named keys after also converting
+ * character speech bindings, including displaced bindings and entries without metadata (named by id).
  * A placed Vertex binding also supplies `google.projectId` when present and clears cached token/expiry;
  * a Vertex binding without a client email is skipped.
  */
@@ -631,6 +655,7 @@ function placeNamedKeys(
     credentials: readonly Credential[],
     storedSecrets: Root,
     report: UpstreamExportReport,
+    used: Set<string>,
 ): { proxyKey: string } {
     const stored = isPlainObject(storedSecrets.credentials) ? (storedSecrets.credentials as Record<string, any>) : {};
     const keyOf = (id: string): string | undefined => {
@@ -638,7 +663,6 @@ function placeNamedKeys(
         return isKey(key) ? key : undefined;
     };
     const placed = new Map<string, string>();
-    const used = new Set<string>();
     let proxyKey = "";
     const place = (profile: ModelProfile, target: "chosen" | "customModel") => {
         const modelInfo = resolveModelInfo(profile.modelId, { customModels });
@@ -729,11 +753,6 @@ function placeNamedKeys(
     for (const profile of profiles) {
         place(profile, "customModel");
     }
-    for (const id of Object.keys(stored)) {
-        if (!used.has(id) && keyOf(id) !== undefined) {
-            addEntry(report.excluded, "named-keys", [credentials.find((entry) => entry.id === id)?.name ?? id]);
-        }
-    }
     return { proxyKey };
 }
 
@@ -770,7 +789,7 @@ function reportOmittedKeys(stored: Root, report: UpstreamExportReport): void {
 
 /**
  * Without `includeSecrets`: blanks the auxiliary service keys (the `secrets` section), each
- * character's TTS key, and the MCP OAuth secrets, and reports the ones that held a value.
+ * MCP OAuth secret, and reports the ones that held a value. Character keys are handled during conversion.
  */
 function clearAuxiliaryKeys(db: Root, report: UpstreamExportReport): void {
     const fields: string[] = [];
@@ -789,15 +808,6 @@ function clearAuxiliaryKeys(db: Root, report: UpstreamExportReport): void {
                 fields.push(`${field}.${leaf}`);
             }
             db[field] = { ...container, [leaf]: "" };
-        }
-    }
-    for (const character of db.characters as Root[]) {
-        const config = character.oaiTTSConfig;
-        if (isPlainObject(config) && Object.hasOwn(config, "apiKey")) {
-            if (isKey(config.apiKey)) {
-                fields.push("oaiTTSConfig.apiKey");
-            }
-            character.oaiTTSConfig = { ...config, apiKey: "" };
         }
     }
     db.authRefreshes = asList<Root>(db.authRefreshes).map((entry) => {

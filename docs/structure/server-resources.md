@@ -280,6 +280,11 @@ pages only.
 
 ### Store open and normalization
 
+- `server/src/data/migrations/characterTtsCredentials.ts` preserves legacy character TTS keys as named credentials. Its
+  pure conversion is shared by the every-open startup transaction and snapshot staging, before character normalization
+  drops `apiKey`. Deterministic ids gain suffixes when occupied by an incompatible type or different key. Changed
+  records pass their kind normalizers, advance revisions, count as writes, and publish no feed rows. Startup runs this
+  even when the normalization stamp matches; newly needed singletons include their defaults.
 - `resourceStore.ts` `createResourceStore`, `normalizeStoredRecords`, `normalizationStamp`: normalization and stamp
   contracts. Rewrites retain `seq` and epoch. An [install](server-backups.md#install) runs no pass.
 - See `resourceStore.ts` `initialize` for startup refusals of old layouts and `assertSnapshotHeader` for the restore

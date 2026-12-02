@@ -44,7 +44,11 @@ const T0 = 1_700_000_000_000;
 const HOUR = 60 * 60 * 1000;
 const EPOCH = "epoch-1";
 const CHARACTER = recordTarget("characters", "c1");
+/** A checked kind: its text is refused only when a parameter names a `header::` line. */
+const PROVIDERS = recordTarget("providers", "main");
 const SECRET = "sk-live-0123456789abcdef";
+/** A `providers` text that holds a credential: an `Authorization` header parameter. */
+const WITH_HEADER = JSON.stringify({ additionalParams: [["header::Authorization", `Bearer ${SECRET}`]] });
 const UNKNOWN_FORMAT_ROW = { format: 2, type: "mutation", size: 10, createdAt: T0, tabId: "elsewhere" };
 
 const originalKeyRange = Object.getOwnPropertyDescriptor(globalThis, "IDBKeyRange");
@@ -933,23 +937,27 @@ describe("writes, removals, and versions", () => {
             ]),
         ).toEqual(["ineligible"]);
         expect(await rows(h.factory)).toEqual({});
-        // A character: the plain text lands; a later text with a TTS key does not, and the stored
-        // older text goes with it (the journal never holds an older text than the one the tab sends).
-        const plain = JSON.stringify({ name: "Alice" });
-        const withKey = JSON.stringify({ name: "Alice", oaiTTSConfig: { apiKey: SECRET } });
+        // A `providers` record: the plain text lands; a later text with a `header::` parameter does
+        // not, and the stored older text goes with it (the journal never holds an older text than the
+        // one the tab sends).
+        const plain = JSON.stringify({ additionalParams: [["temperature", "0.7"]] });
         const v2 = tab.journal.nextVersion();
         const v3 = tab.journal.nextVersion();
-        expect(await tab.journal.write([characterWrite(v2, { sent: sent(plain), latest: latest(plain) })])).toEqual([
-            "written",
+        expect(
+            await tab.journal.write([characterWrite(v2, { sent: sent(plain), latest: latest(plain) }, PROVIDERS)]),
+        ).toEqual(["written"]);
+        expect(await tab.journal.write([characterWrite(v3, { latest: latest(WITH_HEADER) }, PROVIDERS)])).toEqual([
+            "ineligible",
         ]);
-        expect(await tab.journal.write([characterWrite(v3, { latest: latest(withKey) })])).toEqual(["ineligible"]);
         let [row] = await tab.journal.readOwn();
         expect(row.scope === "record" && Object.keys(row.layers)).toEqual(["sent"]);
         expect(JSON.stringify(await rows(h.factory))).not.toContain(SECRET);
         // The refused version fences its layer: the same version cannot land later.
-        expect(await tab.journal.write([characterWrite(v3, { latest: latest(plain) })])).toEqual(["stale"]);
+        expect(await tab.journal.write([characterWrite(v3, { latest: latest(plain) }, PROVIDERS)])).toEqual(["stale"]);
         const v4 = tab.journal.nextVersion();
-        expect(await tab.journal.write([characterWrite(v4, { latest: latest(plain) })])).toEqual(["written"]);
+        expect(await tab.journal.write([characterWrite(v4, { latest: latest(plain) }, PROVIDERS)])).toEqual([
+            "written",
+        ]);
         [row] = await tab.journal.readOwn();
         expect(row.scope === "record" && Object.keys(row.layers).sort()).toEqual(["latest", "sent"]);
         expect(tab.events).toEqual([]);
@@ -1037,22 +1045,22 @@ describe("writes, removals, and versions", () => {
         const tab = await started(h);
         const v1 = tab.journal.nextVersion();
         const v2 = tab.journal.nextVersion();
-        await tab.journal.write([characterWrite(v1, { sent: sent("one") })]);
-        await tab.journal.write([characterWrite(v2, { latest: latest("two") })]);
+        await tab.journal.write([characterWrite(v1, { sent: sent("one") }, PROVIDERS)]);
+        await tab.journal.write([characterWrite(v2, { latest: latest("two") }, PROVIDERS)]);
         expect(
-            await tab.journal.moveToDrafts([{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v1 }]),
+            await tab.journal.moveToDrafts([{ epoch: EPOCH, scope: "record", target: PROVIDERS, version: v1 }]),
         ).toEqual([null]);
         expect((await tab.journal.readOwn()).length).toBe(1);
         expect(await tab.journal.listDrafts()).toEqual([]);
         // A row another writer stored with a credential (never through this boundary) is dropped.
-        const key = mutationKey(EPOCH, "id-1", "record", CHARACTER);
+        const key = mutationKey(EPOCH, "id-1", "record", PROVIDERS);
         const stored = (await rows(h.factory))[key] as { layers: Record<string, { version: number; value: unknown }> };
         await rawPut(h.factory, key, {
             ...stored,
-            layers: { latest: { version: v2, value: latest(JSON.stringify({ oaiTTSConfig: { apiKey: SECRET } })) } },
+            layers: { latest: { version: v2, value: latest(WITH_HEADER) } },
         });
         expect(
-            await tab.journal.moveToDrafts([{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v2 }]),
+            await tab.journal.moveToDrafts([{ epoch: EPOCH, scope: "record", target: PROVIDERS, version: v2 }]),
         ).toEqual([null]);
         expect(await rows(h.factory)).toEqual({});
         expect(await tab.journal.removeDraft("id-404")).toBe(true);
@@ -1619,18 +1627,18 @@ describe("adopting orphans", () => {
         const h = harness();
         const dead = await deadOwner(h, ["expired"]);
         void dead;
-        await rawPut(h.factory, mutationKey(EPOCH, "id-1", "record", recordTarget("characters", "k")), {
+        await rawPut(h.factory, mutationKey(EPOCH, "id-1", "record", PROVIDERS), {
             format: 1,
             type: "mutation",
             epoch: EPOCH,
             tabId: "id-1",
-            target: recordTarget("characters", "k"),
+            target: PROVIDERS,
             scope: "record",
             version: 2,
             createdAt: T0 + HOUR,
             updatedAt: T0 + HOUR,
             size: 1,
-            layers: { latest: { version: 2, value: latest(JSON.stringify({ oaiTTSConfig: { apiKey: SECRET } })) } },
+            layers: { latest: { version: 2, value: latest(WITH_HEADER) } },
         });
         await rawPut(h.factory, "unreadable-of-id-1", { ...UNKNOWN_FORMAT_ROW, tabId: "id-1" });
         h.clock.now = T0 + JOURNAL_ENTRY_TTL_MS;

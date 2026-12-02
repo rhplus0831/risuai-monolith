@@ -17,7 +17,7 @@ import { indexedDbBootCacheStore, itemKey, loadBootSnapshot, recordKey } from ".
 // the cache gives equals `GET /api/resources` exactly (the JSON text of every record, the envelope,
 // the order), on the first boot, on a boot that claims everything, and after a module edit, a
 // character edit, a deleted character and a reordered module list; the cache holds the server's
-// texts and never the character with a TTS key. The adapter runs on `fake-indexeddb`; the unit and
+// texts for every character, one with a TTS credential binding included. The adapter runs on `fake-indexeddb`; the unit and
 // fallback cases are in `bootCache.test.ts`.
 //
 // The server's test support is loaded through a computed path (as `backuplocalSnapshot.test.ts`):
@@ -162,22 +162,13 @@ async function dump() {
     return { records, items, meta: meta.get("meta") as { generation: string } | undefined };
 }
 
-/** Every cached-kind record of the full read is in the cache as the server's own text (or its items' texts), except the credential holder. */
+/** Every cached-kind record of the full read is in the cache as the server's own text (or its items' texts). */
 async function expectCacheOf(full: ResourceReadKindsResult) {
     const { records, items } = await dump();
     for (const kind of ["characters", "modules", "presets"]) {
         for (const record of full.kinds[kind] ?? []) {
             const stored = records.get(recordKey(kind, record.id)) as
                 { revision: string; text?: string; hashes?: string[] } | undefined;
-            const data = record.data as Record<string, unknown>;
-            if (
-                kind === "characters" &&
-                typeof (data.oaiTTSConfig as { apiKey?: unknown })?.apiKey === "string" &&
-                data.oaiTTSConfig["apiKey"] !== ""
-            ) {
-                expect(stored, `${kind}/${record.id} holds a credential`).toBeUndefined();
-                continue;
-            }
             expect(stored, `${kind}/${record.id}`).toBeDefined();
             expect(stored!.revision).toBe(record.revision);
             if (stored!.text !== undefined) {
@@ -196,7 +187,7 @@ describe("the boot through the cache against the real route", () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         await putRecord(s, "modules", "main", [module("m1", 3), module("m2", 2), module("m1", 3)]);
         await s.create("characters", "c1", character("c1"));
-        await s.create("characters", "c2", character("c2", { oaiTTSConfig: { apiKey: "secret" } }));
+        await s.create("characters", "c2", character("c2", { oaiTTSConfig: { credentialId: "cred-tts" } }));
         const store = indexedDbBootCacheStore(APP);
 
         // First boot: nothing claimed.
@@ -211,7 +202,10 @@ describe("the boot through the cache against the real route", () => {
         await expectCacheOf(full);
         let state = await dump();
         expect([...state.items.keys()].filter((key) => key.startsWith("modules"))).toHaveLength(2);
-        expect(state.records.has(recordKey("characters", "c2"))).toBe(false);
+        // The character with a TTS credential binding is cached like any other, binding included.
+        expect(state.records.get(recordKey("characters", "c2"))).toMatchObject({
+            text: expect.stringContaining('"credentialId":"cred-tts"'),
+        });
 
         // Second boot: every record and hash claimed, everything `cached`, the same result.
         deps = depsFor(s, store);
@@ -219,13 +213,13 @@ describe("the boot through the cache against the real route", () => {
         expect(JSON.stringify(boot.snapshot)).toBe(JSON.stringify(full));
         const known = deps.requests[0].known!;
         expect(known.records.map((entry) => `${entry.kind}/${entry.id}`).sort()).toEqual(
-            ["characters/c1", "modules/main", "presets/main"].sort(),
+            ["characters/c1", "characters/c2", "modules/main", "presets/main"].sort(),
         );
         expect(known.items.find((entry) => entry.kind === "modules")?.hashes).toHaveLength(2);
         const raw = (await (await s.json(RESOURCE_BOOT_PATH, deps.requests[0])).json()) as {
             kinds: Record<string, Record<string, unknown>[]>;
         };
-        expect(raw.kinds.characters.map((record) => record.cached ?? false)).toEqual([true, false]);
+        expect(raw.kinds.characters.map((record) => record.cached ?? false)).toEqual([true, true]);
         expect(raw.kinds.modules[0].cached).toBe(true);
         expect(raw.kinds.presets[0].cached).toBe(true);
         await boot.commit();
@@ -248,7 +242,12 @@ describe("the boot through the cache against the real route", () => {
         const items = partial.kinds.modules[0].items as { hash: string; data?: unknown }[];
         expect(items.map((item) => Object.hasOwn(item, "data"))).toEqual([false, true, false]);
         expect(partial.kinds.presets[0].cached).toBe(true);
-        expect(partial.kinds.characters.every((record) => !record.cached)).toBe(true);
+        // The renamed c1 and the new c3 come whole; the unchanged c2 is answered `cached`.
+        expect(partial.kinds.characters.map((record) => [record.id, record.cached ?? false])).toEqual([
+            ["c1", false],
+            ["c2", true],
+            ["c3", false],
+        ]);
         await boot.commit();
         await expectCacheOf(full);
         state = await dump();

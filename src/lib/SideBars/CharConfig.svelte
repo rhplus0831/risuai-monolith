@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { CHARACTER_TTS_CREDENTIAL_TYPES } from "../../../shared/llm/credentialSlots.ts";
     import { auxSecretSet } from "src/ts/storage/auxSecrets";
     import { auxFetchJson } from "src/ts/network/auxFetch";
     import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
@@ -327,6 +328,14 @@
             };
         }
     });
+
+    const ttsCredentials = $derived(
+        (settings.credentials ?? []).filter((entry) => CHARACTER_TTS_CREDENTIAL_TYPES.includes(entry.type)),
+    );
+
+    const boundTtsCredential = $derived(
+        settings.credentials?.find((entry) => entry.id === currentCharacter.oaiTTSConfig?.credentialId),
+    );
 
     $effect.pre(() => {
         if (currentCharacter.ttsMode === "openai" && (currentCharacter as character).oaiTTSConfig === undefined) {
@@ -1259,14 +1268,31 @@
                     placeholder="https://api.openai.com/v1"
                 />
 
-                <span class="text-textcolor">API Key (overrides global)</span>
-                <TextInput
-                    secret
+                <span class="text-textcolor">{language.apiKey}</span>
+                <SelectInput
                     className="mb-4 mt-2"
-                    hideText={settings.ui.hideApiKey}
-                    bind:value={currentCharacter.oaiTTSConfig.apiKey}
-                    placeholder="Leave empty to use global OpenAI API key"
-                />
+                    bind:value={
+                        () => currentCharacter.oaiTTSConfig.credentialId ?? "",
+                        (value) => {
+                            if (value) currentCharacter.oaiTTSConfig.credentialId = String(value);
+                            else delete currentCharacter.oaiTTSConfig.credentialId;
+                        }
+                    }
+                >
+                    <OptionInput value="">{language.ttsGlobalOpenAIKey}</OptionInput>
+                    {#each ttsCredentials as credential (credential.id)}
+                        <OptionInput value={credential.id}
+                            >{credential.name || language.sharedApiKeys.unnamedKey}</OptionInput
+                        >
+                    {/each}
+                    {#if currentCharacter.oaiTTSConfig.credentialId && !ttsCredentials.some((entry) => entry.id === currentCharacter.oaiTTSConfig.credentialId)}
+                        <OptionInput value={currentCharacter.oaiTTSConfig.credentialId} disabled selected>
+                            {boundTtsCredential
+                                ? boundTtsCredential.name || language.sharedApiKeys.unnamedKey
+                                : language.sharedApiKeys.missingKey}
+                        </OptionInput>
+                    {/if}
+                </SelectInput>
 
                 <span class="text-textcolor">Model</span>
                 <TextInput className="mb-4 mt-2" bind:value={currentCharacter.oaiTTSConfig.model} placeholder="tts-1" />

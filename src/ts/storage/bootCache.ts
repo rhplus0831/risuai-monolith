@@ -24,8 +24,8 @@ import { newId } from "../../../shared/ids.ts";
  * server hashes), never the tab's live state, and is written once after the boot.
  *
  * Any failure falls back to the plain read once: a cache that cannot be read, a boot request that
- * failed, or an answer the cache cannot use (the last also clears the cache). A character holding
- * a TTS API key (`oaiTTSConfig.apiKey`) is never cached. Writes and clears are fenced by a
+ * failed, or an answer the cache cannot use (the last also clears the cache). Character speech
+ * bindings hold only credential ids. Writes and clears are fenced by a
  * generation in the cache's meta, so a tab never overwrites a newer tab's cache.
  */
 
@@ -94,15 +94,6 @@ export const itemKey = (kind: string, hash: string) => `${kind}\u0000${hash}`;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** A character holding a plaintext credential: never cached (`oaiTTSConfig.apiKey`). */
-export function holdsCredential(kind: string, data: unknown): boolean {
-    if (kind !== RESOURCE_KIND.characters || !isPlainObject(data)) {
-        return false;
-    }
-    const tts = data.oaiTTSConfig;
-    return isPlainObject(tts) && typeof tts.apiKey === "string" && tts.apiKey !== "";
 }
 
 /** Corrupt collection entries are dropped before the request, where no fallback catch runs. */
@@ -405,9 +396,7 @@ export function expandBootAnswer(answer: unknown, context: BootRequestContext): 
                     if (kind === RESOURCE_KIND.characters && (!isPlainObject(data) || data.chaId !== id)) {
                         throw miss(`The cached character ${id} has an invalid shape or id`);
                     }
-                    if (!holdsCredential(kind, data)) {
-                        manifest.push(claim);
-                    }
+                    manifest.push(claim);
                     return { id, revision, data };
                 }
                 const texts = claim.hashes.map((hash) => context.contents.items.get(itemKey(kind, hash)));
@@ -448,7 +437,7 @@ export function expandBootAnswer(answer: unknown, context: BootRequestContext): 
             if (!Object.hasOwn(record, "data")) {
                 throw new BootCacheMiss("format", `${kind} ${id} has no data`);
             }
-            if (cachedKind && !holdsCredential(kind, record.data)) {
+            if (cachedKind) {
                 manifest.push({ kind, id, revision, text: JSON.stringify(record.data) });
             }
             return { id, revision, data: record.data };

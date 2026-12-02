@@ -118,6 +118,7 @@ describe("buildUpstreamDatabase: credentials", () => {
         ]);
         const omitted = excluded(report, "api-keys")!;
         expect(omitted.examples).toHaveLength(5);
+        // Ten stored fields plus Alice's speech key, counted as `oaiTTSConfig.apiKey` though it is a named key.
         expect(omitted.count).toBe(11);
         expect(excluded(report, "named-keys")).toBeUndefined();
         expect(converted(report, "named-key-to-field")).toBeUndefined();
@@ -149,7 +150,8 @@ describe("buildUpstreamDatabase: credentials", () => {
         }
         expect((db.customModels as Root[])[0]).toMatchObject({ id: "xcustom:::m1", key: KEYS.custom });
         expect(db.NAIApiKey).toBe(KEYS.nai);
-        expect(characterNamed(db, "Alice").oaiTTSConfig).toMatchObject({ apiKey: KEYS.tts });
+        // Alice's bound speech key goes back to the inline field upstream reads; the binding itself is not exported.
+        expect(characterNamed(db, "Alice").oaiTTSConfig).toEqual({ apiKey: KEYS.tts, model: "tts-1", voice: "alloy" });
         expect((db.authRefreshes as Root[])[0]).toMatchObject({
             refreshToken: KEYS.mcpRefresh,
             clientSecret: KEYS.mcpSecret,
@@ -157,7 +159,12 @@ describe("buildUpstreamDatabase: credentials", () => {
         expect(excluded(report, "api-keys")).toBeUndefined();
         // Proxy and custom-model keys are the import's inverse, not conversions; B and the orphan are left out.
         expect(converted(report, "named-key-to-field")).toBeUndefined();
-        expect(excluded(report, "named-keys")).toMatchObject({ count: 2, examples: ["B key", "credOrphan"] });
+        // The speech key Alice binds counts as used, so it is not also reported as a left-out named key.
+        expect(excluded(report, "named-keys")).toEqual({
+            code: "named-keys",
+            count: 2,
+            examples: ["B key", "credOrphan"],
+        });
     });
 
     it("writes a chosen slot's named key into the upstream field its model reads", async () => {

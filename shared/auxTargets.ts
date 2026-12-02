@@ -24,3 +24,12 @@ export function resolveDeepLXTarget(url: string): string {
     url = url.replace(/\/$/, "");
     return url.endsWith("/translate") ? url : url + "/translate";
 }
+
+/** Character speech uses the official endpoint when its base URL is blank. */
+export function normalizeOpenAITTSBaseURL(url?: string): string {
+    return (url?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "");
+}
+
+export function resolveOpenAITTSTarget(url?: string): string {
+    return normalizeOpenAITTSBaseURL(url) + "/audio/speech";
+}

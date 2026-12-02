@@ -1,3 +1,5 @@
+import { normalizeOpenAITTSBaseURL } from "../../../../shared/auxTargets.ts";
+import type { CredentialRegistry } from "./importDatabase.ts";
 import { randomUUID } from "node:crypto";
 import { CharacterShapeError, normalizeCharacter } from "../../../../shared/characters.ts";
 import type { Chat, Message, MessageCandidate } from "../../../../shared/database.ts";
@@ -102,6 +104,7 @@ export type CharacterContext = {
     now: number;
     selection: UpstreamImportSelection;
     personaIds: ReadonlySet<string>;
+    credentials: CredentialRegistry;
 };
 
 type PreparedChat = { index: number; chat: Record<string, unknown>; messages: Record<string, unknown>[] };
@@ -111,6 +114,7 @@ type Candidate = {
     record: Record<string, unknown>;
     chats: PreparedChat[];
     notes: PendingReport;
+    ttsKey?: { key: string; type: "openai" | "custom" };
 };
 
 type Kept = Candidate & { sourceId: unknown };
@@ -196,6 +200,12 @@ export function convertCharacters(value: unknown, context: CharacterContext): Co
         record.chaId = id;
         if (record.type === "group") {
             removeMissingMembers(record, ids, resolve, candidate.notes);
+        }
+        if (candidate.ttsKey) {
+            const { key, type } = candidate.ttsKey;
+            const binding = context.credentials.add(type, `${nameOf(record, id)} TTS key`, key);
+            record.oaiTTSConfig = { ...(record.oaiTTSConfig as Record<string, unknown>), credentialId: binding.id };
+            candidate.notes.converted("character-tts-key-to-credential", nameOf(record, id));
         }
         const checked = tryNormalize(kindOf(RESOURCE_KIND.characters), record, id);
         if (!checked.ok) {
@@ -290,6 +300,18 @@ function convertCharacter(source: Record<string, unknown>, label: string, contex
             character.characters = [];
         }
     }
+    const config = character.oaiTTSConfig;
+    const ttsKey =
+        isPlainObject(config) && typeof config.apiKey === "string" && config.apiKey.trim() !== ""
+            ? {
+                  key: config.apiKey,
+                  type:
+                      normalizeOpenAITTSBaseURL(typeof config.baseURL === "string" ? config.baseURL : undefined) ===
+                      "https://api.openai.com/v1"
+                          ? ("openai" as const)
+                          : ("custom" as const),
+              }
+            : undefined;
     let normalized: Record<string, unknown>;
     try {
         normalized = normalizeCharacter(character);
@@ -358,7 +380,7 @@ function convertCharacter(source: Record<string, unknown>, label: string, contex
     if (checked.copied) {
         notes.excluded("invalid-data", label);
     }
-    return { record: checked.data as Record<string, unknown>, chats, notes };
+    return { record: checked.data as Record<string, unknown>, chats, notes, ttsKey };
 }
 
 /** U `bootstrap.ts` `checkNewFormat`: the image paths of a database saved before `formatversion` 2. */

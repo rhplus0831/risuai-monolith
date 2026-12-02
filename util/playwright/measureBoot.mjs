@@ -28,7 +28,7 @@
 // Scripts reports same-origin
 // non-API transfer/decoded bytes after network idle. Final Markdown tables use median bytes/ms.
 // Every cached boot checks its request, expanded answer and written cache against a plain read;
-// warm claims every eligible character and module. CDP blocks the page's four known public hosts:
+// warm claims every character and module. CDP blocks the page's four known public hosts:
 // cdn.jsdelivr.net, fonts.googleapis.com, fonts.gstatic.com and sv.risuai.xyz, keeping Chrome's HTTP
 // cache enabled. Other non-local HTTP(S) page requests fail the run; the server's own egress is
 // unguarded. A busy port refuses startup; each run owns its store.
@@ -157,9 +157,6 @@ export function buildBootFixture(
               : {}),
     }));
     if (cacheCheck) {
-        const credentialCharacter = small ? characters[0] : smallCharacter(characters.length);
-        if (!small) characters.push(credentialCharacter);
-        credentialCharacter.oaiTTSConfig = { model: "tts-1", voice: "alloy", speed: "1", apiKey: "sk-check" };
         modules.push(modules[3]);
     }
     const presets = Array.from({ length: small ? 20 : 50 }, (_, i) => ({
@@ -333,15 +330,8 @@ export async function seedBootFixture(api, name, { providerUrl, cacheCheck } = {
 }
 
 async function measureBoot() {
-    const {
-        checkCacheMeta,
-        checkCachedRecord,
-        expandBootAnswer,
-        holdsCredential,
-        isCurrentMeta,
-        itemKey,
-        prepareBootRequest,
-    } = await import(path.join(repoRoot, "src/ts/storage/bootCache.ts"));
+    const { checkCacheMeta, checkCachedRecord, expandBootAnswer, isCurrentMeta, itemKey, prepareBootRequest } =
+        await import(path.join(repoRoot, "src/ts/storage/bootCache.ts"));
     const { BOOT_CACHED_KINDS, RESOURCE_KIND, chatCollectionClaim } = await import(
         path.join(repoRoot, "shared/resources.ts")
     );
@@ -991,7 +981,6 @@ async function measureBoot() {
                 let expected = 0;
                 for (const kind of BOOT_CACHED_KINDS) {
                     for (const record of plain.kinds[kind] ?? []) {
-                        if (holdsCredential(kind, record.data)) continue;
                         expected++;
                         const cached = written.records.find((entry) => entry.kind === kind && entry.id === record.id);
                         const text =
@@ -1044,9 +1033,7 @@ async function measureBoot() {
                     );
                     check(
                         "warm: every eligible record, module hash and chat collection is claimed",
-                        characters
-                            .filter((c) => !holdsCredential("characters", c))
-                            .every((c) => claimed.has(`characters/${c.chaId}`)) &&
+                        characters.every((c) => claimed.has(`characters/${c.chaId}`)) &&
                             claimed.has("modules/main") &&
                             claimed.has("presets/main") &&
                             (plain.kinds.inlays ?? []).every((record) => claimed.has(`inlays/${record.id}`)) &&

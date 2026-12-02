@@ -31,6 +31,8 @@
 
 ### Reads
 
+- Character reads expose `oaiTTSConfig.credentialId`, never a TTS key. Character setters drop any incoming
+  `oaiTTSConfig.apiKey` through `shared/characters.ts` `normalizeCharacter` in the tab and server.
 - Full `getDatabase` character reads use `withChatsLoaded` inside hooks and `withDetachedDatabaseChats` outside hooks.
   Nonempty `getChats` pages use `withHeldChatPage` in loading mode inside hooks and `withDetachedDatabaseChats` with a
   page selector outside. A chat instance's fixed target outside a hook supplies context without switching the loading

@@ -211,6 +211,22 @@ export function convertUpstreamDatabase(db: unknown, options: UpstreamConversion
     const customModels = convertCustomModels(db.customModels, credentials, customModelBindings, report);
     const presets = convertPresets(db.botPresets, root, credentials, customModelBindings, report);
 
+    const personas = convertPersonas(db.personas, root, invalid);
+    const selection: UpstreamImportSelection = {
+        promptPresetId: presets.selectedPromptPresetId,
+        modelPresetId: presets.selectedModelPresetId,
+        personaId: personas.selectedId,
+    };
+    const modules = convertModules(db.modules, report);
+    const library = convertCharacters(db.characters, {
+        report,
+        cold: options.cold,
+        formatVersion: db.formatversion,
+        now: options.now ?? Date.now(),
+        selection,
+        personaIds: new Set(personas.list.map((persona) => persona.id)),
+        credentials,
+    });
     for (const section of Object.values(SECTION_KIND)) {
         const input = pick(root, SECTION_FIELDS[section]);
         const recovered: Root = {};
@@ -236,21 +252,6 @@ export function convertUpstreamDatabase(db: unknown, options: UpstreamConversion
         push(section, normalizeRecord(section, recovered, invalid));
     }
 
-    const personas = convertPersonas(db.personas, root, invalid);
-    const selection: UpstreamImportSelection = {
-        promptPresetId: presets.selectedPromptPresetId,
-        modelPresetId: presets.selectedModelPresetId,
-        personaId: personas.selectedId,
-    };
-    const modules = convertModules(db.modules, report);
-    const library = convertCharacters(db.characters, {
-        report,
-        cold: options.cold,
-        formatVersion: db.formatversion,
-        now: options.now ?? Date.now(),
-        selection,
-        personaIds: new Set(personas.list.map((persona) => persona.id)),
-    });
     const characterOrderIds = new Set(
         library.characters.filter(({ data }) => data.type !== "group").map(({ id }) => id),
     );
@@ -523,7 +524,7 @@ function reportRootFields(db: Record<string, unknown>, report: UpstreamImportRep
 // ---------------------------------------------------------------------------------------------
 // Credentials and custom models
 
-type CredentialRegistry = {
+export type CredentialRegistry = {
     readonly entries: Credential[];
     readonly secrets: Record<string, { key: string }>;
     /** The named key holding `key` (one per type and value), and whether this call created it. */

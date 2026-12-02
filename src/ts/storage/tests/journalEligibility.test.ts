@@ -3,11 +3,11 @@ import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { isJournalEligible, JOURNAL_EXCLUDED_KINDS } from "../journalEligibility";
 
 // The one boundary of what enters the draft journal (`journalEligibility.ts`): each kind that holds
-// credentials as such is refused whatever its text (a delete included), a character is refused only
-// with a non-empty `oaiTTSConfig.apiKey`, a `providers` or `customModels` record only when a
-// parameter key names `header::`, a text that spells a key with a `\u` escape is parsed and refused
-// like a literal one, a text of a checked kind that must be parsed and is not JSON is refused, and
-// everything else (other kinds, deletes, chat, order, composer) is eligible.
+// credentials as such is refused whatever its text (a delete included), a `providers` or
+// `customModels` record only when a parameter key names `header::`, a text that spells a key with a
+// `\u` escape is parsed and refused like a literal one, a text of a checked kind that must be parsed
+// and is not JSON is refused, and everything else (characters, whose TTS settings name a credential
+// id, other kinds, deletes, chat, order, composer) is eligible.
 
 const SECRET = "sk-live-0123456789abcdef";
 const record = (kind: string, text: string | null) => isJournalEligible({ scope: "record", kind, text });
@@ -39,35 +39,41 @@ describe("isJournalEligible", () => {
         }
     });
 
-    it("refuses a character with a non-empty `oaiTTSConfig.apiKey`, literal or spelled with `\\u` escapes, and accepts one with an empty key, none, or a key elsewhere in free text", () => {
-        expect(record(RESOURCE_KIND.characters, character({ apiKey: SECRET, voice: "alloy" }))).toBe(false);
-        // JSON may spell the key's letters as escapes: `apiKey` is `apiKey`.
-        const escaped = character({ apiKey: SECRET }).replace('"apiKey"', '"\\u0061piKey"');
-        expect(escaped).not.toContain("apiKey");
-        expect(record(RESOURCE_KIND.characters, escaped)).toBe(false);
-        expect(record(RESOURCE_KIND.characters, character({ apiKey: "", voice: "alloy" }))).toBe(true);
-        expect(record(RESOURCE_KIND.characters, character({ voice: "alloy" }))).toBe(true);
-        expect(
-            record(RESOURCE_KIND.characters, JSON.stringify({ name: "Alice", desc: `my apiKey is ${SECRET}` })),
-        ).toBe(true);
-        expect(record(RESOURCE_KIND.characters, null)).toBe(true);
-    });
-
-    it("decides a character without a parse unless it has a non-empty `apiKey` member or a real `\\u` escape", () => {
+    it("accepts any character text as free text, unparsed: a TTS credential binding, a stray `apiKey` member, an escape, or broken JSON", () => {
         const parse = vi.spyOn(JSON, "parse");
         try {
-            const regex = { name: "Alice", oaiTTSConfig: { apiKey: "" }, desc: "apiKey", script: "[\\uAC00-\\uD7A3]" };
-            expect(JSON.stringify(regex)).toContain("\\\\uAC00");
-            expect(record(RESOURCE_KIND.characters, JSON.stringify(regex))).toBe(true);
-            expect(record(RESOURCE_KIND.characters, character({ apiKey: "", voice: "alloy" }))).toBe(true);
+            expect(record(RESOURCE_KIND.characters, character({ credentialId: "cred-tts", voice: "alloy" }))).toBe(
+                true,
+            );
+            expect(record(RESOURCE_KIND.characters, character({ apiKey: SECRET, voice: "alloy" }))).toBe(true);
+            expect(record(RESOURCE_KIND.characters, JSON.stringify({ desc: "\\\u0001" }))).toBe(true);
+            expect(record(RESOURCE_KIND.characters, `{"oaiTTSConfig":{"apiKey":"${SECRET}"`)).toBe(true);
+            expect(record(RESOURCE_KIND.characters, null)).toBe(true);
             expect(parse).not.toHaveBeenCalled();
-            // A non-empty key under another object is parsed and accepted.
-            expect(record(RESOURCE_KIND.characters, JSON.stringify({ other: { apiKey: SECRET } }))).toBe(true);
+        } finally {
+            parse.mockRestore();
+        }
+    });
+
+    it("decides a `providers` or `customModels` text without a parse unless it names `header::` or has a real `\\u` escape", () => {
+        const parse = vi.spyOn(JSON, "parse");
+        try {
+            const regex = { additionalParams: [["pattern", "[\\uAC00-\\uD7A3]"]] };
+            expect(JSON.stringify(regex)).toContain("\\\\uAC00");
+            expect(record(RESOURCE_KIND.providers, JSON.stringify(regex))).toBe(true);
+            expect(record(RESOURCE_KIND.customModels, JSON.stringify([{ id: "m1", params: "temperature=0.7" }]))).toBe(
+                true,
+            );
+            expect(parse).not.toHaveBeenCalled();
+            // The marker in a value only is parsed and accepted.
+            expect(record(RESOURCE_KIND.providers, JSON.stringify({ additionalParams: [["note", "header::X"]] }))).toBe(
+                true,
+            );
             expect(parse).toHaveBeenCalledTimes(1);
             // An escaped backslash right before a real escape (`\\\u0001`) is still parsed.
-            const control = JSON.stringify({ desc: "\\\u0001" });
+            const control = JSON.stringify([{ id: "m1", params: "note=\\\u0001" }]);
             expect(control).toContain("\\\\\\u0001");
-            expect(record(RESOURCE_KIND.characters, control)).toBe(true);
+            expect(record(RESOURCE_KIND.customModels, control)).toBe(true);
             expect(parse).toHaveBeenCalledTimes(2);
         } finally {
             parse.mockRestore();
@@ -97,13 +103,12 @@ describe("isJournalEligible", () => {
     });
 
     it("refuses a checked kind's text that names the marker and is not JSON, or parses to the wrong shape, and accepts one without the marker unparsed", () => {
-        expect(record(RESOURCE_KIND.characters, `{"oaiTTSConfig":{"apiKey":"${SECRET}"`)).toBe(false);
         expect(record(RESOURCE_KIND.providers, '{"additionalParams":[["header::A","b"]')).toBe(false);
         expect(record(RESOURCE_KIND.customModels, "[{header::A=b")).toBe(false);
         expect(record(RESOURCE_KIND.providers, '["header::A"]')).toBe(false);
         expect(record(RESOURCE_KIND.customModels, '{"params":"header::A=b"}')).toBe(false);
         // Without the marker and without a `\u` escape the text cannot hold the field: not parsed.
-        expect(record(RESOURCE_KIND.characters, "{not json")).toBe(true);
+        expect(record(RESOURCE_KIND.customModels, "{not json")).toBe(true);
         expect(record(RESOURCE_KIND.providers, "{not json")).toBe(true);
     });
 

@@ -962,3 +962,159 @@ describe("non-finite numbers under a normalizer's JSON copy", () => {
         expect(() => store.readSnapshot(file)).toThrow(new ResourceValidationError(`row ${row}: ${message}`));
     });
 });
+
+describe("legacy character speech credentials at store open and restore", () => {
+    const legacy = (id: string, key: string, baseURL = "  https://api.openai.com/v1///  ") => ({
+        chaId: id,
+        name: id,
+        ttsMode: "openai",
+        oaiTTSConfig: { enabled: true, apiKey: key, baseURL, voice: "nova" },
+    });
+    function seedLegacy(records = [legacy("speaker", "speech-secret")]) {
+        const file = path.join(tempDir(), "legacy.sqlite");
+        open(file, defaults, CLEAN_A);
+        stores.pop()!.close();
+        for (const data of records) {
+            raw(
+                file,
+                "INSERT INTO resources (kind, id, revision, schemaVersion, data) VALUES ('characters', ?, 1, 1, ?)",
+                data.chaId,
+                JSON.stringify(data),
+            );
+        }
+        return file;
+    }
+    function writeSingleton(file: string, kind: string, data: unknown) {
+        raw(
+            file,
+            "INSERT INTO resources (kind, id, revision, schemaVersion, data) VALUES (?, 'main', 1, 1, ?) ON CONFLICT(kind, id) DO UPDATE SET data = excluded.data",
+            kind,
+            JSON.stringify(data),
+        );
+    }
+    function speech(store: ResourceStore, id = "speaker") {
+        return (
+            store.get(defaults.get("characters")!, id)!.data as {
+                oaiTTSConfig: { credentialId?: string; apiKey?: string; voice: string };
+            }
+        ).oaiTTSConfig;
+    }
+    function keys(store: ResourceStore) {
+        return (
+            store.get(defaults.get("llmSecrets")!, "main")!.data as { credentials: Record<string, { key: string }> }
+        ).credentials;
+    }
+    function credentials(store: ResourceStore) {
+        return store.get(defaults.get("credentials")!, "main")!.data as { id: string; type: string }[];
+    }
+    function convertedId() {
+        const store = open(seedLegacy(), defaults, CLEAN_A);
+        const id = speech(store).credentialId;
+        expect(id).toEqual(expect.any(String));
+        return id!;
+    }
+
+    it.each([CLEAN_A, CLEAN_B])(
+        "preserves legacy speech keys before normalization, including with stamp %j",
+        (identity) => {
+            const file = seedLegacy([
+                legacy("speaker", "speech-secret"),
+                legacy("local", "local-secret", " http://localhost:9000/v1/// "),
+                legacy("empty", ""),
+            ]);
+            const store = open(file, defaults, identity);
+            const official = speech(store);
+            const local = speech(store, "local");
+            expect(official).toMatchObject({ credentialId: expect.any(String), voice: "nova" });
+            expect(local.credentialId).toEqual(expect.any(String));
+            expect(local.credentialId).not.toBe(official.credentialId);
+            expect(keys(store)).toEqual({
+                [official.credentialId!]: { key: "speech-secret" },
+                [local.credentialId!]: { key: "local-secret" },
+            });
+            expect(credentials(store)).toEqual([
+                expect.objectContaining({ id: official.credentialId, type: "openai" }),
+                expect.objectContaining({ id: local.credentialId, type: "custom" }),
+            ]);
+            for (const id of ["speaker", "local", "empty"]) expect(speech(store, id)).not.toHaveProperty("apiKey");
+            expect(speech(store, "empty").credentialId).toBeUndefined();
+            const rows = rawRows(file);
+            stores.pop()!.close();
+            const reopened = open(file, defaults, identity);
+            expect(speech(reopened).credentialId).toBe(official.credentialId);
+            expect(rawRows(file)).toEqual(rows);
+        },
+    );
+
+    it("finishes a partial speech conversion using the deterministic credential already written, then stays stable", () => {
+        const id = convertedId();
+        const file = seedLegacy();
+        writeSingleton(file, "credentials", [{ id, name: "Already saved", type: "openai" }]);
+        writeSingleton(file, "llmSecrets", { credentials: { [id]: { key: "speech-secret" } } });
+        const store = open(file, defaults, CLEAN_A);
+        expect(speech(store).credentialId).toBe(id);
+        expect(speech(store)).not.toHaveProperty("apiKey");
+        expect(credentials(store)).toEqual([{ id, name: "Already saved", type: "openai" }]);
+        expect(keys(store)).toEqual({ [id]: { key: "speech-secret" } });
+        const rows = rawRows(file);
+        stores.pop()!.close();
+        open(file, defaults, CLEAN_A);
+        expect(rawRows(file)).toEqual(rows);
+    });
+
+    it.each([
+        { type: "openai", key: "someone-elses-secret" },
+        { type: "anthropic", key: "speech-secret" },
+    ])("avoids an occupied speech credential with %j", (occupied) => {
+        const id = convertedId();
+        const file = seedLegacy();
+        writeSingleton(file, "credentials", [{ id, name: "Existing", type: occupied.type }]);
+        writeSingleton(file, "llmSecrets", { credentials: { [id]: { key: occupied.key } } });
+        const store = open(file, defaults, CLEAN_A);
+        const replacement = speech(store).credentialId!;
+        expect(replacement).toEqual(expect.any(String));
+        expect(replacement).not.toBe(id);
+        expect(replacement.startsWith(`${id}-`)).toBe(true);
+        expect(keys(store)).toEqual({ [id]: { key: occupied.key }, [replacement]: { key: "speech-secret" } });
+        expect(credentials(store)).toEqual([
+            expect.objectContaining({ id, type: occupied.type }),
+            expect.objectContaining({ id: replacement, type: "openai" }),
+        ]);
+        stores.pop()!.close();
+        expect(speech(open(file, defaults, CLEAN_A)).credentialId).toBe(replacement);
+    });
+
+    it("rolls back an interrupted speech conversion and preserves the old key for the next open", () => {
+        const file = seedLegacy();
+        const before = rawRows(file);
+        const stamp = storedStamp(file);
+        // Fail at the character write, after the credential rows have been written in the open transaction.
+        raw(
+            file,
+            `CREATE TRIGGER interrupt_speech BEFORE UPDATE ON resources WHEN NEW.kind = 'characters'
+            BEGIN SELECT RAISE(FAIL, 'interrupted speech conversion'); END`,
+        );
+        expect(() => open(file, defaults, CLEAN_A)).toThrow("interrupted speech conversion");
+        expect(rawRows(file)).toEqual(before);
+        expect(storedStamp(file)).toBe(stamp);
+        raw(file, "DROP TRIGGER interrupt_speech");
+        const store = open(file, defaults, CLEAN_A);
+        expect(speech(store)).not.toHaveProperty("apiKey");
+        expect(keys(store)[speech(store).credentialId!]).toEqual({ key: "speech-secret" });
+    });
+
+    it("stages and restores a pre-change native snapshot with its speech key bound to a credential", async () => {
+        const source = seedLegacy();
+        raw(source, "INSERT INTO chatOrders (characterId, revision, ids) VALUES ('speaker', 1, '[]')");
+        const original = rawRows(source);
+        const target = open(path.join(tempDir(), "target.sqlite"), defaults, CLEAN_A);
+        const staged = await stageSnapshot(source, defaults);
+        target.replaceAll(staged.file, staged.report);
+        const config = speech(target);
+        expect(config.credentialId).toEqual(expect.any(String));
+        expect(config).not.toHaveProperty("apiKey");
+        expect(keys(target)[config.credentialId!]).toEqual({ key: "speech-secret" });
+        expect(credentials(target)).toEqual([expect.objectContaining({ id: config.credentialId, type: "openai" })]);
+        expect(rawRows(source)).toEqual(original);
+    });
+});

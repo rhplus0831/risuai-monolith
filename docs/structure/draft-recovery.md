@@ -39,8 +39,9 @@
 
 ### Eligibility
 
-- `journalEligibility.ts` `isJournalEligible` owns the admission boundary used by journal writes and recovery;
-  `bootCache.ts` `holdsCredential` shares the character-credential rule. Read the module header before widening it.
+- `journalEligibility.ts` `isJournalEligible` owns the admission boundary used by journal writes and recovery. Character
+  TTS bindings hold only ids, so characters need no credential exclusion. Read the module header before widening the
+  boundary.
 - See the `journalEligibility.ts` header for the free-text policy. Decision: Durable Drafts D1, Q2, archive.
 
 ### Composer API
@@ -208,7 +209,7 @@
   memory and survive a component remount. See the [chat store](chat-store.md#files).
 - A remote send ([network jobs](network-jobs.md#remote-send)) ends with the local send's shapes, so a hand-off row's
   restore and its retained request id follow the same rules; the relay command id is that request id.
-- `bootCache.ts` `holdsCredential` also decides eligibility: a change there moves the journal's boundary.
+- Character normalization drops supplied TTS keys before tab edits can reach the journal.
 
 ## Invariants
 

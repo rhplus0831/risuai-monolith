@@ -330,6 +330,11 @@ files. Both document the dispatch to the card, preset and module importers.
 
 ### Character creation
 
+- `oaiTTSConfig.credentialId` names a write-only key; characters never hold `oaiTTSConfig.apiKey`. `normalizeCharacter`
+  drops a supplied legacy key in both runtimes, including plugin setters, and lists `oaiTTSConfig` in
+  `CHARACTER_SHAPE_FIELDS` for save-loop normalization. Startup and snapshot staging preserve old keys before this
+  boundary ([store normalization](server-resources.md#store-open-and-normalization)). Card export continues to omit
+  `oaiTTSConfig`.
 - Character identity is `chaId`. Insert through `characterStore` before creating its chats through the chat module.
   `prepareNewCharacter` owns initialization of the first chat, note, greeting, and lore. See
   [Character lifecycle](chat-store.md#character-lifecycle) for the split write.

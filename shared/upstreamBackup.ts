@@ -13,6 +13,7 @@ export const UPSTREAM_CONVERTED_CODES = [
     "preset-openai-key-to-credential",
     /** A custom model's key became a named key, bound by the profiles that use that model. */
     "custom-model-key-to-credential",
+    "character-tts-key-to-credential",
     /** A cold-storage character came back from its payload; examples are character names. */
     "cold-character-restored",
     /** A cold-storage chat came back from its payload, one per chat; examples are character names. */

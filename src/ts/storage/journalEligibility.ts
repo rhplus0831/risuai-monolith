@@ -1,5 +1,4 @@
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
-import { holdsCredential } from "./bootCache";
 
 /**
  * What may enter the draft journal (`draftJournal.ts`): the one boundary every journal write goes
@@ -8,8 +7,7 @@ import { holdsCredential } from "./bootCache";
  * tab would have sent; it is lost with the page as before, and the page-close warning still covers it.
  *
  * Never journaled: the kinds that hold credentials or arbitrary plugin values as such (`llmSecrets`,
- * the `secrets` section, `authRefreshes`, `pluginStorage`, `plugins`), a character holding a TTS API
- * key (`oaiTTSConfig.apiKey`, as the boot cache), and a `providers` or `customModels` record whose
+ * the `secrets` section, `authRefreshes`, `pluginStorage`, `plugins`), and a `providers` or `customModels` record whose
  * `additionalParams` or `params` name a `header::` line (an `Authorization` header and the like,
  * `server/src/llm/shared.ts`). A secret typed into free text (a prompt, a lore entry, a module's
  * script or URL, a chat message) is journaled like any text, as the server already stores it.
@@ -28,12 +26,6 @@ export type JournalSubject =
     { scope: "record"; kind: string; text: string | null } | { scope: "chat" | "order" | "composer" };
 
 const HEADER_MARKER = "header::";
-/**
- * A `"apiKey"` member whose value is a non-empty string. Inside a JSON string every quote is escaped, so
- * an unescaped `"apiKey"` before a colon is a member name, at whatever depth.
- */
-const NON_EMPTY_API_KEY = /"apiKey"[ \t\n\r]*:[ \t\n\r]*"(?!")/;
-
 /**
  * Whether `text` holds a `\u` escape. JSON can spell any character of a name that way, so a text with
  * one is parsed; one without is decided from the text alone (a large character is checked on every
@@ -110,13 +102,6 @@ export function isJournalEligible(subject: JournalSubject): boolean {
         return true;
     }
     switch (kind) {
-        case RESOURCE_KIND.characters: {
-            if (!NON_EMPTY_API_KEY.test(text) && !hasUnicodeEscape(text)) {
-                return true;
-            }
-            const data = parse(text);
-            return data !== undefined && !holdsCredential(kind, data);
-        }
         case RESOURCE_KIND.providers: {
             if (!mayHold(text, HEADER_MARKER)) {
                 return true;

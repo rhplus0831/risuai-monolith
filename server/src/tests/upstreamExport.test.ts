@@ -1076,3 +1076,45 @@ it("exports each owner's resolved memory switch and strips the four chat-only se
         }
     }
 });
+
+describe("upstream character speech credential export", () => {
+    it("rebuilds character speech apiKey only with includeSecrets and counts the bound key as used", async () => {
+        const snapshot = await snapshotOf((w) => {
+            w.put("credentials", "main", [
+                { id: "speech", name: "Speech key", type: "custom" },
+                { id: "unused", name: "Unused key", type: "openai" },
+            ]);
+            w.put("llmSecrets", "main", {
+                credentials: { speech: { key: "export-speech-secret" }, unused: { key: "unused-secret" } },
+            });
+            w.put("characters", "speaker", {
+                chaId: "speaker",
+                name: "Speaker",
+                oaiTTSConfig: {
+                    enabled: true,
+                    credentialId: "speech",
+                    baseURL: "https://speech.test/v1",
+                    voice: "nova",
+                },
+            });
+        });
+        const included = exportOf(snapshot, { includeSecrets: true });
+        expect(characterNamed(included.db, "Speaker").oaiTTSConfig).toEqual({
+            enabled: true,
+            apiKey: "export-speech-secret",
+            baseURL: "https://speech.test/v1",
+            voice: "nova",
+        });
+        expect(excluded(included.report, "named-keys")).toMatchObject({ count: 1, examples: ["Unused key"] });
+        expect(excluded(included.report, "api-keys")).toBeUndefined();
+        const omitted = exportOf(snapshot, { includeSecrets: false });
+        expect(characterNamed(omitted.db, "Speaker").oaiTTSConfig).toEqual({
+            enabled: true,
+            apiKey: "",
+            baseURL: "https://speech.test/v1",
+            voice: "nova",
+        });
+        expect(JSON.stringify(omitted.db)).not.toContain("export-speech-secret");
+        expect(excluded(omitted.report, "api-keys")?.examples).toContain("oaiTTSConfig.apiKey");
+    });
+});

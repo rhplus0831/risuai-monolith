@@ -169,6 +169,7 @@ export const CHARACTER_SHAPE_FIELDS: readonly string[] = [
     "characterActive",
     "viewScreen",
     "inlayViewScreen",
+    "oaiTTSConfig",
 ];
 
 /**
@@ -177,11 +178,18 @@ export const CHARACTER_SHAPE_FIELDS: readonly string[] = [
  * absent is appended, in the fixed order above). Never touches `chats`, `chatPage`, `reloadKeys`, or
  * `chaId`. One exception to "missing fields only": a group's `characterTalks` and `characterActive`
  * are rebuilt (every weight and flag reset) when they are not lists as long as its `characters`.
+ * A supplied `oaiTTSConfig.apiKey` is dropped; characters name write-only credentials instead.
  * Idempotent. Throws `CharacterShapeError` for a group whose `characters` is set but not a list. Reads
  * only `CHARACTER_SHAPE_FIELDS` by value; keep that list current.
  */
 export function normalizeCharacter<T extends character | groupChat | Record<string, unknown>>(input: T): T {
     const out: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+    const config = out.oaiTTSConfig;
+    if (config && typeof config === "object" && Object.hasOwn(config, "apiKey")) {
+        const clean = { ...config } as Record<string, unknown>;
+        delete clean.apiKey;
+        out.oaiTTSConfig = clean;
+    }
     const fill = (defaults: Defaults) => {
         for (const [field, make] of defaults) {
             if (missing(out[field])) {

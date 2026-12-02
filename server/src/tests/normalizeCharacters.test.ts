@@ -336,6 +336,27 @@ describe("the store with the characters normalizer", () => {
         }
     };
 
+    it("drops incoming speech apiKey on shared normalization and stored character writes while keeping the binding", () => {
+        const input = {
+            chaId: "c",
+            oaiTTSConfig: {
+                enabled: true,
+                apiKey: "must-not-store",
+                credentialId: "speech",
+                baseURL: "https://tts.test/v1",
+                voice: "nova",
+            },
+        };
+        const expected = { enabled: true, credentialId: "speech", baseURL: "https://tts.test/v1", voice: "nova" };
+        expect(normalizeCharacter(input)).toHaveProperty("oaiTTSConfig", expected);
+        expect(input.oaiTTSConfig.apiKey).toBe("must-not-store");
+        const file = tempFile();
+        const store = open(file);
+        store.put(characters, "c", input, null);
+        expect(store.get(characters, "c")!.data).toHaveProperty("oaiTTSConfig", expected);
+        expect(JSON.parse(rawData(file, "c"))).toHaveProperty("oaiTTSConfig", expected);
+    });
+
     it("stores a partial character normalized, and refuses a group with non-list members without a write", () => {
         const store = open(tempFile());
         const put = store.put(characters, "c", { chaId: "c", name: "C", __extra: 1 }, null);

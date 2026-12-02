@@ -50,7 +50,7 @@ export type Writer = {
  * The standard library: two prompt presets (A with a context override), three model presets (A:
  * OpenAI main without a key, a keyed reverse-proxy sub with its own URL, a keyed custom-model
  * translate slot; B: a keyed OpenAI profile; C: the default-backed main with B's keyed sub), named
- * keys with an orphan value, two personas (one with module links, one with an embedded module),
+ * keys with an orphan value (and one Alice's speech binds), two personas (one with module links, one with an embedded module),
  * two translator and HypaV3 presets with the second selected, lorebooks and folders with shapes
  * upstream's boot trips on, device plugin storage, and four characters: Alice (every asset role,
  * two chats in a non-creation order, toggles, an inlay, a translation), Bob (trashed long ago),
@@ -71,12 +71,14 @@ export function seedLibrary(w: Writer): void {
             credCustom: { key: KEYS.custom },
             credOpenaiB: { key: KEYS.openaiB },
             credOrphan: { key: KEYS.orphan },
+            credTts: { key: KEYS.tts },
         },
     });
     w.put(COLLECTION_KIND.credentials, "main", [
         { id: "credProxy", name: "Proxy key", type: "custom" },
         { id: "credCustom", name: "Custom key", type: "custom" },
         { id: "credOpenaiB", name: "B key", type: "openai" },
+        { id: "credTts", name: "TTS key", type: "openai" },
     ]);
     w.put(COLLECTION_KIND.customModels, "main", [
         {
@@ -229,7 +231,7 @@ export function seedLibrary(w: Writer): void {
         vits: { files: { voice: "assets/voice.wav" } },
         ccAssets: [{ type: "icon", uri: "assets/cc.png", name: "cc", ext: "png" }],
         gptSoVitsConfig: { ref_audio_data: { assetId: "assets/ref.wav", name: "ref" } },
-        oaiTTSConfig: { apiKey: KEYS.tts, model: "tts-1", voice: "alloy" },
+        oaiTTSConfig: { credentialId: "credTts", model: "tts-1", voice: "alloy" },
         globalLore: [{ key: "g", content: "global" }, null],
         customNotificationMessage: "Alice answered",
         supaMemoryOnCount: 3,

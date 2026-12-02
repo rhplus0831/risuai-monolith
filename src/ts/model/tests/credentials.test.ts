@@ -180,3 +180,34 @@ describe("discovery credential status", () => {
         expect(new Set(identities).size).toBe(3);
     });
 });
+
+describe("character credential deletion usage", () => {
+    it("names every character bound to the credential, including disabled speech, alongside model profiles", () => {
+        installFlatDatabase({
+            characters: [
+                { chaId: "speaker", name: "Speaker", oaiTTSConfig: { enabled: true, credentialId: "speech" } },
+                {
+                    chaId: "disabled",
+                    name: "Disabled speaker",
+                    oaiTTSConfig: { enabled: false, credentialId: "speech" },
+                },
+                { chaId: "other", name: "Other", oaiTTSConfig: { enabled: true, credentialId: "other-key" } },
+                { chaId: "unbound", name: "Unbound", oaiTTSConfig: { enabled: true } },
+            ],
+            modelProfiles: [
+                normalizeModelProfile({
+                    id: "profile",
+                    name: "Shared model",
+                    modelId: "gpt-5.5",
+                    credentialId: "speech",
+                }),
+            ],
+        });
+        expect(credentialsUsing("speech")).toEqual([
+            { kind: "modelProfile", id: "profile", name: "Shared model" },
+            { kind: "character", id: "speaker", name: "Speaker" },
+            { kind: "character", id: "disabled", name: "Disabled speaker" },
+        ]);
+        expect(credentialsUsing("missing")).toEqual([]);
+    });
+});

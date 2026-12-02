@@ -58,8 +58,9 @@ None is in the gate; all are in `util/playwright/`.
   build.
 - Measurements of a production build in headless Chrome: `measureRecords.mjs`, `measureCharacters.mjs`,
   `measureChats.mjs`, `measureHeap.mjs` (including duplicate large record strings), `measureBoot.mjs` (also the fixture
-  builder `buildBootFixture`/`seedBootFixture`), and `measureFileSources.mjs`. `measureTransformLua.mjs` runs the server
-  in process; `probeDirectAssets.mjs` probes the direct asset mechanics on its own server, not the app.
+  builder `buildBootFixture`/`seedBootFixture`), and `measureFileSources.mjs`. Boot cache checks include every
+  cached-kind record; characters are cached whole. `measureTransformLua.mjs` runs the server in process;
+  `probeDirectAssets.mjs` probes the direct asset mechanics on its own server, not the app.
 - `util/playwright/measureRenderWork.mjs`: render work, mount traces, and screenshot peak memory on the dev stack under
   `offline.sh`. The screenshot probe opens selection before resetting peak memory and starts export with Capture All.
   See `coverageReader`, `processMemory`, and `resetPeak` and the

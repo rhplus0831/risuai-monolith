@@ -1,3 +1,4 @@
+import { migrateCharacterTtsCredentials } from "./migrations/characterTtsCredentials.ts";
 import {
     initializeAutoVacuum,
     storageMetrics,
@@ -611,6 +612,50 @@ export function snapshotTableGroup(
     return matched.size === 0 ? null : matched;
 }
 
+type CharacterTtsRewrite = { kind: ResourceKind; id: string; data: unknown };
+
+/** Prefilter legacy rows in SQLite, including JSON-escaped field names. */
+function characterTtsRewrites(source: DatabaseSync, kinds: ResourceKindRegistry): CharacterTtsRewrite[] {
+    if (
+        ![RESOURCE_KIND.characters, RESOURCE_KIND.credentials, RESOURCE_KIND.llmSecrets].every((name) =>
+            kinds.has(name),
+        )
+    )
+        return [];
+    const rows = source
+        .prepare(
+            String.raw`SELECT id, data FROM resources WHERE kind = ? AND (instr(data, '"apiKey"') > 0 OR instr(data, '\u') > 0) ORDER BY seq`,
+        )
+        .all(RESOURCE_KIND.characters) as { id: string; data: string }[];
+    if (rows.length === 0) return [];
+    try {
+        const singleton = (name: string): unknown => {
+            const row = source
+                .prepare("SELECT data FROM resources WHERE kind = ? AND id = ?")
+                .get(name, SINGLETON_RESOURCE_ID) as { data: string } | undefined;
+            return row ? JSON.parse(row.data) : undefined;
+        };
+        const converted = migrateCharacterTtsCredentials(
+            rows.map((row) => ({ id: row.id, data: JSON.parse(row.data) })),
+            singleton(RESOURCE_KIND.credentials),
+            singleton(RESOURCE_KIND.llmSecrets),
+        );
+        const rewrites: CharacterTtsRewrite[] = [];
+        for (const name of [RESOURCE_KIND.credentials, RESOURCE_KIND.llmSecrets] as const) {
+            if (converted[name] !== undefined)
+                rewrites.push({ kind: kinds.get(name)!, id: SINGLETON_RESOURCE_ID, data: converted[name] });
+        }
+        for (const [id, data] of converted.characters) {
+            rewrites.push({ kind: kinds.get(RESOURCE_KIND.characters)!, id, data });
+        }
+        return rewrites;
+    } catch (error) {
+        throw new ResourceValidationError(
+            `Character TTS credentials: ${error instanceof Error ? error.message : String(error)}`,
+        );
+    }
+}
+
 /**
  * Reads and checks a snapshot file (read-only; nothing in it is executed beyond reading), row by row,
  * handing each checked row to `sink`, so what the checks hold is ids, never a table:
@@ -625,8 +670,7 @@ export function snapshotTableGroup(
  * whose rows are checked with each record's text unchanged and its columns taken from it
  * (`walkMemorySnapshot`).
  * Throws `ResourceValidationError` for anything else; a failure of the sink's own stays what it is.
- * Rows are checked as they are read, so of a refused row and a later row SQLite cannot read, the
- * refused row is the one reported.
+ * Legacy character keys are converted before the walk; other rows are checked as they are read.
  */
 export function walkSnapshotFile(
     file: string,
@@ -666,6 +710,9 @@ export function walkSnapshotFile(
                 (source.prepare("SELECT COUNT(*) AS count FROM chatCheckpoints").get() as { count: number }).count,
             );
         }
+        const ttsRewrites = new Map(
+            characterTtsRewrites(source, kinds).map((row) => [`${row.kind.name}\u0000${row.id}`, row]),
+        );
         const seen = new Set<string>();
         const characterIds = new Set<string>();
         for (const [row, number] of snapshotRows(
@@ -707,7 +754,7 @@ export function walkSnapshotFile(
             }
             let text: string;
             try {
-                text = serialize(normalizeInput(kind, parsed, row.id)).text;
+                text = serialize(normalizeInput(kind, ttsRewrites.get(key)?.data ?? parsed, row.id)).text;
             } catch (error) {
                 if (error instanceof ResourceValidationError) {
                     throw new ResourceValidationError(`${where}: ${error.message}`);
@@ -720,9 +767,19 @@ export function walkSnapshotFile(
             sink.resource({
                 kind: kind.name,
                 id: row.id,
-                revision: row.revision,
+                revision: ttsRewrites.has(key) ? nextRevision(row.revision, 1) : row.revision,
                 schemaVersion: kind.schemaVersion,
                 text,
+            });
+        }
+        for (const [key, row] of ttsRewrites) {
+            if (seen.has(key)) continue;
+            sink.resource({
+                kind: row.kind.name,
+                id: row.id,
+                revision: 1,
+                schemaVersion: row.kind.schemaVersion,
+                text: serialize(normalizeInput(row.kind, row.data, row.id)).text,
             });
         }
         const chatIds = walkChatSnapshot(source, characterIds, chatColumns, sink, signal);
@@ -1117,6 +1174,25 @@ export function createResourceStore(options: {
         return written;
     }
 
+    /** Moves legacy keys before normalization, including when the stored stamp already matches. */
+    function migrateCharacterTts(): number {
+        const rewrites = characterTtsRewrites(db, kinds);
+        for (const { kind, id, data } of rewrites) {
+            const row = db
+                .prepare("SELECT seq, revision, schemaVersion FROM resources WHERE kind = ? AND id = ?")
+                .get(kind.name, id) as { seq: number; revision: number; schemaVersion: number } | undefined;
+            if (row && row.schemaVersion > kind.schemaVersion) {
+                throw new Error(
+                    `Stored ${kind.name} record ${id} fails its normalizer: schema version ${row.schemaVersion} is newer than ${kind.schemaVersion}`,
+                );
+            }
+            const { text } = serialize(normalizeInput(kind, data, id));
+            if (row) rewrite.run(nextRevision(row.revision, 1), kind.schemaVersion, text, row.seq);
+            else insert.run(kind.name, id, kind.schemaVersion, text);
+        }
+        return rewrites.length;
+    }
+
     /**
      * The normalization pass, inside the caller's transaction: the retired kinds are deleted, every
      * stored record is normalized again (`normalizeRecords`), every missing `materialize` singleton
@@ -1142,7 +1218,8 @@ export function createResourceStore(options: {
         db.exec("BEGIN IMMEDIATE");
         const hadRecords = db.prepare("SELECT 1 FROM resources LIMIT 1").get() !== undefined;
         const stored = selectStamp.get() as { value: string } | undefined;
-        writeCount =
+        writeCount = migrateCharacterTts();
+        writeCount +=
             ownStamp !== null && stored?.value === ownStamp
                 ? deleteRetiredKinds() + materializeSingletons()
                 : normalizeStoredRecords();

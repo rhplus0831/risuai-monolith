@@ -53,8 +53,8 @@ the reverse, to avoid a circular import.
 
 - `bootCache.ts` `loadBootSnapshot` combines IndexedDB and `resourceClient.ts`'s `readBoot` for installation; its module
   header holds cache claims, validation, fallback and write fences.
-- See `BOOT_CACHE_ELIGIBILITY` in `shared/resources.ts` for the server projection veto and `bootCache.ts` for the
-  character `oaiTTSConfig.apiKey` exclusion. Secrets embedded in other cached content can remain.
+- See `BOOT_CACHE_ELIGIBILITY` in `shared/resources.ts` for the server projection veto. Characters are cached whole: TTS
+  bindings hold credential ids, never keys. Secrets embedded in other cached content can remain.
 - The `@chatCollection` claim (`chatCollectionClaim`) requires matching `chatSummaryFormat`: bump shared
   `CHAT_SUMMARY_FORMAT` when the server summary projection changes.
 - `prepareBootRequest` and `expandBootAnswer` use the same `isValidResourceId` predicate as the server's boot route.

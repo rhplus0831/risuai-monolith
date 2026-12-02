@@ -1451,10 +1451,11 @@ export const languageEnglish = {
         defaultOption: (label: string) => `Default (${label})`,
         deleteConfirm: (name: string, uses: string) =>
             uses
-                ? `Delete key "${name}"?\n\nUsed by:\n${uses}\n\nRequests from these connections will be refused until another key is chosen.`
+                ? `Delete key "${name}"?\n\nUsed by:\n${uses}\n\nRequests using this key will be refused until another key is chosen.`
                 : `Delete key "${name}"?`,
         usageLabel: (kind: string, name: string) => `${kind}: ${name}`,
         usageKinds: {
+            character: "Character TTS",
             modelProfile: "Connection",
         },
         types: {
@@ -1506,8 +1507,9 @@ export const languageEnglish = {
     secretSaving: "saving",
     secretReplace: "Replace",
     secretClear: "Clear",
+    ttsGlobalOpenAIKey: "Use global OpenAI key",
     ttsCustomUrlNeedsKey:
-        "A custom OpenAI TTS base URL needs its own API key in the TTS settings: the stored OpenAI key is only sent to api.openai.com.",
+        "Choose a named API key in TTS settings for this custom URL. The global OpenAI key is only sent to api.openai.com.",
     proxyRequestModel: "Request Model",
     persona: "Persona",
     icon: "Icon",
@@ -1770,6 +1772,7 @@ export const languageEnglish = {
             "proxy-key-to-credential": "Reverse proxy keys became named API keys",
             "preset-openai-key-to-credential":
                 "A preset's own OpenAI key, which RisuAI no longer used, became a named API key",
+            "character-tts-key-to-credential": "Character TTS keys became named API keys",
             "custom-model-key-to-credential": "Custom model keys became named API keys",
             "cold-character-restored": "Characters restored from cold storage",
             "cold-chat-restored": "Chats restored from cold storage",

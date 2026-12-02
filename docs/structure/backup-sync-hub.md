@@ -201,12 +201,16 @@ and keeps what spans files.
   [asset repair rule](server-backups.md#backup-and-import-internals).
 - Full and partial native archives omit `llmSecrets` and blank the auxiliary service keys of `secrets` through the
   [server scrub worker](server-backups.md#archive-export-and-import); the readable `secrets` fields (the DeepLX URL,
-  WaveSpeed LoRAs, the search engine id) stay. They carry other private data, including the Iris dialogue, character TTS
-  keys, MCP OAuth secrets, plugin storage, and plugin grants. After a restore the user enters the auxiliary keys again.
-  Server snapshots keep both records.
-- RisuAI-compatible export follows `includeSecrets`. Choosing No omits provider keys, blanks auxiliary and character TTS
-  keys, removes MCP OAuth secrets and request header overrides, and masks credentials in exported endpoint URLs. See
+  WaveSpeed LoRAs, the search engine id) stay. Character TTS keys leave with `llmSecrets`; their bindings remain.
+  Archives still carry the Iris dialogue, MCP OAuth secrets, plugin storage, and plugin grants. After a restore the user
+  enters auxiliary and character TTS keys again. Server snapshots keep all keys.
+- RisuAI-compatible export follows `includeSecrets`: character bindings become `oaiTTSConfig.apiKey` only when keys are
+  included, and those keys count as used for named-key reporting. Bindings themselves are omitted. Choosing No blanks
+  character TTS and auxiliary keys, omits provider keys, removes MCP OAuth secrets and request header overrides, and
+  masks credentials in exported endpoint URLs. Google search credentials stay excluded as a fork-only setting. See
   `clearAuxiliaryKeys` and `clearRequestCredentials`.
+- Import converts character TTS keys into named credentials before emitting `llmSecrets`, reporting
+  `character-tts-key-to-credential`.
 
 ## Recipes
 

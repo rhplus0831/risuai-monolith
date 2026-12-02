@@ -347,7 +347,7 @@ export const MAX_BOOT_BODY_BYTES = 2 * 1024 * 1024;
  * measured size. A kind with a server `project` is never cached, whatever this table says.
  */
 export const BOOT_CACHE_ELIGIBILITY = {
-    characters: { decision: "cached", reason: "Whole records, except a non-empty oaiTTSConfig.apiKey." },
+    characters: { decision: "cached", reason: "Whole records; TTS bindings hold credential ids, never keys." },
     modules: {
         decision: "cached",
         reason: "Array records with item hashes; no managed credential field or projection.",

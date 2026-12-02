@@ -3,8 +3,11 @@ import {
     resolveDeepLXTarget,
     resolveNovelAIImageTarget,
     resolveOpenAICompatImageTarget,
+    normalizeOpenAITTSBaseURL,
+    resolveOpenAITTSTarget,
 } from "../../../shared/auxTargets.ts";
-import type { CredentialSlotName } from "../../../shared/llm/credentialSlots.ts";
+import type { Credential } from "../../../shared/database.ts";
+import { CHARACTER_TTS_CREDENTIAL_TYPES, type CredentialSlotName } from "../../../shared/llm/credentialSlots.ts";
 import type { ResolvedCredential } from "./credentials.ts";
 
 /**
@@ -32,6 +35,7 @@ export type AuxCredential = { slot: CredentialSlotName | null; credential: Resol
  * (`server/src/prompt/runner.ts`).
  */
 export type AuxOpName =
+    | "openai-tts-character"
     | "openai-tts"
     | "openai-dalle"
     | "openai-whisper"
@@ -72,11 +76,13 @@ export type AuxOpName =
     | "custom-embeddings"
     | "deeplx-translate";
 
-/** Stored singleton records, kept separate so provider fields cannot collide. */
+/** Stored settings and optional character records, kept separate so provider fields cannot collide. */
 export type AuxRecords = {
     llmSecrets: Record<string, unknown>;
     secrets: Record<string, unknown>;
     memoryTranslateMedia: Record<string, unknown>;
+    character?: Record<string, unknown>;
+    credentials?: readonly Credential[];
 };
 
 type AuxInjection = { header: string; prefix: string } | { query: "key" };
@@ -117,6 +123,25 @@ const OPENROUTER = "https://openrouter.ai";
  * share /proxy2's configurable cap (100 MiB by default, app.ts MAX_BODY_BYTES and limitedBody).
  */
 export const AUX_OPS: Record<AuxOpName, AuxOp> = {
+    "openai-tts-character": {
+        method: "POST",
+        target: {
+            url: (s) => {
+                const url = field(s.character?.oaiTTSConfig, "baseURL");
+                return typeof url === "string" || url == null ? normalizeOpenAITTSBaseURL(url ?? undefined) : url;
+            },
+            resolve: resolveOpenAITTSTarget,
+        },
+        secret: (s) => {
+            const config = s.character?.oaiTTSConfig;
+            const id = field(config, "credentialId");
+            if (field(config, "enabled") !== true || typeof id !== "string" || !id) return undefined;
+            const credential = s.credentials?.find((entry) => entry.id === id);
+            if (!credential || !CHARACTER_TTS_CREDENTIAL_TYPES.includes(credential.type)) return undefined;
+            return field(field(s.llmSecrets.credentials, id), "key");
+        },
+        inject: { header: "authorization", prefix: "Bearer " },
+    },
     "openai-tts": {
         origin: OPENAI,
         method: "POST",
@@ -458,6 +483,8 @@ export type AuxOpPlan =
  * accept a profile: the five NanoGPT rows (`nanogpt`), `ollama-cloud-tags` (`ollama`), and the OpenRouter models and
  * providers rows (`openrouter`), and Google, Anthropic, and OpenAI model discovery (`google`, `anthropic`, `openai`).
  * A profile on any other row, a profile whose slot differs, or a binding other than a key or default refuses (400).
+ * Only `openai-tts-character` accepts `characterId`, decoded and validated by the route. It requires that stored
+ * character's enabled config and OpenAI/custom named key, and uses its stored base URL (blank means official).
  * An invalid binding refuses with generation's refusal message, never a default key. An unbound profile keeps the
  * row's default; a bound key replaces the row's secret and so joins the plan's redaction `secrets`.
  */
@@ -468,10 +495,17 @@ export function planAuxOp(
     headers: Headers,
     records: AuxRecords,
     profile?: AuxCredential,
+    characterId?: string,
 ): AuxOpPlan {
     const op = Object.hasOwn(AUX_OPS, name) ? AUX_OPS[name as AuxOpName] : undefined;
     if (!op) {
         return { ok: false, status: 400, error: `Unknown auxiliary operation ${name}` };
+    }
+    if (characterId !== undefined && name !== "openai-tts-character") {
+        return { ok: false, status: 400, error: `${name} does not take a character` };
+    }
+    if (name === "openai-tts-character" && (characterId === undefined || records.character?.chaId !== characterId)) {
+        return { ok: false, status: 400, error: "The character no longer exists" };
     }
     let url: URL;
     try {
@@ -542,6 +576,7 @@ export function planAuxOp(
         "api-key",
         "risu-aux-op",
         "risu-aux-profile",
+        "risu-aux-character",
     ]) {
         out.delete(header);
     }

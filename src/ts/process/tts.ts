@@ -1,3 +1,4 @@
+import { normalizeOpenAITTSBaseURL, resolveOpenAITTSTarget } from "../../../shared/auxTargets.ts";
 import { auxSecretSet } from "../storage/auxSecrets";
 import { LLM_CALLBACK_TIMEOUT_MS } from "../../../shared/llm/request.ts";
 import { type ClientCharacter, selectedCharacter } from "../storage/characterStore.svelte";
@@ -47,6 +48,7 @@ let stopGeneration = 0;
 type SynthesizedAudio = { bytes: Uint8Array; mimeType: string };
 type SynthesisCharacter = Pick<
     ClientCharacter,
+    | "chaId"
     | "ttsMode"
     | "ttsSpeech"
     | "oaiVoice"
@@ -118,7 +120,7 @@ function synthesisCacheKey(character: SynthesisCharacter, text: string, voicevox
         case "openai": {
             const cfg = character.oaiTTSConfig?.enabled ? character.oaiTTSConfig : null;
             return key(
-                (cfg?.baseURL?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "") + "/audio/speech",
+                resolveOpenAITTSTarget(cfg?.baseURL),
                 cfg?.model || "tts-1",
                 cfg?.voice || character.oaiVoice || "alloy",
                 cfg?.format || "mp3",
@@ -482,6 +484,7 @@ export async function sayTTS(character: ClientCharacter, text: string, abortSign
                 ttsMode: character.ttsMode,
                 ttsSpeech: character.ttsSpeech,
                 oaiVoice: character.oaiVoice,
+                chaId: character.chaId,
                 oaiTTSConfig: character.oaiTTSConfig,
                 voicevoxConfig: character.voicevoxConfig,
                 naittsConfig: character.naittsConfig,
@@ -605,10 +608,8 @@ async function synthesize(
         }
         case "openai": {
             const cfg = character.oaiTTSConfig?.enabled ? character.oaiTTSConfig : null;
-            const baseURL = (cfg?.baseURL?.trim() || "https://api.openai.com/v1").replace(/\/+$/, "");
-            // The per-character key is the character's; the stored OpenAI key is write-only and
-            // only reaches api.openai.com, through the server.
-            const ownKey = (cfg?.apiKey || "").trim();
+            const baseURL = normalizeOpenAITTSBaseURL(cfg?.baseURL);
+            const bound = typeof cfg?.credentialId === "string" && cfg.credentialId.length > 0;
             const official = baseURL === "https://api.openai.com/v1";
             const storedKey = isSecretSet({ kind: "flat", field: "openAIKey" });
             const model = cfg?.model || "tts-1";
@@ -622,24 +623,28 @@ async function synthesize(
             };
 
             let res: { ok: boolean; data: any };
-            if (!ownKey && official && storedKey) {
-                const response = await auxFetch("openai-tts", `${baseURL}/audio/speech`, {
-                    signal,
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body,
-                });
+            if (bound || (official && storedKey)) {
+                const response = await auxFetch(
+                    bound ? "openai-tts-character" : "openai-tts",
+                    resolveOpenAITTSTarget(cfg?.baseURL),
+                    {
+                        ...(bound ? { characterId: character.chaId } : {}),
+                        signal,
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body,
+                    },
+                );
                 res = { ok: response.ok, data: new Uint8Array(await response.arrayBuffer()) };
-            } else if (!ownKey && !official && storedKey) {
+            } else if (!official && storedKey) {
                 alertError(language.ttsCustomUrlNeedsKey);
                 break;
             } else {
-                res = await globalFetch(`${baseURL}/audio/speech`, {
+                res = await globalFetch(resolveOpenAITTSTarget(cfg?.baseURL), {
                     abortSignal: signal,
                     method: "POST",
                     headers: {
                         "Content-Type": "application/json",
-                        ...(ownKey ? { Authorization: "Bearer " + ownKey } : {}),
                     },
                     body,
                     rawResponse: true,

@@ -89,10 +89,10 @@ browser to start the send and provide those callbacks.
 ### Auxiliary credentials
 
 - `auxFetch` waits for the resource flush first, bounded by `waitForResourceFlush`, for a stored profile and for every
-  operation that reads the `secrets` record (`auxiliarySettingsOps`), then calls `awaitSecretWrites` for
-  [queued credential writes](resource-sync.md#credential-writes) before dispatch. See its contract for profile routing,
-  cancellation, and the refusal when the flush discards or refuses the settings a row reads, and
-  [transport](resource-sync.md#transport) for the shared auth check.
+  operation that reads the `secrets` record or a character TTS binding (`auxiliarySettingsOps`), then calls
+  `awaitSecretWrites` for [queued credential writes](resource-sync.md#credential-writes) before dispatch. See its
+  contract for profile routing, cancellation, and the refusal when the flush discards or refuses the settings a row
+  reads, and [transport](resource-sync.md#transport) for the shared auth check.
 - `AuxOpName` in `server/src/llm/auxOps.ts` names the credentialed operations and their tab callers. Rows read the
   stored `llmSecrets`, `secrets`, and `memoryTranslateMedia` records (`server/src/app.ts` `auxRecords`) and inject the
   key as row data: a header with a prefix (`Authorization`, `x-api-key`, `xi-api-key`) or the `key` query parameter.
@@ -102,14 +102,19 @@ browser to start the send and provide those callbacks.
   whitespace-only key counts as not set). A keyed request goes through `auxFetch`/`auxFetchJson` with no key; a keyless
   one keeps `globalFetch`/`fetchNative` and its local-network behavior. WaveSpeed's `outputs[0]` download stays in the
   tab without a key.
-- Stored-target rows (`novelai-image`, `openai-compat-image`, `custom-embeddings`, `deeplx-translate`) build the
-  endpoint from the stored URL with the `shared/auxTargets.ts` resolvers, which repeat the tab callers' URL building.
-  The request URL must equal that endpoint after URL parsing; the stored endpoint is sent as stored, `http:` included.
-  The tab callers use the same resolvers; a stale tab URL is refused with 400, shown as the provider error.
+- Stored-target rows (`novelai-image`, `openai-compat-image`, `custom-embeddings`, `deeplx-translate`,
+  `openai-tts-character`) build the endpoint from the stored URL with the `shared/auxTargets.ts` resolvers, which repeat
+  the tab callers' URL building. The request URL must equal that endpoint after URL parsing; the stored endpoint is sent
+  as stored, `http:` included. The tab callers use the same resolvers; a stale tab URL is refused with 400, shown as the
+  provider error.
 - A keyed request resolves its URL from the server's network: a loopback or browser-only address that works keyless can
   fail keyed when the server runs elsewhere (a Docker install).
-- OpenAI TTS with a custom URL, a stored key, and no key of its own alerts `ttsCustomUrlNeedsKey` in
-  `src/ts/process/tts.ts`.
+- `openai-tts-character` alone accepts `risu-aux-character`: the tab URI-encodes the resource id, and the server decodes
+  and validates it without trimming. It reads the stored enabled config and its OpenAI/custom credential, injects the
+  key, and strips the character header. Missing or empty bindings refuse. A blank base URL defaults to the official
+  endpoint only on this row. The tab refuses a discarded/refused `characters/<id>` save before dispatch.
+- OpenAI TTS with a custom URL, a stored global key, and no character binding alerts `ttsCustomUrlNeedsKey` in
+  `src/ts/process/tts.ts`. With neither key it keeps the keyless transport.
 
 ### Job recovery
 

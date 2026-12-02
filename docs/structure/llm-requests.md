@@ -52,6 +52,9 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
 
 - `shared/llm/credentialSlots.ts` `credentialSlotOf`: the named-key type a model accepts, and the provider and model
   exceptions (`CREDENTIAL_TYPES` in `shared/database.ts`).
+- `CHARACTER_TTS_CREDENTIAL_TYPES` in `shared/llm/credentialSlots.ts` admits OpenAI/custom keys for character speech.
+  `credentialsUsing` includes every character binding, even with speech disabled, in the key deletion confirmation.
+  Values stay in `llmSecrets.credentials.<id>.key`; only the server's `openai-tts-character` row reads them.
 - `shared/llm/credentialBinding.ts` `resolveCredentialBinding`: the one binding decision the tab and the server share,
   with its refusal reasons in order.
 - `src/ts/model/credentials.ts`: the tab's readers: `credentialFor`, `credentialsAccepted` (the select options),

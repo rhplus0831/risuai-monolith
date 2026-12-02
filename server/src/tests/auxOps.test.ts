@@ -1177,3 +1177,86 @@ describe("auxiliary provider secrets", () => {
         }
     });
 });
+
+describe("character speech stored targets", () => {
+    const endpoint = "https://speech.example.test/v1/audio/speech";
+    const records = (): AuxRecords => ({
+        llmSecrets: {
+            openAIKey: "global-must-not-be-used",
+            credentials: { speech: { key: "character-speech-secret" } },
+        },
+        secrets: {},
+        memoryTranslateMedia: {},
+        character: {
+            chaId: "speaker",
+            oaiTTSConfig: { enabled: true, baseURL: " https://speech.example.test/v1/// ", credentialId: "speech" },
+        },
+        credentials: [{ id: "speech", name: "Speech", type: "custom" }],
+    });
+    const plan = (
+        stored: AuxRecords,
+        id: string | undefined = "speaker",
+        url = endpoint,
+        op = "openai-tts-character",
+    ) =>
+        planAuxOp(
+            op,
+            url,
+            "POST",
+            new Headers({ Authorization: "Bearer tab-value", "risu-aux-character": "speaker" }),
+            stored,
+            undefined,
+            id,
+        );
+
+    it("injects only the bound speech key at the normalized stored endpoint, with blank base URL defaulting to OpenAI", () => {
+        const custom = plan(records());
+        expect(custom.ok).toBe(true);
+        if (!custom.ok) throw new Error(custom.error);
+        expect(custom.url).toBe(endpoint);
+        expect(custom.headers.get("authorization")).toBe("Bearer character-speech-secret");
+        expect(custom.headers.has("risu-aux-character")).toBe(false);
+        const stored = records();
+        stored.character!.oaiTTSConfig = { enabled: true, baseURL: "   ", credentialId: "speech" };
+        stored.credentials = [{ id: "speech", name: "Speech", type: "openai" }];
+        const official = plan(stored, "speaker", "https://api.openai.com/v1/audio/speech");
+        expect(official.ok).toBe(true);
+        if (!official.ok) throw new Error(official.error);
+        expect(official.url).toBe("https://api.openai.com/v1/audio/speech");
+        expect(official.headers.get("authorization")).toBe("Bearer character-speech-secret");
+    });
+
+    it("refuses a wrong or missing character, a stale endpoint, and a character header on another operation", () => {
+        const missing = records();
+        delete missing.character;
+        const cases = [
+            plan(records(), "other"),
+            plan(missing),
+            planAuxOp("openai-tts-character", endpoint, "POST", new Headers(), records()),
+            plan(records(), "speaker", "https://api.openai.com/v1/audio/speech"),
+            plan(records(), "speaker", "https://speech.example.test/v1/models"),
+            plan(records(), "speaker", "https://api.openai.com/v1/audio/speech", "openai-tts"),
+        ];
+        for (const result of cases) expect(result).toMatchObject({ ok: false, status: 400 });
+    });
+
+    it("refuses disabled speech, unbound, missing, empty, and incompatible named credentials without using the global key", () => {
+        const cases = [
+            { config: { enabled: false, credentialId: "speech" } },
+            { config: { enabled: true } },
+            { config: { enabled: true, credentialId: "gone" } },
+            { key: "" },
+            { key: "   " },
+            { metadata: [] },
+            { metadata: [{ id: "speech", name: "Wrong type", type: "anthropic" as const }] },
+        ];
+        for (const test of cases) {
+            const stored = records();
+            if (test.config)
+                stored.character!.oaiTTSConfig = { baseURL: "https://speech.example.test/v1", ...test.config };
+            if (test.key !== undefined) stored.llmSecrets.credentials = { speech: { key: test.key } };
+            if (test.metadata) stored.credentials = test.metadata;
+            expect(plan(stored), JSON.stringify(test)).toMatchObject({ ok: false, status: 400 });
+        }
+    });
+});

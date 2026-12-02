@@ -906,8 +906,8 @@ export interface character {
         enabled?: boolean;
         /** Base URL, trailing slash trimmed at runtime. Falls back to 'https://api.openai.com/v1'. */
         baseURL?: string;
-        /** Per-character API key. Falls back to db.openAIKey; the Authorization header is omitted entirely when both are empty. */
-        apiKey?: string;
+        /** Named OpenAI/custom credential; its key stays in the write-only llmSecrets record. */
+        credentialId?: string;
         /** Model ID. Falls back to 'tts-1'. */
         model?: string;
         /** Freeform voice ID for custom endpoints. Falls back to character.oaiVoice, then to 'alloy'. */

@@ -1168,8 +1168,9 @@ export const languageKorean = {
     secretSaving: "저장 중",
     secretReplace: "교체",
     secretClear: "지우기",
+    ttsGlobalOpenAIKey: "공용 OpenAI 키 사용",
     ttsCustomUrlNeedsKey:
-        "커스텀 OpenAI TTS 기본 URL을 사용하려면 TTS 설정에 별도의 API 키를 입력해야 합니다. 기본 저장된 OpenAI 키는 api.openai.com으로만 전송됩니다.",
+        "이 커스텀 URL에 사용할 이름 지정 API 키를 TTS 설정에서 선택해 주세요. 공용 OpenAI 키는 api.openai.com으로만 전송됩니다.",
     longPressToPopupEditor: "길게 눌러 팝업 편집기 열기",
     popupEditorMonaco: "코드 편집기 (Monaco)",
     disableAutoPopupMessageEditor: "메시지 편집 시 자동 팝업 편집기 끄기",
@@ -1897,10 +1898,11 @@ export const languageKorean = {
         defaultOption: (label: string) => `기본값 (${label})`,
         deleteConfirm: (name: string, uses: string) =>
             uses
-                ? `"${name}" 키를 삭제할까요?\n\n사용 중인 연결:\n${uses}\n\n다른 키를 선택할 때까지 해당 연결에서는 요청을 보낼 수 없습니다.`
+                ? `"${name}" 키를 삭제할까요?\n\n사용 중인 항목:\n${uses}\n\n다른 키를 선택할 때까지 이 키를 사용하는 요청은 보낼 수 없습니다.`
                 : `"${name}" 키를 삭제할까요?`,
         usageLabel: (kind: string, name: string) => `${kind}: ${name}`,
         usageKinds: {
+            character: "캐릭터 TTS",
             modelProfile: "연결",
         },
         types: {
@@ -2207,6 +2209,7 @@ export const languageKorean = {
             "proxy-key-to-credential": "리버스 프록시 키를 이름 지정 API 키로 변환했습니다",
             "preset-openai-key-to-credential":
                 "RisuAI에서 더 이상 사용하지 않던 프리셋 내장 OpenAI 키를 이름 지정 API 키로 변환했습니다",
+            "character-tts-key-to-credential": "캐릭터 TTS 키를 이름 지정 API 키로 변환했습니다",
             "custom-model-key-to-credential": "커스텀 모델 키를 이름 지정 API 키로 변환했습니다",
             "cold-character-restored": "콜드 스토리지에서 복원된 캐릭터",
             "cold-chat-restored": "콜드 스토리지에서 복원된 채팅",

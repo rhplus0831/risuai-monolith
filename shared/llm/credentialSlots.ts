@@ -33,6 +33,9 @@ export type CredentialSlot = {
     defaultDescription: string;
 };
 
+/** Named credential types accepted by character OpenAI-compatible speech. */
+export const CHARACTER_TTS_CREDENTIAL_TYPES: readonly CredentialType[] = ["openai", "custom"];
+
 const stringCredentialTypes = CREDENTIAL_TYPES.filter((type) => type !== "vertex");
 
 function slot(

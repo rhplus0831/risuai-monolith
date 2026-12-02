@@ -25,7 +25,6 @@ import {
     checkCachedRecord,
     clearBootCache,
     expandBootAnswer,
-    holdsCredential,
     indexedDbBootCacheStore,
     itemKey,
     loadBootSnapshot,
@@ -153,11 +152,11 @@ function fakeServer(initial: Partial<State> = {}) {
 const character = (id: string, extra: Record<string, unknown> = {}) => ({ chaId: id, name: `name ${id}`, ...extra });
 const module = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: `module ${id}`, ...extra });
 
-/** A populated server: two characters (one with a TTS key), a module list with a repeated item, presets. */
+/** A populated server: two characters (one with a TTS credential binding), a module list with a repeated item, presets. */
 function seededServer() {
     const server = fakeServer();
     server.set("characters", "c1", character("c1"));
-    server.set("characters", "c2", character("c2", { oaiTTSConfig: { apiKey: "secret" } }));
+    server.set("characters", "c2", character("c2", { oaiTTSConfig: { credentialId: "cred-tts" } }));
     server.set("modules", "main", [module("m1"), module("m2"), module("m1")]);
     server.set("presets", "main", [{ id: "p1", name: "preset" }]);
     server.set("ui", "main", { theme: "dark" });
@@ -336,16 +335,6 @@ describe("cache entries checked at runtime", () => {
         expect(checkCacheMeta({ format: 1, appVer: APP })).toBeNull();
         expect(checkCacheMeta({ format: "1", appVer: APP, generation: "g" })).toBeNull();
         expect(checkCacheMeta(null)).toBeNull();
-    });
-
-    it("a character with a non-empty TTS key holds a credential; nothing else does", () => {
-        expect(holdsCredential("characters", character("c", { oaiTTSConfig: { apiKey: "k" } }))).toBe(true);
-        expect(holdsCredential("characters", character("c", { oaiTTSConfig: { apiKey: "" } }))).toBe(false);
-        expect(holdsCredential("characters", character("c", { oaiTTSConfig: { apiKey: 5 } }))).toBe(false);
-        expect(holdsCredential("characters", character("c"))).toBe(false);
-        expect(holdsCredential("characters", null)).toBe(false);
-        expect(holdsCredential("characters", [{ oaiTTSConfig: { apiKey: "k" } }])).toBe(false);
-        expect(holdsCredential("modules", { oaiTTSConfig: { apiKey: "k" } })).toBe(false);
     });
 });
 
@@ -645,7 +634,7 @@ describe("the answer expanded against the advertised claims", () => {
         ).toBe("incomplete");
     });
 
-    it("rebuilds a cached character from its text only when it is an object whose `chaId` is the record id; a credential holder is installed but not cached", () => {
+    it("rebuilds a cached character from its text only when it is an object whose `chaId` is the record id; a character with a TTS binding is cached like any other", () => {
         const at = (text: string) => context([{ kind: "characters", id: "c1", revision: "r1", text }]);
         const answer = withKinds({ characters: [{ id: "c1", revision: "r1", cached: true }] });
         for (const text of [
@@ -668,22 +657,23 @@ describe("the answer expanded against the advertised claims", () => {
         expect(good.manifest).toEqual([
             { kind: "characters", id: "c1", revision: "r1", text: JSON.stringify(character("c1")) },
         ]);
-        const secret = character("c1", { oaiTTSConfig: { apiKey: "k" } });
-        const held = expandBootAnswer(answer, at(JSON.stringify(secret)));
-        expect(held.snapshot.kinds.characters[0].data).toEqual(secret);
-        expect(held.manifest).toEqual([]);
-        // The whole-record branch excludes it too, and caches an ordinary one as its text.
+        const bound = character("c1", { oaiTTSConfig: { credentialId: "cred-tts" } });
+        const held = expandBootAnswer(answer, at(JSON.stringify(bound)));
+        expect(held.snapshot.kinds.characters[0].data).toEqual(bound);
+        expect(held.manifest).toEqual([{ kind: "characters", id: "c1", revision: "r1", text: JSON.stringify(bound) }]);
+        // The whole-record branch caches every character as its text, the bound one included.
         const whole = expandBootAnswer(
             withKinds({
                 characters: [
-                    { id: "c1", revision: "r1", data: secret },
+                    { id: "c1", revision: "r1", data: bound },
                     { id: "c2", revision: "r2", data: character("c2") },
                 ],
             }),
             context(),
         );
-        expect(whole.snapshot.kinds.characters.map((record) => record.data)).toEqual([secret, character("c2")]);
+        expect(whole.snapshot.kinds.characters.map((record) => record.data)).toEqual([bound, character("c2")]);
         expect(whole.manifest).toEqual([
+            { kind: "characters", id: "c1", revision: "r1", text: JSON.stringify(bound) },
             { kind: "characters", id: "c2", revision: "r2", text: JSON.stringify(character("c2")) },
         ]);
     });
@@ -864,7 +854,7 @@ describe("the write diff", () => {
 });
 
 describe("the boot over the IndexedDB cache", () => {
-    it("first boot: claims nothing, equals the full read, and the commit writes the answer (texts, hashes, items, meta) without the credential holder", async () => {
+    it("first boot: claims nothing, equals the full read, and the commit writes the answer (texts, hashes, items, meta), every character included", async () => {
         const server = seededServer();
         const deps = depsFor(server, cacheStore());
         const boot = await loadBootSnapshot(deps);
@@ -882,13 +872,24 @@ describe("the boot over the IndexedDB cache", () => {
         expect(meta).toMatchObject({ format: BOOT_CACHE_FORMAT, appVer: APP });
         expect(typeof meta?.generation).toBe("string");
         expect([...records.keys()].sort()).toEqual(
-            [recordKey("characters", "c1"), recordKey("modules", "main"), recordKey("presets", "main")].sort(),
+            [
+                recordKey("characters", "c1"),
+                recordKey("characters", "c2"),
+                recordKey("modules", "main"),
+                recordKey("presets", "main"),
+            ].sort(),
         );
         expect(records.get(recordKey("characters", "c1"))).toEqual({
             kind: "characters",
             id: "c1",
             revision: server.state.kinds.characters[0].revision,
             text: JSON.stringify(character("c1")),
+        });
+        expect(records.get(recordKey("characters", "c2"))).toEqual({
+            kind: "characters",
+            id: "c2",
+            revision: server.state.kinds.characters[1].revision,
+            text: JSON.stringify(character("c2", { oaiTTSConfig: { credentialId: "cred-tts" } })),
         });
         const m1 = hashOf(module("m1"));
         const m2 = hashOf(module("m2"));
@@ -913,7 +914,7 @@ describe("the boot over the IndexedDB cache", () => {
         expect(boot.snapshot).toEqual(server.full());
         const request = deps.requests[0];
         expect(request.known?.records?.map((entry) => `${entry.kind}/${entry.id}`).sort()).toEqual(
-            ["characters/c1", "modules/main", "presets/main"].sort(),
+            ["characters/c1", "characters/c2", "modules/main", "presets/main"].sort(),
         );
         expect(request.known?.items?.find((entry) => entry.kind === "modules")?.hashes.sort()).toEqual(
             [hashOf(module("m1")), hashOf(module("m2"))].sort(),
@@ -949,7 +950,8 @@ describe("the boot over the IndexedDB cache", () => {
             { hash: hashOf(module("m3")), data: module("m3") },
             { hash: hashOf(module("m1")) },
         ]);
-        expect(answer.kinds.characters.map((record) => "cached" in record)).toEqual([false, false, false]);
+        // c1 changed and c3 is new; the unchanged c2 is claimed and answered `cached`.
+        expect(answer.kinds.characters.map((record) => "cached" in record)).toEqual([false, true, false]);
         expect(answer.kinds.presets[0].cached).toBe(true);
         await boot.commit();
         let state = await dump();
@@ -1203,7 +1205,7 @@ describe("the boot over the IndexedDB cache", () => {
         expect(boot.snapshot).toEqual(server.full());
         expect(deps.fullReads).toBe(1);
         expect(deps.events).toEqual([
-            { kind: "bootCache", phase: "fallback", reason: "request", records: 3, items: 3 },
+            { kind: "bootCache", phase: "fallback", reason: "request", records: 4, items: 3 },
         ]);
         await boot.commit();
         expect(await dump()).toEqual(before);
@@ -1238,7 +1240,7 @@ describe("the boot over the IndexedDB cache", () => {
         expect(cleared.meta).toMatchObject({ format: BOOT_CACHE_FORMAT, appVer: APP });
         expect(cleared.meta?.generation).not.toBe(before.meta?.generation);
         expect(deps.events).toEqual([
-            { kind: "bootCache", phase: "fallback", reason: "format", records: 3, items: 3 },
+            { kind: "bootCache", phase: "fallback", reason: "format", records: 4, items: 3 },
             { kind: "bootCache", phase: "cleared", reason: "format" },
         ]);
         release();
@@ -1258,7 +1260,7 @@ describe("the boot over the IndexedDB cache", () => {
         expect(boot.snapshot).toEqual(server.full());
         await boot.commit();
         expect(deps.events).toEqual([
-            { kind: "bootCache", phase: "fallback", reason: "incomplete", records: 3, items: 3 },
+            { kind: "bootCache", phase: "fallback", reason: "incomplete", records: 4, items: 3 },
             { kind: "bootCache", phase: "cleared", reason: "incomplete" },
         ]);
         expect((await dump()).records.size).toBe(0);
@@ -1270,7 +1272,7 @@ describe("the boot over the IndexedDB cache", () => {
         boot = await loadBootSnapshot(deps);
         expect(boot.snapshot).toEqual(server.full());
         expect(fallbacks(deps)).toEqual([
-            { kind: "bootCache", phase: "fallback", reason: "incomplete", records: 3, items: 3 },
+            { kind: "bootCache", phase: "fallback", reason: "incomplete", records: 4, items: 3 },
         ]);
         await boot.commit();
         expect((await dump()).records.size).toBe(0);
@@ -1297,10 +1299,15 @@ describe("the boot over the IndexedDB cache", () => {
         const boot = await loadBootSnapshot(deps);
         expect(boot.snapshot).toEqual(server.full());
         expect(deps.events).toEqual([]);
-        expect(deps.requests[0].known?.records?.map((entry) => entry.id).sort()).toEqual(["c1", "main", "main"]);
+        expect(deps.requests[0].known?.records?.map((entry) => entry.id).sort()).toEqual(["c1", "c2", "main", "main"]);
         await boot.commit();
         expect([...(await dump()).records.keys()].sort()).toEqual(
-            [recordKey("characters", "c1"), recordKey("modules", "main"), recordKey("presets", "main")].sort(),
+            [
+                recordKey("characters", "c1"),
+                recordKey("characters", "c2"),
+                recordKey("modules", "main"),
+                recordKey("presets", "main"),
+            ].sort(),
         );
     });
 
@@ -1345,7 +1352,7 @@ describe("the boot over the IndexedDB cache", () => {
         const boot = await loadBootSnapshot(deps);
         const known = deps.requests[0].known!;
         expect(known.records?.map(({ kind, id }) => `${kind}/${id}`).sort()).toEqual(
-            ["characters/c1", "modules/main", "presets/main"].sort(),
+            ["characters/c1", "characters/c2", "modules/main", "presets/main"].sort(),
         );
         expect(known.chatCollections ?? []).toEqual([]);
         expect(JSON.stringify(boot.snapshot)).toBe(JSON.stringify(server.full()));
@@ -1353,29 +1360,6 @@ describe("the boot over the IndexedDB cache", () => {
         await boot.commit();
         const state = await dump();
         for (const [key] of planted) expect(state.records.has(key), key).toBe(false);
-    });
-
-    it("a cached character holding a credential (a foreign write) is installed, advertised once, and dropped by the commit", async () => {
-        const server = seededServer();
-        const store = cacheStore();
-        await (await loadBootSnapshot(depsFor(server, store))).commit();
-        // The cache holds c2 with its key, as if written by a version without the exclusion.
-        const c2 = server.state.kinds.characters[1];
-        await seedRaw({
-            records: [
-                [
-                    recordKey("characters", "c2"),
-                    { kind: "characters", id: "c2", revision: c2.revision, text: JSON.stringify(c2.data) },
-                ],
-            ],
-        });
-        const deps = depsFor(server, store);
-        const boot = await loadBootSnapshot(deps);
-        expect(deps.requests[0].known?.records?.some((entry) => entry.id === "c2")).toBe(true);
-        expect(boot.snapshot).toEqual(server.full());
-        await boot.commit();
-        expect((await dump()).records.has(recordKey("characters", "c2"))).toBe(false);
-        expect(deps.events).toEqual([]);
     });
 
     it("another tab's write since the load: the commit is skipped (no `written` mark), that tab's cache stays", async () => {
@@ -1410,7 +1394,7 @@ describe("the boot over the IndexedDB cache", () => {
         const next = await loadBootSnapshot(depsFor(server, store));
         await next.commit();
         const written = await dump();
-        expect(written.records.size).toBe(3);
+        expect(written.records.size).toBe(4);
         expect(written.meta?.generation).not.toBe(cleared.meta?.generation);
     });
 
@@ -1438,7 +1422,7 @@ describe("the boot over the IndexedDB cache", () => {
         expect(bootA.snapshot).toEqual(server.full());
         await bootA.commit();
         expect(depsA.events).toEqual([
-            { kind: "bootCache", phase: "fallback", reason: "format", records: 3, items: 3 },
+            { kind: "bootCache", phase: "fallback", reason: "format", records: 4, items: 3 },
         ]);
         expect(await dump()).toEqual(afterB);
     });
@@ -1456,7 +1440,7 @@ describe("the boot over the IndexedDB cache", () => {
         const fresh = await dump();
         expect(fresh.meta).toMatchObject({ format: BOOT_CACHE_FORMAT, appVer: "v2" });
         expect(fresh.meta?.generation).not.toBe(old.meta?.generation);
-        expect(fresh.records.size).toBe(3);
+        expect(fresh.records.size).toBe(4);
         expect(fresh.items).toEqual(old.items);
         // A format the cache does not know is treated the same way.
         await seedRaw({ meta: { ...fresh.meta, format: BOOT_CACHE_FORMAT + 1 } });

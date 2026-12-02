@@ -26,6 +26,11 @@ aux-model selector, and playground tools.
 - `src/ts/process/ttsHooks.ts`: plugin hook registry. Start with `BeforeTTSContext`, `AfterTTSContext`, and
   `runHookPipeline`.
 - Voice configuration defaults are in `src/lib/SideBars/CharConfig.svelte` and `shared/characters.ts`.
+- OpenAI-compatible speech binds `oaiTTSConfig.credentialId` to an OpenAI/custom named key. The editor offers those
+  types and a global-key option; a missing or incompatible binding remains visible. `synthesize` sends a bound character
+  through `openai-tts-character`, with its id and no key. Without a binding, the normalized official URL uses
+  `openai-tts` when the global key is set; a custom URL refuses only when that global key is set. With neither key,
+  speech keeps `globalFetch` without Authorization. Cache identity remains credential-free.
 
 ### Image generation
 

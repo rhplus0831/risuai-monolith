@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The OpenAI TTS routing of `sayTTS`. The stored OpenAI key is write-only and only reaches
-// `api.openai.com`, through the server's `openai-tts` operation (`auxFetch`); a character's own key
-// goes with the character's request as before, to any base URL; a custom base URL with the stored
-// key but no key of its own is refused with `ttsCustomUrlNeedsKey`; a keyless custom endpoint is
-// called as before.
+// `api.openai.com`, through the server's `openai-tts` operation (`auxFetch`); a character bound to a
+// named key goes through the server's `openai-tts-character` operation with its id and no key, to any
+// base URL; a custom base URL with the stored key but no binding is refused with `ttsCustomUrlNeedsKey`;
+// a keyless custom endpoint is called as before.
 
 const { deps } = vi.hoisted(() => ({
     deps: {
@@ -101,19 +101,45 @@ describe("sayTTS with the OpenAI provider", () => {
         expect(deps.globalFetch).not.toHaveBeenCalled();
     });
 
-    it("sends a character's own key with the character's request, to any base URL, never through the server", async () => {
-        await sayTTS(character({ baseURL: CUSTOM, apiKey: "own-key" }), "Hello");
-        expect(deps.auxFetch).not.toHaveBeenCalled();
-        expect(deps.globalFetch).toHaveBeenCalledTimes(1);
-        const [url, init] = deps.globalFetch.mock.calls[0] as [string, Record<string, any>];
-        expect(url).toBe(`${CUSTOM}/audio/speech`);
-        expect(init.headers.Authorization).toBe("Bearer own-key");
-        expect(init.rawResponse).toBe(true);
-        expect(init.body).toMatchObject({ input: "Hello" });
-        await sayTTS(character({ baseURL: OFFICIAL, apiKey: " own-key " }), "Hello");
-        expect(deps.auxFetch).not.toHaveBeenCalled();
-        expect(deps.globalFetch).toHaveBeenCalledTimes(2);
-        expect((deps.globalFetch.mock.calls[1][1] as Record<string, any>).headers.Authorization).toBe("Bearer own-key");
+    it("sends a character bound to a named key through the server's character operation with its id, to any base URL, with no key from the tab", async () => {
+        const bound = (baseURL: string) =>
+            ({
+                chaId: "c1",
+                ttsMode: "openai",
+                oaiTTSConfig: {
+                    enabled: true,
+                    baseURL,
+                    credentialId: "cred-tts",
+                    model: "tts-1",
+                    voice: "nova",
+                    format: "mp3",
+                },
+            }) as never;
+        // A custom base URL with the stored key set: the binding, not the stored key, decides; no refusal.
+        await sayTTS(bound(CUSTOM), "Hello");
+        // The official URL with the stored key set: still the character's operation, not `openai-tts`.
+        await sayTTS(bound(`${OFFICIAL}/`), "Hello");
+        // No stored key at all: the binding alone routes through the server.
+        deps.isSecretSet.mockReturnValue(false);
+        await sayTTS(bound(CUSTOM), "Again");
+        expect(deps.globalFetch).not.toHaveBeenCalled();
+        expect(deps.alertError).not.toHaveBeenCalledWith("custom-url-needs-key");
+        expect(deps.auxFetch).toHaveBeenCalledTimes(3);
+        const calls = deps.auxFetch.mock.calls as [string, string, Record<string, unknown>][];
+        expect(calls.map(([op, url]) => [op, url])).toEqual([
+            ["openai-tts-character", `${CUSTOM}/audio/speech`],
+            ["openai-tts-character", `${OFFICIAL}/audio/speech`],
+            ["openai-tts-character", `${CUSTOM}/audio/speech`],
+        ]);
+        for (const [, , init] of calls) {
+            expect(init.characterId).toBe("c1");
+            expect(init.method).toBe("POST");
+            expect(init.headers).toEqual({ "Content-Type": "application/json" });
+        }
+        expect(calls[0][2].body).toEqual({ model: "tts-1", input: "Hello", voice: "nova", response_format: "mp3" });
+        // Nothing the tab sends names a key or an Authorization header.
+        const sent = JSON.stringify(calls);
+        expect(sent).not.toMatch(/authorization|bearer|apiKey/i);
     });
 
     it("calls a keyless endpoint without any Authorization header when no key is stored", async () => {
@@ -130,5 +156,23 @@ describe("sayTTS with the OpenAI provider", () => {
             `${OFFICIAL}/audio/speech`,
         ]);
         expect(deps.alertError).not.toHaveBeenCalledWith("custom-url-needs-key");
+    });
+});
+
+describe("sayTTS with a character credential binding", () => {
+    it("ignores a disabled character binding and uses the global official endpoint", async () => {
+        await sayTTS(
+            {
+                chaId: "c1",
+                ttsMode: "openai",
+                oaiTTSConfig: { enabled: false, credentialId: "speech", baseURL: CUSTOM },
+            } as never,
+            "Disabled override",
+        );
+        expect(deps.auxFetch).toHaveBeenCalledTimes(1);
+        expect(deps.auxFetch.mock.calls[0][0]).toBe("openai-tts");
+        expect(deps.auxFetch.mock.calls[0][1]).toBe(`${OFFICIAL}/audio/speech`);
+        expect(deps.auxFetch.mock.calls[0][2]).not.toHaveProperty("characterId");
+        expect(deps.globalFetch).not.toHaveBeenCalled();
     });
 });
