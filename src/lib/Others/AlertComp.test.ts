@@ -18,8 +18,9 @@ import { noteGenerationFrame, resetGenerationProgress } from "src/ts/process/gen
 import { beginLocalSend } from "src/ts/process/localSends";
 import { alertStore, settingsOpen } from "src/ts/stores.svelte";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
-import { findCharacter } from "src/ts/storage/characterStore.svelte";
+import { findCharacter, updateCharacter } from "src/ts/storage/characterStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
+import * as chatStore from "src/ts/storage/chatStore.svelte";
 import {
     applyServerGeneration,
     assembleChats,
@@ -256,6 +257,36 @@ describe("dialogs keep their requested character and chat", () => {
         select("c");
         await tick();
         hoverMessage();
+    });
+
+    it("updates greeting branches and loads new active chats while the dialog is open", async () => {
+        installChats(true);
+        setChatMeta(ref("a"), { fmIndex: -1 });
+        const load = vi.spyOn(chatStore, "loadChats").mockResolvedValue([]);
+        open({ type: "branches", msg: "", chaId: "a" });
+        await showAlert();
+
+        const nodes = () => target.querySelectorAll('[role="table"]');
+        // The main and alternate greetings initially share a root.
+        expect(nodes()).toHaveLength(3);
+        expect(load).not.toHaveBeenCalled();
+        updateCharacter("a", { alternateGreetings: ["A different greeting"] });
+        flushSync();
+        expect(nodes()).toHaveLength(4);
+        expect(load).not.toHaveBeenCalled();
+
+        const ids = ["chat-a", "chat-a-other", "new-chat"];
+        expect(
+            chatStore.applyRemoteCollection({
+                characterId: "a",
+                order: { characterId: "a", revision: initialRevision, ids },
+                chats: ids.map((id) => ({ characterId: "a", id, name: id, revision: initialRevision, fmIndex: 0 })),
+            }),
+        ).toBe(true);
+        flushSync();
+        expect(chatStore.activeChatList("a").map(({ id }) => id)).toEqual(ids);
+        expect(findChat({ chaId: "a", chatId: "new-chat" })).toBeUndefined();
+        expect(load).toHaveBeenCalledExactlyOnceWith("a", true);
     });
 
     it("shows and saves HypaV2 chunks and summaries to the requested chat across queued and open selection changes", async () => {

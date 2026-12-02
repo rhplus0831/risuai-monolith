@@ -15,6 +15,7 @@ import { currentTranslatorPreset, globalTranslatorPreset } from "./chatTranslati
 import type { TranslatorStep } from "../../../shared/settings.ts";
 import {
     EmptyTranslationError,
+    isProtectedTranslationLine,
     runTranslatorPipeline,
     stripTranslatorReasoning,
     translateProtectingLines,
@@ -373,35 +374,81 @@ export async function runTranslator(
     }
     // Exclude Chain-of-Thought: the reasoning blocks leave the whole text before it is cut
     // into lines (a block may span several), and the chunks go out as prepared, not stripped again.
-    // A chunk's failure (alerted by `translateLLM`) returns the text as it was given, not the
-    // stripped text.
+    // A failure with that option enabled returns the original, unstripped text.
     const excludeThoughts = llm && arg.preset.excludeThoughts === true;
     const source = excludeThoughts ? stripTranslatorReasoning(text) : text;
     const failure = exarg?.failure ?? { failed: false };
-    const chunkArg = excludeThoughts ? { ...arg, inputPrepared: true, failure } : arg;
-    // The server's rule (`translateProtectingLines`): the lines between two protected lines go out as
-    // one chunk joined with `\n`. A failure stops at the chunk that failed.
+    const batchKey =
+        llm && source.includes("\n")
+            ? llmCacheKeyPrefix(llmTranslationContext({ ...arg, to: arg.to || "en" }), true) + text
+            : undefined;
+    if (batchKey) {
+        const cached = await readLLMCacheEntry(batchKey);
+        arg.signal?.throwIfAborted();
+        if (cached !== null) return cached;
+    }
+
+    const translateLines = llm ? translateProtectingLines : translateUnbatchedLines;
     const stopped = Symbol("stopped");
+    let batched = false;
     try {
-        return await translateProtectingLines(source, async (chunk) => {
-            const result = await translateMain(chunk, chunkArg);
+        const translated = await translateLines(source, async (chunk) => {
+            // A blank line separates individual chunks. Only an assembled LLM batch contains one.
+            const batch = llm && chunk.includes("\n\n");
+            batched ||= batch;
+            const chunkFailure = { failed: false };
+            const result = await translateMain(chunk, {
+                ...arg,
+                inputPrepared: excludeThoughts,
+                failure: chunkFailure,
+                batch,
+            });
             arg.signal?.throwIfAborted();
-            if (failure.failed) {
-                throw stopped;
+            if (chunkFailure.failed) {
+                failure.failed = true;
+                if (batched || excludeThoughts) throw stopped;
             }
-            if (result.startsWith("ERR::")) {
+            if (!batch && result.startsWith("ERR::")) {
                 failure.failed = true;
                 alertError(result);
                 throw stopped;
             }
             return result;
         });
+        arg.signal?.throwIfAborted();
+        // Cache the reconstructed text after frame validation or successful individual fallback.
+        if (batched && batchKey && !failure.failed) await writeLLMCacheEntry(batchKey, translated);
+        return translated;
     } catch (error) {
         if (error === stopped) {
             return text;
         }
         throw error;
     }
+}
+
+/** Non-LLM providers use the same protected-line layout without the LLM framing protocol. */
+async function translateUnbatchedLines(
+    text: string,
+    translateChunk: (chunk: string) => Promise<string>,
+): Promise<string> {
+    const parts: string[] = [];
+    let chunk = "";
+    const finishChunk = async () => {
+        const trimmed = chunk.trim();
+        parts.push(trimmed ? (await translateChunk(trimmed)).trim() : chunk);
+        chunk = "";
+    };
+    for (const line of text.split("\n")) {
+        if (isProtectedTranslationLine(line)) {
+            await finishChunk();
+            parts.push(line);
+        } else {
+            chunk += chunk.length === 0 ? line : `\n${line}`;
+        }
+    }
+    await finishChunk();
+    return parts.join("\n").trim();
 }
 
 const TRANSLATION_PROVIDER_DEADLINE_MS = 60_000;
@@ -450,6 +497,7 @@ async function translateMain(
         inputPrepared?: boolean;
         /** Set when the LLM translator failed (it alerted and returned the text). */
         failure?: { failed: boolean };
+        batch?: boolean;
     },
 ) {
     arg.signal?.throwIfAborted();
@@ -472,6 +520,8 @@ async function translateMain(
             false,
             arg.failure,
             arg.signal,
+            undefined,
+            arg.batch,
         );
     }
     if (provider.translatorType === "deepl") {
@@ -993,13 +1043,14 @@ function chatlessRequestIds(): ChatContextIds {
  * The `LLMTranslateCache` key prefix of a context: a hash of the pipeline signature, the languages,
  * the note, and Send Text As-Is and Exclude Chain-of-Thought each when it is on (so the keys of a
  * preset without them are those from before the two options), plus `inputPrepared` for a text the
- * caller stripped. Captured request ids are not part of this signature.
+ * caller stripped. Reconstructed protected-line batches have their own signature. Captured request
+ * ids are not part of this signature.
  * Entries are distinguished by these hashed execution inputs; preset and step ids or names alone
  * do not separate them (`translatorPipelineSignature` in `shared/translation/pipeline.ts`).
  * The key's text is the caller's, before any reasoning strip. Entries from before the pipeline,
  * keyed by the bare source, are never read again.
  */
-function llmCacheKeyPrefix(context: LLMTranslationContext): string {
+function llmCacheKeyPrefix(context: LLMTranslationContext, protectedBatch = false): string {
     const signature = JSON.stringify({
         pipeline: translatorPipelineSignature(context.steps),
         to: context.to,
@@ -1010,6 +1061,7 @@ function llmCacheKeyPrefix(context: LLMTranslationContext): string {
         // A prepared text (already stripped) is sent as it is, so it never shares an entry with the
         // same raw text, which would be stripped first (the strip is not idempotent).
         ...(context.excludeThoughts && !context.stripInput ? { inputPrepared: true } : {}),
+        ...(protectedBatch ? { protectedBatch: true } : {}),
     });
     return `llm:${translationSourceHash(signature)}:`;
 }
@@ -1131,7 +1183,8 @@ function translateRenderedLLM(
  * marks `failure` and returns the caller's original text. An observed abort rejects without that
  * alert; the final cache write has no subsequent signal check, so an abort during it can still resolve.
  * Rendered producers optionally claim publication after a cache miss (regeneration immediately),
- * then check that generation synchronously before either cache write.
+ * then check that generation synchronously before either cache write. A framed batch leaves caching
+ * to its caller and propagates blank output so the line pipeline can fall back to individual chunks.
  */
 async function translateLLM(
     text: string,
@@ -1141,10 +1194,11 @@ async function translateLLM(
     failure?: { failed: boolean },
     signal?: AbortSignal,
     claim?: () => () => boolean,
+    batch = false,
 ): Promise<string> {
     signal?.throwIfAborted();
     const cacheKey = llmCacheKeyPrefix(context) + text;
-    if (!regenerate) {
+    if (!regenerate && !batch) {
         const cacheMatch = await readLLMCacheEntry(cacheKey);
         signal?.throwIfAborted();
         if (cacheMatch !== null) {
@@ -1220,13 +1274,15 @@ async function translateLLM(
         }
     } catch (error) {
         signal?.throwIfAborted();
+        // A blank batch is invalid framing. The line pipeline retries its chunks individually.
+        if (batch && error instanceof EmptyTranslationError) throw error;
         alertError(error instanceof Error ? error.message : String(error));
         if (failure) {
             failure.failed = true;
         }
         return text;
     }
-    if (!isNewest || isNewest()) await writeLLMCacheEntry(cacheKey, result);
+    if (!batch && (!isNewest || isNewest())) await writeLLMCacheEntry(cacheKey, result);
     return result;
 }
 

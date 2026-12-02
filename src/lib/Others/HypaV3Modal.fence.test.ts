@@ -34,10 +34,9 @@ vi.mock("src/ts/alert", async () =>
 vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: mocks.authFetch }),
 );
-vi.mock("src/ts/storage/resourceSync.svelte", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("src/ts/storage/resourceSync.svelte")>()),
-    flushResources: mocks.flushResources,
-}));
+vi.mock("src/ts/storage/resourceSync.svelte", async () =>
+    (await import("src/ts/tests/bootMocks")).createBootMock("resourceSync", { flushResources: mocks.flushResources }),
+);
 vi.mock("src/ts/process/modules", () => ({
     moduleUpdate: vi.fn(),
     getModules: vi.fn(() => []),

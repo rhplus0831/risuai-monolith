@@ -32,10 +32,20 @@
 
 <script lang="ts">
     import { registerAlertLayer } from "src/ts/alertQueue";
-    import { findChat, isChatGenerating, loadChats, pinChats, setChatMeta } from "src/ts/storage/chatStore.svelte";
+    import {
+        activeChatList,
+        chatInstallVersion,
+        chatWindow,
+        findChat,
+        isChatGenerating,
+        loadChats,
+        pinChats,
+        setChatMeta,
+    } from "src/ts/storage/chatStore.svelte";
     import { memoryEditorWriteFence } from "src/ts/storage/chatFieldDraft.svelte";
+    import { greetingText } from "../../../shared/greetings.ts";
     import { onDestroy, untrack } from "svelte";
-    import { selectedCharacter, characterList } from "src/ts/storage/characterStore.svelte";
+    import { selectedCharacter, characterList, findCharacter } from "src/ts/storage/characterStore.svelte";
     import { alertRequestLogs, type alertData } from "../../ts/alert";
     import { jobDebugInfo } from "../../ts/diagnostics/jobDebugInfo";
 
@@ -57,7 +67,6 @@
     import { tokenize } from "src/ts/tokenizer";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
-    import { activeChatList, chatInstallVersion } from "src/ts/storage/chatStore.svelte";
     import { getChatBranches } from "src/ts/gui/branches";
     import { type Chat } from "src/ts/storage/database.svelte";
     import { translateStackTrace } from "../../ts/sourcemap";
@@ -242,41 +251,38 @@
         }
     });
 
-    /**
-     * The character whose chats the branch view shows: its chats are pinned while the view is open
-     * (pinned before they load) and the view renders once they are loaded.
-     */
-    let branchCharacter: string | null = $state(null);
-    $effect(() => {
-        if ($alertStore.type !== "branches") {
-            return;
-        }
-        const chaId = $alertStore.chaId;
-        if (chaId === undefined) {
-            return;
-        }
-        const release = pinChats(chaId);
-        let open = true;
-        // Untracked: the effect follows the alert only (the branches below follow the chats).
-        untrack(() => loadChats(chaId))
-            .then(() => {
-                if (open) {
-                    branchCharacter = chaId;
-                }
-            })
-            .catch((error) => console.error(error));
-        return () => {
-            open = false;
-            release();
-            branchCharacter = null;
-        };
+    const branchCharacter = $derived($alertStore.type === "branches" ? ($alertStore.chaId ?? null) : null);
+    const branchEntries = $derived(branchCharacter === null ? [] : activeChatList(branchCharacter));
+    const branchesReady = $derived.by(() => {
+        const chaId = branchCharacter;
+        if (chaId === null) return false;
+        return branchEntries.every(({ id }) => {
+            const ref = { chaId, chatId: id };
+            const window = chatWindow(ref);
+            return !!findChat(ref) && !window?.hasOlder && !window?.hasNewer;
+        });
     });
-    // Stored installs change this token; streaming text never does.
+
+    $effect(() => {
+        if (branchCharacter !== null) return pinChats(branchCharacter);
+    });
+    $effect(() => {
+        const chaId = branchCharacter;
+        if (chaId !== null && !branchesReady) {
+            untrack(() => void loadChats(chaId, true).catch(console.error));
+        }
+    });
+
     const branches = $derived.by(() => {
-        if (branchCharacter === null) return [];
-        for (const entry of activeChatList(branchCharacter))
-            chatInstallVersion({ chaId: branchCharacter, chatId: entry.id });
-        return untrack(() => getChatBranches(branchCharacter));
+        const chaId = branchCharacter;
+        if (chaId === null || !branchesReady) return [];
+        // Follow greeting edits and stored installs without rebuilding the tree on every stream chunk.
+        const character = findCharacter(chaId);
+        for (const { id, fmIndex } of branchEntries) {
+            chatInstallVersion({ chaId, chatId: id });
+            if (character) greetingText(character, fmIndex);
+        }
+        return untrack(() => getChatBranches(chaId));
     });
 
     /** The text of a branch node: the message at its depth in the chat it was first seen in. */

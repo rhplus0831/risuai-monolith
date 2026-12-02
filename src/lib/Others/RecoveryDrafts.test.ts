@@ -2,6 +2,7 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
+import { textHash } from "../../../shared/textHash.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import type { DraftEntry, DraftInput, DraftJournal, RecordLayerValues } from "src/ts/storage/draftJournal";
 import { createFakeLockManager } from "src/ts/storage/tests/fakeLockManager";
@@ -865,6 +866,13 @@ describe("recovery drafts", () => {
         "retains an Apply edit reported missing by the server when filing is %s",
         async (filing) => {
             const op = { op: "setText", id: "b", text: "Keep the lost edit" } satisfies ChatOp;
+            const guarded = {
+                ...op,
+                expectBaseHash: textHash("B"),
+                expectBaseLength: 1,
+                expectCandidateId: null,
+                expectCandidatesRevision: 0,
+            };
             const entry = await put(chatInput([op]));
             const baseRevision = h.fake.chat("c", "k")!.revision;
             await h.chat.ensureChatLoaded(refK);
@@ -885,13 +893,13 @@ describe("recovery drafts", () => {
             const applying = recovery.applyRecoveryDraft(entry);
             if (filing === "written") {
                 expect(await applying).toEqual({ skipped: ["setText: b"], kept: true });
-                await remainder(entry, [op], "k", baseRevision);
+                await remainder(entry, [guarded], "k", baseRevision);
             } else {
                 await expect(applying).rejects.toThrow(language.recoveryDrafts.appliedNotRemoved);
                 expect(await journal.listDrafts()).toMatchObject([{ id: entry.id, layers: entry.layers }]);
                 expect(drafts.recoveryDrafts.entries).toMatchObject([{ id: entry.id, layers: entry.layers }]);
             }
-            expect(chatGroups()).toMatchObject([{ ops: [op] }]);
+            expect(chatGroups()).toMatchObject([{ ops: [guarded] }]);
             expect(ack).toHaveBeenCalledWith(
                 expect.anything(),
                 [expect.objectContaining({ targets: ["missing"] })],

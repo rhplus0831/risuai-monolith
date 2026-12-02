@@ -730,7 +730,7 @@ describe("handoff lifecycles", () => {
         await ready;
         const viewer = follows().at(-1)!;
         expect(viewer).not.toBe(worker);
-        expect(viewer.options).toEqual({ initiallyViewing: true });
+        expect(viewer.options).toEqual({ initiallyViewing: true, chatRevision: "e:1:1" });
         viewer.end(null);
 
         expect(await end).toBe("lost");
@@ -803,7 +803,7 @@ describe("handoff lifecycles", () => {
         await ready;
         const owner = follows().at(-1)!;
         expect(owner).not.toBe(viewer);
-        expect(owner.options).toEqual({ ticket: "take-back-ticket", initiallyViewing: true });
+        expect(owner.options).toEqual({ ticket: "take-back-ticket", initiallyViewing: true, chatRevision: "e:1:1" });
         owner.onEvent(role("self"));
         expect([...get(commands.viewingJobs)]).toEqual([]);
         owner.onEvent(role("other"));
@@ -874,13 +874,13 @@ describe("handoff lifecycles", () => {
             await ready;
             const claim = follows().at(-1)!;
             expect(claim).not.toBe(viewer);
-            expect(claim.options).toEqual({ ticket: "expired", initiallyViewing: true });
+            expect(claim.options).toEqual({ ticket: "expired", initiallyViewing: true, chatRevision: "e:1:1" });
             if (pending) claim.onEvent(role("other", { pending: true }));
             ready = attached();
             claim.end(null);
             await ready;
             const resumed = follows().at(-1)!;
-            expect(resumed.options).toEqual({ initiallyViewing: true });
+            expect(resumed.options).toEqual({ initiallyViewing: true, chatRevision: "e:1:1" });
             resumed.onEvent(other);
             expect(commands.followJobToEnd(jobId, ref)).toBe(end);
             ready = attached();
@@ -954,7 +954,7 @@ describe("handoff lifecycles", () => {
         const boot = commands.resumeServerJobs();
         await ready;
         const socket = follows()[0];
-        expect(socket.options).toEqual({ initiallyViewing: true });
+        expect(socket.options).toEqual({ initiallyViewing: true, chatRevision: "e:1:1" });
         const { handoffWork } = await import("../network/handoff");
         socket.onEvent(role("other", { pending: true }));
         expect(get(handoffWork).get("j")?.phase).toBe("pending");

@@ -25,6 +25,7 @@ import * as popupEditorMode from "src/ts/gui/popupEditorMode";
 import * as serverAuth from "src/ts/storage/serverAuth";
 import * as diagnostics from "src/ts/diagnostics/collector";
 import { chatCheckpointsDialog } from "src/ts/checkpoints/chatCheckpoints.svelte";
+import { cancelMessageJump, pendingMessageJump } from "src/ts/messageSearch.svelte";
 import { runServerButton, runServerJob, runServerManualTrigger } from "src/ts/process/serverCommands";
 import { characterList, updateCharacter } from "src/ts/storage/characterStore.svelte";
 import {
@@ -55,7 +56,6 @@ import {
     popUpEditorStore,
     popupStore,
     ReloadChatPointer,
-    ScrollToMessageStore,
 } from "src/ts/stores.svelte";
 import { translateHTML } from "src/ts/translator/translator";
 import BookmarkList from "../Others/BookmarkList.svelte";
@@ -1194,7 +1194,7 @@ describe("bookmark list interactions", () => {
         expect([...bodyReads.values()]).toEqual([0, 0, 0]);
 
         // Bookmarking specific messages in reverse order (with a missing id) reads only bookmarked bodies
-        // and preserves bookmark-list order and original jump indexes.
+        // and preserves bookmark-list order.
         setChatMeta(ref, { bookmarks: ["missing-id", "third", "message"] });
         flushSync();
         expect(bodyReads.get("second")).toBe(0);
@@ -1218,9 +1218,10 @@ describe("bookmark list interactions", () => {
         flushSync();
         expect(element.querySelector("span.grow")?.textContent).toBe("Updated bookmarked chunk...");
 
-        // Jumping to a bookmarked row uses its original chat message index (2, not 0).
-        ScrollToMessageStore.value = -1;
+        // The bookmark targets its message by id in the selected chat.
         click(element, `button[title="${language.goToChat}"]`);
-        expect(ScrollToMessageStore.value).toBe(2);
+        const jump = pendingMessageJump();
+        expect(jump).toMatchObject({ ref, messageId: "third", state: "pending" });
+        cancelMessageJump(jump!.token);
     });
 });

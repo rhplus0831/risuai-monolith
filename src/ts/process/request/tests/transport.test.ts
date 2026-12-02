@@ -1162,7 +1162,9 @@ describe("the callbacks", () => {
         );
         const sent = answers();
         expect(sent.every((entry) => entry.path === "/api/llm/request/req-1/answer")).toBe(true);
-        expect(sent.map((entry) => entry.body)).toEqual([
+        // CBS can await chat hydration while the tool callback completes independently.
+        const bodies = sent.map((entry) => entry.body).sort((a, b) => a.callbackId.localeCompare(b.callbackId));
+        expect(bodies).toEqual([
             { clientId: "tab-1", callbackId: "cb-1", outcome: "failed", error: "bad macro" },
             { clientId: "tab-1", callbackId: "cb-2", outcome: "answered", value: "parsed:{{char}}" },
             { clientId: "tab-1", callbackId: "cb-2", outcome: "answered", value: "parsed:{{char}}" },

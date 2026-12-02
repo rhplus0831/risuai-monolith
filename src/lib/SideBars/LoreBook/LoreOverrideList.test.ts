@@ -27,9 +27,12 @@ import {
     acceptRemoteChat,
     assembleChats,
     findChat,
+    forgetCharacter,
+    seedChats,
     selectChat,
     setChatMeta,
     setChatWorkListener,
+    takeChatWork,
 } from "src/ts/storage/chatStore.svelte";
 import { setCharacterWriteListener } from "src/ts/storage/records.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
@@ -750,7 +753,14 @@ it("moves an on orphan atomically with a fresh id, unchanged mode and no folder;
     const off = { entry: entry("Lost off", { id: "lost-off" }), off: true };
     const survivor = entry("Survivor", { id: "survivor" });
     const local = entry("Existing local", { id: "local" });
+    // Start with a persisted chat and an empty queue before inspecting the move's save group.
+    forgetCharacter(ref.chaId);
     install({ globalLore: [survivor], overrides: [movable, off], localLore: [local] });
+    const revision = "e:1:1";
+    seedChats(
+        [ref, other].map(({ chaId, chatId }) => ({ characterId: chaId, id: chatId, revision })),
+        [{ characterId: ref.chaId, ids: [ref.chatId, other.chatId], revision }],
+    );
     render();
     const orphanRow = (name: string) =>
         [...target.querySelectorAll("p")].find((element) => element.textContent?.trim() === name)!.parentElement!;
@@ -775,16 +785,27 @@ it("moves an on orphan atomically with a fresh id, unchanged mode and no folder;
     const { folder: _folder, ...expected } = movable.entry;
     expect(moved).toEqual({ ...expected, id: moved.id });
     expect(moved).not.toHaveProperty("folder");
-    expect(writes).toEqual([{ localLore: [local, { ...expected, id: moved.id }], loreOverrides: [off] }]);
+    const localLore = [local, { ...expected, id: moved.id }];
+    const afterMove = { localLore, loreOverrides: [off] };
+    expect(copy({ localLore: stored().localLore, loreOverrides: stored().loreOverrides })).toEqual(afterMove);
+    expect(writes).toEqual([afterMove, afterMove]);
+    const { groups } = takeChatWork(new Set());
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ characterId: ref.chaId, chatId: ref.chatId, baseRevision: revision });
+    expect(groups[0].ops).toEqual([
+        { op: "patchLore", field: "localLore", order: [local.id, moved.id], set: { [moved.id!]: moved } },
+        { op: "patchLore", field: "loreOverrides", order: [off.entry.id], remove: [movable.entry.id] },
+    ]);
 
     click(button(strings.delete, orphanRow("Lost off")));
     await settle();
     expect(alertConfirm).toHaveBeenCalledWith(strings.deleteConfirm);
     expect(stored().loreOverrides).toEqual([]);
-    expect(stored().localLore).toEqual(writes[0].localLore);
-    expect(writes).toHaveLength(2);
+    expect(stored().localLore).toEqual(localLore);
+    expect(writes).toEqual([afterMove, afterMove, { localLore, loreOverrides: [] }]);
     expect(originals()).toEqual([survivor]);
     expect(characterWrites).not.toHaveBeenCalled();
+    forgetCharacter(ref.chaId);
 });
 
 it("opens the collapsed section for orphans on chat selection and when an original is deleted", () => {

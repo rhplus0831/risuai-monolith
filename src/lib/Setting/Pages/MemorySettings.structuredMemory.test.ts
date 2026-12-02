@@ -272,10 +272,10 @@ it("edits only consumed settings in the Structured Memory section and shares the
 });
 
 it.each([
-    ["omitUserMessages", "omit-user-messages", "omitUserMessagesHelp"],
-    ["volatileBeforeLastUser", "volatile-before-last-user", "volatileBeforeLastUserHelp"],
-    ["chapterAuto", "chapter-auto", "chapterAutoHelp"],
-] as const)("writes %s only in the selected preset when its checkbox is toggled", (key, attribute, help) => {
+    ["omitUserMessages", "omit-user-messages", "omitUserMessagesHelp", false],
+    ["volatileBeforeLastUser", "volatile-before-last-user", "volatileBeforeLastUserHelp", true],
+    ["chapterAuto", "chapter-auto", "chapterAutoHelp", false],
+] as const)("writes %s only in the selected preset when its checkbox is toggled", (key, attribute, help, initial) => {
     settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
     change(selectWith("first"), "second");
@@ -283,12 +283,12 @@ it.each([
     expect(wrapper?.textContent).toContain(text[key]);
     expect(target.querySelector(`[data-structured-memory-${attribute}-help]`)?.textContent).toContain(text[help]);
     const checkbox = wrapper!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(checkbox.checked).toBe(false);
-    for (const expected of [true, false]) {
+    expect(checkbox.checked).toBe(initial);
+    for (const expected of [!initial, initial]) {
         checkbox.click();
         flushSync();
         expect(settings.hypaV3Presets.items.find(({ id }) => id === "second")!.settings.structured[key]).toBe(expected);
-        expect(settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured[key]).toBe(false);
+        expect(settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured[key]).toBe(initial);
     }
 });
 

@@ -69,6 +69,9 @@ vi.mock("src/ts/storage/characterStore.svelte", () => ({
     characterList: () => [{ chaId: "character", type: mocks.fixture!.characterType, name: "Mira" }],
     selectedCharacter: () => undefined,
 }));
+vi.mock("src/ts/storage/resourceSync.svelte", async () =>
+    (await import("src/ts/tests/bootMocks")).createBootMock("resourceSync"),
+);
 vi.mock("src/ts/toggles/chatToggles.svelte", () => ({
     chatToggleDefinitions: () => mocks.fixture!.definitionsText,
 }));

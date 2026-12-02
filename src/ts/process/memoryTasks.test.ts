@@ -888,7 +888,7 @@ describe("memory fences on digest-matched reconnects", () => {
             expect(fenced()).toBe(true);
             const held = chat.heldChatRevision(refK);
             const reads = () => fake.requests.filter((request) => request.path === "/api/resources/revisions").length;
-            expect(reads()).toBe(1);
+            expect(reads()).toBe(0); // The boot-seeded listing already matches the digest.
 
             // Hold the HTTP read's answer; the frame advertises a revision before the chat can adopt it.
             const issued = deferred<void>();
@@ -930,7 +930,7 @@ describe("memory fences on digest-matched reconnects", () => {
             await vi.advanceTimersByTimeAsync(1000);
             hello(FakeSocket.instances.at(-1)!, []); // The task's terminal was missed; its status has expired.
             await vi.advanceTimersByTimeAsync(0);
-            expect(reads()).toBe(1);
+            expect(reads()).toBe(0); // The advertised revisions still settle task fences without a listing read.
             expect(chat.heldChatRevision(refK)).toBe(held);
             if (operation === "updated") {
                 expect(fenced()).toBe(true);

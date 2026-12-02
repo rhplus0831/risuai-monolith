@@ -120,6 +120,20 @@ const twoSteps = () =>
     });
 const oneStep = () => createTranslatorPreset("One", { id: "one", prompt: "Other {{slot::content}}", maxResponse: 5 });
 
+const frameSegments = (...segments: string[]) =>
+    segments.map((segment, index) => `<<SEG_${index}>>\n${segment}\n<</SEG_${index}>>`).join("\n\n");
+
+const protectedBatchKey = (source: string, steps: ReturnType<typeof createTranslatorPreset>["steps"]) =>
+    `llm:${translationSourceHash(
+        JSON.stringify({
+            pipeline: translatorPipelineSignature(steps),
+            to: "ko",
+            from: "en",
+            translatorNote: "",
+            protectedBatch: true,
+        }),
+    )}:${source}`;
+
 /** The request's messages and size, in call order. */
 const requests = () =>
     request.requestChatData.mock.calls.map(([arg, mode]) => ({
@@ -167,6 +181,7 @@ const succeed = (...results: string[]) => {
 const sending = () => beginLocalSend({ chaId: "c", chatId: "k" })!;
 
 beforeEach(() => {
+    request.requestChatData.mockReset();
     store.clear();
     installFlatDatabase({
         characters: [],
@@ -374,6 +389,7 @@ describe("the LLM translation", () => {
 
     it("captures the translator note once per call across a character switch during the first chunk", async () => {
         selectCharactersWithNotes();
+        succeed("Malformed batch");
         let release!: () => void;
         const pending = new Promise<void>((resolve) => (release = resolve));
         let started!: () => void;
@@ -391,6 +407,11 @@ describe("the LLM translation", () => {
 
         await expect(translating).resolves.toBe("F1\n\nF2");
         expect(requests()).toEqual([
+            {
+                mode: "translate",
+                maxTokens: 5,
+                messages: [{ role: "system", content: `Translate ${frameSegments("first", "second")} (note formal)` }],
+            },
             {
                 mode: "translate",
                 maxTokens: 5,
@@ -671,6 +692,11 @@ describe("the preset per call", () => {
 
     it("reads the preset once per call: a preset deleted while the first chunk runs lets the second chunk finish with the captured steps, and the next call falls back to the global one", async () => {
         selectChatWith({ translatorPresetId: "one" });
+        const source = "first\n\nsecond";
+        const translated = "F1\n\nF2";
+        const [firstKey, secondKey] = ["first", "second"].map((text) => llmTranslationCacheKey(text));
+        const batchKey = protectedBatchKey(source, oneStep().steps);
+        succeed("Malformed batch");
         request.requestChatData.mockImplementationOnce(async () => {
             // The preset editor deletes the chat's preset (or another tab's update removes it) mid-run.
             const presets = settings.translatorPresets.items;
@@ -681,8 +707,13 @@ describe("the preset per call", () => {
             return { type: "success", result: "F1" };
         });
         succeed("F2");
-        await expect(runTranslator("first\n\nsecond", false, "ko", "en")).resolves.toBe("F1\n\nF2");
+        await expect(runTranslator(source, false, "ko", "en")).resolves.toBe(translated);
         expect(requests()).toEqual([
+            {
+                mode: "translate",
+                maxTokens: 5,
+                messages: [{ role: "system", content: `Other ${frameSegments("first", "second")}` }],
+            },
             { mode: "translate", maxTokens: 5, messages: [{ role: "system", content: "Other first" }] },
             { mode: "translate", maxTokens: 5, messages: [{ role: "system", content: "Other second" }] },
         ]);
@@ -695,7 +726,7 @@ describe("the preset per call", () => {
         // The next call is independent: the global preset's two steps.
         succeed("D", "FALLBACK");
         await expect(runTranslator("first", false, "ko", "en")).resolves.toBe("FALLBACK");
-        expect(requests().slice(2)).toEqual([
+        expect(requests().slice(3)).toEqual([
             {
                 mode: "translate",
                 maxTokens: 11,
@@ -704,7 +735,12 @@ describe("the preset per call", () => {
             { mode: "translate", maxTokens: 22, messages: [{ role: "system", content: "Polish D (draft D; note )" }] },
         ]);
         // The deleted preset's entries stay in the cache under their own key, unread by the current context.
-        expect(Object.keys(await exportLLMCacheAsJSON())).toHaveLength(3);
+        expect(await exportLLMCacheAsJSON()).toEqual({
+            [firstKey]: "F1",
+            [secondKey]: "F2",
+            [batchKey]: translated,
+            [llmTranslationCacheKey("first")]: "FALLBACK",
+        });
         expect(await getLLMCache("second")).toBeNull();
     });
 });
@@ -752,7 +788,8 @@ describe("the request ids and the step's profile", () => {
     });
 
     it("captures the ids once per call: a selection switch during the first step moves neither the later steps nor the later chunks", async () => {
-        // The two-step global preset; the text has two chunks (a blank line between them).
+        // Reject the batch framing so both chunks are requested individually across the switch.
+        succeed("Batch draft", "Malformed batch");
         request.requestChatData.mockImplementationOnce(async () => {
             // The user opens another chat (or picks other presets) while the first request runs.
             selectPair(IDS_2);
@@ -761,12 +798,14 @@ describe("the request ids and the step's profile", () => {
         succeed("F1", "D2", "F2");
         await expect(runTranslator("first\n\nsecond", false, "ko", "en")).resolves.toBe("F1\n\nF2");
         expect(requests().map((entry) => entry.messages[0].content)).toEqual([
+            `Draft ${frameSegments("first", "second")} into ko from en`,
+            "Polish Batch draft (draft Batch draft; note )",
             "Draft first into ko from en",
             "Polish D1 (draft D1; note )",
             "Draft second into ko from en",
             "Polish D2 (draft D2; note )",
         ]);
-        expect(routing().map((entry) => entry.requestIds)).toEqual([IDS_1, IDS_1, IDS_1, IDS_1]);
+        expect(routing().map((entry) => entry.requestIds)).toEqual(Array(6).fill(IDS_1));
         for (const entry of routing()) {
             expect(entry.named).toBe(false);
         }
@@ -780,7 +819,7 @@ describe("the request ids and the step's profile", () => {
         await expect(translateHTML("Third", false, "", -1)).resolves.toBe("F3");
         expect(
             routing()
-                .slice(4)
+                .slice(6)
                 .map((entry) => entry.requestIds),
         ).toEqual([IDS_1, IDS_1]);
         // The next call starts from the switched selection.
@@ -788,9 +827,51 @@ describe("the request ids and the step's profile", () => {
         await runTranslator("Fourth", false, "ko", "en");
         expect(
             routing()
-                .slice(6)
+                .slice(8)
                 .map((entry) => entry.requestIds),
         ).toEqual([IDS_2, IDS_2]);
+    });
+});
+
+describe("protected-line LLM batches", () => {
+    const source = "first\n\nsecond";
+    const translated = "First\n\nSecond";
+    const batchPrompt = `Other ${frameSegments("first", "second")}`;
+    const contents = () => requests().map((entry) => entry.messages[0].content);
+
+    beforeEach(() => {
+        settings.translatorPresets.selectedId = "one";
+    });
+
+    it("falls back to individual chunks after a blank batch reply", async () => {
+        succeed(" \n ", "First", "Second");
+        await expect(runTranslator(source, false, "ko", "en")).resolves.toBe(translated);
+        expect(contents()).toEqual([batchPrompt, "Other first", "Other second"]);
+        expect(alerts.alertError).not.toHaveBeenCalled();
+    });
+
+    it("alerts once and returns the original text without caching a failed batch", async () => {
+        const original = `  ${source}  \n`;
+        request.requestChatData.mockResolvedValueOnce({ type: "fail", result: "batch provider down" });
+        await expect(runTranslator(original, false, "ko", "en")).resolves.toBe(original);
+        expect(contents()).toEqual([batchPrompt]);
+        expect(alerts.alertError).toHaveBeenCalledExactlyOnceWith("batch provider down");
+        expect(store.size).toBe(0);
+    });
+
+    it("caches the reconstructed text separately and serves it without another request", async () => {
+        const rawKey = llmTranslationCacheKey(source);
+        const batchKey = protectedBatchKey(source, oneStep().steps);
+        store.set(rawKey, "Rendered translation");
+        succeed(frameSegments("First", "Second"));
+        await expect(runTranslator(source, false, "ko", "en")).resolves.toBe(translated);
+        expect(contents()).toEqual([batchPrompt]);
+        expect(Object.fromEntries(store)).toEqual({ [rawKey]: "Rendered translation", [batchKey]: translated });
+
+        request.requestChatData.mockClear();
+        await expect(runTranslator(source, false, "ko", "en")).resolves.toBe(translated);
+        expect(request.requestChatData).not.toHaveBeenCalled();
+        expect(alerts.alertError).not.toHaveBeenCalled();
     });
 });
 
@@ -865,10 +946,11 @@ describe("Send Text As-Is", () => {
         expect(alerts.alertError).toHaveBeenCalledWith("provider down");
         expect(await getLLMCache("Other")).toBeNull();
 
-        // Off: the same text goes part by part as before, the <risu-style> block as a placeholder
-        // restored in the reply, each part trimmed, the parts joined around the kept lines.
+        // Off: the text is framed as a batch, with the style placeholder restored and the
+        // translated segments trimmed and joined around the kept lines.
         turnOff();
-        succeed("D1", ' <style-data style-index="0"></style-data> 첫째 ', "D2", "둘째");
+        const draft = frameSegments("D1", "D2");
+        succeed(draft, frameSegments(' <style-data style-index="0"></style-data> 첫째 ', " 둘째 "));
         await expect(runTranslator(SOURCE, false, "ko", "en")).resolves.toBe(
             "<risu-style>.a{color:red}</risu-style> 첫째\n\n\n{{img::x}}\n둘째",
         );
@@ -877,10 +959,8 @@ describe("Send Text As-Is", () => {
                 .slice(3)
                 .map((entry) => entry.messages[0].content),
         ).toEqual([
-            'Draft first <style-data style-index="0"></style-data> into ko from en',
-            "Polish D1 (draft D1; note )",
-            "Draft second into ko from en",
-            "Polish D2 (draft D2; note )",
+            `Draft ${frameSegments('first <style-data style-index="0"></style-data>', "second")} into ko from en`,
+            `Polish ${draft} (draft ${draft}; note )`,
         ]);
     });
 
@@ -917,28 +997,32 @@ describe("Send Text As-Is", () => {
         turnOn();
         expect(await getLLMCache(SOURCE)).toBe(" raw ");
 
-        // The other direction: turned on during an off call's first part, the second part still runs
-        // off (the captured copy), and both parts are written under the off-mode keys.
+        // Turned on during the first fallback chunk, the later chunk and the reconstructed
+        // result still use the captured off-mode keys.
         turnOff();
-        const offKey = (text: string) => llmTranslationCacheKey(text);
-        const [keyA, keyB] = [offKey("a"), offKey("b")];
+        const [keyA, keyB] = ["a", "b"].map((text) => llmTranslationCacheKey(text));
+        const source = "a\n\nb";
+        const batchKey = protectedBatchKey(source, twoSteps().steps);
+        succeed("Batch draft", "Malformed batch");
         request.requestChatData.mockImplementationOnce(async () => {
             turnOn();
             return { type: "success", result: "DA" };
         });
         succeed("A", "DB", "B");
-        await expect(runTranslator("a\n\nb", false, "ko", "en")).resolves.toBe("A\n\nB");
+        await expect(runTranslator(source, false, "ko", "en")).resolves.toBe("A\n\nB");
         expect(
             requests()
                 .slice(2)
                 .map((entry) => entry.messages[0].content),
         ).toEqual([
+            `Draft ${frameSegments("a", "b")} into ko from en`,
+            "Polish Batch draft (draft Batch draft; note )",
             "Draft a into ko from en",
             "Polish DA (draft DA; note )",
             "Draft b into ko from en",
             "Polish DB (draft DB; note )",
         ]);
-        expect(await exportLLMCacheAsJSON()).toEqual({ [on]: " raw ", [keyA]: "A", [keyB]: "B" });
+        expect(await exportLLMCacheAsJSON()).toEqual({ [on]: " raw ", [keyA]: "A", [keyB]: "B", [batchKey]: "A\n\nB" });
         expect(await getLLMCache("b")).toBeNull();
         turnOff();
         expect(await getLLMCache("b")).toBe("B");
@@ -1042,6 +1126,7 @@ describe("Exclude Chain-of-Thought", () => {
         )}:${text}`;
     const ON = { excludeThoughts: true } as const;
     const PREPARED = { excludeThoughts: true, inputPrepared: true } as const;
+    const BATCH = { protectedBatch: true } as const;
     const contents = () => requests().map((entry) => entry.messages[0].content);
 
     beforeEach(() => {
@@ -1142,20 +1227,25 @@ describe("Exclude Chain-of-Thought", () => {
         expect(Object.keys(await exportLLMCacheAsJSON())).toHaveLength(3);
     });
 
-    it("without Send Text As-Is strips the whole text before the line cut (a block spanning blank and asset lines leaves whole), joins adjacent lines with a newline, and keys each chunk of the stripped text as prepared", async () => {
+    it("strips reasoning before framing protected-line chunks and caches individual fallback chunks as prepared", async () => {
         const text = "intro\n<Thoughts>\nline a\n\n{{img::x}}\nline b\n</Thoughts>\nfirst\nsecond\n\n{{img::y}}\nthird";
-        succeed("I", "FS", "T");
-        await expect(runTranslator(text, false, "ko", "en")).resolves.toBe("I\n\nFS\n\n\n{{img::y}}\nT");
-        // Adjacent lines go out as one chunk joined with a newline, as on the server.
-        expect(contents()).toEqual(["Other intro", "Other first\nsecond", "Other third"]);
+        const translated = "I\n\nFS\n\n\n{{img::y}}\nT";
+        succeed("Malformed batch", "I", "FS", "T");
+        await expect(runTranslator(text, false, "ko", "en")).resolves.toBe(translated);
+        expect(contents()).toEqual([
+            `Other ${frameSegments("intro", "first\nsecond", "third")}`,
+            "Other intro",
+            "Other first\nsecond",
+            "Other third",
+        ]);
         expect(await exportLLMCacheAsJSON()).toEqual({
             [keyOf(PREPARED, "intro")]: "I",
             [keyOf(PREPARED, "first\nsecond")]: "FS",
             [keyOf(PREPARED, "third")]: "T",
+            [keyOf({ ...ON, ...BATCH }, text)]: translated,
         });
-        // Served from those entries again; the raw path reads none of them.
-        await expect(runTranslator(text, false, "ko", "en")).resolves.toBe("I\n\nFS\n\n\n{{img::y}}\nT");
-        expect(request.requestChatData).toHaveBeenCalledTimes(3);
+        await expect(runTranslator(text, false, "ko", "en")).resolves.toBe(translated);
+        expect(request.requestChatData).toHaveBeenCalledTimes(4);
         expect(await getLLMCache("intro")).toBeNull();
         expect(await searchLLMCache("intro")).toEqual([]);
         expect(alerts.alertError).not.toHaveBeenCalled();
@@ -1181,18 +1271,20 @@ describe("Exclude Chain-of-Thought", () => {
 
     it("reports a chunk's failure to the protected runTranslator, which returns its whole text as given: the first chunk, a later one after an unchanged success, a later step; one alert, the failed chunk uncached", async () => {
         const text = "<think>r</think>Hello\n\nWorld";
+        const framed = frameSegments("Hello", "World");
         // The first chunk fails: the second is never sent.
+        succeed("Malformed batch");
         request.requestChatData.mockResolvedValueOnce({ type: "fail", result: "provider down" });
         await expect(runTranslator(text, false, "ko", "en")).resolves.toBe(text);
-        expect(request.requestChatData).toHaveBeenCalledTimes(1);
-        expect(alerts.alertError).toHaveBeenCalledTimes(1);
+        expect(contents()).toEqual([`Other ${framed}`, "Other Hello"]);
+        expect(alerts.alertError).toHaveBeenCalledExactlyOnceWith("provider down");
         expect(await exportLLMCacheAsJSON()).toEqual({});
 
         // A later chunk fails after a success whose reply equals its input (equality is not failure).
-        succeed("Hello");
+        succeed("Malformed batch", "Hello");
         request.requestChatData.mockResolvedValueOnce({ type: "fail", result: "second down" });
         await expect(runTranslator(text, false, "ko", "en")).resolves.toBe(text);
-        expect(contents().slice(1)).toEqual(["Other Hello", "Other World"]);
+        expect(contents().slice(2)).toEqual([`Other ${framed}`, "Other Hello", "Other World"]);
         expect(alerts.alertError).toHaveBeenCalledTimes(2);
         expect(alerts.alertError).toHaveBeenLastCalledWith("second down");
         expect(await exportLLMCacheAsJSON()).toEqual({ [keyOf(PREPARED, "Hello")]: "Hello" });
@@ -1200,21 +1292,30 @@ describe("Exclude Chain-of-Thought", () => {
         // A later step fails (the two-step preset): the first chunk's draft is not a translation.
         settings.translatorPresets.items[0].excludeThoughts = true;
         settings.translatorPresets.selectedId = "two";
-        succeed("D");
+        succeed("Batch draft", "Malformed batch", "D");
         request.requestChatData.mockResolvedValueOnce({ type: "fail", result: "polish down" });
         await expect(runTranslator(text, false, "ko", "en")).resolves.toBe(text);
-        expect(request.requestChatData).toHaveBeenCalledTimes(5);
+        expect(contents().slice(5)).toEqual([
+            `Draft ${framed} into ko from en`,
+            "Polish Batch draft (draft Batch draft; note )",
+            "Draft Hello into ko from en",
+            "Polish D (draft D; note )",
+        ]);
         expect(alerts.alertError).toHaveBeenCalledTimes(3);
-        expect(Object.keys(await exportLLMCacheAsJSON())).toHaveLength(1);
+        expect(alerts.alertError).toHaveBeenLastCalledWith("polish down");
+        expect(await exportLLMCacheAsJSON()).toEqual({ [keyOf(PREPARED, "Hello")]: "Hello" });
 
-        // Without the option a chunk's failure keeps the old behavior: the chunk's text joined in.
+        // An oversized chunk is sent individually. With the option off, a failed individual
+        // request keeps that chunk's source and the later chunk can still translate.
         settings.translatorPresets.selectedId = "one";
         setExclude(false);
+        const longChunk = "<think>r</think>" + "x".repeat(6001);
         request.requestChatData.mockResolvedValueOnce({ type: "fail", result: "old way" });
         succeed("W");
-        await expect(runTranslator(text, false, "ko", "en")).resolves.toBe("<think>r</think>Hello\n\nW");
-        expect(contents().slice(5)).toEqual(["Other <think>r</think>Hello", "Other World"]);
+        await expect(runTranslator(`${longChunk}\n\nWorld`, false, "ko", "en")).resolves.toBe(`${longChunk}\n\nW`);
+        expect(contents().slice(9)).toEqual([`Other ${longChunk}`, "Other World"]);
         expect(alerts.alertError).toHaveBeenCalledTimes(4);
+        expect(alerts.alertError).toHaveBeenLastCalledWith("old way");
     });
 
     it("returns an empty translation without a request for stripped input and treats the blank entry as a cache miss", async () => {
@@ -1257,31 +1358,43 @@ describe("Exclude Chain-of-Thought", () => {
     });
 
     it("captures the option when a call starts: flipped during the first chunk's request, the later chunks and the keys stay with the captured mode in both directions", async () => {
-        const onKeys = () => [keyOf(PREPARED, "first"), keyOf(PREPARED, "second")];
+        const onSource = "<think>a</think>first\n\n<think>b</think>second";
+        succeed("Malformed batch");
         request.requestChatData.mockImplementationOnce(async () => {
             setExclude(false);
             return { type: "success", result: "F" };
         });
         succeed("S");
-        await expect(runTranslator("<think>a</think>first\n\n<think>b</think>second", false, "ko", "en")).resolves.toBe(
-            "F\n\nS",
-        );
-        expect(contents()).toEqual(["Other first", "Other second"]);
-        expect(await exportLLMCacheAsJSON()).toEqual({ [onKeys()[0]]: "F", [onKeys()[1]]: "S" });
+        await expect(runTranslator(onSource, false, "ko", "en")).resolves.toBe("F\n\nS");
+        expect(contents()).toEqual([`Other ${frameSegments("first", "second")}`, "Other first", "Other second"]);
+        const onEntries = {
+            [keyOf(PREPARED, "first")]: "F",
+            [keyOf(PREPARED, "second")]: "S",
+            [keyOf({ ...ON, ...BATCH }, onSource)]: "F\n\nS",
+        };
+        expect(await exportLLMCacheAsJSON()).toEqual(onEntries);
         // Off now: the raw path reads none of them.
         expect(await getLLMCache("second")).toBeNull();
 
         // Turned on during an off call: the second chunk keeps its block and the off keys.
+        const offSource = "first\n\n<think>b</think>second";
+        succeed("Malformed batch");
         request.requestChatData.mockImplementationOnce(async () => {
             setExclude(true);
             return { type: "success", result: "F2" };
         });
         succeed("S2");
-        await expect(runTranslator("first\n\n<think>b</think>second", false, "ko", "en")).resolves.toBe("F2\n\nS2");
-        expect(contents().slice(2)).toEqual(["Other first", "Other <think>b</think>second"]);
-        expect(await exportLLMCacheAsJSON()).toMatchObject({
+        await expect(runTranslator(offSource, false, "ko", "en")).resolves.toBe("F2\n\nS2");
+        expect(contents().slice(3)).toEqual([
+            `Other ${frameSegments("first", "<think>b</think>second")}`,
+            "Other first",
+            "Other <think>b</think>second",
+        ]);
+        expect(await exportLLMCacheAsJSON()).toEqual({
+            ...onEntries,
             [keyOf({}, "first")]: "F2",
             [keyOf({}, "<think>b</think>second")]: "S2",
+            [keyOf(BATCH, offSource)]: "F2\n\nS2",
         });
         expect(await getLLMCache("<think>b</think>second")).toBeNull();
         setExclude(false);
