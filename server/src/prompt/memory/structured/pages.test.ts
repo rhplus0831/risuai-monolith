@@ -18,6 +18,7 @@ import {
     castSlice,
     MemoryPageToolRefusal,
     type PageChanges,
+    pageNamedInTexts,
     pageToolIds,
     parseMemoryPageTool,
     planPages,
@@ -64,6 +65,60 @@ it("names the same pages in the writer cast and retrieval after removing spaces 
         ["bird", "named"],
     ]);
     expect([...retrieval.found.keys()]).toEqual(castIds);
+});
+
+it("matches page titles and aliases at script-aware boundaries", () => {
+    const eve = { title: "Eve", aliases: [] };
+    const albert = { title: "Albert", aliases: ["Al"] };
+    const tower = { title: "Red Tower", aliases: [] };
+    const cases = [
+        { page: eve, text: "The evening ended.", named: false },
+        { page: eve, text: "Steve left.", named: false },
+        { page: albert, text: "They also left.", named: false },
+        { page: eve, text: "Hello, eVe, come in.", named: true },
+        { page: albert, text: "The visitor (aL) waved.", named: true },
+        { page: tower, text: "They reached the Red Tower.", named: true },
+        { page: tower, text: "They reached REDTOWER.", named: true },
+        { page: { title: "MaryAnn", aliases: [] }, text: "Mary Ann waved.", named: false },
+        { page: { title: "알", aliases: [] }, text: "알이 왔다.", named: true },
+        { page: { title: "이브", aliases: [] }, text: "이브에게 편지를 보냈다.", named: true },
+        { page: { title: "リン", aliases: [] }, text: "リンが来た。", named: true },
+        { page: { title: "王", aliases: [] }, text: "王先生來了。", named: true },
+    ];
+    for (const { page, text, named } of cases) {
+        expect.soft(pageNamedInTexts(page, [text]), `${page.title} in "${text}"`).toBe(named);
+    }
+});
+
+it("agrees on named pages in the writer cast and retrieval when ordinary words contain short names", async () => {
+    const pages = [
+        page("eve", { title: "Eve" }),
+        page("albert", { title: "Albert", aliases: ["Al"] }),
+        page("tower", { title: "Red Tower" }),
+        page("korean", { title: "이브" }),
+    ];
+    const data = "The evening ended. They also passed REDTOWER. 이브에게 편지를 보냈다.";
+    const settings = normalizeStructuredMemorySettings({});
+    const retrieval = await prepareRetrieval({
+        pages,
+        events: [],
+        threads: [],
+        entries: [{ messageId: "m", text: data, role: "char" }],
+        stage: [],
+        window: { start: 0, dropped: new Set() },
+        settings,
+        targets: settings.laneTargets,
+    });
+    expect({
+        cast: castSlice(pages, [{ data }]).map(({ id }) => id),
+        found: [...retrieval.found],
+    }).toEqual({
+        cast: ["tower", "korean"],
+        found: [
+            ["tower", "named"],
+            ["korean", "named"],
+        ],
+    });
 });
 
 it("lists only always pages, scene participants, and window names in the bounded analysis cast", () => {

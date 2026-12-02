@@ -1824,6 +1824,40 @@ it("keeps unknown relationship names, matches names at word edges only, and neve
     expect(line).not.toContain("- 카라는 적");
 });
 
+it("keeps a relationship line containing an ordinary word and filters actual off-cast names", async () => {
+    const h = harness();
+    const result = await retrieveLanes(
+        h.host,
+        input({
+            events: [],
+            settings: pageSettings(),
+            entries: [entry("query", "The evening ended.", "user")],
+            stage: ["Ada"],
+            pages: [
+                page("Ada", {
+                    type: "character",
+                    sections: [
+                        section(
+                            "relationships",
+                            [
+                                "- Keeps to an evening routine",
+                                "- (eVe) is a distant acquaintance",
+                                "- リンには礼儀正しい",
+                            ].join("\n"),
+                        ),
+                    ],
+                }),
+                page("Eve"),
+                page("リン"),
+            ],
+        }),
+    );
+    const line = items(result, "pages").find(({ id }) => id === "Ada")?.line;
+    expect(line).toContain("- Keeps to an evening routine");
+    expect(line).not.toContain("- (eVe) is a distant acquaintance");
+    expect(line).not.toContain("- リンには礼儀正しい");
+});
+
 it("sends a single relationship line whole even when it names an off-cast page", async () => {
     const h = harness();
     const result = await retrieveLanes(

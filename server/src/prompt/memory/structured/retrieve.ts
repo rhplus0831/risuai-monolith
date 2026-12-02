@@ -39,7 +39,7 @@ import {
     threadLine,
 } from "./card.ts";
 import { type ExcludedItem, itemKey, type Lane, type LaneCandidate, type RawWindow, type ReadEntry } from "./lanes.ts";
-import { pageNamedInTexts, sectionVectorText } from "./pages.ts";
+import { namesKey, pageNamedInTexts, sectionVectorText } from "./pages.ts";
 
 /**
  * What a send's lanes offer the card, from the records and the prompt's own entries.
@@ -794,25 +794,6 @@ export function recordVectorTexts(
 function relatedSections(page: MemoryPage): MemorySection[] {
     const sections = shownSections(page);
     return page.type === "character" ? sections.filter(({ heading }) => RELATED_SLOTS.has(heading)) : sections;
-}
-
-const WORD_CHAR = /[\p{L}\p{N}]/u;
-const CJK_CHAR = /[\p{sc=Hangul}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Han}]/u;
-/** Whether `char` continues a word of a script that separates words with spaces. */
-const joinsWord = (char: string | undefined) => char !== undefined && WORD_CHAR.test(char) && !CJK_CHAR.test(char);
-
-/**
- * Whether `text` names `key`, both lowercased and whitespace-collapsed: as a substring, but not inside a
- * longer word of a space-separated script ("eve" in "even"), while a particle after a Hangul, Kana, or
- * Han name still matches.
- */
-function namesKey(text: string, key: string): boolean {
-    for (let at = text.indexOf(key); at !== -1; at = text.indexOf(key, at + 1)) {
-        if (!joinsWord(text[at - 1]) && !joinsWord(text[at + key.length])) {
-            return true;
-        }
-    }
-    return false;
 }
 
 /** Relationship lines keep their text; only matching strips bullets, collapses whitespace, and ignores case. */

@@ -444,8 +444,10 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
   writer window or ceiling is available.
 - `readMemoryRecords` parses every live page whole each time it reads the records, including history that prompt
   selection never uses. The store has no page projection for the prompt.
-- Writer cast and read path share `pageNamedInTexts`, with no word-boundary rule: alias "Al" finds "also", an extra row,
-  never a wrong record. `fullWordMatching` is no fix: it splits on spaces, so multi-word titles and punctuation miss.
+- Writer cast and read path share `pageNamedInTexts` (`pages.ts`): CBS comments removed, then `namesKey` boundaries,
+  which `relationshipBody` shares. "Eve" skips "evening", a Hangul, Kana, or Han name keeps its particle ("알이"), and a
+  spaced name also matches space-free ("BLUEBIRD"), but "MaryAnn" misses "Mary Ann": add the spaced alias. Lore's
+  `fullWordMatching` is no substitute: it splits on spaces and loses particles and punctuation.
 - Coverage and Timeline hash cited messages on the main thread. A VM measurement recorded on 2026-11-02 puts the initial
   per-mount cost at about 230 ms for 14 MiB of cited messages. The `memoryMessageHasher` memo avoids hashing unchanged
   sources again. Streaming an uncited reply starts no source hash.

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
 import type { Message } from "../../../../../shared/database.ts";
-import { type LoreSearchScope, searchMatch } from "../../../../../shared/lore/activation.ts";
 import {
     CHARACTER_SECTION_SLOTS,
     MEMORY_CREATABLE_PAGE_TYPES,
@@ -36,7 +35,7 @@ import type { EditStamp } from "./edits.ts";
  * is in `patches.ts`.
  *
  * - Names: a name key is a name trimmed and lower-cased. A title and an alias match by whole key against
- *   a create, and by lore's plain-key matching against a window's messages for the cast.
+ *   a create, and at script-aware boundaries in a window's messages for the cast.
  * - Seeds: lore entries and group members tie names together, but only code reads them and they never
  *   stand in for a model's confidence. A lore entry matches on its name alone: an entry named "Rivals"
  *   and keyed `Alice,Bob` says nothing about Alice and Bob being one subject.
@@ -195,32 +194,49 @@ function pageNames({ title, aliases }: Pick<MemoryPage, "title" | "aliases">): s
     return [title, ...storedAliases].map(nameKey).filter((key) => key !== "");
 }
 
-/** Whether a page's title or aliases name it in `texts`, by lore's plain-key matching. */
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+const CJK_CHAR = /[\p{sc=Hangul}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Han}]/u;
+/** Whether `char` continues a word of a script that separates words with spaces. */
+const joinsWord = (char: string | undefined) => char !== undefined && WORD_CHAR.test(char) && !CJK_CHAR.test(char);
+
+/**
+ * Whether `text` names `key`, both lowercased and whitespace-collapsed: as a substring, but not inside a
+ * longer word of a space-separated script ("eve" in "even"), while a particle after a Hangul, Kana, or
+ * Han name still matches.
+ */
+export function namesKey(text: string, key: string): boolean {
+    for (let at = text.indexOf(key); at !== -1; at = text.indexOf(key, at + 1)) {
+        if (!joinsWord(text[at - 1]) && !joinsWord(text[at + key.length])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Whether a title or alias occurs at script-aware boundaries after removing CBS comments from the texts.
+ * Whitespace is collapsed and multi-word names can also appear without spaces.
+ */
 export function pageNamedInTexts(
     { title, aliases }: Pick<MemoryPage, "title" | "aliases">,
     texts: readonly string[],
 ): boolean {
-    const rows = texts.map((data) => ({ role: "char" as const, data }));
-    const scope: LoreSearchScope = {
-        host: { findCharacterName: () => undefined, testRegex: () => false },
-        userName: "",
-        charName: "",
-        recursivePrompt: [],
-        matchLog: [],
-    };
-    // Plain keys keep the search synchronous.
-    return (
-        searchMatch(
-            rows,
-            {
-                keys: [title, ...aliases],
-                searchDepth: rows.length,
-                fullWordMatching: false,
-                dontSearchWhenRecursive: true,
-            },
-            scope,
-        ) === true
-    );
+    const storedAliases = Array.isArray(aliases) ? aliases : [];
+    const names = [title, ...storedAliases].flatMap((name) => {
+        const key = storedText(name).toLocaleLowerCase().replace(/\s+/g, " ").trim();
+        if (key === "") return [];
+        return key.includes(" ") ? [key, key.replace(/ /g, "")] : [key];
+    });
+    if (names.length === 0) return false;
+    return texts.some((text) => {
+        const normalized = text
+            .toLocaleLowerCase()
+            .replace(/\{\{\/\/(.+?)\}\}/g, "")
+            .replace(/\{\{comment:(.+?)\}\}/g, "")
+            .replace(/\s+/g, " ")
+            .trim();
+        return names.some((key) => namesKey(normalized, key));
+    });
 }
 
 /** Whether `page` goes by one of `names`. */
@@ -286,7 +302,7 @@ function castRow(page: MemoryPage): CastRow {
 
 /**
  * The pages a recording's prompt lists, at most `promptPages`, in this order: `always` pages, the scene's
- * participants, then pages named in `messages` by lore's plain-key matching (`pageNamedInTexts`). The
+ * participants, then pages named in `messages` at script-aware boundaries (`pageNamedInTexts`). The
  * scene page itself is left out: it has its own slot. Each row holds id, type, title, aliases, last
  * state and section summaries; row count and text sizes are capped, so prompt cost stays bounded. A
  * character's `identity` gets the longer `promptIdentitySummaryChars`, so a stale lasting fact past
