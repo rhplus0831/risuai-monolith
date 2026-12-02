@@ -4165,6 +4165,7 @@ export const languageEnglish = {
         duration: "Duration",
         scripts: "Scripts",
         tokens: "Token counting",
+        embeddings: "Embeddings",
         total: "Total",
         calls: (count: number) => `${count} ${count === 1 ? "call" : "calls"}`,
         beforeStage: "Before the first stage",
@@ -4172,7 +4173,7 @@ export const languageEnglish = {
         dropped: "{{count}} later stage changes were not kept.",
         noTiming: "No timing available (still running or server stopped mid-job).",
         untimed: "No timing stored for this job.",
-        help: "Time each stage spent waiting on scripts and token counting (overlapping calls count once).",
+        help: "Time each stage spent waiting on scripts, token counting, and embeddings (overlapping calls count once).",
         failedAt: "Failed at",
         reason: "Reason",
         kinds: {

@@ -10,7 +10,7 @@
     /**
      * Where one job's time went (`RequestHistoryJob.timing`): a bar of its spans in order, each as
      * wide as its share of the job, and a row per span with its start, its length, and the time the
-     * job waited on the script workers and the token counter inside it. The stage colors are those
+     * job waited on script workers, token counting, and embeddings inside it. The stage colors are those
      * of the reply information's Timing line (`AlertComp.svelte`).
      */
     let { job }: { job: RequestHistoryJob } = $props();
@@ -71,7 +71,8 @@
                         <th class="font-normal pr-3 py-1 text-right">{language.requestHistoryJobs.start}</th>
                         <th class="font-normal pr-3 py-1 text-right">{language.requestHistoryJobs.duration}</th>
                         <th class="font-normal pr-3 py-1 text-right">{language.requestHistoryJobs.scripts}</th>
-                        <th class="font-normal py-1 text-right">{language.requestHistoryJobs.tokens}</th>
+                        <th class="font-normal pr-3 py-1 text-right">{language.requestHistoryJobs.tokens}</th>
+                        <th class="font-normal py-1 text-right">{language.requestHistoryJobs.embeddings}</th>
                     </tr>
                 </thead>
                 <tbody class="font-mono">
@@ -86,13 +87,15 @@
                             <td class="pr-3 py-1 text-right whitespace-nowrap">+{formatDuration(span.at)}</td>
                             <td class="pr-3 py-1 text-right whitespace-nowrap">{formatDuration(span.ms)}</td>
                             <td class="pr-3 py-1 text-right whitespace-nowrap">{meter(span.meters?.scripts)}</td>
-                            <td class="py-1 text-right whitespace-nowrap">{meter(span.meters?.tokens)}</td>
+                            <td class="pr-3 py-1 text-right whitespace-nowrap">{meter(span.meters?.tokens)}</td>
+                            <td class="py-1 text-right whitespace-nowrap">{meter(span.meters?.embeddings)}</td>
                         </tr>
                     {/each}
                     <tr class="border-t border-darkborderc font-bold">
                         <td class="pr-3 py-1 font-sans">{language.requestHistoryJobs.total}</td>
                         <td class="pr-3 py-1"></td>
                         <td class="pr-3 py-1 text-right whitespace-nowrap">{formatDuration(total)}</td>
+                        <td class="pr-3 py-1"></td>
                         <td class="pr-3 py-1"></td>
                         <td class="py-1"></td>
                     </tr>

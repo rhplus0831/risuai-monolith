@@ -212,6 +212,7 @@ describe("projectDiagnosticEvent", () => {
             finishingMs: 4,
             scriptsMs: 250,
             tokensMs: 40,
+            embeddingsMs: 120,
         };
         expect(projectDiagnosticEvent(end)).toEqual(end);
         expect(
@@ -227,7 +228,22 @@ describe("projectDiagnosticEvent", () => {
                 setupMs: 3,
             }),
         ).toEqual({ at: AT, kind: "job" });
-        expect(projectDiagnosticEvent({ at: AT, kind: "request", preparingMs: 300, scriptsMs: 250 })).toEqual({
+        for (const embeddingsMs of [0, 45]) {
+            expect(projectDiagnosticEvent({ at: AT, kind: "job", embeddingsMs })).toEqual({
+                at: AT,
+                kind: "job",
+                embeddingsMs,
+            });
+        }
+        for (const invalid of [-1, 1.5, "12", Infinity, Number.NaN, [3]]) {
+            expect(projectDiagnosticEvent({ at: AT, kind: "job", embeddingsMs: invalid, tokensMs: invalid })).toEqual({
+                at: AT,
+                kind: "job",
+            });
+        }
+        expect(
+            projectDiagnosticEvent({ at: AT, kind: "request", preparingMs: 300, scriptsMs: 250, embeddingsMs: 120 }),
+        ).toEqual({
             at: AT,
             kind: "request",
         });

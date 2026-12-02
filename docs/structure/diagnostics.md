@@ -100,8 +100,8 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
   the same job ID. Its `finish` updates history before recording the content-free `request` event. Tab requests also
   emit their separate `log` events. See [tab log state](network-jobs.md#state) for the popup and plugin views.
 - The registry writes a `running` history row before it starts the runner. `createGenerationRunner` in
-  `server/src/jobs/commandRunner.ts` wraps the runner's script and token services with `meteredDeps`. The registry
-  records stage changes and finalizes timing before writing the job row and journaling the terminal event.
+  `server/src/jobs/commandRunner.ts` wraps the runner's script, token, and embedding services with `meteredDeps`. The
+  registry records stage changes and finalizes timing before writing the job row and journaling the terminal event.
 - Job timings cover admitted previews, early failures, and aborts even without a request. Translation runs and detached
   memory tasks can group request rows, but have no registry job row. See `SHARE_JOB_ID` for accepted group IDs.
 - The journal's terminal `job` event carries `jobTimingTotals` from the same timing the registry writes to SQLite.
@@ -274,8 +274,9 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
   - Shares: boot leaves `sharedAt` marks as stored. Withdrawal is idempotent. Marks stay if `deleteAll` fails after the
     copies were removed. `eventsFor` does not detect pruned day files. See `createRequestShares` for retired keys and
     expired tokens. `loadStoredSecrets` in `server/src/llm/settings.ts` omits the auxiliary `secrets` section.
-- See `REQUEST_HISTORY_JOB_METERS` for what the wall-time meters include. Embeddings, vector cache reads and CBS on the
-  main thread have no meter. Formatting between the memory step and the request is part of the second `preparing` span.
+- See `REQUEST_HISTORY_JOB_METERS` for what the wall-time meters include. `embeddings` also times the legacy SupaMemory
+  `openai-completions` summary request, which shares the job's embedding env. Vector cache reads and CBS on the main
+  thread have no meter. Formatting between the memory step and the request is part of the second `preparing` span.
   Decision: owner, 2026-11-26: the four stages first, with only the meters that are cheap to take.
 - Both sockets' protocol number reaches only the server console at the debug level (`RISU_LOG_LEVEL=debug`;
   `[Live-update socket] proto=…`, `[Generation socket] proto=…`): the Diagnostics events (`DIAGNOSTIC_EVENT_KINDS`,

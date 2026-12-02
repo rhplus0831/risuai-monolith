@@ -36,6 +36,122 @@ describe("structured memory card", () => {
     const anchor = 'Story date at the newest record: 2025-04-03. An event\'s "N days ago" counts back from it.';
     const characters: MemoryTokenizer = { tokenizeChat: async ({ content }) => content.length };
 
+    it("submits every lane and plain form before any count resolves and keeps the same card in any completion order", async () => {
+        const scene = "[m:scene] At the gate";
+        const newestTitle = "[m:flow:new] Promise";
+        const olderTitle = "[m:flow:old] Arrival";
+        const newestPlain = "[m:flow:new] Promise: Return tomorrow.";
+        const newestKeyed = `${newestPlain} "I will return." (Ben)`;
+        const older = "[m:flow:old] Arrival: Reached the gate.";
+        const page = "[m:Ada] Ada knows the way";
+        const later = "[m:later] Lantern lit";
+        const earlier = "[m:earlier] Bridge crossed";
+        const large = "[m:large] A long detour";
+        const quote = '[m:quote] user: "Wait here."';
+        const thread = "[m:promise] Await Ben's return";
+        // Headers are free. The 18-token budget admits every small item, with the
+        // newest flow entry plain (3 instead of 8); the 30-token detour cannot fit.
+        const costs = new Map([
+            [scene, 2],
+            [newestTitle, 1],
+            [olderTitle, 1],
+            [newestKeyed, 8],
+            [newestPlain, 3],
+            [older, 2],
+            [page, 2],
+            [later, 2],
+            [earlier, 2],
+            [large, 30],
+            [quote, 2],
+            [thread, 3],
+        ]);
+        const lanes: Lane<LaneCandidate>[] = [
+            { lane: "required", target: 2, items: [{ ...candidate("required", "scene", scene), kind: "page" }] },
+            {
+                lane: "flow",
+                target: 5,
+                items: [candidate("flow", "new", newestTitle, 2), candidate("flow", "old", olderTitle, 1)],
+                flow: {
+                    timeline: true,
+                    titles: 0,
+                    full: [
+                        {
+                            ...candidate("flow", "new", newestKeyed, 2),
+                            reason: "timeline",
+                            plain: { line: newestPlain },
+                        },
+                        { ...candidate("flow", "old", older, 1), reason: "timeline" },
+                    ],
+                },
+            },
+            { lane: "pages", target: 2, items: [{ ...candidate("pages", "Ada", page), kind: "page" }] },
+            {
+                lane: "events",
+                target: 4,
+                items: [
+                    candidate("events", "later", later, 2),
+                    candidate("events", "earlier", earlier, 1),
+                    candidate("events", "large", large),
+                ],
+            },
+            { lane: "evidence", target: 2, items: [candidate("evidence", "quote", quote)] },
+            { lane: "threads", target: 3, items: [candidate("threads", "promise", thread)] },
+        ];
+        const expected = {
+            type: "card",
+            stable: `${rule}\n\nCurrent facts:\n${scene}\n\nRecent events (oldest first; the last ones may already be in the messages below):\n${older}\n${newestPlain}`,
+            volatile: `Related pages:\n${page}\n\nEarlier events:\n${earlier}\n${later}\n\nOriginal messages:\n${quote}\n\nOpen threads:\n${thread}`,
+            tokens: 18,
+            items: [
+                { id: "scene", kind: "page", lane: "required", reason: "selected", tokens: 2, verified: false },
+                { id: "new", kind: "event", lane: "flow", reason: "timeline", tokens: 3, verified: false },
+                { id: "old", kind: "event", lane: "flow", reason: "timeline", tokens: 2, verified: false },
+                { id: "Ada", kind: "page", lane: "pages", reason: "selected", tokens: 2, verified: false },
+                { id: "later", kind: "event", lane: "events", reason: "selected", tokens: 2, verified: false },
+                { id: "earlier", kind: "event", lane: "events", reason: "selected", tokens: 2, verified: false },
+                { id: "quote", kind: "evidence", lane: "evidence", reason: "selected", tokens: 2, verified: false },
+                { id: "promise", kind: "thread", lane: "threads", reason: "selected", tokens: 3, verified: false },
+            ],
+            excluded: [{ id: "large", kind: "event", lane: "events", reason: "budget" }],
+            spend: [
+                { lane: "required", target: 2, spent: 2 },
+                { lane: "flow", target: 5, spent: 5 },
+                { lane: "pages", target: 2, spent: 2 },
+                { lane: "events", target: 4, spent: 4 },
+                { lane: "evidence", target: 2, spent: 2 },
+                { lane: "threads", target: 3, spent: 3 },
+            ],
+        };
+        const lines = [...costs.keys()];
+        for (const completionOrder of [lines, lines.toReversed(), [...lines.slice(6), ...lines.slice(0, 6)]]) {
+            const pending = new Map<string, () => void>();
+            const submitted: string[] = [];
+            const building = buildMemoryCard(
+                {
+                    tokenizeChat: ({ content }) => {
+                        if (costs.has(content)) {
+                            submitted.push(content);
+                            return new Promise<number>((resolve) =>
+                                pending.set(content, () => resolve(costs.get(content)!)),
+                            );
+                        }
+                        return Promise.resolve(
+                            content.split("\n").reduce((sum, line) => sum + (costs.get(line) ?? 0), 0),
+                        );
+                    },
+                },
+                { maximum: 18, lanes },
+            );
+            // No count has been released: this is submission concurrency, not a speed assertion.
+            expect(submitted.toSorted()).toEqual(lines.toSorted());
+            for (const line of completionOrder) {
+                pending.get(line)!();
+                await Promise.resolve();
+            }
+            expect(await building).toEqual(expected);
+        }
+    });
+
     it("preserves character slots in admitted manifest items without copying section text", async () => {
         const card = await spentCard(
             { tokenizeChat: async () => 1 },

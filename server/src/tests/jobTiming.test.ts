@@ -1,8 +1,11 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { REQUEST_HISTORY_JOB_SPANS } from "../../../shared/requestHistory.ts";
+import { createVectorCache } from "../data/vectorCache.ts";
 import { createJobTiming, meteredDeps } from "../jobs/jobTiming.ts";
 import type { GenerationRunnerDeps } from "../jobs/runSetup.ts";
+import { createEmbeddings, HypaProcesser, type EmbeddingEnv } from "../prompt/embeddings.ts";
+import type { TransformersService } from "../prompt/transformers.ts";
 
 // A job's timing (`server/src/jobs/jobTiming.ts`). The spans: the first has no stage and runs from
 // the creation to the first stage, each stage change closes one and opens the next, the last one
@@ -18,6 +21,16 @@ import type { GenerationRunnerDeps } from "../jobs/runSetup.ts";
 function stepped() {
     let now = 1000;
     return { clock: () => now, advance: (ms: number) => (now += ms) };
+}
+
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((done, fail) => {
+        resolve = done;
+        reject = fail;
+    });
+    return { promise, resolve, reject };
 }
 
 describe("createJobTiming", () => {
@@ -170,6 +183,134 @@ describe("meteredDeps", () => {
         const log: string[] = [];
         return { log, meter: (name: string) => (log.push(`+${name}`), () => void log.push(`-${name}`)) };
     }
+
+    function embeddingServices(fetchImpl: typeof fetch, runEmbedding: TransformersService["runEmbedding"]) {
+        const cache = createVectorCache({ file: ":memory:" });
+        onTestFinished(() => cache.close());
+        const transformers: TransformersService = {
+            runEmbedding,
+            runSummarizer: async () => "",
+            runImageCaption: async () => "",
+            runTextGeneration: async () => "",
+            dispose: async () => {},
+        };
+        return { ...services().deps, embeddings: createEmbeddings({ cache, transformers, fetchImpl }) };
+    }
+    const embeddingJob = () => ({
+        db: {
+            hypaModel: "MiniLM",
+            hypaCustomSettings: { url: "", key: "", model: "" },
+            voyageApiKey: "",
+        } satisfies EmbeddingEnv["db"],
+        supaMemoryKey: "",
+        signal: new AbortController().signal,
+    });
+
+    it("meters remote body reads and overlapping local embeddings once, preserves the response, and leaves cache hits unmetered", async () => {
+        const { clock, advance } = stepped();
+        const timing = createJobTiming(clock);
+        const fetched = deferred<Response>();
+        let body!: ReadableStreamDefaultController<Uint8Array>;
+        const reading = deferred<void>();
+        const local = deferred<Float32Array[]>();
+        const fetchImpl = vi.fn<typeof fetch>(() => fetched.promise);
+        const runEmbedding = vi.fn<TransformersService["runEmbedding"]>(() => local.promise);
+        const env = meteredDeps(embeddingServices(fetchImpl, runEmbedding), { meter: timing.enter }).embeddings.forJob(
+            embeddingJob(),
+        );
+        const response = new Response(
+            new ReadableStream<Uint8Array>({
+                start(controller) {
+                    body = controller;
+                },
+            }),
+            { status: 429, statusText: "Too Many Requests" },
+        );
+        const readText = response.text.bind(response);
+        vi.spyOn(response, "text").mockImplementation(() => {
+            reading.resolve();
+            return readText();
+        });
+        const text = ' \r\n{"error":"다시 🧭", "n":1}\n ';
+        timing.stage("memory");
+        const remote = env.fetchImpl("https://embedding.test/v1/embeddings", {
+            method: "POST",
+            body: "{}",
+            signal: env.signal,
+        });
+        advance(10);
+        fetched.resolve(response);
+        await reading.promise;
+        body.enqueue(new TextEncoder().encode(' \r\n{"error":'));
+        advance(10);
+        const embedding = new HypaProcesser(env).getCachedQueries("the gate");
+        expect(runEmbedding).toHaveBeenCalledWith(["the gate"], "Xenova/all-MiniLM-L6-v2", env.signal);
+        advance(25);
+        body.enqueue(new TextEncoder().encode('"다시 🧭", "n":1}\n '));
+        body.close();
+        const received = await remote;
+        expect(received).toBe(response);
+        expect(received.status).toBe(429);
+        expect(received.ok).toBe(false);
+        expect(await received.text()).toBe(text);
+        advance(10);
+        local.resolve([new Float32Array([1, 0.5])]);
+        expect(await embedding).toEqual([new Float32Array([1, 0.5])]);
+        // Remote [0,45] and local [20,55] cover 55 ms, not their sum of 80 ms.
+        advance(5);
+        timing.stage("generating");
+        advance(10);
+        expect(await new HypaProcesser(env).getCachedQueries("the gate")).toEqual([new Float32Array([1, 0.5])]);
+        advance(20);
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+        expect(runEmbedding).toHaveBeenCalledTimes(1);
+        expect(timing.finish()).toEqual({
+            spans: [
+                { stage: null, at: 0, ms: 0 },
+                { stage: "memory", at: 0, ms: 60, meters: { embeddings: { ms: 55, calls: 2 } } },
+                { stage: "generating", at: 60, ms: 30 },
+            ],
+            dropped: 0,
+        });
+    });
+
+    it("propagates remote fetch and body-read rejections and stops metering each failed call", async () => {
+        const { clock, advance } = stepped();
+        const timing = createJobTiming(clock);
+        const fetched = deferred<Response>();
+        const body = deferred<string>();
+        const reading = deferred<void>();
+        const response = new Response();
+        vi.spyOn(response, "text").mockImplementation(() => {
+            reading.resolve();
+            return body.promise;
+        });
+        const fetchImpl = vi
+            .fn<typeof fetch>()
+            .mockImplementationOnce(() => fetched.promise)
+            .mockResolvedValueOnce(response);
+        const env = meteredDeps(
+            embeddingServices(fetchImpl, async () => []),
+            { meter: timing.enter },
+        ).embeddings.forJob(embeddingJob());
+        const fetchError = new Error("provider disconnected");
+        const first = expect(env.fetchImpl("https://embedding.test/embeddings")).rejects.toBe(fetchError);
+        advance(7);
+        fetched.reject(fetchError);
+        await first;
+        advance(13);
+        const bodyError = new Error("body interrupted");
+        const second = expect(env.fetchImpl("https://embedding.test/embeddings")).rejects.toBe(bodyError);
+        await reading.promise;
+        advance(11);
+        body.reject(bodyError);
+        await second;
+        advance(19);
+        expect(timing.finish()).toEqual({
+            spans: [{ stage: null, at: 0, ms: 50, meters: { embeddings: { ms: 18, calls: 2 } } }],
+            dropped: 0,
+        });
+    });
 
     it("returns the deps themselves for a job without a meter", () => {
         const { deps } = services();

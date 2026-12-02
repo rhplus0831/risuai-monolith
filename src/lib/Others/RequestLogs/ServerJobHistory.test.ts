@@ -144,16 +144,57 @@ describe("an expanded job", () => {
             [...row.querySelectorAll("td")].map((cell) => cell.textContent?.trim()),
         );
 
+    it("shows Embeddings duration and calls, with dashes for unmetered spans and legacy jobs", async () => {
+        deps.listRequestHistoryJobs.mockResolvedValue({
+            items: [
+                job("embedded", {
+                    timing: {
+                        spans: [
+                            {
+                                stage: "memory",
+                                at: 0,
+                                ms: 1000,
+                                meters: { embeddings: { ms: 850, calls: 2 }, tokens: { ms: 90, calls: 1 } },
+                            },
+                            { stage: "preparing", at: 1000, ms: 1000, meters: { embeddings: { ms: 500, calls: 1 } } },
+                            { stage: "generating", at: 2000, ms: 2000 },
+                        ],
+                        dropped: 0,
+                    },
+                }),
+                job("legacy"),
+            ],
+            next: null,
+        });
+        await open();
+        await click(rows()[0]);
+        await click(rows()[1]);
+        const tables = [...target.querySelectorAll("table")];
+        expect(tables).toHaveLength(2);
+        const embeddingCells = tables.map((table) => {
+            const headers = [...table.querySelectorAll("thead th")].map((cell) => cell.textContent?.trim());
+            expect(headers).toContain("Embeddings");
+            const column = headers.indexOf("Embeddings");
+            return [...table.querySelectorAll("tbody tr")].map((row) =>
+                row.querySelectorAll("td")[column]?.textContent?.trim(),
+            );
+        });
+        expect(embeddingCells).toEqual([
+            ["850 ms · 2 calls", "500 ms · 1 call", "-", ""],
+            ["-", "-", "-", "-", ""],
+        ]);
+    });
+
     it("shows a span per row with its start, length and meters, the bar's shares, and the total", async () => {
         deps.listRequestHistoryJobs.mockResolvedValue({ items: [job("a")], next: null });
         await open();
         await click(rows()[0]);
         expect(cells()).toEqual([
-            ["Before the first stage", "+0 ms", "0 ms", "-", "-"],
-            ["Preparing", "+0 ms", "1.0 s", "800 ms · 12 calls", "-"],
-            ["Memory", "+1.0 s", "500 ms", "-", "90 ms · 1 call"],
-            ["Generating", "+1.5 s", "2.5 s", "-", "-"],
-            ["Total", "", "4.0 s", "", ""],
+            ["Before the first stage", "+0 ms", "0 ms", "-", "-", "-"],
+            ["Preparing", "+0 ms", "1.0 s", "800 ms · 12 calls", "-", "-"],
+            ["Memory", "+1.0 s", "500 ms", "-", "90 ms · 1 call", "-"],
+            ["Generating", "+1.5 s", "2.5 s", "-", "-", "-"],
+            ["Total", "", "4.0 s", "", "", ""],
         ]);
         const bar = target.querySelector("[data-testid=job-timeline-bar]")!;
         // The span of no length has no segment.
@@ -188,7 +229,7 @@ describe("an expanded job", () => {
         });
         await open();
         await click(rows()[0]);
-        expect(cells()[0]).toEqual(["Whole job", "+0 ms", "300 ms", "-", "-"]);
+        expect(cells()[0]).toEqual(["Whole job", "+0 ms", "300 ms", "-", "-", "-"]);
         expect(target.textContent).toContain("4 later stage changes were not kept.");
         expect(target.textContent).toMatch(/Failed at\s*script/);
         expect(target.textContent).toMatch(/Reason\s*failed/);

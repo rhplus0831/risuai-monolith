@@ -159,6 +159,36 @@ describe("jobTimingTotals", () => {
 });
 
 describe("the store's job rows", () => {
+    it("keeps embeddings in stored spans and adds their milliseconds to job totals", () => {
+        const store = open();
+        const timing = {
+            spans: [
+                { stage: null, at: 0, ms: 5, meters: { tokens: { ms: 2, calls: 1 } } },
+                {
+                    stage: "memory",
+                    at: 5,
+                    ms: 50,
+                    meters: { embeddings: { ms: 35, calls: 2 }, tokens: { ms: 7, calls: 3 } },
+                },
+                { stage: "preparing", at: 55, ms: 10, meters: { embeddings: { ms: 4, calls: 1 } } },
+                { stage: "generating", at: 65, ms: 20 },
+            ],
+            dropped: 0,
+        } satisfies RequestHistoryJob["timing"];
+        store.beginJob(job("embedded"));
+        store.finishJob("embedded", { status: "done", endedAt: 1085, timing });
+        const stored = store.getJob("embedded")!.timing!;
+        expect(stored).toEqual(timing);
+        expect(parseJobTiming(JSON.parse(JSON.stringify(stored)))).toEqual(timing);
+        expect(jobTimingTotals(stored)).toEqual({
+            memoryMs: 50,
+            preparingMs: 10,
+            generatingMs: 20,
+            tokensMs: 9,
+            embeddingsMs: 39,
+        });
+    });
+
     it("begins a running row once per id and finishes it once", () => {
         const store = open({ now: () => 5000 });
         store.beginJob(job("a"));

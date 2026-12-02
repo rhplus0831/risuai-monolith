@@ -12,8 +12,8 @@
 - `server/src/prompt/memory/structured/lanes.ts`: budget sharing; `readBudget`, `spendLanes`, `LaneItem`, `rawWindow`.
 - `server/src/prompt/memory/structured/retrieve.ts`: candidate retrieval; `retrieveLanes`, `RETRIEVAL_LIMITS`,
   `prepareRetrieval`, `eventVectorTexts`.
-- `server/src/prompt/memory/structured/card.ts`: card rendering and reservation; `buildMemoryCard`, `RequiredOverLimit`,
-  `pageLine`, `itemTag`.
+- `server/src/prompt/memory/structured/card.ts`: card rendering and reservation, every lane's lines counted at once;
+  `buildMemoryCard`, `RequiredOverLimit`, `pageLine`, `itemTag`.
 - `server/src/prompt/memory/structured/step.ts`: a send's read selection; `readMemoryRecords`, `MemoryRecords`,
   `readEntries`, `selectMemory`, `writerState`, `sendManifest`.
 - `server/src/prompt/assemble.ts`: job-side selection, placement and report; `structuredMemoryStep`, `takeItemTags`.

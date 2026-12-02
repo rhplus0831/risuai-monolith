@@ -123,8 +123,11 @@ export function createJobTiming(clock: () => number): JobTiming {
 /**
  * `deps` with the job's metered services: every script worker call (`runLua`, `runScripts`, `regex`)
  * reports to the job's `scripts` meter and every token counter call (`count`, `countLocal`, `encode`)
- * to its `tokens` meter. The calls return what the services return, the same promise included. A job
- * without a meter (no request history behind the registry) gets `deps` as it is.
+ * to its `tokens` meter. The embedding env's remote requests and local Transformers calls report to
+ * `embeddings`; this includes the env's legacy SupaMemory completions request, but not vector cache hits.
+ * The calls return what the services return, the same promise included, except a remote embedding
+ * fetch answers the original response after reading its body inside the meter. A job without a
+ * meter (no request history behind the registry) gets `deps` as it is.
  */
 export function meteredDeps(deps: GenerationRunnerDeps, job: Pick<RunningJob, "meter">): GenerationRunnerDeps {
     if (!job.meter) {
@@ -169,6 +172,53 @@ export function meteredDeps(deps: GenerationRunnerDeps, job: Pick<RunningJob, "m
                 tokens.countLocal(...args),
             ),
             encode: metered("tokens", (...args: Parameters<typeof tokens.encode>) => tokens.encode(...args)),
+        },
+        embeddings: {
+            ...deps.embeddings,
+            forJob: (arg) => {
+                const env = deps.embeddings.forJob(arg);
+                return {
+                    ...env,
+                    fetchImpl: (...args) => {
+                        const leave = enter("embeddings");
+                        let result: ReturnType<typeof env.fetchImpl>;
+                        try {
+                            result = env.fetchImpl(...args);
+                        } catch (error) {
+                            leave();
+                            throw error;
+                        }
+                        return result.then(
+                            async (response) => {
+                                try {
+                                    const text = await response.text();
+                                    // Keep the response's status and decoded text exactly as received.
+                                    Object.defineProperty(response, "text", {
+                                        value: async () => text,
+                                        configurable: true,
+                                        writable: true,
+                                    });
+                                    return response;
+                                } finally {
+                                    leave();
+                                }
+                            },
+                            (error) => {
+                                leave();
+                                throw error;
+                            },
+                        );
+                    },
+                    transformers: {
+                        ...env.transformers,
+                        runEmbedding: metered(
+                            "embeddings",
+                            (...args: Parameters<typeof env.transformers.runEmbedding>) =>
+                                env.transformers.runEmbedding(...args),
+                        ),
+                    },
+                };
+            },
         },
     };
 }

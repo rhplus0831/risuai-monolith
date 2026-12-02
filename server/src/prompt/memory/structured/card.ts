@@ -287,7 +287,8 @@ export async function preflightMemoryCard(
  * ones. This trim only removes items. With no item left, both parts are empty and the card costs
  * nothing, with a story date too.
  *
- * A lane's lines are counted together, so a tokenizer that goes over the network uses its own queue.
+ * Every lane's lines and plain forms are submitted together. The tokenizer's own queues (the
+ * per-send memo in assemble.ts, the Google count queue in tokens.ts, and the worker lanes) bound them.
  */
 export async function buildMemoryCard(
     tokenizer: MemoryTokenizer,
@@ -297,7 +298,6 @@ export async function buildMemoryCard(
     const partTokens = async ({ stable, volatile }: CardParts) =>
         (await count(stable)) + (volatile === "" ? 0 : await count(volatile));
 
-    const counted: Lane[] = [];
     const frame: CardFrame = {
         timeline: lanes.some(({ lane, flow }) => lane === "flow" && flow?.timeline),
         storyDate,
@@ -305,17 +305,22 @@ export async function buildMemoryCard(
     };
     const countItems = (items: readonly LaneCandidate[]) =>
         Promise.all(
-            items.map(async ({ plain, ...item }) => ({
-                ...item,
-                tokens: await count(item.line),
-                ...(plain ? { plain: { line: plain.line, tokens: await count(plain.line) } } : {}),
-            })),
+            items.map(async ({ plain, ...item }) => {
+                const [tokens, plainTokens] = await Promise.all([count(item.line), plain ? count(plain.line) : 0]);
+                return {
+                    ...item,
+                    tokens,
+                    ...(plain ? { plain: { line: plain.line, tokens: plainTokens } } : {}),
+                };
+            }),
         );
-    for (const lane of lanes) {
-        // `Promise.all` answers in input order, however the counts finish, so `items` keep their rank.
-        const [items, full] = await Promise.all([countItems(lane.items), countItems(lane.flow?.full ?? [])]);
-        counted.push({ ...lane, items, flow: lane.flow ? { ...lane.flow, full } : undefined });
-    }
+    // `Promise.all` answers in input order, however the counts finish, so lanes and items keep their rank.
+    const counted: Lane[] = await Promise.all(
+        lanes.map(async (lane) => {
+            const [items, full] = await Promise.all([countItems(lane.items), countItems(lane.flow?.full ?? [])]);
+            return { ...lane, items, flow: lane.flow ? { ...lane.flow, full } : undefined };
+        }),
+    );
 
     const required = counted.find(({ lane }) => lane === "required");
     const reserved = required?.items ?? [];

@@ -152,9 +152,11 @@ export type RequestHistoryJobStatus = (typeof REQUEST_HISTORY_JOB_STATUSES)[numb
 /**
  * What a job's time is metered by inside its spans: `scripts` is the script worker pool (regex
  * scripts, single regexes, Lua, with the wait for a free worker and a Lua run's host calls), `tokens`
- * the token counter (the tokenizer worker, its caches, and a remote count).
+ * the token counter (the tokenizer worker, its caches, and a remote count), and `embeddings` the
+ * embedding env's remote requests through their body reads and local Transformers calls. Vector
+ * cache hits make no provider call; the env's legacy SupaMemory completions request is also metered.
  */
-export const REQUEST_HISTORY_JOB_METERS = ["scripts", "tokens"] as const;
+export const REQUEST_HISTORY_JOB_METERS = ["scripts", "tokens", "embeddings"] as const;
 
 export type RequestHistoryJobMeter = (typeof REQUEST_HISTORY_JOB_METERS)[number];
 

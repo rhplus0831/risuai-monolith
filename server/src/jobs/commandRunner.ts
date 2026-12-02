@@ -38,7 +38,7 @@ export type { GenerationRunnerDeps } from "./runSetup.ts";
  */
 export function createGenerationRunner(services: GenerationRunnerDeps): GenerationRunner {
     return async (job) => {
-        // The job's script worker and token counter calls report to its timing.
+        // The job's script worker, token counter, and embedding provider calls report to its timing.
         const deps = meteredDeps(services, job);
         if (job.command?.type === "memoryRecord") {
             await runMemoryRecord(job, job.command.messageId, deps);

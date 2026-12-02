@@ -346,9 +346,9 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
 - A standalone LLM request with `channelCall` can borrow the target settings and channel of an outstanding job callback
   through `parentCallback`. Only the current owner qualifies. Callback settlement ends the child request; its fatal
   callback failure can abort the parent job. See [LLM request routing](llm-requests.md#request-routing).
-- The registry begins and finishes the job timing row. The runner wraps its script and token services with `meteredDeps`
-  and changes of job stage advance the timing. See [diagnostics](diagnostics.md#flows) for the history and journal
-  projections.
+- The registry begins and finishes the job timing row. The runner wraps its script, token, and embedding services with
+  `meteredDeps` and changes of job stage advance the timing. See [diagnostics](diagnostics.md#flows) for the history and
+  journal projections.
 
 ## Invariants
 

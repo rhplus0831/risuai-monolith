@@ -4140,6 +4140,7 @@ export const languageKorean = {
         duration: "소요 시간",
         scripts: "스크립트",
         tokens: "토큰 계산",
+        embeddings: "임베딩",
         total: "전체",
         calls: (count: number) => `${count}회`,
         beforeStage: "첫 단계 이전",
@@ -4147,7 +4148,7 @@ export const languageKorean = {
         dropped: "이후의 단계 변경 {{count}}건은 기록되지 않았습니다.",
         noTiming: "시간 기록이 없습니다(아직 실행 중이거나 실행 중 서버가 중단됨).",
         untimed: "이 작업의 시간 기록이 없습니다.",
-        help: "각 단계에서 스크립트 실행과 토큰 계산을 기다린 시간입니다(겹친 호출은 한 번만 집계).",
+        help: "각 단계에서 스크립트 실행, 토큰 계산, 임베딩을 기다린 시간입니다(겹친 호출은 한 번만 집계합니다).",
         failedAt: "실패한 단계",
         reason: "사유",
         kinds: {
