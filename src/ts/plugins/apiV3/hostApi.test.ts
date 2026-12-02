@@ -77,7 +77,7 @@ import { selection, selectPersona, selectPreset } from "src/ts/storage/selection
 import { activePreset, selectedPersonaIndex, settings } from "src/ts/storage/settingsViews.svelte";
 import { rootSnapshot } from "src/ts/storage/snapshots.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
-import { executePluginV3, loadV3Plugins } from "./v3.svelte";
+import { createPluginInstanceRecord, makeRisuaiAPIV3, executePluginV3, loadV3Plugins } from "./v3.svelte";
 
 /**
  * The records installed as the app installs them (there is no whole-database aggregate): one
@@ -1267,4 +1267,90 @@ it("setChatToIndex refuses a changed memory projection with a notice while apply
         vi.useRealTimers();
         warn.mockRestore();
     }
+});
+
+describe("registration cleanup ownership", () => {
+    it("releases unload closures immediately when hooks, interceptors, MCP, UI and storage listeners unregister", async () => {
+        installDatabase({ characters: [] });
+        const instance = createPluginInstanceRecord();
+        const plugin = { name: "cleanup", script: "", version: "3.0" } as any;
+        const api: CapturedApi = makeRisuaiAPIV3(
+            document.createElement("iframe"),
+            plugin,
+            { name: plugin.name, script: "" },
+            instance,
+        );
+        const baseline = instance.unloadCallbacks.length;
+        const callback = vi.fn(async () => "unchanged");
+        api.addRisuScriptHandler("output", callback);
+        expect(instance.unloadCallbacks).toHaveLength(baseline + 1);
+        api.removeRisuScriptHandler("output", callback);
+        expect(instance.unloadCallbacks).toHaveLength(baseline);
+        await api.addRisuReplacer("beforeRequest", callback);
+        expect(instance.unloadCallbacks).toHaveLength(baseline + 1);
+        api.removeRisuReplacer("beforeRequest", callback as never);
+        expect(instance.unloadCallbacks).toHaveLength(baseline);
+        await api.addRisuChatListener("output", callback);
+        expect(instance.unloadCallbacks).toHaveLength(baseline + 1);
+        api.removeRisuChatListener("output", callback as never);
+        expect(instance.unloadCallbacks).toHaveLength(baseline);
+        const interceptor = await api.registerBodyIntercepter(callback);
+        expect(instance.unloadCallbacks).toHaveLength(baseline + 1);
+        api.unregisterBodyIntercepter(interceptor!.id);
+        expect(instance.unloadCallbacks).toHaveLength(baseline);
+        api.registerMCP(
+            { identifier: "plugin:cleanup", name: "Cleanup", version: "1", description: "Test" },
+            async () => [],
+            async () => [],
+        );
+        expect(instance.unloadCallbacks).toHaveLength(baseline + 1);
+        await api.unregisterMCP("plugin:cleanup");
+        expect(instance.unloadCallbacks).toHaveLength(baseline);
+        api.onStorageDiscarded(callback);
+        api.onStorageDiscarded(callback);
+        expect(instance.unloadCallbacks).toHaveLength(baseline + 1);
+        api.offStorageDiscarded(callback);
+        expect(instance.unloadCallbacks).toHaveLength(baseline);
+        api.registerSetting("Settings", callback, "", "none", "cleanup-setting");
+        expect(instance.unloadCallbacks).toHaveLength(baseline + 1);
+        api.unregisterUIPart("cleanup-setting");
+        expect(instance.unloadCallbacks).toHaveLength(baseline);
+        await api.setChatPanel("<p>Panel</p>", { id: "cleanup-panel" });
+        expect(instance.unloadCallbacks).toHaveLength(baseline + 1);
+        await api.setChatPanel("", { id: "cleanup-panel" });
+        expect(instance.unloadCallbacks).toHaveLength(baseline);
+        for (const cleanup of [...instance.unloadCallbacks]) await cleanup();
+    });
+
+    it("replaces panel, menu and channel cleanup closures on refresh so unload runs only the latest registrations", async () => {
+        installDatabase({ characters: [] });
+        const instance = createPluginInstanceRecord();
+        const plugin = { name: "refresh-cleanup", script: "", version: "3.0", allowedIPC: ["refresh-cleanup"] } as any;
+        settings.plugins = [plugin];
+        const api: CapturedApi = makeRisuaiAPIV3(
+            document.createElement("iframe"),
+            plugin,
+            { name: plugin.name, script: "" },
+            instance,
+        );
+        const baseline = instance.unloadCallbacks.length;
+        const callbacks = [vi.fn(), vi.fn(), vi.fn()];
+        for (const [i, callback] of callbacks.entries()) {
+            api.registerSetting(`Settings ${i}`, callback, "", "none", "refresh-setting");
+            api.registerButton({ name: `Action ${i}`, icon: "", iconType: "none", id: "refresh-button" }, callback);
+            await api.setChatPanel(`<p>Panel ${i}</p>`, { id: "refresh-panel" });
+            api.addPluginChannelListener("updates", callback);
+            expect(instance.unloadCallbacks).toHaveLength(baseline + 4);
+        }
+        api.postPluginChannelMessage(plugin.name, "updates", "before unload");
+        expect(callbacks[0]).not.toHaveBeenCalled();
+        expect(callbacks[1]).not.toHaveBeenCalled();
+        expect(callbacks[2]).toHaveBeenCalledExactlyOnceWith("before unload", {
+            sender: plugin.name,
+            channel: "updates",
+        });
+        for (const cleanup of [...instance.unloadCallbacks]) await cleanup();
+        api.postPluginChannelMessage(plugin.name, "updates", "after unload");
+        expect(callbacks[2]).toHaveBeenCalledTimes(1);
+    });
 });

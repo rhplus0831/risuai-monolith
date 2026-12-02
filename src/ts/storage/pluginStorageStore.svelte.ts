@@ -1,3 +1,5 @@
+import { textHash } from "../../../shared/textHash.ts";
+import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { untrack } from "svelte";
 import { PLUGIN_STORAGE_DICTIONARIES } from "../../../shared/pluginStorage.ts";
 import { settings } from "./settingsViews.svelte";
@@ -17,7 +19,7 @@ import { batchRecordWrites, pluginStorageRevision } from "./records.svelte";
  * `settings.plugins` mirror has received the updated plugin list; removal and clear calls stay allowed.
  * Replacing `pluginCustomStorage` through either database setter removes omitted custom keys but
  * keeps reserved names absent as own keys of the input, retaining their stored values unchanged.
- * Supplied reserved names are applied normally, including `undefined` removing the field.
+ * Supplied reserved names require an observed storage revision before replacement.
  * This is the runtime mutation boundary; `src/ts/bootstrap.ts:installBootRecords` installs the
  * server's record unchanged before `src/ts/storage/resourceSync.svelte.ts:startResourceSync` marks it.
  * Each function checks its value (JSON data) and queues the record's write once (`records.svelte.ts`);
@@ -187,6 +189,43 @@ export function getOwnedPluginStorageValue(owner: string, key: string): unknown 
     return legacyHidden(owner) ? null : getPluginStorageValue(key);
 }
 
+export type PluginStorageExpectation = {
+    expectedValue?: unknown;
+    expectedVersion?: string;
+    expectedRevision?: number;
+};
+
+/** A detached per-key observation; the version distinguishes missing, legacy and owned values. */
+export function readOwnedPluginStorageItem(owner: string, key: string) {
+    const value = getOwnedPluginStorageValue(owner, key);
+    const owned = hasOwnedPluginStorageItem(owner, key);
+    const hidden = !owner.includes("\u0000") && legacyHidden(owner);
+    const legacy = dictionary(PLUGIN_STORAGE_KEY, false);
+    const inherited = !owned && !hidden && !!legacy && Object.hasOwn(legacy, key);
+    const version = textHash(JSON.stringify([owned, inherited, hidden, value]));
+    return { value, version, revision: pluginStorageRevision() };
+}
+
+function checkOwnedExpectation(owner: string, key: string, expected?: PluginStorageExpectation) {
+    if (!expected) return;
+    const current = readOwnedPluginStorageItem(owner, key);
+    if (
+        (Object.hasOwn(expected, "expectedValue") &&
+            JSON.stringify(expected.expectedValue) !== JSON.stringify(current.value)) ||
+        (expected.expectedVersion !== undefined && expected.expectedVersion !== current.version) ||
+        (expected.expectedRevision !== undefined && expected.expectedRevision !== current.revision)
+    )
+        throw new MutationValidationError(key, "Plugin storage changed since it was read; read it again before saving");
+}
+
+function checkStorageRevision(expectedRevision?: number) {
+    if (expectedRevision !== undefined && expectedRevision !== pluginStorageRevision())
+        throw new MutationValidationError(
+            "pluginCustomStorage",
+            "Plugin storage changed since it was read; read it again before replacing it",
+        );
+}
+
 let keyIndexRevision = -1;
 const ownedKeyIndex = new Map<string, string[]>();
 const visibleKeyIndex = new Map<string, readonly string[]>();
@@ -243,7 +282,13 @@ export function ownedPluginStorageKeyAt(owner: string, index: number): string | 
 }
 
 /** Throws unless `owner` is installed (enabled or disabled), then writes as the owner. */
-export function setOwnedPluginStorageItem(owner: string, key: string, value: unknown) {
+export function setOwnedPluginStorageItem(
+    owner: string,
+    key: string,
+    value: unknown,
+    expected?: PluginStorageExpectation,
+) {
+    checkOwnedExpectation(owner, key, expected);
     if (!(settings.plugins ?? []).some((plugin) => plugin.name === owner)) {
         throw new MutationValidationError(key, `${owner} is not installed`);
     }
@@ -256,7 +301,8 @@ export function setOwnedPluginStorageItem(owner: string, key: string, value: unk
     });
 }
 
-export function removeOwnedPluginStorageItem(owner: string, key: string) {
+export function removeOwnedPluginStorageItem(owner: string, key: string, expected?: PluginStorageExpectation) {
+    checkOwnedExpectation(owner, key, expected);
     if (owner.includes("\u0000")) return removePluginStorageItem(key);
     batchRecordWrites(() => {
         deleteOwnedPluginStorageItem(owner, key);
@@ -264,7 +310,8 @@ export function removeOwnedPluginStorageItem(owner: string, key: string) {
     });
 }
 
-export function clearOwnedPluginStorage(owner: string) {
+export function clearOwnedPluginStorage(owner: string, expectedRevision?: number) {
+    checkStorageRevision(expectedRevision);
     if (owner.includes("\u0000")) return clearPluginStorage();
     batchRecordWrites(() => {
         deleteOwnedPluginStorage(owner);
@@ -335,10 +382,21 @@ export function clearSafeLocalPluginStorage() {
 
 /**
  * Stores a custom key at the top level of `pluginCustomStorage` (a key outside `allowedDbKeys` in a
- * plugin's `setDatabase`). `undefined` removes it. As before, any key is accepted, including the
- * reserved dictionary names (a plugin can replace them this way).
+ * plugin's `setDatabase`). `undefined` removes a custom key. Reserved dictionaries keep existing
+ * entries unless the caller supplies the storage revision it observed.
  */
-export function setPluginCustomValue(key: string, value: unknown) {
+export function setPluginCustomValue(key: string, value: unknown, expectedRevision?: number) {
+    checkStorageRevision(expectedRevision);
+    if (
+        PLUGIN_STORAGE_DICTIONARIES.some((name) => name === key) &&
+        expectedRevision === undefined &&
+        Object.hasOwn(settings.pluginStorage ?? {}, key)
+    ) {
+        const current = settings.pluginStorage![key];
+        if (isPlainObject(current) && isPlainObject(value)) value = { ...detach(value), ...detach(current) };
+        else if (JSON.stringify(current) !== JSON.stringify(value))
+            throw new MutationValidationError(key, "Replacing a storage namespace requires its observed revision");
+    }
     requireJsonData(key, value, true);
     if (value === undefined) {
         const current = settings.pluginStorage;
@@ -357,18 +415,24 @@ export function setPluginCustomValue(key: string, value: unknown) {
 
 /**
  * Replaces the top-level custom keys through a plugin's `setDatabase` or `setDatabaseLite`.
- * Reserved names absent as own keys of `value` keep their stored values unchanged; supplied names
- * are applied normally, including an own `undefined` removing the field.
+ * Omitted reserved names stay intact. Supplied dictionaries add keys without overwriting held
+ * entries unless the caller supplies the matching storage revision.
  */
-export function replacePluginCustomStorage(value: unknown) {
+export function replacePluginCustomStorage(value: unknown, expectedRevision?: number) {
     requireObject("pluginCustomStorage", value);
     requireJsonData("pluginCustomStorage", value);
-    const next = detach(value);
+    checkStorageRevision(expectedRevision);
     const current = settings.pluginStorage;
+    const next = detach(value);
     for (const name of PLUGIN_STORAGE_DICTIONARIES) {
-        if (!Object.hasOwn(value, name) && current && Object.hasOwn(current, name)) {
-            // Same-record wrappers unwrap to their existing state, preserving dictionary key order.
-            next[name] = current[name];
+        if (!current || !Object.hasOwn(current, name)) continue;
+        if (!Object.hasOwn(value, name)) next[name] = current[name];
+        else if (expectedRevision === undefined) {
+            // A blind replacement can add keys, but only an observed revision can overwrite
+            // or delete entries already held for another plugin.
+            const incoming = next[name];
+            const stored = current[name];
+            next[name] = isPlainObject(incoming) && isPlainObject(stored) ? { ...incoming, ...stored } : stored;
         }
     }
     settings.pluginStorage = next;

@@ -1,7 +1,7 @@
 import { normalizeCandidateFields } from "../../../shared/rerollCandidates.ts";
 import { randomUUID } from "node:crypto";
 import { CHAT_META_FORBIDDEN_KEYS, MAX_TOOL_CALL_RECORD_BYTES } from "../../../shared/chats.ts";
-import { chatMemosError } from "../../../shared/chatMemos.ts";
+import { chatMemosError, normalizeLegacyChatMemos } from "../../../shared/chatMemos.ts";
 import { isToolContentEntry } from "../../../shared/llm/validate.ts";
 import { firstOverridePerId } from "../../../shared/lore/overrides.ts";
 import { oocLogError, oocSegmentError, oocTogglesError } from "../../../shared/ooc.ts";
@@ -34,7 +34,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export function normalizeChatMeta(
     input: unknown,
     id: string,
-    { checkMemos = true }: { checkMemos?: boolean } = {},
+    { checkMemos = true, recoverMemos = false }: { checkMemos?: boolean; recoverMemos?: boolean } = {},
 ): Record<string, unknown> {
     if (!isPlainObject(input)) {
         throw new ResourceValidationError("chat must be an object");
@@ -71,6 +71,11 @@ export function normalizeChatMeta(
     }
     if (meta.toolCalls !== undefined) {
         assertToolCalls(meta.toolCalls);
+    }
+    if (recoverMemos && meta.memos !== undefined) {
+        const memos = normalizeLegacyChatMemos(meta.memos);
+        if (memos === undefined) delete meta.memos;
+        else meta.memos = memos;
     }
     if (checkMemos && meta.memos !== undefined) {
         const error = chatMemosError(meta.memos);

@@ -47,6 +47,42 @@ const materialized = new Set(DEFAULT_RESOURCE_KINDS.filter((k) => k.materialize)
 const writtenRows = <T extends { kind: string }>(rows: readonly T[]) => rows.filter((r) => !materialized.has(r.kind));
 
 describe("snapshots", () => {
+    it("recovers legacy memo cards and timestamps individually during native snapshot restore", async () => {
+        const dir = tempDir();
+        const store = fileStore(dir);
+        seed(store);
+        const file = path.join(dir, "legacy.sqlite");
+        await store.backupTo(file);
+        const legacy = new DatabaseSync(file);
+        try {
+            const { meta } = legacy.prepare("SELECT meta FROM chats WHERE id = 'k'").get() as { meta: string };
+            legacy.prepare("UPDATE chats SET meta = ? WHERE id = 'k'").run(
+                JSON.stringify({
+                    ...JSON.parse(meta),
+                    memos: {
+                        valid: { text: "Valid", createdAt: 1, updatedAt: 2, pinned: true },
+                        missing: { text: "Legacy" },
+                        repaired: { text: "Recoverable", createdAt: 3, updatedAt: "yesterday" },
+                        updatedOnly: { text: "Updated only", updatedAt: 4 },
+                        corrupt: { text: 5 },
+                        scalar: "invalid",
+                        array: [],
+                        empty: null,
+                    },
+                }),
+            );
+        } finally {
+            legacy.close();
+        }
+        await installSnapshot(store, file, kinds);
+        expect(chat(store, "k")!.data.memos).toEqual({
+            valid: { text: "Valid", createdAt: 1, updatedAt: 2, pinned: true },
+            missing: { text: "Legacy", createdAt: 0, updatedAt: 0 },
+            repaired: { text: "Recoverable", createdAt: 3, updatedAt: 3 },
+            updatedOnly: { text: "Updated only", createdAt: 4, updatedAt: 4 },
+        });
+    });
+
     it("reports the stored message count after membership changes, rollback, recreation and snapshot restore", async () => {
         const dir = tempDir();
         const feed = createChangeFeed();

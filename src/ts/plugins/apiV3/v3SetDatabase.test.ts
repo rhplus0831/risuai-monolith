@@ -111,6 +111,51 @@ beforeEach(async () => {
 });
 
 describe("the plugin setDatabase host setter", () => {
+    it.each([true, false])(
+        "preserves compatible configured script arguments when replacement includes realArg=%s",
+        async (includeValues) => {
+            settings.plugins = [
+                {
+                    name: "configured",
+                    version: "3.0",
+                    script: "old",
+                    arguments: {
+                        text: "string",
+                        count: "int",
+                        choice: ["a", "b"],
+                        changed: "string",
+                        removedChoice: ["a", "b"],
+                    },
+                    realArg: { text: "saved", count: 7, choice: "b", changed: "old string", removedChoice: "a" },
+                },
+            ] as any;
+            const incoming = {
+                name: "configured",
+                version: "3.0",
+                script: "replacement",
+                arguments: {
+                    text: "string",
+                    count: "int",
+                    choice: ["b", "c"],
+                    changed: "int",
+                    removedChoice: ["b", "c"],
+                },
+                ...(includeValues
+                    ? { realArg: { text: "default", count: 0, choice: "c", changed: 3, removedChoice: "c" } }
+                    : {}),
+            };
+            const { alertConfirm } = await import("src/ts/alert");
+            vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+            await captured.api!.setDatabase({ plugins: [incoming] });
+            expect(settings.plugins.find((plugin) => plugin.name === "configured")!.realArg).toEqual({
+                text: "saved",
+                count: 7,
+                choice: "b",
+                ...(includeValues ? { changed: 3, removedChoice: "c" } : {}),
+            });
+        },
+    );
+
     it("appends 300 characters with 300 list visits, no record scans and one order repair", async () => {
         const incoming = Array.from({ length: 300 }, (_, i) => ({
             chaId: `bulk-${i}`,

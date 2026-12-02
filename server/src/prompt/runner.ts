@@ -500,6 +500,29 @@ async function runSend(
         return applied.chats[0]?.checkpoints ?? [];
     };
 
+    // A reroll without an in-place target replaces a reply bundle. Its job has already
+    // passed admission; no browser-side deletion can escape a refused job creation.
+    if (job.kind === "reroll" && !job.context.rerollMessageId) {
+        job.signal.throwIfAborted();
+        const chat = scopeChat(scope);
+        if (!chat || scope.chatRevision !== job.context.chatRevision)
+            throw new GenerationRunnerError(409, "The chat changed before the reroll was admitted");
+        const removed = chat.message.slice(rerollTurnStart(chat.message));
+        const checkpoint = removed.findLast((message) => !message.isComment)?.scriptstateCheckpoint;
+        const ops: ChatOp[] = [];
+        if (checkpoint?.after !== undefined) {
+            const patch = scriptstateRestorePatch(checkpoint.before, checkpoint.after, chat.scriptstate);
+            if (Object.keys(patch.merge).length || patch.mergeUnset.length)
+                ops.push({
+                    op: "meta",
+                    merge: { scriptstate: patch.merge },
+                    mergeUnset: { scriptstate: patch.mergeUnset },
+                });
+        }
+        if (removed.length) ops.push({ op: "remove", ids: removed.map((message) => message.chatId!) });
+        if (ops.length) writeOwn(ops);
+    }
+
     // The user message of this send (appended here, or already in the chat): auto-translated with the replies.
     let sentUserMessageId: string | null = null;
     // The input stage, on the admitted preset.
@@ -1144,6 +1167,7 @@ async function runSpeaker(arg: {
     let memoryTask: MemoryTaskHandOff | undefined;
     let memoryVectorWarm: MemoryTaskBase | undefined;
     const reroll = arg.rerollMessageId;
+    let originalReply: Message | undefined;
     let previousCandidate: MessageCandidate | undefined;
     let newCandidateId: string | undefined;
     let before: ScriptstateSnapshot | undefined;
@@ -1410,29 +1434,7 @@ async function runSpeaker(arg: {
         if (continuingStream) message.time = Date.now();
         const rollback = !!previousCandidate && (failed || noReply || job.signal.aborted || message.data.length === 0);
         if (rollback) {
-            const previous = previousCandidate!;
-            message.data = previous.data;
-            delete message.generationInfo;
-            delete message.promptInfo;
-            delete message.translation;
-            if (previous.generationInfo) message.generationInfo = structuredClone(previous.generationInfo);
-            if (previous.promptInfo) message.promptInfo = structuredClone(previous.promptInfo);
-            if (previous.translation) message.translation = structuredClone(previous.translation);
-            const candidates = (message.candidates ?? []).filter((candidate) => candidate.id !== newCandidateId);
-            const selected = candidates.findIndex((candidate) => candidate.id === previous.id);
-            if (selected >= 0 && candidates.length >= 2) {
-                message.candidates = candidates;
-                message.selected = selected;
-            } else {
-                delete message.candidates;
-                delete message.selected;
-            }
-            if (before !== undefined) {
-                message.scriptstateCheckpoint = {
-                    before,
-                    ...(previous.scriptstateAfter !== undefined ? { after: previous.scriptstateAfter } : {}),
-                };
-            } else delete message.scriptstateCheckpoint;
+            message = structuredClone(originalReply!);
         } else {
             const after = structuredClone(chat.scriptstate ?? null);
             if (!arg.replyBaselines.has(generation.messageId)) arg.replyBaselines.set(generation.messageId, before);
@@ -1446,7 +1448,14 @@ async function runSpeaker(arg: {
                 message = withoutCandidateCheckpoints(message);
                 if (before !== undefined) notice("scriptstateCheckpointSkipped");
             }
-            message = withCandidate(message);
+            if (originalReply && previousCandidate && newCandidateId) {
+                const previous = withCandidate(originalReply);
+                message.candidates = [
+                    ...(previous.candidates ?? [previousCandidate]),
+                    candidateOf(message, newCandidateId),
+                ];
+                message.selected = message.candidates.length - 1;
+            } else message = withCandidate(message);
             if (samples.length > 0) {
                 message.candidates = [
                     ...(message.candidates ?? [candidateOf(message, candidateId())]),
@@ -1456,7 +1465,7 @@ async function runSpeaker(arg: {
             }
         }
         if (!isLatestReply(chat, generation.messageId)) message = withoutCandidateCheckpoints(message);
-        message = trimCandidates(message, notice);
+        if (!rollback) message = trimCandidates(message, notice);
         generation.seq += 1;
         const gen = { id: generation.generationId, seq: generation.seq, final: true };
         const ops: ChatOp[] = [{ op: "setMessage", message, generation: gen }];
@@ -1517,27 +1526,19 @@ async function runSpeaker(arg: {
             ) {
                 throw new GenerationRunnerError(409, "The reply is no longer the newest reply or is being generated");
             }
+            originalReply = structuredClone(initialTarget);
             previousCandidate = candidateOf(
                 initialTarget,
                 initialTarget.candidates?.[initialTarget.selected ?? 0].id ?? candidateId(),
             );
             newCandidateId = candidateId();
-            const refreshed = withCandidate(initialTarget);
-            let begin: Message = {
-                ...refreshed,
-                data: "",
-                candidates: [...(refreshed.candidates ?? [previousCandidate]), { id: newCandidateId, data: "" }],
-                selected: refreshed.candidates?.length ?? 1,
-            };
+            // Candidate eviction belongs to commit. The original row also lives in the
+            // durable attempt journal, independently of candidate-list size limits.
+            const begin: Message = { ...initialTarget, data: "" };
             if (before !== undefined) begin.scriptstateCheckpoint = { before };
-            else begin = withoutCandidateCheckpoints(begin);
-            begin = trimCandidates(begin, notice, previousCandidate.id);
+            else delete begin.scriptstateCheckpoint;
             const set: Extract<ChatOp, { op: "patchMessage" }>["set"] = { data: "" };
             const unset: NonNullable<Extract<ChatOp, { op: "patchMessage" }>["unset"]> = [];
-            if (begin.candidates) {
-                set.candidates = begin.candidates;
-                set.selected = begin.selected;
-            } else unset.push("candidates", "selected");
             if (begin.scriptstateCheckpoint) set.scriptstateCheckpoint = begin.scriptstateCheckpoint;
             else unset.push("scriptstateCheckpoint");
             const ops: ChatOp[] = [

@@ -1,3 +1,4 @@
+import type { TextEditExpectation } from "../../../shared/chats.ts";
 import { untrack } from "svelte";
 import { textHash } from "../../../shared/textHash.ts";
 import { chatEntry, chatOwnerToken, findChat, heldMessageById, onChatRemoved, type ChatRef } from "./chatStore.svelte";
@@ -16,6 +17,7 @@ export interface MessageEditorDraft {
     text: string;
     base: string;
     translation?: StoredTranslationEdit;
+    textExpectation?: TextEditExpectation;
     saving?: boolean;
 }
 
@@ -100,7 +102,21 @@ export function openMessageEditorDraft(
         return existing;
     }
     const owner = chatOwnerToken(ref.chaId);
-    const draft = $state({ ...initial, open: true });
+    const message = messageId ? heldMessageById(ref, messageId) : undefined;
+    const draft = $state({
+        ...initial,
+        open: true,
+        ...((kind === "message" || kind.startsWith("message:")) && message
+            ? {
+                  textExpectation: {
+                      expectBaseLength: initial.base.length,
+                      expectBaseHash: textHash(initial.base),
+                      expectCandidateId: message.candidates?.[message.selected ?? 0]?.id ?? null,
+                      expectCandidatesRevision: message.candidatesRevision ?? 0,
+                  },
+              }
+            : {}),
+    });
     const dispose = $effect.root(() => {
         $effect(() => {
             // Eviction is not deletion: an unloaded member keeps its editor until its next read.

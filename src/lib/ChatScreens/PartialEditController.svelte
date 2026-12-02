@@ -5,7 +5,9 @@
     import { language } from "src/lang";
     import { alertError } from "src/ts/alert";
     import { isImeComposing } from "src/ts/ime";
-    import type { ChatRef } from "src/ts/storage/chatStore.svelte";
+    import { heldMessageById, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import type { TextEditExpectation } from "../../../shared/chats.ts";
+    import { textHash } from "../../../shared/textHash.ts";
     import { openPartialEditorDraft, type MessageEditorDraft } from "src/ts/storage/messageEditorDrafts.svelte";
     import {
         findAllOriginalRangesFromHtml,
@@ -63,7 +65,12 @@
     }: Props = $props();
 
     const dispatch = createEventDispatcher<{
-        save: { newData: string; target: "original" | "translation"; translationKey?: string };
+        save: {
+            newData: string;
+            target: "original" | "translation";
+            translationKey?: string;
+            textExpectation?: TextEditExpectation;
+        };
     }>();
 
     // Min drag selection length
@@ -90,6 +97,7 @@
         sourceData: string;
         translationKey: string | null;
         draftKey: string | null;
+        textExpectation?: TextEditExpectation;
     };
 
     function createMatchingState(): MatchingState {
@@ -285,6 +293,14 @@
         hideBlockButton();
         hideDragButton();
         const requestId = ++matchingRequestId;
+        const originalSource = messageData;
+        const originalMessage = chatRef && messageId ? heldMessageById(chatRef, messageId) : undefined;
+        const textExpectation: TextEditExpectation = {
+            expectBaseLength: originalSource.length,
+            expectBaseHash: textHash(originalSource),
+            expectCandidateId: originalMessage?.candidates?.[originalMessage.selected ?? 0]?.id ?? null,
+            expectCandidatesRevision: originalMessage?.candidatesRevision ?? 0,
+        };
 
         // Set matching options based on mode
         const options =
@@ -306,10 +322,11 @@
         }
 
         const sourceType: PartialEditTarget = translationContext ? "translation" : "original";
-        const sourceData = translationContext?.data ?? messageData;
+        const sourceData = translationContext?.data ?? originalSource;
         const nextState = createMatchingState();
         nextState.sourceType = sourceType;
         nextState.sourceData = sourceData;
+        if (sourceType === "original" && originalMessage) nextState.textExpectation = textExpectation;
         nextState.translationKey = translationContext?.key ?? null;
         nextState.draftKey = translationContext?.draftKey ?? nextState.translationKey;
 
@@ -371,6 +388,7 @@
         if (chatRef && messageId) {
             draftSession = openPartialEditorDraft(chatRef, messageId, matchingState.draftKey, source, match);
             editDraft = draftSession.draft;
+            editDraft.textExpectation ??= matchingState.textExpectation;
         } else {
             const base = source.slice(match.start, match.end);
             editDraft = { text: base, base, open: true };
@@ -468,7 +486,20 @@
                 return;
             }
         }
-        if (dispatch("save", { newData, target, translationKey: translationKey ?? undefined }, { cancelable: true })) {
+        if (
+            dispatch(
+                "save",
+                {
+                    newData,
+                    target,
+                    translationKey: translationKey ?? undefined,
+                    ...((editDraft.textExpectation ?? matchingState.textExpectation)
+                        ? { textExpectation: editDraft.textExpectation ?? matchingState.textExpectation }
+                        : {}),
+                },
+                { cancelable: true },
+            )
+        ) {
             closeEdit();
         }
     }
@@ -517,7 +548,12 @@
                 return;
             }
         }
-        dispatch("save", { newData, target, translationKey: translationKey ?? undefined });
+        dispatch("save", {
+            newData,
+            target,
+            translationKey: translationKey ?? undefined,
+            ...(matchingState.textExpectation ? { textExpectation: matchingState.textExpectation } : {}),
+        });
         closeDeleteConfirm();
     }
 

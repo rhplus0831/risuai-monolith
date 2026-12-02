@@ -122,7 +122,7 @@ it("alerts instead of opening a lore dialog when the unlanded input returns to t
     expect(createPosts()).toHaveLength(1);
 });
 
-it("restores a multi-reply turn's variables before reroll creation and restores replies and values after a definite failure", async () => {
+it("keeps a multi-reply turn and its variables intact while admission is pending and after refusal", async () => {
     const ref = { chaId: "c", chatId: "a" };
     const replies = [
         { chatId: "reply-a", role: "char" as const, saying: "speaker-a", data: "First reply" },
@@ -144,7 +144,7 @@ it("restores a multi-reply turn's variables before reroll creation and restores 
         },
     });
     const { findChat } = await import("src/ts/storage/chatStore.svelte");
-    // Only this tab can put the removed replies back, so leaving the page asks until they are back.
+    // Keep the unload hold until admission settles: an accepted reroll may remove this reply bundle.
     const releaseUnload = vi.fn();
     const holdUnload = vi
         .spyOn(await import("src/ts/storage/resourceSync.svelte"), "holdUnloadWarning")
@@ -159,8 +159,9 @@ it("restores a multi-reply turn's variables before reroll creation and restores 
     ui.click(ui.target.querySelector(".button-icon-reroll"));
     await until(() => io.createJob.mock.calls.length === 1);
     expect(io.createJob.mock.calls[0][0].context.rerollMessageId).toBeUndefined();
-    expect(findChat(ref)!.message.map((message) => message.chatId)).toEqual(["a-user"]);
-    expect(findChat(ref)!.scriptstate).toEqual({ $counter: "0", $edited: "by hand" });
+    expect(io.createJob.mock.calls[0][0]).toMatchObject({ kind: "reroll", requestId: expect.any(String) });
+    expect(findChat(ref)!.message.slice(1)).toEqual(replies);
+    expect(findChat(ref)!.scriptstate).toEqual({ $counter: "2", $edited: "by hand" });
     expect(holdUnload).toHaveBeenCalledTimes(1);
     expect(releaseUnload).not.toHaveBeenCalled();
     const { GenerationCreateError } = await import("src/ts/network/generationJobs");
@@ -269,12 +270,23 @@ it.each(["user", "reply"])(
             },
         });
         const jobs = await loreJobs();
+        // The scripted job fixture has already delivered its authoritative chat frame.
+        vi.spyOn(await import("src/ts/storage/resourceSync.svelte"), "refreshStaleChat").mockResolvedValue(true);
         const stopped = { chaId: "c", chatId: "a" };
         const other = { chaId: "c", chatId: "b" };
         const otherBefore = JSON.parse(JSON.stringify(jobs.chat.findChat(other)));
         click(target.querySelector(".button-icon-reroll"));
+        await until(() => createPosts().length === 1);
+        // Admission now owns the removal. Deliver the server's post-removal snapshot.
+        const current = JSON.parse(JSON.stringify(jobs.chat.findChat(stopped)));
+        jobs.chat.hydrateChat({
+            characterId: "c",
+            id: "a",
+            revision: `${io.server!.epoch}:1:2`,
+            data: { ...current, message: current.message.slice(0, 1) },
+        });
         await jobs.finish(0);
-        expect(jobs.post(0)).toMatchObject({ kind: "send", context: { stopOverLoreBudget: true } });
+        expect(jobs.post(0)).toMatchObject({ kind: "reroll", context: { stopOverLoreBudget: true } });
         const dialog = await jobs.dialog();
         expect(jobs.chat.findChat(stopped)?.message.map((message) => message.chatId)).toEqual(
             tail === "user" ? ["a-user"] : ["a-user", "a-answer"],
@@ -292,7 +304,9 @@ it.each(["user", "reply"])(
         expect(jobs.post(1).context).toMatchObject({ characterId: "c", chatId: "a", input: "" });
         expect(jobs.post(1).context).not.toHaveProperty("stopOverLoreBudget");
         expect(jobs.post(1).requestId).not.toBe(jobs.post(0).requestId);
-        expect(jobs.chat.findChat(stopped)?.message.map((message) => message.chatId)).toEqual(["a-user"]);
+        expect(jobs.chat.findChat(stopped)?.message.map((message) => message.chatId)).toEqual(
+            tail === "user" ? ["a-user", "late-answer"] : ["a-user", "a-answer"],
+        );
         expect(jobs.chat.findChat(stopped)?.loreBudgetWarnOff).toBe(true);
         expect(jobs.chat.findChat(other)).toEqual(otherBefore);
         await jobs.finish(1, { stop: false });
@@ -552,7 +566,7 @@ it("gives each empty-input Continue a fresh request and the current last message
     });
 });
 
-it("gives each in-place Reroll a fresh request with its reply and speaker, but gives a removal reroll no request", async () => {
+it("gives each in-place Reroll a fresh request with its reply and speaker, and gives removal rerolls their own admitted request", async () => {
     const ui = await mountComposer({
         configureChat: (chat) => {
             chat.message[1].saying = "speaker";
@@ -581,7 +595,12 @@ it("gives each in-place Reroll a fresh request with its reply and speaker, but g
     ui.click(ui.target.querySelector(".button-icon-reroll"));
     await until(() => sends.mock.calls.length === 3);
     await drive(Promise.resolve());
-    expect(sends.mock.calls[2][1]!.requestId).toBeUndefined();
+    expect(sends.mock.calls[2][1]).toMatchObject({
+        requestId: expect.any(String),
+        rerollByRemoval: true,
+        localOnly: true,
+        beforeCreate: expect.any(Function),
+    });
     expect(sends.mock.calls[2][1]!.rerollMessageId).toBeUndefined();
 });
 
@@ -601,4 +620,34 @@ it("sends an empty Send locally without request ids", async () => {
     expect(arg!.requestId).toBeUndefined();
     expect(arg!.userMessageId).toBeUndefined();
     expect(arg!.continueMessageId).toBeUndefined();
+});
+
+it("refuses a removal reroll whose target changes during preflight, leaving replies and variables intact", async () => {
+    const ref = { chaId: "c", chatId: "a" };
+    const ui = await mountComposer({
+        configureChat(chat) {
+            chat.message.push({ role: "char", chatId: "second", data: "Second reply" });
+            chat.scriptstate = { $counter: "2" };
+        },
+    });
+    const chat = await import("src/ts/storage/chatStore.svelte");
+    let admitted: boolean | undefined;
+    const send = vi
+        .spyOn(await import("src/ts/process/index.svelte"), "sendChat")
+        .mockImplementation(async (_index, options) => {
+            chat.patchMessage(ref, "second", { data: "Edited during preflight" });
+            admitted = options!.beforeCreate!();
+            options!.onServerRefused?.(false);
+            options!.onEnd?.({ settled: true, outcome: "refused", requestUncertain: false, blockedChats: [] });
+            return false;
+        });
+    ui.click(ui.target.querySelector(".button-icon-reroll"));
+    await until(() => send.mock.calls.length === 1);
+    await drive(Promise.resolve());
+    expect(admitted).toBe(false);
+    expect(chat.findChat(ref)!.message.map((message) => message.chatId)).toEqual(["a-user", "a-answer", "second"]);
+    expect(chat.findChat(ref)!.message.at(-1)!.data).toBe("Edited during preflight");
+    expect(chat.findChat(ref)!.scriptstate).toEqual({ $counter: "2" });
+    expect(io.createJob).not.toHaveBeenCalled();
+    expect(JSON.stringify(io.server!.requests)).not.toContain('"op":"remove"');
 });

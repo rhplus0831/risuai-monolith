@@ -78,6 +78,56 @@ async function makeApi(): Promise<CapturedApi> {
 }
 
 describe("v3 pluginStorage without cold storage", () => {
+    it("tracks read versions automatically and rejects stale explicit and implicit key writes", async () => {
+        const api = await makeApi();
+        await api._setPluginStorage("key", "before");
+        expect((await api._getAliases()).pluginStorage.getItemWithVersion).toBe("_getPluginStorageEntry");
+        const observed = await api._getPluginStorageEntry("key");
+        expect(observed).toEqual({ value: "before", version: expect.any(String), revision: expect.any(Number) });
+        pluginStorageStore.setOwnedPluginStorageItem(pluginName, "key", "concurrent");
+        await expect(api._setPluginStorage("key", "stale")).rejects.toBeInstanceOf(MutationValidationError);
+        await expect(api._removePluginStorage("key")).rejects.toBeInstanceOf(MutationValidationError);
+        await expect(
+            api._setPluginStorage("key", "stale", { expectedVersion: observed.version }),
+        ).rejects.toBeInstanceOf(MutationValidationError);
+        await expect(api._removePluginStorage("key", { expectedValue: observed.value })).rejects.toBeInstanceOf(
+            MutationValidationError,
+        );
+        expect(await api._getPluginStorage("key")).toBe("concurrent");
+        await api._setPluginStorage("key", "fresh");
+        expect(await api._getPluginStorage("key")).toBe("fresh");
+        await api._removePluginStorage("key");
+        expect(await api._getPluginStorage("key")).toBeNull();
+    });
+
+    it("keeps reserved namespaces on a blind database replacement and refuses a stale observed revision", async () => {
+        const api = await makeApi();
+        await api._setPluginStorage("key", "owned");
+        settings.pluginStorage!._pluginStorage = { legacy: "saved" };
+        await api.setDatabase({ pluginCustomStorage: { _ownedPluginStorage: {}, _pluginStorage: ["array"] } });
+        expect(stored()!._ownedPluginStorage[ownKey("key")]).toBe("owned");
+        expect(stored()!._pluginStorage).toEqual({ legacy: "saved" });
+        const observed = await api.getDatabase();
+        pluginStorageStore.setOwnedPluginStorageItem(pluginName, "key", "newer");
+        const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+        await api.setDatabase(
+            {
+                __risuPluginStorageRevision: observed.__risuPluginStorageRevision,
+                pluginCustomStorage: { _ownedPluginStorage: {} },
+            },
+            {},
+        );
+        expect(warning).toHaveBeenCalledWith(expect.stringContaining("Plugin storage changed since it was read"));
+        expect(stored()!._ownedPluginStorage[ownKey("key")]).toBe("newer");
+        const fresh = await api.getDatabase();
+        await api.setDatabase({
+            __risuPluginStorageRevision: fresh.__risuPluginStorageRevision,
+            pluginCustomStorage: { _ownedPluginStorage: {}, _pluginStorage: undefined },
+        });
+        expect(stored()!._ownedPluginStorage).toEqual({});
+        expect(stored()).not.toHaveProperty("_pluginStorage");
+    });
+
     beforeEach(() => {
         // The records installed as the app installs them (no `pluginStorage` record yet), since the
         // storage functions write the records through the settings views.
@@ -160,6 +210,7 @@ describe("v3 pluginStorage without cold storage", () => {
         expect(await api._keysPluginStorage()).toEqual(["before"]);
 
         await api.setDatabase({
+            __risuPluginStorageRevision: (await api.getDatabase()).__risuPluginStorageRevision,
             pluginCustomStorage: {
                 _ownedPluginStorage: { [ownKey("replacement")]: 1 },
                 _pluginStorage: { freshLegacy: 2 },

@@ -295,7 +295,7 @@ describe("field patches and entry removals", () => {
         chat.patchMessage(ref, "a", { disabled: true, name: "n1" });
         chat.patchMessage(ref, "a", {}, ["disabled"]);
         chat.patchMessage(ref, "a", { disabled: "allBefore" });
-        // patch + a manual text write: the text joins the patch.
+        // The manual text expectation stays attached to its own operation.
         chat.setMessageText(ref, "a", "A2");
         // text + patch stays two ops (a text write may carry a generation).
         chat.setMessageText(ref, "b", "B2");
@@ -307,8 +307,25 @@ describe("field patches and entry removals", () => {
         chat.patchMessage(ref, "c", { disabled: true }, ["name"]);
         const { work } = commit();
         expect(work.groups[0].ops).toEqual([
-            { op: "patchMessage", id: "a", set: { name: "n1", disabled: "allBefore", data: "A2" }, unset: [] },
-            { op: "setText", id: "b", text: "B2" },
+            { op: "patchMessage", id: "a", set: { name: "n1", disabled: "allBefore" }, unset: [] },
+            {
+                op: "setText",
+                id: "a",
+                text: "A2",
+                expectBaseLength: 1,
+                expectBaseHash: textHash("A"),
+                expectCandidateId: null,
+                expectCandidatesRevision: 0,
+            },
+            {
+                op: "setText",
+                id: "b",
+                text: "B2",
+                expectBaseLength: 1,
+                expectBaseHash: textHash("B"),
+                expectCandidateId: null,
+                expectCandidatesRevision: 0,
+            },
             { op: "patchMessage", id: "b", set: { disabled: true } },
             { op: "setMessage", message: m("b", "B3") },
             { op: "setMessage", message: { ...m("c", "C2", "char"), disabled: true } },
@@ -1188,5 +1205,80 @@ describe("stream updates per frame", () => {
         // The frame that never ran does nothing when it finally does.
         frames[0](0);
         expect(text()).toBe("one two");
+    });
+});
+
+describe("manual edit conflict retention", () => {
+    it("retains a refused manual text edit as a recovery draft and reloads the continued reply", async () => {
+        const { server, chat, ref, take, recover } = await boot();
+        const capture = vi.fn();
+        chat.chatJournal.setConflictListener(capture);
+        chat.setMessageText(ref, "a", "My refused edit");
+        const work = take();
+        server.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: server.chat("c", "k")!.revision,
+                ops: [{ op: "setText", id: "a", text: "Continued elsewhere" }],
+            },
+        ]);
+        const result = recover(work);
+        expect(result.conflicts).toHaveLength(1);
+        expect(chat.findChat(ref)!.message[0].data).toBe("Continued elsewhere");
+        expect(JSON.stringify(capture.mock.calls)).toContain("My refused edit");
+        expect(chat.hasChatWork()).toBe(false);
+        expect(server.chat("c", "k")!.data.message[0].data).toBe("Continued elsewhere");
+    });
+
+    it("retains an ignored manual translation CAS as a conflict draft and shows the reload notice", async () => {
+        const { server, chat, ref, commit } = await boot();
+        const { alertReloadNotice } = await import("../../alert");
+        const { language } = await import("src/lang");
+        const capture = vi.fn();
+        chat.chatJournal.setConflictListener(capture);
+        const base = { text: "Initial", sourceHash: translationSourceHash("A"), targetLanguage: "ko", translatedAt: 1 };
+        chat.setMessageTranslation(ref, "a", base);
+        commit();
+        const winner = { ...base, text: "Other editor", edited: true, translatedAt: 2 };
+        server.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: server.chat("c", "k")!.revision,
+                ops: [{ op: "setTranslation", id: "a", translation: winner, expectTranslation: base }],
+            },
+        ]);
+        const draft = { ...base, text: "My manual edit", edited: true, translatedAt: 3 };
+        expect(chat.setMessageTranslation(ref, "a", draft, base)).toBe(true);
+        const refused = commit();
+        expect(refused.work.groups[0].ops).toEqual([
+            { op: "setTranslation", id: "a", translation: draft, expectTranslation: base },
+        ]);
+        expect(refused.result.chats[0].translations).toEqual(["ignored"]);
+        expect(capture).toHaveBeenCalledWith(
+            expect.objectContaining({
+                scope: "chat",
+                layers: {
+                    pending: expect.objectContaining({
+                        ops: [
+                            {
+                                op: { op: "setTranslation", id: "a", translation: draft, expectTranslation: base },
+                                before: { value: base },
+                            },
+                        ],
+                    }),
+                },
+            }),
+        );
+        expect(alertReloadNotice).toHaveBeenCalledWith(language.translationEditStale);
+        expect(chat.chatDiscardsSince(0)).toContain("c/k");
+        expect(
+            chat.finishIdleChatRefresh(
+                server.store.readRefs([], { chats: [{ characterId: "c", id: "k" }] }).chats[0] as any,
+            ),
+        ).toBe(true);
+        expect(chat.findChat(ref)!.message[0].translation).toEqual(winner);
+        expect(chat.hasChatWork()).toBe(false);
     });
 });

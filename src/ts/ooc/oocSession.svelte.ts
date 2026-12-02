@@ -1,6 +1,14 @@
 import { v4 as uuid } from "uuid";
 import { language } from "src/lang";
-import { isOocId, oocExchangeError, oocPrune, type OocExchange, type OocLog } from "../../../shared/ooc.ts";
+import {
+    isOocId,
+    oocExchangeError,
+    oocPrune,
+    MAX_OOC_EXCHANGES,
+    OOC_LOG_CONCURRENCY_SLACK,
+    type OocExchange,
+    type OocLog,
+} from "../../../shared/ooc.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { alertReloadNotice } from "../alert";
@@ -36,7 +44,7 @@ import { requestServerOoc } from "../process/request/transport";
  * picks, and panel readers. Only segments and exchanges are persisted, through chat metadata.
  * Each question pins its captured chat through its final write. The server assembles the prompt
  * and streams the answer directly when no tab provider or hook needs the prompt.
- * Partial text stays in memory on failure or stop, and is cleared after the answer is stored.
+ * Partial text is journaled in browser storage on each chunk and cleared after the answer is stored.
  */
 
 export type OocErrorKind =
@@ -86,6 +94,7 @@ type Flight = {
     controller: AbortController;
     exchangeId?: string;
     reader?: ReadableStreamDefaultReader<StreamResponseChunk>;
+    persist?: () => void;
 };
 
 const states = new Map<string, OocSessionState>();
@@ -94,14 +103,52 @@ const callerErrorCodes = ["oocExchangeGone", "oocAnchorGone", "oocMemoryAhead"] 
 
 onChatTrashed(stopOoc);
 onChatRemoved(({ chaId, chatId }) => {
+    const prefix = `risu:ooc-partial:${getResourceEpoch()}:${chatId === null ? JSON.stringify([chaId]).slice(0, -1) + "," : JSON.stringify([chaId, chatId]) + ":"}`;
+    try {
+        for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key);
+    } catch {
+        /* Browser storage may be unavailable during teardown. */
+    }
     for (const key of states.keys()) {
         const [ownerId, sessionChatId] = key.split("\u0000");
         if (ownerId !== chaId || (chatId !== null && sessionChatId !== chatId)) continue;
         stopOoc({ chaId, chatId: sessionChatId });
         flights.delete(key);
+        clearPartial({ chaId, chatId: sessionChatId });
         states.delete(key);
     }
 });
+
+const partialPrefix = (ref: ChatRef) =>
+    `risu:ooc-partial:${getResourceEpoch()}:${JSON.stringify([ref.chaId, ref.chatId])}:`;
+function savePartial(ref: ChatRef, state: OocSessionState): void {
+    if (!state.streamingExchangeId || !state.streamingText) return;
+    try {
+        localStorage.setItem(
+            partialPrefix(ref) + state.streamingExchangeId,
+            JSON.stringify({
+                exchangeId: state.streamingExchangeId,
+                text: state.streamingText,
+                time: Date.now(),
+            }),
+        );
+    } catch {
+        /* Browser storage failures must not interrupt the live answer. */
+    }
+}
+function clearPartial(ref: ChatRef, id?: string): void {
+    const state = states.get(chatStatusKey(ref));
+    const target = id ?? state?.streamingExchangeId;
+    try {
+        if (target) localStorage.removeItem(partialPrefix(ref) + target);
+    } catch {
+        /* Keep teardown independent of browser storage availability. */
+    }
+    if (state && (id === undefined || state.streamingExchangeId === id)) {
+        state.streamingText = "";
+        state.streamingExchangeId = null;
+    }
+}
 
 function stateOf(ref: ChatRef): OocSessionState {
     const key = chatStatusKey(ref);
@@ -114,6 +161,34 @@ function stateOf(ref: ChatRef): OocSessionState {
         error: null,
         picks: [],
     });
+    try {
+        const prefix = partialPrefix(ref);
+        let newest = -Infinity;
+        // Snapshot the keys so removing completed drafts cannot skip the next entry.
+        for (const key of Object.keys(localStorage)) {
+            if (!key?.startsWith(prefix)) continue;
+            const saved = JSON.parse(localStorage.getItem(key) ?? "null");
+            if (saved && isOocId(saved.exchangeId) && exchangeOf(ref, saved.exchangeId)?.answer !== undefined) {
+                localStorage.removeItem(key);
+                continue;
+            }
+            if (
+                saved &&
+                isOocId(saved.exchangeId) &&
+                typeof saved.text === "string" &&
+                saved.text &&
+                typeof saved.time === "number" &&
+                saved.time > newest
+            ) {
+                newest = saved.time;
+                state.streamingText = saved.text;
+                state.streamingExchangeId = saved.exchangeId;
+                state.error = { kind: "stopped", message: language.ooc.stopped, exchangeId: saved.exchangeId };
+            }
+        }
+    } catch {
+        /* An unreadable browser draft must not block opening the saved log. */
+    }
     states.set(key, state);
     return state;
 }
@@ -191,8 +266,12 @@ async function runQuestion(
     flights.set(key, flight);
     state.busy = true;
     state.error = null;
+    if (retryId) clearPartial(ref, retryId);
     state.streamingText = "";
     state.streamingExchangeId = retryId ?? null;
+    flight.persist = () => {
+        if (sameChat(ref, owner) && flights.get(key) === flight) savePartial(ref, state);
+    };
     const release = pinChat(ref);
     try {
         await ensureChatLoaded(ref);
@@ -219,7 +298,8 @@ async function runQuestion(
                 Object.entries(chat.oocLog ?? {}).map(([id, exchange]) => [id, copyExchange(exchange)]),
             );
             const removals = oocPrune(log, segment, picks);
-            if (removals === null) return problem(state, "pruneFull");
+            if (removals === null || Object.keys(log).length >= MAX_OOC_EXCHANGES + OOC_LOG_CONCURRENCY_SLACK)
+                return problem(state, "pruneFull");
             const exchange: OocExchange = {
                 id: uuid(),
                 segment: segment.id,
@@ -229,7 +309,9 @@ async function runQuestion(
                 ...(picks.length ? { attached: picks } : {}),
             };
             if (oocExchangeError(exchange.id, exchange)) return problem(state, "tooLarge");
-            mergeChatMeta(ref, "oocLog", { [exchange.id]: exchange }, removals);
+            // Keep saved exchanges until an answer can be committed. The bounded concurrency
+            // allowance holds unanswered submissions without evicting history on failure.
+            mergeChatMeta(ref, "oocLog", { [exchange.id]: exchange });
             state.picks = [];
             flight.exchangeId = exchange.id;
         }
@@ -360,8 +442,7 @@ async function answerQuestion(
     const stored = exchangeOf(ref, id);
     if (!stored) return problem(state, "oocExchangeGone", "failed", id);
     if (stored.answer !== undefined) {
-        state.streamingText = "";
-        state.streamingExchangeId = null;
+        clearPartial(ref, id);
         alertReloadNotice(language.ooc.alreadyAnswered);
         return problem(state, "alreadyAnswered", "refused", id);
     }
@@ -370,7 +451,11 @@ async function answerQuestion(
     const scope = beginMutationScope();
     try {
         if (!sameChat(ref, owner)) return problem(state, "saveFailed", "failed", id);
-        mergeChatMeta(ref, "oocLog", { [id]: exchange }, [], id);
+        const chat = findChat(ref)!;
+        const log = Object.fromEntries(Object.entries(chat.oocLog ?? {}).filter(([key]) => key !== id)) as OocLog;
+        const removals = oocPrune(log, chat.oocSegment, exchange.attached ?? []);
+        if (removals === null) return problem(state, "pruneFull", "failed", id);
+        mergeChatMeta(ref, "oocLog", { [id]: exchange }, removals, id);
         // Keep the pin and full answer until saving confirms this chat still holds it.
         const { discarded, refused } = await waitForResourceFlush(flushResources({ scope }), signal);
         const affected = affectsChat(ref);
@@ -386,8 +471,7 @@ async function answerQuestion(
     } catch {
         return problem(state, "saveFailed", "failed", id);
     }
-    state.streamingText = "";
-    state.streamingExchangeId = null;
+    clearPartial(ref);
     state.error = null;
     return { status: "done", exchangeId: id };
 }
@@ -408,7 +492,10 @@ async function readAnswer(response: requestDataResponse, state: OocSessionState,
     if (response.type !== "streaming") {
         const answer =
             response.type === "multiline" ? response.result.map(([, text]) => text).join("\n") : response.result;
-        if (!flight.controller.signal.aborted) state.streamingText = answer;
+        if (!flight.controller.signal.aborted) {
+            state.streamingText = answer;
+            flight.persist?.();
+        }
         return answer;
     }
     const reader = response.result.getReader();
@@ -422,6 +509,7 @@ async function readAnswer(response: requestDataResponse, state: OocSessionState,
             // Legacy providers also send plain strings, despite the stream's declared object type.
             answer = typeof value === "string" ? value : (value[Object.keys(value)[0]] ?? "");
             state.streamingText = answer;
+            flight.persist?.();
         }
         return answer;
     } finally {
@@ -477,6 +565,7 @@ export function deleteOocExchange(ref: ChatRef, id: string): Promise<OocActionRe
         if (!isOocId(id)) return problem(state, "oocExchangeGone", "refused", id);
         if (flights.get(chatStatusKey(ref))?.exchangeId === id) stopOoc(ref);
         mergeChatMeta(ref, "oocLog", {}, [id]);
+        clearPartial(ref, id);
         state.picks = state.picks.filter((pick) => pick !== id);
         return { status: "done", exchangeId: id };
     });
@@ -512,6 +601,7 @@ export function clearOocLog(plan: OocRemovalPlan): Promise<OocActionResult> {
         const activeId = flights.get(chatStatusKey(ref))?.exchangeId;
         if (activeId && removals.includes(activeId)) stopOoc(ref);
         mergeChatMeta(ref, "oocLog", {}, removals);
+        for (const id of removals) clearPartial(ref, id);
         state.picks = state.picks.filter((id) => !removals.includes(id));
         return { status: "done" };
     });

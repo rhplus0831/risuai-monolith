@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { textHash } from "../../../shared/textHash.ts";
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -513,7 +514,19 @@ describe("retained paragraph edits", () => {
         expect(replacement.textarea()?.value).toBe("Opening");
         replacement.type("My opening");
         replacement.save();
-        expect(replacement.saved).toEqual([{ newData: "My opening\n\nNew ending", target: "original" }]);
+        expect(replacement.saved).toEqual([
+            {
+                newData: "My opening\n\nNew ending",
+                target: "original",
+                translationKey: undefined,
+                textExpectation: {
+                    expectBaseLength: "Opening\n\nNew ending".length,
+                    expectBaseHash: textHash("Opening\n\nNew ending"),
+                    expectCandidateId: null,
+                    expectCandidatesRevision: 0,
+                },
+            },
+        ]);
     });
 
     it("keeps the draft from a removed repeat away from the remaining repeated paragraph", async () => {
@@ -531,7 +544,19 @@ describe("retained paragraph edits", () => {
         const replacement = render({ chatRef, source: "Repeat\n\nEnding", html: "<p>Repeat</p><p>Ending</p>" });
         await replacement.start("edit", { settle: false });
         replacement.save();
-        expect(replacement.saved).toEqual([{ newData: "Repeat\n\nEnding", target: "original" }]);
+        expect(replacement.saved).toEqual([
+            {
+                newData: "Repeat\n\nEnding",
+                target: "original",
+                translationKey: undefined,
+                textExpectation: {
+                    expectBaseLength: "Repeat\n\nEnding".length,
+                    expectBaseHash: textHash("Repeat\n\nEnding"),
+                    expectCandidateId: null,
+                    expectCandidatesRevision: 0,
+                },
+            },
+        ]);
     });
 
     it("recovers an overwritten paragraph between unchanged neighbors and shows the overwrite notice", async () => {
@@ -559,7 +584,17 @@ describe("retained paragraph edits", () => {
         );
         replacement.save();
         expect(replacement.saved).toEqual([
-            { newData: "Opening\n\nMy middle paragraph\n\nEnding", target: "original" },
+            {
+                newData: "Opening\n\nMy middle paragraph\n\nEnding",
+                target: "original",
+                translationKey: undefined,
+                textExpectation: {
+                    expectBaseLength: "Opening\n\nMiddle\n\nEnding".length,
+                    expectBaseHash: textHash("Opening\n\nMiddle\n\nEnding"),
+                    expectCandidateId: null,
+                    expectCandidatesRevision: 0,
+                },
+            },
         ]);
     });
 });

@@ -63,12 +63,10 @@ export function historyInsertionAnchor(
 /**
  * `applyChatResult` of `src/ts/storage/chatStore.svelte.ts` as one job write: what a trigger changed in its
  * copy of the job's chat (`result`) against the copy it started from (`baseline`), onto the chat as stored
- * now. Messages the trigger removed are removed (one op), added ones are inserted after their predecessor,
- * changed message fields are merged into the stored message, changed map fields (`CHAT_META_MERGE_KEYS`) are
- * merged entry by entry against the baseline: entries the trigger changed or added are written, entries it
- * removed (or the whole field, when it dropped a map) are removed, entries it left unchanged keep the stored
- * values, so entries another writer saved meanwhile are kept; other chat fields and non-map values are set or
- * removed whole. A reorder of surviving messages replaces the whole chat, but only when the chat has not
+ * now. Removed rows are deleted only while unchanged; added ones are inserted after their predecessor,
+ * changed message fields apply only while their stored values match the baseline. Map fields
+ * (`CHAT_META_MERGE_KEYS`) merge by key with the same check; concurrent key edits stay intact.
+ * Other metadata fields are set or removed whole only while still matching the baseline. A reorder of surviving messages replaces the whole chat, but only when the chat has not
  * changed since the baseline and no message of it is being generated; otherwise the order change is dropped
  * with a warning and the rest applies. Every op goes in one group on the stored revision, so the write is
  * atomic: a change to a message another generation owns fails it whole (the client throws before any write),
@@ -87,7 +85,8 @@ export function applyTriggerChat(
         return;
     }
     const current = scopeChat(scope) as Chat;
-    const currentIds = new Set(current.message.map((message) => message.chatId!));
+    const currentMessages = new Map(current.message.map((message) => [message.chatId!, message]));
+    const currentIds = new Set(currentMessages.keys());
 
     const next = structuredClone(result);
     next.message ??= [];
@@ -108,7 +107,12 @@ export function applyTriggerChat(
     const resultIds = new Set(next.message.map((message) => message.chatId!));
     const removed = baseline.chat.message
         .map((message) => message.chatId!)
-        .filter((id) => !resultIds.has(id) && currentIds.has(id));
+        .filter(
+            (id) =>
+                !resultIds.has(id) &&
+                currentIds.has(id) &&
+                json(currentMessages.get(id)) === json(baseMessages.get(id)),
+        );
     const noReply = !!options.generation?.reroll && removed.includes(options.generation.messageId);
     if (noReply) removed.splice(removed.indexOf(options.generation!.messageId), 1);
     const changedMessages = next.message.filter((message) => {
@@ -176,7 +180,7 @@ export function applyTriggerChat(
         const beforeFields = before as unknown as Record<string, unknown>;
         const afterFields = message as unknown as Record<string, unknown>;
         for (const key of new Set([...Object.keys(beforeFields), ...Object.keys(afterFields)])) {
-            if (json(beforeFields[key]) !== json(afterFields[key])) {
+            if (json(beforeFields[key]) !== json(afterFields[key]) && json(merged[key]) === json(beforeFields[key])) {
                 if (Object.hasOwn(afterFields, key)) {
                     merged[key] = afterFields[key];
                 } else {
@@ -223,6 +227,7 @@ export function applyTriggerChat(
             (before === undefined || isPlainRecord(before)) &&
             (isPlainRecord(after) || (after === undefined && isPlainRecord(before)))
         ) {
+            if (!isPlainRecord(stored) && (stored !== undefined || before !== undefined)) continue;
             const was = isPlainRecord(before) ? before : {};
             const copy = isPlainRecord(after) ? after : {};
             const currentMap = isPlainRecord(stored) ? stored : {};
@@ -232,13 +237,16 @@ export function applyTriggerChat(
                 if (
                     value !== undefined &&
                     (!Object.hasOwn(was, id) || json(was[id]) !== json(value)) &&
-                    (!Object.hasOwn(currentMap, id) || json(currentMap[id]) !== json(value))
+                    json(currentMap[id]) === json(was[id])
                 ) {
                     entries[id] = value;
                 }
             }
             const removals = Object.keys(was).filter(
-                (id) => (!Object.hasOwn(copy, id) || copy[id] === undefined) && Object.hasOwn(currentMap, id),
+                (id) =>
+                    (!Object.hasOwn(copy, id) || copy[id] === undefined) &&
+                    Object.hasOwn(currentMap, id) &&
+                    json(currentMap[id]) === json(was[id]),
             );
             if (Object.keys(entries).length > 0) {
                 merge[key] = entries;
@@ -248,7 +256,7 @@ export function applyTriggerChat(
             }
             continue;
         }
-        if (json(before) === json(after) || json(stored) === json(after)) {
+        if (json(before) === json(after) || json(stored) !== json(before)) {
             continue;
         }
         if (Object.hasOwn(nextFields, key) && nextFields[key] !== undefined) {

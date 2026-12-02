@@ -2728,6 +2728,8 @@ export const languageEnglish = {
     llmTranslationTargetRendered: "Rendered output (this browser)",
     translationFailed: "Translation failed",
     translationSourceChanged: "The message changed while it was being translated. Translate it again.",
+    translationReplaceEdited:
+        "This translation was edited by hand and the original message has changed. Replace your edited translation?",
     translationEditStale: "The message changed since the translation editor opened. The translation was not saved.",
     messageEditorChangedElsewhere: "This message changed elsewhere. Saving will overwrite that change.",
     translationEditorChangedElsewhere: "This translation changed elsewhere. Saving will overwrite that change.",

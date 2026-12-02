@@ -113,7 +113,10 @@ describe("plugin storage inventory", () => {
         await sync.flushResources();
         expect(record("pluginStorage")).toEqual(stored);
 
-        ps.replacePluginCustomStorage({ _pluginStorage: { count: 12 }, _safeLocalPluginStorage: ["🙂"] });
+        ps.replacePluginCustomStorage(
+            { _pluginStorage: { count: 12 }, _safeLocalPluginStorage: ["🙂"] },
+            (await import("../records.svelte")).pluginStorageRevision(),
+        );
         expect(ps.pluginStorageInventory()).toEqual({
             custom: [],
             pluginStorage: [{ key: "count", bytes: 2 }],
@@ -121,7 +124,10 @@ describe("plugin storage inventory", () => {
             safeLocalPluginStorage: [{ key: "0", bytes: 6 }],
         });
 
-        ps.replacePluginCustomStorage({ _pluginStorage: null, _safeLocalPluginStorage: "한" });
+        ps.replacePluginCustomStorage(
+            { _pluginStorage: null, _safeLocalPluginStorage: "한" },
+            (await import("../records.svelte")).pluginStorageRevision(),
+        );
         expect(ps.pluginStorageInventory()).toEqual({
             custom: [
                 { key: "_pluginStorage", bytes: 4 },
@@ -216,7 +222,10 @@ describe("the safe local dictionary and the custom keys", () => {
         });
         await sync.flushResources();
 
-        ps.replacePluginCustomStorage({ custom: "updated", _pluginStorage: undefined });
+        ps.replacePluginCustomStorage(
+            { custom: "updated", _pluginStorage: undefined },
+            (await import("../records.svelte")).pluginStorageRevision(),
+        );
         await sync.flushResources();
 
         expect(record("pluginStorage")).toStrictEqual({
@@ -609,5 +618,51 @@ describe("keys the proxy would not store", () => {
         expect(Object.hasOwn(after._safeLocalPluginStorage, "toString")).toBe(false);
         expect(Object.hasOwn(after, "valueOf")).toBe(false);
         expect(Object.hasOwn(after, "__proto__")).toBe(true);
+    });
+});
+
+describe("observed plugin storage writes", () => {
+    it("rejects stale per-key versions and values, then accepts a fresh observation", async () => {
+        const { pluginStorageStore: ps, sync, record } = await boot();
+        const { MutationValidationError } = await import("../mutationValidation");
+        const { pluginStorageRevision } = await import("../records.svelte");
+        ps.setOwnedPluginStorageItem("plug", "key", "before");
+        const observed = ps.readOwnedPluginStorageItem("plug", "key");
+        expect(observed).toEqual({ value: "before", version: expect.any(String), revision: pluginStorageRevision() });
+        ps.setOwnedPluginStorageItem("plug", "key", "concurrent");
+        expect(() =>
+            ps.setOwnedPluginStorageItem("plug", "key", "stale", { expectedVersion: observed.version }),
+        ).toThrow(MutationValidationError);
+        expect(() => ps.removeOwnedPluginStorageItem("plug", "key", { expectedValue: observed.value })).toThrow(
+            MutationValidationError,
+        );
+        expect(ps.getOwnedPluginStorageValue("plug", "key")).toBe("concurrent");
+        const fresh = ps.readOwnedPluginStorageItem("plug", "key");
+        ps.setOwnedPluginStorageItem("plug", "key", "fresh", {
+            expectedVersion: fresh.version,
+            expectedRevision: fresh.revision,
+        });
+        ps.removeOwnedPluginStorageItem("plug", "key", { expectedValue: "fresh" });
+        await sync.flushResources();
+        expect(record("pluginStorage")._ownedPluginStorage).not.toHaveProperty("plug\u0000key");
+    });
+
+    it("protects reserved dictionaries from blind replacement and requires a current revision for replacement or removal", async () => {
+        const { pluginStorageStore: ps } = await boot();
+        const { MutationValidationError } = await import("../mutationValidation");
+        const { pluginStorageRevision } = await import("../records.svelte");
+        const original = { _ownedPluginStorage: { "plug\u0000key": "owned" }, _pluginStorage: { legacy: "saved" } };
+        ps.replacePluginCustomStorage(original);
+        const stale = pluginStorageRevision();
+        ps.replacePluginCustomStorage({ _ownedPluginStorage: { "plug\u0000key": "stale" }, _pluginStorage: ["array"] });
+        expect(ps.getPluginCustomValue("_ownedPluginStorage")).toEqual(original._ownedPluginStorage);
+        expect(ps.getPluginCustomValue("_pluginStorage")).toEqual(original._pluginStorage);
+        ps.setOwnedPluginStorageItem("plug", "key", "newer");
+        expect(() => ps.replacePluginCustomStorage({ _ownedPluginStorage: {} }, stale)).toThrow(
+            MutationValidationError,
+        );
+        ps.replacePluginCustomStorage({ _ownedPluginStorage: {}, _pluginStorage: undefined }, pluginStorageRevision());
+        expect(ps.getPluginCustomValue("_ownedPluginStorage")).toEqual({});
+        expect(ps.getPluginCustomValue("_pluginStorage")).toBeNull();
     });
 });

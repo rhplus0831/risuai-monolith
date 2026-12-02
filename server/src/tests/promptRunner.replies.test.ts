@@ -833,8 +833,12 @@ describe("in-place reply candidates", () => {
                     ...(expected.rollback ? { rerollAttempt: { ...control, action: "rollback" } } : {}),
                 });
                 for (const [call, revision, texts] of [
-                    [begin, 1, ["Previous reply.", ""]],
-                    [final, 2, expected.rollback ? undefined : ["Previous reply.", "New reply."]],
+                    [begin, undefined, undefined],
+                    [
+                        final,
+                        expected.rollback ? undefined : 1,
+                        expected.rollback ? undefined : ["Previous reply.", "New reply."],
+                    ],
                 ] as const) {
                     expect(call.result.type).toBe("return");
                     const committedRevision = call.result.value.chats[0].revision;
@@ -945,7 +949,7 @@ describe("in-place reply candidates", () => {
                     chatId: "r",
                     data: "New reply.",
                     selected: 1,
-                    candidatesRevision: 2,
+                    candidatesRevision: 1,
                     candidates: [
                         { id: expect.any(String), data: "Previous reply." },
                         { id: expect.any(String), data: "New reply." },
@@ -956,7 +960,7 @@ describe("in-place reply candidates", () => {
             const beginIndex = patches.findIndex((event) =>
                 event.messages?.some(
                     (entry: { message?: { chatId: string; candidatesRevision?: number } }) =>
-                        entry.message?.chatId === "r" && entry.message.candidatesRevision === 1,
+                        entry.message?.chatId === "r" && entry.message.candidatesRevision === undefined,
                 ),
             );
             expect(beginIndex).toBeGreaterThanOrEqual(0);
@@ -966,12 +970,6 @@ describe("in-place reply candidates", () => {
                     message: expect.objectContaining({
                         chatId: "r",
                         data: "",
-                        selected: 1,
-                        candidatesRevision: 1,
-                        candidates: [
-                            expect.objectContaining({ data: "Previous reply." }),
-                            { id: expect.any(String), data: "" },
-                        ],
                     }),
                 },
             ]);
@@ -1007,16 +1005,9 @@ describe("in-place reply candidates", () => {
             await Promise.race([first.promise, pending]);
             const during = await storedCarrier(chaId);
             expect(during.chatId).toBe("r");
-            expect(during.candidatesRevision).toBe(1);
-            expect(during.selected).toBe(1);
-            expect(during.candidates[0]).toEqual({
-                id: expect.stringMatching(/^[a-zA-Z0-9]{1,32}$/),
-                data: "Previous reply.",
-                generationInfo: oldInfo,
-                promptInfo: oldPrompt,
-                translation: oldTranslation,
-                scriptstateAfter: after,
-            });
+            expect(during.candidatesRevision).toBeUndefined();
+            expect(during.selected).toBeUndefined();
+            expect(during.candidates).toBeUndefined();
             expect(await clientSetText(chaId, "r", "foreign edit")).toBe(409);
             const sent = JSON.stringify(bodies.slice(beforeRequests));
             expect(sent).toContain("Question.");
@@ -1033,12 +1024,17 @@ describe("in-place reply candidates", () => {
                 name: "Kept name",
                 disabled: false,
                 isComment: false,
-                candidatesRevision: 2,
+                candidatesRevision: 1,
                 selected: 1,
             });
-            expect(result.candidates.map((entry: any) => entry.id)).toEqual(
-                during.candidates.map((entry: any) => entry.id),
-            );
+            expect(result.candidates[0]).toEqual({
+                id: expect.any(String),
+                data: "Previous reply.",
+                generationInfo: oldInfo,
+                promptInfo: oldPrompt,
+                translation: oldTranslation,
+                scriptstateAfter: after,
+            });
             expect(new Set(result.candidates.map((entry: any) => entry.id)).size).toBe(2);
             const { context: _context, ...info } = result.generationInfo;
             const { promptText: _text, ...prompt } = result.promptInfo;
@@ -1047,7 +1043,7 @@ describe("in-place reply candidates", () => {
                 generationId: events.find((event) => event.type === "accepted" && event.messageId === "r").generationId,
             });
             expect(result.candidates[1]).toEqual({
-                id: during.candidates[1].id,
+                id: expect.any(String),
                 data: "New reply.",
                 generationInfo: info,
                 promptInfo: prompt,
@@ -1191,7 +1187,7 @@ describe("in-place reply candidates", () => {
         expect(bodies).toHaveLength(before);
     });
 
-    it("writes the previous candidate back on stream abort and request failure while undoing only the attempt's variables", async () => {
+    it("restores the original row on stream abort and request failure while undoing only the attempt's variables", async () => {
         for (const failure of ["abort", "request"] as const) {
             const chaId = await seed({
                 triggerscript: [trig("start", [setVar("x", "2"), setVar("introduced", "attempt")])],
@@ -1229,8 +1225,9 @@ describe("in-place reply candidates", () => {
                     promptInfo: oldPrompt,
                     translation: oldTranslation,
                     scriptstateCheckpoint: { before: baseline, after },
-                    candidatesRevision: 2,
                 });
+                expect(reply).toEqual(carrier());
+                expect(reply.candidatesRevision).toBeUndefined();
                 expect(reply.candidates).toBeUndefined();
                 expect(reply.selected).toBeUndefined();
                 expect((await readChat(chaId)).data.scriptstate).toEqual({ $x: "1", $edited: "external" });

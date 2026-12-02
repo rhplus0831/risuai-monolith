@@ -52,6 +52,13 @@ export async function supaMemory(
     currentTokens += 10;
 
     if (currentTokens > maxContextTokens) {
+        if (arg.asHyper && room.supaMemoryData && !room.supaMemoryData.startsWith("hypa:")) {
+            return {
+                currentTokens,
+                chats,
+                error: "Existing SupaMemory text is preserved. Turn off legacy HypaMemory to use this summary.",
+            };
+        }
         let coIndex = -1;
         for (let i = 0; i < chats.length; i++) {
             if (chats[i].memo === "NewChat") {
@@ -92,75 +99,71 @@ export async function supaMemory(
             let id = splited.splice(0, 1)[0];
             const data = splited.join("\n");
 
-            if (arg.asHyper && !id.startsWith("hypa:")) {
-                supaMemory = "";
-            } else {
-                if (id.startsWith("hypa:")) {
-                    if (!arg.asHyper) {
-                        return {
-                            currentTokens: currentTokens,
-                            chats: chats,
-                            error: "SupaMemory: Data saved in hypaMemory, loaded as SupaMemory.",
-                        };
-                    }
-                    HypaData = JSON.parse(data.trim());
-                    if (!Array.isArray(HypaData)) {
-                        return {
-                            currentTokens: currentTokens,
-                            chats: chats,
-                            error: "hypaMemory: hypaMemory isn't Array",
-                        };
-                    }
+            if (id.startsWith("hypa:")) {
+                if (!arg.asHyper) {
+                    return {
+                        currentTokens: currentTokens,
+                        chats: chats,
+                        error: "SupaMemory: Data saved in hypaMemory, loaded as SupaMemory.",
+                    };
+                }
+                HypaData = JSON.parse(data.trim());
+                if (!Array.isArray(HypaData)) {
+                    return {
+                        currentTokens: currentTokens,
+                        chats: chats,
+                        error: "hypaMemory: hypaMemory isn't Array",
+                    };
+                }
 
-                    let indexSelected = -1;
-                    for (let j = 0; j < HypaData.length; j++) {
-                        const cursor = cursorIndex(HypaData[j].id);
-                        if (cursor < 0) continue;
-                        lastId = HypaData[j].id;
-                        exhaustedCursor = cursor === chats.length;
-                        for (const chat of chats.slice(0, cursor)) {
-                            currentTokens -= await tokenizer.tokenizeChat(chat);
-                        }
-                        chats = chats.slice(cursor);
-                        indexSelected = j;
-                        break;
-                    }
-                    if (indexSelected === -1) {
-                        return {
-                            currentTokens: currentTokens,
-                            chats: chats,
-                            error: "hypaMemory: chat ID not found",
-                            cursorMissing: true,
-                        };
-                    }
-
-                    supaMemory = HypaData[indexSelected].supa;
-                    hypaChunks = HypaData[indexSelected].hypa;
-                } else {
-                    const cursor = cursorIndex(id);
+                let indexSelected = -1;
+                for (let j = 0; j < HypaData.length; j++) {
+                    const cursor = cursorIndex(HypaData[j].id);
+                    if (cursor < 0) continue;
+                    lastId = HypaData[j].id;
                     exhaustedCursor = cursor === chats.length;
-                    // Keep the legacy missing-cursor error and its token ledger for partial callers.
-                    const removed = cursor < 0 ? chats.length : cursor;
-                    for (const chat of chats.slice(0, removed)) {
+                    for (const chat of chats.slice(0, cursor)) {
                         currentTokens -= await tokenizer.tokenizeChat(chat);
                     }
-                    chats = chats.slice(removed);
-                    if (cursor < 0) {
-                        return {
-                            currentTokens,
-                            chats,
-                            error: "SupaMemory: chat ID not found",
-                            cursorMissing: true,
-                        };
-                    }
-                    lastId = id;
-
-                    supaMemory = data;
-                    if (db.removePunctuationHypa) {
-                        supaMemory = supaMemory.replace(/[\.,\/#!$%\^&\*;:{}=\-_`~()]/g, "");
-                    }
-                    currentTokens += await tokenize(supaMemory);
+                    chats = chats.slice(cursor);
+                    indexSelected = j;
+                    break;
                 }
+                if (indexSelected === -1) {
+                    return {
+                        currentTokens: currentTokens,
+                        chats: chats,
+                        error: "hypaMemory: chat ID not found",
+                        cursorMissing: true,
+                    };
+                }
+
+                supaMemory = HypaData[indexSelected].supa;
+                hypaChunks = HypaData[indexSelected].hypa;
+            } else {
+                const cursor = cursorIndex(id);
+                exhaustedCursor = cursor === chats.length;
+                // Keep the legacy missing-cursor error and its token ledger for partial callers.
+                const removed = cursor < 0 ? chats.length : cursor;
+                for (const chat of chats.slice(0, removed)) {
+                    currentTokens -= await tokenizer.tokenizeChat(chat);
+                }
+                chats = chats.slice(removed);
+                if (cursor < 0) {
+                    return {
+                        currentTokens,
+                        chats,
+                        error: "SupaMemory: chat ID not found",
+                        cursorMissing: true,
+                    };
+                }
+                lastId = id;
+
+                supaMemory = data;
+                if (db.removePunctuationHypa) {
+                    supaMemory = supaMemory.replace(/[\.,\/#!$%\^&\*;:{}=\-_`~()]/g, "");
+                }
+                currentTokens += await tokenize(supaMemory);
             }
         }
 

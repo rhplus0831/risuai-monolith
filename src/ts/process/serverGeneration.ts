@@ -31,6 +31,9 @@ export type ServerSendArg = {
     continue?: boolean;
     continueMessageId?: string;
     rerollMessageId?: string;
+    /** Admit the replacement job before removing its previous reply bundle. */
+    rerollByRemoval?: boolean;
+    beforeCreate?: () => boolean;
     speakerChaId?: string;
     preview?: boolean;
     previewPrompt?: boolean;
@@ -126,7 +129,7 @@ async function sendPinned(
         ? "preview"
         : arg.previewPrompt
           ? "previewPrompt"
-          : arg.rerollMessageId
+          : arg.rerollMessageId || arg.rerollByRemoval
             ? "reroll"
             : char.type === "group"
               ? "group"
@@ -166,6 +169,7 @@ async function sendPinned(
             },
             {
                 signal: arg.signal,
+                ...(arg.beforeCreate ? { beforeCreate: arg.beforeCreate } : {}),
                 noHandoffPreference: arg.noHandoffPreference,
                 reports: arg.reports,
                 ...(arg.pluginContext

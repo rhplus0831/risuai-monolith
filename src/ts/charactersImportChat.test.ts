@@ -468,25 +468,39 @@ describe("importing chat memos", () => {
         expect(fake.chat(alpha, chats[0].id)?.data.memos).toEqual(memos);
     });
 
-    it.each(memoImportFormats)("drops malformed memos and imports the chat from %s", async (format) => {
-        const { run, alpha, chatsOf, sync, fake } = await boot();
-        const malformedMemos = {
-            ...memos,
-            "broken-note": { text: "Broken timestamp", createdAt: 10, updatedAt: "yesterday" },
-        };
+    it.each(memoImportFormats)(
+        "repairs legacy memo timestamps and drops corrupt entries without losing valid neighbors from %s",
+        async (format) => {
+            const { run, alpha, chatsOf, sync, fake } = await boot();
+            const malformedMemos = {
+                ...memos,
+                "broken-note": { text: "Broken timestamp", createdAt: 10, updatedAt: "yesterday" },
+                legacy: { text: "No timestamps" },
+                updatedOnly: { text: "Updated only", updatedAt: 20 },
+                corrupt: { text: 42 },
+                scalar: "not a memo",
+                array: [],
+                empty: null,
+            };
 
-        await run(memoImportFile(format, { ...chat, memos: malformedMemos }));
+            await run(memoImportFile(format, { ...chat, memos: malformedMemos }));
 
-        const chats = chatsOf(alpha);
-        expect(chats.map(({ name }) => name)).toEqual(["Memo chat", "A1"]);
-        expect(chats[0].message).toEqual([message]);
-        expect(chats[0]).not.toHaveProperty("memos");
-        expect(alerts.error).not.toHaveBeenCalled();
-        await sync.flushResources();
-        const saved = fake.chat(alpha, chats[0].id)?.data;
-        expect(saved?.name).toBe("Memo chat");
-        expect(saved).not.toHaveProperty("memos");
-    });
+            const chats = chatsOf(alpha);
+            expect(chats.map(({ name }) => name)).toEqual(["Memo chat", "A1"]);
+            expect(chats[0].message).toEqual([message]);
+            expect(chats[0].memos).toEqual({
+                ...memos,
+                "broken-note": { text: "Broken timestamp", createdAt: 10, updatedAt: 10 },
+                legacy: { text: "No timestamps", createdAt: 0, updatedAt: 0 },
+                updatedOnly: { text: "Updated only", createdAt: 20, updatedAt: 20 },
+            });
+            expect(alerts.error).not.toHaveBeenCalled();
+            await sync.flushResources();
+            const saved = fake.chat(alpha, chats[0].id)?.data;
+            expect(saved?.name).toBe("Memo chat");
+            expect(saved?.memos).toEqual(chats[0].memos);
+        },
+    );
 });
 
 // Every import format passes `importChat`'s `addChats`, which prepares each chat's binding

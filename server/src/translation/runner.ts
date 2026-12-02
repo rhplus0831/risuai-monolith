@@ -583,6 +583,9 @@ export function createTranslationRunner(deps: {
                 translation: structuredClone(message.translation!),
             });
         }
+        if (!request.force && message.translation?.edited === true) {
+            return Promise.resolve(failure(409, "staleEditedTranslation"));
+        }
         const controller = new AbortController();
         const life: RunLife = { controller, deadlineAt: Date.now() + TRANSLATION_DEADLINE_MS };
         const deadline = setTimeout(

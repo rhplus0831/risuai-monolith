@@ -1,3 +1,4 @@
+import { preservePluginArguments } from "../../../shared/plugins.ts";
 import { settings } from "../storage/settingsViews.svelte";
 import { language } from "../../lang";
 import { upsertPlugin } from "../storage/collectionStore.svelte";
@@ -447,14 +448,7 @@ export async function importPlugin(
             const previous = settings.plugins?.find((p: RisuPlugin) => p.name === pluginData.name);
             if (previous) {
                 pluginData.enabled = previous.enabled;
-                pluginData.realArg = Object.fromEntries(
-                    Object.entries(realArg).map(([key, value]) => [
-                        key,
-                        previous.arguments?.[key] === arg[key] && Object.hasOwn(previous.realArg ?? {}, key)
-                            ? previous.realArg[key]
-                            : value,
-                    ]),
-                );
+                pluginData.realArg = preservePluginArguments(pluginData, previous);
             }
             const scope = beginMutationScope();
             upsertPlugin(pluginData);

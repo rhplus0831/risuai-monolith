@@ -159,6 +159,22 @@ function setup() {
 }
 
 describe("applyTriggerChat", () => {
+    it("preserves edited fields and a concurrently edited row the trigger deleted, while applying unchanged fields and deletions", () => {
+        const s = setup();
+        const base = s.baseline();
+        const result = structuredClone(base.chat);
+        result.message = [{ ...result.message[0], data: "trigger text", name: "trigger name" }];
+        s.external([
+            { op: "setText", id: "m1", text: "newer text" },
+            { op: "setText", id: "m2", text: "keep this edited row" },
+        ]);
+        s.apply(base, result);
+        expect(s.stored().message).toEqual([
+            { ...base.chat.message[0], data: "newer text", name: "trigger name" },
+            { ...base.chat.message[1], data: "keep this edited row" },
+        ]);
+    });
+
     it("writes nothing when the result equals the baseline", () => {
         const s = setup();
         const base = s.baseline();
@@ -298,7 +314,7 @@ describe("applyTriggerChat", () => {
         expect(s.texts()).toHaveLength(3);
     });
 
-    it("reconciles map entries against the baseline while other metadata keeps whole-field set and unset", () => {
+    it("preserves concurrent map keys and metadata while applying untouched baseline changes", () => {
         for (const key of ["scriptstate", "GLGlobalVariables", "toolCalls", "bookmarkNames", "memos"] as const) {
             const s = setup();
             const entries = (values: Record<string, string>) =>
@@ -344,10 +360,10 @@ describe("applyTriggerChat", () => {
             s.apply(base, result);
 
             expect(s.stored()[key], key).toEqual(
-                entries({ $a: "trigger", $added: "trigger", $b: "tab", $unchanged: "tab" }),
+                entries({ $a: "tab", $added: "trigger", $b: "tab", $removed: "tab", $unchanged: "tab" }),
             );
-            expect(s.stored().note).toBe("trigger note");
-            expect(s.stored()).not.toHaveProperty("lastMemory");
+            expect(s.stored().note).toBe("tab note");
+            expect(s.stored().lastMemory).toBe("tab");
         }
     });
 

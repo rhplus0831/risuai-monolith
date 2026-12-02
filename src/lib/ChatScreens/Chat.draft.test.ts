@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { textHash } from "../../../shared/textHash.ts";
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat as ChatRecord } from "../../../shared/database.ts";
@@ -346,7 +347,12 @@ describe("original message draft", () => {
             ui.toggle();
             await tick();
             flushSync();
-            expect(setMessageText).toHaveBeenCalledExactlyOnceWith(ref, "a", "Saved draft");
+            expect(setMessageText).toHaveBeenCalledExactlyOnceWith(ref, "a", "Saved draft", {
+                expectBaseLength: 8,
+                expectBaseHash: textHash("Original"),
+                expectCandidateId: null,
+                expectCandidatesRevision: 0,
+            });
             expect(ui.stored()).toBe("Saved draft");
             expect(ui.instance.isEditing()).toBe(false);
             await ui.instance.whenRendered();
@@ -547,7 +553,12 @@ describe("original message draft", () => {
         ui.toggle();
         await tick();
         flushSync();
-        expect(setMessageText).toHaveBeenCalledExactlyOnceWith(ref, "a", "Unsent draft");
+        expect(setMessageText).toHaveBeenCalledExactlyOnceWith(ref, "a", "Unsent draft", {
+            expectBaseLength: "Changed elsewhere after cancel".length,
+            expectBaseHash: textHash("Changed elsewhere after cancel"),
+            expectCandidateId: null,
+            expectCandidatesRevision: 0,
+        });
         expect(ui.stored()).toBe("Unsent draft");
     });
 });
@@ -712,7 +723,12 @@ describe("Chat message editor auto popup", () => {
         expect(ui.textarea().value).toBe("Original");
 
         await closePopupWith("Edited in the popup");
-        expect(setMessageText).toHaveBeenCalledExactlyOnceWith(ref, "a", "Edited in the popup");
+        expect(setMessageText).toHaveBeenCalledExactlyOnceWith(ref, "a", "Edited in the popup", {
+            expectBaseLength: 8,
+            expectBaseHash: textHash("Original"),
+            expectCandidateId: null,
+            expectCandidatesRevision: 0,
+        });
         expect(ui.stored()).toBe("Edited in the popup");
         expect(ui.textarea()).toBeNull();
         expect(ui.instance.isEditing()).toBe(false);
@@ -737,7 +753,12 @@ describe("Chat message editor auto popup", () => {
         ui.toggle();
         await vi.advanceTimersByTimeAsync(0);
         flushSync();
-        expect(setMessageText).toHaveBeenCalledExactlyOnceWith(ref, "a", "Typed inline");
+        expect(setMessageText).toHaveBeenCalledExactlyOnceWith(ref, "a", "Typed inline", {
+            expectBaseLength: 8,
+            expectBaseHash: textHash("Original"),
+            expectCandidateId: null,
+            expectCandidatesRevision: 0,
+        });
         expect(popUpEditorStore.open).toBe(false);
     });
 

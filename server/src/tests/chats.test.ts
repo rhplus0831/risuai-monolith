@@ -29,10 +29,13 @@ describe("normalizeChatMeta", () => {
         expect(normalizeChatMeta({ memos }, "k").memos).toEqual(memos);
     });
 
-    it("refuses malformed memos with a resource validation error", () => {
-        expect(() => normalizeChatMeta({ memos: { note: { text: 1, createdAt: 0, updatedAt: 1 } } }, "k")).toThrow(
-            ResourceValidationError,
-        );
+    it.each([
+        { text: 1, createdAt: 0, updatedAt: 1 },
+        { text: "Legacy text without timestamps" },
+        { text: "Invalid timestamp", createdAt: 1, updatedAt: "yesterday" },
+        "not an object",
+    ])("keeps live memo writes strict instead of applying import recovery: %j", (note) => {
+        expect(() => normalizeChatMeta({ memos: { note } }, "k")).toThrow(ResourceValidationError);
     });
 
     const oocExchange = { id: "q", segment: "s", anchorMessageId: null, question: "Why?", time: 1 };

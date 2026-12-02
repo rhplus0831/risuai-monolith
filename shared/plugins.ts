@@ -92,3 +92,21 @@ export interface ProviderPluginCustomLink {
  * permissions, and IPC allowlists.
  */
 export type RisuPlugin = ProviderPlugin;
+
+/** Retain configured values whose argument types still match after a script replacement. */
+export function preservePluginArguments(incoming: RisuPlugin, previous: RisuPlugin): RisuPlugin["realArg"] {
+    const keys = new Set([...Object.keys(incoming.realArg ?? {}), ...Object.keys(incoming.arguments ?? {})]);
+    return Object.fromEntries(
+        [...keys].flatMap((key): [string, number | string][] => {
+            const type = incoming.arguments?.[key];
+            const beforeType = previous.arguments?.[key];
+            const value = previous.realArg?.[key];
+            const compatible = Array.isArray(type)
+                ? Array.isArray(beforeType) && typeof value === "string" && type.includes(value)
+                : type !== undefined && type === beforeType && typeof value === (type === "int" ? "number" : "string");
+            if (compatible && Object.hasOwn(previous.realArg ?? {}, key)) return [[key, value]];
+            if (Object.hasOwn(incoming.realArg ?? {}, key)) return [[key, incoming.realArg[key]]];
+            return [];
+        }),
+    );
+}

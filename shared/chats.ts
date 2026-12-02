@@ -41,6 +41,14 @@ export type MessageAnchor = { start: true } | { end: true } | { after: string };
  */
 export type MessageGeneration = { id: string; seq: number; final?: boolean };
 
+/** An editor's observed reply identity. Omission keeps internal writes unconditional. */
+export type TextEditExpectation = {
+    expectBaseLength?: number;
+    expectBaseHash?: string;
+    expectCandidateId?: string | null;
+    expectCandidatesRevision?: number;
+};
+
 /**
  * One chat operation. `create`, `delete`, `replace`, and a `remove` of several ids need the chat's
  * current revision; the others apply on a stale revision, except a `begin` that starts a generation
@@ -78,14 +86,18 @@ export type ChatOp =
           mergeUnset?: Record<string, string[]>;
           /** Apply this single OOC answer merge only to an existing, unanswered exchange. */
           ifOocUnanswered?: string;
+          /** Remove only the folder assignment the caller observed. */
+          expectFolderId?: string;
+          /** Change only existing memo flags; never replace memo text or recreate a deleted memo. */
+          memoPins?: Record<string, boolean>;
           /** Recovery Apply is also satisfied when the entire conditional exchange is already stored. */
           acceptMatchingOocExchange?: true;
       }
     | { op: "append"; messages: Message[]; anchor: MessageAnchor }
     | { op: "setMessage"; message: Message; generation?: MessageGeneration }
-    | { op: "setText"; id: string; text: string; generation?: MessageGeneration }
+    | ({ op: "setText"; id: string; text: string; generation?: MessageGeneration } & TextEditExpectation)
     /** A manual text replacement span, applied only to the exact text named by length and hash. */
-    | {
+    | ({
           op: "patchText";
           id: string;
           start: number;
@@ -93,7 +105,7 @@ export type ChatOp =
           insert: string;
           baseLength: number;
           baseHash: string;
-      }
+      } & TextEditExpectation)
     /** Ordered lore entries by local `id`, or override `entry.id`; unmentioned stored entries cannot disappear. */
     | {
           op: "patchLore";
@@ -129,7 +141,12 @@ export type ChatOp =
      * (`ChatGroupResult.translations`); `null` always clears. `replace` and `selectCandidate` also
      * change a stored translation (`setMessage` keeps it).
      */
-    | { op: "setTranslation"; id: string; translation: MessageTranslation | null }
+    | {
+          op: "setTranslation";
+          id: string;
+          translation: MessageTranslation | null;
+          expectTranslation?: MessageTranslation | null;
+      }
     /**
      * Switches the newest reply by stored candidate id, also on a stale chat revision. The stored
      * candidatesRevision must match (absent counts as zero). A missing message, non-carrier,

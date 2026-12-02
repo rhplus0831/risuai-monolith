@@ -1,3 +1,4 @@
+import type { ChatMemo } from "./database.ts";
 import { isValidResourceId } from "./resources.ts";
 import { isPlainObject } from "./valueKinds.ts";
 
@@ -62,4 +63,28 @@ export function chatMemosError(value: unknown): string | null {
         }
     }
     return null;
+}
+
+/** Recover individual legacy cards without discarding valid neighbors or inventing text. */
+export function normalizeLegacyChatMemos(value: unknown): Record<string, ChatMemo> | undefined {
+    if (!isPlainObject(value)) return undefined;
+    const result: Record<string, ChatMemo> = {};
+    const timestamp = (value: unknown): value is number =>
+        typeof value === "number" && Number.isFinite(value) && value >= 0;
+    for (const [id, raw] of Object.entries(value)) {
+        if (!isPlainObject(raw) || typeof raw.text !== "string") continue;
+        const createdAt = timestamp(raw.createdAt) ? raw.createdAt : timestamp(raw.updatedAt) ? raw.updatedAt : 0;
+        const sources = Array.isArray(raw.messageIds)
+            ? [...new Set(raw.messageIds.filter(isValidResourceId))].slice(0, MAX_CHAT_MEMO_SOURCES)
+            : [];
+        const memo: ChatMemo = {
+            text: raw.text,
+            createdAt,
+            updatedAt: timestamp(raw.updatedAt) ? raw.updatedAt : createdAt,
+            ...(sources.length ? { messageIds: sources } : {}),
+            ...(raw.pinned === true ? { pinned: true } : {}),
+        };
+        if (chatMemosError({ [id]: memo }) === null) result[id] = memo;
+    }
+    return Object.keys(result).length || Object.keys(value).length === 0 ? result : undefined;
 }

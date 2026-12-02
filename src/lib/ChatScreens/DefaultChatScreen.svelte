@@ -69,7 +69,6 @@
         selectedChat,
         selectedChatLoad,
     } from "../../ts/storage/chatStore.svelte";
-    import { editChatSync } from "../../ts/storage/chatEdits";
     import { memoryEditorWriteFence } from "../../ts/storage/chatFieldDraft.svelte";
     import { getCharImage } from "../../ts/characters";
     import { sendChat } from "../../ts/process/index.svelte";
@@ -122,7 +121,7 @@
     import { createComposer } from "src/ts/process/composerDrafts.svelte";
     import { pageDraftJournal } from "src/ts/storage/draftJournal";
     import { getResourceEpoch } from "src/ts/storage/resourceClient";
-    import { holdUnloadWarning } from "src/ts/storage/resourceSync.svelte";
+    import { holdUnloadWarning, flushResources, refreshStaleChat } from "src/ts/storage/resourceSync.svelte";
     import {
         createInputTranslation,
         handleMainComposerKeydown,
@@ -1131,31 +1130,50 @@
         rerollHistory.begin(ref, anchor, removed);
         // The replies after the last user message go, then the send runs again.
         const owner = chatOwnerToken(ref.chaId);
-        const kept = new Set(cha.map((message) => message.chatId));
         const checkpoint = removed.findLast((message) => !message.isComment)?.scriptstateCheckpoint;
         const before = safeStructuredClone(chat.scriptstate ?? null);
-        // Queue variables before the removal so a refused send can still withdraw its final remove op.
-        if (checkpoint?.after !== undefined) {
-            editChatSync(ref, (draft) => {
-                draft.scriptstate = restoredScriptstate(checkpoint.before, checkpoint.after, draft.scriptstate);
-            });
-        }
-        const variables = { before, after: safeStructuredClone(findChat(ref)?.scriptstate ?? null) };
+        const variables = {
+            before,
+            after:
+                checkpoint?.after !== undefined
+                    ? restoredScriptstate(checkpoint.before, checkpoint.after, before)
+                    : before,
+        };
         // Until the send ends only this tab can put the removed replies back: leaving the page meanwhile asks.
         const releaseUnload = removed.length > 0 ? holdUnloadWarning() : null;
         let release: (() => void) | null = null;
         try {
-            editChatSync(ref, (draft) => {
-                draft.message = draft.message.filter((message) => kept.has(message.chatId));
-            });
             // A send that brought no reply (refused, failed, or stopped before one) puts the replies back.
-            const end = await sendChatMain(false, ref, null, undefined, { askLoreStop });
+            const end = await sendChatMain(false, ref, null, undefined, {
+                askLoreStop,
+                rerollByRemoval: true,
+                beforeCreate: () => {
+                    const current = findChat(ref);
+                    return (
+                        chatOwnerToken(ref.chaId) === owner &&
+                        !!current &&
+                        JSON.stringify(current.message.slice(rerollTurnStart(current.message))) ===
+                            JSON.stringify(removed)
+                    );
+                },
+            });
             const stop = end.loreStop;
             // From the stop on the chat stays loaded (the dialog's first choice sets a chat flag), and the
             // choice is checked against the owner the chat has now.
             const stopOwner = chatOwnerToken(ref.chaId);
             release = stop ? pinChat(ref) : null;
-            const restored = await rerollHistory.restore(ref, owner, anchor, removed, end, undefined, variables);
+            let current = true;
+            if (end.ran && end.settled && !end.ok) {
+                try {
+                    await flushResources();
+                    current = await refreshStaleChat(ref);
+                } catch {
+                    current = false;
+                }
+            }
+            const restored = current
+                ? await rerollHistory.restore(ref, owner, anchor, removed, end, undefined, variables)
+                : "unsafe";
             releaseUnload?.();
             if (stop && (restored === "restored" || removed.length === 0)) {
                 await offerLoreStop(ref, stopOwner, stop, false, () => rerollByRemoval(ref, false));
@@ -1270,7 +1288,7 @@
         target: ChatRef | null = currentChatRef(),
         serverInput: SendDraft | null = null,
         rerollTarget?: { rerollMessageId: string; speakerChaId?: string },
-        options: { askLoreStop?: boolean } = {},
+        options: { askLoreStop?: boolean; rerollByRemoval?: boolean; beforeCreate?: () => boolean } = {},
     ): Promise<{
         ran: boolean;
         ok: boolean;
@@ -1281,7 +1299,12 @@
         if (!target) {
             return { ran: false, ok: false, settled: true, blockedChats: [] };
         }
-        const anchor = serverInput ? serverInput.userMessageId : (findChat(target)?.message.at(-1)?.chatId ?? null);
+        const currentMessages = findChat(target)?.message ?? [];
+        const anchor = serverInput
+            ? serverInput.userMessageId
+            : options.rerollByRemoval
+              ? (currentMessages[rerollTurnStart(currentMessages) - 1]?.chatId ?? null)
+              : (currentMessages.at(-1)?.chatId ?? null);
         let ok = false;
         let ran = true;
         let end: {
@@ -1317,6 +1340,9 @@
                 ...(!serverInput && ((continued && anchor !== null) || rerollTarget) ? { requestId: v4() } : {}),
                 ...(!serverInput && continued && anchor !== null ? { continueMessageId: anchor } : {}),
                 ...rerollTarget,
+                ...(options.rerollByRemoval
+                    ? { rerollByRemoval: true, localOnly: true, requestId: v4(), beforeCreate: options.beforeCreate }
+                    : {}),
                 ...(options.askLoreStop && wantsLoreBudgetStop(target) ? { stopOverLoreBudget: true } : {}),
                 onServerRefused: () => {
                     ran = false;

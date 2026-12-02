@@ -3,7 +3,7 @@ import { isArchivedGroup } from "./storage/archivedGroup";
 import { settings } from "./storage/settingsViews.svelte";
 import { writable } from "svelte/store";
 import { saveImage, type character, type Chat, type ChatFolder, defaultSdDataFunc } from "./storage/database.svelte";
-import { chatMemosError } from "../../shared/chatMemos.ts";
+import { normalizeLegacyChatMemos } from "../../shared/chatMemos.ts";
 import { greetingText } from "../../shared/greetings.ts";
 import type { StructuredMemoryFileEntry, StructuredMemoryFileRecords } from "../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../shared/valueKinds.ts";
@@ -486,10 +486,11 @@ export async function exportChat(target: string | ChatRef) {
     }
 }
 
-function dropInvalidImportedChatMemos(chat: unknown) {
-    if (isPlainObject(chat) && Object.hasOwn(chat, "memos") && chatMemosError(chat.memos) !== null) {
-        delete chat.memos;
-    }
+function normalizeImportedChatMemos(chat: unknown) {
+    if (!isPlainObject(chat) || !Object.hasOwn(chat, "memos")) return;
+    const memos = normalizeLegacyChatMemos(chat.memos);
+    if (memos === undefined) delete chat.memos;
+    else chat.memos = memos;
 }
 
 /**
@@ -503,7 +504,7 @@ function dropInvalidImportedChatMemos(chat: unknown) {
  * chat leaves the import unapplied.
  */
 function addChats(chaId: string, chats: Chat[], records: (StructuredMemoryFileRecords | undefined)[] = []): string[] {
-    chats.forEach(dropInvalidImportedChatMemos);
+    chats.forEach(normalizeImportedChatMemos);
     chats.forEach(validateChatInput);
     const scope = beginMutationScope();
     const restores: ChatMemoryRestore[] = [];
@@ -558,7 +559,7 @@ export type ChatFileEnvelopeImport = { outcome: "imported"; chatIds: string[] } 
 export function importChatEnvelope(chaId: string, envelope: ChatFileEnvelope): ChatFileEnvelopeImport {
     const folders = envelope.folders || [];
     const chats = Array.isArray(envelope.data) ? envelope.data : [envelope.data];
-    chats.forEach(dropInvalidImportedChatMemos);
+    chats.forEach(normalizeImportedChatMemos);
     chats.forEach(validateChatInput);
     const target = findCharacter(chaId);
     if (!target) {

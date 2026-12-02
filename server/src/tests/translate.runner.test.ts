@@ -23,6 +23,25 @@ describe("createTranslationRunner over a fake request layer", () => {
         until,
     } = createTranslationRunnerHarness();
 
+    it("requires force to replace a stale hand-edited translation", async () => {
+        const { runner } = build();
+        const edited = tr("Hand edited", "text 0", { edited: true });
+        chatBatch([
+            { op: "setTranslation", id: "m0", translation: edited },
+            { op: "setText", id: "m0", text: "Continued source" },
+        ]);
+        expect(await runner.translate(req("m0"))).toEqual({ ok: false, status: 409, error: "staleEditedTranslation" });
+        expect(calls).toHaveLength(0);
+        expect(message("m0").translation).toEqual(edited);
+        fake.answer = async () => ({ type: "success", result: "Replacement" });
+        expect(await runner.translate(req("m0", { force: true }))).toMatchObject({
+            ok: true,
+            outcome: "applied",
+            translation: { text: "Replacement" },
+        });
+        expect(calls).toHaveLength(1);
+    });
+
     it("answers fresh without a run or a map entry, runs again with force, and lets a non-forced request join that run", async () => {
         const { runner, lock } = build();
         chatBatch([{ op: "setTranslation", id: "m0", translation: tr("old", "text 0") }]);

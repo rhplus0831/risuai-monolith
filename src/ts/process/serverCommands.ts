@@ -1143,6 +1143,8 @@ type ServerJobOptions = {
     noHandoffPreference?: boolean;
     reports?: SendReport[];
     onStart?: () => void;
+    /** Recheck a captured destructive action after preflight has refreshed its target. */
+    beforeCreate?: () => boolean;
     signal?: AbortSignal;
     identity?: { presetId: string | null; modelPresetId: string | null; personaId: string | null };
 };
@@ -1267,6 +1269,10 @@ export async function prepareServerJob(ref: ChatRef, request: ServerJobRequest, 
     const chatRevision = heldChatRevision(ref);
     if (chatRevision === null) {
         errorReport(language.serverJob.chatNotSaved);
+        return refused;
+    }
+    if (options.beforeCreate && !options.beforeCreate()) {
+        errorReport(language.serverJob.discarded[request.label]);
         return refused;
     }
     return {

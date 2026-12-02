@@ -497,11 +497,13 @@ describe("a chat whose folder does not exist", () => {
         trash.click();
         await vi.waitFor(() => expect(alertConfirm).toHaveBeenCalledWith(`${language.removeConfirm}Folder B`));
 
+        const unset = vi.spyOn(chatStore, "setChatMeta");
         // Another tab's folder arrives at the front while the confirm is open.
         byChaId("c").chatFolders = [{ id: "x", name: "Folder X", folded: false }, ...byChaId("c").chatFolders];
         flushSync();
         confirm(true);
         await vi.waitFor(() => expect(byChaId("c").chatFolders.map((folder) => folder.id)).toEqual(["x", "a"]));
+        expect(unset).toHaveBeenCalledWith({ chaId: "c", chatId: "k" }, {}, ["folderId"], "write", "b");
         expect(chatEntry({ chaId: "c", chatId: "k" })).not.toHaveProperty("folderId");
         expect(chatEntry({ chaId: "c", chatId: "j" })?.folderId).toBe("a");
     });

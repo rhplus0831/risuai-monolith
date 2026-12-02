@@ -16,7 +16,7 @@ const hoisted = vi.hoisted(() => ({
             null | ((path: string, init: RequestInit, options?: { beforeDispatch?: () => void }) => Promise<Response>),
     },
     flush: { run: null as null | (() => Promise<{ discarded: string[]; refused: string[] }>) },
-    alerts: { error: vi.fn(), normal: vi.fn() },
+    alerts: { error: vi.fn(), normal: vi.fn(), confirm: vi.fn() },
 }));
 
 vi.mock("../storage/serverAuth", () => ({
@@ -33,6 +33,7 @@ vi.mock("../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: hoisted.alerts.error,
         alertNormal: hoisted.alerts.normal,
+        alertConfirm: hoisted.alerts.confirm,
     }),
 );
 vi.mock("../process/modules", () => ({
@@ -184,6 +185,7 @@ beforeEach(() => {
     fetchCalls.length = 0;
     hoisted.alerts.error.mockReset();
     hoisted.alerts.normal.mockReset();
+    hoisted.alerts.confirm.mockReset().mockResolvedValue(false);
     hoisted.flush.run = async () => ({ discarded: [], refused: [] });
     hoisted.auth.fetch = async () => {
         throw new Error("no transport scripted");
@@ -700,7 +702,7 @@ describe("the stored translation edit session", () => {
 
     it("writes the edit with the base's presetId and targetLanguage, the captured hash, a new translatedAt, and `edited: true`", async () => {
         const T = tr("ㄱ", "A", { presetId: "tp", translatedAt: 5 });
-        const { stored, held } = await boot({ translation: T });
+        const { stored, held, chat } = await boot({ translation: T });
         const edit = stored.beginStoredTranslationEdit(ref, "a")!;
         const before = Date.now();
         expect(stored.saveStoredTranslationEdit(edit, "ㄴ")).toBe(true);
@@ -717,8 +719,8 @@ describe("the stored translation edit session", () => {
         expect(hoisted.alerts.error).not.toHaveBeenCalled();
 
         // A base without a presetId writes none.
+        chat.setMessageTranslation(ref, "a", tr("ㄴ", "A"));
         const bare = stored.beginStoredTranslationEdit(ref, "a")!;
-        bare.base = tr("ㄴ", "A");
         expect(stored.saveStoredTranslationEdit(bare, "ㄷ")).toBe(true);
         expect(Object.hasOwn(held()!.translation as object, "presetId")).toBe(false);
     });
@@ -746,5 +748,48 @@ describe("the stored translation edit session", () => {
         expect(stored.saveStoredTranslationEdit(gone, "x")).toBe(false);
         expect(hoisted.alerts.error).toHaveBeenLastCalledWith(language.translationEditStale);
         expect(hoisted.alerts.error).toHaveBeenCalledTimes(3);
+    });
+});
+
+describe("manual translation ownership", () => {
+    it("passes the editor's observed translation and refuses an older concurrent editor", async () => {
+        const base = tr("Initial", "A");
+        const { stored, chat, held } = await boot({ translation: base });
+        const first = stored.beginStoredTranslationEdit(ref, "a")!;
+        const second = stored.beginStoredTranslationEdit(ref, "a")!;
+        expect(stored.saveStoredTranslationEdit(first, "First saved edit")).toBe(true);
+        const work = chat.takeChatWork(new Set());
+        expect(work.groups[0].ops).toEqual([
+            expect.objectContaining({ op: "setTranslation", expectTranslation: base }),
+        ]);
+        expect(stored.saveStoredTranslationEdit(second, "Stale editor text")).toBe(false);
+        expect(held()!.translation!.text).toBe("First saved edit");
+        expect(hoisted.alerts.error).toHaveBeenLastCalledWith(language.translationEditStale);
+    });
+
+    it("asks before replacing a locally known stale hand edit, cancels on decline and sends force on consent", async () => {
+        const edited = tr("Hand edited", "Old source", { edited: true });
+        const { stored, held } = await boot({ translation: edited });
+        expect(await stored.requestStoredTranslation(ref, "a", { force: false })).toBe(false);
+        expect(fetchCalls).toEqual([]);
+        expect(held()!.translation).toEqual(edited);
+        expect(hoisted.alerts.confirm).toHaveBeenCalledWith(language.translationReplaceEdited);
+        hoisted.alerts.confirm.mockResolvedValue(true);
+        answerWith(async () => json(200, { outcome: "ignored", translation: null }));
+        await stored.requestStoredTranslation(ref, "a", { force: false });
+        expect(JSON.parse(fetchCalls[0].init.body as string).force).toBe(true);
+    });
+
+    it("retries a server-discovered stale hand edit only after confirmation", async () => {
+        const { stored } = await boot();
+        answerWith(async (_call, index) =>
+            index === 0
+                ? json(409, { error: "staleEditedTranslation" })
+                : json(200, { outcome: "ignored", translation: null }),
+        );
+        hoisted.alerts.confirm.mockResolvedValue(true);
+        await stored.requestStoredTranslation(ref, "a", { force: false });
+        expect(hoisted.alerts.confirm).toHaveBeenCalledExactlyOnceWith(language.translationReplaceEdited);
+        expect(fetchCalls.map((call) => JSON.parse(call.init.body as string).force)).toEqual([false, true]);
     });
 });

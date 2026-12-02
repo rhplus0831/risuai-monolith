@@ -562,7 +562,13 @@
                                             }
                                             for (const chat of activeChatList(chaId)) {
                                                 if (chat.folderId == folderId) {
-                                                    setChatMeta({ chaId, chatId: chat.id }, {}, ["folderId"]);
+                                                    setChatMeta(
+                                                        { chaId, chatId: chat.id },
+                                                        {},
+                                                        ["folderId"],
+                                                        "write",
+                                                        folderId,
+                                                    );
                                                 }
                                             }
                                             owner.chatFolders = folders;

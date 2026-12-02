@@ -112,10 +112,8 @@ export function removeChatMemo(ref: ChatRef, id: string): ChatMemoWriteResult {
 export function setChatMemoPinned(ref: ChatRef, id: string, pinned: boolean): ChatMemoWriteResult {
     const stored = memoById(findChat(ref)?.memos, id);
     if (!stored) return { ok: false, reason: "missing" };
-    const memo = { ...stored };
-    if (pinned) memo.pinned = true;
-    else delete memo.pinned;
-    return writeMemo(ref, id, memo);
+    mergeChatMeta(ref, "memos", {}, [], undefined, "write", { [id]: pinned });
+    return { ok: true, id };
 }
 
 /** Reads a source reactively from the held message, using up to 80 code points of its current text. */

@@ -454,7 +454,8 @@ describe("meta merge", () => {
                 { ...valid, merge: { oocLog: { q: question } } },
                 { ...valid, merge: { oocLog: { q: { ...question, answer: "", time: "invalid" } } } },
                 { ...valid, set: { note: "Independent edit" } },
-                { ...valid, mergeUnset: { oocLog: ["another"] } },
+                { ...valid, mergeUnset: { oocLog: ["q"] } },
+                { ...valid, mergeUnset: { scriptstate: ["another"] } },
                 {
                     ...valid,
                     merge: { oocLog: { q: { ...question, answer: "" }, r: { ...question, id: "r", answer: "" } } },
@@ -851,5 +852,56 @@ describe("meta mergeUnset and scriptstate merge", () => {
                 },
             },
         ]);
+    });
+});
+
+describe("targeted metadata writes", () => {
+    it("pins and unpins the current memo without overwriting newer text or recreating a removed memo", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const memo = { text: "Original", createdAt: 1, updatedAt: 1 };
+        store.applyChanges({ chats: [group("k", base, [{ op: "meta", merge: { memos: { note: memo } } }])] });
+        const stale = chat(store, "k")!.revision;
+        const newer = { ...memo, text: "Newer text", updatedAt: 2 };
+        store.applyChanges({ chats: [group("k", stale, [{ op: "meta", merge: { memos: { note: newer } } }])] });
+        store.applyChanges({ chats: [group("k", stale, [{ op: "meta", memoPins: { note: true } }])] });
+        expect(chat(store, "k")!.data.memos).toEqual({ note: { ...newer, pinned: true } });
+        store.applyChanges({ chats: [group("k", stale, [{ op: "meta", memoPins: { note: false } }])] });
+        expect(chat(store, "k")!.data.memos).toEqual({ note: newer });
+        store.applyChanges({ chats: [group("k", stale, [{ op: "meta", mergeUnset: { memos: ["note"] } }])] });
+        store.applyChanges({ chats: [group("k", stale, [{ op: "meta", memoPins: { note: true } }])] });
+        expect(chat(store, "k")!.data.memos).toEqual({});
+    });
+
+    it("unsets only the deleted folder assignment, preserving a concurrent move to another folder", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        store.applyChanges({ chats: [group("k", base, [{ op: "meta", set: { folderId: "A" } }])] });
+        const stale = chat(store, "k")!.revision;
+        store.applyChanges({ chats: [group("k", stale, [{ op: "meta", set: { folderId: "B" } }])] });
+        store.applyChanges({ chats: [group("k", stale, [{ op: "meta", unset: ["folderId"], expectFolderId: "A" }])] });
+        expect(chat(store, "k")!.data.folderId).toBe("B");
+        store.applyChanges({ chats: [group("k", stale, [{ op: "meta", unset: ["folderId"], expectFolderId: "B" }])] });
+        expect(chat(store, "k")!.data).not.toHaveProperty("folderId");
+    });
+
+    it("prunes earlier OOC exchanges only when the conditional answer wins", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        const question = { id: "q", segment: "s", anchorMessageId: null, question: "Why?", time: 2 };
+        const old = { ...question, id: "old", time: 1, answer: "Saved" };
+        store.applyChanges({ chats: [group("k", base, [{ op: "meta", merge: { oocLog: { q: question, old } } }])] });
+        const answer: ChatOp = {
+            op: "meta",
+            ifOocUnanswered: "q",
+            merge: { oocLog: { q: { ...question, answer: "Done" } } },
+            mergeUnset: { oocLog: ["old"] },
+        };
+        store.applyChanges({ chats: [group("k", base, [answer])] });
+        expect(chat(store, "k")!.data.oocLog).toEqual({ q: { ...question, answer: "Done" } });
+        store.applyChanges({ chats: [group("k", base, [{ op: "meta", merge: { oocLog: { old } } }])] });
+        const refused = store.applyChanges({ chats: [group("k", base, [answer])] });
+        expect(refused.chats[0].oocAnswerRefusals).toEqual(["answered"]);
+        expect(chat(store, "k")!.data.oocLog!.old).toEqual(old);
     });
 });

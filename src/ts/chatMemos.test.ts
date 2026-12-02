@@ -99,20 +99,24 @@ test("removes only the requested memo id in one merge", () => {
     expectMemoMerge({}, [memoId]);
 });
 
-test("pins one memo by merging its whole entry with pinned set to true", () => {
+test("pins only the memo flag so a stale tab cannot overwrite newer text", () => {
     holdChat({ [memoId]: storedMemo, other: otherMemo });
 
     expect(setChatMemoPinned(ref, memoId, true)).toStrictEqual({ ok: true, id: memoId });
 
-    expectMemoMerge({ [memoId]: pinnedMemo });
+    expect(store.mergeChatMeta).toHaveBeenCalledExactlyOnceWith(ref, "memos", {}, [], undefined, "write", {
+        [memoId]: true,
+    });
 });
 
-test("unpins one memo by merging its whole entry with the pinned key omitted", () => {
+test("unpins only the memo flag so a stale tab cannot overwrite newer text", () => {
     holdChat({ [memoId]: pinnedMemo, other: otherMemo });
 
     expect(setChatMemoPinned(ref, memoId, false)).toStrictEqual({ ok: true, id: memoId });
 
-    expectMemoMerge({ [memoId]: storedMemo });
+    expect(store.mergeChatMeta).toHaveBeenCalledExactlyOnceWith(ref, "memos", {}, [], undefined, "write", {
+        [memoId]: false,
+    });
 });
 
 test("refuses to add a memo at the chat's memo limit without writing", () => {

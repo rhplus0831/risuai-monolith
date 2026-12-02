@@ -320,6 +320,31 @@ describe("the server ports against the browser fixture", () => {
             });
             continue;
         }
+        if (scenario.name === "hyper-plain-data-ignored") {
+            it("preserves plain SupaMemory and refuses legacy Hypa before summarization", async () => {
+                const world = createWorld(scenario);
+                const room = structuredClone(scenario.room) as unknown as Chat;
+                const before = structuredClone(room);
+                const result = await supaMemory(
+                    hostOf(scenario, world),
+                    structuredClone(scenario.chats),
+                    scenario.currentTokens ?? (await defaultCurrentTokens(scenario.chats)),
+                    scenario.maxContextTokens,
+                    room,
+                    scenario.char as never,
+                    { tokenizeChat },
+                    { asHyper: true },
+                );
+                expect(result.error).toContain("Existing SupaMemory text is preserved");
+                expect(result.memory).toBeUndefined();
+                expect(room).toEqual(before);
+                expect(world.snapshot(result).requests).toEqual([]);
+                const fresh = await runServer({ ...scenario, room: { ...scenario.room, supaMemoryData: "" } });
+                expect((fresh.result as { memory: string }).memory).toMatch(/^hypa:/);
+                expect(fresh.requests.length).toBeGreaterThan(0);
+            });
+            continue;
+        }
         if (scenario.name === "v2-one-failure-then-success") {
             it(`${scenario.name}: the port records the same window after recovery`, async () => {
                 const recovered = await runServer({ ...scenario, summaries: scenario.summaries?.slice(1) });

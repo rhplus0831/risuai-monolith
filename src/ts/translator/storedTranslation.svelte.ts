@@ -10,7 +10,7 @@ import {
 } from "../../../shared/translation/route.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { language } from "src/lang";
-import { alertError } from "../alert";
+import { alertError, alertConfirm } from "../alert";
 import { chatDisplayIds } from "../storage/chatBinding.svelte";
 import {
     type ChatRef,
@@ -176,6 +176,10 @@ async function runRequest(
             return false;
         }
         const sourceHash = translationSourceHash(message.data);
+        if (!force && message.translation?.edited === true && message.translation.sourceHash !== sourceHash) {
+            if (!(await alertConfirm(language.translationReplaceEdited))) return false;
+            force = true;
+        }
 
         // The server translates its own copy: save this tab's changes first (the message may be new,
         // or its text edited). This saves every pending change, not only this chat's.
@@ -273,6 +277,10 @@ async function runRequest(
         const error = typeof refusal.error === "string" ? refusal.error : "";
         if (response.status === 409 && error === "generating") {
             report(language.chatGenerating);
+        } else if (response.status === 409 && error === "staleEditedTranslation") {
+            if (!follow && !force && (await alertConfirm(language.translationReplaceEdited)))
+                return runRequest(ref, messageId, true, null);
+            if (follow) report(language.translationEditStale);
         } else if (response.status === 409 && error === "chatBindingMismatch") {
             report(language.chatBinding.mismatch);
         } else {
@@ -363,7 +371,11 @@ export function beginStoredTranslationEdit(ref: ChatRef, messageId: string): Sto
  * `src/ts/storage/chatStore.svelte.ts`. The captured source hash fences the write; presetId and
  * targetLanguage stay the base translation's, with a new translatedAt and `edited: true`.
  */
-export function saveStoredTranslationEdit(edit: StoredTranslationEdit, text: string): boolean {
+export function saveStoredTranslationEdit(
+    edit: StoredTranslationEdit,
+    text: string,
+    options?: { expectTranslation?: DeepReadonly<MessageTranslation> | null },
+): boolean {
     if (isMessageLocked(edit.ref, edit.messageId)) {
         alertError(language.chatGenerating);
         return false;
@@ -380,8 +392,9 @@ export function saveStoredTranslationEdit(edit: StoredTranslationEdit, text: str
         translatedAt: Date.now(),
         edited: true,
     };
+    const expected = options && Object.hasOwn(options, "expectTranslation") ? options.expectTranslation : edit.base;
     try {
-        if (!setMessageTranslation(edit.ref, edit.messageId, translation)) {
+        if (!setMessageTranslation(edit.ref, edit.messageId, translation, expected)) {
             alertError(language.translationEditStale);
             return false;
         }

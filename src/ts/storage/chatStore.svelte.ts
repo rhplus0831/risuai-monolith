@@ -1,3 +1,4 @@
+import type { TextEditExpectation } from "../../../shared/chats.ts";
 import isEqual from "lodash/isEqual";
 // First: module effects elsewhere (`stores.svelte`) read `selectedChat()` while this module may still be loading.
 import {
@@ -2028,6 +2029,17 @@ function enqueueLocalEdit(ref: ChatRef, op: ChatOp, before?: JournalBefore) {
 
 /** Folds `next` into `last` (both unsent, consecutive) when the result is the same; returns whether it did. */
 function coalesce(last: ChatOp, next: ChatOp): boolean {
+    // Keep compare-and-set intent attached to the exact operation that observed it.
+    if (
+        (last.op === "meta" && (last.memoPins || last.expectFolderId !== undefined)) ||
+        (next.op === "meta" && (next.memoPins || next.expectFolderId !== undefined))
+    )
+        return false;
+    if (
+        (last.op === "setText" && last.expectBaseHash !== undefined) ||
+        (next.op === "setText" && next.expectBaseHash !== undefined)
+    )
+        return false;
     if (last.op === "patchText" || next.op === "patchText") {
         const earlier = clone<ChatOp>(journalForm(last));
         const later = journalForm(next);
@@ -4197,7 +4209,7 @@ export function patchMessage(
 }
 
 /** Sets a message's text. */
-export function setMessageText(ref: ChatRef, id: string, text: string) {
+export function setMessageText(ref: ChatRef, id: string, text: string, observed?: TextEditExpectation) {
     const chat = requireChat(ref);
     const index = indexOfMessage(ref, chat, id);
     if (index === -1) {
@@ -4209,7 +4221,14 @@ export function setMessageText(ref: ChatRef, id: string, text: string) {
         chat.message[index].data = text;
         changed(keyOf(ref.chaId, ref.chatId));
     }
-    const whole: ChatOp = { op: "setText", id, text };
+    const message = chat.message[index];
+    const expectation: TextEditExpectation = observed ?? {
+        expectBaseLength: before.value.length,
+        expectBaseHash: textHash(before.value),
+        expectCandidateId: message.candidates?.[message.selected ?? 0]?.id ?? null,
+        expectCandidatesRevision: message.candidatesRevision ?? 0,
+    };
+    const whole: ChatOp = { op: "setText", id, text, ...expectation };
     let op: ChatOp = whole;
     const previous = before.value;
     if (previous.length >= 256 && previous !== text) {
@@ -4231,6 +4250,7 @@ export function setMessageText(ref: ChatRef, id: string, text: string) {
             insert,
             baseLength: previous.length,
             baseHash: textHash(previous),
+            ...expectation,
         };
         if (insert.length + 128 < text.length && JSON.stringify(patch).length < JSON.stringify(whole).length) {
             op = patch;
@@ -4250,6 +4270,7 @@ export function setMessageTranslation(
     ref: ChatRef,
     id: string,
     translation: DeepReadonly<MessageTranslation> | null,
+    expectTranslation?: DeepReadonly<MessageTranslation> | null,
 ): boolean {
     const chat = requireChat(ref);
     const index = indexOfMessage(ref, chat, id);
@@ -4263,6 +4284,7 @@ export function setMessageTranslation(
     }
     assertUnlocked(ref, [id]);
     const message = chat.message[index];
+    if (expectTranslation !== undefined && !isEqual(message.translation ?? null, expectTranslation)) return false;
     if (value !== null && value.sourceHash !== translationSourceHash(message.data)) {
         return false;
     }
@@ -4275,7 +4297,18 @@ export function setMessageTranslation(
     }
     changed(keyOf(ref.chaId, ref.chatId));
     // Never coalesced: a set lands only on a matching text, so dropping an earlier op could change the result.
-    enqueueLocalEdit(ref, { op: "setTranslation", id, translation: value }, before);
+    enqueueLocalEdit(
+        ref,
+        {
+            op: "setTranslation",
+            id,
+            translation: value,
+            ...(expectTranslation !== undefined
+                ? { expectTranslation: clone<MessageTranslation | null>(expectTranslation) }
+                : {}),
+        },
+        before,
+    );
     return true;
 }
 
@@ -4751,6 +4784,7 @@ export function setChatMeta(
     set: Partial<DeepReadonly<Chat>> | Record<string, unknown>,
     unset: readonly string[] = [],
     source: "write" | "recovery" = "write",
+    expectFolderId?: string,
 ): unknown {
     const loaded = findCharacter(ref.chaId) ? heldChat(ref) : undefined;
     let summary: ChatEntryMeta | undefined;
@@ -4771,6 +4805,7 @@ export function setChatMeta(
         }
     }
     const chat = (loaded ?? summary) as unknown as Record<string, unknown>;
+    if (expectFolderId !== undefined && chat.folderId !== expectFolderId) return;
     const changes: Record<string, unknown> = {};
     let refusedHypaV3Data: unknown;
     const requested: Record<string, unknown> = { ...set };
@@ -4849,7 +4884,11 @@ export function setChatMeta(
         enqueueLocalEdit(ref, entry.op, entry.before);
     }
     if (Object.keys(changes).length || removals.length)
-        enqueueLocalEdit(ref, { op: "meta", set: changes, unset: removals }, before);
+        enqueueLocalEdit(
+            ref,
+            { op: "meta", set: changes, unset: removals, ...(expectFolderId !== undefined ? { expectFolderId } : {}) },
+            before,
+        );
     return refusedHypaV3Data;
 }
 
@@ -4869,9 +4908,24 @@ export function mergeChatMeta(
     removals: readonly string[] = [],
     ifOocUnanswered?: string,
     source: "write" | "recovery" = "write",
+    memoPins?: Record<string, boolean>,
 ) {
     if (!CHAT_META_MERGE_KEYS.includes(key)) {
         throw new Error(`mergeChatMeta cannot merge ${key}`);
+    }
+    if (memoPins) {
+        if (key !== "memos" || Object.keys(entries).length || removals.length || ifOocUnanswered !== undefined)
+            throw new Error("Memo flags must be a separate targeted write");
+        const chat = requireChat(ref);
+        for (const [id, pinned] of Object.entries(memoPins)) {
+            const memo = chat.memos?.[id];
+            if (!memo) continue;
+            if (pinned) memo.pinned = true;
+            else delete memo.pinned;
+        }
+        changed(keyOf(ref.chaId, ref.chatId));
+        enqueueLocalEdit(ref, { op: "meta", memoPins: clone(memoPins) });
+        return;
     }
     // Their JSON copy (what is sent): an entry whose value is undefined is no entry.
     const added = clone<unknown>(entries);
@@ -6668,6 +6722,17 @@ export function ackChatWork(
         const current = inflight.get(group.key)?.groupId === group.groupId;
         if (current && result) settleRecoveryWrites(group, result);
         const refusedMeta = current && (result?.memoryRefused || result?.oocAnswerRefusals?.length);
+        let translationIndex = 0;
+        const refusedTranslations = result?.translations?.includes("ignored")
+            ? group.ops.filter(
+                  (op) =>
+                      op.op === "setTranslation" &&
+                      result.translations?.[translationIndex++] === "ignored" &&
+                      (op.expectTranslation !== undefined || op.translation?.edited === true) &&
+                      !recoveryReceipts.get(op)?.ignoredTranslation,
+              )
+            : [];
+        const refusedTranslation = current && refusedTranslations.length > 0;
         inflight.delete(group.key);
         jobBlocked.delete(group.key);
         if (result) {
@@ -6678,6 +6743,23 @@ export function ackChatWork(
                         reason === "answered" ? language.ooc.alreadyAnswered : language.ooc.oocExchangeGone,
                     );
                 }
+            }
+            if (result.translations?.includes("ignored")) {
+                if (refusedTranslations.length) {
+                    conflictListener?.({
+                        scope: "chat",
+                        target: group.key,
+                        layers: {
+                            pending: {
+                                ops: journalOps(refusedTranslations),
+                                baseRevision: group.baseRevision,
+                                groupId: group.groupId,
+                            },
+                        },
+                    });
+                    alertReloadNotice(language.translationEditStale);
+                }
+                staleChats.add(group.key);
             }
             if (conflictListener && result.targets?.includes("missing")) {
                 let targetIndex = 0;
@@ -6692,6 +6774,7 @@ export function ackChatWork(
                         return false;
                     return (
                         result.targets![targetIndex++] === "missing" &&
+                        op.op !== "setTranslation" &&
                         !recoveryReceipts.get(op)?.ignoredTranslation &&
                         !recoveryReceipts.get(op)?.missingTarget
                     );
@@ -6774,7 +6857,7 @@ export function ackChatWork(
             }
             adoptCandidateRows(group, result, previousRevision);
         }
-        if (refusedMeta) {
+        if (refusedMeta || refusedTranslation) {
             // Recovery Apply keeps its source draft when the scoped flush reports a discarded edit.
             markDiscarded(group.key, group.seq);
         } else {

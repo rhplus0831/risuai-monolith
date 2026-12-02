@@ -19,6 +19,7 @@ import type {
     CheckpointOutcome,
     TargetOutcome,
     TranslationOutcome,
+    TextEditExpectation,
 } from "../../../shared/chats.ts";
 import { CHAT_META_MERGE_KEYS } from "../../../shared/chats.ts";
 import { oocExchangeError } from "../../../shared/ooc.ts";
@@ -470,11 +471,13 @@ type PreparedOp =
           merge: Record<string, Record<string, unknown>>;
           mergeUnset: Record<string, string[]>;
           ifOocUnanswered?: string;
+          expectFolderId?: string;
+          memoPins?: Record<string, boolean>;
           acceptMatchingOocExchange?: true;
       }
     | { op: "append"; messages: PreparedMessage[]; anchor: { start: true } | { end: true } | { after: string } }
     | { op: "setMessage"; message: PreparedMessage; generation: Generation | null }
-    | { op: "setText"; id: string; text: string; generation: Generation | null }
+    | ({ op: "setText"; id: string; text: string; generation: Generation | null } & TextEditExpectation)
     | (Extract<ChatOp, { op: "patchText" }> & { generation: null })
     | Extract<ChatOp, { op: "patchLore" }>
     | { op: "patchMessage"; id: string; set: Record<string, unknown>; unset: string[] }
@@ -987,6 +990,33 @@ function prepareIdList(value: unknown, what: string): string[] {
     return value;
 }
 
+function prepareTextExpectation(raw: Record<string, unknown>): TextEditExpectation {
+    if (
+        (raw.expectBaseLength !== undefined || raw.expectBaseHash !== undefined) &&
+        (!isNonNegativeSafeInteger(raw.expectBaseLength) ||
+            typeof raw.expectBaseHash !== "string" ||
+            !/^[0-9a-f]{14}$/.test(raw.expectBaseHash))
+    )
+        throw new ResourceValidationError("Text expectation requires a length and hash");
+    if (
+        raw.expectCandidateId !== undefined &&
+        raw.expectCandidateId !== null &&
+        !isValidResourceId(raw.expectCandidateId)
+    )
+        throw new ResourceValidationError("Invalid expected candidate id");
+    if (raw.expectCandidatesRevision !== undefined && !isNonNegativeSafeInteger(raw.expectCandidatesRevision))
+        throw new ResourceValidationError("Invalid expected candidates revision");
+    return {
+        ...(raw.expectBaseLength !== undefined
+            ? { expectBaseLength: raw.expectBaseLength as number, expectBaseHash: raw.expectBaseHash as string }
+            : {}),
+        ...(raw.expectCandidateId !== undefined ? { expectCandidateId: raw.expectCandidateId as string | null } : {}),
+        ...(raw.expectCandidatesRevision !== undefined
+            ? { expectCandidatesRevision: raw.expectCandidatesRevision as number }
+            : {}),
+    };
+}
+
 function prepareOp(raw: unknown, chatId: string): PreparedOp {
     if (!isPlainObject(raw) || typeof raw.op !== "string") {
         throw new ResourceValidationError("must be an object with an op");
@@ -1040,6 +1070,28 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
             ) {
                 throw new ResourceValidationError("meta merges a field it also sets or unsets");
             }
+            if (
+                raw.expectFolderId !== undefined &&
+                (typeof raw.expectFolderId !== "string" ||
+                    unset.length !== 1 ||
+                    unset[0] !== "folderId" ||
+                    Object.keys(set).length ||
+                    Object.keys(merge).length ||
+                    Object.keys(mergeUnset).length)
+            )
+                throw new ResourceValidationError("expectFolderId requires only a folderId unset");
+            if (
+                raw.memoPins !== undefined &&
+                (!isPlainObject(raw.memoPins) ||
+                    Object.keys(set).length ||
+                    unset.length ||
+                    Object.keys(merge).length ||
+                    Object.keys(mergeUnset).length ||
+                    Object.entries(raw.memoPins).some(
+                        ([id, value]) => !isValidResourceId(id) || typeof value !== "boolean",
+                    ))
+            )
+                throw new ResourceValidationError("memoPins must map memo ids to booleans");
             const condition = raw.ifOocUnanswered;
             const acceptMatch = raw.acceptMatchingOocExchange;
             if (condition !== undefined || acceptMatch !== undefined) {
@@ -1054,7 +1106,8 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
                     oocExchangeError(id, answer) ||
                     Object.keys(set).length ||
                     unset.length ||
-                    Object.keys(mergeUnset).length ||
+                    Object.keys(mergeUnset).some((key) => key !== "oocLog") ||
+                    (mergeUnset.oocLog as string[] | undefined)?.includes(condition as string) ||
                     Object.keys(merge).length !== 1
                 ) {
                     throw new ResourceValidationError("ifOocUnanswered requires a single matching OOC answer merge");
@@ -1063,6 +1116,8 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
             return {
                 op: "meta",
                 ...(typeof condition === "string" ? { ifOocUnanswered: condition } : {}),
+                ...(raw.expectFolderId !== undefined ? { expectFolderId: raw.expectFolderId as string } : {}),
+                ...(raw.memoPins !== undefined ? { memoPins: raw.memoPins as Record<string, boolean> } : {}),
                 ...(acceptMatch === true ? { acceptMatchingOocExchange: true } : {}),
                 // A set this leaves empty still applies: the op moves the revision as sent.
                 set: withoutProjection(set),
@@ -1133,6 +1188,7 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
                 insert: raw.insert,
                 baseLength: raw.baseLength,
                 baseHash: raw.baseHash,
+                ...prepareTextExpectation(raw),
                 generation: null,
             };
         case "patchLore": {
@@ -1173,7 +1229,13 @@ function prepareOp(raw: unknown, chatId: string): PreparedOp {
             if (!isValidResourceId(raw.id) || typeof raw.text !== "string") {
                 throw new ResourceValidationError("setText must be { id, text }");
             }
-            return { op: "setText", id: raw.id, text: raw.text, generation: prepareGeneration(raw.generation) };
+            return {
+                op: "setText",
+                id: raw.id,
+                text: raw.text,
+                generation: prepareGeneration(raw.generation),
+                ...prepareTextExpectation(raw),
+            };
         case "remove":
             if (raw.retract !== undefined && raw.retract !== true) {
                 throw new ResourceValidationError("remove.retract must be true");
@@ -1454,6 +1516,43 @@ export function openChatSchema(db: DatabaseSync): void {
         db.exec("ALTER TABLE chats ADD COLUMN trashedAt INTEGER");
     }
     db.exec(CHAT_OPEN_SCHEMA_SQL);
+    db.exec(`CREATE TABLE IF NOT EXISTS chatRerollAttempts (
+        chatSeq INTEGER PRIMARY KEY REFERENCES chats(seq) ON DELETE CASCADE,
+        messageId TEXT NOT NULL,
+        generationId TEXT NOT NULL,
+        payload TEXT NOT NULL
+    ) STRICT`);
+    // No job survives opening the database. Restore its complete reply and owned variables
+    // in this transaction, before projections and readers can observe the interrupted attempt.
+    const interrupted = db.prepare("SELECT * FROM chatRerollAttempts").all() as {
+        chatSeq: number;
+        messageId: string;
+        generationId: string;
+        payload: string;
+    }[];
+    for (const attempt of interrupted) {
+        const row = db
+            .prepare("SELECT data, generationId, generationFinal FROM messages WHERE chatSeq = ? AND id = ?")
+            .get(attempt.chatSeq, attempt.messageId) as
+            { data: string; generationId: string | null; generationFinal: number | null } | undefined;
+        const chat = db.prepare("SELECT meta FROM chats WHERE seq = ?").get(attempt.chatSeq) as
+            { meta: string } | undefined;
+        if (row && chat && row.generationId === attempt.generationId && row.generationFinal !== 1) {
+            const saved = JSON.parse(attempt.payload) as DurableRerollAttempt;
+            const meta = JSON.parse(chat.meta);
+            restoreAttemptVariables(meta, saved.entries);
+            db.prepare("UPDATE messages SET data = ?, generationFinal = 1 WHERE chatSeq = ? AND id = ?").run(
+                withCandidateRevision(saved.message, row.data),
+                attempt.chatSeq,
+                attempt.messageId,
+            );
+            db.prepare("UPDATE chats SET meta = ?, revision = revision + 1 WHERE seq = ?").run(
+                serialize(meta).text,
+                attempt.chatSeq,
+            );
+        }
+        db.prepare("DELETE FROM chatRerollAttempts WHERE chatSeq = ?").run(attempt.chatSeq);
+    }
     if (!hadEventSources) {
         for (const { events, sources } of MEMORY_EVENT_SOURCE_TABLES) {
             db.exec(`
@@ -1510,7 +1609,7 @@ export function openChatSchema(db: DatabaseSync): void {
     db.exec("COMMIT");
 }
 
-/** Process-local attempt control, admitted only through the job write path; never a wire op. */
+/** Attempt control admitted only through the job write path; never a wire op. */
 export type RerollAttemptWrite = {
     characterId: string;
     chatId: string;
@@ -1519,7 +1618,29 @@ export type RerollAttemptWrite = {
     action: "begin" | "rollback";
 };
 type AttemptEntry = { before: unknown; foreign?: { value: unknown }; last: "job" | "foreign" };
-type RerollAttempt = Omit<RerollAttemptWrite, "action"> & { token: string; entries: Map<string, AttemptEntry> };
+type DurableRerollAttempt = { message: string; entries: [string, AttemptEntry][] };
+type RerollAttempt = Omit<RerollAttemptWrite, "action"> & {
+    token: string;
+    message: string;
+    entries: Map<string, AttemptEntry>;
+};
+
+function restoreAttemptVariables(meta: Record<string, unknown>, entries: Iterable<[string, AttemptEntry]>): void {
+    const variables = { ...(isPlainObject(meta.scriptstate) ? meta.scriptstate : {}) };
+    let changed = false;
+    for (const [key, entry] of entries) {
+        if (entry.last === "foreign") continue;
+        const value = entry.foreign ? entry.foreign.value : entry.before;
+        if (value === undefined) delete variables[key];
+        else Object.defineProperty(variables, key, { value, enumerable: true, configurable: true, writable: true });
+        changed = true;
+    }
+    if (changed) meta.scriptstate = variables;
+}
+
+// Separate from candidate bounds: refuse the attempt before clearing a reply we cannot protect.
+const MAX_REROLL_ROLLBACK_BYTES = 64 * 1024 * 1024;
+const MAX_REROLL_ROLLBACK_TOTAL_BYTES = 256 * 1024 * 1024;
 
 /** Only the new optional fields are sanitized on legacy reads; unrelated message data stays as stored. */
 function readMessage(text: string): Message {
@@ -1610,33 +1731,51 @@ export function createChatTables(
     };
     const mapOf = (value: unknown): Record<string, unknown> => (isPlainObject(value) ? value : {});
     const entryOf = (map: Record<string, unknown>, key: string) => (Object.hasOwn(map, key) ? map[key] : undefined);
+    /** Whether this write changed the rollback provenance that must be persisted. */
     function recordVariable(
         attempt: RerollAttempt | undefined,
         token: string | undefined,
         key: string,
         before: unknown,
         after: unknown,
-    ) {
-        if (!attempt) return;
+    ): boolean {
+        if (!attempt) return false;
         const own = token === attempt.token;
         let entry = attempt.entries.get(key);
+        let changed = false;
         if (!entry) {
-            if (!own) return;
+            if (!own) return false;
             entry = { before, last: "job" };
             attempt.entries.set(key, entry);
+            changed = true;
         }
-        entry.last = own ? "job" : "foreign";
-        if (!own) entry.foreign = { value: after };
+        const last = own ? "job" : "foreign";
+        if (entry.last !== last) {
+            entry.last = last;
+            changed = true;
+        }
+        if (!own && (!entry.foreign || !sameJson(entry.foreign.value, after))) {
+            entry.foreign = { value: after };
+            changed = true;
+        }
+        return changed;
     }
-    function recordMap(attempt: RerollAttempt | undefined, token: string | undefined, before: unknown, after: unknown) {
-        if (!attempt || before === after) return;
+    function recordMap(
+        attempt: RerollAttempt | undefined,
+        token: string | undefined,
+        before: unknown,
+        after: unknown,
+    ): boolean {
+        if (!attempt || before === after) return false;
         const was = mapOf(before),
             now = mapOf(after);
+        let changed = false;
         for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
             if (sortedJson(entryOf(was, key)) !== sortedJson(entryOf(now, key))) {
-                recordVariable(attempt, token, key, entryOf(was, key), entryOf(now, key));
+                changed = recordVariable(attempt, token, key, entryOf(was, key), entryOf(now, key)) || changed;
             }
         }
+        return changed;
     }
 
     const selectGroup = db.prepare("SELECT revision, result FROM chatGroups WHERE chatSeq = ? AND groupId = ?");
@@ -2437,6 +2576,7 @@ export function createChatTables(
             stale = base!.revision !== row!.revision;
         }
         let attempt = liveAttempt(characterId, chatId);
+        let attemptDirty = false;
         const control =
             attemptWrite?.characterId === characterId && attemptWrite.chatId === chatId ? attemptWrite : undefined;
         if (control?.action === "begin") {
@@ -2451,7 +2591,13 @@ export function createChatTables(
             ) {
                 throw new ResourceValidationError("A reroll attempt must begin with its owned generation");
             }
-            attempt = { ...control, token: jobToken, entries: new Map() };
+            const original = row && (selectMessage.get(row.seq, control.messageId) as MessageRow | undefined);
+            if (!original || attempt || db.prepare("SELECT 1 FROM chatRerollAttempts WHERE chatSeq = ?").get(row!.seq))
+                throw new ResourceValidationError(
+                    "The reroll reply is unavailable or has an unsettled recovery attempt",
+                );
+            attempt = { ...control, token: jobToken, message: original.data, entries: new Map() };
+            attemptDirty = true;
             (stagedAttempts ?? attempts).set(attemptKey(characterId, chatId), attempt);
         }
         let finishedAttempt = false;
@@ -2547,7 +2693,8 @@ export function createChatTables(
                         const error = chatMemosError(incoming.memos);
                         if (error !== null) throw new ResourceValidationError(error);
                     }
-                    recordMap(attempt, jobToken, stored.scriptstate, incoming.scriptstate);
+                    attemptDirty =
+                        recordMap(attempt, jobToken, stored.scriptstate, incoming.scriptstate) || attemptDirty;
                     let { meta, summary } = op;
                     if (
                         Object.hasOwn(incoming, "hypaV3Data") &&
@@ -2635,6 +2782,15 @@ export function createChatTables(
                         summaryBefore = freshSummaryText(row!.seq, row!.revision, { meta: row!.meta });
                     }
                     const current = JSON.parse(row!.meta) as Record<string, unknown>;
+                    if (op.expectFolderId !== undefined && current.folderId !== op.expectFolderId) break;
+                    if (op.memoPins && isPlainObject(current.memos)) {
+                        for (const [id, pinned] of Object.entries(op.memoPins)) {
+                            const memo = current.memos[id];
+                            if (!isPlainObject(memo)) continue;
+                            if (pinned) memo.pinned = true;
+                            else delete memo.pinned;
+                        }
+                    }
                     const exchangeId = op.ifOocUnanswered;
                     if (exchangeId !== undefined) {
                         const log = current.oocLog;
@@ -2689,7 +2845,7 @@ export function createChatTables(
                         delete current[key];
                     }
                     Object.assign(current, set);
-                    recordMap(attempt, jobToken, previousVariables, current.scriptstate);
+                    attemptDirty = recordMap(attempt, jobToken, previousVariables, current.scriptstate) || attemptDirty;
                     for (const key of new Set([...Object.keys(op.mergeUnset), ...Object.keys(op.merge)])) {
                         // Onto the entries as stored now: another writer's entries stay.
                         const stored = current[key];
@@ -2699,7 +2855,8 @@ export function createChatTables(
                             // An explicit removal still has an origin, even when already absent.
                             if (key === "scriptstate")
                                 for (const id of op.mergeUnset[key] ?? [])
-                                    recordVariable(attempt, jobToken, id, undefined, undefined);
+                                    attemptDirty =
+                                        recordVariable(attempt, jobToken, id, undefined, undefined) || attemptDirty;
                             continue;
                         }
                         const map: Record<string, unknown> = Object.create(null);
@@ -2710,12 +2867,15 @@ export function createChatTables(
                         }
                         for (const id of Object.hasOwn(op.mergeUnset, key) ? op.mergeUnset[key] : []) {
                             if (key === "scriptstate")
-                                recordVariable(attempt, jobToken, id, entryOf(map, id), undefined);
+                                attemptDirty =
+                                    recordVariable(attempt, jobToken, id, entryOf(map, id), undefined) || attemptDirty;
                             delete map[id];
                         }
                         for (const id of Object.keys(entries ?? {})) {
                             if (key === "scriptstate")
-                                recordVariable(attempt, jobToken, id, entryOf(map, id), entries![id]);
+                                attemptDirty =
+                                    recordVariable(attempt, jobToken, id, entryOf(map, id), entries![id]) ||
+                                    attemptDirty;
                             map[id] = entries![id];
                         }
                         current[key] = { ...map };
@@ -2883,6 +3043,19 @@ export function createChatTables(
                         text = serialize(normalizeMessage(message, true)).text;
                     } else {
                         const message = JSON.parse(existing!.data) as Record<string, unknown>;
+                        const storedMessage = message as unknown as Message;
+                        if (
+                            (op.expectBaseLength !== undefined &&
+                                (message.data as string).length !== op.expectBaseLength) ||
+                            (op.expectBaseHash !== undefined &&
+                                textHash(message.data as string) !== op.expectBaseHash) ||
+                            (op.expectCandidateId !== undefined &&
+                                (storedMessage.candidates?.[storedMessage.selected ?? 0]?.id ?? null) !==
+                                    op.expectCandidateId) ||
+                            (op.expectCandidatesRevision !== undefined &&
+                                (storedMessage.candidatesRevision ?? 0) !== op.expectCandidatesRevision)
+                        )
+                            conflictHere(row);
                         let value: string;
                         if (op.op === "patchText") {
                             const stored = message.data;
@@ -3032,11 +3205,13 @@ export function createChatTables(
                             summaryBefore = freshSummaryText(row!.seq, row!.revision, { meta: row!.meta });
                         const map = Object.assign(Object.create(null), mapOf(current.scriptstate));
                         for (const key of change.mergeUnset) {
-                            recordVariable(attempt, jobToken, key, entryOf(map, key), undefined);
+                            attemptDirty =
+                                recordVariable(attempt, jobToken, key, entryOf(map, key), undefined) || attemptDirty;
                             delete map[key];
                         }
                         for (const [key, value] of Object.entries(change.merge)) {
-                            recordVariable(attempt, jobToken, key, entryOf(map, key), value);
+                            attemptDirty =
+                                recordVariable(attempt, jobToken, key, entryOf(map, key), value) || attemptDirty;
                             map[key] = value;
                         }
                         // As with a meta merge, removals alone do not create an absent map.
@@ -3114,20 +3289,7 @@ export function createChatTables(
                 if (patchBase && summaryBefore === undefined)
                     summaryBefore = freshSummaryText(row.seq, row.revision, { meta: row.meta });
                 const current = JSON.parse(row.meta) as Record<string, unknown>;
-                const variables = { ...mapOf(current.scriptstate) };
-                for (const [key, entry] of attempt.entries) {
-                    if (entry.last === "foreign") continue;
-                    const value = entry.foreign ? entry.foreign.value : entry.before;
-                    if (value === undefined) delete variables[key];
-                    else
-                        Object.defineProperty(variables, key, {
-                            value,
-                            enumerable: true,
-                            configurable: true,
-                            writable: true,
-                        });
-                }
-                if (attempt.entries.size > 0) current.scriptstate = variables;
+                restoreAttemptVariables(current, attempt.entries);
                 const meta = serialize(normalizeChatMeta(current, chatId, { checkMemos: false })).text;
                 if (meta !== row.meta) {
                     summaryAfter = summaryText(current);
@@ -3138,6 +3300,23 @@ export function createChatTables(
                 }
             }
             (stagedAttempts ?? attempts).delete(attemptKey(characterId, chatId));
+            db.prepare("DELETE FROM chatRerollAttempts WHERE chatSeq = ?").run(row?.seq ?? -1);
+        } else if (attemptDirty && attempt && row) {
+            const payload = JSON.stringify({
+                message: attempt.message,
+                entries: [...attempt.entries],
+            } satisfies DurableRerollAttempt);
+            const bytes = Buffer.byteLength(payload);
+            const other = db
+                .prepare(
+                    "SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) AS bytes FROM chatRerollAttempts WHERE chatSeq != ?",
+                )
+                .get(row.seq) as { bytes: number };
+            if (bytes > MAX_REROLL_ROLLBACK_BYTES || bytes + other.bytes > MAX_REROLL_ROLLBACK_TOTAL_BYTES)
+                throw new ResourceValidationError("The reroll rollback data exceeds the durable recovery budget");
+            db.prepare(
+                "INSERT OR REPLACE INTO chatRerollAttempts (chatSeq, messageId, generationId, payload) VALUES (?, ?, ?, ?)",
+            ).run(row.seq, attempt.messageId, attempt.generationId, payload);
         }
         let revision: string | null = null;
         let next = 0;
@@ -4015,7 +4194,7 @@ export function walkChatSnapshot(
         }
         let meta: { text: string; stored: unknown };
         try {
-            meta = serialize(normalizeChatMeta(JSON.parse(String(row.meta)), row.id));
+            meta = serialize(normalizeChatMeta(JSON.parse(String(row.meta)), row.id, { recoverMemos: true }));
         } catch (error) {
             throw new ResourceValidationError(
                 `${where}: ${error instanceof ResourceValidationError ? error.message : "meta is not JSON"}`,

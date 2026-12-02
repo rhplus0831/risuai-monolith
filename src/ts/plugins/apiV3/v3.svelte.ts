@@ -1,3 +1,4 @@
+import { textHash } from "../../../../shared/textHash.ts";
 import {
     chatMemoryAlgorithm,
     chatMemoryMode,
@@ -81,10 +82,15 @@ import {
     requireArray,
     requireJsonData,
 } from "src/ts/storage/mutationValidation";
-import { pluginAllowsLegacyUnsafeWrites, pluginInstanceLocalKeys } from "../../../../shared/plugins.ts";
+import {
+    pluginAllowsLegacyUnsafeWrites,
+    pluginInstanceLocalKeys,
+    preservePluginArguments,
+} from "../../../../shared/plugins.ts";
 import {
     clearOwnedPluginStorage,
-    getOwnedPluginStorageValue,
+    readOwnedPluginStorageItem,
+    type PluginStorageExpectation,
     hasOwnedPluginStorageItem,
     ownedPluginStorageKeyAt,
     ownedPluginStorageKeyCount,
@@ -97,7 +103,7 @@ import {
 import { waitForResourceFlush } from "src/ts/storage/resourceFlushWait";
 import { assertSaveAdmission, flushResources, onPluginStorageDiscarded } from "src/ts/storage/resourceSync.svelte";
 import { selection, selectPersona } from "src/ts/storage/selection.svelte";
-import { batchRecordWrites } from "src/ts/storage/records.svelte";
+import { batchRecordWrites, pluginStorageRevision } from "src/ts/storage/records.svelte";
 import { isForwardedPresetRoot, missingPresetTarget, type PresetScope } from "src/ts/storage/settingsViews.svelte";
 import {
     archivedGroupIds,
@@ -771,6 +777,10 @@ export function createPluginInstanceRecord(hooks: PluginHookSets = pluginHooks):
 
 const addPluginUnloadCallback = (instance: PluginInstanceRecord, callback: Function) => {
     instance.unloadCallbacks.push(callback);
+    return () => {
+        const index = instance.unloadCallbacks.indexOf(callback);
+        if (index !== -1) instance.unloadCallbacks.splice(index, 1);
+    };
 };
 
 /**
@@ -843,15 +853,6 @@ const removeChatPanel = (id: string) => {
     const index = chatPanelStore.findIndex((item) => item.id === id);
     if (index !== -1) {
         chatPanelStore.splice(index, 1);
-    }
-};
-
-const removePluginChatPanels = (pluginName: string) => {
-    for (let i = chatPanelStore.length - 1; i >= 0; i--) {
-        if (chatPanelStore[i].pluginName === pluginName) {
-            claimChatPanel(chatPanelStore[i].id);
-            chatPanelStore.splice(i, 1);
-        }
     }
 };
 
@@ -2174,6 +2175,7 @@ type PluginWriteSafety = {
     active: () => boolean;
     result: PluginWriteResult;
     entryOwners?: ReadonlyMap<string, string>;
+    storageRevision?: number;
 };
 
 function currentPluginRead(
@@ -2682,6 +2684,12 @@ function applyPluginKey(
             for (const plugin of value as RisuPlugin[]) {
                 const { allowLegacyUnsafeWrites: _untrusted, ...incoming } = plugin;
                 const existing = settings.plugins?.find((entry) => entry.name === incoming.name);
+                if (
+                    existing &&
+                    existing.script !== incoming.script &&
+                    (incoming.realArg !== undefined || incoming.arguments !== undefined)
+                )
+                    incoming.realArg = preservePluginArguments(incoming, existing);
                 upsertPlugin(
                     existing?.allowLegacyUnsafeWrites === undefined
                         ? incoming
@@ -2693,7 +2701,7 @@ function applyPluginKey(
             }
             return;
         case "pluginCustomStorage":
-            return replacePluginCustomStorage(value);
+            return replacePluginCustomStorage(value, safety.storageRevision);
         case "selectedPersona":
             return selectPersonaAt(value);
     }
@@ -2703,7 +2711,7 @@ function applyPluginKey(
         updateSettings({ [key]: value }, scope);
         if ((SECTION_FIELDS.ui as readonly string[]).includes(key)) applyDisplaySettings();
     } else {
-        setPluginCustomValue(key, value);
+        setPluginCustomValue(key, value, safety.storageRevision);
     }
 }
 
@@ -3049,6 +3057,25 @@ export const makeRisuaiAPIV3 = (
         console.warn(`[RisuAI Plugin: ${identity.name}] Refused ${api} after unload began`);
         return true;
     };
+    const cleanupRegistrations = new Map<string, Map<unknown, { forget: () => void; dispose: () => unknown }>>();
+    const forgetCleanup = (kind: string, key: unknown) => {
+        const group = cleanupRegistrations.get(kind);
+        group?.get(key)?.forget();
+        group?.delete(key);
+        if (group?.size === 0) cleanupRegistrations.delete(kind);
+    };
+    const retainCleanup = (kind: string, key: unknown, callback: () => unknown) => {
+        forgetCleanup(kind, key);
+        let group = cleanupRegistrations.get(kind);
+        if (!group) cleanupRegistrations.set(kind, (group = new Map()));
+        group.set(key, {
+            dispose: callback,
+            forget: addPluginUnloadCallback(instance, () => {
+                forgetCleanup(kind, key);
+                return callback();
+            }),
+        });
+    };
     // Keyed by the original callback so removal finds its registered wrapper.
     const hookWrappers = new WeakMap<Function, Function>();
     const { contextOwner } = instance;
@@ -3108,6 +3135,39 @@ export const makeRisuaiAPIV3 = (
     };
     /** The chat a read is about, which only orders its projection refresh: the hook's, else a chat instance's own. */
     const readAbout = () => currentContext(contextOwner) ?? chat?.target;
+    let instanceStorageRevision = 0;
+    const localStorageEntry = (key: string) => {
+        const text = instanceLocalValues.get(key);
+        return {
+            value: text === undefined ? null : JSON.parse(text),
+            version: textHash(text ?? "missing"),
+            revision: instanceStorageRevision,
+        };
+    };
+    const checkLocalStorageExpectation = (key: string, options?: PluginStorageExpectation) => {
+        if (!options) return;
+        const entry = localStorageEntry(key);
+        if (
+            (options.expectedVersion !== undefined && options.expectedVersion !== entry.version) ||
+            (options.expectedRevision !== undefined && options.expectedRevision !== entry.revision) ||
+            (Object.hasOwn(options, "expectedValue") &&
+                JSON.stringify(options.expectedValue) !== JSON.stringify(entry.value))
+        )
+            throw new MutationValidationError(key, "Plugin storage changed since it was read");
+    };
+    const storageReads = new Map<string, string>();
+    let storageReadRevision: number | undefined;
+    const readStorage = (key: string) => {
+        const entry = readOwnedPluginStorageItem(identity.name, key);
+        storageReads.set(key, entry.version);
+        storageReadRevision = entry.revision;
+        return entry;
+    };
+    const storageExpectation = (
+        key: string,
+        options?: PluginStorageExpectation,
+    ): PluginStorageExpectation | undefined =>
+        options ?? (storageReads.has(key) ? { expectedVersion: storageReads.get(key)! } : undefined);
     let hintedFullDatabase = false;
     // Check synchronously at host entry, before validation, permission prompts or chat loading.
     // Refusal must not throw: a failed transform would show raw text and schedule recovery retries.
@@ -3174,6 +3234,8 @@ export const makeRisuaiAPIV3 = (
         const context = targetContext();
         const scope = context ?? settingsWriteScope();
         const safety = writeSafety();
+        if (typeof newDb?.__risuPluginStorageRevision === "number")
+            safety.storageRevision = newDb.__risuPluginStorageRevision;
         for (const char of Array.isArray(newDb?.characters) ? newDb.characters : [])
             captureCharacterWrite(safety, char, options);
         safety.entryOwners = new Map(pluginCharacterList().map((char) => [char.chaId, chatOwnerToken(char.chaId)]));
@@ -3181,14 +3243,16 @@ export const makeRisuaiAPIV3 = (
         const validDatabase = newDb && typeof newDb === "object" && !Array.isArray(newDb);
         if (validDatabase) {
             newDb = Object.fromEntries(
-                Object.entries(newDb).flatMap(([key, value]) => {
-                    try {
-                        return [[key, stripPluginReadTokens(structuredClone(value))]];
-                    } catch {
-                        refusedKeys.push(key);
-                        return [];
-                    }
-                }),
+                Object.entries(newDb)
+                    .filter(([key]) => key !== "__risuPluginStorageRevision")
+                    .flatMap(([key, value]) => {
+                        try {
+                            return [[key, stripPluginReadTokens(structuredClone(value))]];
+                        } catch {
+                            refusedKeys.push(key);
+                            return [];
+                        }
+                    }),
             );
         }
         const archivedAtEntry = archivedEntryIndex(newDb?.characters);
@@ -3404,21 +3468,23 @@ export const makeRisuaiAPIV3 = (
         addTTSPreprocessor: async (func: TTSHookFn<BeforeTTSContext, BeforeTTSResult>) => {
             if (refuseRegistration("addTTSPreprocessor") || chat) return;
             registerTTSPreprocessor(func);
-            addPluginUnloadCallback(instance, () => unregisterTTSPreprocessor(func));
+            retainCleanup("ttsPre", func, () => unregisterTTSPreprocessor(func));
         },
         addTTSPostprocessor: async (func: TTSHookFn<AfterTTSContext, AfterTTSResult>) => {
             if (refuseRegistration("addTTSPostprocessor") || chat) return;
             registerTTSPostprocessor(func);
-            addPluginUnloadCallback(instance, () => unregisterTTSPostprocessor(func));
+            retainCleanup("ttsPost", func, () => unregisterTTSPostprocessor(func));
         },
         addRisuScriptHandler: (name: ScriptMode, func: EditFunction) => {
             if (refuseRegistration("addRisuScriptHandler")) return;
             const handler = withContext(func);
             addRisuScriptHandler(instance.hooks, name, handler);
-            addPluginUnloadCallback(instance, () => instance.hooks["edit" + name]?.delete(handler));
+            retainCleanup("edit" + name, func, () => instance.hooks["edit" + name]?.delete(handler));
         },
-        removeRisuScriptHandler: (name: ScriptMode, func: EditFunction) =>
-            removeRisuScriptHandler(instance.hooks, name, registered(func)),
+        removeRisuScriptHandler: (name: ScriptMode, func: EditFunction) => {
+            forgetCleanup("edit" + name, func);
+            removeRisuScriptHandler(instance.hooks, name, registered(func));
+        },
         addRisuReplacer: async (name: string, func: Function) => {
             if (refuseRegistration("addRisuReplacer")) return;
             //permission check for replacer
@@ -3430,10 +3496,12 @@ export const makeRisuaiAPIV3 = (
             // unloaded plugin would call into its terminated sandbox.
             const replacer = withContext(func) as any;
             addRisuReplacer(instance.hooks, name, replacer);
-            addPluginUnloadCallback(instance, () => instance.hooks["replacer" + name]?.delete(replacer));
+            retainCleanup("replacer" + name, func, () => instance.hooks["replacer" + name]?.delete(replacer));
         },
-        removeRisuReplacer: (name: string, func: ReplacerFunction) =>
-            removeRisuReplacer(instance.hooks, name, registered(func)),
+        removeRisuReplacer: (name: string, func: ReplacerFunction) => {
+            forgetCleanup("replacer" + name, func);
+            removeRisuReplacer(instance.hooks, name, registered(func));
+        },
         addRisuChatListener: async (mode: "output", func: Function) => {
             if (refuseRegistration("addRisuChatListener")) return;
             //permission check, lets use same as replacer
@@ -3443,10 +3511,12 @@ export const makeRisuaiAPIV3 = (
             }
             const listener = withContext(func) as any;
             addRisuChatListener(instance.hooks, mode, listener);
-            addPluginUnloadCallback(instance, () => removeRisuChatListener(instance.hooks, mode, listener));
+            retainCleanup("listener" + mode, func, () => removeRisuChatListener(instance.hooks, mode, listener));
         },
-        removeRisuChatListener: (mode: string, func: ChatOutputListener) =>
-            removeRisuChatListener(instance.hooks, mode, registered(func)),
+        removeRisuChatListener: (mode: string, func: ChatOutputListener) => {
+            forgetCleanup("listener" + mode, func);
+            removeRisuChatListener(instance.hooks, mode, registered(func));
+        },
         setDatabaseLite: (newDb: any, options?: PluginWriteOptions) =>
             setDatabaseWithPermission("setDatabaseLite", newDb, options),
         setDatabase: (newDb: any, options?: PluginWriteOptions) =>
@@ -3516,6 +3586,7 @@ export const makeRisuaiAPIV3 = (
                         );
                     }
                 }
+                if (included("pluginCustomStorage")) result.__risuPluginStorageRevision = pluginStorageRevision();
                 if (Array.isArray(result.characters))
                     for (const character of result.characters) {
                         rememberCharacterReads(readOwner, character, options?.chats === "summaries");
@@ -4028,11 +4099,11 @@ export const makeRisuaiAPIV3 = (
             const existingIndex = additionalSettingsMenu.findIndex((item) => item.id === menuId);
             if (existingIndex !== -1) {
                 additionalSettingsMenu[existingIndex] = menuDef;
-                addPluginUnloadCallback(instance, makeMenuUnloadCallback(menuId, additionalSettingsMenu));
+                retainCleanup("menu", menuId, makeMenuUnloadCallback(menuId, additionalSettingsMenu));
                 return { id: menuId };
             }
             additionalSettingsMenu.push(menuDef);
-            addPluginUnloadCallback(instance, makeMenuUnloadCallback(menuId, additionalSettingsMenu));
+            retainCleanup("menu", menuId, makeMenuUnloadCallback(menuId, additionalSettingsMenu));
             return { id: menuId };
         },
         registerBodyIntercepter: async (callback: (body: any, type: string) => any) => {
@@ -4048,7 +4119,7 @@ export const makeRisuaiAPIV3 = (
                 id,
                 callback,
             });
-            addPluginUnloadCallback(instance, () => {
+            retainCleanup("interceptor", id, () => {
                 const index = bodyIntercepterStore.findIndex((item) => item.id === id);
                 if (index !== -1) {
                     bodyIntercepterStore.splice(index, 1);
@@ -4059,6 +4130,7 @@ export const makeRisuaiAPIV3 = (
 
         unregisterBodyIntercepter: (id: string) => {
             if (chat) return;
+            forgetCleanup("interceptor", id);
             const index = bodyIntercepterStore.findIndex((item) => item.id === id);
             if (index !== -1) {
                 bodyIntercepterStore.splice(index, 1);
@@ -4102,7 +4174,7 @@ export const makeRisuaiAPIV3 = (
                 const existingIndex = store.findIndex((item) => item.id === id);
                 if (existingIndex !== -1) {
                     store[existingIndex] = menuDef;
-                    addPluginUnloadCallback(instance, makeMenuUnloadCallback(id, store));
+                    retainCleanup("menu", id, makeMenuUnloadCallback(id, store));
                     return { id };
                 }
             }
@@ -4110,20 +4182,21 @@ export const makeRisuaiAPIV3 = (
             switch (location) {
                 case "action": {
                     additionalFloatingActionButtons.push(menuDef);
-                    addPluginUnloadCallback(
-                        instance,
+                    retainCleanup(
+                        "menu",
+                        menuDef.id,
                         makeMenuUnloadCallback(menuDef.id, additionalFloatingActionButtons),
                     );
                     break;
                 }
                 case "hamburger": {
                     additionalHamburgerMenu.push(menuDef);
-                    addPluginUnloadCallback(instance, makeMenuUnloadCallback(menuDef.id, additionalHamburgerMenu));
+                    retainCleanup("menu", menuDef.id, makeMenuUnloadCallback(menuDef.id, additionalHamburgerMenu));
                     break;
                 }
                 case "chat": {
                     additionalChatMenu.push(menuDef);
-                    addPluginUnloadCallback(instance, makeMenuUnloadCallback(menuDef.id, additionalChatMenu));
+                    retainCleanup("menu", menuDef.id, makeMenuUnloadCallback(menuDef.id, additionalChatMenu));
                     break;
                 }
                 default: {
@@ -4147,6 +4220,7 @@ export const makeRisuaiAPIV3 = (
             const call = claimChatPanel(id);
 
             if (content === null || content === "") {
+                forgetCleanup("panel", id);
                 removeChatPanel(id);
                 return { id };
             }
@@ -4167,7 +4241,9 @@ export const makeRisuaiAPIV3 = (
                 } else {
                     chatPanelStore.push(panel);
                 }
-                addPluginUnloadCallback(instance, () => removePluginChatPanels(plugin.name));
+                retainCleanup("panel", id, () => {
+                    if (chatPanelStore.find((entry) => entry.id === id) === panel) removeChatPanel(id);
+                });
                 return { id };
             };
 
@@ -4183,15 +4259,21 @@ export const makeRisuaiAPIV3 = (
         registerMCP: (...[arg, getToolList, callTool]: Parameters<typeof registerMCPModule>) => {
             if (refuseRegistration("registerMCP") || chat) return;
             const client = registerMCPModule(arg, withContext(getToolList), withContext(callTool));
-            addPluginUnloadCallback(instance, () => {
+            retainCleanup("mcp", arg.identifier, () => {
                 if (registeredCustomPluginMCPs.get(arg.identifier) === client) {
                     return unregisterMCPModule(arg.identifier);
                 }
             });
         },
-        unregisterMCP: chat ? async (_identifier: string) => {} : unregisterMCPModule,
+        unregisterMCP: async (identifier: string) => {
+            if (chat) return;
+            forgetCleanup("mcp", identifier);
+            return unregisterMCPModule(identifier);
+        },
         unregisterUIPart: (id: string) => {
             if (chat) return;
+            forgetCleanup("menu", id);
+            forgetCleanup("panel", id);
             const removeFromMenuStore = (menuStore: MenuDef[]) => {
                 const index = menuStore.findIndex((item) => item.id === id);
                 if (index !== -1) {
@@ -4229,6 +4311,7 @@ export const makeRisuaiAPIV3 = (
          */
         onStorageDiscarded: (callback: (event: StorageDiscardedEvent) => unknown) => {
             if (refuseRegistration("onStorageDiscarded")) return;
+            cleanupRegistrations.get("storageDiscarded")?.get(callback)?.dispose();
             const unsubscribe = onPluginStorageDiscarded((lost) => {
                 const keys = new Set(lost.pluginStorage);
                 if (!identity.name.includes("\u0000")) {
@@ -4256,7 +4339,11 @@ export const makeRisuaiAPIV3 = (
                         console.error(`[RisuAI Plugin: ${plugin.name}] storageDiscarded listener failed`, error);
                     });
             });
-            addPluginUnloadCallback(instance, unsubscribe);
+            retainCleanup("storageDiscarded", callback, unsubscribe);
+        },
+        offStorageDiscarded: (callback: (event: StorageDiscardedEvent) => unknown) => {
+            cleanupRegistrations.get("storageDiscarded")?.get(callback)?.dispose();
+            forgetCleanup("storageDiscarded", callback);
         },
         getFetchLogs: async () => {
             const unsafeFetchLog = getFetchLogs();
@@ -4330,42 +4417,63 @@ export const makeRisuaiAPIV3 = (
                 const text = instanceLocalValues.get(name);
                 return text === undefined ? null : JSON.parse(text);
             }
-            return getOwnedPluginStorageValue(identity.name, name);
+            return readStorage(name).value;
         },
-        _setPluginStorage: async (key: string, value: any) => {
+        _getPluginStorageEntry: async (key: string) => {
+            const name = String(key);
+            return instanceLocalKeys?.has(name) ? localStorageEntry(name) : readStorage(name);
+        },
+        _setPluginStorage: async (key: string, value: any, options?: PluginStorageExpectation) => {
             //JSON round trip rejects values the save file cannot hold, e.g. BigInt; the store rejects a removed plugin
             const json = JSON.stringify(value);
             const name = String(key);
             if (instanceLocalKeys?.has(name)) {
+                checkLocalStorageExpectation(name, options);
                 const data = json === undefined ? null : JSON.parse(json);
                 requireJsonData(name, data);
                 // Kept as text, so neither the caller's object nor a value read later aliases it.
                 instanceLocalValues.set(name, JSON.stringify(data));
+                instanceStorageRevision++;
                 return;
             }
-            setOwnedPluginStorageItem(identity.name, name, json === undefined ? null : JSON.parse(json));
+            setOwnedPluginStorageItem(
+                identity.name,
+                name,
+                json === undefined ? null : JSON.parse(json),
+                storageExpectation(name, options),
+            );
+            readStorage(name);
         },
-        _removePluginStorage: async (key: string) => {
+        _removePluginStorage: async (key: string, options?: PluginStorageExpectation) => {
             const name = String(key);
             if (instanceLocalKeys?.has(name)) {
+                checkLocalStorageExpectation(name, options);
                 instanceLocalValues.delete(name);
+                instanceStorageRevision++;
                 return;
             }
-            removeOwnedPluginStorageItem(identity.name, name);
+            removeOwnedPluginStorageItem(identity.name, name, storageExpectation(name, options));
+            readStorage(name);
         },
-        _clearPluginStorage: async () => {
+        _clearPluginStorage: async (expectedRevision?: number) => {
+            clearOwnedPluginStorage(identity.name, expectedRevision ?? storageReadRevision);
             instanceLocalValues.clear();
-            clearOwnedPluginStorage(identity.name);
+            instanceStorageRevision++;
+            storageReads.clear();
+            storageReadRevision = pluginStorageRevision();
         },
         _keyPluginStorage: async (index: number) => {
+            storageReadRevision = pluginStorageRevision();
             if (instanceLocalKeys) return instanceVisibleKeys(instanceLocalKeys)[index] ?? null;
             return ownedPluginStorageKeyAt(identity.name, index);
         },
         _keysPluginStorage: async () => {
+            storageReadRevision = pluginStorageRevision();
             if (instanceLocalKeys) return instanceVisibleKeys(instanceLocalKeys);
             return ownedPluginStorageKeys(identity.name);
         },
         _lengthPluginStorage: async () => {
+            storageReadRevision = pluginStorageRevision();
             if (instanceLocalKeys) return instanceVisibleKeys(instanceLocalKeys).length;
             return ownedPluginStorageKeyCount(identity.name);
         },
@@ -4385,6 +4493,7 @@ export const makeRisuaiAPIV3 = (
             return {
                 pluginStorage: {
                     getItem: "_getPluginStorage",
+                    getItemWithVersion: "_getPluginStorageEntry",
                     setItem: "_setPluginStorage",
                     removeItem: "_removePluginStorage",
                     clear: "_clearPluginStorage",
@@ -4539,8 +4648,9 @@ export const makeRisuaiAPIV3 = (
         addPluginChannelListener: (channelName: string, callback: Function) => {
             if (refuseRegistration("addPluginChannelListener") || chat) return;
             pluginChannel.set(plugin.name + channelName, callback);
-            addPluginUnloadCallback(instance, () => {
-                pluginChannel.delete(plugin.name + channelName);
+            retainCleanup("channel", channelName, () => {
+                if (pluginChannel.get(plugin.name + channelName) === callback)
+                    pluginChannel.delete(plugin.name + channelName);
             });
         },
         postPluginChannelMessage: (pluginName: string, channelName: string, message: any) => {

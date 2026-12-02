@@ -1,0 +1,222 @@
+// @vitest-environment node
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { ChatOp } from "../../../shared/chats.ts";
+import { MAX_CANDIDATES_BYTES_PER_MESSAGE } from "../../../shared/rerollCandidates.ts";
+import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
+import { createGenerationLock } from "../jobs/generationLock.ts";
+import { chat, createCharacter, group, kinds, registerChatStoreHooks, stores, tempDir } from "./chatStoreHarness.ts";
+import { api, deferred, job, patchProviders, providerState, readChat, seedCharacter } from "./promptRunnerHarness.ts";
+
+registerChatStoreHooks();
+afterEach(() => vi.restoreAllMocks());
+
+function durableAttempt(text = "Original reply") {
+    const file = path.join(tempDir(), "recovery.sqlite");
+    const lock = createGenerationLock();
+    const store = createResourceStore({ file, kinds, guard: lock });
+    stores.push(store);
+    const original = {
+        role: "char" as const,
+        chatId: "r",
+        data: text,
+        generationInfo: { model: "old", generationId: "old", context: { report: "Complete report" } },
+        promptInfo: { promptName: "Original", promptText: [{ role: "system", content: "Full prompt" }] },
+    };
+    store.applyChanges({
+        ops: [createCharacter("c")],
+        chats: [
+            group("k", null, [
+                {
+                    op: "create",
+                    chat: {
+                        id: "k",
+                        name: "Recovery",
+                        message: [original],
+                        scriptstate: { $own: "before", $shared: "before", $last: "before" },
+                    } as never,
+                },
+            ]),
+        ],
+    });
+    const token = "attempt";
+    const control = { characterId: "c", chatId: "k", messageId: "r", generationId: "g" };
+    lock.addToken(token);
+    lock.acquire(control, { token, jobId: "job", generationId: "g" });
+    const write = (ops: ChatOp[], own = false) =>
+        store.applyChanges(
+            { chats: [group("k", store.chatRevision("c", "k"), ops)] },
+            own ? { jobToken: token } : undefined,
+        );
+    const begin = () =>
+        store.applyChanges(
+            {
+                chats: [
+                    group("k", store.chatRevision("c", "k"), [
+                        { op: "begin", id: "r", generationId: "g" },
+                        { op: "setText", id: "r", text: "", generation: { id: "g", seq: 1 } },
+                        {
+                            op: "meta",
+                            merge: {
+                                scriptstate: { $own: "attempt", $shared: "attempt", $last: "attempt", $new: "attempt" },
+                            },
+                        },
+                    ]),
+                ],
+            },
+            { jobToken: token, rerollAttempt: { ...control, action: "begin" } },
+        );
+    const reopen = () => {
+        store.close();
+        stores.splice(stores.indexOf(store), 1);
+        // createResourceStore calls openChatSchema before exposing any reader.
+        const recovered = createResourceStore({ file, kinds });
+        stores.push(recovered);
+        return recovered;
+    };
+    return { store, file, original, write, begin, reopen };
+}
+const reply = (store: ResourceStore) => chat(store, "k")!.data.message[0];
+
+describe("durable in-place reroll recovery", () => {
+    it("restores the complete reply and attempt-owned variables together on reopen, retaining foreign writes", () => {
+        const h = durableAttempt();
+        h.begin();
+        h.write([
+            { op: "meta", merge: { scriptstate: { $shared: "foreign", $last: "foreign", $unrelated: "foreign" } } },
+        ]);
+        h.write([{ op: "meta", merge: { scriptstate: { $shared: "attempt again" } } }], true);
+        expect(reply(h.store).data).toBe("");
+        const recovered = h.reopen();
+        expect(reply(recovered)).toEqual(h.original);
+        expect(chat(recovered, "k")!.data.scriptstate).toEqual({
+            $own: "before",
+            $shared: "foreign",
+            $last: "foreign",
+            $unrelated: "foreign",
+        });
+        const db = new DatabaseSync(h.file);
+        try {
+            expect(db.prepare("SELECT count(*) AS n FROM chatRerollAttempts").get()).toEqual({ n: 0 });
+        } finally {
+            db.close();
+        }
+    });
+
+    it("restores a reply larger than the candidate-list trim cap after an interrupted attempt", () => {
+        const h = durableAttempt("x".repeat(MAX_CANDIDATES_BYTES_PER_MESSAGE + 1));
+        h.begin();
+        expect(reply(h.store).data).toBe("");
+        const recovered = h.reopen();
+        expect(reply(recovered)).toEqual(h.original);
+        expect(chat(recovered, "k")!.data.scriptstate).toEqual({ $own: "before", $shared: "before", $last: "before" });
+    });
+
+    it("refuses begin before clearing the reply when its durable payload exceeds the recovery budget", () => {
+        const h = durableAttempt();
+        const before = chat(h.store, "k");
+        const byteLength = Buffer.byteLength;
+        // Model the byte-accounting boundary without allocating a 64 MiB fixture.
+        vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) =>
+            typeof value === "string" && value.startsWith('{"message":') && value.includes('"entries":')
+                ? 64 * 1024 * 1024 + 1
+                : byteLength(value, encoding),
+        );
+        expect(h.begin).toThrow(/durable recovery budget/);
+        expect(chat(h.store, "k")).toEqual(before);
+    });
+
+    it("refuses a concurrent begin while the first recovery attempt is unsettled", () => {
+        const h = durableAttempt();
+        h.begin();
+        const during = chat(h.store, "k");
+        expect(h.begin).toThrow(/unsettled recovery attempt/);
+        expect(chat(h.store, "k")).toEqual(during);
+        expect(reply(h.reopen())).toEqual(h.original);
+    });
+});
+
+describe("candidate eviction at reroll commit", () => {
+    it.each(["abort", "failure", "commit"] as const)(
+        "keeps all 16 original candidates until %s and retains full rollback metadata",
+        async (ending) => {
+            await patchProviders({
+                useStreaming: true,
+                halfStreaming: false,
+                inlayErrorResponse: false,
+                requestRetrys: 0,
+            });
+            const candidates = Array.from({ length: 16 }, (_, i) => ({ id: `candidate-${i}`, data: `Reply ${i}` }));
+            const chaId = await seedCharacter({
+                name: "Recovery",
+                messages: [
+                    { role: "user", chatId: "u", data: "Question" },
+                    {
+                        role: "char",
+                        chatId: "r",
+                        data: "Reply 15",
+                        candidates,
+                        selected: 15,
+                        generationInfo: { model: "old", generationId: "old", context: { report: "Complete report" } },
+                        promptInfo: {
+                            promptName: "Original",
+                            promptText: [{ role: "system", content: "Full prompt" }],
+                        },
+                    },
+                ],
+            });
+            const original = (await readChat(chaId)).data.message[1];
+            const entered = deferred<void>();
+            const release = deferred<void>();
+            providerState.mode = {
+                chunks: ["Replacement"],
+                delayMs: 0,
+                ...(ending === "failure" ? { status: 500 } : {}),
+            };
+            providerState.onRequest = async () => {
+                entered.resolve();
+                await release.promise;
+            };
+            const accepted = deferred<string>();
+            const pending = job(
+                "reroll",
+                chaId,
+                { rerollMessageId: "r" },
+                {
+                    onEvent(event) {
+                        if (event.type === "accepted") accepted.resolve(event.jobId);
+                    },
+                },
+            );
+            onTestFinished(async () => {
+                release.resolve();
+                providerState.onRequest = null;
+                await pending;
+            });
+            await entered.promise;
+            const during = (await readChat(chaId)).data.message[1];
+            expect(during.candidates).toEqual(original.candidates);
+            expect(during.candidatesRevision).toBe(original.candidatesRevision);
+            if (ending === "abort")
+                expect(
+                    (await api(`/api/generations/${await accepted.promise}?clientId=tab`, { method: "DELETE" })).status,
+                ).toBe(200);
+            release.resolve();
+            const result = await pending;
+            const final = (await readChat(chaId)).data.message[1];
+            if (ending === "commit") {
+                expect(result.terminal?.type).toBe("done");
+                expect(final.candidates).toHaveLength(16);
+                expect(
+                    final.candidates.slice(0, -1).map(({ id, data }: { id: string; data: string }) => ({ id, data })),
+                ).toEqual(candidates.slice(1));
+                expect(final.candidates.at(-1).data).toBe("Replacement");
+                expect(final.candidatesRevision).toBe((original.candidatesRevision ?? 0) + 1);
+            } else {
+                expect(result.terminal?.type).toBe("error");
+                expect(final).toEqual(original);
+            }
+        },
+    );
+});

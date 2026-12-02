@@ -17,6 +17,8 @@
 </script>
 
 <script lang="ts">
+    import type { TextEditExpectation } from "../../../shared/chats.ts";
+    import { textHash } from "../../../shared/textHash.ts";
     import { chatEntry } from "src/ts/storage/chatStore.svelte";
     import {
         closeMessageEditorDraft,
@@ -922,7 +924,16 @@
             return;
         }
         if (target) {
-            setMessageText(target.ref, target.id, draft ?? message);
+            const expectation: TextEditExpectation | undefined =
+                messageChangedElsewhere && editedMessage
+                    ? {
+                          expectBaseLength: editedMessage.data.length,
+                          expectBaseHash: textHash(editedMessage.data),
+                          expectCandidateId: editedMessage.candidates?.[editedMessage.selected ?? 0]?.id ?? null,
+                          expectCandidatesRevision: editedMessage.candidatesRevision ?? 0,
+                      }
+                    : messageDraft?.textExpectation;
+            setMessageText(target.ref, target.id, draft ?? message, expectation);
         }
         message = draft ?? message;
         if (target) closeMessageEditorDraft(target.ref, target.id, "message", messageDraft);
@@ -1052,7 +1063,12 @@
     }
 
     async function handlePartialEditSave(
-        e: CustomEvent<{ newData: string; target: "original" | "translation"; translationKey?: string }>,
+        e: CustomEvent<{
+            newData: string;
+            target: "original" | "translation";
+            translationKey?: string;
+            textExpectation?: TextEditExpectation;
+        }>,
     ) {
         if (idx < 0) return;
 
@@ -1070,7 +1086,7 @@
         }
         message = e.detail.newData;
         if (target) {
-            setMessageText(target.ref, target.id, e.detail.newData);
+            setMessageText(target.ref, target.id, e.detail.newData, e.detail.textExpectation);
         }
         displaya(e.detail.newData);
     }
@@ -1217,8 +1233,11 @@
         if (!target || !draft || !editTranslationMode || draft.saving) return;
 
         if (target.kind === "stored") {
-            // A refused write keeps the editor open with the draft.
-            if (!saveStoredTranslationEdit(target.edit, editTranslationText)) return;
+            // A refused write keeps the editor open with the draft. When the outside-change banner
+            // is already shown, saving acknowledges that observed translation while still fencing
+            // against any further concurrent edit.
+            const expected = translationChangedElsewhere ? (editedMessage?.translation ?? null) : target.edit.base;
+            if (!saveStoredTranslationEdit(target.edit, editTranslationText, { expectTranslation: expected })) return;
         } else {
             const text = editTranslationText;
             draft.saving = true;

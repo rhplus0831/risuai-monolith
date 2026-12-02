@@ -75,6 +75,7 @@ async function load() {
 let m: Awaited<ReturnType<typeof load>>;
 beforeAll(() => warmModules(load), 60_000);
 beforeEach(async () => {
+    localStorage.clear();
     vi.resetModules();
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
@@ -473,7 +474,7 @@ describe("OOC questions", () => {
         },
     );
 
-    it("aborts the reply and cancels its stream without storing partial text", async () => {
+    it("aborts the reply without saving a completed answer and keeps the partial draft for recovery", async () => {
         const stream = streamAnswer();
         const run = m.ooc.askOoc(ref, "Question");
         await settle();
@@ -937,4 +938,102 @@ describe("server OOC transport", () => {
             expect(onlyExchange().answer).toBe("Buffered answer");
         },
     );
+});
+
+const partialDrafts = () => Object.keys(localStorage).filter((key) => key.startsWith("risu:ooc-partial:"));
+
+describe("OOC answer recovery", () => {
+    it.each(["preview", "request"] as const)(
+        "keeps all 200 saved exchanges on %s failure and prunes only with the retry answer",
+        async (stage) => {
+            const entries = Object.fromEntries(
+                Array.from({ length: MAX_OOC_EXCHANGES }, (_, i) => {
+                    const entry = { ...exchange(`old-${i}`, "earlier", i), answer: `Saved ${i}` };
+                    return [entry.id, entry];
+                }),
+            );
+            seed({ oocSegment: { id: "current", anchorMessageId: "newest" }, oocLog: entries });
+            if (stage === "preview") io.job.mockRejectedValueOnce(new Error("Preview failed"));
+            else io.request.mockResolvedValueOnce({ type: "fail", result: "Request failed" });
+            expect(await m.ooc.askOoc(ref, "New question")).toMatchObject({ status: "failed" });
+            for (const [id, entry] of Object.entries(entries)) expect(log()[id]).toEqual(entry);
+            const id = Object.keys(log()).find((id) => !(id in entries))!;
+            expect(id).toBeDefined();
+            expect(acknowledge().some((op) => op.op === "meta" && op.mergeUnset?.oocLog?.length)).toBe(false);
+            expect(await m.ooc.retryOoc(ref, id)).toMatchObject({ status: "done" });
+            expect(Object.keys(log())).toHaveLength(MAX_OOC_EXCHANGES);
+            expect(log()[id].answer).toBe("Buffered answer");
+            expect(log()["old-0"]).toBeUndefined();
+            expect(acknowledge()).toContainEqual(
+                expect.objectContaining({ ifOocUnanswered: id, mergeUnset: { oocLog: ["old-0"] } }),
+            );
+        },
+    );
+
+    it.each(["retry", "delete", "removal", "winning answer"] as const)(
+        "recovers streamed text and its exchange across reload, then clears it on %s",
+        async (ending) => {
+            const stream = streamAnswer();
+            const run = m.ooc.askOoc(ref, "Recover this answer");
+            await settle();
+            const id = onlyExchange().id;
+            stream.controller.enqueue({ "0": "Partial answer" });
+            await settle();
+            expect(partialDrafts()).toHaveLength(1);
+            expect(JSON.parse(localStorage.getItem(partialDrafts()[0])!)).toMatchObject({
+                exchangeId: id,
+                text: "Partial answer",
+            });
+            m.ooc.stopOoc(ref);
+            await run;
+            const saved = plain(stored());
+            acknowledge();
+            vi.resetModules();
+            m = await load();
+            seed(saved);
+            expect(m.ooc.readOocState(ref)).toMatchObject({
+                streamingExchangeId: id,
+                streamingText: "Partial answer",
+                error: { kind: "stopped" },
+            });
+            if (ending === "retry") {
+                const gate = deferred<ServerJobResult>();
+                io.job.mockReturnValueOnce(gate.promise);
+                const retry = m.ooc.retryOoc(ref, id);
+                await settle();
+                expect(partialDrafts()).toEqual([]);
+                gate.resolve(preview());
+                expect(await retry).toMatchObject({ status: "done" });
+            } else if (ending === "delete") {
+                await m.ooc.deleteOocExchange(ref, id);
+            } else if (ending === "removal") {
+                m.chat.settleDeletedChat(ref, m.chat.chatReadRevision(ref)!);
+                expect(m.chat.findChat(ref)).toBeUndefined();
+            } else {
+                const winner = { ...saved.oocLog![id], answer: "Winner" };
+                m.chat.hydrateChat({
+                    characterId: ref.chaId,
+                    id: ref.chatId,
+                    revision: `${chatEpoch}:1:2`,
+                    data: { ...saved, oocLog: { [id]: winner } },
+                });
+                await m.ooc.retryOoc(ref, id);
+            }
+            expect(partialDrafts()).toEqual([]);
+            expect(m.ooc.readOocState(ref).streamingText).toBe("");
+        },
+    );
+
+    it("clears the streaming journal when the complete answer commits", async () => {
+        const stream = streamAnswer();
+        const run = m.ooc.askOoc(ref, "Question");
+        await settle();
+        stream.controller.enqueue({ "0": "Complete answer" });
+        await settle();
+        expect(partialDrafts()).toHaveLength(1);
+        stream.controller.close();
+        expect(await run).toMatchObject({ status: "done" });
+        expect(onlyExchange().answer).toBe("Complete answer");
+        expect(partialDrafts()).toEqual([]);
+    });
 });
