@@ -135,6 +135,7 @@ import { MEMORY_TASKS_PATH, registerMemoryTaskRoutes } from "./routes/memoryTask
 import { STRUCTURED_MEMORY_PATH, registerStructuredMemoryRoutes } from "./routes/structuredMemory.ts";
 import { registerResourceRoutes, RESOURCE_READ_PATH } from "./routes/resources.ts";
 import { ASSET_MISSING_PATH, assetHeaders, registerStorageRoutes } from "./routes/storage.ts";
+import { ASSET_BATCH_READ_PATH, ASSET_BATCH_WRITE_PATH } from "../../shared/assetBatch.ts";
 import { createScriptWorkerPool, type ScriptWorkerTimingOptions } from "./scripts/workerPool.ts";
 import {
     MAX_READ_RESPONSE_BYTES,
@@ -162,8 +163,9 @@ import type { AppEnv } from "./types.ts";
  * families plus request-history, chat-history, diagnostics, and token routes with 503, Retry-After: 5, and
  * no-store; all responses then close their connections. Request-history, chat-history, diagnostics, push,
  * memory-task, structured-memory, checkpoint, chat-trash, remote-command, token, and lifecycle responses are
- * no-store even on limiter/body-limit failures. The chat-history routes are behind neither the maintenance
- * gate nor the epoch check: the history is not part of the store's epoch. Its file export and import admit
+ * no-store even on limiter/body-limit failures, as are legacy storage, batch asset, proxy, auth, and
+ * backup responses. The chat-history routes are behind neither the maintenance gate nor the epoch check:
+ * the history is not part of the store's epoch. Its file export and import admit
  * their own operation (`snapshots.track`), check the shutdown again after the auth, and stop at its abort.
  *
  * Four independent client-IP limiter buckets use server/src/http/clientIp.ts and
@@ -424,10 +426,22 @@ export function createServerContext(options: {
         databaseFile: path.join(savePath, "data", "resources.sqlite"),
         afterCapture: () => chatHistoryPass.requestCleanup(),
     });
+    // A committed revision change advances the cursor; a full restore changes the epoch. Hello
+    // samples synchronously outside transactions, so only the revision digest can reuse this memo.
+    let helloDigestMemo: { epoch: string; cursor: number; digest: string } | undefined;
     const eventSockets = createEventSockets({
         feed: changeFeed,
         epoch: () => resources.epoch(),
-        digest: () => revisionDigest(resources.listRevisions()),
+        digest: () => {
+            const epoch = resources.epoch();
+            const cursor = resources.cursor();
+            if (helloDigestMemo?.epoch === epoch && helloDigestMemo.cursor === cursor) {
+                return helloDigestMemo.digest;
+            }
+            const digest = revisionDigest(resources.listRevisions());
+            helloDigestMemo = { epoch, cursor, digest };
+            return digest;
+        },
         cursor: () => resources.cursor(),
         authorize: auth.isAuthorizedToken,
         // The services are built below; a socket connects only once the context exists.
@@ -949,10 +963,28 @@ export function createServerContext(options: {
         const stateWrite =
             (c.req.method === "POST" && (fileImportRoute === LOGIN_PATH || fileImportRoute === SET_PASSWORD_PATH)) ||
             ((c.req.method === "PUT" || c.req.method === "DELETE") && fileImportRoute === PUSH_SUBSCRIPTION_PATH);
+        // Cache policy alone: these routes keep their existing shutdown and maintenance admission.
+        // Both proxy routes are exact paths; asset URLs, previews, and static files are not added here.
+        const privateNoStore =
+            backup ||
+            fileImportRoute === "/api/read" ||
+            fileImportRoute === "/api/list" ||
+            fileImportRoute === "/api/remove" ||
+            fileImportRoute === "/api/write" ||
+            fileImportRoute === ASSET_MISSING_PATH ||
+            fileImportRoute === ASSET_BATCH_READ_PATH ||
+            fileImportRoute === ASSET_BATCH_WRITE_PATH ||
+            fileImportRoute === "/proxy" ||
+            fileImportRoute === "/proxy2" ||
+            fileImportRoute === "/api/test_auth" ||
+            fileImportRoute === LOGIN_PATH ||
+            fileImportRoute === CRYPTO_PATH ||
+            fileImportRoute === SET_PASSWORD_PATH;
         // During shutdown every answer closes its connection (`Connection: close`), and a request of the
         // families above is refused with 503 `Retry-After: 5`, `no-store`. This middleware also marks every
         // answer from request history, chat history, diagnostics, memory tasks, structured memory, tokens,
-        // checkpoints, chat trash, remote commands, and asset lifecycle as `no-store`, including 429 and 413.
+        // checkpoints, chat trash, remote commands, asset lifecycle, legacy storage, batch assets, proxies,
+        // auth, and backups as `no-store`, including 429 and 413.
         if (shuttingDown) {
             c.header("Connection", "close");
         }
@@ -984,7 +1016,8 @@ export function createServerContext(options: {
                 characterTrash ||
                 assetLifecycleRoute ||
                 oocAnswer ||
-                remoteCommand
+                remoteCommand ||
+                privateNoStore
             ) {
                 c.header("Cache-Control", "no-store");
             }

@@ -182,6 +182,13 @@ admission, wire keys, body caps, and response policy.
   admitted resource, auth state-write, push state-write, and asset lifecycle handlers before their first await. Chat
   trash, character trash, and the OOC answer are resource routes for this gate and answer with `no-store`, including on
   refusal. See [shutdown during a restore](server-backups.md#shutdown-during-a-restore) for backup and import behavior.
+- The outer middleware also sets `Cache-Control: no-store` on every answer, including early refusals, for normalized
+  `/api/{read,list,remove,write,assets/missing,assets/read,assets/write}`, `/proxy`, `/proxy2`,
+  `/api/{test_auth,login,crypto,set_password}`, and the boundary-aware `/api/backups` family. This cache policy does not
+  change tracking or shutdown/maintenance admission. `/api/asset/*`, previews, and static files retain their existing
+  response policies.
+- Successful resource PUT and batch-write answers use `compressedJson`, as do resource reads, to negotiate compression
+  for large JSON bodies without changing their values or status.
 - `dispose` ends the tokenizer workers after the job, translation and memory drains and before joining
   `snapshots.stop()`. A queued count rejects so a scene-budget read can return its saved record while admitted writes
   finish. `diagnostics.finish()` runs after admitted handlers and queued subscription writes settle, while the stores it

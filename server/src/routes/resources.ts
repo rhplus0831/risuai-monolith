@@ -462,7 +462,7 @@ export function registerResourceRoutes(
                     if (saved) claimInlay(result.kind, result.id, saved.data);
                 }
             }
-            return c.json({ epoch: store.epoch(), ...applied });
+            return compressedJson(c, { epoch: store.epoch(), ...applied });
         } catch (error) {
             return storeErrorResponse(c, error);
         }
@@ -580,7 +580,11 @@ export function registerResourceRoutes(
             assertMutable(c);
             const saved = store.put(kind, id, prepare(kind, id, body.data), body.baseRevision);
             claimInlay(kind.name, id, saved.data);
-            return c.json({ epoch: store.epoch(), revision: saved.revision, data: project(kind, saved.data) });
+            return compressedJson(c, {
+                epoch: store.epoch(),
+                revision: saved.revision,
+                data: project(kind, saved.data),
+            });
         } catch (error) {
             return storeErrorResponse(c, error);
         }

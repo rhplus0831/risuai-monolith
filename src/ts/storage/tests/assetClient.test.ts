@@ -219,6 +219,76 @@ describe("writeAsset", () => {
 });
 
 describe("readAsset", () => {
+    it("revalidates canonical and inlay content URLs while keeping other keys on the legacy route", async () => {
+        for (const key of [
+            `assets/${"a".repeat(64)}.png`,
+            `assets/inlay_${"b".repeat(64)}.webp`,
+            "assets/portrait 한.png",
+            `assets/${"a".repeat(63)}.png`,
+            `other/${"a".repeat(64)}.png`,
+        ]) {
+            calls.length = 0;
+            const canonical = key === `assets/${"a".repeat(64)}.png` || key === `assets/inlay_${"b".repeat(64)}.webp`;
+            const encoded = Buffer.from(key, "utf8").toString("hex");
+            const signal = new AbortController().signal;
+            answer.current = () => new Response(BYTES);
+            await expect(readAsset(key, { signal })).resolves.toEqual(Buffer.from(BYTES));
+            expect(calls).toHaveLength(1);
+            expect(calls[0].path).toBe(canonical ? `/api/asset/${encoded}` : "/api/read");
+            expect(calls[0].init.method).toBe("GET");
+            expect(calls[0].init.signal).toBe(signal);
+            if (canonical) expect(calls[0].init.cache).toBe("no-cache");
+            else expect(new Headers(calls[0].init.headers).get("file-path")).toBe(encoded);
+        }
+    });
+
+    it("maps canonical 404 and empty 200 to null and preserves other HTTP errors", async () => {
+        const key = `assets/${"a".repeat(64)}.png`;
+        for (const response of [new Response("missing", { status: 404 }), new Response(null, { status: 200 })]) {
+            answer.current = () => response;
+            await expect(readAsset(key)).resolves.toBeNull();
+        }
+        for (const status of [403, 500]) {
+            answer.current = () => new Response("refused", { status });
+            expectReadError(await readAsset(key).catch((error: unknown) => error), status);
+        }
+        expect(calls).toHaveLength(4);
+    });
+
+    it("retries canonical reads through authFetch and aborts their retry wait", async () => {
+        vi.useFakeTimers();
+        const key = `assets/inlay_${"a".repeat(64)}.png`;
+        const url = `/api/asset/${Buffer.from(key).toString("hex")}`;
+        for (const failure of [429, 503, "network"] as const) {
+            calls.length = 0;
+            answer.current = () => {
+                if (calls.length > 1) return new Response(BYTES);
+                if (failure === "network") throw new TypeError("offline");
+                return new Response(null, { status: failure, headers: { "Retry-After": "1" } });
+            };
+            const pending = readAsset(key);
+            await vi.advanceTimersByTimeAsync(999);
+            expect(calls).toHaveLength(1);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(await pending).toEqual(Buffer.from(BYTES));
+            expect(calls.map(({ path, init }) => [path, init.cache])).toEqual([
+                [url, "no-cache"],
+                [url, "no-cache"],
+            ]);
+        }
+        calls.length = 0;
+        answer.current = () => new Response(null, { status: 503, headers: { "Retry-After": "60" } });
+        const controller = new AbortController();
+        const reason = new Error("cancel read");
+        const pending = expect(readAsset(key, { signal: controller.signal })).rejects.toBe(reason);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls[0].init.signal).toBe(controller.signal);
+        controller.abort(reason);
+        await pending;
+        await vi.runAllTimersAsync();
+        expect(calls).toHaveLength(1);
+    });
+
     it("gets the bytes under the hex-encoded key as a Buffer", async () => {
         answer.current = () => new Response(BYTES, { status: 200 });
         const data = await readAsset(KEY);

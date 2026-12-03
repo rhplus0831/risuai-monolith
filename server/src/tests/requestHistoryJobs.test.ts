@@ -159,6 +159,107 @@ describe("jobTimingTotals", () => {
 });
 
 describe("the store's job rows", () => {
+    it.each(["request", "job"] as const)(
+        "enforces the other table's cap on a later %s write after a lowered limit or skipped prune",
+        (writer) => {
+            for (const skipped of [false, true]) {
+                let limit = 12;
+                let unavailable = skipped;
+                const store = open({
+                    now: () => 1000,
+                    limit: () => {
+                        if (unavailable) throw new Error("settings unavailable");
+                        return limit;
+                    },
+                });
+                const request = (id: string) =>
+                    store.begin({
+                        id,
+                        jobId: null,
+                        source: "send",
+                        mode: "main",
+                        chaId: null,
+                        chatId: null,
+                        messageId: null,
+                        content: false,
+                    });
+                request("writer");
+                store.beginJob(job("writer"));
+                // Only the opposite table exceeds the eventual cap.
+                for (let i = 0; i < 12; i++) {
+                    if (writer === "request") store.beginJob(job(`j${i}`));
+                    else request(`r${i}`);
+                }
+                limit = 0; // The current getter is clamped to the minimum of ten.
+                unavailable = false;
+                if (writer === "request") store.finish("writer", { status: "success" });
+                else store.finishJob("writer", { status: "done", endedAt: 1100 });
+                const newest = Array.from({ length: 10 }, (_, i) => `${writer === "request" ? "j" : "r"}${11 - i}`);
+                expect(store.list().items.map((item) => item.id)).toEqual(writer === "request" ? ["writer"] : newest);
+                expect(store.listJobs().items.map((item) => item.id)).toEqual(writer === "job" ? ["writer"] : newest);
+                if (writer === "job") expect(store.get("r2")?.status).toBe("pending");
+            }
+        },
+    );
+
+    it("keeps independent byte budgets and exact request totals through job finish, pruning, reopen and clear", () => {
+        const file = tempFile();
+        let store = open({ file, maxBytes: 900, now: () => 1000 });
+        const sql = new DatabaseSync(file);
+        const check = (ids: string[]) => {
+            expect(store.listJobs().items.map((item) => item.id)).toEqual(ids);
+            expect(store.stats()).toEqual(
+                sql.prepare("SELECT COUNT(*) AS rows, COALESCE(SUM(bytes), 0) AS bytes FROM requests").get(),
+            );
+            expect(store.list().items.map((item) => item.id)).toEqual(["r"]);
+        };
+        try {
+            store.begin({
+                id: "r",
+                jobId: null,
+                source: "send",
+                mode: "main",
+                chaId: null,
+                chatId: null,
+                messageId: null,
+                content: false,
+            });
+            for (const id of ["j0", "j1", "j2"]) store.beginJob(job(id));
+            // Each job is 256 overhead + 2 id + 4 kind + 1 character + 1 chat = 264 bytes.
+            // Together the tables exceed 900, but each fits its own budget.
+            check(["j2", "j1", "j0"]);
+            store.beginJob(job("j2"));
+            store.finishJob("j2", { status: "error", reason: "한".repeat(60), endedAt: 1100 });
+            check(["j2", "j1"]); // 3 * 264 + 180 exceeds 900: only the oldest job goes.
+            store.finishJob("j2", { status: "error", reason: "ignored" });
+            store.finish("r", { status: "error", error: "끝" });
+            check(["j2", "j1"]);
+            store.beginJob(job("j3"));
+            check(["j3", "j2"]);
+            store.close();
+            store = open({ file, maxBytes: 900, now: () => 1200 });
+            check(["j3", "j2"]);
+            store.beginJob(job("j4"));
+            check(["j4", "j3"]);
+            store.setLimits({ maxBytes: 400 });
+            check(["j4"]);
+            store.pruneNow();
+            check(["j4"]);
+            expect(store.deleteAll()).toBe(1);
+            expect(store.stats()).toEqual({ rows: 0, bytes: 0 });
+            expect(store.listJobs().items).toEqual([]);
+            store.beginJob(job("j5"));
+            store.beginJob(job("j6"));
+            store.prune();
+            expect(store.listJobs().items.map((item) => item.id)).toEqual(["j6"]);
+            expect(store.stats()).toEqual(
+                sql.prepare("SELECT COUNT(*) AS rows, COALESCE(SUM(bytes), 0) AS bytes FROM requests").get(),
+            );
+        } finally {
+            sql.close();
+        }
+    });
+
     it("keeps embeddings in stored spans and adds their milliseconds to job totals", () => {
         const store = open();
         const timing = {

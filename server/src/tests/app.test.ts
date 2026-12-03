@@ -1204,6 +1204,93 @@ describe("storage rate limiter", () => {
     });
 });
 
+describe("private route cache policy", () => {
+    const routes: [string, string][] = [
+        ["/api/read", "GET"],
+        ["/api/list", "GET"],
+        ["/api/remove", "GET"],
+        ["/api/write", "POST"],
+        ["/api/assets/missing", "POST"],
+        ["/api/assets/read", "POST"],
+        ["/api/assets/write", "POST"],
+        ["/proxy", "GET"],
+        ["/proxy2", "POST"],
+        ["/api/test_auth", "GET"],
+        ["/api/login", "POST"],
+        ["/api/crypto", "POST"],
+        ["/api/set_password", "POST"],
+        ["/api/backups", "GET"],
+        ["/api/backups/missing", "DELETE"],
+    ];
+
+    it("marks auth refusals and successful private responses no-store without changing asset or static policies", async () => {
+        const s = await createResourceTestClient();
+        servers.push(s);
+        for (const [url, method] of routes) {
+            const refused = await s.app.request(url, { method });
+            expect(refused.status, url).toBe(url === "/api/test_auth" ? 200 : 400);
+            expect(refused.headers.get("cache-control"), url).toBe("no-store");
+        }
+        for (const url of ["/api/read", "/api/list", "/api/backups"]) {
+            const response = await s.request(url, { headers: { "file-path": hex("assets/missing.png") } });
+            expect(response.status, url).toBe(200);
+            expect(response.headers.get("cache-control"), url).toBe("no-store");
+            await response.arrayBuffer();
+        }
+        const bytes = Buffer.from("verified asset");
+        const key = `assets/${createHash("sha256").update(bytes).digest("hex")}.png`;
+        const written = await s.request("/api/write", {
+            method: "POST",
+            headers: { "file-path": hex(key) },
+            body: bytes,
+        });
+        expect(written.status).toBe(200);
+        expect(written.headers.get("cache-control")).toBe("no-store");
+        const asset = await s.request(`/api/asset/${hex(key)}`);
+        expect(asset.status).toBe(200);
+        expect(asset.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+        expect(Buffer.from(await asset.arrayBuffer())).toEqual(bytes);
+        const index = await s.app.request("/");
+        expect(index.status).toBe(200);
+        expect(index.headers.get("cache-control")).toBe("no-cache");
+    });
+
+    it("marks private body-limit refusals no-store before their handlers run", async () => {
+        const s = await createResourceTestClient();
+        servers.push(s);
+        for (const url of [
+            ...routes.filter(([, method]) => method === "POST").map(([url]) => url),
+            "/proxy",
+            "/api/backups/missing/restore",
+        ]) {
+            const response = await s.request(url, {
+                method: "POST",
+                headers: { "content-length": String(100 * 1024 * 1024 + 1) },
+                body: "x",
+            });
+            expect(response.status, url).toBe(413);
+            expect(response.headers.get("cache-control"), url).toBe("no-store");
+        }
+    });
+
+    it("marks private limiter refusals no-store before authentication", async () => {
+        const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+        try {
+            const s = createTestServer({ password: "pw", routeLimits: { requestsPerMinute: 0 } });
+            servers.push(s);
+            // Login and password setup share their fixed ten-attempt bucket.
+            for (let i = 0; i < 10; i++) await s.app.request("/api/login", json({ password: "bad" }));
+            for (const [url, method] of routes) {
+                const response = await s.app.request(url, { method });
+                expect(response.status, url).toBe(429);
+                expect(response.headers.get("cache-control"), url).toBe("no-store");
+            }
+        } finally {
+            clock.mockRestore();
+        }
+    });
+});
+
 describe("storage key codec", () => {
     // One canonical file name per logical name: readable lowercase ASCII, everything else `%XX`,
     // escaped trailing dot and Windows device stem, `~<hex>` fallback above 255 bytes.

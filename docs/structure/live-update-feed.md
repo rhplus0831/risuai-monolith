@@ -33,7 +33,10 @@
 
 `server/src/app.ts` wires the synchronous snapshots in the `createEventSockets` comment. `revisionDigest` over
 `resources.listRevisions()` and `resources.cursor()` describe the same commit boundary for
-[tab reconciliation](live-updates.md#feed-connection).
+[tab reconciliation](live-updates.md#feed-connection). A private memo per store context reuses only the digest when both
+epoch and committed cursor match. Revision writes advance the cursor; full restore changes the epoch. A failed
+computation leaves the memo unchanged and keeps the existing digest-failure handling. Streaming, memory tasks, clients,
+handoffs, generations, and the hello cursor are sampled live on every connection.
 
 - `hello.rerollInPlace` advertises [in-place rerolls](server-generation.md#reroll-in-place) to the
   [tab's capability reader](live-updates.md#feed-connection).

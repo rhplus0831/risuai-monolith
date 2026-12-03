@@ -72,6 +72,11 @@ state admission, batching, settlement, and failure.
 - At the `loadAssetPreview` deadline, the next queued preview can start. `StorageAssetPreview.svelte` shows the fallback
   icon and can retry the same key on a newer report.
 - Fallback render reads use `AssetReadError.status` to decide whether to retry.
+- `readAsset` sends canonical content-named keys (`assetContentHash`) through authenticated
+  `GET /api/asset/<hex of UTF-8 key>` with `cache: "no-cache"`. The browser revalidates with the server's ETag and
+  reuses cached bytes on 304, while overwrites, deletions, and refusals are checked afresh. A 404 on this route or an
+  empty successful body returns `null`; other non-2xx answers retain their status in `AssetReadError`. Other keys keep
+  `/api/read` and its `file-path` header. Both branches share `requestWithRetry` and its retry/abort behavior.
 - Chat attachments use `AssetWriteError.status` for `attachmentTooLarge` on a 413 (`src/ts/process/files/multisend.ts`).
 
 ## State

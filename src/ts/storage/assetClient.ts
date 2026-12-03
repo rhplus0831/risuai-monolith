@@ -9,10 +9,13 @@ import { authFetch } from "./serverAuth";
 
 /**
  * The asset files on the self-host server (split out of the old storage client):
- * bytes under a logical key (`assets/<id>.<ext>`), read with `GET /api/read` and written with `POST /api/write`.
- * The key travels hex-encoded (UTF-8) in the `file-path` header; the request is authenticated
- * (`authFetch`). The routes are the server's (`server/src/routes/storage.ts`). `writeAssets` and
- * `readAssets` move many assets per request through the batch routes (`/api/assets/write`,
+ * bytes under a logical key (`assets/<id>.<ext>`), written with `POST /api/write`. `readAsset` reads
+ * canonical content names through `GET /api/asset/<hex>` with `cache: "no-cache"`: the browser
+ * revalidates cached bytes with the server's ETag and reuses them on 304. Other keys use `GET /api/read`.
+ * The key travels hex-encoded (UTF-8) in the URL for canonical reads or the `file-path` header for
+ * legacy reads and writes; every request is authenticated (`authFetch`). The routes are the server's
+ * (`server/src/routes/storage.ts`). `writeAssets` and `readAssets` move many assets per request through
+ * the batch routes (`/api/assets/write`,
  * `/api/assets/read`) in the backup archive's record framing (`shared/assetBatch.ts`), each record
  * named by its key.
  *
@@ -332,21 +335,29 @@ class AssetReadError extends Error {
 
 /**
  * Reads the bytes under `key`, retrying as described above: `null` when there are none (a missing or
- * empty file). Throws an `AssetReadError` with the response's numeric `status` and message
- * `"getItem Error"` for a non-2xx answer.
+ * empty file, including a canonical asset's 404). Throws an `AssetReadError` with the response's
+ * numeric `status` and message `"getItem Error"` for any other non-2xx answer.
  */
 export async function readAsset(key: string, options: AssetRequestOptions = {}): Promise<Buffer | null> {
     const { signal } = options;
+    const canonical = assetContentHash(key) !== null;
     const da = await requestWithRetry(
-        "/api/read",
-        () => ({
-            method: "GET",
-            headers: {
-                "file-path": encodedPath(key),
-            },
-        }),
+        canonical ? `/api/asset/${encodedPath(key)}` : "/api/read",
+        () =>
+            canonical
+                ? { method: "GET", cache: "no-cache" }
+                : {
+                      method: "GET",
+                      headers: {
+                          "file-path": encodedPath(key),
+                      },
+                  },
         signal,
     );
+    if (canonical && da.status === 404) {
+        discardBody(da);
+        return null;
+    }
     if (da.status < 200 || da.status >= 300) {
         throw new AssetReadError(da.status);
     }

@@ -180,7 +180,7 @@ export function registerRequestHistoryRoutes(
         if (!history.available()) {
             return unavailable(c);
         }
-        return c.json(history.listJobs(filters.query));
+        return compressedJson(c, history.listJobs(filters.query));
     });
 
     app.get(`${REQUEST_HISTORY_JOBS_PATH}/:id`, limiter, authenticated, (c) => {

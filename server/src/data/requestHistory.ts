@@ -48,18 +48,19 @@ import {
  *
  * Caps: the row count (`limit`, read at every prune, clamped to 10–10,000) and the stored bytes
  * (`maxBytes`, 512 MiB by default). A row's bytes are the UTF-8 bytes of every text it stores plus a
- * fixed overhead per row and per exchange. Every write removes the oldest rows (by begin order)
- * while the history is over either cap, a pending one included: a later write to a removed row is
- * skipped. The file itself (pages, indexes, the WAL) is larger than that sum, and WAL with
+ * fixed overhead per row and per exchange. Every write checks in-memory request and job totals;
+ * pruning opens no transaction while both are within their caps. Otherwise only the over-cap table
+ * is pruned, oldest rows first (by begin order), a pending request included: a later write to a removed
+ * row is skipped. The file itself (pages, indexes, the WAL) is larger than that sum, and WAL with
  * `synchronous = NORMAL` can lose the last commits on a power failure.
  *
  * Job rows (`jobs`, in the same file): one per generation job the registry admitted, begun `running`
  * and finished once with its outcome and its timing (`RequestHistoryJob`), so a job with no request
  * (a preview, a failure before its request) is kept too. They hold no content: ids, enums, and whole
  * numbers. A job row is bounded (its timing keeps at most `REQUEST_HISTORY_JOB_SPANS` spans) and
- * stays outside the byte cap; the newest `limit` job rows are kept, whatever became of their
- * requests. Rows still `running` when the store opens become `interrupted`. `deleteAll` removes them
- * with the requests. An older server ignores the table.
+ * has its own byte budget equal to `maxBytes`; the newest rows within that budget and `limit` are
+ * kept, whatever became of their requests. Rows still `running` when the store opens become
+ * `interrupted`. `deleteAll` removes them with the requests. An older server ignores the table.
  *
  * The store never throws to its caller: a failure to open leaves it inert (writes skipped, reads
  * empty, `available()` false), including when a newer schema is found: its file is left untouched.
@@ -278,6 +279,10 @@ export const REQUEST_HISTORY_EXCHANGE_OVERHEAD = 64;
 const SCHEMA_VERSION = "1";
 const LIST_DEFAULT = 50;
 const LIST_MAX = 200;
+// The same stored-byte accounting for job inserts, updates, totals, and eviction.
+const JOB_BYTES_SQL = `256 + COALESCE(octet_length(id),0) + COALESCE(octet_length(kind),0) +
+    COALESCE(octet_length(cha_id),0) + COALESCE(octet_length(chat_id),0) +
+    COALESCE(octet_length(reason),0) + COALESCE(octet_length(error_stage),0) + COALESCE(octet_length(timing),0)`;
 const STATUSES: readonly RequestHistoryStatus[] = ["pending", "success", "error", "aborted", "interrupted"];
 const END_STATUSES: readonly RequestHistoryEndStatus[] = ["success", "error", "aborted"];
 
@@ -499,6 +504,8 @@ export function createRequestHistory(options: {
     let statements: ReturnType<typeof prepare> | null = null;
     let totalRows = 0;
     let totalBytes = 0;
+    let totalJobRows = 0;
+    let totalJobBytes = 0;
     let warned = false;
 
     // Never throws: it runs in the catch blocks that keep the store from throwing.
@@ -644,7 +651,8 @@ export function createRequestHistory(options: {
             deleteAll: open.prepare("DELETE FROM requests"),
             insertJob: open.prepare(
                 "INSERT INTO jobs (id, kind, cha_id, chat_id, started_at, status) " +
-                    "VALUES (:id, :kind, :chaId, :chatId, :startedAt, 'running') ON CONFLICT(id) DO NOTHING",
+                    "VALUES (:id, :kind, :chaId, :chatId, :startedAt, 'running') ON CONFLICT(id) DO NOTHING " +
+                    `RETURNING ${JOB_BYTES_SQL} AS bytes`,
             ),
             finishJob: open.prepare(
                 "UPDATE jobs SET status = :status, ended_at = :endedAt, error_stage = :errorStage, reason = :reason, " +
@@ -652,9 +660,18 @@ export function createRequestHistory(options: {
             ),
             listJobs: filteredList("jobs", JOB_COLUMNS),
             getJob: open.prepare(`SELECT ${JOB_COLUMNS} FROM jobs WHERE id = ?`),
+            jobBytes: open.prepare(`SELECT ${JOB_BYTES_SQL} AS bytes FROM jobs WHERE id = ?`),
+            jobTotals: open.prepare(`SELECT COUNT(*) AS rows, COALESCE(SUM(${JOB_BYTES_SQL}), 0) AS bytes FROM jobs`),
             // Everything from the row `limit` places below the newest one down.
             pruneJobs: open.prepare(
-                "DELETE FROM jobs WHERE seq <= (SELECT seq FROM jobs ORDER BY seq DESC LIMIT 1 OFFSET ?)",
+                `DELETE FROM jobs WHERE seq <= (SELECT seq FROM jobs ORDER BY seq DESC LIMIT 1 OFFSET ?)
+                    RETURNING ${JOB_BYTES_SQL} AS bytes`,
+            ),
+            pruneJobBytes: open.prepare(
+                `DELETE FROM jobs WHERE seq IN (
+                    SELECT seq FROM (SELECT seq, SUM(${JOB_BYTES_SQL})
+                        OVER (ORDER BY seq DESC) AS bytes FROM jobs) WHERE bytes > ?
+                ) RETURNING ${JOB_BYTES_SQL} AS bytes`,
             ),
             deleteJobs: open.prepare("DELETE FROM jobs"),
             share: open.prepare("UPDATE requests SET shared_at = ? WHERE id = ?"),
@@ -764,6 +781,9 @@ export function createRequestHistory(options: {
         const totals = statements.totals.get() as { rows: number | bigint; bytes: number | bigint };
         totalRows = Number(totals.rows);
         totalBytes = Number(totals.bytes);
+        const jobTotals = statements.jobTotals.get() as { rows: number | bigint; bytes: number | bigint };
+        totalJobRows = Number(jobTotals.rows);
+        totalJobBytes = Number(jobTotals.bytes);
     } catch (error) {
         shutdown();
         warn(error);
@@ -804,26 +824,36 @@ export function createRequestHistory(options: {
         if (!db) {
             return;
         }
+        const requestsOver = totalRows > limit || totalBytes > maxBytes;
+        const jobsOver = totalJobRows > limit || totalJobBytes > maxBytes;
+        if (!requestsOver && !jobsOver) {
+            return;
+        }
         const after = transaction((s) => {
-            s.pruneJobs.run(limit);
-            // Include text-heavy timing and reason fields in the jobs' independent byte budget.
-            db!
-                .prepare(
-                    `DELETE FROM jobs WHERE seq IN (
-                SELECT seq FROM (SELECT seq, SUM(256 + COALESCE(octet_length(id),0) +
-                    COALESCE(octet_length(kind),0) + COALESCE(octet_length(cha_id),0) +
-                    COALESCE(octet_length(chat_id),0) + COALESCE(octet_length(reason),0) +
-                    COALESCE(octet_length(error_stage),0) + COALESCE(octet_length(timing),0))
-                    OVER (ORDER BY seq DESC) AS bytes FROM jobs) WHERE bytes > ?
-            )`,
-                )
-                .run(maxBytes);
+            let jobRows = totalJobRows;
+            let jobBytes = totalJobBytes;
+            if (jobRows > limit) {
+                const removed = s.pruneJobs.all(limit) as { bytes: number | bigint }[];
+                for (const row of removed) {
+                    jobRows--;
+                    jobBytes -= Number(row.bytes);
+                }
+            }
+            if (jobBytes > maxBytes) {
+                const removed = s.pruneJobBytes.all(maxBytes) as { bytes: number | bigint }[];
+                for (const row of removed) {
+                    jobRows--;
+                    jobBytes -= Number(row.bytes);
+                }
+            }
             let rows = totalRows;
             let bytes = totalBytes;
-            while (rows > limit || bytes > maxBytes) {
+            while (requestsOver && (rows > limit || bytes > maxBytes)) {
                 const oldest = s.oldest.all() as { seq: number | bigint; bytes: number | bigint }[];
                 if (oldest.length === 0) {
-                    return { rows: 0, bytes: 0 };
+                    rows = 0;
+                    bytes = 0;
+                    break;
                 }
                 for (const row of oldest) {
                     s.remove.run(row.seq);
@@ -834,10 +864,12 @@ export function createRequestHistory(options: {
                     }
                 }
             }
-            return { rows, bytes };
+            return { rows, bytes, jobRows, jobBytes };
         });
         totalRows = after.rows;
         totalBytes = after.bytes;
+        totalJobRows = after.jobRows;
+        totalJobBytes = after.jobBytes;
     }
 
     /** Prunes after a write, with its own failure: the write itself already committed. */
@@ -1223,14 +1255,16 @@ export function createRequestHistory(options: {
                     return;
                 }
                 const cuts: RequestHistoryTruncation = {};
-                const inserted = statements!.insertJob.run({
+                const inserted = statements!.insertJob.get({
                     id,
                     kind: short(job.kind, "kind", cuts) ?? "",
                     chaId: identity(job.chaId, "chaId", cuts),
                     chatId: identity(job.chatId, "chatId", cuts),
                     startedAt: int(job.startedAt) ?? now(),
-                });
-                if (Number(inserted.changes) === 1) {
+                }) as { bytes: number | bigint } | undefined;
+                if (inserted) {
+                    totalJobRows++;
+                    totalJobBytes += Number(inserted.bytes);
                     pruneAfterWrite();
                 }
             });
@@ -1242,14 +1276,22 @@ export function createRequestHistory(options: {
                 }
                 const cuts: RequestHistoryTruncation = {};
                 const timing = parseJobTiming(end.timing);
-                statements!.finishJob.run({
+                const values = {
                     id: String(id),
                     status: end.status,
                     endedAt: int(end.endedAt) ?? now(),
                     errorStage: short(end.errorStage, "errorStage", cuts),
                     reason: short(end.reason, "reason", cuts),
                     timing: timing ? JSON.stringify(timing) : null,
+                };
+                const added = transaction((s) => {
+                    const before = s.jobBytes.get(values.id) as { bytes: number | bigint } | undefined;
+                    const changed = s.finishJob.run(values);
+                    if (Number(changed.changes) !== 1) return 0;
+                    const after = s.jobBytes.get(values.id) as { bytes: number | bigint };
+                    return Number(after.bytes) - Number(before!.bytes);
                 });
+                totalJobBytes += added;
                 pruneAfterWrite();
             });
         },
@@ -1291,6 +1333,8 @@ export function createRequestHistory(options: {
                 );
                 totalRows = 0;
                 totalBytes = 0;
+                totalJobRows = 0;
+                totalJobBytes = 0;
                 return changes;
             });
         },

@@ -566,6 +566,39 @@ describe("the live-update socket on the server", () => {
         expect(server.context.eventSockets.size()).toBe(2);
     });
 
+    it("keeps reconnect digests stable until a commit while sampling live hello presence", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        await listen({ resourceKinds: digestKinds });
+        const listing = async () =>
+            (await (await request("/api/resources/revisions")).json()) as ResourceRevisionListing;
+        const first = await open();
+        const initial = await frameAt(first, 0);
+        expect(initial).toMatchObject({
+            type: "hello",
+            digest: revisionDigest(await listing()),
+            clients: [],
+        });
+        first.ws.send(JSON.stringify({ type: "register", clientId: "desk", name: "Desk", worker: false, host: true }));
+        await delivered(first);
+        const repeated = await frameAt(await open(), 0);
+        if (initial.type !== "hello" || repeated.type !== "hello") throw new Error("Expected hello");
+        expect(repeated.digest).toBe(initial.digest);
+        expect(repeated.clients).toEqual([{ clientId: "desk", name: "Desk", worker: false, host: true }]);
+        const saved = await request("/api/resources/notes/reconnect", {
+            ...json({ baseRevision: null, data: { text: "committed" } }, { "x-resource-epoch": initial.epoch }),
+            method: "PUT",
+        });
+        expect(saved.status).toBe(200);
+        const changed = await frameAt(await open(), 0);
+        expect(changed).toMatchObject({
+            type: "hello",
+            digest: revisionDigest(await listing()),
+        });
+        if (changed.type !== "hello") throw new Error("Expected hello");
+        expect(changed.digest).not.toBe(initial.digest);
+        expect(changed.cursor).toBeGreaterThan(initial.cursor!);
+    });
+
     it("reconciles a committed refs-only change from the revision listing after admission closes the socket", async () => {
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
         await listen({ resourceKinds: digestKinds });

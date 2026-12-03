@@ -29,8 +29,9 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 - `server/src/routes/requestHistory.ts` `registerRequestHistoryRoutes`: list, read, delete, share, and shares list. Its
   comment owns query shapes, status codes, and write order. Client entrypoints in `src/ts/network/requestHistory.ts`:
   `listRequestHistory`, `readRequestHistory`, `deleteRequestHistory`, `shareRequestHistory`, `listRequestHistoryShares`,
-  `RequestHistoryError`, `listRequestHistoryJobs`, `readRequestHistoryJob`. The row read answers through
-  `compressedJson` in `server/src/http/compressedJson.ts`, so a large detail can arrive zstd or gzip encoded.
+  `RequestHistoryError`, `listRequestHistoryJobs`, `readRequestHistoryJob`. The row read and jobs page answer through
+  `compressedJson` in `server/src/http/compressedJson.ts`, so large details and job lists can arrive zstd or gzip
+  encoded.
 - Job timings: `server/src/jobs/jobTiming.ts` `createJobTiming` and `meteredDeps`. See `timings` in
   `server/src/jobs/generationJobs.ts` for registry integration and `shared/requestHistory.ts` for `RequestHistoryJob`,
   `RequestHistoryJobTiming`, `parseJobTiming`, and `REQUEST_HISTORY_JOB_METERS`.
@@ -136,9 +137,14 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
   byte limits.
 - `createRequestHistory` owns the independent `jobs` table and the schema compatibility rules for `jobs` and
   `interceptions`. Entries with `running` status at reopen become `interrupted` with no timing.
-- `pruneTo` runs at open, after every write, and from `pruneNow`. It trims job rows to the row limit and, counted on
-  their own, to the same `maxBytes`. `server/src/app.ts` calls `pruneNow` when the providers record changes, after an
-  epoch change, and in [storage maintenance](self-host-server.md#storage-maintenance), which also vacuums and
+- `pruneTo` checks at open, after writes, and from `pruneNow`, reading the current clamped row limit each time.
+  In-memory request and job row/byte totals skip the prune transaction while both tables are within their caps. Only an
+  over-cap table is pruned; pending requests remain eligible. Jobs have their own byte budget equal to `maxBytes`,
+  including stored timing and reason text. Totals change after successful writes or eviction commits; job eviction
+  statements are prepared once.
+- A later request write can enforce a lowered job limit or retry a skipped prune. `prune(limit)` overrides only that
+  call; `setLimits` persists its overrides. `server/src/app.ts` calls `pruneNow` when the providers record changes,
+  after an epoch change, and in [storage maintenance](self-host-server.md#storage-maintenance), which also vacuums and
   checkpoints the file.
 - The `interceptions` count from `requestChatDataMain` is summary metadata. It survives disabled content capture and
   goes into support shares. The viewer's expanded row shows a positive count as "Inserted prompts".

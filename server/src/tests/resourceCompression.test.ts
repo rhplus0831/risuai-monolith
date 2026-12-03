@@ -2,6 +2,7 @@
 import zlib from "node:zlib";
 import { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { ResourceRevisionListing } from "../../../shared/resources.ts";
 import type { ResourceKind } from "../data/kinds.ts";
 import { COMPRESS_MIN_BYTES, compressedJson, pickEncoding } from "../http/compressedJson.ts";
 import { createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
@@ -172,6 +173,91 @@ describe("resource read compression", () => {
         expect(empty.status).toBe(400);
         expect(empty.headers.get("content-encoding")).toBeNull();
         expect(empty.headers.get("vary")).toBeNull();
+    });
+});
+
+describe("write and job-list compression", () => {
+    it.each(["PUT /api/resources/docs/big", "POST /api/resources/batch"])(
+        "%s negotiates large acknowledgements without changing their JSON",
+        async (route) => {
+            const s = await createResourceTestClient({ resourceKinds: [docs], epochKind: "docs" });
+            servers.push(s);
+            const data = { text: route.startsWith("PUT") ? "한".repeat(COMPRESS_MIN_BYTES) : "batch data" };
+            const ids = route.startsWith("PUT")
+                ? ["big"]
+                : Array.from({ length: Math.ceil(COMPRESS_MIN_BYTES / 64) }, (_, i) => `doc-${i}`);
+            const revisions = new Map<string, string>();
+            for (const [accept, encoding] of [
+                ["gzip, zstd", "zstd"],
+                ["zstd;q=0, gzip", "gzip"],
+                ["identity", null],
+            ] as const) {
+                const ops = ids.map((id) => ({
+                    kind: "docs",
+                    id,
+                    baseRevision: revisions.get(id) ?? null,
+                    data,
+                }));
+                const response = route.startsWith("PUT")
+                    ? await s.json(
+                          "/api/resources/docs/big",
+                          { baseRevision: ops[0].baseRevision, data },
+                          { method: "PUT", headers: acceptHeaders(accept) },
+                      )
+                    : await s.json("/api/resources/batch", { ops }, { headers: acceptHeaders(accept) });
+                const listing = (await (await s.request("/api/resources/revisions")).json()) as ResourceRevisionListing;
+                for (const row of listing.resources) revisions.set(row.id, row.revision);
+                const expected = route.startsWith("PUT")
+                    ? { epoch: s.epoch, revision: revisions.get("big"), data }
+                    : {
+                          epoch: s.epoch,
+                          chats: [],
+                          chatOrders: [],
+                          results: ids.map((id) => ({
+                              kind: "docs",
+                              id,
+                              revision: revisions.get(id),
+                          })),
+                      };
+                expect(Buffer.byteLength(JSON.stringify(expected))).toBeGreaterThan(COMPRESS_MIN_BYTES);
+                expect(response.status).toBe(200);
+                expect(response.headers.get("content-encoding")).toBe(encoding);
+                expect(response.headers.get("vary")).toContain("Accept-Encoding");
+                expect(decode(encoding, Buffer.from(await response.arrayBuffer()))).toEqual(expected);
+            }
+        },
+    );
+
+    it("GET /api/request-history/jobs negotiates a large page without changing its rows", async () => {
+        const s = await createResourceTestClient();
+        servers.push(s);
+        const items = Array.from({ length: 40 }, (_, i) => ({
+            id: `job-${i}`,
+            kind: "send",
+            chaId: "c".repeat(1024),
+            chatId: "k",
+            startedAt: 1000 + i,
+            endedAt: null,
+            status: "running",
+            errorStage: null,
+            reason: null,
+            timing: null,
+            requests: 0,
+        }));
+        for (const item of items) s.context.requestHistory.beginJob(item);
+        const expected = { items: [...items].reverse(), next: null };
+        expect(Buffer.byteLength(JSON.stringify(expected))).toBeGreaterThan(COMPRESS_MIN_BYTES);
+        for (const [accept, encoding] of [
+            ["gzip, zstd", "zstd"],
+            ["zstd;q=0, gzip", "gzip"],
+            ["identity", null],
+        ] as const) {
+            const response = await s.request("/api/request-history/jobs", { headers: acceptHeaders(accept) });
+            expect(response.status).toBe(200);
+            expect(response.headers.get("content-encoding")).toBe(encoding);
+            expect(response.headers.get("vary")).toContain("Accept-Encoding");
+            expect(decode(encoding, Buffer.from(await response.arrayBuffer()))).toEqual(expected);
+        }
     });
 });
 

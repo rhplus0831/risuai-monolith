@@ -152,8 +152,9 @@ describe("/proxy2", () => {
         expect(seen.headers["x-drop"]).toBeUndefined();
         expect(seen.headers.host).toBe(new URL(upstream.url).host);
 
-        // Response side: caching/CSP headers are stripped, the upstream status and body pass through.
-        expect(res.headers.get("cache-control")).toBeNull();
+        // Response side: the upstream's caching (`max-age=100`) and CSP headers are stripped and the
+        // proxy answer is `no-store`; the upstream status and body pass through.
+        expect(res.headers.get("cache-control")).toBe("no-store");
         expect(res.headers.get("content-security-policy")).toBeNull();
         expect(res.headers.get("x-upstream")).toBe("echo");
     });
