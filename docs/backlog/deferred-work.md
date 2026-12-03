@@ -322,3 +322,13 @@ Not planned (the plan's Outside this plan list).
 - MCP OAuth refresh tokens and client secrets (`authRefreshes`) stay readable: the OAuth flow runs in the tab (`src/ts/process/mcp/mcplib.ts`).
 - Plugin argument values and plugin storage hold arbitrary strings and are not managed keys; plugin `setDatabase` with a credential name lands in plugin storage.
 - Credentials typed into `additionalParams` or `customModels.params` header lines stay readable.
+
+## Structured Memory Quality and Latency
+
+- `auto` character Stage 2: adaptive on-stage slot expansion under spare memory budget, to re-evaluate after real-chat feedback on Stage 1 (matched extra slots).
+- Keep a person's thread state and reminder overrides across a full rebuild of writer-opened threads. It needs an explicit user-edited marker on thread state and conservative source-based matching, not loose title matching.
+- Change the `events` and `evidence` retrieval thresholds, or show near-miss candidate score lists.
+- Overlap the query embedding with record misses in `retrieveLanes`. It pays only on sends with record misses, and the shared query promise needs a rejection handler from creation, because an unobserved rejection ends the server (`server/src/main.ts`).
+- Feed display-only Timeline chapters into prompts; promote `pinned` into the `required` lane; split batched patch history per event for rewind; loosen Markdown package line-count validation; expire Page Trash automatically; manual section deletion, page type changes, link editing, and thread merging.
+- Investigate the pre-memory `preparing` stage latency (`+3.1s` in the owner's 50-turn log, outside Structured Memory) and further SQLite page-history projection work (`readMemoryRecords` already uses `promptOnly: true`).
+- Measure the gain of concurrent card counting (slice 4 made it concurrent without a measurement; the local tokenizer worker still counts one at a time).

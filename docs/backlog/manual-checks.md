@@ -26,6 +26,13 @@ No open checks.
 - **Structured Memory Log**. At a 375 px viewport, check that the summary ratio bar, filter chips, stage chips, and per-slot rows wrap without horizontal overflow.
 - **Auxiliary Secrets Write-Only** (3). On the voice, image generation and memory settings pages, the embedding playground, the translation page (DeepL, DeepLX) and the NovelAI credential link, each auxiliary key shows its masked status; replacing and clearing a key works and survives a reload.
 - **Auxiliary Secrets Write-Only** (4). In a character's TTS settings, the OpenAI credential select offers the global key option and shows a missing binding as disabled; deleting a bound credential on the API Keys page lists the character under "character TTS".
+- **Structured Memory Quality and Latency** (2). Open the Memory panel on a chat too large for the health check. The panel says the health check is unavailable instead of showing a clean result, and "View pages" opens the Pages tab.
+- **Structured Memory Quality and Latency** (2). With only held events pending (their pages trashed or every section locked), the pending-patch line counts them as held and explains why; Apply now stays clickable and reports that nothing was applied.
+- **Structured Memory Quality and Latency** (2). With the Korean UI, export a chat as HTML and check that the notice that Structured Memory records are left out is in Korean.
+- **Structured Memory Quality and Latency** (3). On an `auto` character chat, the Preview and the context meter show the section breakdown with each omitted slot's reason (not selected by similarity, empty, filtered for this cast, embedding unavailable) and the earlier-events status.
+- **Structured Memory Quality and Latency** (3). The Pages tab shows the latest send's stored-section breakdown for a character page, including a matched extra slot.
+- **Structured Memory Quality and Latency** (5). Rename a thread in the Threads tab: the input saves on confirm, and a refused rename (a title another open thread holds) rolls the input back with the error shown.
+- **Structured Memory Quality and Latency** (7). With pages in the trash, the Pages tab shows the trash page count and size; "Empty trash" and "Prune older than 30 days" each ask for confirmation, delete only what they name, and leave the trash as it was when cancelled.
 
 ## Real providers and external services
 
@@ -33,6 +40,8 @@ No open checks.
 - **Structured Memory Log**. Fail a chapter or thread review call with an invalid stage endpoint. Check that the Log shows the failure and error, while automatic window recording continues and the health badge stays free of writer-failure state.
 - **Auxiliary Secrets Write-Only** (2). With real keys, ElevenLabs, NovelAI (TTS and image), DeepL, Voyage, Stability and Google Custom Search requests succeed through the server. A Google key restricted by HTTP referrer is expected to be refused now; note what the provider answers.
 - **Auxiliary Secrets Write-Only** (2). A keyless local DeepLX keeps working from the browser after the upgrade.
+- **Structured Memory Quality and Latency** (4). Send a turn on a ~50-turn chat with an external embedding API. The Request Logs Job Timeline shows the Embeddings column with a time for the memory stage; compare the memory stage duration with a send on a build before `e157e147c`.
+- **Structured Memory Quality and Latency** (6). Run a compaction preview on a long character section against a live model: the before and after texts and their character counts are shown, Apply replaces the section, Discard leaves it, and the prior text can be restored by editing from the section's history.
 
 ## The server process, Docker, and a production deployment
 
