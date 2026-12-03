@@ -1,17 +1,18 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldImmediate } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { ASSET_LEASE_MS } from "../../../shared/assetLifecycle.ts";
 import type { Chat } from "../../../shared/database.ts";
 import { createChatHistoryPass, type ChatHistoryPassOptions } from "../data/chatHistoryPass.ts";
 import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHistoryStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
-import { diskWithFree } from "./assetSweepFixtures.ts";
+import { diskWithFree, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import { InsufficientStorageError } from "../http/diskSpace.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { stageSnapshot } from "./stagedRestore.ts";
@@ -598,22 +599,27 @@ it("server disposal drains the pass and closes history before the resource store
 });
 
 /** Observe real worker requests; no worker implementation or response is mocked. */
-function observeWorkers() {
+function observeWorkers(onPost?: () => void) {
     const sent = deferred();
     const workers = new Set<Worker>();
     const requests: unknown[] = [];
     const limits: Worker["resourceLimits"][] = [];
     const post = Worker.prototype.postMessage;
-    vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, value, transfer) {
+    const posts = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+        this: Worker,
+        value,
+        transfer,
+    ) {
         if (typeof value?.characterId === "string" && typeof value?.chatId === "string") {
             workers.add(this);
             requests.push(value);
             limits.push(this.resourceLimits);
+            onPost?.();
             sent.resolve();
         }
         return post.call(this, value, transfer);
     });
-    return { workers, requests, limits, sent: sent.promise };
+    return { workers, requests, limits, sent: sent.promise, restore: () => posts.mockRestore() };
 }
 
 it("captures multiple chats in one real worker, synchronizes writes, and awaits its termination", async () => {
@@ -641,6 +647,95 @@ it("captures multiple chats in one real worker, synchronizes writes, and awaits 
     expect(await pass.run()).toMatchObject({ result: { captured: 0 } });
     expect(observed.workers.size).toBe(1);
     expect(history.writeCount()).toBe(writes + 2);
+});
+
+it("keeps sweep candidates while a worker capture awaits its reply or termination and write fence", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"], now: NOW });
+    for (const ending of ["reply", "termination"] as const) {
+        const clock = sweepClock();
+        const server = await serverWithChats({ assetLifecycle: clock.options, chatHistoryPass: { useWorker: true } });
+        const { chatHistory: history, chatHistoryPass: pass, assetLifecycle: lifecycle } = server.context;
+        const key = "assets/unused.png";
+        const file = seedSweepAsset(server, key);
+        const inlay = { type: "image", name: "Unused", ext: "png", asset: "assets/absent.png" };
+        await server.create("inlays", "unused", inlay);
+        // Expire the creation claim before marking the orphan as a sweep candidate.
+        vi.advanceTimersByTime(ASSET_LEASE_MS + 1);
+        await matureSweep(server, clock);
+        const candidates = lifecycle.report().unreferenced.candidates;
+        expect(candidates.map(({ key }) => key)).toEqual([key]);
+        const db = new DatabaseSync(path.join(server.savePath, "data", "resources.sqlite"), { readOnly: true });
+        const storedInlay = () =>
+            db.prepare("SELECT data FROM resources WHERE kind = 'inlays' AND id = 'unused'").get();
+        expect(lifecycle.report().orphanInlays.records.map(({ id }) => id)).toEqual(["unused"]);
+        const writes = history.writeCount();
+        const received = deferred();
+        const posting: boolean[] = [];
+        const observed = observeWorkers(() => posting.push(history.captureFlightActive()));
+        const emit = Worker.prototype.emit;
+        let deliver: (() => void) | undefined;
+        let held = false;
+        const replies = vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event, ...args) {
+            if (event === "message" && observed.workers.has(this) && !held) {
+                held = true;
+                deliver = () => {
+                    emit.call(this, event, ...args);
+                };
+                received.resolve();
+                return true;
+            }
+            return emit.call(this, event, ...args);
+        });
+        const atFence: boolean[] = [];
+        const note = history.noteExternalWrite;
+        const fence = vi.spyOn(history, "noteExternalWrite").mockImplementation(() => {
+            atFence.push(history.captureFlightActive());
+            note();
+        });
+        const running = pass.run();
+        try {
+            await observed.sent;
+            expect(posting).toEqual([true]);
+            await received.promise;
+            // The real worker has committed, but its reply has not reached the main connection.
+            expect(captures(history, "a")).toHaveLength(1);
+            expect(history.writeCount()).toBe(writes);
+            expect(history.captureFlightActive()).toBe(true);
+            expect(await lifecycle.sweep({ dryRun: false, keys: [key], inlays: ["unused"] })).toMatchObject({
+                deleted: [],
+                removedInlays: [],
+                skipped: [{ key, reason: "chat history capture pending" }],
+                skippedInlays: [{ id: "unused", reason: "chat history capture pending" }],
+            });
+            expect(existsSync(file)).toBe(true);
+            expect(storedInlay()).toEqual({ data: JSON.stringify(inlay) });
+            expect(lifecycle.report().unreferenced.candidates).toEqual(candidates);
+            expect(lifecycle.report().orphanInlays.records.map(({ id }) => id)).toContain("unused");
+            if (ending === "reply") deliver!();
+            else await pass.close();
+            expect(await running).toMatchObject({ outcome: "ran", result: { error: null } });
+            expect(atFence.length).toBeGreaterThan(0);
+            expect(atFence.every(Boolean)).toBe(true);
+            expect(history.writeCount()).toBeGreaterThan(writes);
+            expect(history.captureFlightActive()).toBe(false);
+            expect(await lifecycle.sweep({ dryRun: false, keys: [key], inlays: ["unused"] })).toMatchObject({
+                deleted: [key],
+                removedInlays: ["unused"],
+                skipped: [],
+                skippedInlays: [],
+            });
+            expect(existsSync(file)).toBe(false);
+            expect(storedInlay()).toBeUndefined();
+        } finally {
+            await pass.close();
+            await running;
+            replies.mockRestore();
+            observed.restore();
+            fence.mockRestore();
+            db.close();
+            await server.close();
+        }
+    }
 });
 
 it("starts no worker for held chats, disk shortage, or a store without file paths", async () => {

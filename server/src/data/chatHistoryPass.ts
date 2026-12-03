@@ -168,6 +168,7 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
                 databaseFile: history.databaseFile,
                 signal,
                 noteExternalWrite: () => history.noteExternalWrite(),
+                beginCaptureFlight: () => history.beginCaptureFlight(),
             });
             return worker.examine(characterId, chatId, now());
         };

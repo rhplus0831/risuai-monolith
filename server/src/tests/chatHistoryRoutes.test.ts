@@ -28,7 +28,15 @@ import { createChatHistoryStore } from "../data/chatHistoryStore.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
 import { memoryRecords } from "./memoryFixtures.ts";
 import { TEST_INDEX_HTML, createResourceTestClient, json, type ResourceTestClient } from "./testSupport.ts";
-import { diskWithFree } from "./assetSweepFixtures.ts";
+import { diskWithFree, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
+import { messageSourceHash } from "../data/memoryStore.ts";
+import {
+    memoryAnchorState,
+    type MemoryPage,
+    type MemoryEvent,
+    type MemoryThread,
+} from "../../../shared/structuredMemory.ts";
+import { translationSourceHash } from "../../../shared/translation/hash.ts";
 
 // The chat import's validator lives in the client's chat store, which the server's type check cannot
 // compile (runes and Svelte modules), so it is loaded by a specifier the type check does not follow.
@@ -1019,7 +1027,305 @@ async function restoredChat(client: ResourceTestClient, chatId: string) {
     return collection.chats.find((chat) => chat.id === chatId)!.data!;
 }
 
-it("restores missing inlays atomically with the chat and preserves existing inlay records", async () => {
+function restoredMemory(client: ResourceTestClient, chatId: string) {
+    const db = new DatabaseSync(join(client.savePath, "data", "resources.sqlite"), { readOnly: true });
+    try {
+        const rows = <T>(table: string): T[] =>
+            (
+                db
+                    .prepare(
+                        `SELECT m.data FROM ${table} m JOIN chats c ON c.seq = m.chatSeq WHERE c.id = ? ORDER BY m.seq`,
+                    )
+                    .all(chatId) as { data: string }[]
+            ).map(({ data }) => JSON.parse(data) as T);
+        return {
+            pages: rows<MemoryPage>("memory_pages"),
+            events: rows<MemoryEvent>("memory_events"),
+            threads: rows<MemoryThread>("memory_threads"),
+        };
+    } finally {
+        db.close();
+    }
+}
+
+it("captures memory-only inlays in the manifest, retains their assets through GC, and restores their records", async () => {
+    const clock = sweepClock();
+    const client = await start({ assetLifecycle: clock.options });
+    await seed(client);
+    const records = memoryRecords(["memory"]);
+    records.pages[0].sections[0].body = "Page {{inlay::page-image}}";
+    records.events[0].summary = "Event {{inlayed::event-image}}";
+    records.threads[0].title = "Thread {{inlayeddata::thread-image}}";
+    const inlays = Object.fromEntries(
+        ["page-image", "event-image", "thread-image"].map((id) => [
+            id,
+            { type: "image", name: id, ext: "png", asset: `assets/${id}.png` },
+        ]),
+    );
+    const files = [];
+    for (const [id, data] of Object.entries(inlays)) {
+        files.push(seedSweepAsset(client, data.asset));
+        await client.create("inlays", id, data);
+    }
+    await answer(await client.json("/api/memory/structured/guide/harbor/restore", records));
+    await answer(await run(client));
+    const [capture] = (await captures(client)).captures;
+    editHistory(client, (db) => {
+        const row = db
+            .prepare("SELECT p.text FROM historyCaptures c JOIN historyPages p ON p.hash = c.memory WHERE c.id = ?")
+            .get(capture.id) as { text: string };
+        expect(JSON.parse(row.text).dependencies).toEqual({
+            assets: ["assets/event-image.png", "assets/page-image.png", "assets/thread-image.png"],
+            inlays,
+        });
+    });
+    for (const id of Object.keys(inlays)) {
+        const { revision } = await answer<{ revision: string }>(await client.get("inlays", id));
+        await answer(await client.remove("inlays", id, `?baseRevision=${revision}`));
+    }
+    await matureSweep(client, clock);
+    const keys = Object.values(inlays).map(({ asset }) => asset);
+    expect(client.context.assetLifecycle.report().unreferenced.candidates).toEqual([]);
+    expect(await client.context.assetLifecycle.sweep({ dryRun: false, keys })).toMatchObject({ deleted: [] });
+    for (const file of files) expect(existsSync(file)).toBe(true);
+    const restored = await answer<ChatHistoryRestoreAnswer>(
+        await client.json(history("restore"), { id: capture.id }, {}, null),
+    );
+    expect(restored.memoryOutcome).toBe("restored");
+    for (const [id, data] of Object.entries(inlays))
+        expect(await answer(await client.get("inlays", id))).toMatchObject({ data });
+    const memory = restoredMemory(client, restored.chatId);
+    expect(memory.pages).toEqual(records.pages);
+    expect(memory.events).toMatchObject(records.events);
+    expect(memory.threads).toEqual(records.threads);
+});
+
+it("remaps conflicting inlays only in restored text and reuses equal records", async () => {
+    const client = await start();
+    const revision = await seed(client);
+    const captured = { type: "image", name: "Captured", ext: "png", asset: "assets/captured.png", width: 2 };
+    const revisions = new Map<string, string>();
+    for (const id of ["image", "renamed", "equal"]) revisions.set(id, await client.create("inlays", id, captured));
+    const marker = "{{inlay::image}}";
+    const text = `${marker} {{inlayed::image}} {{inlayeddata::image}} {{inlay::renamed}} {{inlay::equal}}`;
+    const translation = {
+        text,
+        sourceHash: "already-stale",
+        targetLanguage: "ko",
+        translatedAt: now,
+        presetId: marker,
+    };
+    const message = {
+        ...reply,
+        chatId: marker,
+        data: text,
+        translation,
+        candidates: [
+            { id: marker, data: text, translation },
+            { id: "alternate", data: text, translation },
+        ],
+        selected: 0,
+    };
+    await answer(
+        await client.json("/api/resources/batch", {
+            chats: [
+                {
+                    ...active,
+                    baseRevision: revision,
+                    ops: [
+                        { op: "append", messages: [message], anchor: { end: true } },
+                        {
+                            op: "meta",
+                            set: {
+                                note: text,
+                                memos: { memo: { text, createdAt: 1, updatedAt: 2 } },
+                                bookmarkNames: { [marker]: text },
+                                supaMemoryData: `${marker}\n${text}`,
+                            },
+                        },
+                    ],
+                },
+            ],
+        }),
+    );
+    const records = memoryRecords([marker], text);
+    records.pages[0].sections[0].heading = marker;
+    records.pages[0].links = [marker];
+    records.events[0].participants = [marker];
+    records.events[0].sources = [{ messageId: marker, index: 1, hash: "already-stale" }];
+    records.threads[0].who = [marker];
+    await answer(await client.json("/api/memory/structured/guide/harbor/restore", records));
+    await answer(await run(client));
+    const [capture] = (await captures(client)).captures;
+    await answer(
+        await client.put("inlays", "image", {
+            baseRevision: revisions.get("image"),
+            data: { ...captured, asset: "assets/live.png" },
+        }),
+    );
+    await answer(
+        await client.put("inlays", "renamed", {
+            baseRevision: revisions.get("renamed"),
+            data: { ...captured, name: "Live name" },
+        }),
+    );
+    const live = await Promise.all(
+        ["image", "renamed", "equal"].map(async (id) => answer(await client.get("inlays", id))),
+    );
+    const restored = await answer<ChatHistoryRestoreAnswer>(
+        await client.json(history("restore"), { id: capture.id }, {}, null),
+    );
+    expect(restored.memoryOutcome).toBe("restored");
+    const chat = await restoredChat(client, restored.chatId);
+    const ids = [...chat.message[1].data.matchAll(/\{\{(?:inlay|inlayed|inlayeddata)::([^}]+)\}\}/g)].map(
+        (match) => match[1],
+    );
+    const [imageId, , , renamedId] = ids;
+    expect(ids).toEqual([imageId, imageId, imageId, renamedId, "equal"]);
+    expect(new Set(["image", "renamed", "equal", imageId, renamedId]).size).toBe(5);
+    for (const id of [imageId, renamedId])
+        expect(await answer(await client.get("inlays", id))).toMatchObject({ data: captured });
+    expect(
+        await Promise.all(["image", "renamed", "equal"].map(async (id) => answer(await client.get("inlays", id)))),
+    ).toEqual(live);
+    const rewritten = `{{inlay::${imageId}}} {{inlayed::${imageId}}} {{inlayeddata::${imageId}}} {{inlay::${renamedId}}} {{inlay::equal}}`;
+    expect(chat.message[1]).toMatchObject({
+        chatId: marker,
+        data: rewritten,
+        translation: { ...translation, text: rewritten },
+        candidates: [
+            { id: marker, data: rewritten, translation: { ...translation, text: rewritten } },
+            { id: "alternate", data: rewritten, translation: { ...translation, text: rewritten } },
+        ],
+    });
+    expect(chat).toMatchObject({
+        note: rewritten,
+        memos: { memo: { text: rewritten } },
+        bookmarkNames: { [marker]: rewritten },
+        supaMemoryData: `${marker}\n${rewritten}`,
+    });
+    const memory = restoredMemory(client, restored.chatId);
+    expect(memory.pages).toMatchObject([
+        { id: marker, title: rewritten, links: [marker], sections: [{ heading: marker, body: rewritten }] },
+    ]);
+    expect(memory.events).toMatchObject([
+        {
+            id: marker,
+            title: rewritten,
+            summary: rewritten,
+            participants: [marker],
+            writerRun: marker,
+            sources: records.events[0].sources,
+        },
+    ]);
+    expect(memory.threads).toEqual([{ ...records.threads[0], title: rewritten }]);
+});
+
+it("keeps fresh translation and memory anchors fresh after inlay remapping without refreshing stale anchors", async () => {
+    const client = await start();
+    const revision = await seed(client);
+    const inlay = { type: "image", name: "Captured", ext: "png", asset: "assets/captured.png" };
+    const inlayRevision = await client.create("inlays", "image", inlay);
+    const data = "Look {{inlay::image}}";
+    const staleText = "Earlier {{inlay::image}}";
+    const translation = (fresh: boolean) => ({
+        text: "번역 {{inlayed::image}}",
+        targetLanguage: "ko",
+        translatedAt: now,
+        sourceHash: translationSourceHash(fresh ? data : staleText),
+    });
+    const messages = [true, false].map((fresh) => ({
+        ...reply,
+        chatId: fresh ? "fresh" : "stale",
+        data,
+        translation: translation(fresh),
+        candidates: [0, 1].map((index) => ({ id: `candidate-${index}`, data, translation: translation(fresh) })),
+        selected: 0,
+    }));
+    await answer(
+        await client.json("/api/resources/batch", {
+            chats: [{ ...active, baseRevision: revision, ops: [{ op: "append", messages, anchor: { end: true } }] }],
+        }),
+    );
+    const records = memoryRecords(["fresh", "stale"]);
+    for (const [index, message] of messages.entries()) {
+        const original = index === 0 ? message : { ...message, data: staleText };
+        const source = (like: string) => ({
+            messageId: message.chatId,
+            index: index + 1,
+            hash: messageSourceHash(original, like),
+        });
+        const page = records.pages[index];
+        page.sections[0].sources = [source("v2:")];
+        page.history = [
+            {
+                id: "previous",
+                heading: "Gate",
+                kind: "edit",
+                highlighted: false,
+                at: 1,
+                before: { body: "Previous", provenance: [], sources: [source("")] },
+            },
+        ];
+        const event = records.events[index];
+        event.sources = [source("v3:")];
+        event.keptState = memoryAnchorState(
+            event.sources,
+            [firstMessage, ...messages.map((entry) => (entry.chatId === message.chatId ? original : entry))],
+            messageSourceHash,
+        );
+    }
+    await answer(await client.json("/api/memory/structured/guide/harbor/restore", records));
+    await answer(await run(client));
+    const [capture] = (await captures(client)).captures;
+    await answer(
+        await client.put("inlays", "image", {
+            baseRevision: inlayRevision,
+            data: { ...inlay, asset: "assets/live.png" },
+        }),
+    );
+    const restored = await answer<ChatHistoryRestoreAnswer>(
+        await client.json(history("restore"), { id: capture.id }, {}, null),
+    );
+    expect(restored.memoryOutcome).toBe("restored");
+    const chat = await restoredChat(client, restored.chatId);
+    const newId = chat.message[1].data.match(/\{\{inlay::([^}]+)\}\}/)![1];
+    expect(newId).not.toBe("image");
+    const expectedData = `Look {{inlay::${newId}}}`;
+    for (const [index, message] of chat.message.slice(1).entries()) {
+        for (const entry of [message, ...message.candidates!]) {
+            expect(entry.data).toBe(expectedData);
+            expect(entry.translation).toEqual({
+                ...translation(index === 0),
+                text: `번역 {{inlayed::${newId}}}`,
+                sourceHash: translationSourceHash(index === 0 ? expectedData : staleText),
+            });
+        }
+    }
+    const memory = restoredMemory(client, restored.chatId);
+    for (const [index, id] of ["fresh", "stale"].entries()) {
+        const page = memory.pages.find((page) => page.id === id)!;
+        const event = memory.events.find((event) => event.id === id)!;
+        const expectedMessage = { ...messages[index], data: index === 0 ? expectedData : staleText };
+        expect(page.sections[0].sources).toEqual([
+            { messageId: id, index: index + 1, hash: messageSourceHash(expectedMessage, "v2:") },
+        ]);
+        expect(page.history[0].before!.sources).toEqual([
+            { messageId: id, index: index + 1, hash: messageSourceHash(expectedMessage, "") },
+        ]);
+        expect(event.sources).toEqual([
+            { messageId: id, index: index + 1, hash: messageSourceHash(expectedMessage, "v3:") },
+        ]);
+        if (index === 0)
+            expect(event.keptState).toBe(memoryAnchorState(event.sources, chat.message, messageSourceHash));
+        else {
+            expect(event.keptState).toBe(records.events[index].keptState);
+            expect(event.keptState).not.toBe(memoryAnchorState(event.sources, chat.message, messageSourceHash));
+        }
+    }
+});
+
+it("restores missing inlays atomically with the chat and gives a conflicting live inlay id a fresh one", async () => {
     const client = await start();
     const revision = await seed(client);
     const missing = { type: "image", name: "Captured", ext: "png", asset: "assets/captured.png" };
@@ -1059,8 +1365,16 @@ it("restores missing inlays atomically with the chat and preserves existing inla
         const restored = await answer<ChatHistoryRestoreAnswer>(
             await client.json(history("restore"), { id: capture.id }, {}, null),
         );
-        expect((await restoredChat(client, restored.chatId)).message).toEqual([firstMessage, message]);
+        const restoredMessages = (await restoredChat(client, restored.chatId)).message;
+        const freshId = restoredMessages[1].data.match(/^\{\{inlay::missing\}\} \{\{inlay::([^}]+)\}\}$/)?.[1];
+        expect(freshId).toBeDefined();
+        expect(freshId).not.toBe("existing");
+        expect(restoredMessages).toEqual([
+            firstMessage,
+            { ...message, data: `{{inlay::missing}} {{inlay::${freshId}}}` },
+        ]);
         expect(await answer(await client.get("inlays", "missing"))).toMatchObject({ data: missing });
+        expect(await answer(await client.get("inlays", freshId!))).toMatchObject({ data: missing });
         expect(await answer(await client.get("inlays", "existing"))).toEqual(liveRecord);
     } finally {
         db.close();

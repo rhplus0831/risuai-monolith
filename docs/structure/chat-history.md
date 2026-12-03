@@ -99,11 +99,13 @@
   committed, also when called from inside an open resource-store write transaction.
 - Reading, page cutting and hashing finish before the history write takes its lock (`BEGIN IMMEDIATE`). The write reads
   the lineage again and answers `upToDate` when the main connection or the pass's worker stored the same or a newer key
-  for that chat meanwhile.
+  for that chat meanwhile, or a key of a later incarnation in the same epoch (a larger `chatSeq`: the chat was deleted
+  and created again under its id), so a preparation for the older chat never becomes the lineage's newest capture.
 - Incremental capture reuses page hashes when page text is unchanged. Unchanged chat or memory revisions reuse their
   validated page manifests without rereading the corresponding source rows; damaged reusable pages are rebuilt.
 - The memory manifest page also lists the capture's dependencies: the character's asset keys and the inlay records its
-  messages and metadata name. Restore uses them to recreate missing inlay records.
+  messages, metadata and captured memory pages, events and threads name (each memory row decoded from its JSON string
+  first). Restore uses them to recreate missing inlay records, and the asset mark keeps their assets.
 
 ### Pass and cleanup
 
@@ -136,6 +138,9 @@
   `examineRunner.ts` / `examineWorker.ts` for each candidate's `examine`, keeping full-chat work off the serving thread.
   Only `captured` counts as a capture. The worker is terminated and awaited when the run ends, before its result is
   kept.
+- The worker commits on its own connection before its reply reaches the main thread, so each request holds a capture
+  flight (`beginCaptureFlight()`) from before `postMessage` until the reply was handled, or the worker was terminated,
+  and `noteExternalWrite()` ran. While `captureFlightActive()` holds, a sweep batch deletes nothing.
 - Maintenance (`snapshots.onMaintenance`) and a history file install call `pass.pause()`: it aborts the run, awaits its
   worker, and refuses runs (`maintenance`) until the returned release.
 - On or off, the run then reads the settings again, and calls `markOrphans()`, `cleanup()` with the normalized
@@ -185,8 +190,12 @@
   preparation, or inside the write (`assertEpoch`, `applyChanges`'s `epoch`) answers 409 `epochMismatch`, so a capture
   never lands in a store restored meanwhile.
 - `store.applyChanges` creates the inlay records the capture's dependencies list and the live store lacks, prepends the
-  chat, and publishes both to open tabs, leaving the current selection alone. A downloaded file carries no inlay
-  records.
+  chat, and publishes both to open tabs, leaving the current selection alone. A live record equal on every captured
+  field is reused. A downloaded file carries no inlay records.
+- A live id that names another record keeps it: the captured record gets a fresh id, and its `{{inlay::}}`,
+  `{{inlayed::}}` and `{{inlayeddata::}}` markers are rewritten in the restored chat's text fields and memory text
+  (never in ids, references or keys). A translation `sourceHash`, a memory source hash (its version kept) or an event's
+  `keptState` that matched the captured text is recomputed; one already stale stays stale.
 - Restore validates memory in page-sized chunks with `parseRestoredRecords`, removing event `rerecord` and source
   revisions. Valid records restore atomically through `tx.restoreMemory` with fresh event revisions. The answer is
   `{ chatId, characterId, name, memoryOutcome }`: `none`, `restored`, or `skipped`. Refused memory still creates the
@@ -263,7 +272,9 @@
 - [Asset mark](self-host-server.md#asset-mark): `createAssetLifecycle` takes the store as `history`. Everything a
   capture holds that can name an asset (page texts, the manifest's dependencies included, previews, field names) is a
   live root; a new place a capture keeps text joins `readReferenceChunk`'s sources. An unavailable store leaves every
-  scan incomplete, so no sweep runs, and `writeCount()` is the sweep's second freshness baseline.
+  scan incomplete, so no sweep runs, and `writeCount()` is the sweep's second freshness baseline. A batch whose deletion
+  turn finds a worker capture in flight skips its keys and inlays (`chat history capture pending`); they stay
+  candidates.
 - [Server resources](server-resources.md#checkpoint-tables): a change to the page-cutting rule in `contentPages.ts`
   changes checkpoint pages too; the checkpoint tests guard their stored format.
 - [Structured memory](structured-memory/records.md): a new record kind, or a renamed table, reaches the capture reader
@@ -393,6 +404,9 @@
   pinned capture until it is unpinned; the trash's questions say so without promising a copy exists.
 - A chat created again under the id of a deleted one continues the old lineage. The names a lineage shows are those of
   its last capture.
+- A capture written while only messages and metadata were scanned for dependencies lists no inlay its memory alone
+  names. A capture is never rewritten, and a chat whose key did not move is not captured again, so such a mapping comes
+  only with the chat's next change, and an asset already swept stays gone.
 - An unavailable history file turns captures off and leaves every asset scan incomplete, so no asset sweep runs until a
   person removes or replaces the file; a captured chat keeps its assets for as long as one of its captures names them.
 - Importing a history file replaces the history; nothing is merged. Its install takes one synchronous turn that grows

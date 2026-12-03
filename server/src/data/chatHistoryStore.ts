@@ -363,6 +363,9 @@ export type ChatHistoryStore = {
     readonly databaseFile?: string;
     /** Accounts for a worker commit, or a terminated request whose commit is unknown, in the asset write fence. */
     noteExternalWrite(): void;
+    /** Holds asset deletion until a worker's possible commit has reached the write fence. */
+    beginCaptureFlight(): () => void;
+    captureFlightActive(): boolean;
     /** Whether the file opened and the store is not closed. */
     available(): boolean;
     /** Why the store is unavailable, or null while it is available. */
@@ -905,6 +908,7 @@ export function createChatHistoryStore(options: {
     let source: { db: DatabaseSync; statements: SourceStatements } | null = null;
     let reason: string | null = null;
     let writes = 0;
+    let captureFlights = 0;
 
     // A bounded cache avoids hashing identical reusable pages again. Equality is still checked
     // against SQLite on every preparation and commit, including after another connection replaces a page.
@@ -1379,6 +1383,18 @@ export function createChatHistoryStore(options: {
                 if (text.includes("{{inlay") || text.includes("\\u")) findInlays(JSON.parse(text));
             }
             for (const field of fields.keys()) findInlays(field);
+            const manifest = JSON.parse(staged.get(memory)!.text) as HistoryMemoryManifest;
+            for (const kind of CAPTURED_MEMORY_KINDS) {
+                for (const hash of manifest[kind]) {
+                    const text = staged.get(hash)!.text;
+                    if (!text.includes("{{inlay") && !text.includes("\\u")) continue;
+                    // Chunk rows are JSON strings. Decode both layers so escaped line breaks
+                    // cannot turn a malformed marker into an inlay dependency.
+                    for (const row of JSON.parse(text) as string[]) {
+                        if (row.includes("{{inlay") || row.includes("\\u")) findInlays(JSON.parse(row));
+                    }
+                }
+            }
             const inlays: Record<string, InlayResource> = Object.create(null);
             for (const id of [...inlayIds].sort()) {
                 const row = src.resource.get(RESOURCE_KIND.inlays, id) as { data: string } | undefined;
@@ -1388,7 +1404,6 @@ export function createChatHistoryStore(options: {
                 inlays[id] = inlay;
                 if (isAssetStorageKey(inlay.asset)) assets.add(inlay.asset);
             }
-            const manifest = JSON.parse(staged.get(memory)!.text) as HistoryMemoryManifest;
             delete manifest.dependencies;
             if (assets.size || Object.keys(inlays).length)
                 manifest.dependencies = { assets: [...assets].sort(), inlays };
@@ -1414,6 +1429,9 @@ export function createChatHistoryStore(options: {
                     lineage &&
                     newest &&
                     (sameKey(lineage, key) ||
+                        (lineage.keyEpoch === key.epoch &&
+                            lineage.keyChatSeq !== null &&
+                            lineage.keyChatSeq > key.chatSeq) ||
                         (lineage.keyEpoch === key.epoch &&
                             lineage.keyChatSeq === key.chatSeq &&
                             (lineage.keyRevision! > key.revision ||
@@ -2312,6 +2330,16 @@ export function createChatHistoryStore(options: {
         noteExternalWrite: () => {
             writes += 1;
         },
+        beginCaptureFlight: () => {
+            captureFlights++;
+            let released = false;
+            return () => {
+                if (released) return;
+                released = true;
+                captureFlights--;
+            };
+        },
+        captureFlightActive: () => captureFlights > 0,
         writeCount: () => writes,
 
         close() {

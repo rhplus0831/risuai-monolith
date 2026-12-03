@@ -214,6 +214,41 @@ function expectColdCapture(
 }
 
 describe("chat history store", () => {
+    it("discards a prepared capture after a newer incarnation of the same chat was captured", () => {
+        noBusyWait();
+        const { store, history, file, databaseFile } = fixture();
+        seed(store);
+        capture(history);
+        const oldKey = key(history);
+        edit(store, [{ op: "meta", set: { note: "Prepared for the deleted chat" } }]);
+        const foreground = openHistory(file, databaseFile);
+        expect(foreground.status()).toMatchObject({ outcome: "ok" });
+        let committed: ReturnType<typeof capturedContent>;
+        let committedPages: Record<string, string>;
+        let committedCaptures: ReturnType<ChatHistoryStore["listCaptures"]>;
+        const interleaved = duringPreparation(() => {
+            store.applyChanges({ chats: [group(null, [{ op: "create", chat: chat({ id: "spare" }) }], "spare")] });
+            deleteChatThroughTrash(store, "c", "k");
+            store.applyChanges({ chats: [group(null, [{ op: "create", chat: chat({ note: "Recreated chat" }) }])] });
+            const newKey = key(foreground);
+            expect(newKey.epoch).toBe(oldKey.epoch);
+            expect(newKey.chatSeq).toBeGreaterThan(oldKey.chatSeq);
+            capture(foreground);
+            committed = capturedContent(file);
+            committedPages = pages(file);
+            committedCaptures = foreground.listCaptures("c", "k");
+        });
+        const writes = history.writeCount();
+        expect(history.examine("c", "k", "timed")).toEqual({ outcome: "upToDate" });
+        expect(interleaved).toHaveBeenCalledTimes(1);
+        expect(history.writeCount()).toBe(writes);
+        expect(history.listCaptures("c", "k")).toEqual(committedCaptures!);
+        expect(capturedContent(file)).toEqual(committed!);
+        expect(pages(file)).toEqual(committedPages!);
+        expect(history.examine("c", "k", "timed")).toEqual({ outcome: "upToDate" });
+        expect(validateCopy(file)).toMatchObject({ captures: 2 });
+    });
+
     it("allows foreground pin and beforeLoss capture during preparation and fences the stale lineage key", () => {
         noBusyWait();
         const { store, history, file, databaseFile } = fixture();

@@ -281,7 +281,10 @@ function scannedResourceRevision(epoch: string, seq: number, revision: number): 
 }
 
 /** The chat history as the mark and the re-check read it. */
-type HistoryRoot = Pick<ChatHistoryStore, "readReferenceChunk" | "writeCount" | "unavailableReason">;
+type HistoryRoot = Pick<
+    ChatHistoryStore,
+    "readReferenceChunk" | "writeCount" | "unavailableReason" | "captureFlightActive"
+>;
 /** The reason a refused history read makes a run incomplete or a re-check fail. */
 function historyRefusal(
     history: HistoryRoot,
@@ -1497,6 +1500,9 @@ export function createAssetLifecycle(
                                 return skip(keys, ids, stopReason);
                             }
                             if (holds.hasPending()) return skip(keys, ids, "export key set pending");
+                            // A worker can commit before its reply advances the main thread's write fence.
+                            // Keep candidates for a later batch; waiting here would block maintenance.
+                            if (history?.captureFlightActive()) return skip(keys, ids, "chat history capture pending");
                             let live = fullRoots;
                             if (
                                 store.writeCount() !== baseline ||

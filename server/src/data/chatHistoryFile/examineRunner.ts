@@ -10,6 +10,7 @@ export function createChatHistoryExamineWorker(options: {
     databaseFile: string;
     signal: AbortSignal;
     noteExternalWrite: () => void;
+    beginCaptureFlight: () => () => void;
 }) {
     const { signal, noteExternalWrite } = options;
     signal.throwIfAborted();
@@ -23,6 +24,7 @@ export function createChatHistoryExamineWorker(options: {
               id: number;
               resolve: (result: ChatHistoryExamineResult) => void;
               reject: (error: unknown) => void;
+              release: () => void;
           }
         | undefined;
     let ending: Promise<void> | undefined;
@@ -37,6 +39,7 @@ export function createChatHistoryExamineWorker(options: {
             // asset scan for an unanswered request, after the worker can no longer commit anything.
             if (pending) {
                 noteExternalWrite();
+                pending.release();
                 pending.reject(error);
                 pending = undefined;
             }
@@ -50,6 +53,7 @@ export function createChatHistoryExamineWorker(options: {
     worker.on("message", (reply: ChatHistoryExamineReply) => {
         if (ending || !pending || reply.id !== pending.id) return;
         if (reply.changed) noteExternalWrite();
+        pending.release();
         pending.resolve(reply.result);
         pending = undefined;
     });
@@ -66,7 +70,7 @@ export function createChatHistoryExamineWorker(options: {
             if (pending) return Promise.reject(new Error("The chat history worker is already examining a chat"));
             return new Promise((resolve, reject) => {
                 const id = ++nextId;
-                pending = { id, resolve, reject };
+                pending = { id, resolve, reject, release: options.beginCaptureFlight() };
                 try {
                     worker.postMessage({ id, characterId, chatId, now } satisfies ChatHistoryExamineRequest);
                 } catch (error) {
