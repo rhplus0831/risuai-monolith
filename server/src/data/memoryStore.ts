@@ -314,8 +314,8 @@ function prepareTable(db: DatabaseSync, description: MemoryTable) {
         selectContents: db.prepare(
             `SELECT ${listed.join(", ")}, octet_length(data) AS bytes${pendingPatch}${kind} FROM ${table} WHERE chatSeq = ? ORDER BY seq`,
         ),
-        // Live memory_pages, memory_events, memory_threads, and memory_runs have (chatSeq, seq)
-        // indexes for storage-order reads without a temp sort. Staged rebuild tables lack these indexes.
+        // Live and staged record tables have (chatSeq, seq) indexes for storage-order reads without
+        // a temp sort, installed at every open by createRecordSet.
         // On live reads, lazy iteration stops after the first unserved row (one lookahead).
         selectPage: {
             asc: db.prepare(
@@ -598,6 +598,9 @@ export function keptPromptRunIds(rows: readonly Pick<MemoryRun, "id" | "result" 
  * `descriptions`, and the caller owns the counter the revision moves in.
  */
 function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind, MemoryTable>, maxRunReceipts = 500) {
+    for (const { table } of Object.values(descriptions)) {
+        db.exec(`CREATE INDEX IF NOT EXISTS ${table}_chat_seq ON ${table}(chatSeq, seq)`);
+    }
     const runTable = descriptions.runs.table;
     // Derived indexes only: snapshot/native restore table layouts remain unchanged. Unknown kinds
     // have the same writer semantics as listedRunKind; malformed JSON never evaluates json_extract.

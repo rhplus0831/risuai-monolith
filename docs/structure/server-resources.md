@@ -235,6 +235,9 @@ The store lives under `save/` ([Disk layout](self-host-server.md#disk-layout)). 
   [snapshots](server-backups.md#snapshots-and-archives) compare. `server/src/data/chatStore.ts` defines chats, ordered
   messages, generation fences, chat orders and the indexes used for by-id edits, last-message reads, character-scoped
   search and checkpoint cleanup.
+- `initialize` makes `resources_kind_seq` on `resources (kind, seq)` at every open, before startup normalization, on
+  existing databases as well as new ones, so by-kind reads in storage order sort nothing. The index is outside the
+  snapshot layout (the header check reads tables only) and needs no schema version change.
 - `chats.trashedAt INTEGER` holds server-clock milliseconds or null for active chats. `openChatSchema` adds it if
   missing (`PRAGMA table_xinfo`). Ordinary writes preserve it, and `meta.trashedAt` is custom metadata.
 - The store records revision refs and tombstones in `changes` in the write's transaction. Open-time maintenance bypasses

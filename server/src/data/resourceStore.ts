@@ -4714,5 +4714,7 @@ function initialize(db: DatabaseSync, file: string, synchronous: "full" | "norma
     if (!row) {
         throw new Error("Resource database has no epoch");
     }
+    // Existing stores need this before the startup normalization reads in storage order too.
+    db.exec("CREATE INDEX IF NOT EXISTS resources_kind_seq ON resources (kind, seq)");
     return row.value;
 }

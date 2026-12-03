@@ -119,8 +119,12 @@
   (`TRIM_BATCH`); the newest capture of a lineage whose chat is gone ages from `orphanedAt` instead, and is kept while
   that is unset. The size rule then deletes unprotected captures while the counted bytes exceed `maxMb` MiB (0: no cap):
   `timed` and `first` captures before `beforeLoss` ones, each group oldest first (`createdAt`, then `seq`).
+- Each size group is its own keyset range query over its partial index (`historyCaptures_retention_ordinary`,
+  `historyCaptures_retention_beforeLoss`, both on `(createdAt, seq)` for unpinned captures), so no batch sorts the
+  table.
 - Each size batch takes the shortest prefix whose freed pages bring the bytes under the cap, counting a shared page only
-  when every capture naming it goes. When only protected captures are left over the cap, it sets the over-cap flag.
+  when every capture naming it goes. When only protected captures are left over the cap in both groups, it sets the
+  over-cap flag.
 - Last, the cleanup removes lineages with no capture and an `orphanedAt`. Only a lineage whose newest capture went has
   its key cleared, so a lineage that lost older captures only is not read again.
 - `incrementalVacuum({ stepPages, maxSteps, shouldStop, yieldTurn })` runs `PRAGMA incremental_vacuum` in steps of one
@@ -227,6 +231,10 @@
   `running` until the first export's cleanup completes.
 - The export's tracked lifetime, its one finalizer, and why a cut download never looks whole: see the header of
   `server/src/routes/chatHistory.ts` and `stagedCopyStream`.
+- The import's walk takes a file with exactly the store's layout, plus none, either, or both retention indexes when each
+  one's stored SQL text equals `HISTORY_RETENTION_INDEXES_SQL`'s; so files written before and after those indexes both
+  import, at the same `SCHEMA_VERSION`. An export carries the live file's indexes, which a server from before them
+  refuses.
 - `POST import[?replace=1&generation=…]` takes the file as the raw body under `maxImportBytes`, one import at a time.
   Before reading the body it answers 409 `replaceRequired` with the capture count and the current `generation` token
   when the history holds captures and `replace=1` is absent, or when `replace=1` comes without that exact token. It then
@@ -249,6 +257,9 @@
 - Authoritative: the history file. `historyChats` holds per lineage the names of its last capture, the key it was last
   examined at, and `orphanedAt`. A capture row holds its message page hashes in order, a field-to-page map, the memory
   manifest's page hash, `memoryRows`, `contentHash`, and a `CheckpointPreview`.
+- Derived: the two retention indexes (`HISTORY_RETENTION_INDEXES_SQL`), made in one transaction at every open outside
+  examine mode, existing files included. Their SQL text is frozen: the import's walk compares it, so a change must keep
+  the old text accepted.
 - Derived: the counted bytes in `historyMeta`, the sum of `historyPages.bytes`, kept by every transaction that adds or
   removes pages and recounted at open and by an import. A lineage's state (`active`, `trashed`, `chatGone`,
   `characterGone`) is read from the resource store when a list or a "not connected" delete asks.

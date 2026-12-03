@@ -574,6 +574,54 @@ describe("revision tokens", () => {
 });
 
 describe("kinds", () => {
+    it("indexes storage-order resource and staged-memory reads on fresh and pre-index stores", () => {
+        const dir = mkdtempSync(path.join(os.tmpdir(), "risu-resource-indexes-"));
+        dirs.push(dir);
+        const file = path.join(dir, "resources.sqlite");
+        const reads = [
+            { table: "resources", index: "resources_kind_seq", key: "kind", value: "root" },
+            ...["pages", "events", "threads", "runs"].map((kind) => ({
+                table: `memory_staged_${kind}`,
+                index: `memory_staged_${kind}_chat_seq`,
+                key: "chatSeq",
+                value: 1,
+            })),
+        ];
+
+        for (const state of ["fresh", "pre-index"]) {
+            const store = createResourceStore({ file, kinds });
+            stores.push(store);
+            const db = new DatabaseSync(file);
+            try {
+                for (const { table, index, key, value } of reads) {
+                    expect(
+                        db.prepare("SELECT type, tbl_name FROM sqlite_schema WHERE name = ?").get(index),
+                        `${state}: ${index}`,
+                    ).toEqual({ type: "index", tbl_name: table });
+                    expect(
+                        db
+                            .prepare(`PRAGMA index_info(${index})`)
+                            .all()
+                            .map((row) => row.name),
+                    ).toEqual([key, "seq"]);
+                    const plan = db
+                        .prepare(`EXPLAIN QUERY PLAN SELECT id, seq, data FROM ${table} WHERE ${key} = ? ORDER BY seq`)
+                        .all(value)
+                        .map((row) => row.detail)
+                        .join("\n");
+                    expect(plan, `${state}: ${table}`).toContain(`USING INDEX ${index}`);
+                    expect(plan, `${state}: ${table}`).not.toMatch(/TEMP B-TREE/i);
+                }
+                if (state === "fresh") {
+                    for (const { index } of reads) db.exec(`DROP INDEX ${index}`);
+                }
+            } finally {
+                db.close();
+                store.close();
+            }
+        }
+    });
+
     it("refuses kind objects the registry does not hold, even with a registered name", () => {
         const store = memoryStore();
         store.put(root, "a", 1, null);

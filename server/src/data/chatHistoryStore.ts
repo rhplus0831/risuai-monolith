@@ -145,7 +145,7 @@ export function validHistoryDependencies(value: unknown): value is HistoryDepend
     );
 }
 
-/** The history file's tables; a history file's import takes only a file with exactly this layout. */
+/** The history file's base layout; imports also allow the optional retention indexes below. */
 export const HISTORY_TABLES_SQL = `
     CREATE TABLE historyChats (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -193,6 +193,16 @@ export const HISTORY_TABLES_SQL = `
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
     ) STRICT;
+`;
+
+/**
+ * Installed on every non-examine open, including existing files, without changing the schema version.
+ * Frozen definitions: the file validator compares SQLite's stored SQL text. A change to this text
+ * must keep recognizing the old text too, so earlier exports remain importable.
+ */
+export const HISTORY_RETENTION_INDEXES_SQL = `
+    CREATE INDEX IF NOT EXISTS historyCaptures_retention_ordinary ON historyCaptures (createdAt, seq) WHERE pinned = 0 AND reason != 'beforeLoss';
+    CREATE INDEX IF NOT EXISTS historyCaptures_retention_beforeLoss ON historyCaptures (createdAt, seq) WHERE pinned = 0 AND reason = 'beforeLoss';
 `;
 
 const COUNTED_BYTES_KEY = "countedBytes";
@@ -865,14 +875,21 @@ function prepareHistory(db: DatabaseSync) {
                 "(SELECT MAX(n.seq) FROM historyCaptures n WHERE n.lineageSeq = l.seq)",
         ),
         unpinnedBefore: db.prepare("SELECT seq FROM historyCaptures WHERE createdAt < ? AND pinned = 0"),
-        // Keyset pages in `(createdAt, seq)` order, so deleting rows between pages skips none.
-        oldestUnpinned: db.prepare(
-            "SELECT c.seq, c.lineageSeq, c.createdAt, (c.reason = 'beforeLoss') AS priority, " +
-                "l.characterId, l.chatId, " +
+        // Walk ordinary captures before beforeLoss captures, each by indexed (createdAt, seq)
+        // keyset ranges. The reason predicates match the partial indexes; no expression sort.
+        oldestUnpinnedOrdinary: db.prepare(
+            "SELECT c.seq, c.lineageSeq, c.createdAt, l.characterId, l.chatId, " +
                 "(SELECT MAX(n.seq) FROM historyCaptures n WHERE n.lineageSeq = c.lineageSeq) AS newestSeq " +
                 "FROM historyCaptures c JOIN historyChats l ON l.seq = c.lineageSeq " +
-                "WHERE c.pinned = 0 AND ((c.reason = 'beforeLoss'), c.createdAt, c.seq) > (?, ?, ?) " +
-                "ORDER BY (c.reason = 'beforeLoss'), c.createdAt, c.seq LIMIT ?",
+                "WHERE c.pinned = 0 AND c.reason != 'beforeLoss' AND (c.createdAt, c.seq) > (?, ?) " +
+                "ORDER BY c.createdAt, c.seq LIMIT ?",
+        ),
+        oldestUnpinnedBeforeLoss: db.prepare(
+            "SELECT c.seq, c.lineageSeq, c.createdAt, l.characterId, l.chatId, " +
+                "(SELECT MAX(n.seq) FROM historyCaptures n WHERE n.lineageSeq = c.lineageSeq) AS newestSeq " +
+                "FROM historyCaptures c JOIN historyChats l ON l.seq = c.lineageSeq " +
+                "WHERE c.pinned = 0 AND c.reason = 'beforeLoss' AND (c.createdAt, c.seq) > (?, ?) " +
+                "ORDER BY c.createdAt, c.seq LIMIT ?",
         ),
         emptyOrphans: db.prepare(
             "SELECT l.seq FROM historyChats l WHERE l.orphanedAt IS NOT NULL AND " +
@@ -1067,19 +1084,20 @@ export function createChatHistoryStore(options: {
         opened.exec(
             `PRAGMA journal_mode = WAL; PRAGMA journal_size_limit = 67108864; PRAGMA synchronous = FULL; PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}; PRAGMA foreign_keys = ON;`,
         );
-        if (fresh) {
-            opened.exec("BEGIN IMMEDIATE");
-            try {
+        opened.exec("BEGIN IMMEDIATE");
+        try {
+            if (fresh) {
                 opened.exec(HISTORY_TABLES_SQL);
                 opened.prepare("INSERT INTO historyMeta (key, value) VALUES (?, '0')").run(COUNTED_BYTES_KEY);
                 opened.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-                opened.exec("COMMIT");
-            } catch (error) {
-                try {
-                    opened.exec("ROLLBACK");
-                } catch {}
-                throw error;
             }
+            opened.exec(HISTORY_RETENTION_INDEXES_SQL);
+            opened.exec("COMMIT");
+        } catch (error) {
+            try {
+                opened.exec("ROLLBACK");
+            } catch {}
+            throw error;
         }
         statements = prepareHistory(opened);
         const s = statements;
@@ -2019,28 +2037,31 @@ export function createChatHistoryStore(options: {
                     let remaining = countedBytes(s);
                     let overCap = false;
                     if (cap !== null && remaining > cap) {
-                        let after: [number, number, number] = [-1, Number.MIN_SAFE_INTEGER, 0];
+                        const groups = [s.oldestUnpinnedOrdinary, s.oldestUnpinnedBeforeLoss];
+                        let group = 0;
+                        let after: [number, number] = [Number.MIN_SAFE_INTEGER, 0];
                         while (remaining > cap) {
                             // Pin/capture writes from other connections cannot move selection or
                             // shared-page refcounts between this bounded read and its deletion.
                             const removed = write(() => {
                                 remaining = countedBytes(s);
                                 if (remaining <= cap) return null;
-                                const batch = s.oldestUnpinned.all(...after, TRIM_BATCH) as {
+                                const batch = groups[group].all(...after, TRIM_BATCH) as {
                                     seq: number;
                                     lineageSeq: number;
-                                    priority: number;
                                     createdAt: number;
                                     characterId: string;
                                     chatId: string;
                                     newestSeq: number;
                                 }[];
                                 if (!batch.length) {
-                                    overCap = true;
+                                    group += 1;
+                                    after = [Number.MIN_SAFE_INTEGER, 0];
+                                    overCap = group === groups.length;
                                     return null;
                                 }
                                 const last = batch[batch.length - 1];
-                                after = [last.priority, last.createdAt, last.seq];
+                                after = [last.createdAt, last.seq];
                                 const eligible = batch.filter(
                                     (row) =>
                                         !protectedSeqs.has(row.seq) &&

@@ -73,8 +73,8 @@ function edit(store: ResourceStore, note: string) {
     });
 }
 
-function capture(history: ChatHistoryStore, chatId = "k") {
-    const result = history.examine("c", chatId, "timed");
+function capture(history: ChatHistoryStore, chatId = "k", reason: "timed" | "beforeLoss" = "timed") {
+    const result = history.examine("c", chatId, reason);
     if (result.outcome !== "captured") throw new Error(`Expected a capture, got ${result.outcome}`);
     return result.capture.id;
 }
@@ -101,6 +101,74 @@ function freePages(file: string) {
 }
 
 describe("chat history retention", () => {
+    it("installs retention indexes on fresh and pre-index files and selects candidates by indexed ranges", () => {
+        const { history, file, openHistory } = fixture();
+        const indexes = ["historyCaptures_retention_ordinary", "historyCaptures_retention_beforeLoss"];
+        for (const state of ["fresh", "pre-index"]) {
+            const db = new DatabaseSync(file);
+            try {
+                for (const index of indexes) {
+                    expect(
+                        db.prepare("SELECT type, tbl_name FROM sqlite_schema WHERE name = ?").get(index),
+                        `${state}: ${index}`,
+                    ).toEqual({ type: "index", tbl_name: "historyCaptures" });
+                    expect(
+                        db
+                            .prepare(`PRAGMA index_info(${index})`)
+                            .all()
+                            .map((row) => row.name),
+                    ).toEqual(["createdAt", "seq"]);
+                    expect(db.prepare("PRAGMA index_list(historyCaptures)").all()).toContainEqual(
+                        expect.objectContaining({ name: index, partial: 1 }),
+                    );
+                }
+                expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+                if (state === "fresh") {
+                    for (const index of indexes) db.exec(`DROP INDEX ${index}`);
+                }
+            } finally {
+                db.close();
+            }
+            if (state === "pre-index") break;
+            history.close();
+
+            // Observe the SQL handed to SQLite so reverting to the expression sort fails this check too.
+            const candidates: string[] = [];
+            const prepare = DatabaseSync.prototype.prepare;
+            const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+                this: DatabaseSync,
+                sql: string,
+            ) {
+                if (/FROM historyCaptures c\b/.test(sql) && /WHERE c\.pinned = 0\b/.test(sql) && /LIMIT/.test(sql)) {
+                    candidates.push(sql);
+                }
+                return prepare.call(this, sql);
+            });
+            try {
+                expect(openHistory().status()).toMatchObject({ outcome: "ok" });
+            } finally {
+                spy.mockRestore();
+            }
+            const check = new DatabaseSync(file, { readOnly: true });
+            try {
+                expect(candidates.length).toBeGreaterThan(0);
+                const plans = candidates.map((sql) =>
+                    check
+                        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+                        .all(...Array.from(sql.matchAll(/\?/g), () => 0))
+                        .map((row) => row.detail)
+                        .join("\n"),
+                );
+                for (const plan of plans) expect(plan).not.toMatch(/TEMP B-TREE/i);
+                for (const index of indexes) {
+                    expect(plans.join("\n")).toContain(`SEARCH c USING INDEX ${index} (createdAt>?`);
+                }
+            } finally {
+                check.close();
+            }
+        }
+    });
+
     it("ages out old captures but keeps the newest capture of a living chat", () => {
         const { store, history, clock } = fixture();
         seed(store);
@@ -221,6 +289,68 @@ describe("chat history retention", () => {
         expect(captureIds(history)).toEqual([active, pinned]);
         expect(history.read(trashed)).toMatchObject({ outcome: "ok" });
         expect(history.status()).toMatchObject({ outcome: "ok", captures: 3, overCap: true });
+    });
+
+    it("crosses candidate batches and both priority groups, stopping at the shortest prefix before reporting protected overflow", () => {
+        const { store, history, clock } = fixture();
+        const notes = Array.from({ length: 257 }, (_, i) => `Ordinary ${String(i).padStart(3, "0")}`);
+        seed(store, chat(notes[0]), chat("Newest ordinary", "spare"));
+        capture(history); // The first capture belongs to the ordinary group too.
+        const newestOrdinary = capture(history, "spare");
+        for (const note of notes.slice(1)) {
+            edit(store, note);
+            capture(history);
+        }
+        edit(store, "Pinned ordinary");
+        const pinnedOrdinary = capture(history);
+        expect(history.pin(pinnedOrdinary, true)).toMatchObject({ outcome: "ok" });
+        edit(store, "Pinned before loss");
+        const pinnedLoss = capture(history, "k", "beforeLoss");
+        expect(history.pin(pinnedLoss, true)).toMatchObject({ outcome: "ok" });
+
+        // Before-loss captures are older than every ordinary capture. Insert the later date first
+        // so both createdAt ordering and the seq tie-break are observable after crossing groups.
+        clock.now -= 1;
+        edit(store, "Later loss");
+        const laterLoss = capture(history, "k", "beforeLoss");
+        clock.now -= 1;
+        edit(store, "Oldest loss");
+        capture(history, "k", "beforeLoss");
+        edit(store, "Tied loss");
+        const tiedLoss = capture(history, "k", "beforeLoss");
+        clock.now += 3;
+        edit(store, "Newest before loss");
+        const newestLoss = capture(history, "k", "beforeLoss");
+
+        // Every changed note owns one page; all other pages are still referenced by survivors.
+        const bytesFreed = [...notes, "Oldest loss"].reduce(
+            (sum, note) => sum + Buffer.byteLength(JSON.stringify(note)),
+            0,
+        );
+        const capBytes = countedBytes(history) - bytesFreed;
+        const liveChats = new Set([JSON.stringify(["c", "k"]), JSON.stringify(["c", "spare"])]);
+        expect(history.cleanup({ days: 365, maxMb: capBytes / mib, liveChats })).toMatchObject({
+            outcome: "ok",
+            aged: 0,
+            trimmed: 258,
+            bytesFreed,
+            overCap: false,
+        });
+        expect(captureIds(history)).toEqual([newestLoss, tiedLoss, laterLoss, pinnedLoss, pinnedOrdinary]);
+        expect(history.read(newestOrdinary)).toMatchObject({ outcome: "ok" });
+        expect(history.status()).toMatchObject({ outcome: "ok", captures: 6, countedBytes: capBytes, overCap: false });
+
+        // Ordinary candidates now consist only of a protected newest capture, but before-loss
+        // candidates still have two deletable rows. Overflow is true only after those are gone.
+        expect(history.cleanup({ days: 365, maxMb: 1 / mib, liveChats })).toMatchObject({
+            outcome: "ok",
+            aged: 0,
+            trimmed: 2,
+            overCap: true,
+        });
+        expect(captureIds(history)).toEqual([newestLoss, pinnedLoss, pinnedOrdinary]);
+        expect(history.read(newestOrdinary)).toMatchObject({ outcome: "ok" });
+        expect(history.status()).toMatchObject({ outcome: "ok", captures: 4, overCap: true });
     });
 
     it("accepts 200 pins and refuses to pin a 201st capture", () => {

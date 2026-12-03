@@ -143,12 +143,14 @@ evidence through `flagUnsupportedSections`, then commits through `store.memory.w
 
 ### The remove route
 
-`POST .../events/remove` `{ revision, ids }` deletes retracted events for good, the tab's `removeStructuredMemoryEvents`
-from [Timeline's Manage view](read.md#pages-timeline-and-threads). It follows the edit route's admission order and
-fence, and `removeRetractedEvents` in `server/src/prompt/memory/structured/reconcile.ts` builds the change set:
-[what a removal takes away](lifecycle.md#retraction-and-edits) is the lifecycle guide's. The route header owns the
-refusals, the count, and the adoption decline of a chat the removal empties, as [the clear route](#the-clear-route)
-declines.
+`POST .../events/remove` `{ revision, ids, orphans? }` deletes retracted events for good, the tab's
+`removeStructuredMemoryEvents` from [Timeline's Manage view](read.md#pages-timeline-and-threads). With `orphans: true`
+(the bulk orphan sweep; a boolean when present) the route skips each retracted event that still cites a stored message,
+or the greeting while the chat has one, checked against the server's transcript in the write's step. It follows the edit
+route's admission order and fence, and `removeRetractedEvents` in `server/src/prompt/memory/structured/reconcile.ts`
+builds the change set: [what a removal takes away](lifecycle.md#retraction-and-edits) is the lifecycle guide's. The
+route header owns the refusals, the count, and the adoption decline of a chat the removal empties, as
+[the clear route](#the-clear-route) declines.
 
 ### Held candidates
 
@@ -287,9 +289,11 @@ of the group: no walk reads them.
   stored JSON, unique `(chatSeq, id)`. Sections stay embedded in the page's row.
 - `seq` is storage order, not message order; an update keeps it, because upserts never use `INSERT OR REPLACE`. The four
   live record tables have a `(chatSeq, seq)` index (`MEMORY_ROUND_INDEXES_SQL`), made at open and outside the snapshot
-  layout, so a cursor round sorts nothing. Staged tables lack them. `createRecordSet` adds partial run indexes for
-  prompt pruning and writer status. The writer indexes' names end in a hash of the auxiliary kinds their predicate
-  excludes, and opening drops other `_writer_` indexes, so a new kind rebuilds them once.
+  layout, so a cursor round sorts nothing.
+- `createRecordSet` makes the same `<table>_chat_seq` index on the four staged tables at every open, existing stores
+  included, so staged `ORDER BY seq` reads sort nothing either. It adds partial run indexes for prompt pruning and
+  writer status. The writer indexes' names end in a hash of the auxiliary kinds their predicate excludes, and opening
+  drops other `_writer_` indexes, so a new kind rebuilds them once.
 - A native restore keeps the memory revisions and stored `data`. `walkMemorySnapshot` derives listed columns from the
   record, even if a source column differs. `createMemoryStagingSink` and `copyStagedMemory` preserve storage order while
   assigning fresh record sequences and mapping chats to their live incarnations.

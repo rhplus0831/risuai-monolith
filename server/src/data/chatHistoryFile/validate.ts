@@ -13,6 +13,7 @@ import {
     captureContentHash,
     validHistoryDependencies,
     type ChatHistoryFileReport,
+    HISTORY_RETENTION_INDEXES_SQL,
     HISTORY_TABLES_SQL,
     SCHEMA_VERSION,
 } from "../chatHistoryStore.ts";
@@ -28,8 +29,9 @@ import { ResourceValidationError, serialize } from "../resourceStore.ts";
  * whole file with a `ChatHistoryFileRefusal` naming the first row that failed:
  *
  * - The file: `integrity_check`, UTF-8, `user_version` equal to the store's, and exactly the store's
- *   objects (no other table, index, view, or trigger), each table with the store's columns (hidden and
- *   generated ones included), strictness, indexes and their columns, and foreign keys.
+ *   base objects plus none, either, or both optional retention indexes with their exact stored SQL
+ *   and columns (no other table, index, view, or trigger), each table with the store's columns (hidden
+ *   and generated ones included), strictness, indexes and their columns, and foreign keys.
  * - Pages: each text's SHA-256 is its hash and its UTF-8 length its `bytes`.
  * - Lineages: positive safe-integer seqs, resource ids for the chat, one lineage per chat, string names,
  *   and `orphanedAt` null or a safe integer. The examined key is not checked: the import clears it.
@@ -137,14 +139,37 @@ function* rowsOf(source: DatabaseSync, sql: string, table: string): Generator<[R
 /**
  * Everything of `db`'s layout that SQLite reports: its objects, and for each table its strictness,
  * columns (`table_xinfo`, so hidden and generated ones too), indexes with their columns, and foreign
- * keys, as one comparable text. Only tables named in `objects` are asked about.
+ * keys, as one comparable text. Only tables named in `objects` are asked about. Optional retention
+ * indexes are omitted only when their object type, table, stored SQL and index_xinfo match exactly.
  */
-function layoutOf(db: DatabaseSync): string {
-    const objects = db
-        .prepare("SELECT type, name, tbl_name AS tableName FROM sqlite_schema ORDER BY type, name")
-        .all() as { type: string; name: string; tableName: string }[];
+function layoutOf(db: DatabaseSync, optionalIndexes: ReadonlyMap<string, { sql: string; columns: string }>): string {
     const pragma = (name: string, argument: string) =>
         db.prepare(`PRAGMA main.${name}("${argument.replaceAll('"', '""')}")`).all();
+    const omittedIndexes = new Set<string>();
+    const objects = (
+        db.prepare("SELECT type, name, tbl_name AS tableName, sql FROM sqlite_schema ORDER BY type, name").all() as {
+            type: string;
+            name: string;
+            tableName: string;
+            sql: string | null;
+        }[]
+    )
+        .filter(({ type, name, tableName, sql }) => {
+            const expected = optionalIndexes.get(name);
+            if (
+                type === "index" &&
+                tableName === "historyCaptures" &&
+                expected &&
+                sql === expected.sql &&
+                JSON.stringify(pragma("index_xinfo", name)) === expected.columns
+            ) {
+                omittedIndexes.add(name);
+                return false;
+            }
+            return true;
+        })
+        // Other objects keep the layout-only comparison; older files may spell their SQL differently.
+        .map(({ type, name, tableName }) => ({ type, name, tableName }));
     const tables = objects
         .filter((object) => object.type === "table")
         .map(({ name }) => ({
@@ -152,6 +177,7 @@ function layoutOf(db: DatabaseSync): string {
             list: pragma("table_list", name),
             columns: pragma("table_xinfo", name),
             indexes: (pragma("index_list", name) as { name: string; unique: number; origin: string; partial: number }[])
+                .filter((index) => name !== "historyCaptures" || !omittedIndexes.has(index.name))
                 .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
                 // Not the list's `seq`: it follows creation order, which a file need not share.
                 .map(({ name: index, unique, origin, partial }) => ({
@@ -163,15 +189,28 @@ function layoutOf(db: DatabaseSync): string {
     return JSON.stringify({ objects, tables });
 }
 
-let expectedLayout: string | null = null;
+type StoreLayout = { base: string; optionalIndexes: ReadonlyMap<string, { sql: string; columns: string }> };
+let expectedLayout: StoreLayout | null = null;
 
 /** The layout a store of this version creates, read once from an in-memory database. */
-function storeLayout(): string {
+function storeLayout(): StoreLayout {
     if (expectedLayout === null) {
         const reference = new DatabaseSync(":memory:");
         try {
             reference.exec(HISTORY_TABLES_SQL);
-            expectedLayout = layoutOf(reference);
+            const base = layoutOf(reference, new Map());
+            reference.exec(HISTORY_RETENTION_INDEXES_SQL);
+            const optionalIndexes = new Map<string, { sql: string; columns: string }>();
+            for (const name of ["historyCaptures_retention_ordinary", "historyCaptures_retention_beforeLoss"]) {
+                const { sql } = reference
+                    .prepare("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?")
+                    .get(name) as {
+                    sql: string;
+                };
+                const columns = JSON.stringify(reference.prepare(`PRAGMA main.index_xinfo("${name}")`).all());
+                optionalIndexes.set(name, { sql, columns });
+            }
+            expectedLayout = { base, optionalIndexes };
         } finally {
             reference.close();
         }
@@ -194,7 +233,8 @@ function checkFile(source: DatabaseSync): void {
         if (version !== SCHEMA_VERSION) {
             throw new ChatHistoryFileRefusal(`Unsupported chat history version ${version}`);
         }
-        if (layoutOf(source) !== storeLayout()) {
+        const expected = storeLayout();
+        if (layoutOf(source, expected.optionalIndexes) !== expected.base) {
             throw new ChatHistoryFileRefusal("The chat history file's tables are not this server's");
         }
     } catch (error) {

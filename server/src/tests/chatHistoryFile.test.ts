@@ -221,6 +221,35 @@ it("exports a consistent compact file across a capture write and imports readabl
     expect(history.chatKeys()).toMatchObject({ chats: [{ lineage: "same" }, { lineage: "same" }] });
 });
 
+it.each([
+    { name: "both retention indexes", drop: [] },
+    { name: "neither retention index", drop: ["ordinary", "beforeLoss"] },
+    { name: "only the ordinary retention index", drop: ["beforeLoss"] },
+])("imports a version-1 history file with $name", async ({ drop }) => {
+    const client = await start();
+    await seed(client);
+    const file = await exported(client);
+    withDb(file, (db) => {
+        expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+        expect(
+            db
+                .prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'historyCaptures_retention_%' ORDER BY name")
+                .all(),
+        ).toEqual([{ name: "historyCaptures_retention_beforeLoss" }, { name: "historyCaptures_retention_ordinary" }]);
+        for (const suffix of drop) db.exec(`DROP INDEX historyCaptures_retention_${suffix}`);
+    });
+    const before = snapshot(client);
+    expect(client.context.chatHistory.delete({ scope: "all" })).toMatchObject({ outcome: "ok", captures: 2 });
+
+    const response = await upload(client, file);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ lineages: 2, captures: 2, countedBytes: before.countedBytes });
+    const after = snapshot(client);
+    expect(after.lists).toEqual(before.lists);
+    expect(after.reads).toEqual(before.reads);
+    expect(after.countedBytes).toBe(before.countedBytes);
+});
+
 it("keeps an imported pin through cleanup after its lineage keys are cleared and the chat is absent", async () => {
     const source = await start();
     await seed(source);
@@ -365,6 +394,23 @@ function rehashCapture(db: DatabaseSync, row: CaptureRow, pages: string[]) {
 const corruptions: { name: string; tamper: (db: DatabaseSync) => void; memory?: Parameters<typeof seed>[2] }[] = [
     { name: "an unsupported version", tamper: (db) => db.exec("PRAGMA user_version = 999") },
     { name: "a missing column", tamper: (db) => db.exec("ALTER TABLE historyChats DROP COLUMN keyEpoch") },
+    {
+        name: "a retention index with an altered predicate",
+        tamper: (db) =>
+            db.exec(`
+            DROP INDEX historyCaptures_retention_ordinary;
+            CREATE INDEX historyCaptures_retention_ordinary ON historyCaptures (createdAt, seq)
+                WHERE pinned = 1 AND reason != 'beforeLoss';
+        `),
+    },
+    {
+        name: "an extra trigger sharing an optional retention index's name",
+        tamper: (db) =>
+            db.exec(`
+            CREATE TRIGGER historyCaptures_retention_beforeLoss AFTER INSERT ON historyCaptures
+                BEGIN SELECT 1; END;
+        `),
+    },
     {
         name: "page text that does not match its hash",
         tamper: (db) =>
