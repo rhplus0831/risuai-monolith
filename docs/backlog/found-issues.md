@@ -39,7 +39,7 @@ Sources the entries name (drop a line when no entry names it any more):
 - [Diagnostics](#diagnostics): 2
 - [Models and tools](#models-and-tools): 6
 - [Plugins](#plugins): 2
-- [Scripts and triggers](#scripts-and-triggers): 1
+- [Scripts and triggers](#scripts-and-triggers): 2
 - [Server backups](#server-backups): 2
 - [Structured Memory](#structured-memory): 3
 - [Sync and live updates](#sync-and-live-updates): 1
@@ -303,6 +303,24 @@ is lost every time, with no other writer at fault and only a server console line
 **Suggested handling:** compare messages only (or leave out `scriptstate` and `note`) in the `setFullChat` freshness
 check, or advance the read view's `stored` and `revision` when the job's own metadata queue and flush land. Add a
 `luaBindingsFences.test.ts` case for `setChatVar` followed by `setFullChat`.
+
+### The server transform cache under-counts the memory it retains
+
+`server/src/prompt/transformCache.ts` `sizeOf` (`:122-130`) charges an entry's text, confirmation key and guard JSON as
+UTF-8 bytes and its emotions by string `.length`, plus a flat 512 bytes. It leaves out the stable key and the variant
+map key (`JSON.stringify([stableKey, guardDigest])`, `:204`) and the per-emotion object overhead, and a non-ASCII text
+that is 100 KB in UTF-8 can take about 200 KB as a V8 string. So the 16 MiB bound (512 entries, 512 KiB per entry,
+`:22`) under-counts the retained heap. Read, not measured. The tests in `server/src/tests/transformService.test.ts`
+pin today's accounting (the "transform cache" byte tests assume one byte per ASCII character and a key-independent
+overhead, and "answers an evicted knownKey in full" fills exactly 512 entries).
+
+**Why it matters:** the tab now persists confirmed `knownKey`s across reloads, and a `same` answer needs the server
+entry to still be retained; switching among many chats (about 17 chats of 30 visible messages fill 512 entries) evicts
+entries and brings back full downloads, while the byte bound does not reflect real memory.
+
+**Suggested handling:** charge strings at two bytes per UTF-16 unit, include both keys and a per-entry object
+overhead, then weigh raising the defaults (for example 2,048 entries, 32 to 48 MiB, 1 MiB per entry) against a
+measurement of multi-chat switching; update those tests in the same change.
 
 ## Server backups
 
