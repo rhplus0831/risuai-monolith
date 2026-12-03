@@ -36,8 +36,9 @@ Sources the entries name (drop a line when no entry names it any more):
 ## Contents
 
 - [Assets](#assets): 2
+- [Chat history](#chat-history): 1
 - [Diagnostics](#diagnostics): 1
-- [Models and tools](#models-and-tools): 6
+- [Models and tools](#models-and-tools): 8
 - [Plugins](#plugins): 2
 - [Scripts and triggers](#scripts-and-triggers): 2
 - [Server backups](#server-backups): 2
@@ -91,6 +92,21 @@ other paths (`getDirectAssetSrc`, `getInlayObjectUrl`, `parser.svelte.ts:1005-10
 
 **Suggested handling:** keep an oversize plain read alive (pinned outside the LRU, or until the element releases it),
 or confirm the trade-off and record it as a Limitation in the assets guide.
+
+## Chat history
+
+### Chat History exports carry the optional retention indexes, so an older server refuses them
+
+The history store creates `historyCaptures_retention_ordinary` and `historyCaptures_retention_beforeLoss` at every open
+(`HISTORY_RETENTION_INDEXES_SQL` in `server/src/data/chatHistoryStore.ts`), and the export's compact copy (`VACUUM INTO`
+in the history file worker, see `server/src/routes/chatHistory.ts:146`) keeps them. This server's validator accepts a
+file with or without them (`server/src/data/chatHistoryFile/validate.ts` `layoutOf`), but a server from before these
+indexes compares the layout exactly and refuses the file. Read, not run against an older server.
+
+**Why it matters:** after rolling the server back, a history export made on the newer server cannot be imported.
+
+**Suggested handling:** if downgrade compatibility matters, drop the two optional indexes from the staged export copy
+in the worker before streaming it; the importing server recreates them on open.
 
 ## Diagnostics
 
@@ -210,6 +226,32 @@ forms at once, which makes that leftover batch larger. Read only.
 counts.
 
 **Suggested handling:** thread the job signal into `count` and drop queued, not yet dispatched entries on abort.
+
+### A custom embedding URL with a query gets `/embeddings` appended into the query
+
+`resolveCustomEmbeddingUrl` (`server/src/prompt/embeddings.ts:415-419`) appends `embeddings` to the raw URL text through
+`appendLastPath` (`:144-149`) unless the text ends with `/embeddings`. A URL such as `https://host/v1?model=A` (or
+`.../v1/embeddings?model=A`) is therefore requested as `...?model=A/embeddings`, and with a fragment or a trailing
+credential parameter the suffix lands there instead. The `endpoint-v2` cache key hashes the same effective URL, so the
+cache stays consistent with what is sent. Read, not run against a server.
+
+**Why it matters:** a custom embedding server configured with a query string receives a corrupted last query value and
+may reject the request or pick the wrong model.
+
+**Suggested handling:** append to `URL.pathname` and keep `search` and `hash`.
+
+### The tab keeps a server fallback token count after Google recovers
+
+`src/ts/tokenizer.ts` caches every successful scalar `/api/tokens/count` answer while `useTokenizerCaching` is on
+(`:152-153` for batched counts, `:209-213` for reads), including one the server computed with the local
+`gemmaSentencePiece` fallback after a non-200 Google `countTokens` answer. The server no longer caches that fallback
+(`server/src/prompt/tokens.ts`, Google bypasses the local caches), but a count the tab already holds does not recover
+until the tab cache drops it. Read, not run.
+
+**Why it matters:** low impact: a displayed token count can stay on the fallback estimate after the Google endpoint is
+back.
+
+**Suggested handling:** have the count answer say it was a fallback, and skip the tab cache for such answers.
 
 ## Plugins
 
