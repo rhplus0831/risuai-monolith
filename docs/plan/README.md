@@ -6,9 +6,9 @@ their last commit and path, and the [backlog](../README.md) holds what they left
 
 - [Transform Cache Stability and Compression](transform-cache-stability.md): compress `/api/transform` and
   `/api/transform/continue` JSON responses via `compressedJson`, eliminate spurious cache-key invalidation
-  across reloads, unrelated UI/resource edits, viewport changes, and new turns via deterministic handler/source
-  inputs, narrowed display projections, and runtime read-set guards, speed up cache misses with a compiled
-  `RegExp` cache, and optionally persist client `transformResults` in IndexedDB.
+  across reloads, unrelated UI/resource edits, viewport changes, and new turns via a deterministic plugin handler
+  fingerprint, key inputs scoped to the chat's selected records, and runtime read-set guards, speed up cache misses
+  with a compiled `RegExp` cache, and optionally persist client `transformResults` in IndexedDB. Landed: 1.
 
 When a plan is completed or retired, remove its file and active link and record it
 in the archive, following the archive's procedure for the plan's open items. Use `None`
