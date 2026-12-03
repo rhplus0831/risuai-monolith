@@ -156,8 +156,8 @@ import { authFetch, ensureAuth } from "../storage/serverAuth";
  * `memoryTestResultView` a test run's `done.result` into what the settings page shows of it.
  *
  * The memory panel's data is here too. `joinMemoryCoverage` and `memoryTimelineRows` join the held
- * messages with the record facts the coverage route answers, because the tab holds the chat's whole
- * message list and a route has no job scope. `reconcileMemoryCoverage` brings those facts up to the held
+ * messages with the record facts the coverage route answers, after `memoryTranscriptGate` establishes
+ * the whole message list. `reconcileMemoryCoverage` brings those facts up to the held
  * messages first, with the same rule a send uses, so an edit shows at once and with no request.
  * `readStructuredMemoryStory` collects stored summaries at one revision for Timeline's Read view,
  * normalizing their display fields before the tab joins them by id with its coverage rows. Stored
@@ -1289,12 +1289,14 @@ export function pruneStructuredMemoryTrash(
  * Removes the retracted events `ids` name for good, named against the memory read at `revision`; at most
  * `MEMORY_REMOVE_EVENTS_MAX` a request. The answer's revision is what the next request names, and
  * `removed` counts only the events that were still stored. The caller asks first and shows the notice for
- * a refusal; an event that is not retracted refuses the whole request with a 400's text.
+ * a refusal; an event that is not retracted refuses the whole request with a 400's text. With `orphans`,
+ * the server skips events still citing messages or a greeting in its authoritative transcript.
  */
 export function removeStructuredMemoryEvents(
     ref: ChatRef,
     revision: string,
     ids: readonly string[],
+    orphans?: boolean,
 ): Promise<StructuredMemoryResult<StructuredMemoryRemoveEventsAnswer>> {
     return readAnswer(
         `${chatPath(ref)}/events/remove`,
@@ -1305,7 +1307,7 @@ export function removeStructuredMemoryEvents(
             method: "POST",
             deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS,
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ revision, ids }),
+            body: JSON.stringify({ revision, ids, ...(orphans === undefined ? {} : { orphans }) }),
         },
     );
 }
@@ -2393,6 +2395,7 @@ export function takeMemoryPanelTarget(ref: ChatRef | null): MemoryPanelTarget | 
  */
 export type MemoryPanelTabProps = {
     chatRef: ChatRef;
+    transcriptComplete: boolean;
     readOnly: boolean;
     refresh: number;
     /** Shares contents after a tab's accepted read or edit, without another request. */
@@ -2405,6 +2408,97 @@ export type MemoryPanelTabProps = {
     /** The panel's priced, confirmed rebuild press. */
     rebuild?: () => void | Promise<void>;
 };
+
+/**
+ * Holds a modal's chat pin and hydrates its whole transcript and metadata. A resolved load alone is
+ * not proof of completeness: paging can replace the held transcript even while it is pinned.
+ * Failed or incomplete attempts wait for a retry, a new identity, or a fresh loss of completeness.
+ * Create this in a component context so its effects and pin end with the modal. The caller supplies
+ * the chat store so this module's pure adapters can also be used without browser state.
+ */
+export function memoryTranscriptGate(
+    getRef: () => ChatRef | null,
+    {
+        chatInstallVersion,
+        chatOwnerToken,
+        chatWindow,
+        ensureFullChatLoaded,
+        findChat,
+        pinChat,
+    }: Pick<
+        typeof import("../storage/chatStore.svelte"),
+        "chatInstallVersion" | "chatOwnerToken" | "chatWindow" | "ensureFullChatLoaded" | "findChat" | "pinChat"
+    >,
+) {
+    const incompleteDetail = "The complete chat is waiting for local writes to settle";
+    const ref = $derived(getRef());
+    const identity = $derived.by(() => {
+        if (!ref) return null;
+        chatInstallVersion(ref);
+        return JSON.stringify([ref.chaId, ref.chatId, chatOwnerToken(ref.chaId)]);
+    });
+    const complete = $derived(ref !== null && findChat(ref) !== undefined && chatWindow(ref) === undefined);
+    let failure = $state<{ identity: string; message: string } | null>(null);
+    let retries = $state(0);
+
+    $effect(() => {
+        const atIdentity = identity;
+        const heldRef = untrack(() => ref);
+        if (!heldRef || !atIdentity) return;
+        const owner = chatOwnerToken(heldRef.chaId);
+        const release = pinChat(heldRef);
+        let active = true;
+        let attempted = false;
+        let attempt = 0;
+        let lastRetry = untrack(() => retries);
+        const current = () => active && identity === atIdentity && chatOwnerToken(heldRef.chaId) === owner;
+
+        $effect(() => {
+            const full = complete;
+            const retry = retries;
+            untrack(() => {
+                if (full || retry !== lastRetry) {
+                    attempted = false;
+                    attempt++;
+                    failure = null;
+                }
+                lastRetry = retry;
+                if (full || attempted) return;
+                attempted = true;
+                failure = null;
+                const request = ++attempt;
+                const settled = (error?: unknown) => {
+                    if (!current() || request !== attempt || complete) return;
+                    failure = {
+                        identity: atIdentity,
+                        message:
+                            error === undefined
+                                ? incompleteDetail
+                                : error instanceof Error
+                                  ? error.message
+                                  : String(error),
+                    };
+                };
+                void ensureFullChatLoaded(heldRef).then(() => settled(), settled);
+            });
+        });
+        return () => {
+            active = false;
+            release();
+        };
+    });
+    return {
+        get complete() {
+            return complete;
+        },
+        get failure() {
+            return !complete && failure?.identity === identity ? failure.message : null;
+        },
+        retry() {
+            retries++;
+        },
+    };
+}
 
 /** What the memory panel says of a stored message. */
 export const MEMORY_COVERAGE_STATES = ["covered", "pending", "failed", "skipped", "excluded", "stale"] as const;

@@ -136,6 +136,7 @@
 
     let {
         chatRef,
+        transcriptComplete,
         readOnly,
         refresh,
         focus,
@@ -342,11 +343,13 @@
     let historyList = $state<HTMLElement>();
 
     const heldChat = $derived(findChat(chatRef));
-    const messages = $derived(heldChat?.message ?? []);
+    const messages = $derived(transcriptComplete ? (heldChat?.message ?? []) : []);
     const greeting = $derived(memoryPanelGreeting(findCharacter(chatRef.chaId), heldChat));
     const hashOf = memoryMessageHasher();
     const reconciledCoverage = $derived(
-        coverage && heldChat ? reconcileMemoryCoverage(coverage, messages, hashOf, greeting?.source ?? null) : coverage,
+        transcriptComplete && coverage && heldChat
+            ? reconcileMemoryCoverage(coverage, messages, hashOf, greeting?.source ?? null)
+            : coverage,
     );
     const coverageEvents = $derived(new Map(reconciledCoverage?.events.map((event) => [event.id, event])));
     const greetingEvents = (section: MemorySection) =>
@@ -355,7 +358,9 @@
             return event && storedMemoryGreeting(event.greeting) ? [event] : [];
         });
     const usedPages = $derived(memoryItemsUsed(messages, "page"));
-    const usedSlots = $derived(selectedId === null ? undefined : memoryPageSlotsUsed(messages, selectedId));
+    const usedSlots = $derived(
+        !transcriptComplete || selectedId === null ? undefined : memoryPageSlotsUsed(messages, selectedId),
+    );
     const messageIndexes = $derived(memoryMessageIndexes(messages));
     const eventTitles = $derived(new Map<string, string>(contents?.events.map(({ id, title }) => [id, title])));
     const pageTitles = $derived(new Map<string, string>(contents?.pages.map(({ id, title }) => [id, title])));
@@ -1605,10 +1610,10 @@
     {#each greetingEvents(section) as event (event.id)}
         <GreetingCitation
             {event}
-            current={heldChat ? (greeting?.source ?? null) : undefined}
+            current={transcriptComplete && heldChat ? (greeting?.source ?? null) : undefined}
             {chatRef}
             revision={coverage!.revision}
-            readOnly={controlsOff}
+            readOnly={controlsOff || !transcriptComplete}
             {jump}
             {rebuild}
             refreshed={refreshGreeting}
@@ -1751,7 +1756,11 @@
                 {#each section.sources as { messageId }}
                     {@const index = messageIndexes.get(messageId)}
                     <MemoryLinkButton
-                        label={index === undefined ? text.messageGone : `#${index}`}
+                        label={!transcriptComplete
+                            ? language.serverJob.chatLoading
+                            : index === undefined
+                              ? text.messageGone
+                              : `#${index}`}
                         disabled={index === undefined}
                         onclick={() => jump(messageId)}
                         data-memory-source={messageId}

@@ -111,7 +111,7 @@
      * choices hold their own request guard and use the same revisioned repair route.
      */
 
-    let { chatRef, readOnly, refresh, focus, open, jump, rebuild }: MemoryPanelTabProps = $props();
+    let { chatRef, transcriptComplete, readOnly, refresh, focus, open, jump, rebuild }: MemoryPanelTabProps = $props();
 
     /** The rows a list renders at once; a long chat stays cheap behind "show more". */
     const ROWS_AT_ONCE = 200;
@@ -222,16 +222,18 @@
     let timeline = $state<HTMLElement>();
 
     const heldChat = $derived(findChat(chatRef));
-    const messages = $derived(heldChat?.message ?? []);
+    const messages = $derived(transcriptComplete ? (heldChat?.message ?? []) : []);
     const owner = $derived(characterList().find((entry) => entry?.chaId === chatRef.chaId));
     const greeting = $derived(memoryPanelGreeting(owner, heldChat));
     const memoryOn = $derived(chatMemoryEnabled(chatEntry(chatRef), owner, chatMemorySettings()));
     const chapterControlsOff = $derived(readOnly || chapterAction);
     const greetingAvailable = $derived(greeting?.source != null);
     const hashOf = memoryMessageHasher();
-    // With no chat held there is nothing to compare, which says nothing of its events.
+    // Only a complete transcript can establish missing or changed citations.
     const reconciled = $derived(
-        facts && heldChat ? reconcileMemoryCoverage(facts, messages, hashOf, greeting?.source ?? null) : facts,
+        transcriptComplete && facts && heldChat
+            ? reconcileMemoryCoverage(facts, messages, hashOf, greeting?.source ?? null)
+            : facts,
     );
     // A nonblank reply can grow without changing its contribution to turn age.
     function turnEligibility(message: (typeof messages)[number]) {
@@ -260,9 +262,10 @@
     const retractedEvents = $derived(rows.flatMap(({ event }) => (event.status === "retracted" ? [event] : [])));
     /**
      * Whether something `event` cites is still in the chat, so removing it hands that back to the writer:
-     * a held message, or the greeting while the chat has one. With no chat held nothing can be ruled out.
+     * a held message, or the greeting while the chat has one. An incomplete transcript rules nothing out.
      */
     const citesHeld = (event: StructuredMemoryCoverageEvent) =>
+        !transcriptComplete ||
         !heldChat ||
         event.messageIds.some((id) => messageIndexes.has(id)) ||
         (greetingAvailable && storedMemoryGreeting(event.greeting) !== null);
@@ -735,6 +738,7 @@
 
     /** The old event stays until the new one commits, so a press that failed can simply be pressed again. */
     function rerecord(event: StructuredMemoryCoverageEvent) {
+        if (!transcriptComplete) return;
         return repairing(async () => {
             const ref = chatRef;
             const target = memoryRerecordTarget(event.sources, messages, event.greeting, greetingAvailable);
@@ -742,7 +746,11 @@
             if (target === null || !owner) {
                 return;
             }
-            if (event.rerecord || (await sendRepair({ kind: "event", eventId: event.id, repair: "rerecord" }))) {
+            if (
+                (event.rerecord || (await sendRepair({ kind: "event", eventId: event.id, repair: "rerecord" }))) &&
+                transcriptComplete &&
+                sameChat(ref)
+            ) {
                 await pressMemoryRecord(owner, ref, "messageId" in target ? target.messageId : undefined);
             }
         });
@@ -762,7 +770,7 @@
      * Removes retracted events for good, a request's worth at a time, each naming the revision the last
      * answered. The facts are read again either way, and the open row closes when its event went.
      */
-    async function sendRemove(ids: readonly string[], ref: ChatRef) {
+    async function sendRemove(ids: readonly string[], ref: ChatRef, orphans?: boolean) {
         let revision = facts?.revision;
         let removed = 0;
         let refused = false;
@@ -771,6 +779,7 @@
                 ref,
                 revision,
                 ids.slice(start, start + MEMORY_REMOVE_EVENTS_MAX),
+                orphans,
             );
             if (result.outcome !== "ok") {
                 refused = true;
@@ -806,27 +815,30 @@
 
     /** Only the retracted events nothing in the chat stands behind: removing them changes no recording. */
     function removeOrphaned() {
+        if (!transcriptComplete) return;
         const ref = chatRef;
         return repairing(async () => {
             // The bulk removal covers the chat, so finish reading coverage before counting its candidates.
-            while (coverageNext !== null && mounted && sameChat(ref) && !readOnly) {
+            while (coverageNext !== null && mounted && sameChat(ref) && !readOnly && transcriptComplete) {
                 if ((await readOlder()) !== "ok") return;
             }
-            if (!mounted || !sameChat(ref) || readOnly) return;
+            if (!mounted || !sameChat(ref) || readOnly || !transcriptComplete) return;
             const ids = orphanedRetracted.map(({ id }) => id);
             if (
                 ids.length > 0 &&
                 (await alertConfirm(repairText.removeOrphansConfirm(ids.length))) &&
                 sameChat(ref) &&
-                !readOnly
+                !readOnly &&
+                transcriptComplete
             ) {
-                await sendRemove(ids, ref);
+                await sendRemove(ids, ref, true);
             }
         });
     }
 
     /** Names the state the person is looking at, so the server keeps only that. */
     function keep({ id, sources }: StructuredMemoryCoverageEvent) {
+        if (!transcriptComplete) return;
         return repairing(async () => {
             const state = memoryAnchorState(sources, messages, hashOf);
             await sendRepair({ kind: "event", eventId: id, repair: "keep", state });
@@ -1043,10 +1055,10 @@
                     {:else}
                         <GreetingCitation
                             {event}
-                            current={heldChat ? (greeting?.source ?? null) : undefined}
+                            current={transcriptComplete && heldChat ? (greeting?.source ?? null) : undefined}
                             {chatRef}
                             revision={facts.revision}
-                            readOnly={controlsOff}
+                            readOnly={controlsOff || !transcriptComplete}
                             {jump}
                             {rebuild}
                             refreshed={refreshAfterEdit}
@@ -1056,7 +1068,11 @@
                 {#each event.messageIds as id}
                     {@const index = messageIndexes.get(id)}
                     <MemoryLinkButton
-                        label={index === undefined ? pagesText.messageGone : `#${index}`}
+                        label={!transcriptComplete
+                            ? language.serverJob.chatLoading
+                            : index === undefined
+                              ? pagesText.messageGone
+                              : `#${index}`}
                         disabled={index === undefined}
                         onclick={() => jump(id)}
                         data-memory-source={id}
@@ -1079,6 +1095,7 @@
                     size="sm"
                     styled="outlined"
                     disabled={off ||
+                        !transcriptComplete ||
                         memoryRerecordTarget(event.sources, messages, event.greeting, greetingAvailable) === null}
                     onclick={() => rerecord(event)}
                 >
@@ -1087,7 +1104,7 @@
                 <Button size="sm" styled="outlined" disabled={off} onclick={() => retract(event)}>
                     <span data-memory-repair="retract">{repairText.retract}</span>
                 </Button>
-                <Button size="sm" styled="outlined" disabled={off} onclick={() => keep(event)}>
+                <Button size="sm" styled="outlined" disabled={off || !transcriptComplete} onclick={() => keep(event)}>
                     <span data-memory-repair="keep">{repairText.keep}</span>
                 </Button>
             </div>

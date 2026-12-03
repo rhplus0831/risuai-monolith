@@ -156,6 +156,14 @@ at the same resource epoch and settled write count share a request (`readStructu
 to leave aborts it ([the read routes](records.md#the-read-routes)). Each tab except Preview aborts its reads on teardown
 or a chat change; Preview ignores a stale answer. Preview runs on demand. `chatEntry(ref)` supplies preset settings.
 
+The selected chat can be held as a bounded window ([chat store](../chat-store.md)), so the panel and the HypaV3 modal
+share `memoryTranscriptGate`: while mounted it pins the chat and calls `ensureFullChatLoaded` until `chatWindow` reports
+the whole transcript and metadata. Completeness is read from residency each time, because paging can re-window a pinned
+chat; a failed or still-partial load waits for Try again. Tabs stay mounted and receive `transcriptComplete`. Until it
+holds, nothing derived from messages shows or acts: coverage reconciliation and the Coverage view, message positions and
+"message gone" labels, last-send badges and the Log tab, Threads' quiet list, "now" anchor, add and state changes,
+Timeline turn ages, re-record, keep and the orphan sweep, and the writer line's record press.
+
 Contents from `server/src/routes/structuredMemory.ts` supplies `adoption`, `rebuild`, `recordedLanguage`, `health`,
 `unsupportedPages`, and `heldCandidates`; the tab's HypaV3 mirror decides none. A
 [held chat](lifecycle.md#the-adoption-choice) offers adoption of HypaV3 summaries or decline above the writer line; an
@@ -174,10 +182,10 @@ state.
 `HeldTab.svelte` shows active and dismissed entries from [Held Candidates](records.md#held-candidates). It refreshes the
 active count through `onContents` and opens the Pages tab after promotion or Timeline when following an event.
 
-Coverage and Timeline reconcile route facts against a loaded transcript without writing memory. `joinMemoryCoverage`
-sets row priority. Coverage, Timeline Manage, and Pages share `GreetingCitation` for jumps and repairs. Pages finds
-citations through provenance, and Timeline Read offers the jump. `memoryItemsUsed` derives last-send badges from the
-same newest valid report as the meter.
+Coverage and Timeline reconcile route facts against the gated whole transcript without writing memory.
+`joinMemoryCoverage` sets row priority. Coverage, Timeline Manage, and Pages share `GreetingCitation` for jumps and
+repairs. Pages finds citations through provenance, and Timeline Read offers the jump. `memoryItemsUsed` derives
+last-send badges from the same newest valid report as the meter.
 
 ### Pages, Timeline, and Threads
 
@@ -205,7 +213,8 @@ resolve page and thread references from maps or resolvers. An open callback make
 
 Manage can [delete retracted events](records.md#the-remove-route) after confirmation. It warns when removing a citation
 would leave messages or the greeting unrecorded. The bulk action sweeps orphaned events in revision-bound batches of
-`MEMORY_REMOVE_EVENTS_MAX`. With no loaded transcript, only individual removals are offered and each warns.
+`MEMORY_REMOVE_EVENTS_MAX` and sends `orphans: true`, so the server skips any event whose citations its own transcript
+still holds. Until the whole transcript is held, only individual removals are offered and each warns.
 
 Timeline Read joins chapters, story, and coverage. It checks `memoryChapterOutOfDate` at a shared revision after all
 members of that chapter are loaded or coverage is exhausted. `pressMemoryChapters` requires memory on. A batch checks

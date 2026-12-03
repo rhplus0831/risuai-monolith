@@ -136,7 +136,15 @@ it.each(["first read failed", "first read succeeded"])(
         });
         mounted = mount(TimelineTab, {
             target,
-            props: { chatRef: ref, readOnly: false, refresh: 0, focus: null, open: vi.fn(), jump: vi.fn() },
+            props: {
+                chatRef: ref,
+                transcriptComplete: true,
+                readOnly: false,
+                refresh: 0,
+                focus: null,
+                open: vi.fn(),
+                jump: vi.fn(),
+            },
         });
         await settle();
         const toggle = () => target.querySelector<HTMLButtonElement>('[data-memory-event="e"] > button')!;
@@ -197,7 +205,15 @@ it.each(["Manage segment", "Open in Manage link"])(
         });
         mounted = mount(TimelineTab, {
             target,
-            props: { chatRef: ref, readOnly: false, refresh: 0, focus: null, open: vi.fn(), jump: vi.fn() },
+            props: {
+                chatRef: ref,
+                transcriptComplete: true,
+                readOnly: false,
+                refresh: 0,
+                focus: null,
+                open: vi.fn(),
+                jump: vi.fn(),
+            },
         });
         await settle();
         const toggle = () => target.querySelector<HTMLButtonElement>('[data-memory-event="e"] > button')!;
@@ -282,7 +298,15 @@ it.each([undefined, null])(
         });
         mounted = mount(TimelineTab, {
             target,
-            props: { chatRef: ref, readOnly: false, refresh: 0, focus: null, open: vi.fn(), jump: vi.fn() },
+            props: {
+                chatRef: ref,
+                transcriptComplete: true,
+                readOnly: false,
+                refresh: 0,
+                focus: null,
+                open: vi.fn(),
+                jump: vi.fn(),
+            },
         });
         await settle();
         const toggle = () => target.querySelector<HTMLButtonElement>('[data-memory-event="e"] > button')!;
@@ -404,7 +428,15 @@ async function openTimelineEditor() {
     const repair = () => button('[data-memory-repair="keep"]');
     mounted = mount(TimelineTab, {
         target,
-        props: { chatRef: ref, readOnly: false, refresh: 0, focus: null, open: vi.fn(), jump: vi.fn() },
+        props: {
+            chatRef: ref,
+            transcriptComplete: true,
+            readOnly: false,
+            refresh: 0,
+            focus: null,
+            open: vi.fn(),
+            jump: vi.fn(),
+        },
     });
     await settle();
     [...target.querySelectorAll<HTMLButtonElement>("[data-segment-btn]")]
@@ -554,7 +586,15 @@ it("shows more loaded groups before fetching older coverage and only reads the s
 
     mounted = mount(TimelineTab, {
         target,
-        props: { chatRef: ref, readOnly: false, refresh: 0, focus: null, open: vi.fn(), jump: vi.fn() },
+        props: {
+            chatRef: ref,
+            transcriptComplete: true,
+            readOnly: false,
+            refresh: 0,
+            focus: null,
+            open: vi.fn(),
+            jump: vi.fn(),
+        },
     });
     flushSync();
     await settle();
@@ -610,7 +650,15 @@ it("rescans Timeline for turn eligibility and cited edits while a growing uncite
     });
     mounted = mount(TimelineTab, {
         target,
-        props: { chatRef: ref, readOnly: false, refresh: 0, focus: null, open: vi.fn(), jump: vi.fn() },
+        props: {
+            chatRef: ref,
+            transcriptComplete: true,
+            readOnly: false,
+            refresh: 0,
+            focus: null,
+            open: vi.fn(),
+            jump: vi.fn(),
+        },
     });
     await settle();
     const timeline = language.structuredMemory.timeline;

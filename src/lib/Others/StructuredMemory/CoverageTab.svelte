@@ -45,7 +45,7 @@
      * states are grouped, with one group open and 200 rows shown at a time. All message text stays plain.
      */
 
-    let { chatRef, readOnly, refresh, jump, rebuild }: MemoryPanelTabProps = $props();
+    let { chatRef, transcriptComplete, readOnly, refresh, jump, rebuild }: MemoryPanelTabProps = $props();
 
     /** The rows a list renders at once; a long chat stays cheap behind "show more". */
     const ROWS_AT_ONCE = 200;
@@ -89,12 +89,14 @@
     });
 
     const heldChat = $derived(findChat(chatRef));
-    const messages = $derived(heldChat?.message ?? []);
+    const messages = $derived(transcriptComplete ? (heldChat?.message ?? []) : []);
     const greeting = $derived(memoryPanelGreeting(findCharacter(chatRef.chaId), heldChat));
     const hashOf = memoryMessageHasher();
-    // With no chat held there is nothing to compare, which says nothing of its events.
+    // Only a complete transcript can establish missing or changed citations.
     const reconciled = $derived(
-        facts && heldChat ? reconcileMemoryCoverage(facts, messages, hashOf, greeting?.source ?? null) : facts,
+        transcriptComplete && facts && heldChat
+            ? reconcileMemoryCoverage(facts, messages, hashOf, greeting?.source ?? null)
+            : facts,
     );
     const writerSettings = $derived(
         normalizeStructuredMemorySettings(
@@ -107,7 +109,7 @@
         chatMemoryEnabled(chatEntry(chatRef), findCharacter(chatRef.chaId), chatMemorySettings()),
     );
     const coverage = $derived(
-        reconciled
+        transcriptComplete && reconciled
             ? joinMemoryCoverage(
                   messages,
                   reconciled,
@@ -237,7 +239,7 @@
                 <span class="text-textcolor2">{event.title}</span>
                 <GreetingCitation
                     {event}
-                    current={heldChat ? (greeting?.source ?? null) : undefined}
+                    current={transcriptComplete && heldChat ? (greeting?.source ?? null) : undefined}
                     {chatRef}
                     revision={reconciled.revision}
                     {readOnly}
@@ -264,7 +266,9 @@
 {/snippet}
 
 <div class="flex flex-col min-w-0 gap-2 text-sm" data-memory-coverage data-read-only={readOnly}>
-    {#if failure !== null}
+    {#if !transcriptComplete}
+        <p role="status" class="text-textcolor2">{language.serverJob.chatLoading}</p>
+    {:else if failure !== null}
         <p role="alert" class="text-draculared" data-memory-panel-failure>{failure}</p>
     {:else if !coverage}
         <p class="text-textcolor2">{panelText.loading}</p>

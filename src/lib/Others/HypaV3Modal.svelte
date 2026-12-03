@@ -1,4 +1,5 @@
 <script lang="ts">
+    import * as chatStore from "src/ts/storage/chatStore.svelte";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { untrack } from "svelte";
     import { ChevronUpIcon, ChevronDownIcon } from "@lucide/svelte";
@@ -6,6 +7,8 @@
     import { alertError, alertNormal, alertNormalWait } from "src/ts/alert";
     import { hypaV3ModalOpen } from "src/ts/stores.svelte";
     import { language } from "src/lang";
+    import Button from "src/lib/UI/GUI/Button.svelte";
+    import { memoryTranscriptGate } from "src/ts/process/structuredMemory.svelte";
     import { translateHTML } from "src/ts/translator/translator";
     import { alertConfirmTwice } from "./HypaV3Modal/utils";
     import { memoryTaskStatusLine } from "./HypaV3Modal/taskStatusLine";
@@ -184,6 +187,7 @@
 
     // The selected chat's background memory task: its status line and the manual controls.
     const taskRef = $derived(currentChatRef());
+    const transcript = memoryTranscriptGate(() => taskRef, chatStore);
     const taskStatus = $derived(taskRef ? memoryTaskStatus(taskRef) : null);
     const taskLive = $derived(taskStatus?.state === "queued" || taskStatus?.state === "running");
     const taskPendingManual = $derived(taskRef ? memoryTaskPendingManual(taskRef) : false);
@@ -1052,6 +1056,20 @@
                 onOpenCategoryManager={handleOpenCategoryManager}
             />
 
+            {#if !transcript.complete}
+                {@const detail = transcript.failure}
+                <div class="flex items-center gap-2 text-sm text-textcolor2" role="status">
+                    <span
+                        >{detail === null
+                            ? language.serverJob.chatLoading
+                            : language.chatLoadFailed.replace("{0}", () => detail)}</span
+                    >
+                    {#if detail !== null}
+                        <Button size="sm" styled="outlined" onclick={transcript.retry}>{language.chatLoadRetry}</Button>
+                    {/if}
+                </div>
+            {/if}
+
             <!-- Background memory task -->
             {#if taskRef}
                 <div
@@ -1197,6 +1215,7 @@
                     {#if isSummaryVisible(i)}
                         <!-- Summary Item  -->
                         <ModalSummaryItem
+                            transcriptComplete={transcript.complete}
                             {readOnly}
                             summaryIndex={i}
                             {hypaV3Data}
@@ -1216,7 +1235,7 @@
                 {/each}
 
                 <!-- Footer -->
-                <ModalFooter {hypaV3Data} />
+                <ModalFooter {hypaV3Data} transcriptComplete={transcript.complete} />
             </div>
 
             <!-- Bulk Resummary Result -->

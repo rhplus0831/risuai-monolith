@@ -17,9 +17,9 @@ import { expect, it, vi } from "vitest";
 import { loadJobScope } from "../jobs/jobScope.ts";
 import type { Message } from "../../../shared/database.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
-import type { MemoryPage, MemoryRun, MemoryThread } from "../../../shared/structuredMemory.ts";
+import type { MemoryEvent, MemoryPage, MemoryRun, MemoryThread } from "../../../shared/structuredMemory.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
-import { messageSourceHash } from "../data/memoryStore.ts";
+import { greetingSourceHash, messageSourceHash } from "../data/memoryStore.ts";
 import * as tokenCounters from "../prompt/tokens.ts";
 import { projectionHistory, writeMemory } from "./memoryFixtures.ts";
 import {
@@ -65,6 +65,107 @@ const writerSummary = (runs: number, failedRuns = 0) => ({
     detailedRuns: 0,
     byKind: runs ? { record: { runs, inputTokens: runs * 11, outputTokens: runs * 7 } } : {},
     byStage: {},
+});
+
+it("sweeps only retracted events with no stored message or available greeting citation", async () => {
+    const s = await server();
+    const kind = createKindRegistry(DEFAULT_RESOURCE_KINDS).get("characters")!;
+    const owner = s.store.get(kind, characterId)!;
+    s.store.put(
+        kind,
+        characterId,
+        { ...(owner.data as object), type: "character", firstMessage: "Current greeting" },
+        owner.revision,
+    );
+    s.store.applyChanges({
+        chats: [
+            {
+                characterId,
+                chatId,
+                baseRevision: s.store.chatRevision(characterId, chatId),
+                ops: [
+                    {
+                        op: "replace",
+                        chat: {
+                            ...chat,
+                            fmIndex: -1,
+                            message: [
+                                { chatId: "stored", role: "user", data: "Still stored" },
+                                { chatId: "disabled", role: "char", data: "Disabled but still stored", disabled: true },
+                            ],
+                        },
+                    },
+                ],
+            },
+        ],
+    });
+    const source = (messageId: string, index: number) => ({
+        messageId,
+        index,
+        hash: messageSourceHash({ role: "user", data: "Earlier text" }),
+    });
+    const events: MemoryEvent[] = [
+        { ...event("mixed"), status: "retracted", sources: [source("gone", 0), source("stored", 1)] },
+        { ...event("disabled"), status: "retracted", sources: [source("disabled", 2)] },
+        {
+            ...event("greeting"),
+            status: "retracted",
+            greeting: { fmIndex: -1, hash: greetingSourceHash("Earlier greeting") },
+        },
+        { ...event("orphan"), status: "retracted", sources: [source("gone", 3)] },
+    ];
+    const revision = s.write({ events });
+    const response = await answer(
+        await s.json(`${base}/events/remove`, { revision, ids: events.map(({ id }) => id), orphans: true }),
+    );
+    expect(response.removed).toBe(1);
+    expect(response.revision).not.toBe(revision);
+    const stored = memorySnapshot(s, chatId);
+    expect(stored.contents.revision).toBe(response.revision);
+    expect(stored.records.events).toEqual(events.slice(0, 3));
+});
+
+it("rejects a non-boolean orphan sweep flag without removing events", async () => {
+    const s = await server();
+    const retracted = { ...event("orphan"), status: "retracted" as const };
+    const revision = s.write({ events: [retracted] });
+    await answer(await s.json(`${base}/events/remove`, { revision, ids: [retracted.id], orphans: "true" }), 400);
+    const stored = memorySnapshot(s, chatId);
+    expect(stored.contents.revision).toBe(revision);
+    expect(stored.records.events).toEqual([retracted]);
+});
+
+it("explicitly removes a retracted event citing a stored message when the orphan flag is absent", async () => {
+    const s = await server();
+    s.store.applyChanges({
+        chats: [
+            {
+                characterId,
+                chatId,
+                baseRevision: s.store.chatRevision(characterId, chatId),
+                ops: [
+                    {
+                        op: "append",
+                        anchor: { end: true },
+                        messages: [{ chatId: "stored", role: "user", data: "Still stored" }],
+                    },
+                ],
+            },
+        ],
+    });
+    const retracted: MemoryEvent = {
+        ...event("cited"),
+        status: "retracted",
+        sources: [{ messageId: "stored", index: 0, hash: messageSourceHash({ role: "user", data: "Still stored" }) }],
+    };
+    const revision = s.write({ events: [retracted] });
+    const response = await answer(await s.json(`${base}/events/remove`, { revision, ids: [retracted.id] }));
+    expect(response.removed).toBe(1);
+    expect(response.revision).not.toBe(revision);
+    expect(memorySnapshot(s, chatId).records.events).toEqual([]);
+    expect(s.store.readChatSource(characterId, chatId).data?.message).toEqual([
+        { chatId: "stored", role: "user", data: "Still stored" },
+    ]);
 });
 
 it("lists only this chat's metadata and reads every record kind exactly as stored", async () => {

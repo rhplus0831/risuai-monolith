@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { unmount } from "svelte";
+import { fromStore, writable } from "svelte/store";
+import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { language } from "src/lang";
@@ -22,6 +24,7 @@ import {
     install,
     instance,
     mountedPanel,
+    message,
     open,
     press,
     previewAnswer,
@@ -661,6 +664,71 @@ it.each([400, 409])("restores the old title and keeps the typed rename after HTT
     reread.resolve();
     await settle();
     expect(renameInput()?.value).toBe(typed);
+});
+
+it("blocks adding and changing thread state until the full transcript supplies the now anchor", async () => {
+    install([message("u0", "user"), message("a0", "char")]);
+    const window = fromStore(
+        writable<ReturnType<typeof chatStore.chatWindow>>({
+            startIndex: 0,
+            totalMessages: 4,
+            hasOlder: false,
+            hasNewer: true,
+            omittedMeta: [],
+            memoCount: 0,
+            oocCount: 0,
+        }),
+    );
+    const residency = vi.spyOn(chatStore, "chatWindow").mockImplementation(() => window.current);
+    const full = deferred<Awaited<ReturnType<typeof chatStore.ensureFullChatLoaded>>>();
+    const load = vi.spyOn(chatStore, "ensureFullChatLoaded").mockReturnValue(full.promise);
+    releases.push(() => {
+        residency.mockRestore();
+        load.mockRestore();
+    });
+    const memory = serveMemory();
+    memory.thread.state = "open";
+    serveResponseAt("/api/memory/structured/c/k/edits", () =>
+        Response.json({
+            revision: "changed",
+            kind: "threads",
+            data: { ...memory.thread, state: "done", reminder: { from: "a1" } },
+        }),
+    );
+    await open();
+    await chooseTab("threads");
+    click("[data-memory-thread] button[aria-expanded]");
+    await settle();
+    const state = () => target.querySelector<HTMLSelectElement>('[data-memory-thread-state="t"]')!;
+    const done = () => query('[data-memory-thread-action="done"]')!.closest("button")!;
+    press("[data-memory-thread-add]");
+    typePageField("[data-memory-thread-add-title] input", "Find the key");
+    const save = () => query("[data-memory-thread-add-save]")!.closest("button")!;
+    expect(state().disabled).toBe(true);
+    expect(done().disabled).toBe(true);
+    expect(save().disabled).toBe(true);
+    done().click();
+    save().click();
+    await settle();
+    expect(sentEdits()).toEqual([]);
+    expect(load).toHaveBeenCalledExactlyOnceWith(ref);
+
+    // The loader installs the missing rows before it releases the window state.
+    chatStore.replaceChat(ref, {
+        ...chatStore.findChat(ref)!,
+        message: [message("u0", "user"), message("a0", "char"), message("u1", "user"), message("a1", "char")],
+    });
+    window.current = undefined;
+    full.resolve(chatStore.findChat(ref));
+    await settle();
+    expect(state().disabled).toBe(false);
+    expect(done().disabled).toBe(false);
+    expect(save().disabled).toBe(false);
+    done().click();
+    await settle();
+    expect(sentEdits()).toEqual([
+        { revision: memory.revision, edit: { kind: "thread", threadId: "t", state: "done", reminder: { from: "a1" } } },
+    ]);
 });
 
 it("adds a thread at the contents revision, anchored at the newest eligible message, and opens it", async () => {

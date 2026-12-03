@@ -18,6 +18,7 @@
 </script>
 
 <script lang="ts">
+    import * as chatStore from "src/ts/storage/chatStore.svelte";
     import { chatEntry } from "src/ts/storage/chatStore.svelte";
     import { chatHypaV3Preset, chatMemoryEnabled } from "../../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
@@ -47,6 +48,7 @@
         declineStructuredMemory,
         memoryWriterNotice,
         memoryThreadGroup,
+        memoryTranscriptGate,
         newestAssistantMessageId,
         newestMemoryReceipt,
         readStructuredMemoryContents,
@@ -181,6 +183,7 @@
     );
     const activeTab = $derived(tabs.find(({ value }) => value === tab) ?? tabs[0]);
     const chatRef = $derived(currentChatRef());
+    const transcript = memoryTranscriptGate(() => chatRef, chatStore);
     const ActiveTab: Component<TabProps> | undefined = $derived(
         chatRef ? tabLoaders[activeTab.value].component : undefined,
     );
@@ -376,7 +379,7 @@
         );
     });
 
-    const messages = $derived(chatRef ? (findChat(chatRef)?.message ?? []) : []);
+    const messages = $derived(transcript.complete && chatRef ? (findChat(chatRef)?.message ?? []) : []);
     const newestReply = $derived(newestAssistantMessageId(messages));
     const writerSettings = $derived(
         normalizeStructuredMemorySettings(
@@ -472,7 +475,7 @@
     async function pressWriter() {
         const ref = chatRef;
         const owner = findOwner(ref);
-        if (!ref || !owner || pressing) {
+        if (!ref || !owner || pressing || !transcript.complete) {
             return;
         }
         pressing = true;
@@ -701,6 +704,20 @@
                 />
             </div>
 
+            {#if !transcript.complete}
+                {@const detail = transcript.failure}
+                <div class="flex items-center gap-2 text-sm text-textcolor2" role="status">
+                    <span
+                        >{detail === null
+                            ? language.serverJob.chatLoading
+                            : language.chatLoadFailed.replace("{0}", () => detail)}</span
+                    >
+                    {#if detail !== null}
+                        <Button size="sm" styled="outlined" onclick={transcript.retry}>{language.chatLoadRetry}</Button>
+                    {/if}
+                </div>
+            {/if}
+
             {#if contentsFailure}
                 <div class="flex items-center gap-2 text-sm text-textcolor2" data-memory-panel-read-failure>
                     <span role="status">{memoryReadFailureText(contentsFailure)}</span>
@@ -751,7 +768,7 @@
                 </div>
             {/if}
 
-            {#if chatRef && (writerText !== null || writerAction !== null)}
+            {#if transcript.complete && chatRef && (writerText !== null || writerAction !== null)}
                 <div
                     class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
                     data-memory-writer-line={notice.kind ?? "none"}
@@ -917,10 +934,11 @@
             {/if}
 
             <div class="flex flex-col flex-1 min-h-0 overflow-y-auto" tabindex="-1">
-                {#if chatRef && ActiveTab}
+                {#if chatRef && ActiveTab && (activeTab.value !== "log" || transcript.complete)}
                     {#key chatIdentity}
                         <ActiveTab
                             {chatRef}
+                            transcriptComplete={transcript.complete}
                             {readOnly}
                             {refresh}
                             {focus}

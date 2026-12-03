@@ -93,7 +93,11 @@ the target on the original page. [Flushing](page-updates.md#settling-a-batch) cl
 
 A retracted event stays stored so the writer treats its sources as recorded. Timeline's Manage view uses
 [the remove route](records.md#the-remove-route) to release those sources for another recording. `removeRetractedEvents`
-defines the provenance cleanup and passes adoption lineage to the newest remaining event if necessary.
+defines the provenance cleanup and passes adoption lineage to the newest remaining event if necessary. An explicit
+removal deletes the named retracted events. The orphan sweep (`orphans: true`) reads the server transcript and the
+current greeting in the write's synchronous step and skips, without refusing, each event that still cites a stored
+message (any message, disabled or before a history reset included) or a greeting while the chat has one, so a bounded
+client window can never make a cited message look deleted.
 
 ### A checkpoint
 

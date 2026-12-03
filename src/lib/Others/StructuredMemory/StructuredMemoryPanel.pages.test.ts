@@ -1204,6 +1204,7 @@ it("cancels a pending history scroll when a new target omits the history entry",
         target,
         props: {
             chatRef: ref,
+            transcriptComplete: true,
             readOnly: false,
             refresh: 0,
             get focus() {

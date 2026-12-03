@@ -11,6 +11,7 @@ import {
     memorySourceHashVersion,
     memoryThreadEnded,
     reconcileMemoryEvents,
+    storedMemoryGreeting,
     storedMemorySources,
 } from "../../../../../shared/structuredMemory.ts";
 import { type MemoryChanges, type MemoryEventWrite, messageSourceHash } from "../../../data/memoryStore.ts";
@@ -292,13 +293,16 @@ export function withRetractedEvidence(
  * rebuild's swap passes it on, so the stored summaries stay resettable. Threads, chapters, history
  * entries, and trashed pages keep the ids: their readers already treat a missing event as gone.
  *
- * Reads the listed pages, and event bodies only around a lineage that leaves. Call it in the write's
- * synchronous step.
+ * When `orphans` supplies the authoritative transcript, skips retracted events citing any stored
+ * message or a greeting while the chat has one. Disabled messages and changed citations still count.
+ * Reads the listed pages and event bodies for citation checks and lineage cleanup. Call it in the
+ * write's synchronous step.
  */
 export function removeRetractedEvents(
     store: { memory: Pick<WriterMemory, "readContents" | "readRecord"> },
     { chaId, chatId }: MemoryChatRef,
     ids: readonly string[],
+    orphans?: { messageIds: ReadonlySet<string>; greeting: boolean },
 ): { changes: MemoryChanges; removed: number } | null {
     const contents = store.memory.readContents(chaId, chatId);
     if (!contents) {
@@ -313,6 +317,16 @@ export function removeRetractedEvents(
         }
         if (status !== "retracted") {
             throw new MemoryEditRefusal("invalid", "Only a retracted event can be removed");
+        }
+        if (orphans) {
+            const event = store.memory.readRecord(chaId, chatId, "events", id)?.data;
+            if (
+                event &&
+                (storedMemorySources(event.sources).some(({ messageId }) => orphans.messageIds.has(messageId)) ||
+                    (orphans.greeting && storedMemoryGreeting(event.greeting) !== null))
+            ) {
+                continue;
+            }
         }
         removing.add(id);
     }

@@ -46,6 +46,7 @@
     const currentCharacter = $derived(selectedCharacter());
     interface Props {
         readOnly: boolean;
+        transcriptComplete: boolean;
         summaryIndex: number;
         hypaV3Data: SerializableHypaV3Data;
         summaryItemStateMap: WeakMap<SerializableSummary, SummaryItemState>;
@@ -63,6 +64,7 @@
 
     let {
         readOnly,
+        transcriptComplete,
         summaryIndex,
         hypaV3Data,
         summaryItemStateMap,
@@ -150,6 +152,7 @@
     }
 
     function isOrphan(): boolean {
+        if (!transcriptComplete) return false;
         const char = currentCharacter;
         const chat = selectedChat();
         if (!chat) {
@@ -170,7 +173,7 @@
     }
 
     async function toggleReroll(): Promise<void> {
-        if (isRerolling) return;
+        if (!transcriptComplete || isRerolling) return;
         if (isOrphan()) return;
 
         isRerolling = true;
@@ -202,6 +205,7 @@
     }
 
     async function getMessageFromChatMemo(chatMemo: string | null): Promise<DeepReadonly<Message> | null> {
+        if (!transcriptComplete) return null;
         const char = currentCharacter;
         const chat = selectedChat();
         if (!chat) {
@@ -290,7 +294,7 @@
 
     async function toggleTranslateExpandedMessage(regenerate: boolean): Promise<void> {
         const expanded = expandedMessageState;
-        if (!expanded || expanded.isTranslating) return;
+        if (!transcriptComplete || !expanded || expanded.isTranslating) return;
 
         if (expanded.translation) {
             expanded.translation = null;
@@ -300,12 +304,12 @@
         expanded.isTranslating = true;
         try {
             const message = await getMessageFromChatMemo(expanded.selectedChatMemo);
-            if (expandedMessageState !== expanded || !message) return;
+            if (!transcriptComplete || expandedMessageState !== expanded || !message) return;
 
             expanded.translation = "Loading...";
             // Focus the translation once it has rendered.
             await tick();
-            if (expandedMessageState !== expanded) return;
+            if (!transcriptComplete || expandedMessageState !== expanded) return;
 
             if (expanded.translationRef) {
                 expanded.translationRef.focus();
@@ -316,7 +320,7 @@
             }
 
             const result = await translate(message.data, regenerate);
-            if (expandedMessageState === expanded) expanded.translation = result;
+            if (transcriptComplete && expandedMessageState === expanded) expanded.translation = result;
         } finally {
             expanded.isTranslating = false;
         }
@@ -480,7 +484,7 @@
             <button
                 class="disabled:opacity-50 disabled:cursor-not-allowed p-2 transition-colors text-zinc-400 hover:text-zinc-200"
                 tabindex="-1"
-                disabled={readOnly || isOrphan()}
+                disabled={readOnly || !transcriptComplete || isOrphan()}
                 onclick={async () => await toggleReroll()}
             >
                 <RefreshCw class="w-4 h-4" />
@@ -634,6 +638,7 @@
                         onMainAction: () => toggleTranslateExpandedMessage(false),
                         onAlternativeAction: () => toggleTranslateExpandedMessage(true),
                     }}
+                    disabled={!transcriptComplete}
                 >
                     <LanguagesIcon class="w-4 h-4" />
                 </button>
@@ -665,31 +670,37 @@
         {#if expandedMessageState?.summaryIndex === summaryIndex}
             <!-- Expanded Message -->
             <div class="mt-2 sm:mt-4">
-                {#await getMessageFromChatMemo(expandedMessageState.selectedChatMemo) then expandedMessage}
-                    {#if expandedMessage}
-                        <!-- Role -->
-                        <div class="mb-2 text-sm sm:mb-4 text-zinc-400">
-                            {language.hypaV3Modal.connectedMessageRoleLabel.replace("{0}", expandedMessage.role)}
-                        </div>
+                {#if !transcriptComplete}
+                    <span role="status">{language.serverJob.chatLoading}</span>
+                {:else}
+                    {#await getMessageFromChatMemo(expandedMessageState.selectedChatMemo) then expandedMessage}
+                        {#if expandedMessage}
+                            <!-- Role -->
+                            <div class="mb-2 text-sm sm:mb-4 text-zinc-400">
+                                {language.hypaV3Modal.connectedMessageRoleLabel.replace("{0}", expandedMessage.role)}
+                            </div>
 
-                        <!-- Content -->
-                        <textarea
-                            class="w-full p-2 transition-colors border rounded-sm sm:p-4 min-h-40 sm:min-h-56 resize-vertical border-zinc-700 focus:outline-hidden text-zinc-200 bg-zinc-900"
-                            readonly
-                            tabindex="-1"
-                            value={expandedMessage.data}></textarea>
-                    {:else}
-                        <span class="text-sm text-red-400">{language.hypaV3Modal.connectedMessageNotFoundLabel}</span>
-                    {/if}
-                {:catch error}
-                    <span class="text-sm text-red-400"
-                        >{language.hypaV3Modal.connectedMessageLoadingError.replace("{0}", error.message)}</span
-                    >
-                {/await}
+                            <!-- Content -->
+                            <textarea
+                                class="w-full p-2 transition-colors border rounded-sm sm:p-4 min-h-40 sm:min-h-56 resize-vertical border-zinc-700 focus:outline-hidden text-zinc-200 bg-zinc-900"
+                                readonly
+                                tabindex="-1"
+                                value={expandedMessage.data}></textarea>
+                        {:else}
+                            <span class="text-sm text-red-400"
+                                >{language.hypaV3Modal.connectedMessageNotFoundLabel}</span
+                            >
+                        {/if}
+                    {:catch error}
+                        <span class="text-sm text-red-400"
+                            >{language.hypaV3Modal.connectedMessageLoadingError.replace("{0}", error.message)}</span
+                        >
+                    {/await}
+                {/if}
             </div>
 
             <!-- Expanded Message Translation -->
-            {#if expandedMessageState.translation}
+            {#if transcriptComplete && expandedMessageState.translation}
                 <div class="mt-2 sm:mt-4">
                     <div class="mb-2 text-sm sm:mb-4 text-zinc-400">
                         {language.hypaV3Modal.connectedMessageTranslationLabel}

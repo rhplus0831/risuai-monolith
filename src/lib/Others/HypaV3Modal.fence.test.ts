@@ -2,6 +2,7 @@
 
 import { flushSync, mount, tick, unmount } from "svelte";
 import { fromStore, writable } from "svelte/store";
+import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The modal's half of the generation fence (`docs/structure/memory.md`, UI and Invariants): over the real
@@ -205,6 +206,148 @@ beforeEach(() => {
     follow(null);
 });
 
+it("waits for the full transcript before enabling summary reroll or showing the next summarization target", async () => {
+    vi.useFakeTimers();
+    releases.push(() => vi.useRealTimers());
+    const data = {
+        id: "k",
+        name: "K",
+        note: "",
+        localLore: [],
+        message: [
+            { chatId: "m0", role: "user" as const, data: "First message outside the window" },
+            { chatId: "m1", role: "char" as const, data: "Next message to summarize" },
+        ],
+        hypaV3Data: { summaries: [summaries()[0]], categories: [] },
+    };
+    seedChats([{ characterId: "c", id: "k", revision: "0f3d4b9a-0000-4000-8000-000000000001:1:0" }], []);
+    expect(
+        hydrateChat({
+            characterId: "c",
+            id: "k",
+            revision: "0f3d4b9a-0000-4000-8000-000000000001:1:1",
+            data: { ...data, message: data.message.slice(1) },
+        }),
+    ).toBe(true);
+    const window = fromStore(
+        writable<ReturnType<typeof chatStore.chatWindow>>({
+            startIndex: 1,
+            totalMessages: 2,
+            hasOlder: true,
+            hasNewer: false,
+            omittedMeta: [],
+            memoCount: 0,
+            oocCount: 0,
+        }),
+    );
+    const residency = vi.spyOn(chatStore, "chatWindow").mockImplementation(() => window.current);
+    let finish!: (chat: Awaited<ReturnType<typeof chatStore.ensureFullChatLoaded>>) => void;
+    const load = vi.spyOn(chatStore, "ensureFullChatLoaded").mockReturnValue(
+        new Promise((resolve) => {
+            finish = resolve;
+        }),
+    );
+    const releasePin = vi.fn();
+    const pin = vi.spyOn(chatStore, "pinChat").mockReturnValue(releasePin);
+    releases.push(() => {
+        residency.mockRestore();
+        load.mockRestore();
+        pin.mockRestore();
+    });
+    const modal = open(withData);
+    for (let i = 0; i < 6; i++) await tick();
+    const reroll = () => buttonWithIcon(summaryRow(modal.textarea()), "refresh-cw");
+    expect(modal.textarea().value).toBe("one");
+    expect(load).toHaveBeenCalledExactlyOnceWith(withData);
+    expect(pin).toHaveBeenCalledWith(withData);
+    expect(releasePin).not.toHaveBeenCalled();
+    expect(modal.target.textContent).toContain(language.serverJob.chatLoading);
+    expect(modal.target.querySelector("textarea[readonly]")).toBeNull();
+    expect(modal.target.textContent).not.toContain(
+        language.hypaV3Modal.nextSummarizationLabel.replace(
+            "{0}",
+            language.hypaV3Modal.nextSummarizationFirstMessageLabel,
+        ),
+    );
+    expect(modal.target.textContent).not.toContain(language.hypaV3Modal.connectedMessageNotFoundLabel);
+    expect(reroll().disabled).toBe(true);
+    reroll().click();
+    expect(summarize).not.toHaveBeenCalled();
+
+    expect(hydrateChat({ characterId: "c", id: "k", revision: "0f3d4b9a-0000-4000-8000-000000000001:1:2", data })).toBe(
+        true,
+    );
+    window.current = undefined;
+    finish(findChat(withData));
+    for (let i = 0; i < 6; i++) await tick();
+    flushSync();
+    expect(reroll().disabled).toBe(false);
+    expect(modal.target.textContent).not.toContain(language.serverJob.chatLoading);
+    expect(modal.target.textContent).toContain(language.hypaV3Modal.nextSummarizationLabel.replace("{0}", "m1"));
+    expect(modal.target.querySelector<HTMLTextAreaElement>("textarea[readonly]")?.value).toBe(
+        "Next message to summarize",
+    );
+});
+
+it("keeps a previous chat's failed transcript load out of the newly selected chat", async () => {
+    vi.useFakeTimers();
+    releases.push(() => vi.useRealTimers());
+    const residency = vi.spyOn(chatStore, "chatWindow").mockReturnValue({
+        startIndex: 1,
+        totalMessages: 3,
+        hasOlder: true,
+        hasNewer: false,
+        omittedMeta: [],
+        memoCount: 0,
+        oocCount: 0,
+    });
+    let failOld!: (error: Error) => void;
+    let failCurrent!: (error: Error) => void;
+    const load = vi
+        .spyOn(chatStore, "ensureFullChatLoaded")
+        .mockReturnValueOnce(
+            new Promise((_resolve, reject) => {
+                failOld = reject;
+            }),
+        )
+        .mockReturnValueOnce(
+            new Promise((_resolve, reject) => {
+                failCurrent = reject;
+            }),
+        );
+    releases.push(() => {
+        residency.mockRestore();
+        load.mockRestore();
+    });
+    const releaseOld = vi.fn();
+    const releaseCurrent = vi.fn();
+    const pin = vi.spyOn(chatStore, "pinChat").mockReturnValueOnce(releaseOld).mockReturnValueOnce(releaseCurrent);
+    releases.push(() => pin.mockRestore());
+    const modal = open(withData);
+    expect(load).toHaveBeenCalledExactlyOnceWith(withData);
+    expect(pin).toHaveBeenCalledWith(withData);
+    expect(releaseOld).not.toHaveBeenCalled();
+    selectChat(withoutData.chaId, withoutData.chatId);
+    flushSync();
+    expect(load).toHaveBeenLastCalledWith(withoutData);
+    expect(releaseOld).toHaveBeenCalledTimes(1);
+    expect(pin).toHaveBeenLastCalledWith(withoutData);
+    expect(releaseCurrent).not.toHaveBeenCalled();
+    failOld(new Error("Old chat failed"));
+    for (let i = 0; i < 6; i++) await tick();
+    expect(modal.target.textContent).not.toContain("Old chat failed");
+    expect(modal.target.textContent).not.toContain(language.chatLoadRetry);
+    expect(modal.target.textContent).toContain(language.serverJob.chatLoading);
+    failCurrent(new Error("Selected chat failed"));
+    for (let i = 0; i < 6; i++) await tick();
+    expect(modal.target.textContent).toContain(language.chatLoadFailed.replace("{0}", "Selected chat failed"));
+    expect(
+        [...modal.target.querySelectorAll("button")].some(
+            (button) => button.textContent?.trim() === language.chatLoadRetry,
+        ),
+    ).toBe(true);
+});
+
 it.each(["switching", "collapsing"] as const)(
     "settles an expanded message translation safely after %s the message",
     async (action) => {
@@ -229,6 +372,7 @@ it.each(["switching", "collapsing"] as const)(
                 target,
                 props: {
                     readOnly: false,
+                    transcriptComplete: true,
                     summaryIndex: 0,
                     hypaV3Data: { summaries: [{ ...summaries()[0], chatMemos: ["m0", "m1"] }], categories: [] },
                     summaryItemStateMap: new WeakMap(),

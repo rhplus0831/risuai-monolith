@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, unmount } from "svelte";
-import { get } from "svelte/store";
+import { fromStore, get, writable } from "svelte/store";
+import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { language } from "src/lang";
@@ -1325,6 +1326,91 @@ it("sends the seen keep state, explains a refusal, and confirms before retractin
     expect(query('[data-memory-repair="remove"]')).not.toBeNull();
 });
 
+it("waits for the pinned full transcript and retries a failed load before offering an orphan sweep", async () => {
+    install([message("u1", "user"), message("a1", "char")]);
+    const window = fromStore(
+        writable<ReturnType<typeof chatStore.chatWindow>>({
+            startIndex: 2,
+            totalMessages: 4,
+            hasOlder: true,
+            hasNewer: false,
+            omittedMeta: [],
+            memoCount: 0,
+            oocCount: 0,
+        }),
+    );
+    const residency = vi.spyOn(chatStore, "chatWindow").mockImplementation(() => window.current);
+    const firstLoad = deferred<void>();
+    const retryLoad = deferred<Awaited<ReturnType<typeof chatStore.ensureFullChatLoaded>>>();
+    const load = vi
+        .spyOn(chatStore, "ensureFullChatLoaded")
+        .mockImplementationOnce(async () => {
+            await firstLoad.promise;
+            throw new Error("Transcript unavailable");
+        })
+        .mockReturnValueOnce(retryLoad.promise);
+    const releasePin = vi.fn();
+    const pin = vi.spyOn(chatStore, "pinChat").mockReturnValue(releasePin);
+    releases.push(() => {
+        residency.mockRestore();
+        load.mockRestore();
+        pin.mockRestore();
+    });
+    const revision = serveTimelineEvents([
+        { id: "outside-window", status: "retracted", sources: [{ messageId: "u0", index: 0, hash: "old" }] },
+        { id: "orphan", status: "retracted", sources: [{ messageId: "gone", index: 4, hash: "old" }] },
+    ]);
+    serveResponseAt("/api/memory/structured/c/k/events/remove", () => Response.json({ revision: "swept", removed: 1 }));
+    await open();
+    await chooseTab("timeline");
+    await chooseTimelineView("manage");
+    expect(query("[data-memory-retracted-events]")?.textContent).toContain(
+        language.structuredMemory.timeline.repairs.retractedCount(2),
+    );
+    expect(query("[data-memory-remove-orphans]")).toBeNull();
+    expect(target.textContent).toContain(language.serverJob.chatLoading);
+    expect(load).toHaveBeenCalledExactlyOnceWith(ref);
+    expect(pin).toHaveBeenCalledWith(ref);
+    expect(releasePin).not.toHaveBeenCalled();
+
+    firstLoad.resolve();
+    await settle();
+    expect(target.textContent).toContain(language.chatLoadFailed.replace("{0}", "Transcript unavailable"));
+    expect(query("[data-memory-remove-orphans]")).toBeNull();
+    const retry = [...target.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === language.chatLoadRetry,
+    )!;
+    expect(retry).toBeDefined();
+    retry.click();
+    await settle();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenLastCalledWith(ref);
+    expect(query("[data-memory-remove-orphans]")).toBeNull();
+
+    // The loader installs the missing rows before it releases the window state.
+    chatStore.replaceChat(ref, {
+        ...chatStore.findChat(ref)!,
+        message: [message("u0", "user"), message("a0", "char"), message("u1", "user"), message("a1", "char")],
+    });
+    window.current = undefined;
+    retryLoad.resolve(chatStore.findChat(ref));
+    await settle();
+    expect(target.textContent).not.toContain(language.serverJob.chatLoading);
+    expect(query("[data-memory-remove-orphans]")?.textContent?.trim()).toBe(
+        language.structuredMemory.timeline.repairs.removeOrphans(1),
+    );
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    press("[data-memory-remove-orphans]");
+    await settle();
+    expect(reads("events/remove").map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+        { revision, ids: ["orphan"], orphans: true },
+    ]);
+    await unmount(instance!);
+    mountedPanel.instance = undefined;
+    // Every pin the gate took is released with the panel.
+    expect(releasePin).toHaveBeenCalledTimes(pin.mock.calls.length);
+});
+
 it("deletes retracted events after asking, sweeps the ones whose messages are gone, and warns when the source remains", async () => {
     const state = serveAnchoredEvent();
     const repairs = language.structuredMemory.timeline.repairs;
@@ -1371,7 +1457,7 @@ it("deletes retracted events after asking, sweeps the ones whose messages are go
     press("[data-memory-remove-orphans]");
     await settle();
     // Only the event nothing in the chat stands behind goes with the sweep.
-    expect(sent).toEqual([{ revision: "seen-revision", ids: ["o"] }]);
+    expect(sent).toEqual([{ revision: "seen-revision", ids: ["o"], orphans: true }]);
     expect(alertToast).toHaveBeenLastCalledWith(repairs.removed(1));
     expect(query('[data-memory-event="o"]')).toBeNull();
     expect(query("[data-memory-remove-orphans]")).toBeNull();

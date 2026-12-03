@@ -809,13 +809,15 @@ type RoundRead = {
  *   409 `{ error, reason: "changed" }` when a `keep` names a state the chat has left, and
  *   409 `{ error, revision }` when `revision` is not the current token. The body is read after
  *   authentication and capped at 64 KiB.
- * - `POST /api/memory/structured/:characterId/:chatId/events/remove` `{ revision, ids }`: removes the
+ * - `POST /api/memory/structured/:characterId/:chatId/events/remove` `{ revision, ids, orphans? }`: removes the
  *   retracted events `ids` name for good (1 to `MEMORY_REMOVE_EVENTS_MAX` resource ids), answered
  *   `StructuredMemoryRemoveEventsAnswer` (`removeRetractedEvents` in
  *   `server/src/prompt/memory/structured/reconcile.ts`). A retracted event is what keeps the writer from
  *   recording its messages again, so their messages still in the chat read as unrecorded afterwards; the
- *   panel asks first. An id that names no event counts for nothing and the request still names a revision,
- *   so a stale one is refused. A chat this leaves with no page, event, or thread while its stored HypaV3
+ *   panel asks first. With `orphans: true`, retracted events still citing any stored message or a greeting
+ *   while the chat has one are skipped, checked against the authoritative transcript in the write's step.
+ *   The optional flag must be boolean. Unknown and skipped ids count for nothing; even if none are removed,
+ *   the request names a revision, so a stale one is refused. A chat this leaves with no page, event, or thread while its stored HypaV3
  *   summaries are adoptable declines them in the same write, or the removal would bring the adoption
  *   choice back and hold recording. 400 for a body of another shape or an event that is not retracted,
  *   404 `chatGone`, 409 `{ error, reason: "fenced" }` while `fenced` holds, and 409 `{ error, revision }`
@@ -1786,7 +1788,7 @@ export function registerStructuredMemoryRoutes(
             if (!read.ok) {
                 return read.response;
             }
-            const { revision, ids } = isPlainObject(read.body) ? read.body : {};
+            const { revision, ids, orphans } = isPlainObject(read.body) ? read.body : {};
             if (typeof revision !== "string") {
                 return c.json({ error: "revision must be a string" }, 400);
             }
@@ -1798,6 +1800,9 @@ export function registerStructuredMemoryRoutes(
             ) {
                 return c.json({ error: REFUSAL_TEXT.eventIds }, 400);
             }
+            if (orphans !== undefined && typeof orphans !== "boolean") {
+                return c.json({ error: "orphans must be a boolean" }, 400);
+            }
             const epoch = c.req.header(RESOURCE_EPOCH_HEADER);
             if (epoch !== store.epoch()) {
                 return c.json({ error: "EpochMismatch", epoch: store.epoch() }, 412);
@@ -1808,7 +1813,23 @@ export function registerStructuredMemoryRoutes(
             try {
                 maintenance.assertOpen();
                 const contents = store.memory.readContents(characterId, chatId);
-                const removal = contents && removeRetractedEvents(store, { chaId: characterId, chatId }, ids);
+                let citations: Parameters<typeof removeRetractedEvents>[3];
+                if (orphans === true) {
+                    const chat = store.readChatSource(characterId, chatId).data as Chat | null;
+                    if (!chat) {
+                        return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
+                    }
+                    const owner = store.get(kinds.get(RESOURCE_KIND.characters)!, characterId)?.data as
+                        character | groupChat | undefined;
+                    citations = {
+                        messageIds: new Set(
+                            chat.message.flatMap(({ chatId }) => (chatId === undefined ? [] : [chatId])),
+                        ),
+                        greeting: writerGreeting(owner, chat)?.source != null,
+                    };
+                }
+                const removal =
+                    contents && removeRetractedEvents(store, { chaId: characterId, chatId }, ids, citations);
                 if (!contents || !removal) {
                     return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
                 }

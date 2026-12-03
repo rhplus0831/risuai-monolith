@@ -63,6 +63,7 @@
 
     let {
         chatRef,
+        transcriptComplete,
         readOnly,
         refresh,
         focus,
@@ -140,13 +141,15 @@
             : null,
     );
 
-    const messages = $derived(findChat(chatRef)?.message ?? []);
+    const messages = $derived(transcriptComplete ? (findChat(chatRef)?.message ?? []) : []);
     const from = $derived.by(() => {
         const id = eligibleHistory(messages).messages.at(-1)?.chatId;
         return isValidResourceId(id) ? id : undefined;
     });
     const used = $derived(memoryItemsUsed(messages, "thread"));
-    const quiet = $derived(new Map(memoryQuietThreads(chatRef).map(({ id, turns }) => [id, turns])));
+    const quiet = $derived(
+        new Map((transcriptComplete ? memoryQuietThreads(chatRef) : []).map(({ id, turns }) => [id, turns])),
+    );
     const newest = $derived([...(contents?.threads ?? [])].reverse());
     const groups = $derived.by(() => {
         const rows: Record<ReturnType<typeof memoryThreadGroup>, StructuredMemoryContentsAnswer["threads"]> = {
@@ -195,6 +198,7 @@
 
     let appliedFocus: MemoryPanelTabProps["focus"] = null;
     $effect(() => {
+        if (!transcriptComplete) return;
         const target = focus;
         if (contents && target !== appliedFocus) {
             appliedFocus = target;
@@ -238,7 +242,7 @@
     const sameChat = (ref: ChatRef) => ref.chaId === chatRef.chaId && ref.chatId === chatRef.chatId;
 
     async function review(threadIds: string[]) {
-        if (!threadIds.length) return;
+        if (!transcriptComplete || !threadIds.length) return;
         if (controlsOff) {
             alertToast(text.reviewBusy);
             return;
@@ -370,7 +374,7 @@
     }
 
     async function addThread() {
-        if (controlsOff || !canAdd || !contents || !addFits) {
+        if (!transcriptComplete || controlsOff || !canAdd || !contents || !addFits) {
             return;
         }
         const ref = chatRef;
@@ -418,6 +422,7 @@
     }
 
     function setState(id: string, state: MemoryThreadState) {
+        if (!transcriptComplete) return;
         return edit(id, from ? { state, reminder: { from } } : { state });
     }
 
@@ -506,7 +511,7 @@
 {/snippet}
 
 {#snippet action(name: "done" | "cancelled" | "still" | "never" | "on", label: string, press: () => void)}
-    <Button size="sm" styled="outlined" disabled={controlsOff} onclick={press}>
+    <Button size="sm" styled="outlined" disabled={controlsOff || !transcriptComplete} onclick={press}>
         <span data-memory-thread-action={name}>{label}</span>
     </Button>
 {/snippet}
@@ -540,7 +545,7 @@
             <Button
                 size="sm"
                 styled="outlined"
-                disabled={controlsOff || !filteredReviewIds.length}
+                disabled={controlsOff || !transcriptComplete || !filteredReviewIds.length}
                 onclick={() => review(filteredReviewIds)}
             >
                 <span data-memory-thread-review>{reviewing ? text.reviewing : text.review}</span>
@@ -605,7 +610,7 @@
                     >
                         <span data-memory-thread-add-close>{text.addClose}</span>
                     </Button>
-                    <Button size="sm" disabled={controlsOff || !addFits} onclick={addThread}>
+                    <Button size="sm" disabled={controlsOff || !transcriptComplete || !addFits} onclick={addThread}>
                         <span data-memory-thread-add-save>{text.addSave}</span>
                     </Button>
                 </div>
@@ -614,7 +619,9 @@
         {#if noSuggestions}
             <p class="text-textcolor2" role="status">{text.noSuggestions}</p>
         {/if}
-        {#if !filtered.length}
+        {#if filter === "quiet" && !transcriptComplete}
+            <p class="text-textcolor2" role="status">{language.serverJob.chatLoading}</p>
+        {:else if !filtered.length}
             <p class="text-textcolor2">{contents.threads.length ? text.emptyFilter : text.empty}</p>
             {#if !contents.threads.length}
                 <p class="text-textcolor2" data-memory-thread-add-hint>
@@ -680,7 +687,7 @@
                                 <Button
                                     size="sm"
                                     styled="outlined"
-                                    disabled={controlsOff}
+                                    disabled={controlsOff || !transcriptComplete}
                                     onclick={() => setState(thread.id, proposal.verdict)}
                                 >
                                     <span data-memory-thread-proposal-action="accept">{text.accept}</span>
@@ -748,7 +755,7 @@
                             <SelectInput
                                 size="sm"
                                 value={thread.state}
-                                disabled={controlsOff}
+                                disabled={controlsOff || !transcriptComplete}
                                 aria-label={text.state}
                                 onchange={(event) =>
                                     setState(thread.id, event.currentTarget.value as MemoryThreadState)}
