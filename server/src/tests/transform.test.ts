@@ -3,6 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } fr
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { llmSecretSiblings } from "../../../shared/llmSecrets.ts";
 import { SECTION_FIELDS } from "../../../shared/sections.ts";
@@ -52,8 +53,8 @@ let presetId = "";
 let modelPresetId = "";
 let personaId = "";
 
-async function api(url: string, body?: unknown, init: RequestInit = {}) {
-    const res = await server.app.request(url, {
+async function request(url: string, body?: unknown, init: RequestInit = {}) {
+    return server.app.request(url, {
         ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
         ...init,
         headers: {
@@ -63,6 +64,10 @@ async function api(url: string, body?: unknown, init: RequestInit = {}) {
             ...((init.headers as Record<string, string>) ?? {}),
         },
     });
+}
+
+async function api(url: string, body?: unknown, init: RequestInit = {}) {
+    const res = await request(url, body, init);
     let parsed: any = null;
     try {
         parsed = await res.json();
@@ -179,25 +184,21 @@ const target = (id: string, sourceId: string, source: string, extra: Record<stri
     source,
     ...extra,
 });
+const renderBody = (characterId: string, chatId: string, targets: unknown[], extra: Record<string, unknown> = {}) => ({
+    clientId: "tab1",
+    mode: "editdisplay",
+    context: context(characterId, chatId),
+    client: client(),
+    targets,
+    ...extra,
+});
 const render = (
     characterId: string,
     chatId: string,
     targets: unknown[],
     extra: Record<string, unknown> = {},
     init: RequestInit = {},
-) =>
-    api(
-        "/api/transform",
-        {
-            clientId: "tab1",
-            mode: "editdisplay",
-            context: context(characterId, chatId),
-            client: client(),
-            targets,
-            ...extra,
-        },
-        init,
-    );
+) => api("/api/transform", renderBody(characterId, chatId, targets, extra), init);
 const resume = (snapshotId: string, texts: unknown[], clientId = "tab1") =>
     api("/api/transform/continue", { clientId, snapshotId, texts });
 
@@ -1451,4 +1452,114 @@ describe("the transform's admission", () => {
         },
         HANG_GUARD,
     );
+});
+
+describe("transform response encoding and caching", () => {
+    const characterId = "response-encoding";
+    const chatId = "k";
+    const compressionMinimum = 32 * 1024;
+    const acceptsCompression = { headers: { "accept-encoding": "zstd, gzip" } };
+    const varyByEncoding = /(?:^|,\s*)accept-encoding\s*(?:,|$)/i;
+    const jsonContentType = /^application\/json(?:;|$)/i;
+    const renderedText = (id: string, text: string) => expect.objectContaining({ id, ok: true, text });
+
+    beforeAll(async () => {
+        await batch({ ops: [character(characterId)], chats: [chatCreate(characterId, chatId)] });
+    });
+
+    it("negotiates zstd and gzip for a large transform answer with identical JSON", async () => {
+        // Render each encoding from the same inputs and keep the JSON's cached flag stable.
+        const targets = ["a", "b", "c"].map((id) => target(id, characterId, id.repeat(12 * 1024), { noCache: true }));
+        const body = renderBody(characterId, chatId, targets);
+        const identity = await request("/api/transform", body, { headers: { "accept-encoding": "identity" } });
+        expect(identity.status).toBe(200);
+        expect(identity.headers.get("Content-Encoding")).toBeNull();
+        const identityText = await identity.text();
+        expect(Buffer.byteLength(identityText)).toBeGreaterThanOrEqual(compressionMinimum);
+        const identityBody = JSON.parse(identityText);
+        expect(identityBody).toEqual({ results: targets.map(({ id, source }) => renderedText(id, source)) });
+
+        for (const [encoding, decompress] of [
+            ["zstd", zstdDecompressSync],
+            ["gzip", gunzipSync],
+        ] as const) {
+            const response = await request("/api/transform", body, { headers: { "accept-encoding": encoding } });
+            expect(response.status, encoding).toBe(200);
+            expect(response.headers.get("Content-Encoding"), encoding).toBe(encoding);
+            expect(response.headers.get("Vary") ?? "", encoding).toMatch(varyByEncoding);
+            expect(response.headers.get("Content-Type") ?? "", encoding).toMatch(jsonContentType);
+            expect(response.headers.get("Cache-Control"), encoding).toBe("no-store");
+            const bytes = Buffer.from(await response.arrayBuffer());
+            expect(JSON.parse(decompress(bytes).toString("utf8")), encoding).toEqual(identityBody);
+        }
+        expect(identity.headers.get("Vary") ?? "").toMatch(varyByEncoding);
+        expect(identity.headers.get("Cache-Control")).toBe("no-store");
+    });
+
+    it("keeps a small transform answer uncompressed and marks it no-store", async () => {
+        const body = renderBody(characterId, chatId, [target("small", characterId, "Short text")]);
+        const response = await request("/api/transform", body, acceptsCompression);
+        expect(response.status).toBe(200);
+        expect(response.headers.get("Content-Encoding")).toBeNull();
+        expect(response.headers.get("Vary") ?? "").toMatch(varyByEncoding);
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        const text = await response.text();
+        expect(Buffer.byteLength(text)).toBeLessThan(compressionMinimum);
+        expect(JSON.parse(text)).toEqual({ results: [renderedText("small", "Short text")] });
+    });
+
+    it("compresses a large continuation answer and marks it no-store", async () => {
+        const first = await render(characterId, chatId, [target("pending", characterId, "Original text")], {
+            handlers: "doc:editdisplay:1",
+        });
+        expect(first.status).toBe(200);
+        expect(first.body.pending).toEqual([{ id: "pending", text: "Original text" }]);
+        const text = "Plugin text. ".repeat(3 * 1024);
+        const response = await request(
+            "/api/transform/continue",
+            { clientId: "tab1", snapshotId: first.body.snapshotId, texts: [{ id: "pending", text }] },
+            { headers: { "accept-encoding": "zstd" } },
+        );
+        expect(response.status).toBe(200);
+        expect(response.headers.get("Content-Encoding")).toBe("zstd");
+        expect(response.headers.get("Vary") ?? "").toMatch(varyByEncoding);
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        const decoded = zstdDecompressSync(Buffer.from(await response.arrayBuffer()));
+        expect(decoded.byteLength).toBeGreaterThanOrEqual(compressionMinimum);
+        expect(JSON.parse(decoded.toString("utf8"))).toEqual({ results: [renderedText("pending", text)] });
+    });
+
+    it("returns malformed JSON as an uncompressed 400 with no-store", async () => {
+        const response = await request("/api/transform", undefined, {
+            ...acceptsCompression,
+            method: "POST",
+            body: '{"clientId":',
+        });
+        expect(response.status).toBe(400);
+        expect(response.headers.get("Content-Encoding")).toBeNull();
+        expect(response.headers.get("Content-Type") ?? "").toMatch(jsonContentType);
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        expect(await response.json()).toEqual({ error: expect.any(String) });
+    });
+
+    it("returns an uncompressed 503 with Retry-After and no-store during maintenance", async () => {
+        const first = await render(characterId, chatId, [target("maintenance", characterId, "Before maintenance")], {
+            handlers: "doc:editdisplay:1",
+        });
+        expect(first.status).toBe(200);
+        expect(first.body.pending).toEqual([{ id: "maintenance", text: "Before maintenance" }]);
+        await server.context.snapshots.withMaintenance(async () => {
+            const response = await request(
+                "/api/transform/continue",
+                { clientId: "tab1", snapshotId: first.body.snapshotId, texts: first.body.pending },
+                acceptsCompression,
+            );
+            expect(response.status).toBe(503);
+            expect(response.headers.get("Retry-After")).toBe("5");
+            expect(response.headers.get("Content-Encoding")).toBeNull();
+            expect(response.headers.get("Content-Type") ?? "").toMatch(jsonContentType);
+            expect(response.headers.get("Cache-Control")).toBe("no-store");
+            expect(await response.json()).toEqual({ error: expect.any(String) });
+        });
+    });
 });

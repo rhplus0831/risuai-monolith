@@ -75,7 +75,9 @@ JWT + epoch, authenticated limiter; each route's contract is its registration's 
 
 - `POST /api/transform` and `POST /api/transform/continue` (`server/src/routes/transform.ts` `registerTransformRoutes`;
   `TransformRequest`, `TransformContinueRequest`, `TransformResponse`): the script transform's two calls, with
-  [confirmations](#transform-confirmations) on the first.
+  [confirmations](#transform-confirmations) on the first. 200 answers go through `compressedJson` (about a ninth of the
+  bytes on a 30-message answer, [measured](../reports/measurements/server/transform-response-2026-12-03.md)); errors
+  stay plain JSON; every answer is `no-store`.
 - `POST /api/translate/message` (`server/src/routes/translate.ts` `registerTranslateRoutes`): one stored message
   translated on the server ([translation](translation.md)).
 - `POST /api/memory/tasks` and `DELETE /api/memory/tasks/:characterId/:chatId` (`server/src/routes/memoryTasks.ts`

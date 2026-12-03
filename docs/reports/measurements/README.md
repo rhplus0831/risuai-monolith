@@ -40,6 +40,7 @@ A figure belongs to the commit, machine and fixture its report names. The guides
 | [tokenizer-worker-2026-11-22.md](server/tokenizer-worker-2026-11-22.md)                           | A read and a short token count during one long local count, before and after the Tokenizer Worker plan, with the batch round trip, the resident set, and the plan's in-process figures          |
 | [chat-history-2026-11-29.md](server/chat-history-2026-11-29.md)                                   | What the chat history's first pass stores against the main database, and the synchronous turn of one chat's capture in a pass and before a loss, on a transcript-heavy and a memory-heavy store |
 | [send-preparation-2026-11-26.md](server/send-preparation-2026-11-26.md)                           | Where a send's time goes before its model request: the Structured Memory fixtures' send section again, and one long real chat (`util/sendProbe.mjs`) with Tokenizer Caching off and on          |
+| [transform-response-2026-12-03.md](server/transform-response-2026-12-03.md)                       | A 30-message transform answer's bytes and server wait in identity, `zstd` and `gzip`, and which cache-key component a repeat, a simulated reload and a resize change                            |
 
 ## toolchain
 

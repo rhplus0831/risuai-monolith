@@ -56,9 +56,10 @@ strictly checks the server and `shared/`.
 - `server/src/http/body.ts` JSON bodies: `readJsonBody`. `server/src/http/rateLimit.ts` the buckets:
   `createRateLimiter`, `rateLimitKey`. `server/src/http/clientIp.ts` client IPs: `parseTrustProxyEnv`, `compileTrust`,
   `getClientIp`.
-- `server/src/http/compressedJson.ts` compression of the [resource reads](server-resources.md#resource-routes):
-  `compressedJson`. `server/src/http/staticCache.ts` the client and `dist/` caching: `createStaticCache`,
-  `serveCachedIndex`, `STATIC_COMPRESSIBLE_EXTENSIONS`.
+- `server/src/http/compressedJson.ts` compression of the [resource reads](server-resources.md#resource-routes) and the
+  [transform answers](server-generation.md#transform-translation-and-memory-routes): `compressedJson`.
+  `server/src/http/staticCache.ts` the client and `dist/` caching: `createStaticCache`, `serveCachedIndex`,
+  `STATIC_COMPRESSIBLE_EXTENSIONS`.
 - `server/src/http/assetVerification.ts` content-name verification: `assetVerification`, `contentNameHash`,
   `verifyFiles`, `holdsVerifiedAsset`. `server/src/http/assetThumbnails.ts` the thumbnail service and cache:
   `createThumbnailService`, `ThumbnailRequest`, `ENTRY_NAME`. It re-exports `THUMBNAIL_VERSION` from

@@ -13,6 +13,7 @@ import {
 } from "../../../shared/transform.ts";
 import { isValidResourceId, type ResourceStore } from "../data/resourceStore.ts";
 import { readJsonBody } from "../http/body.ts";
+import { compressedJson } from "../http/compressedJson.ts";
 import { GenerationRunnerError } from "../jobs/generationJobs.ts";
 import { ChatBindingError } from "../jobs/jobScope.ts";
 import {
@@ -231,6 +232,7 @@ export function parseTransformContinue(body: Record<string, unknown>): Transform
  * pending } when targets await the tab's handlers. Continuations return full { results } for
  * non-cancelled targets; cancelling all pending targets releases the snapshot without a run slot.
  * `same` belongs only to the first call (`server/src/prompt/transform.ts` partitionKnownResults).
+ * Both routes send 200 answers through `compressedJson` and mark every answer `Cache-Control: no-store`.
  * Authenticated before the 8 MiB body cap (`MAX_TRANSFORM_BODY_BYTES`, 413), rate-limited, the
  * resource epoch checked (412 `EpochMismatch`). Malformed bodies, including a knownKey other than
  * 64 lowercase hex characters, are 400. A render writes nothing, so it does not hold the maintenance
@@ -244,6 +246,11 @@ export function registerTransformRoutes(
 ) {
     const { transforms, store, auth, limiter } = arg;
     const limitBody = limitedBody(MAX_TRANSFORM_BODY_BYTES);
+
+    const noStore: MiddlewareHandler<AppEnv> = async (c, next) => {
+        await next();
+        c.header("Cache-Control", "no-store");
+    };
 
     /** Authentication before the body is read. */
     const authenticated: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -274,7 +281,7 @@ export function registerTransformRoutes(
             return c.json({ error: "EpochMismatch", epoch: store.epoch() }, 412);
         }
         try {
-            return c.json(await run(body, c.req.raw.signal));
+            return compressedJson(c, await run(body, c.req.raw.signal));
         } catch (error) {
             if (error instanceof TransformUnavailableError) {
                 c.header("Retry-After", "5");
@@ -300,10 +307,10 @@ export function registerTransformRoutes(
         }
     };
 
-    app.post(TRANSFORM_PATHS[0], limiter, authenticated, limitBody, (c) =>
+    app.post(TRANSFORM_PATHS[0], noStore, limiter, authenticated, limitBody, (c) =>
         answer(c, parseTransformRequest, (body, signal) => transforms.transform(body, signal)),
     );
-    app.post(TRANSFORM_PATHS[1], limiter, authenticated, limitBody, (c) =>
+    app.post(TRANSFORM_PATHS[1], noStore, limiter, authenticated, limitBody, (c) =>
         answer(c, parseTransformContinue, (body, signal) => transforms.resume(body, signal)),
     );
 }
