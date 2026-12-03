@@ -33,6 +33,8 @@ No open checks.
 - **Structured Memory Quality and Latency** (3). The Pages tab shows the latest send's stored-section breakdown for a character page, including a matched extra slot.
 - **Structured Memory Quality and Latency** (5). Rename a thread in the Threads tab: the input saves on confirm, and a refused rename (a title another open thread holds) rolls the input back with the error shown.
 - **Structured Memory Quality and Latency** (7). With pages in the trash, the Pages tab shows the trash page count and size; "Empty trash" and "Prune older than 30 days" each ask for confirmation, delete only what they name, and leave the trash as it was when cancelled.
+- **Transform Cache Stability and Compression** (5). On localhost, with a bot chat of about 30 visible messages that runs display scripts, do open chat → home → reload → reopen. In DevTools Network, `/api/transform` answers carry `Content-Encoding: zstd` (or `gzip`), the reopened messages answer `same` or `cached: true`, and the server wait is under the 100 ms target. After the reload the stored text shows at once, before the confirmation arrives.
+- **Transform Cache Stability and Compression** (2). With a plugin that registers a display script handler enabled, reload an unchanged chat: its messages answer `cached: true` or `same` instead of being rendered again; after changing one of that plugin's arguments, they render again.
 
 ## Real providers and external services
 
