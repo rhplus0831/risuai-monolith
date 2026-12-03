@@ -332,3 +332,12 @@ Not planned (the plan's Outside this plan list).
 - Feed display-only Timeline chapters into prompts; promote `pinned` into the `required` lane; split batched patch history per event for rewind; loosen Markdown package line-count validation; expire Page Trash automatically; manual section deletion, page type changes, link editing, and thread merging.
 - Investigate the pre-memory `preparing` stage latency (`+3.1s` in the owner's 50-turn log, outside Structured Memory) and further SQLite page-history projection work (`readMemoryRecords` already uses `promptOnly: true`).
 - Measure the gain of concurrent card counting (slice 4 made it concurrent without a measurement; the local tokenizer worker still counts one at a time).
+
+## Transform Cache Stability and Compression
+
+- Two-step `knownKey` upload elision: omit `targets[].source` on `POST /api/transform` when the server can verify by `messageId` and `knownKey`.
+- Persist the server transform cache across server restarts (SQLite); revisit only if cold-start latency after a restart stays noticeable.
+- Narrow "is last message" checks (`chatIndex === totalMessages - 1`) apart from a full transcript read, if measurements show last-message bots still recompute every message on each turn.
+- A plugin API contract for display handler cacheability or read reporting, so a handler whose output depends on plugin storage, the clock, or tab-side reads stops reusing a result made before that input changed (the plan's first Limitation).
+- A display-script URL contract so messages carrying a fallback `blob:` asset URL can hit the cache after a reload.
+- Moving server CBS evaluation off the main thread stays with the [server generation](../structure/server-generation.md#limitations) Limitations.
