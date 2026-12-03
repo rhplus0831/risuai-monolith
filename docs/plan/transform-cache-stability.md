@@ -1,7 +1,7 @@
 # Transform Cache Stability and Compression (2026-12-03)
 
 Status: planned; audited 2026-12-03
-([report](../reports/audits/plan-runner/transform-cache-stability-2026-12-03.md)); landed: 1 (8e24db761), 2 (8040a2e08).
+([report](../reports/audits/plan-runner/transform-cache-stability-2026-12-03.md)); landed: 1 (8e24db761), 2 (8040a2e08), 3 (0f895693f).
 
 Sources: owner's 2026-12-03 localhost observation (`POST /api/transform` returning `Content-Type: application/json`,
 `Content-Length: 338318` uncompressed, `3.18 s` server wait, and `cached: false` on every message across
