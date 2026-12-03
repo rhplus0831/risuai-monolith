@@ -19,6 +19,9 @@ import {
     createTokenCounter,
     GOOGLE_COUNT_TIMEOUT_MS,
     TOKEN_CACHE_SIZE,
+    TOKEN_ID_CACHE_MAX_BYTES,
+    TOKEN_ID_CACHE_MAX_ENTRY_BYTES,
+    tokenCountKey,
     type TokenCountScope,
 } from "../prompt/tokens.ts";
 import { LLMTokenizer } from "../../../shared/llm.ts";
@@ -481,7 +484,7 @@ describe("createTokenCounter", () => {
         ]);
     });
 
-    it("encodes with the routed family and counts the ids; caching off asks the tokenizers every time", async () => {
+    it("encodes with the routed family and counts the ids; caching off still serves a repeated count from memory", async () => {
         const { tokenizers, calls } = stubTokenizers();
         const counter = createTokenCounter({ tokenizers });
         expect(Array.from(await counter.encode("abc", scope({ model: { tokenizer: LLMTokenizer.Claude } })))).toEqual([
@@ -491,7 +494,6 @@ describe("createTokenCounter", () => {
         expect(await counter.count("abcd", scope({ aiModel: "reverse_proxy", customTokenizer: "glm5" }))).toBe(2);
         expect(calls).toEqual([
             ["claude", "abc"],
-            ["GLM5", "abcd"],
             ["GLM5", "abcd"],
         ]);
     });
@@ -515,6 +517,27 @@ describe("createTokenCounter", () => {
             ["mistral", "t"],
             ["o200k_base", "t"],
         ]);
+    });
+
+    it("reads a persistent count only once across models with the same tokenizer family", async () => {
+        const { tokenizers } = stubTokenizers();
+        const count = vi.fn<Tokenizers["count"]>().mockResolvedValue(2);
+        const countCache = {
+            get: vi.fn(() => 7),
+            set: vi.fn(),
+            close: vi.fn(),
+            stats: () => ({ rows: 1 }),
+        };
+        const counter = createTokenCounter({ tokenizers: { ...tokenizers, count }, countCache });
+        const first = scope({ aiModel: "model-a", model: { tokenizer: LLMTokenizer.Claude, internalID: "a" } });
+        const second = scope({ aiModel: "model-b", model: { tokenizer: LLMTokenizer.Claude, internalID: "b" } });
+
+        expect(await counter.count("shared text", first)).toBe(7);
+        expect(await counter.count("shared text", second)).toBe(7);
+        expect(await counter.count("shared text", { ...second, useTokenizerCaching: true })).toBe(7);
+        expect(countCache.get).toHaveBeenCalledExactlyOnceWith(tokenCountKey("claude", "shared text"));
+        expect(count).not.toHaveBeenCalled();
+        expect(tokenizers.encode).not.toHaveBeenCalled();
     });
 
     describe("with useTokenizerCaching", () => {
@@ -592,6 +615,44 @@ describe("createTokenCounter", () => {
             expect(calls).toHaveLength(TOKEN_CACHE_SIZE + 1);
             await counter.encode("t1", cached);
             expect(calls).toHaveLength(TOKEN_CACHE_SIZE + 2);
+        });
+
+        it("evicts the least recently used ids by bytes and skips oversized key-and-id entries", async () => {
+            const { tokenizers } = stubTokenizers();
+            const counter = createTokenCounter({ tokenizers });
+            const cached = scope({ useTokenizerCaching: true });
+            const entryBytes = TOKEN_ID_CACHE_MAX_ENTRY_BYTES / 2;
+            // Leave room for each short key while keeping the next entry over the total byte budget.
+            const ids = new Uint32Array((entryBytes - 1024) / Uint32Array.BYTES_PER_ELEMENT);
+            const entries = Math.floor(TOKEN_ID_CACHE_MAX_BYTES / entryBytes);
+            const encode = vi.mocked(tokenizers.encode).mockResolvedValue(ids);
+            for (let index = 0; index < entries; index++) {
+                await counter.encode(`entry ${index}`, cached);
+            }
+            await counter.encode("entry 0", cached);
+            expect(encode).toHaveBeenCalledTimes(entries);
+
+            encode.mockClear();
+            await counter.encode("overflow", cached);
+            await counter.encode("entry 0", cached);
+            await counter.encode("entry 1", cached);
+            expect(encode.mock.calls).toEqual([
+                ["o200k_base", "overflow"],
+                ["o200k_base", "entry 1"],
+            ]);
+
+            // Each ID buffer fills the entry budget before the nonempty key is counted.
+            const oversized = [
+                new Uint32Array(TOKEN_ID_CACHE_MAX_ENTRY_BYTES / Uint32Array.BYTES_PER_ELEMENT),
+                new Array<number>(TOKEN_ID_CACHE_MAX_ENTRY_BYTES / 8).fill(1),
+            ];
+            for (const [index, ids] of oversized.entries()) {
+                encode.mockClear().mockResolvedValue(ids);
+                const text = `oversized ${index}`;
+                await expect(counter.encode(text, cached)).resolves.toHaveLength(ids.length);
+                await expect(counter.encode(text, cached)).resolves.toHaveLength(ids.length);
+                expect(encode).toHaveBeenCalledTimes(2);
+            }
         });
 
         it("serves concurrent scopes each from its own route", async () => {

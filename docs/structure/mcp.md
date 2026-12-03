@@ -131,6 +131,10 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - Every `tools/list` page must have a successful HTTP status, no RPC error, and a `tools` array, which may be empty. A
   failed page or a discovery limit below rejects the listing without caching a partial list; recovery fetches every page
   again.
+- The server's `McpClient` shares one in-flight `tools/list` listing among concurrent callers and caches the complete
+  catalog, empty included, under a catalog generation. A session reset or a `notifications/tools/list_changed` message
+  starts a new generation: the cache is dropped and an in-flight listing no longer publishes. A caller's abort only
+  detaches it; the listing stops when its last caller leaves. See `getToolList`.
 - Keep the discovery limits aligned across clients: 32 pages, 512 entries, 1 MiB of JSON-encoded entries, and no
   repeated cursor. `mcplib.ts` `listEntries` measures raw tool and prompt entries. The server's `getToolList` measures
   normalized tool descriptors after dropping invalid entries.

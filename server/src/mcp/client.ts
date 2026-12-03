@@ -5,9 +5,8 @@ import { parseSseEvent, SseFramer } from "../../../shared/mcp/sse.ts";
 /**
  * The Node port of `MCPClient` (`src/ts/process/mcp/mcplib.ts`): a remote MCP server over `fetch`,
  * with the tab client's wire behaviour (the JSON-RPC bodies and headers, streamable HTTP with the
- * 404 fallback to the legacy SSE transport, `ping` answered, the handshake, `tools/list` pagination
- * with the non-empty cache, `tools/call`, OAuth with dynamic registration and PKCE through the
- * account helper).
+ * 404 fallback to the legacy SSE transport, `ping` answered, the handshake, `tools/list` pagination,
+ * `tools/call`, and OAuth with dynamic registration and PKCE through the account helper).
  *
  * What differs from the tab client:
  *
@@ -20,6 +19,8 @@ import { parseSseEvent, SseFramer } from "../../../shared/mcp/sse.ts";
  *   (`McpIo`), which only that call's own work holds (a handshake until it settles). Concurrent
  *   callers share one handshake; when the caller that started it is aborted, the next one starts its
  *   own;
+ * - callers share an in-flight tool listing and cache the complete catalog, including an empty one.
+ *   A session reset or `notifications/tools/list_changed` starts a new catalog generation.
  * - what it reads is bounded: one SSE event or JSON body (`MAX_MCP_MESSAGE_BYTES`), every OAuth
  *   answer (`MAX_OAUTH_BODY_BYTES`, `MCP_OAUTH_TIMEOUT_MS`), and the time the legacy session stream
  *   may take to connect and name its endpoint (a whole tool list is bounded on both sides,
@@ -62,6 +63,12 @@ type JsonRpc = {
 
 /** `generation`: the session the answer came from (the client's session counter when it was taken). */
 type RpcResult = { rpc: JsonRpc; http: { status: number }; generation: number };
+
+type PendingToolList = {
+    controller: AbortController;
+    promise: Promise<ToolDescriptor[]>;
+    waiters: number;
+};
 
 /** An OAuth refresh record of one MCP server (`authRefreshes`, without its `url`). */
 export type McpRefresh = { clientId?: string; clientSecret?: string; refreshToken?: string; tokenUrl?: string };
@@ -180,7 +187,9 @@ export class McpClient {
     private readonly pending = new Map<string | number, (rpc: JsonRpc) => void>();
     /** The handshake in progress: `aborted` when the caller that started it was aborted. */
     private handshaking: Promise<{ ok: true } | { ok: false; error: unknown; aborted: boolean }> | null = null;
-    private cachedTools: ToolDescriptor[] = [];
+    private toolCatalogGeneration = 0;
+    private cachedTools: { generation: number; tools: ToolDescriptor[] } | null = null;
+    private pendingToolList: PendingToolList | null = null;
     private pendingPingReplies = 0;
 
     constructor(url: string, deps: McpClientDeps) {
@@ -207,6 +216,7 @@ export class McpClient {
     /** `MCPClient.destroy()` of the tab client: the session, its token, and its streams are dropped. */
     private reset(message: string): void {
         this.generation++;
+        this.invalidateToolCatalog();
         this.serverInfo = null;
         this.sessionId = null;
         this.accessToken = null;
@@ -215,6 +225,13 @@ export class McpClient {
         this.legacy = null;
         legacy?.abort(new Error(message));
         this.failPending(message);
+    }
+
+    private invalidateToolCatalog(): void {
+        this.toolCatalogGeneration++;
+        this.cachedTools = null;
+        // Existing waiters can still receive the old listing. New callers start in this generation.
+        this.pendingToolList = null;
     }
 
     private failPending(message: string): void {
@@ -277,8 +294,8 @@ export class McpClient {
 
     /**
      * Reads an SSE stream (`connectSSE`): an `endpoint` event settles `"connected"`, a `ping` is
-     * answered, any other message settles the answer with its id. Resolves when the stream ends,
-     * rejects when it fails or an event is too large.
+     * answered, a tool-list change invalidates the catalog, and replies settle the answer with their id.
+     * Resolves when the stream ends and rejects when it fails or an event is too large.
      */
     private async readSse(stream: ReadableStream<Uint8Array>): Promise<void> {
         const reader = stream.getReader();
@@ -324,6 +341,10 @@ export class McpClient {
             return;
         }
         const id = message.id;
+        if (message.jsonrpc === "2.0" && id === undefined && message.method === "notifications/tools/list_changed") {
+            this.invalidateToolCatalog();
+            return;
+        }
         if (message.method === "ping") {
             if (typeof id === "string" || typeof id === "number") {
                 this.answerPing(id);
@@ -868,27 +889,101 @@ export class McpClient {
     }
 
     /**
-     * `getToolList`: every page of `tools/list` as descriptors, cached once it is not empty. The whole
-     * list is bounded (pages, tools, bytes) and a cursor that repeats ends it; a malformed entry is
-     * left out.
+     * Lists every page of `tools/list`, bounded by pages, tools, and bytes. A repeated cursor fails the
+     * listing and malformed entries are dropped. Callers share a listing in the current catalog generation
+     * and can cancel independently. Successful lists, including empty ones, are cached until a session reset
+     * or a tool-list change notification.
      */
     async getToolList(io: McpIo): Promise<ToolDescriptor[]> {
         const info = await this.checkHandshake(io);
+        io.signal.throwIfAborted();
+        this.closing.signal.throwIfAborted();
         if (!info.capabilities?.tools) {
             return [];
         }
-        if (this.cachedTools.length > 0) {
-            return this.cachedTools;
+        const generation = this.toolCatalogGeneration;
+        if (this.cachedTools?.generation === generation) {
+            return this.cachedTools.tools;
         }
+
+        let listing = this.pendingToolList;
+        if (listing === null) {
+            const controller = new AbortController();
+            const pending: PendingToolList = {
+                controller,
+                waiters: 0,
+                // Register the listing and its first waiter before starting the transport.
+                promise: Promise.resolve()
+                    .then(async () => {
+                        const tools = await this.listTools(controller.signal);
+                        controller.signal.throwIfAborted();
+                        if (!this.closed && this.toolCatalogGeneration === generation) {
+                            this.cachedTools = { generation, tools };
+                        }
+                        return tools;
+                    })
+                    .finally(() => {
+                        if (this.pendingToolList === pending) {
+                            this.pendingToolList = null;
+                        }
+                    }),
+            };
+            this.pendingToolList = pending;
+            listing = pending;
+        }
+        return this.waitForToolList(listing, AbortSignal.any([io.signal, this.closing.signal]));
+    }
+
+    private waitForToolList(listing: PendingToolList, signal: AbortSignal): Promise<ToolDescriptor[]> {
+        listing.waiters++;
+        return new Promise((resolve, reject) => {
+            let attached = true;
+            const detach = () => {
+                if (attached) {
+                    attached = false;
+                    signal.removeEventListener("abort", onAbort);
+                    listing.waiters--;
+                }
+            };
+            const onAbort = () => {
+                detach();
+                if (listing.waiters === 0) {
+                    if (this.pendingToolList === listing) {
+                        this.pendingToolList = null;
+                    }
+                    listing.controller.abort(signal.reason);
+                }
+                reject(signal.reason);
+            };
+            void listing.promise.then(
+                (tools) => {
+                    detach();
+                    resolve(tools);
+                },
+                (error) => {
+                    detach();
+                    reject(error);
+                },
+            );
+            if (signal.aborted) {
+                onAbort();
+            } else {
+                signal.addEventListener("abort", onAbort, { once: true });
+            }
+        });
+    }
+
+    private async listTools(signal: AbortSignal): Promise<ToolDescriptor[]> {
         const tools: ToolDescriptor[] = [];
         const seen = new Set<string>();
         let bytes = 0;
         let cursor: string | null = null;
         for (let page = 0; ; page++) {
+            signal.throwIfAborted();
             if (page >= MAX_TOOL_LIST_PAGES) {
                 throw new Error("The MCP server's tool list has too many pages");
             }
-            const response = await this.request("tools/list", cursor ? { cursor } : {}, io.signal);
+            const response = await this.request("tools/list", cursor ? { cursor } : {}, signal);
             const listed = response.rpc?.result?.tools;
             if (
                 response.rpc?.error ||
@@ -928,9 +1023,6 @@ export class McpClient {
             }
             seen.add(next);
             cursor = next;
-        }
-        if (!this.closed) {
-            this.cachedTools = tools;
         }
         return tools;
     }

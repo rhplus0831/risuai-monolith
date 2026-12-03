@@ -1,18 +1,18 @@
 import { LRUMap } from "mnemonist";
 import type { LLMTokenizer } from "../../../shared/llm.ts";
 import { selectTokenizer, tokenizerIdentityKey, type TabTokenScope } from "../../../shared/tokenizerChoice.ts";
-import type { TokenCountCache } from "../data/tokenCountCache.ts";
+import { tokenCountCacheKey, type TokenCountCache } from "../data/tokenCountCache.ts";
 import { tokenizerCountIdentity } from "./tokenizers/countVersions.ts";
 import type { TokenizerFamily, Tokenizers } from "./tokenizers/index.ts";
 
 /**
  * The server's token counter for jobs and tab-supplied scopes (`/api/tokens/count` and LLM requests).
- * The routing is the shared `selectTokenizer`, the families are the server's tokenizers, and with
- * `useTokenizerCaching` the local encoded ids stay in an LRU of 1,500, keyed by the captured scope including
- * the model's `internalID`. A local family's counts also go to the persistent count cache
- * (`server/src/data/tokenCountCache.ts`, when the counter has one) whatever the setting says, keyed by
- * `tokenCountKey`; Google counts do not. Browser ids are a frozen reference captured from the former
- * client tokenizer (`server/src/tests/fixtures/tokens/browser-ids.json`).
+ * The shared `selectTokenizer` routes to the server's tokenizers. Local counts use a 10,000-entry LRU keyed
+ * by a fixed-size digest of `tokenCountKey`, and optionally a persistent cache with the same count identity.
+ * Both work regardless of `useTokenizerCaching`. That setting enables a separate encoded-id LRU keyed by
+ * the captured scope (including the model's `internalID`) and text, bounded at 2 MiB per entry and 32 MiB
+ * total for keys and ids. Browser ids are a frozen reference captured from the former client tokenizer
+ * (`server/src/tests/fixtures/tokens/browser-ids.json`).
  *
  * - A legacy plugin provider's `custom` tokenizer (`tokenizerFunc`) is never called; the text is
  *   counted with `cl100k_base`, including counts requested by the tab.
@@ -20,8 +20,16 @@ import type { TokenizerFamily, Tokenizers } from "./tokenizers/index.ts";
  *   a count rejects after 30 s.
  */
 
-/** The entries of the in-memory encode cache and of the Google count cache. */
+/** Maximum entries in the Google count cache. */
 export const TOKEN_CACHE_SIZE = 1500;
+/** Maximum entries in the local scalar count cache. */
+export const TOKEN_COUNT_LRU_SIZE = 10_000;
+/** Maximum key and id bytes per entry in the local encoded-id cache. */
+export const TOKEN_ID_CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+/** Maximum key and id bytes across all entries in the local encoded-id cache. */
+export const TOKEN_ID_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+/** Also bound the per-entry overhead for short texts. */
+const TOKEN_ID_CACHE_MAX_ENTRIES = 1500;
 /** Deadline for an active Google count, starting when its fetch is sent rather than while queued. */
 export const GOOGLE_COUNT_TIMEOUT_MS = 30_000;
 /** Maximum simultaneous Google count calls; additional distinct counts wait in a queue. */
@@ -86,8 +94,8 @@ type PendingGoogleCount = {
 export type TokenCounter = ReturnType<typeof createTokenCounter>;
 
 /**
- * The persistent count cache's key of `text` in `family`: the family's count identity (its count version, and Node's
- * Unicode version for tiktoken), not the scope's, so two models of one family share their counts.
+ * The local count caches key text by the family's count version and, for tiktoken, Node's Unicode version.
+ * Two models of one family share their counts.
  */
 export function tokenCountKey(family: TokenizerFamily, text: string): string {
     return JSON.stringify([tokenizerCountIdentity(family), text]);
@@ -106,10 +114,13 @@ function tokenizerForScope(scope: TokenCountScope) {
 }
 
 /**
- * A counter over the shared tokenizer choice. Concurrent Google counts of the same text and model share one call:
+ * Local counts share a fixed-size, family-keyed LRU of `TOKEN_COUNT_LRU_SIZE` entries regardless of the setting.
+ * With `useTokenizerCaching`, local ids have their own scope-keyed LRU bounded by `TOKEN_ID_CACHE_MAX_ENTRY_BYTES`
+ * per entry and `TOKEN_ID_CACHE_MAX_BYTES` total.
+ * Concurrent Google counts of the same text and model share one call:
  * a caller's abort cancels it only after its last waiter leaves, while its own 30 s timeout, which starts when the
  * call is sent (not while it waits in the queue), fails every waiter. At most `GOOGLE_COUNT_MAX_CONCURRENT` calls are
- * outstanding. Google bypasses the generic encode cache and caches only validated HTTP-200 counts in its own LRU.
+ * outstanding. Google bypasses the local caches and caches only validated HTTP-200 counts in its own LRU.
  * A non-200 Google answer counts with `gemmaSentencePiece` without caching, so the next call can retry remotely.
  */
 export function createTokenCounter(options: {
@@ -120,7 +131,9 @@ export function createTokenCounter(options: {
 }) {
     const { tokenizers, countCache } = options;
     const fetchImpl = options.fetchImpl ?? fetch;
-    const encodeCache = new LRUMap<string, Encoded>(TOKEN_CACHE_SIZE);
+    const localCountCache = new LRUMap<string, number>(TOKEN_COUNT_LRU_SIZE);
+    const encodeCache = new Map<string, { ids: Encoded; bytes: number }>();
+    let encodeCacheBytes = 0;
     const googleCache = new LRUMap<string, number>(TOKEN_CACHE_SIZE);
     const googleInFlight = new Map<string, PendingGoogleCount>();
     const googleQueue = new Set<() => void>();
@@ -266,73 +279,123 @@ export function createTokenCounter(options: {
         }
     }
 
+    function encodeCacheKey(text: string, scope: TokenCountScope): string | undefined {
+        // The shared identity includes the model's `internalID`, which can vary for the same `aiModel`.
+        return scope.useTokenizerCaching ? JSON.stringify([text, tokenizerIdentityKey(scope)]) : undefined;
+    }
+
+    function getCachedIds(key: string | undefined): Encoded | undefined {
+        if (key === undefined) {
+            return undefined;
+        }
+        const entry = encodeCache.get(key);
+        if (entry !== undefined) {
+            encodeCache.delete(key);
+            encodeCache.set(key, entry);
+        }
+        return entry?.ids;
+    }
+
+    function cacheIds(key: string, ids: Encoded): void {
+        const previous = encodeCache.get(key);
+        if (previous !== undefined) {
+            encodeCache.delete(key);
+            encodeCacheBytes -= previous.bytes;
+        }
+        const bytes = key.length * 2 + (ArrayBuffer.isView(ids) ? ids.byteLength : ids.length * 8);
+        if (bytes > TOKEN_ID_CACHE_MAX_ENTRY_BYTES) {
+            return;
+        }
+        for (const [oldest, entry] of encodeCache) {
+            if (encodeCacheBytes + bytes <= TOKEN_ID_CACHE_MAX_BYTES && encodeCache.size < TOKEN_ID_CACHE_MAX_ENTRIES) {
+                break;
+            }
+            encodeCache.delete(oldest);
+            encodeCacheBytes -= entry.bytes;
+        }
+        encodeCache.set(key, { ids, bytes });
+        encodeCacheBytes += bytes;
+    }
+
+    function encodeFamily(family: TokenizerFamily, text: string, signal?: AbortSignal): Promise<Encoded> {
+        return signal ? tokenizers.encode(family, text, signal) : tokenizers.encode(family, text);
+    }
+
     async function encode(text: string, scope: TokenCountScope, signal?: AbortSignal): Promise<Encoded> {
         signal?.throwIfAborted();
         const choice = tokenizerForScope(scope);
-        const cacheLocal = scope.useTokenizerCaching && choice.kind !== "googleCloud";
-        let cacheKey = "";
-        if (cacheLocal) {
-            // The shared identity includes the model's `internalID`: two scopes may resolve one `aiModel`
-            // to different models.
-            cacheKey = JSON.stringify([text, tokenizerIdentityKey(scope)]);
-            const cached = encodeCache.get(cacheKey);
-            if (cached !== undefined) {
-                return cached;
-            }
+        if (choice.kind === "googleCloud") {
+            const result = await countWithGoogle(text, scope, signal);
+            signal?.throwIfAborted();
+            return result;
         }
-        let result: Encoded;
-        switch (choice.kind) {
-            case "googleCloud":
-                result = await countWithGoogle(text, scope, signal);
-                break;
-            case "family":
-                result = await (signal
-                    ? tokenizers.encode(choice.family, text, signal)
-                    : tokenizers.encode(choice.family, text));
-                break;
-        }
+
+        const idKey = encodeCacheKey(text, scope);
+        const cached = getCachedIds(idKey);
+        const ids = cached ?? (await encodeFamily(choice.family, text, signal));
         signal?.throwIfAborted();
-        if (cacheLocal) {
-            encodeCache.set(cacheKey, result);
+        if (idKey !== undefined && cached === undefined) {
+            cacheIds(idKey, ids);
         }
-        return result;
+        localCountCache.set(tokenCountCacheKey(tokenCountKey(choice.family, text)).toString("hex"), ids.length);
+        return ids;
     }
 
     /**
-     * A local family's count: the in-memory encode cache first (with `useTokenizerCaching`), then the persistent
-     * cache, then the family. A refusal throws and an aborted count is not stored.
+     * A local family's count checks the entry-bounded scalar LRU, the byte-bounded id LRU (with
+     * `useTokenizerCaching`), the persistent cache when present, then the tokenizer. Hits from ids or disk
+     * populate the scalar LRU. Fresh counts populate it and the persistent cache after the tokenizer succeeds
+     * and the caller's signal is checked. With a persistent cache and `useTokenizerCaching` off, a miss uses
+     * the tokenizer's count method. All other misses count the encoded ids.
      */
     async function count(text: string, scope: TokenCountScope, signal?: AbortSignal): Promise<number> {
         signal?.throwIfAborted();
         const choice = tokenizerForScope(scope);
-        if (choice.kind !== "family" || !countCache) {
+        if (choice.kind !== "family") {
             return (await encode(text, scope, signal)).length;
         }
-        if (scope.useTokenizerCaching) {
-            const cached = encodeCache.get(JSON.stringify([text, tokenizerIdentityKey(scope)]));
-            if (cached !== undefined) {
-                return cached.length;
-            }
-        }
         const key = tokenCountKey(choice.family, text);
-        const stored = countCache.get(key);
-        if (stored !== null) {
+        const digest = tokenCountCacheKey(key).toString("hex");
+        const cached = localCountCache.get(digest);
+        if (cached !== undefined) {
+            return cached;
+        }
+        const idKey = encodeCacheKey(text, scope);
+        const ids = getCachedIds(idKey);
+        if (ids !== undefined) {
+            localCountCache.set(digest, ids.length);
+            return ids.length;
+        }
+        const stored = countCache?.get(key);
+        if (stored !== undefined && stored !== null) {
+            signal?.throwIfAborted();
+            localCountCache.set(digest, stored);
             return stored;
         }
-        // With the setting on, the ids also fill the in-memory cache as before; without it only the count crosses
-        // from the worker.
-        const result = scope.useTokenizerCaching
-            ? (await encode(text, scope, signal)).length
-            : await (signal ? tokenizers.count(choice.family, text, signal) : tokenizers.count(choice.family, text));
-        signal?.throwIfAborted();
-        countCache.set(key, result);
+
+        let result: number;
+        if (!countCache || idKey !== undefined) {
+            const ids = await encodeFamily(choice.family, text, signal);
+            signal?.throwIfAborted();
+            if (idKey !== undefined) {
+                cacheIds(idKey, ids);
+            }
+            result = ids.length;
+        } else {
+            result = await (signal
+                ? tokenizers.count(choice.family, text, signal)
+                : tokenizers.count(choice.family, text));
+            signal?.throwIfAborted();
+        }
+        localCountCache.set(digest, result);
+        countCache?.set(key, result);
         return result;
     }
 
     return {
         encode,
         count,
-        /** Counts locally without touching either cache or Google's endpoint. */
+        /** Counts with the local tokenizer without using caches or Google's endpoint. */
         countLocal: async (text: string, scope: TokenCountScope): Promise<number> => {
             const choice = tokenizerForScope(scope);
             return (await tokenizers.encode(choice.kind === "googleCloud" ? "gemmaSentencePiece" : choice.family, text))

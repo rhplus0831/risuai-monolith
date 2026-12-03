@@ -61,10 +61,11 @@
   leaves, `createWorkerTokenizers` terminates the long worker or discards the ordinary worker's eventual answer.
   `createTokenCounter` fences cache writes and forwards the shared Google count's signal to its local fallback.
   `countLocal` takes no caller signal.
-- `count` looks up a local count in the in-memory id cache when enabled, then in the persistent cache. A miss fills the
-  persistent cache. With `useTokenizerCaching` on, the worker returns ids that also fill the id cache. With it off, only
-  the count crosses the worker boundary. Google counts, refusals, aborts, `encode`, and `countLocal` leave the
-  persistent cache untouched.
+- `count` looks up a local count in the in-memory count LRU, then in the id cache when enabled, then in the persistent
+  cache. A persistent hit fills the count LRU, so a same-family model switch reads the disk once. A miss fills the count
+  LRU and the persistent cache. With `useTokenizerCaching` on, the worker returns ids that also fill the id cache. With
+  it off, only the count crosses the worker boundary. A local `encode` also fills the count LRU. Google counts,
+  refusals, aborts, and `countLocal` leave both count caches untouched; `encode` leaves the persistent cache untouched.
 - `createTokenCounter` shares Google work by text and model, including a local fallback after a non-200 response. A
   signal cancels the shared request when its last caller leaves. A 200 response must contain a nonnegative safe integer
   `totalTokens`. An invalid count fails without filling the cache. See `requestGoogleCount` for the remote deadline,
@@ -73,8 +74,12 @@
 ## State
 
 - `useTokenizerCaching` defaults to `true` in `server/src/data/normalize/providers.ts`. A stored `false` still enables
-  persistent local counts and the separate Google count cache. The flag gates the tab's count LRU and the server's
-  in-memory id LRU.
+  persistent local counts, the server's in-memory count LRU, and the separate Google count cache. The flag gates the
+  tab's count LRU and the server's in-memory id LRU.
+- The server's in-memory count LRU holds `TOKEN_COUNT_LRU_SIZE` scalar counts under a SHA-256 digest of `tokenCountKey`,
+  so its size does not grow with text length. The id LRU is keyed by scope and text and bounded in bytes (key plus ids):
+  an entry over `TOKEN_ID_CACHE_MAX_ENTRY_BYTES` is not kept, and the total stays under `TOKEN_ID_CACHE_MAX_BYTES`. See
+  `createTokenCounter`.
 - `save/data/tokenCounts.sqlite` is disposable derived state shared by jobs and routes. See `createTokenCountCache` for
   hash-only keys, the row cap, eviction, I/O failures, and why restore and import leave it in place. The count key uses
   family identity and text, so two model scopes using one family can share a disk entry.

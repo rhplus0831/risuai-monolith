@@ -416,6 +416,136 @@ describe("McpClient over streamable HTTP", () => {
         expect(initializes).toBe(4);
     });
 
+    it("shares one paginated tool listing across eight concurrent cold callers", async () => {
+        vi.useFakeTimers();
+        const tools = [tool("alpha"), tool("beta")];
+        const firstPageRequested = deferred();
+        const releaseFirstPage = deferred();
+        const remote = streamable({ pages: [[tools[0]], [tools[1]]] });
+        const server = recorder(async (call, index) => {
+            if (call.rpc?.method === "tools/list" && call.rpc.params?.cursor === undefined) {
+                firstPageRequested.resolve();
+                await releaseFirstPage.promise;
+            }
+            return remote(call, index);
+        });
+        const mcp = client(server.fetchImpl);
+        try {
+            const listings = Promise.all(Array.from({ length: 8 }, () => mcp.getToolList(ioOf())));
+            await firstPageRequested.promise;
+            releaseFirstPage.resolve();
+            expect(await listings).toEqual(Array.from({ length: 8 }, () => tools));
+            const pages = server.calls.filter((call) => call.rpc?.method === "tools/list");
+            expect(pages.map((call) => call.rpc.params?.cursor)).toEqual([undefined, "1"]);
+        } finally {
+            releaseFirstPage.resolve();
+            mcp.destroy();
+        }
+    });
+
+    it("caches a successful empty tool listing", async () => {
+        vi.useFakeTimers();
+        const server = recorder(streamable({ pages: [[]] }));
+        const mcp = client(server.fetchImpl);
+        try {
+            expect(await mcp.getToolList(ioOf())).toEqual([]);
+            expect(await mcp.getToolList(ioOf())).toEqual([]);
+            expect(methods(server.calls)).toEqual(["initialize", "notifications/initialized", "tools/list"]);
+        } finally {
+            mcp.destroy();
+        }
+    });
+
+    it("refreshes the cached tool list after a session reset", async () => {
+        vi.useFakeTimers();
+        const before = streamable({ pages: [[tool("old")]], session: "old-session" });
+        const after = streamable({ pages: [[tool("new")]], session: "new-session" });
+        let expired = false;
+        const server = recorder((call, index) => {
+            if (expired && call.headers["mcp-session-id"] === "old-session") {
+                return json({}, 404);
+            }
+            return (expired ? after : before)(call, index);
+        });
+        const mcp = client(server.fetchImpl);
+        try {
+            expect(await mcp.getToolList(ioOf())).toEqual([tool("old")]);
+            expired = true;
+            await mcp.callTool("old", {}, ioOf());
+            expect(await mcp.getToolList(ioOf())).toEqual([tool("new")]);
+            expect(methods(server.calls).filter((method) => method === "initialize")).toHaveLength(2);
+            const listings = server.calls.filter((call) => call.rpc?.method === "tools/list");
+            expect(listings.map((call) => call.headers["mcp-session-id"])).toEqual(["old-session", "new-session"]);
+        } finally {
+            mcp.destroy();
+        }
+    });
+
+    it("refreshes the cached tool list after an SSE tools/list_changed notification", async () => {
+        vi.useFakeTimers();
+        const content = [{ type: "text", text: "done" }];
+        const onCall = (call: Call) => {
+            const stream = sseStream(call.signal);
+            stream.event({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+            stream.event({ jsonrpc: "2.0", id: call.rpc.id, result: { content } });
+            stream.close();
+            return stream.response;
+        };
+        const before = streamable({ pages: [[tool("old")]], onCall });
+        const after = streamable({ pages: [[tool("new")]], onCall });
+        let changed = false;
+        const server = recorder((call, index) => (changed ? after : before)(call, index));
+        const mcp = client(server.fetchImpl);
+        try {
+            expect(await mcp.getToolList(ioOf())).toEqual([tool("old")]);
+            changed = true;
+            expect(await mcp.callTool("old", {}, ioOf())).toEqual(content);
+            expect(await mcp.getToolList(ioOf())).toEqual([tool("new")]);
+            expect(methods(server.calls)).toEqual([
+                "initialize",
+                "notifications/initialized",
+                "tools/list",
+                "tools/call",
+                "tools/list",
+            ]);
+        } finally {
+            mcp.destroy();
+        }
+    });
+
+    it("rejects an aborted tool-list waiter while the shared listing completes for another caller", async () => {
+        vi.useFakeTimers();
+        const listingRequested = deferred<Call>();
+        const releaseListing = deferred();
+        const remote = streamable({ pages: [[tool("echo")]] });
+        const server = recorder(async (call, index) => {
+            if (call.rpc?.method === "tools/list") {
+                listingRequested.resolve(call);
+                await Promise.race([releaseListing.promise, withheld(call)]);
+            }
+            return remote(call, index);
+        });
+        const mcp = client(server.fetchImpl);
+        try {
+            await mcp.checkHandshake(ioOf());
+            const caller = new AbortController();
+            const leaving = mcp.getToolList(ioOf({}, caller.signal));
+            const staying = Promise.allSettled([mcp.getToolList(ioOf())]);
+            const request = await listingRequested.promise;
+            const reason = new Error("caller left the listing");
+            caller.abort(reason);
+            await expect(leaving).rejects.toBe(reason);
+            expect(request.signal.aborted).toBe(false);
+
+            releaseListing.resolve();
+            expect(await staying).toEqual([{ status: "fulfilled", value: [tool("echo")] }]);
+            expect(methods(server.calls).filter((method) => method === "tools/list")).toHaveLength(1);
+        } finally {
+            releaseListing.resolve();
+            mcp.destroy();
+        }
+    });
+
     it("rejects a failed later tool-list page and retries every page before caching a complete list", async () => {
         const failures: ((call: Call) => Response)[] = [
             (call) => rpcAnswer(call, { error: { code: -32603, message: "listing failed" } }),
