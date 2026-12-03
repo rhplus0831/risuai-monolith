@@ -32,7 +32,8 @@ export type AuxCredential = { slot: CredentialSlotName | null; credential: Resol
  * calls. The endpoint is fixed or resolved from stored settings; `src/ts/network/auxFetch.ts` is
  * the tab transport for credentialed auxiliary operations. The `openai-completions` row has no
  * tab caller: a job's memory completion posts to OpenAI directly with the stored key
- * (`server/src/prompt/runner.ts`).
+ * (`server/src/prompt/runner.ts`). `google-count-tokens` also has no current tab caller;
+ * token counts use the server token routes. Both rows retain their JSON response contract.
  */
 export type AuxOpName =
     | "openai-tts-character"
@@ -89,6 +90,8 @@ type AuxInjection = { header: string; prefix: string } | { query: "key" };
 
 type AuxOp = {
     method: "GET" | "POST";
+    /** How the tab reads a successful answer, independent of the upstream Content-Type. */
+    response: "json" | "text" | "binary";
     slot?: CredentialSlotName;
     secret: (records: AuxRecords) => unknown;
     inject: AuxInjection;
@@ -118,12 +121,15 @@ const NANOGPT = "https://nano-gpt.com";
 const OPENROUTER = "https://openrouter.ai";
 
 /**
- * Endpoint, credential-slot, and injection rules used by `planAuxOp` to admit each operation.
+ * Endpoint, credential-slot, injection, and response-reading rules used by `planAuxOp`.
+ * JSON/text rows are inspected regardless of Content-Type; binary successes are inspected only
+ * when labeled as JSON, text, or XML. Other binary bodies stream without credential inspection.
  * Request-body notes identify the largest caller payload shape, not a provider limit. All bodies
  * share /proxy2's configurable cap (100 MiB by default, app.ts MAX_BODY_BYTES and limitedBody).
  */
 export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     "openai-tts-character": {
+        response: "binary",
         method: "POST",
         target: {
             url: (s) => {
@@ -143,6 +149,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "openai-tts": {
+        response: "binary",
         origin: OPENAI,
         method: "POST",
         path: /^\/v1\/audio\/speech$/,
@@ -150,6 +157,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "openai-dalle": {
+        response: "json",
         origin: OPENAI,
         method: "POST",
         path: /^\/v1\/images\/generations$/,
@@ -157,6 +165,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "openai-whisper": {
+        response: "text",
         origin: OPENAI,
         method: "POST",
         path: /^\/v1\/audio\/transcriptions$/,
@@ -164,6 +173,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "openai-embeddings": {
+        response: "json",
         origin: OPENAI,
         method: "POST",
         path: /^\/v1\/embeddings$/,
@@ -171,6 +181,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "openai-completions": {
+        response: "json",
         origin: OPENAI,
         method: "POST",
         path: /^\/v1\/completions$/,
@@ -178,6 +189,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "google-imagen": {
+        response: "json",
         origin: GOOGLE,
         method: "POST",
         path: /^\/v1beta\/models\/[A-Za-z0-9._-]+:predict$/,
@@ -185,6 +197,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { query: "key" },
     },
     "google-models": {
+        response: "json",
         slot: "google",
         origin: GOOGLE,
         method: "GET",
@@ -193,6 +206,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { query: "key" },
     },
     "anthropic-models": {
+        response: "json",
         slot: "anthropic",
         origin: "https://api.anthropic.com",
         method: "GET",
@@ -201,6 +215,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "x-api-key", prefix: "" },
     },
     "openai-models": {
+        response: "json",
         slot: "openai",
         origin: OPENAI,
         method: "GET",
@@ -209,6 +224,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "openrouter-providers": {
+        response: "json",
         slot: "openrouter",
         origin: OPENROUTER,
         method: "GET",
@@ -217,6 +233,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "openrouter-models": {
+        response: "json",
         slot: "openrouter",
         origin: OPENROUTER,
         method: "GET",
@@ -225,6 +242,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "nanogpt-balance": {
+        response: "json",
         slot: "nanogpt",
         origin: NANOGPT,
         method: "POST",
@@ -233,6 +251,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "x-api-key", prefix: "" },
     },
     "nanogpt-subscription": {
+        response: "json",
         slot: "nanogpt",
         origin: NANOGPT,
         method: "GET",
@@ -241,6 +260,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "nanogpt-subscription-models": {
+        response: "json",
         slot: "nanogpt",
         origin: NANOGPT,
         method: "GET",
@@ -250,6 +270,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "nanogpt-model-providers": {
+        response: "json",
         slot: "nanogpt",
         origin: NANOGPT,
         method: "GET",
@@ -258,6 +279,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "nanogpt-models": {
+        response: "json",
         slot: "nanogpt",
         origin: NANOGPT,
         method: "GET",
@@ -267,6 +289,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "ollama-cloud-tags": {
+        response: "json",
         slot: "ollama",
         origin: "https://ollama.com",
         method: "GET",
@@ -275,6 +298,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
         inject: { header: "authorization", prefix: "Bearer " },
     },
     "google-count-tokens": {
+        response: "json",
         origin: GOOGLE,
         method: "POST",
         path: /^\/v1beta\/models\/[A-Za-z0-9._-]+:countTokens$/,
@@ -283,6 +307,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // Body: synthesis text and model JSON (src/ts/process/tts.ts, elevenlab branch).
     "elevenlabs-tts": {
+        response: "binary",
         origin: "https://api.elevenlabs.io",
         method: "POST",
         path: /^\/v1\/text-to-speech\/[^/]+$/,
@@ -291,6 +316,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // No body: GET voice list (src/ts/process/tts.ts, getElevenTTSVoices).
     "elevenlabs-voices": {
+        response: "json",
         origin: "https://api.elevenlabs.io",
         method: "GET",
         path: /^\/v1\/voices$/,
@@ -299,6 +325,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // No body: synthesis text is in the query (src/ts/process/tts.ts, novelai branch).
     "novelai-tts": {
+        response: "binary",
         origin: "https://api.novelai.net",
         method: "GET",
         path: /^\/ai\/generate-voice$/,
@@ -308,6 +335,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // Body: synthesis text JSON (src/ts/process/tts.ts, huggingface branch).
     "huggingface-tts": {
+        response: "binary",
         origin: "https://api-inference.huggingface.co",
         method: "POST",
         path: /^\/models\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?$/,
@@ -316,6 +344,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // Body: text, reference id, and synthesis options JSON (src/ts/process/tts.ts, fishspeech branch).
     "fishspeech-tts": {
+        response: "binary",
         origin: "https://api.fish.audio",
         method: "POST",
         path: /^\/v1\/tts$/,
@@ -324,6 +353,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // No body: GET model list (src/lib/SideBars/CharConfig.svelte, getFishSpeechModels).
     "fishspeech-models": {
+        response: "json",
         origin: "https://api.fish.audio",
         method: "GET",
         path: /^\/model$/,
@@ -333,6 +363,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // Body: multipart prompt/options, potentially an init image; bytes pass unchanged (stableDiff.ts, stability).
     "stability-image": {
+        response: "binary",
         origin: "https://api.stability.ai",
         method: "POST",
         path: /^\/v2beta\/stable-image\/generate\/(core|ultra|sd3)$/,
@@ -341,6 +372,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // Body: prompt/options and optional LoRA URLs JSON (src/ts/process/stableDiff.ts, fal branch).
     "fal-image": {
+        response: "json",
         origin: "https://fal.run",
         method: "POST",
         path: /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/,
@@ -349,6 +381,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // No body: GET model list (src/lib/Setting/Pages/ImageGenerationSettings.svelte, fetchWavespeedModels).
     "wavespeed-models": {
+        response: "json",
         origin: "https://api.wavespeed.ai",
         method: "GET",
         path: /^\/api\/v3\/models$/,
@@ -358,6 +391,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     // Body: JSON with a base64 reference image, no recorded maximum (stableDiff.ts:961, wavespeed).
     // Match the parsed pathname: dot segments cannot bypass the media/predictions namespace exclusion.
     "wavespeed-submit": {
+        response: "json",
         origin: "https://api.wavespeed.ai",
         method: "POST",
         path: /^\/api\/v3\/(?!(?:media|predictions)(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/,
@@ -366,6 +400,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // No body: GET prediction poll (stableDiff.ts, wavespeed); output URLs are downloaded without a key.
     "wavespeed-result": {
+        response: "json",
         origin: "https://api.wavespeed.ai",
         method: "GET",
         path: /^\/api\/v3\/predictions\/[^/]+\/result$/,
@@ -374,6 +409,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // Body: input text batch and model JSON (src/ts/process/memory/hypamemory.ts, voyageEmbeds).
     "voyage-embeddings": {
+        response: "json",
         origin: "https://api.voyageai.com",
         method: "POST",
         path: /^\/v1\/embeddings$/,
@@ -383,6 +419,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     // Body: grouped text JSON, normally <=1,000 groups/16,000 chunks; an oversized group stays whole
     // (src/ts/process/memory/contextualEmbedding.ts, batchGroups). No byte maximum recorded by the caller.
     "voyage-contextual-embeddings": {
+        response: "json",
         origin: "https://api.voyageai.com",
         method: "POST",
         path: /^\/v1\/contextualizedembeddings$/,
@@ -391,6 +428,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // Body: translation text array and language JSON (src/ts/translator/translator.ts, deepl branch).
     "deepl-translate": {
+        response: "json",
         origin: "https://api.deepl.com",
         method: "POST",
         path: /^\/v2\/translate$/,
@@ -399,6 +437,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // Body: translation text array and language JSON (src/ts/translator/translator.ts, deepl freeApi).
     "deepl-free-translate": {
+        response: "json",
         origin: "https://api-free.deepl.com",
         method: "POST",
         path: /^\/v2\/translate$/,
@@ -407,6 +446,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // No body: web/image GET search parameters (src/ts/process/mcp/googlesearchclient.ts, buildSearchUrl).
     "google-search": {
+        response: "json",
         origin: "https://customsearch.googleapis.com",
         method: "GET",
         path: /^\/customsearch\/v1$/,
@@ -430,6 +470,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // Body: prompt/options JSON with base64 init/reference images (src/ts/process/stableDiff.ts, novelai).
     "novelai-image": {
+        response: "binary",
         method: "POST",
         target: { url: (s) => s.memoryTranslateMedia.NAIImgUrl, resolve: resolveNovelAIImageTarget },
         secret: (s) => s.secrets.NAIApiKey,
@@ -437,6 +478,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // Body: prompt, model, size, and quality JSON (src/ts/process/stableDiff.ts, openai-compat branch).
     "openai-compat-image": {
+        response: "json",
         method: "POST",
         target: { url: (s) => field(s.secrets.openaiCompatImage, "url"), resolve: resolveOpenAICompatImageTarget },
         secret: (s) => field(s.secrets.openaiCompatImage, "key"),
@@ -444,6 +486,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // Body: input text batch and optional model JSON (src/ts/process/memory/hypamemory.ts, custom branch).
     "custom-embeddings": {
+        response: "json",
         method: "POST",
         target: { url: (s) => field(s.secrets.hypaCustomSettings, "url"), resolve: resolveCustomEmbeddingsTarget },
         secret: (s) => field(s.secrets.hypaCustomSettings, "key"),
@@ -451,6 +494,7 @@ export const AUX_OPS: Record<AuxOpName, AuxOp> = {
     },
     // Body: text and source/target language JSON (src/ts/translator/translator.ts, deeplX branch).
     "deeplx-translate": {
+        response: "json",
         method: "POST",
         target: { url: (s) => field(s.secrets.deeplXOptions, "url"), resolve: resolveDeepLXTarget },
         secret: (s) => field(s.secrets.deeplXOptions, "token"),
@@ -464,6 +508,7 @@ export type AuxOpPlan =
           ok: true;
           url: string;
           headers: Headers;
+          response: AuxOp["response"];
           /** Every form of the credential the response must not carry: as stored and as injected. */
           secrets: string[];
       }
@@ -476,7 +521,9 @@ export type AuxOpPlan =
  * Stored-target rows resolve the current records' URL and compare canonical URL hrefs; only
  * HTTP(S) endpoints are admitted, and their stored queries are preserved without re-encoding.
  * Caller credential headers are stripped on every row. Keys come from the separate `llmSecrets`
- * and `secrets` records; the NovelAI image URL comes from `memoryTranslateMedia`.
+ * and `secrets` records; the NovelAI image URL comes from `memoryTranslateMedia`. Header keys
+ * are trimmed, then validated as header values; invalid values and header insertion failures
+ * return a fixed refusal without exposing the credential. Query keys retain their whitespace.
  *
  * `profile` is the stored profile's credential decision, when the request names one (`risu-aux-profile`), resolved by
  * `server/src/app.ts` `auxCredential` with `resolveCredential` over the stored records. Only the rows with a `slot`
@@ -592,9 +639,23 @@ export function planAuxOp(
     }
     const injected = "query" in op.inject ? secret : secret.trim();
     if ("header" in op.inject) {
-        out.set(op.inject.header, op.inject.prefix + injected);
+        const value = op.inject.prefix + injected;
+        const refusal = {
+            ok: false,
+            status: 400,
+            error: `The stored credential for ${name} cannot be sent as a header`,
+        } as const;
+        if (/[\x00\r\n\u0100-\uFFFF]/.test(value)) {
+            return refusal;
+        }
+        try {
+            out.set(op.inject.header, value);
+        } catch {
+            // Headers implementations may include the raw value in their exception message.
+            return refusal;
+        }
     } else {
         url.searchParams.set(op.inject.query, injected);
     }
-    return { ok: true, url: url.toString(), headers: out, secrets: [secret, injected] };
+    return { ok: true, url: url.toString(), headers: out, response: op.response, secrets: [secret, injected] };
 }

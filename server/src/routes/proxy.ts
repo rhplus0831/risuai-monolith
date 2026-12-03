@@ -1,4 +1,4 @@
-import { isValidResourceId } from "../../../shared/resources.ts";
+import { isValidResourceId, RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { isRecordId } from "../../../shared/ids.ts";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { UNTRUSTED_CONTENT_CSP } from "../http/securityHeaders.ts";
@@ -17,9 +17,14 @@ import type { AuthStore } from "./auth.ts";
  *
  * risu-aux-op instead requires JWT authentication and server/src/llm/auxOps.ts endpoint planning
  * with stored credentials, optionally resolved from a stored profile by server/src/app.ts. No
- * redirects are followed; upstream 3xx becomes 502. Response headers and error text are redacted,
- * and successful JSON is parsed and refused if it carries the credential. Media bodies stream.
- * A valid positive risu-timeout-ms covers fetch and the streamed body; downstream cancellation
+ * redirects are followed; upstream 3xx becomes 502. After reading the body, synchronous maintenance
+ * and resource-epoch admission precedes credential reads and dispatch. Only server epoch refusals
+ * carry `risu-aux-refusal: epoch`; upstream copies are stripped, as is the outbound epoch header.
+ * Response headers and non-JSON error text are redacted. JSON error bodies and successful JSON/text
+ * rows are checked for raw and JSON-decoded credential echoes regardless of Content-Type, refusing
+ * traversal failures. Checked successes preserve the original bytes. Binary successes get the same
+ * check only for JSON/text/XML content types; other media bodies stream unchecked.
+ * A valid positive risu-timeout-ms covers the request-body read, fetch, and response body; downstream cancellation
  * also aborts fetch. Timeout/abort before headers answers 504; a later abort closes the body.
  * Reverse-proxy responses drop CSP, Clear-Site-Data, cache policy, and obsolete encoding/framing.
  *
@@ -51,7 +56,7 @@ const strippedHubResponseHeaders = [
     "set-cookie",
     "clear-site-data",
 ];
-// Hop-by-hop or recomputed by fetch(); `risu-auth` must never leave this server.
+// Hop-by-hop or recomputed by fetch(); authentication and resource epochs stay on this server.
 const strippedProxyRequestHeaders = [
     "host",
     "connection",
@@ -63,6 +68,7 @@ const strippedProxyRequestHeaders = [
     "upgrade",
     "content-length",
     "risu-auth",
+    RESOURCE_EPOCH_HEADER,
     "risu-aux-profile",
     "risu-aux-character",
 ];
@@ -177,7 +183,9 @@ function filterHeaders(source: Headers, stripped: string[]): Headers {
  * The proxies, all on the authenticated limiter: `/proxy` and `/proxy2` (GET and POST,
  * `checkAuth`: a registered ES256 JWT, including with `risu-aux-op`)
  * reach any target the tab names, with no address or local-network restriction; `/hub-proxy/*` (GET,
- * no auth) reaches only `hubURL`.
+ * no auth) reaches only `hubURL`. Auxiliary rows require synchronous `auxAdmission` after the
+ * request-body read and immediately before stored credential resolution, planning, and fetch.
+ * Admission owns maintenance/epoch refusals; it must not defer its decision across an await.
  */
 export function registerProxyRoutes(
     app: Hono<AppEnv>,
@@ -185,6 +193,8 @@ export function registerProxyRoutes(
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
         clientIp: (c: Context<AppEnv>) => string | undefined;
+        /** Synchronous maintenance/epoch fence; throws maintenance errors through to app.onError. */
+        auxAdmission: (c: Context<AppEnv>) => Response | undefined;
         /** Stored auxiliary settings and, when named, the character and credential metadata. */
         auxRecords: (characterId?: string) => AuxRecords;
         /** Resolve a stored profile's credential binding; no store reads belong in this route. */
@@ -220,10 +230,6 @@ export function registerProxyRoutes(
         if (profileId !== undefined && !isRecordId(profileId)) {
             return c.json({ error: "Invalid auxiliary model profile id" }, 400);
         }
-        const profile =
-            profileId === undefined
-                ? undefined
-                : (arg.auxCredential?.(profileId) ?? { error: "The model profile no longer exists" });
         let characterId: string | undefined;
         const encodedCharacter = c.req.header("risu-aux-character");
         if (encodedCharacter !== undefined) {
@@ -235,69 +241,91 @@ export function registerProxyRoutes(
             }
             if (!isValidResourceId(characterId)) return c.json({ error: "Invalid auxiliary character id" }, 400);
         }
-        const plan = planAuxOp(name, urlParam, c.req.method, header, auxRecords(characterId), profile, characterId);
-        if (!plan.ok) {
-            return c.json({ error: plan.error }, plan.status);
-        }
-        const ip = clientIp(c);
-        if (!plan.headers.has("x-forwarded-for") && ip) {
-            plan.headers.set("x-forwarded-for", ip);
-        }
-        const redactor = createRedactor(plan.secrets);
         const timeoutMs = getRequestTimeoutMs(c.req.header("risu-timeout-ms"));
         const timeout = createTimeoutController(timeoutMs);
         const aborted = () => timeout.signal.aborted || downstreamSignal.aborted;
-        let upstream: Response;
+        const abortResponse = () =>
+            c.json({ error: timeout.signal.aborted ? "Proxy request timed out" : "Proxy request aborted" }, 504);
+        let streaming = false;
         try {
             const method = c.req.method.toUpperCase();
-            upstream = await fetch(plan.url, {
-                method,
-                headers: plan.headers,
+            let requestBody: ArrayBuffer | undefined;
+            try {
                 // GET rows (discovery, account, speech, search, and prediction polls) send no body.
-                body: method === "GET" || method === "HEAD" ? undefined : await c.req.arrayBuffer(),
-                redirect: "manual",
-                signal: AbortSignal.any([timeout.signal, downstreamSignal]),
-            });
-        } catch (error) {
-            timeout.cleanup();
-            if (aborted()) {
-                return c.json(
-                    { error: timeout.signal.aborted ? "Proxy request timed out" : "Proxy request aborted" },
-                    504,
-                );
-            }
-            return c.json({ error: redactor.text(`${error}`) }, 502);
-        }
-        if (upstream.status >= 300 && upstream.status < 400) {
-            timeout.cleanup();
-            await upstream.body?.cancel().catch(() => {});
-            return c.json({ error: `The ${name} endpoint answered a redirect, which is not followed` }, 502);
-        }
-        const headers = filterHeaders(upstream.headers, strippedProxyResponseHeaders);
-        // No response header carries the credential back (an upstream may echo it in a debug header).
-        for (const [name, value] of [...headers]) {
-            const redacted = redactor.text(value);
-            if (redacted !== value) {
-                headers.set(name, redacted);
-            }
-        }
-        // A JSON body is checked as the tab will read it: its decoded keys and values (an escape such
-        // as `\u0073k-...` hides the credential from a text match), and as text.
-        const carriesDecoded = (text: string) => {
-            if (redactor.carries(text)) {
-                return true;
-            }
-            try {
-                return redactor.carries(JSON.parse(text));
+                requestBody = method === "GET" || method === "HEAD" ? undefined : await c.req.arrayBuffer();
             } catch {
-                return false;
+                return aborted()
+                    ? abortResponse()
+                    : c.json({ error: "The auxiliary request body could not be read" }, 502);
             }
-        };
-        const isJson = (upstream.headers.get("content-type") ?? "").toLowerCase().includes("json");
-        if (upstream.status >= 400) {
+            if (aborted()) return abortResponse();
+
+            // No await from admission through stored reads and dispatch: restore cannot interleave.
+            // MaintenanceError deliberately stays outside the fetch-failure catch.
+            const refusal = arg.auxAdmission(c);
+            if (refusal) return refusal;
+            const profile =
+                profileId === undefined
+                    ? undefined
+                    : (arg.auxCredential?.(profileId) ?? { error: "The model profile no longer exists" });
+            const plan = planAuxOp(name, urlParam, c.req.method, header, auxRecords(characterId), profile, characterId);
+            if (!plan.ok) {
+                return c.json({ error: plan.error }, plan.status);
+            }
+            const ip = clientIp(c);
+            if (!plan.headers.has("x-forwarded-for") && ip) {
+                plan.headers.set("x-forwarded-for", ip);
+            }
+            const redactor = createRedactor(plan.secrets);
+            let upstream: Response;
             try {
+                upstream = await fetch(plan.url, {
+                    method,
+                    headers: plan.headers,
+                    body: requestBody,
+                    redirect: "manual",
+                    signal: AbortSignal.any([timeout.signal, downstreamSignal]),
+                });
+            } catch (error) {
+                if (aborted()) return abortResponse();
+                return c.json({ error: redactor.text(`${error}`) }, 502);
+            }
+            if (upstream.status >= 300 && upstream.status < 400) {
+                await upstream.body?.cancel().catch(() => {});
+                return c.json({ error: `The ${name} endpoint answered a redirect, which is not followed` }, 502);
+            }
+            const headers = filterHeaders(upstream.headers, [...strippedProxyResponseHeaders, "risu-aux-refusal"]);
+            // No response header carries the credential back (an upstream may echo it in a debug header).
+            for (const [name, value] of [...headers]) {
+                const redacted = redactor.text(value);
+                if (redacted !== value) {
+                    headers.set(name, redacted);
+                }
+            }
+            if (nullBodyStatuses.has(upstream.status)) {
+                return new Response(null, { status: upstream.status, headers });
+            }
+            // JSON escapes can hide a credential from a text match. Parse failures mean non-JSON;
+            // traversal failures mean the inspection could not establish safety, so refuse.
+            const inspectText = (text: string) => {
+                let parsed: unknown;
+                let json = false;
+                try {
+                    parsed = JSON.parse(text);
+                    json = true;
+                } catch {
+                    // A non-JSON answer still needs the raw text check.
+                }
+                try {
+                    return { json, carries: redactor.carries(text) || (json && redactor.carries(parsed)) };
+                } catch {
+                    return { json, carries: true };
+                }
+            };
+            if (upstream.status >= 400) {
                 const text = await upstream.text().catch(() => "");
-                if (isJson && carriesDecoded(text)) {
+                const inspected = inspectText(text);
+                if (inspected.json && inspected.carries) {
                     return new Response(
                         JSON.stringify({
                             error: `The ${name} endpoint answered ${upstream.status} with the stored credential in it`,
@@ -306,46 +334,39 @@ export function registerProxyRoutes(
                     );
                 }
                 return new Response(redactor.text(text), { status: upstream.status, headers });
-            } finally {
-                timeout.cleanup();
             }
-        }
-        if (isJson) {
-            // A successful JSON answer (an account or model list) reaches the tab only without the
-            // credential in it; one that carries it is refused rather than rewritten. Media bodies
-            // (speech, images) pass as they are. A body that fails to arrive, or is not JSON, is an
-            // error, never an empty success.
-            try {
-                let text: string;
+            const contentType = (upstream.headers.get("content-type") ?? "").toLowerCase();
+            const isJson = contentType.includes("json");
+            const isTextual = isJson || contentType.startsWith("text/") || contentType.includes("xml");
+            if (plan.response !== "binary" || isTextual) {
+                let bytes: ArrayBuffer;
                 try {
-                    text = await upstream.text();
+                    bytes = await upstream.arrayBuffer();
                 } catch {
-                    return c.json(
-                        aborted()
-                            ? { error: timeout.signal.aborted ? "Proxy request timed out" : "Proxy request aborted" }
-                            : { error: `The ${name} answer could not be read` },
-                        aborted() ? 504 : 502,
-                    );
+                    return aborted() ? abortResponse() : c.json({ error: `The ${name} answer could not be read` }, 502);
                 }
-                let parsed: unknown;
-                try {
-                    parsed = JSON.parse(text);
-                } catch {
-                    return c.json({ error: `The ${name} answer is not valid JSON` }, 502);
-                }
-                if (redactor.carries(text) || redactor.carries(parsed)) {
+                // Decode only for inspection; malformed UTF-8 must not rewrite the successful response.
+                const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+                const inspected = inspectText(text);
+                if (inspected.carries) {
                     return c.json({ error: `The ${name} answer carried the stored credential; it is not sent` }, 502);
                 }
-                return new Response(text, { status: upstream.status, headers });
-            } finally {
-                timeout.cleanup();
+                if (plan.response === "json" && isJson && !inspected.json) {
+                    return c.json({ error: `The ${name} answer is not valid JSON` }, 502);
+                }
+                return new Response(bytes, { status: upstream.status, headers });
             }
+            const body = ownBody(upstream.body, {
+                onFinish: timeout.cleanup,
+                closeOnError: aborted,
+            });
+            const response = new Response(body, { status: upstream.status, headers });
+            streaming = true;
+            return response;
+        } finally {
+            // Stream ownership takes over cleanup only after a response has been constructed.
+            if (!streaming) timeout.cleanup();
         }
-        const body = ownBody(nullBodyStatuses.has(upstream.status) ? null : upstream.body, {
-            onFinish: timeout.cleanup,
-            closeOnError: aborted,
-        });
-        return new Response(body, { status: upstream.status, headers });
     };
 
     /**

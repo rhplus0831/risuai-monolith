@@ -93,9 +93,25 @@ browser to start the send and provide those callbacks.
   `awaitSecretWrites` for [queued credential writes](resource-sync.md#credential-writes) before dispatch. See its
   contract for profile routing, cancellation, and the refusal when the flush discards or refuses the settings a row
   reads, and [transport](resource-sync.md#transport) for the shared auth check.
+- Any flushing call also refuses when that flush discarded an `llmSecrets/...` write: the flush drains the credential
+  queue, so the later `awaitSecretWrites` alone would miss a refused named key and dispatch with the previous one.
+- Restore fence: `auxFetch` sends the loaded epoch in `x-resource-epoch`. After reading the request body, `auxOp` in
+  `server/src/routes/proxy.ts` runs the `auxAdmission` callback from `server/src/app.ts` (maintenance gate, then epoch)
+  synchronously, before it resolves the profile, reads stored records, plans, and fetches. The epoch header is never
+  forwarded upstream.
+- A stale epoch answers 412 `EpochMismatch` with `risu-aux-refusal: epoch`. The tab routes only that marked answer
+  through `epochMismatch` (`src/ts/storage/resourceClient.ts`): the proxy strips that header from upstream answers, so
+  an upstream's own 412 reaches the caller unchanged.
 - `AuxOpName` in `server/src/llm/auxOps.ts` names the credentialed operations and their tab callers. Rows read the
   stored `llmSecrets`, `secrets`, and `memoryTranslateMedia` records (`server/src/app.ts` `auxRecords`) and inject the
-  key as row data: a header with a prefix (`Authorization`, `x-api-key`, `xi-api-key`) or the `key` query parameter.
+  key as row data: a header with a prefix (`Authorization`, `x-api-key`, `xi-api-key`) or the `key` query parameter. A
+  header key that a header value cannot hold (CR, LF, NUL, or a character above U+00FF after trimming) refuses with a
+  fixed 400 that names only the operation. Query keys keep their whitespace.
+- Each row declares its `response` reading (`json`, `text`, or `binary`). Errors whose body parses as JSON, and every
+  successful `json`/`text` answer, are checked for the raw and JSON-decoded credential whatever the upstream
+  `Content-Type`; a check that cannot finish (deeply nested JSON) refuses. A successful answer that passes is sent byte
+  for byte; a non-JSON error body is redacted inline. Binary rows (OpenAI, ElevenLabs, NovelAI, Hugging Face and Fish
+  Speech speech; Stability and NovelAI images) stream unchecked unless the upstream labels the body JSON, text, or XML.
 - The `secrets` callers (ElevenLabs, NovelAI, Hugging Face, Fish Speech, Stability, fal.ai, WaveSpeed, Voyage, DeepL,
   DeepLX, custom embeddings, OpenAI-compatible images, Google Custom Search) decide keyed or keyless only through
   `auxSecretSet` (`src/ts/storage/auxSecrets.ts`), which reads the masked `secrets` status with queued writes applied (a
@@ -333,6 +349,10 @@ browser to start the send and provide those callbacks.
 
 ### Limitations
 
+- A binary auxiliary row (speech or image media) whose upstream echoes the stored credential inside a body labeled
+  `audio/*`, `image/*`, or `application/octet-stream` streams it to the tab unchecked: buffering every media answer to
+  scan it would delay playback. JSON, text, and XML labels on those rows are checked. Decision: owner, 2026-12-03
+  (runtime seam audit, D1).
 - Saved work can name an archived group chat at boot resumption, handoff, completion push refresh or Retry of a held
   write. The refused-data banner offers Export and Discard for that write in place of Open. Decision: owner, 2026-11-23.
 - A plugin hook already inside `invokeHook` can outlast cancellation. The tab skips later hooks and holds its callback

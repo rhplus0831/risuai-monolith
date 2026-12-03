@@ -1,3 +1,5 @@
+import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
+import { epochMismatch, getResourceEpoch } from "../storage/resourceClient";
 import { addFetchLog } from "../globalApi.svelte";
 import { authFetch } from "../storage/serverAuth";
 import { waitForResourceFlush } from "../storage/resourceFlushWait";
@@ -36,6 +38,7 @@ const auxiliarySettingsOps = new Set([
  * stored key; the tab sends no key. The operation's method is kept (a GET carries no body).
  * With a profileId it first waits up to 30 seconds for resource writes (including the profile and named-key metadata),
  * sending `risu-aux-profile` for the discovery/account operations that support profile resolution.
+ * Every flushing call refuses if that flush discarded an `llmSecrets/` write.
  * Auxiliary settings operations also wait up to 30 seconds for resource writes and refuse to send
  * if the credential or target settings were discarded or refused during that save. Character speech also checks
  * its character save and sends the URI-encoded id in `risu-aux-character`.
@@ -45,7 +48,9 @@ const auxiliarySettingsOps = new Set([
  * failed key save or a network error throws. An abort settles the call at once, even while it waits
  * for the save (which goes on), and no interceptor or request starts after it; nothing is sent once
  * saving has stopped for a restore. `beforeDispatch` checks abort and save admission again after
- * `src/ts/storage/serverAuth.ts` has authenticated and signed the request.
+ * `src/ts/storage/serverAuth.ts` has authenticated and signed the request. The outer request carries
+ * the loaded resource epoch. Only a server-marked EpochMismatch refusal halts saving through
+ * `epochMismatch`; it never adopts that epoch or retries. Other 412 bodies remain unconsumed.
  */
 export async function auxFetch(
     op: string,
@@ -77,13 +82,14 @@ export async function auxFetch(
         const result = await waitForResourceFlush(flushResources(), signal);
         checkAbort();
         if (
-            auxiliarySettings &&
-            [...result.discarded, ...result.refused].some(
-                (key) =>
-                    key === "secrets/main" ||
-                    (op === "novelai-image" && key === "memoryTranslateMedia/main") ||
-                    (op === "openai-tts-character" && key === `characters/${init.characterId}`),
-            )
+            result.discarded.some((key) => key.startsWith("llmSecrets/")) ||
+            (auxiliarySettings &&
+                [...result.discarded, ...result.refused].some(
+                    (key) =>
+                        key === "secrets/main" ||
+                        (op === "novelai-image" && key === "memoryTranslateMedia/main") ||
+                        (op === "openai-tts-character" && key === `characters/${init.characterId}`),
+                ))
         ) {
             throw new Error(language.auxSettingsSaveFailed);
         }
@@ -132,6 +138,7 @@ export async function auxFetch(
                     "risu-url": encodeURIComponent(url),
                     "risu-header": encodeURIComponent(JSON.stringify(headers)),
                     "risu-aux-op": op,
+                    [RESOURCE_EPOCH_HEADER]: getResourceEpoch(),
                     ...(init.characterId !== undefined
                         ? { "risu-aux-character": encodeURIComponent(init.characterId) }
                         : {}),
@@ -145,6 +152,18 @@ export async function auxFetch(
         ),
         signal,
     );
+    if (response.status === 412 && response.headers.get("risu-aux-refusal") === "epoch") {
+        const body = await untilAborted(
+            response
+                .clone()
+                .json()
+                .catch(() => null),
+            signal,
+        );
+        if (body?.error === "EpochMismatch") {
+            throw epochMismatch(body.epoch ?? "");
+        }
+    }
     addFetchLog({
         body: typeof payload === "string" ? payload : payload === undefined ? "" : `(${op} body)`,
         headers,

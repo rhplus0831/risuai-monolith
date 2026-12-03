@@ -1,15 +1,19 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { inspect } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { planAuxOp } from "../llm/auxOps.ts";
 import {
     allowListenerOrigin,
     allowTestLoopbackOrigin,
     createSigner,
+    createResourceTestClient,
     createTestServer,
     json,
     startUpstream,
     waitFor,
+    type ResourceTestClient,
 } from "./testSupport.ts";
 
 let upstream: Awaited<ReturnType<typeof startUpstream>>;
@@ -435,5 +439,333 @@ describe("/hub-proxy", () => {
         expect(((await failed.json()) as { error: string }).error).toMatch(/^Proxy request failed: /);
         expect(upstream.requests).toHaveLength(0);
         await expectSandboxHeaders(failed);
+    });
+});
+
+describe("credentialed auxiliary proxy boundaries", () => {
+    const secret = "sk-aux-SENTINEL-1234";
+    const escaped = '"\\u0073k-aux-SENTINEL-1234"';
+    const routes = ["/proxy2", "/proxy"];
+
+    async function fixture() {
+        const client = await createResourceTestClient();
+        server = client;
+        const fetching = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: [] }));
+        onTestFinished(() => fetching.mockRestore());
+        const setKey = async (value: string) => {
+            const { revision } = (await (await client.get("llmSecrets", "main")).json()) as { revision: string };
+            const saved = await client.json(
+                "/api/llm-secrets/openAIKey",
+                { value, baseRevision: revision },
+                { method: "PUT" },
+            );
+            expect(saved.status).toBe(200);
+        };
+        await setKey(secret);
+        return { client, fetching, setKey };
+    }
+
+    function request(
+        client: ResourceTestClient,
+        route: string,
+        op = "openai-models",
+        path = "/v1/models",
+        init: RequestInit = {},
+        epoch?: string,
+    ) {
+        return client.request(
+            route,
+            {
+                ...init,
+                headers: {
+                    "risu-aux-op": op,
+                    "risu-url": encodeURIComponent(`https://api.openai.com${path}`),
+                    ...init.headers,
+                },
+            },
+            epoch,
+        );
+    }
+
+    it("refuses invalid stored header credentials with a fixed operation-only error and no secret in console.error, while trimming trailing newlines", async () => {
+        const { client, fetching, setKey } = await fixture();
+        const errors = vi.mocked(console.error);
+        errors.mockClear();
+        let fixed: unknown;
+        for (const invalid of ["\r", "\n", "\0", "\u0100"]) {
+            await setKey(`sk-invalid-SENTINEL${invalid}tail`);
+            for (const route of routes) {
+                const response = await request(client, route);
+                expect(response.status).toBe(400);
+                const body = await response.json();
+                expect(body).toEqual({ error: expect.stringContaining("openai-models") });
+                expect(JSON.stringify(body)).not.toMatch(/sk-invalid-SENTINEL|tail/);
+                if (fixed === undefined) fixed = body;
+                else expect(body).toEqual(fixed);
+            }
+        }
+        expect(fetching).not.toHaveBeenCalled();
+        expect(inspect(errors.mock.calls)).not.toContain("sk-invalid-SENTINEL");
+
+        await setKey(`${secret}\n`);
+        fetching.mockImplementation(async (_url, init) => {
+            expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${secret}`);
+            return Response.json({ data: [] });
+        });
+        for (const route of routes) {
+            const response = await request(client, route);
+            expect(response.status).toBe(200);
+            expect(await response.json()).toEqual({ data: [] });
+        }
+        expect(fetching).toHaveBeenCalledTimes(2);
+    });
+
+    it("preserves whitespace and newlines in query-injected credentials", () => {
+        const key = " \nquery-secret\r\n ";
+        const plan = planAuxOp(
+            "google-models",
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            "GET",
+            new Headers(),
+            {
+                llmSecrets: { google: { accessToken: key } },
+                secrets: {},
+                memoryTranslateMedia: {},
+            },
+        );
+        expect(plan.ok).toBe(true);
+        if (!plan.ok) throw new Error("The query credential must be admitted");
+        expect(new URL(plan.url).searchParams.get("key")).toBe(key);
+    });
+
+    it("refuses raw and JSON-decoded credential echoes on json and text rows regardless of Content-Type", async () => {
+        const { client, fetching } = await fixture();
+        for (const route of routes) {
+            for (const [op, path, method] of [
+                ["openai-models", "/v1/models", "GET"],
+                ["openai-whisper", "/v1/audio/transcriptions", "POST"],
+            ]) {
+                let fixed: unknown;
+                for (const contentType of ["text/plain", "application/octet-stream"]) {
+                    for (const body of [`echo ${secret}`, `{"nested":[{"value":${escaped}}]}`, `{${escaped}:true}`]) {
+                        fetching.mockImplementation(
+                            async () => new Response(body, { headers: { "content-type": contentType } }),
+                        );
+                        const response = await request(client, route, op, path, { method });
+                        expect(response.status, `${op} ${contentType} ${body}`).toBe(502);
+                        const error = await response.json();
+                        expect(error).toEqual({ error: expect.stringContaining(op) });
+                        expect(JSON.stringify(error)).not.toContain("SENTINEL");
+                        if (fixed === undefined) fixed = error;
+                        else expect(error).toEqual(fixed);
+                    }
+                }
+            }
+        }
+    });
+
+    it("preserves clean inspected response bytes and bodyless statuses", async () => {
+        const { client, fetching } = await fixture();
+        for (const route of routes) {
+            for (const [op, path, method] of [
+                ["openai-models", "/v1/models", "GET"],
+                ["openai-whisper", "/v1/audio/transcriptions", "POST"],
+            ]) {
+                for (const [contentType, bytes] of [
+                    ["application/json", new TextEncoder().encode(' { "data" : [1, 2] }\n')],
+                    ["application/octet-stream", new Uint8Array([0x00, 0xff, 0x80, 0x0a])],
+                ] as const) {
+                    fetching.mockImplementation(
+                        async () => new Response(bytes, { headers: { "content-type": contentType } }),
+                    );
+                    const response = await request(client, route, op, path, { method });
+                    expect(response.status).toBe(200);
+                    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+                }
+                for (const status of [204, 205]) {
+                    fetching.mockImplementation(
+                        async () => new Response(null, { status, headers: { "content-type": "application/json" } }),
+                    );
+                    const response = await request(client, route, op, path, { method });
+                    expect(response.status).toBe(status);
+                    expect(response.body).toBeNull();
+                    expect(await response.text()).toBe("");
+                }
+            }
+        }
+    });
+
+    it("replaces credential-bearing JSON errors regardless of Content-Type and redacts non-JSON errors inline", async () => {
+        const { client, fetching } = await fixture();
+        for (const route of routes) {
+            // Error inspection also applies to a binary row.
+            for (const [op, path, method] of [
+                ["openai-models", "/v1/models", "GET"],
+                ["openai-tts", "/v1/audio/speech", "POST"],
+            ]) {
+                let fixed: unknown;
+                for (const contentType of ["application/json", "text/plain", "application/octet-stream"]) {
+                    for (const body of [`{"error":"${secret}"}`, `{"error":{"nested":[${escaped}]}}`]) {
+                        fetching.mockImplementation(
+                            async () => new Response(body, { status: 401, headers: { "content-type": contentType } }),
+                        );
+                        const response = await request(client, route, op, path, { method });
+                        expect(response.status).toBe(401);
+                        expect(response.headers.get("content-type")).toContain("application/json");
+                        const error = await response.json();
+                        expect(error).toEqual({ error: expect.stringContaining(op) });
+                        expect(JSON.stringify(error)).not.toContain("SENTINEL");
+                        if (fixed === undefined) fixed = error;
+                        else expect(error).toEqual(fixed);
+                    }
+                    fetching.mockImplementation(
+                        async () =>
+                            new Response(`denied ${secret}; retry later`, {
+                                status: 401,
+                                headers: { "content-type": contentType },
+                            }),
+                    );
+                    const response = await request(client, route, op, path, { method });
+                    expect(response.status).toBe(401);
+                    expect(await response.text()).toBe("denied [redacted]; retry later");
+                }
+            }
+        }
+    });
+
+    it("refuses a credential hidden beyond the decoded traversal limit on success and error", async () => {
+        const { client, fetching } = await fixture();
+        const body = "[".repeat(12_000) + escaped + "]".repeat(12_000);
+        for (const route of routes) {
+            for (const status of [200, 401]) {
+                fetching.mockImplementation(
+                    async () => new Response(body, { status, headers: { "content-type": "application/octet-stream" } }),
+                );
+                const response = await request(client, route);
+                expect(response.status).toBe(status === 200 ? 502 : 401);
+                expect(await response.json()).toEqual({ error: expect.stringContaining("openai-models") });
+            }
+        }
+    });
+
+    it("passes opaque binary media unchecked but refuses credential echoes in JSON, text and XML media answers", async () => {
+        const { client, fetching } = await fixture();
+        const bytes = new TextEncoder().encode(`\0${secret}\0`);
+        for (const route of routes) {
+            fetching.mockImplementation(async () => new Response(bytes, { headers: { "content-type": "audio/mpeg" } }));
+            const media = await request(client, route, "openai-tts", "/v1/audio/speech", { method: "POST" });
+            expect(media.status).toBe(200);
+            expect(new Uint8Array(await media.arrayBuffer())).toEqual(bytes);
+            for (const [contentType, body] of [
+                ["application/json", `{"voice":${escaped}}`],
+                ["text/plain", `{"voice":${escaped}}`],
+                ["application/xml", `<error>${secret}</error>`],
+            ]) {
+                fetching.mockImplementation(
+                    async () => new Response(body, { headers: { "content-type": contentType } }),
+                );
+                const refused = await request(client, route, "openai-tts", "/v1/audio/speech", { method: "POST" });
+                expect(refused.status, contentType).toBe(502);
+                expect(await refused.json()).toEqual({ error: expect.stringContaining("openai-tts") });
+            }
+        }
+    });
+
+    it("checks maintenance and epoch after the request body and before resolving a stored profile", async () => {
+        const { client, fetching } = await fixture();
+        for (const route of routes) {
+            for (const maintenance of [false, true]) {
+                let releaseMaintenance!: () => void;
+                const held = new Promise<void>((resolve) => {
+                    releaseMaintenance = resolve;
+                });
+                let entered!: () => void;
+                const closed = new Promise<void>((resolve) => {
+                    entered = resolve;
+                });
+                const maintaining = maintenance
+                    ? client.context.snapshots.withMaintenance(async () => {
+                          entered();
+                          await held;
+                      })
+                    : Promise.resolve();
+                if (maintenance) await closed;
+                let read!: () => void;
+                const reading = new Promise<void>((resolve) => {
+                    read = resolve;
+                });
+                let releaseBody!: () => void;
+                const bodyReady = new Promise<void>((resolve) => {
+                    releaseBody = resolve;
+                });
+                const body = new ReadableStream<Uint8Array>(
+                    {
+                        async pull(controller) {
+                            read();
+                            await bodyReady;
+                            controller.enqueue(new TextEncoder().encode("{}"));
+                            controller.close();
+                        },
+                    },
+                    { highWaterMark: 0 },
+                );
+                const pending = client.request(
+                    route,
+                    {
+                        method: "POST",
+                        body,
+                        duplex: "half",
+                        headers: {
+                            "risu-aux-op": "nanogpt-balance",
+                            "risu-url": encodeURIComponent("https://nano-gpt.com/api/check-balance"),
+                            "risu-aux-profile": "deleted-profile",
+                        },
+                    } as RequestInit,
+                    "stale-tab-epoch",
+                );
+                try {
+                    await Promise.race([
+                        reading,
+                        pending.then(() => {
+                            throw new Error("Admission answered before reading the body");
+                        }),
+                    ]);
+                    expect(fetching).not.toHaveBeenCalled();
+                    releaseBody();
+                    const response = await pending;
+                    expect(response.status).toBe(maintenance ? 503 : 412);
+                    if (!maintenance) {
+                        expect(response.headers.get("risu-aux-refusal")).toBe("epoch");
+                        expect(await response.json()).toEqual({ error: "EpochMismatch", epoch: client.epoch });
+                    }
+                    expect(fetching).not.toHaveBeenCalled();
+                } finally {
+                    releaseBody();
+                    releaseMaintenance();
+                    await Promise.allSettled([pending, maintaining]);
+                }
+            }
+        }
+    });
+
+    it("keeps request epochs private and strips upstream refusal markers while preserving provider 412 bodies", async () => {
+        const { client, fetching } = await fixture();
+        const body = '{ "error": "EpochMismatch", "epoch": "provider-epoch" }\n';
+        fetching.mockImplementation(async (_url, init) => {
+            expect(new Headers(init?.headers).has("x-resource-epoch")).toBe(false);
+            return new Response(body, {
+                status: 412,
+                headers: { "risu-aux-refusal": "epoch", "content-type": "application/json" },
+            });
+        });
+        for (const route of routes) {
+            for (const headers of [{}, { "risu-header": rh({ "X-Resource-Epoch": "inner-epoch" }) }]) {
+                const response = await request(client, route, "openai-models", "/v1/models", { headers });
+                expect(response.status).toBe(412);
+                expect(response.headers.get("risu-aux-refusal")).toBeNull();
+                expect(await response.text()).toBe(body);
+            }
+        }
+        expect(fetching).toHaveBeenCalledTimes(4);
     });
 });

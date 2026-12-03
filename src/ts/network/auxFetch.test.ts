@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { languageEnglish } from "src/lang/en";
 import * as resourceFlushWait from "../storage/resourceFlushWait";
+import { getResourceEpoch, setEpochMismatchListener, setResourceEpoch } from "../storage/resourceClient";
 
 // `auxFetch`, the browser's transport for a call that uses a stored LLM credential through
 // `/proxy2`'s auxiliary operations. It waits for the queued credential writes first (a failed save
@@ -85,10 +86,62 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    setEpochMismatchListener(null);
+    setResourceEpoch("");
     vi.clearAllMocks();
 });
 
 describe("auxFetch", () => {
+    it("sends the loaded epoch and routes a marked EpochMismatch through the restore listener before rejecting", async () => {
+        setResourceEpoch("loaded-tab-epoch");
+        const haltAndReload = vi.fn();
+        setEpochMismatchListener(haltAndReload);
+        answering(() =>
+            Response.json(
+                { error: "EpochMismatch", epoch: "restored-epoch" },
+                {
+                    status: 412,
+                    headers: { "risu-aux-refusal": "epoch" },
+                },
+            ),
+        );
+
+        await expect(
+            auxFetch("openai-models", "https://api.openai.com/v1/models", { method: "GET" }),
+        ).rejects.toMatchObject({
+            name: "ResourceEpochMismatchError",
+            epoch: "restored-epoch",
+        });
+        expect(sent()!.init.headers!["x-resource-epoch"]).toBe("loaded-tab-epoch");
+        expect(upstreamHeaders(sent()!.init)).not.toHaveProperty("x-resource-epoch");
+        expect(haltAndReload).toHaveBeenCalledExactlyOnceWith("restored-epoch");
+        expect(getResourceEpoch()).toBe("loaded-tab-epoch");
+        expect(deps.authFetch).toHaveBeenCalledOnce();
+    });
+
+    it("returns every other epoch-like provider response unconsumed without triggering restore", async () => {
+        setResourceEpoch("loaded-tab-epoch");
+        const haltAndReload = vi.fn();
+        setEpochMismatchListener(haltAndReload);
+        for (const [status, marker, body] of [
+            [412, null, '{"error":"EpochMismatch","epoch":"provider-epoch"}'],
+            [412, "provider", '{"error":"EpochMismatch","epoch":"provider-epoch"}'],
+            [412, "epoch", '{"error":"ProviderPrecondition"}'],
+            [412, "epoch", "provider error, not JSON"],
+            [200, "epoch", '{"error":"EpochMismatch","epoch":"provider-epoch"}'],
+        ] as const) {
+            answering(
+                () => new Response(body, { status, headers: marker === null ? {} : { "risu-aux-refusal": marker } }),
+            );
+            const response = await auxFetch("openai-models", "https://api.openai.com/v1/models", { method: "GET" });
+            expect(response.status).toBe(status);
+            expect(response.bodyUsed).toBe(false);
+            expect(await response.text()).toBe(body);
+        }
+        expect(haltAndReload).not.toHaveBeenCalled();
+        expect(getResourceEpoch()).toBe("loaded-tab-epoch");
+    });
+
     it("waits for the queued credential writes, then sends the operation's method with the caller's headers and no credential, and logs it", async () => {
         const barrier = deferred();
         deps.awaitSecretWrites.mockReturnValue(barrier.promise);
@@ -675,5 +728,31 @@ describe("auxFetch character speech saves", () => {
         ).rejects.toThrow(languageEnglish.auxSettingsSaveFailed);
         expect(deps.authFetch).not.toHaveBeenCalled();
         expect(deps.awaitSecretWrites).not.toHaveBeenCalled();
+    });
+});
+
+describe("auxFetch flushed credential failures", () => {
+    it("refuses discarded named-key writes for profile, character speech and auxiliary settings calls before dispatch", async () => {
+        deps.flushResources.mockResolvedValue({ discarded: ["llmSecrets/credentials/~speech-key/key"], refused: [] });
+        for (const [op, init] of [
+            ["openai-models", { method: "GET", profileId: "edited-profile" }],
+            ["openai-tts-character", { characterId: "speaker" }],
+            ["elevenlabs-voices", { method: "GET" }],
+        ] as const) {
+            await expect(auxFetch(op, "https://provider.test/endpoint", init)).rejects.toThrow(
+                languageEnglish.auxSettingsSaveFailed,
+            );
+        }
+        expect(deps.authFetch).not.toHaveBeenCalled();
+        expect(deps.addFetchLog).not.toHaveBeenCalled();
+    });
+
+    it("still refuses a later queued-key failure after a flush that discarded only unrelated settings", async () => {
+        deps.flushResources.mockResolvedValue({ discarded: ["characters/another-speaker"], refused: [] });
+        deps.awaitSecretWrites.mockRejectedValue(new Error("The later named-key save was refused"));
+        await expect(
+            auxFetch("openai-tts-character", "https://provider.test/v1/audio/speech", { characterId: "speaker" }),
+        ).rejects.toThrow("The later named-key save was refused");
+        expect(deps.authFetch).not.toHaveBeenCalled();
     });
 });

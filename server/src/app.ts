@@ -141,6 +141,7 @@ import {
     RESOURCE_BOOT_PATH,
     RESOURCE_KIND,
     SINGLETON_RESOURCE_ID,
+    RESOURCE_EPOCH_HEADER,
     revisionDigest,
 } from "../../shared/resources.ts";
 import { MEMORY_RESTORE_BODY_BYTES } from "../../shared/structuredMemory.ts";
@@ -1065,6 +1066,14 @@ export function createServerContext(options: {
 
     registerProxyRoutes(app, {
         auth,
+        auxAdmission: (c) => {
+            snapshots.gate.assertOpen();
+            if (c.req.header(RESOURCE_EPOCH_HEADER) !== resources.epoch()) {
+                return c.json({ error: "EpochMismatch", epoch: resources.epoch() }, 412, {
+                    "risu-aux-refusal": "epoch",
+                });
+            }
+        },
         limiter: authenticatedRouteLimiter.middleware,
         clientIp,
         hubURL: options.realm?.hubURL,
