@@ -1,3 +1,4 @@
+import { Sha256 } from "@aws-crypto/sha256-js";
 import { debugLog } from "../../diagnostics/debugLog";
 import { textHash } from "../../../../shared/textHash.ts";
 import {
@@ -3037,8 +3038,9 @@ const mainRole: PluginInstanceRole = { kind: "main" };
  * Creates one instance's API over its record: the record's context owner, the registry its script
  * handlers, replacers and chat listeners go to, and its unload callbacks. Wrapped hooks consume
  * `invokeHook`'s handoff before awaiting and keep it on this owner's stack until settlement, and
- * are recorded with the owner (`recordHookOwner`); reloading creates a fresh record. `role` selects
- * the main profile unless given (`PluginInstanceRole`).
+ * are recorded with the owner (`recordHookOwner`); reloading creates a fresh record. The loaded
+ * script and language are hashed once per instance; each script hook keeps its first ordinal in
+ * each mode for transform fingerprints. `role` selects the main profile unless given (`PluginInstanceRole`).
  */
 export const makeRisuaiAPIV3 = (
     iframe: HTMLIFrameElement,
@@ -3048,6 +3050,12 @@ export const makeRisuaiAPIV3 = (
     role: PluginInstanceRole = mainRole,
 ) => {
     const chat = role.kind === "chat" ? role : undefined;
+    const scriptHash = new Sha256();
+    scriptHash.update(JSON.stringify([identity.script, plugin.scriptLanguage ?? "javascript"]));
+    const hookOwnerMetadata = {
+        pluginName: identity.name,
+        scriptDigest: Array.from(scriptHash.digestSync(), (byte) => byte.toString(16).padStart(2, "0")).join(""),
+    };
     const safeLocalStorage = new SafeLocalStorage();
     // Read once: a change of the list changes the load signature, which reloads the plugin. Null
     // when nothing is listed, so every storage method keeps the shared path alone.
@@ -3321,7 +3329,7 @@ export const makeRisuaiAPIV3 = (
                 }
             });
         hookWrappers.set(hook, wrapped);
-        recordHookOwner(wrapped, contextOwner);
+        recordHookOwner(wrapped, contextOwner, hookOwnerMetadata);
         return wrapped as unknown as F;
     };
     const registered = <F extends Function>(hook: F): F => (hookWrappers.get(hook) as unknown as F) ?? hook;
@@ -3492,6 +3500,7 @@ export const makeRisuaiAPIV3 = (
             if (refuseRegistration("addRisuScriptHandler")) return;
             const handler = withContext(func);
             addRisuScriptHandler(instance.hooks, name, handler);
+            recordHookOwner(handler, contextOwner, hookOwnerMetadata, ("edit" + name) as PluginHookKind);
             retainCleanup("edit" + name, func, () => instance.hooks["edit" + name]?.delete(handler));
         },
         removeRisuScriptHandler: (name: ScriptMode, func: EditFunction) => {

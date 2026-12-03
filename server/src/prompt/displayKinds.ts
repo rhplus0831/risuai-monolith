@@ -1,19 +1,20 @@
 /**
- * Result-key dependencies of every `jobScopeKinds` kind. This does not narrow the configuration
- * cache: its complete revision vector still guards the raw records used to build each projection.
+ * Result-key dependencies of every `jobScopeKinds` kind: whole revisions, scoped content
+ * digests, or revisions gated by dynamic display assets. The configuration cache still uses
+ * the complete revision vector to guard the raw records used to build each projection.
  */
 export const DISPLAY_KIND_CLASSIFICATION = {
     // Request, tokenizer and lore-activation settings: their Lua calls require safe/lowLevel
     // access, not editDisplay, and the display trigger allowlist offers none of those effects.
     providers: "drop",
     // Dynamic-asset embeddings read hypaCustomSettings and voyageApiKey.
-    secrets: "keep",
+    secrets: "dynamic",
     // Dynamic-asset embeddings read supaMemoryKey from the request projection.
-    llmSecrets: "keep",
+    llmSecrets: "dynamic",
     // CBS reads jailbreakToggle/language; the asset tail reads dynamicAssetsEditDisplay.
-    ui: "keep",
+    ui: "scoped",
     // The dynamic-asset tail reads dynamicAssets and the embedding model hypaModel.
-    memoryTranslateMedia: "keep",
+    memoryTranslateMedia: "dynamic",
     // The lore editor's library; display CBS/Lua read character, chat and module lore instead.
     loreBook: "drop",
     // The regex editor/import-export collection; display combines preset, character and module scripts.
@@ -27,7 +28,7 @@ export const DISPLAY_KIND_CLASSIFICATION = {
     // CBS/Lua global variables and the toggle resolver's legacy fallback: never drop.
     globalChatVariables: "keep",
     // Admission plus persona names, prompts, images and linked modules: never drop.
-    personas: "keep",
+    personas: "scoped",
     // The translation runner selects these; display runs no translation pipeline.
     translatorPresets: "drop",
     // The memory pipeline selects these; display runs no memory processing.
@@ -45,25 +46,32 @@ export const DISPLAY_KIND_CLASSIFICATION = {
     // Usage counters written by sends/imports; no display reader consumes them.
     statics: "drop",
     // Admission and CBS model selection: never drop.
-    modelPresets: "keep",
+    modelPresets: "scoped",
     // Forwarded model/profile roots supply CBS model ids, context size and custom flags.
-    modelProfiles: "keep",
+    modelProfiles: "scoped",
     // The module catalog's grouping; display resolves its modules by id and enablement, never by folder.
     moduleFolders: "drop",
     // The persona page's grouping; display resolves the bound persona by id.
     personaFolders: "drop",
     // Admission plus CBS prompt roots, regex and default/toggle variables: never drop.
-    presets: "keep",
+    presets: "scoped",
     // Display scripts, lore, assets and toggle definitions.
-    modules: "keep",
+    modules: "scoped",
     // Stored JSON without the frozen legacy lastInteraction field, or `missing`, keyed per character.
     characters: "identity",
-} as const satisfies Record<string, "keep" | "drop" | "identity">;
+} as const satisfies Record<string, "keep" | "drop" | "identity" | "scoped" | "dynamic">;
 
-/** Non-character revisions in a display result key; an unclassified kind conservatively stays. */
-export function isDisplayKeyKind(kind: string): boolean {
-    return (
-        !Object.hasOwn(DISPLAY_KIND_CLASSIFICATION, kind) ||
-        DISPLAY_KIND_CLASSIFICATION[kind as keyof typeof DISPLAY_KIND_CLASSIFICATION] === "keep"
-    );
+/** Revisions that invalidate the memo of selected content and binding-existence inputs. */
+export const DISPLAY_SCOPED_KINDS = [
+    ...Object.entries(DISPLAY_KIND_CLASSIFICATION)
+        .filter(([, classification]) => classification === "scoped")
+        .map(([kind]) => kind),
+    "enabledModules",
+];
+
+/** Whole revisions in a result key; dynamic dependencies require the flag, unknown kinds stay. */
+export function isDisplayKeyKind(kind: string, dynamicAssetsEditDisplay = false): boolean {
+    if (!Object.hasOwn(DISPLAY_KIND_CLASSIFICATION, kind)) return true;
+    const classification = DISPLAY_KIND_CLASSIFICATION[kind as keyof typeof DISPLAY_KIND_CLASSIFICATION];
+    return classification === "keep" || (classification === "dynamic" && dynamicAssetsEditDisplay);
 }

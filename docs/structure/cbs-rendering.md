@@ -222,6 +222,17 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 - The server result LRU stores text and emotions (`server/src/prompt/transformCache.ts` `createTransformCache`). Its key
   includes the stored chat revision, so a remount after a save misses the old server result. See `baseKey`, `targetKey`
   and `cachedResults` in `server/src/prompt/transform.ts`.
+  - Settings enter the key by `DISPLAY_KIND_CLASSIFICATION` (`server/src/prompt/displayKinds.ts`): `keep` kinds by whole
+    revision; `ui` as `language`, `jailbreakToggle` and `dynamicAssetsEditDisplay`; `secrets`, `llmSecrets` and
+    `memoryTranslateMedia` only while that flag is on.
+  - Modules, presets, personas, model presets and model profiles enter as digests of the records the chat uses (the
+    `jobModules` sequence in order, the sent preset and model preset, the main and sub profile, the effective persona)
+    plus whether each bound and sent id exists, so editing a record the chat does not use keeps the key.
+  - `createDisplayScopeLoader` keeps those inputs in a bounded memo keyed by the scoped revisions and the chat's
+    selection fields (`cachedKeyInputs`). A changed scoped revision costs one load, whose own probe then hits under the
+    unchanged key; record digests use stored property order, since CBS serializes lore with `JSON.stringify`.
+  - The tab's `handlers` value is a fingerprint of its owned display or process hooks
+    ([plugin hook entry points](plugin-sandbox.md#hook-entry-points)), so it repeats across reloads.
 - Tab transform (`parser/transformResults.ts`): its header has the bounds and eviction, the `transformClient.ts` header
   `knownKey`, `same`, the emotions, and the generation fences.
   - `serverProcessScript` builds the tab identity and the separate batch and operation keys. See `getTransformResult`

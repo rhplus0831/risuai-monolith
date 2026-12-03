@@ -41,8 +41,9 @@ script, translation and memory services.
 - `src/ts/process/serverCommands.ts` includes `memoryFlush` in `ServerJobLabel` for the panel's `runServerJob` call.
 - `server/src/prompt/transform.ts` `createTransformService`, `partitionKnownResults`;
   `server/src/prompt/transformCache.ts` for result caching, `server/src/prompt/displayScope.ts`
-  `createDisplayScopeLoader` for cached reads, and `server/src/prompt/displayKinds.ts` `DISPLAY_KIND_CLASSIFICATION` for
-  cache-key dependencies. Wire shapes are in `shared/transform.ts`.
+  `createDisplayScopeLoader` for cached reads and the scoped key inputs (`cachedKeyInputs`), and
+  `server/src/prompt/displayKinds.ts` `DISPLAY_KIND_CLASSIFICATION` for cache-key dependencies (`keep`, `drop`,
+  `identity`, `scoped`, `dynamic`; [result key](cbs-rendering.md#caches)). Wire shapes are in `shared/transform.ts`.
 - `server/src/data/generationReceipts.ts` `createGenerationReceipts`: the [job receipts](#job-receipts).
 - `server/src/jobs/jobTiming.ts` `createJobTiming`, `meteredDeps`: a job's timed stages
   ([diagnostics](diagnostics.md#flows)).
@@ -330,9 +331,9 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
   expanded. Only successful worker runs with no host callbacks enter the cache. It holds up to 16 MiB, with a 2 MiB
   per-entry limit, and clears on restore, import and shutdown.
 - The transform service: its result LRU, pending two-call snapshots and pins, plus `createDisplayScopeLoader` (raw
-  configuration and transcript caches, shared read-only, with a fresh projection per request). Maintenance aborts
-  renders and empties these caches; shutdown aborts renders and clears the loader ([CBS rendering](cbs-rendering.md),
-  [chat pipeline](chat-pipeline.md)).
+  configuration and transcript caches, shared read-only, with a fresh projection per request, and bounded memos of
+  scoped key inputs and record digests). Maintenance aborts renders and empties these caches; shutdown aborts renders
+  and clears the loader ([CBS rendering](cbs-rendering.md), [chat pipeline](chat-pipeline.md)).
 - See [Memory state](memory.md#state) for the process-local memory task registry and writer leases.
 
 ## Coupling

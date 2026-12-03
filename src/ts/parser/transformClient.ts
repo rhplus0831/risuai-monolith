@@ -1,3 +1,4 @@
+import { Sha256 } from "@aws-crypto/sha256-js";
 import { untrack } from "svelte";
 import { get } from "svelte/store";
 import { v4 as uuidv4 } from "uuid";
@@ -21,7 +22,8 @@ import { language } from "src/lang";
 import { alertToast } from "../alert";
 import { generationClientId } from "../network/generationJobs";
 import { capturePluginContext, invokeHook, type PluginCallContext } from "../plugins/apiV3/pluginContext";
-import { pluginHooks } from "../plugins/pluginHooks";
+import { pluginHooks, type FingerprintedHook } from "../plugins/pluginHooks";
+import { settings } from "../storage/settingsViews.svelte";
 import { chatDisplayIds } from "../storage/chatBinding.svelte";
 import {
     type ChatRef,
@@ -102,6 +104,9 @@ import {
  * and epoch changes clear them. Both the cache generation captured before any await and the message's
  * Re-render generation fence every answer's cache changes, replacement callback, and effects.
  * Overlapping answers condition their writes on the entry version they read.
+ * Owned handlers use a reload-stable fingerprint of loaded scripts, live arguments and ordered
+ * per-mode ordinals for server and tab result keys. An unowned hook keeps document isolation.
+ * Batches additionally key the actual callback list, so reloads cannot join work using old wrappers.
  *
  * Identical inputs and capture provenance share an operation through settlement, including in flight.
  * Each caller subscribes until its completion or abort; a caller without a signal keeps its subscription.
@@ -118,14 +123,27 @@ import {
  * caller's character argument is not `simple`; cached text and `same` never apply emotions.
  */
 
-/** A per-document value: the handler-set identity never repeats across reloads. */
+/** Local callback identities and the fallback for hooks without metadata remain document-local. */
 const documentNonce = uuidv4();
 /** The last handler list of each mode and its version (a new version when the ordered list changes). */
 const handlerVersions = new Map<TransformMode, { hooks: unknown[]; version: number }>();
 let nextHandlerVersion = 0;
 
-/** The ordered handlers of `mode` and their identity (bounded: the document, the mode, a version), or none. */
-function handlerSet(mode: TransformMode): { hooks: ((text: string) => unknown)[]; id: string } | null {
+const argumentDigests = new Map<string, { text: string; digest: string }>();
+const MAX_ARGUMENT_DIGESTS = 256;
+const handlerDigest = (text: string): string => {
+    const hash = new Sha256();
+    hash.update(text);
+    return Array.from(hash.digestSync(), (byte) => byte.toString(16).padStart(2, "0")).join("");
+};
+
+/**
+ * Ordered handlers, a deterministic server/result identity, and a separate local callback identity.
+ * First-registration ordinals survive removal, so reordering hooks of the same plugin changes the
+ * fingerprint. Arguments are read live and memoized by serialized values, including in-place edits.
+ * Any missing owner metadata or ordinal falls back to the document-local identity.
+ */
+function handlerSet(mode: TransformMode): { hooks: ((text: string) => unknown)[]; id: string; localId: string } | null {
     const hooks = [...pluginHooks[mode]];
     if (hooks.length === 0) {
         return null;
@@ -136,7 +154,30 @@ function handlerSet(mode: TransformMode): { hooks: ((text: string) => unknown)[]
         version = ++nextHandlerVersion;
         handlerVersions.set(mode, { hooks, version });
     }
-    return { hooks, id: `${documentNonce}:${mode}:${version}` };
+    const localId = `${documentNonce}:${mode}:${version}`;
+    const owners = hooks.map((hook) => (hook as FingerprintedHook).transformFingerprint);
+    if (owners.some((owner) => owner?.ordinals[mode] === undefined)) {
+        return { hooks, id: localId, localId };
+    }
+    const argumentsByPlugin = new Map<string, string>();
+    const fingerprint = owners.map((owner) => {
+        const { pluginName, scriptDigest, ordinals } = owner!;
+        let argumentDigest = argumentsByPlugin.get(pluginName);
+        if (argumentDigest === undefined) {
+            const args = settings.plugins.find((plugin) => plugin.name === pluginName)?.realArg;
+            const text = JSON.stringify(Object.entries(args ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+            const previous = argumentDigests.get(pluginName);
+            argumentDigest = previous?.text === text ? previous.digest : handlerDigest(text);
+            argumentDigests.delete(pluginName);
+            argumentDigests.set(pluginName, { text, digest: argumentDigest });
+            if (argumentDigests.size > MAX_ARGUMENT_DIGESTS) {
+                argumentDigests.delete(argumentDigests.keys().next().value!);
+            }
+            argumentsByPlugin.set(pluginName, argumentDigest);
+        }
+        return [pluginName, scriptDigest, argumentDigest, ordinals[mode]];
+    });
+    return { hooks, id: handlerDigest(JSON.stringify([mode, fingerprint])), localId };
 }
 
 /** What a call captured before its first await. */
@@ -1023,7 +1064,14 @@ export async function serverProcessScript(
     const version = entry?.version ?? transformResultVersion(identity);
     if (entry && (char.type === "simple" || appliedEmotions.has(entry.key))) target.knownKey = entry.key;
     // A batch reuses its first plugin context; purpose, owner and job parent must also agree.
-    const batchKey = JSON.stringify([mode, captured.context, captured.pluginContext, handlers?.id ?? null, client]);
+    const batchKey = JSON.stringify([
+        mode,
+        captured.context,
+        captured.pluginContext,
+        handlers?.localId ?? null,
+        handlers?.id ?? null,
+        client,
+    ]);
     const inputs = JSON.stringify([
         identity,
         data,

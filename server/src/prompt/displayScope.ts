@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readChatBindingIds } from "../../../shared/chatBinding.ts";
 import type {
     Chat,
     Database,
@@ -20,7 +21,8 @@ import {
 } from "../data/databaseProjection.ts";
 import type { ResourceKind, ResourceKindRegistry } from "../data/kinds.ts";
 import { isValidResourceId, type ResourceStore } from "../data/resourceStore.ts";
-import { bindingLookup, checkChatBinding } from "../jobs/chatBinding.ts";
+import { bindingLookup, checkChatBinding, type SentBindingIds } from "../jobs/chatBinding.ts";
+import { jobModules } from "../jobs/cbsHost.ts";
 import { GenerationRunnerError } from "../jobs/generationJobs.ts";
 import {
     ChatBindingError,
@@ -30,6 +32,7 @@ import {
     type JobScope,
 } from "../jobs/jobScope.ts";
 import { buildRequestDb } from "../llm/settings.ts";
+import { DISPLAY_SCOPED_KINDS } from "./displayKinds.ts";
 
 /** Shared entries and request-owned data pinned by pending renders, including running continuations. */
 export const MAX_RETAINED_BYTES = 64 * 1024 * 1024;
@@ -39,6 +42,8 @@ const MAX_TRANSCRIPT_ENTRIES = 8;
 const MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
 /** Digests of stored characters, by id and revision, shared by loads and result-cache probes. */
 const MAX_CHARACTER_IDENTITIES = 1_024;
+const MAX_SCOPED_KEY_INPUTS = 256;
+const MAX_MEMBER_DIGESTS = 4_096;
 /** Object headers and storage slots include slack for V8's record and collection storage. */
 const SNAPSHOT_OBJECT_BYTES = 64;
 const SNAPSHOT_SLOT_BYTES = 32;
@@ -51,6 +56,41 @@ export type DisplayScopeEntry = {
 };
 type Entry<T> = DisplayScopeEntry & { readonly value: T };
 type CacheBounds = { maxEntries: number; maxBytes: number };
+
+/** Fixed-size content identities and admission bits, shared by loaded and zero-load cache probes. */
+export type DisplayScopedKeyInputs = {
+    ui: string;
+    dynamicAssetsEditDisplay: boolean;
+    modules: string;
+    preset: string;
+    modelPreset: string;
+    modelProfiles: readonly string[];
+    persona: string;
+    admission: readonly boolean[];
+};
+type ScopedContext = SentBindingIds & { characterId: string; chatId: string };
+const digest = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+/** Bounded LRU for fixed-size digests, never retaining the records that produced them. */
+function createDigestMemo<T>(maxEntries: number) {
+    const entries = new Map<string, T>();
+    return {
+        get(key: string): T | undefined {
+            const value = entries.get(key);
+            if (value !== undefined) {
+                entries.delete(key);
+                entries.set(key, value);
+            }
+            return value;
+        },
+        set(key: string, value: T) {
+            entries.delete(key);
+            entries.set(key, value);
+            if (entries.size > maxEntries) entries.delete(entries.keys().next().value!);
+        },
+        clear: () => entries.clear(),
+    };
+}
 
 /** Conservative retained data estimate, stopping above `cap`; shared objects are skipped by identity. */
 export function retainedBytes(
@@ -154,6 +194,8 @@ function createEntryCache<T>(bounds: CacheBounds) {
  * Captures a display projection in synchronous reads: raw settings and transcripts are reused by
  * revision, while characters and every context-dependent wrapper belong to this request. Display
  * callers must only mutate their target overlays, never these raw entries or their containers.
+ * Completed scoped key inputs are memoized by all selection dependencies. Unrelated collection
+ * edits require a load but can retain the result key; unchanged state keeps the zero-load path.
  */
 export function createDisplayScopeLoader(
     store: ResourceStore,
@@ -171,6 +213,96 @@ export function createDisplayScopeLoader(
         ...options.transcripts,
     });
     const characterIdentities = new Map<string, string>();
+    const scopedKeyInputs = createDigestMemo<DisplayScopedKeyInputs>(MAX_SCOPED_KEY_INPUTS);
+    const memberDigests = createDigestMemo<string>(MAX_MEMBER_DIGESTS);
+    const scopedMemoKey = (
+        context: ScopedContext,
+        epoch: string,
+        revisions: ReadonlyMap<string, string>,
+        chat: Chat,
+        ownerIdentity: string,
+    ): string =>
+        digest([
+            epoch,
+            DISPLAY_SCOPED_KINDS.map((kind) => [kind, revisions.get(`${kind}/${SINGLETON_RESOURCE_ID}`) ?? null]),
+            context.characterId,
+            context.chatId,
+            context.presetId,
+            context.modelPresetId,
+            context.personaId,
+            ownerIdentity,
+            chat.modules ?? [],
+            // Keep raw ids too: module resolution reads bindedPersona directly, admission normalizes it.
+            chat.bindedPersona ?? null,
+            chat.promptPresetId ?? null,
+            chat.modelPresetId ?? null,
+        ]);
+
+    /** A miss requires admission and selection to run again; no partial inputs can answer a probe. */
+    const cachedKeyInputs = (
+        context: ScopedContext,
+        epoch: string,
+        revisions: ReadonlyMap<string, string>,
+        chat: Chat,
+        ownerIdentity: string,
+    ): DisplayScopedKeyInputs | undefined =>
+        scopedKeyInputs.get(scopedMemoKey(context, epoch, revisions, chat, ownerIdentity));
+
+    /** Hash stored members in property order. Occurrence, not id, distinguishes duplicate modules. */
+    const keyInputsOf = (
+        scope: JobScope,
+        context: ScopedContext,
+        epoch: string,
+        chat: Chat,
+    ): DisplayScopedKeyInputs => {
+        const { db, revisions, modelPreset } = scope;
+        const member = (kind: string, records: readonly unknown[], record: unknown): string => {
+            if (record === undefined) return "missing";
+            const index = records.indexOf(record);
+            // Persona-embedded modules are not members of the stored module catalog.
+            if (index === -1) return digest(record);
+            const key = JSON.stringify([epoch, kind, revisions!.get(`${kind}/${SINGLETON_RESOURCE_ID}`), index]);
+            const previous = memberDigests.get(key);
+            if (previous !== undefined) return previous;
+            const value = digest(record);
+            memberDigests.set(key, value);
+            return value;
+        };
+        const lookup = bindingLookup(db.botPresets, db.modelPresets, db.personas);
+        const bound = readChatBindingIds(chat);
+        const exists = (id: string | null | undefined, has: (id: string) => boolean) =>
+            id !== null && id !== undefined && has(id);
+        return {
+            ui: digest({
+                language: db.language,
+                jailbreakToggle: db.jailbreakToggle,
+                dynamicAssetsEditDisplay: db.dynamicAssetsEditDisplay,
+            }),
+            dynamicAssetsEditDisplay: !!db.dynamicAssetsEditDisplay,
+            // Hash the resolved sequence before baseKey sorts other kinds; catalog indexes never escape.
+            modules: digest(jobModules(scope).map((module) => member(RESOURCE_KIND.modules, db.modules, module))),
+            preset: member(RESOURCE_KIND.presets, db.botPresets, scope.promptPreset),
+            modelPreset: member(RESOURCE_KIND.modelPresets, db.modelPresets, modelPreset),
+            modelProfiles: [modelPreset.mainSlot, modelPreset.subSlot].map((slot) =>
+                member(
+                    RESOURCE_KIND.modelProfiles,
+                    scope.modelProfiles,
+                    slot && !("modelId" in slot)
+                        ? scope.modelProfiles.find((profile) => profile.id === slot.profileId)
+                        : undefined,
+                ),
+            ),
+            persona: member(RESOURCE_KIND.personas, db.personas, scope.effectivePersona),
+            admission: [
+                exists(bound.promptPresetId, lookup.promptPreset),
+                exists(bound.modelPresetId, lookup.modelPreset),
+                exists(bound.personaId, lookup.persona),
+                exists(context.presetId, lookup.promptPreset),
+                exists(context.modelPresetId, lookup.modelPreset),
+                exists(context.personaId, lookup.persona),
+            ],
+        };
+    };
     const identityKey = (id: string, revision: string) => JSON.stringify([id, revision]);
     const memoizedIdentity = (key: string): string | undefined => {
         const identity = characterIdentities.get(key);
@@ -244,7 +376,12 @@ export function createDisplayScopeLoader(
     const load = (
         context: GenerationContext,
         options: { characters?: (chat: Chat, owner: character | groupChat) => Iterable<string> } = {},
-    ): { scope: JobScope; entries: readonly DisplayScopeEntry[]; identities: ReadonlyMap<string, string> } => {
+    ): {
+        scope: JobScope;
+        entries: readonly DisplayScopeEntry[];
+        identities: ReadonlyMap<string, string>;
+        keyInputs: DisplayScopedKeyInputs;
+    } => {
         const charactersKind = kinds.get(RESOURCE_KIND.characters);
         if (!charactersKind) {
             throw new Error(`Unknown resource kind ${RESOURCE_KIND.characters}`);
@@ -387,16 +524,29 @@ export function createDisplayScopeLoader(
             effectivePersona,
             request,
         };
-        return { scope, entries: [configuration, transcript], identities };
+        const memoKey = scopedMemoKey(
+            context,
+            read.epoch,
+            revisions,
+            chatRecord.data as Chat,
+            identities.get(context.characterId)!,
+        );
+        const keyInputs =
+            scopedKeyInputs.get(memoKey) ?? keyInputsOf(scope, context, read.epoch, chatRecord.data as Chat);
+        scopedKeyInputs.set(memoKey, keyInputs);
+        return { scope, entries: [configuration, transcript], identities, keyInputs };
     };
 
     return {
         load,
         resolveIdentities,
+        cachedKeyInputs,
         clear() {
             configurationCache.clear();
             transcriptCache.clear();
             characterIdentities.clear();
+            scopedKeyInputs.clear();
+            memberDigests.clear();
         },
         stats: () => ({ configuration: configurationCache.stats(), transcripts: transcriptCache.stats() }),
     };

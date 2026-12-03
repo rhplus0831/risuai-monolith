@@ -98,6 +98,13 @@ Chat-bound hook runners hand off their captured or supplied context through `inv
   `/api/transform/continue`. See `src/ts/parser/transformClient.ts` (`handlerSet`, `runHandlers`) for the handler
   identity, per-target results and errors, and the deadline. A timeout leaves a running handler in its context until it
   settles.
+- The `handlers` value sent to the server is a reload-stable fingerprint over the mode's ordered hooks: per hook the
+  plugin name, a digest of its loaded script and language (taken once per instance in `makeRisuaiAPIV3`), a digest of
+  that plugin's live `realArg` values, and the hook's per-mode ordinal from its first registration (`recordHookOwner` in
+  `src/ts/plugins/pluginHooks.ts`; removing and re-adding keeps it). A hook with no recorded owner falls back to the
+  document-local id.
+- Batches also key the document-local callback list, so a render after a plugin reload never joins work holding the old
+  wrappers. What the fingerprint leaves out is in [author hooks](../plugin-api/hooks.md#script-handlers).
 - Tab `requestChatData` runs the before-request replacers on the prompt and the after-request replacers on a buffered
   success. The inner dispatcher inserts [request interception rules](llm-requests.md#request-interception) before
   model-specific formatting. A plugin's own `runLLMModel` enters that dispatcher directly, skipping the outer replacers.

@@ -12,6 +12,8 @@ import type { OpenAIChat } from "../process/index.svelte";
  * bindings (`setJobHookBindings`) name, per instance, the private sets that stand in. A wrapped
  * hook's instance is the owner `recordHookOwner` stored for it; an entry without one, and every
  * entry of a job without bindings, is walked as it stands in `pluginHooks`.
+ * Wrapped script hooks also carry their loaded plugin identity and first-registration ordinals
+ * for deterministic transform caching; this does not change the opaque instance ownership.
  */
 
 /** Provider names for UI consumers; `apiV3/v3.svelte.ts` maintains one entry per registered name. */
@@ -90,9 +92,39 @@ export const pluginHooks = {
  */
 const hookOwners = new WeakMap<Function, object>();
 
-/** Records the instance a wrapped hook belongs to, for `jobHooks`. */
-export function recordHookOwner(hook: Function, owner: object) {
+export type PluginHookOwnerMetadata = { readonly pluginName: string; readonly scriptDigest: string };
+/** Metadata lives on the wrapper, so it is collected with it and never enters shared plugin data. */
+export type FingerprintedHook = Function & {
+    readonly transformFingerprint?: PluginHookOwnerMetadata & {
+        readonly ordinals: Partial<Record<PluginHookKind, number>>;
+    };
+};
+const ownerOrdinals = new WeakMap<object, Partial<Record<PluginHookKind, number>>>();
+
+/**
+ * Records opaque job ownership and, when supplied, the loaded script identity. A mode's ordinal
+ * is assigned only on its first registration: removing and re-adding a wrapper preserves it.
+ */
+export function recordHookOwner(
+    hook: FingerprintedHook,
+    owner: object,
+    metadata?: PluginHookOwnerMetadata,
+    mode?: PluginHookKind,
+) {
     hookOwners.set(hook, owner);
+    if (metadata && !hook.transformFingerprint) {
+        Object.defineProperty(hook, "transformFingerprint", { value: { ...metadata, ordinals: {} } });
+    }
+    const fingerprint = hook.transformFingerprint;
+    if (fingerprint && mode && fingerprint.ordinals[mode] === undefined) {
+        let counters = ownerOrdinals.get(owner);
+        if (!counters) {
+            counters = {};
+            ownerOrdinals.set(owner, counters);
+        }
+        fingerprint.ordinals[mode] = counters[mode] ?? 0;
+        counters[mode] = fingerprint.ordinals[mode] + 1;
+    }
 }
 
 /** How many `pluginHooks` entries of `kind` were wrapped by `owner`; an entry with no recorded owner counts for nobody. */

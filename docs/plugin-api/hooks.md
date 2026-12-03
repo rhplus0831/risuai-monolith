@@ -31,6 +31,12 @@ await Risuai.removeRisuScriptHandler("display", displayHandler);
 - `process` transforms prompt text and also runs when `parseRisuChat` requests the process pipeline.
 - `input` transforms user input before it is appended during generation.
 
+The server caches the results of `display` and `process` handlers. An entry is keyed by the input text, your plugin's
+loaded script, and its current argument values, and is kept as first rendered across reloads, tabs and devices. It
+refreshes on the message's Re-render or when the script or an argument value changes. Anything else your handler
+reads, such as plugin storage, the clock, chat data or another plugin's settings, does not refresh it, so put a
+preference that shapes the output in an argument.
+
 ### Read-only transform continuations
 
 Handlers invoked by a tab-side `editdisplay` or `editprocess` transform cannot write durable character, chat, settings or asset data through the v3 data APIs. This includes display rendering and `parseRisuChat(text, { processRegex: true })`'s process handlers. Job-callback hooks dispatched during generation keep their normal write behavior.

@@ -21,7 +21,13 @@ import { createJobRunState, createRunSetup, type GenerationRunnerDeps, type RunS
 import { LuaJobFatalError } from "../lua/bindings.ts";
 import type { LuaBudget } from "../scripts/workerPool.ts";
 import { isDisplayKeyKind } from "./displayKinds.ts";
-import { createDisplayScopeLoader, MAX_RETAINED_BYTES, retainedBytes, type DisplayScopeEntry } from "./displayScope.ts";
+import {
+    createDisplayScopeLoader,
+    MAX_RETAINED_BYTES,
+    retainedBytes,
+    type DisplayScopeEntry,
+    type DisplayScopedKeyInputs,
+} from "./displayScope.ts";
 import { runLuaEdit, runScriptTail } from "./scripts.ts";
 import { createTransformCache } from "./transformCache.ts";
 import { TriggerEffectLimitError } from "./triggers.ts";
@@ -493,13 +499,15 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
     /**
      * The key parts every target of a request shares: what decides the render besides the target,
      * and what decides the load's checks (the chat's binding, the records it names), so an entry
-     * answers only a request whose load would have passed. Non-character revisions follow
-     * `displayKinds.ts`; characters use stored display identities (or `missing`), not revisions.
+     * answers only a request whose load would have passed. Whole revisions follow `displayKinds.ts`;
+     * scoped settings use selected content digests and admission bits, dynamic-asset dependencies
+     * require the display flag, and characters use stored display identities (or `missing`).
      * Sources named only by targets stay out so batching does not change another target's key.
      */
     const baseKey = (
         request: TransformRequest,
         revisions: ReadonlyMap<string, string> | undefined,
+        keyInputs: DisplayScopedKeyInputs,
         identities: ReadonlyMap<string, string>,
         characterId: string,
         characters: readonly string[],
@@ -510,7 +518,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
         const included: [string, string][] = [];
         for (const [name, revision] of revisions ?? []) {
             const slash = name.indexOf("/");
-            if (isDisplayKeyKind(name.slice(0, slash))) {
+            if (isDisplayKeyKind(name.slice(0, slash), keyInputs.dynamicAssetsEditDisplay)) {
                 included.push([name, revision]);
             }
         }
@@ -528,6 +536,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             request.client ? [request.client.viewport.width, request.client.viewport.height] : null,
             request.handlers ?? null,
             included,
+            keyInputs,
             // The chat metadata read by the render and its binding (the load's check).
             sha256(
                 canonical({
@@ -564,7 +573,9 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
 
     /**
      * The request's results when every target has an entry: revisions and chat metadata plus
-     * character reads only for unknown identities. A cold chat memo misses before resolving any
+     * a memo of scoped content and admission, with character reads only for unknown identities.
+     * Changed scoped revisions miss the memo and load; unrelated edits then hit the load's result
+     * cache probe under the same content key. A cold chat memo misses before resolving any
      * identity, so its load reads the owner just once. A changed owner identity also misses (group
      * membership may have changed). The load reports any missing record or binding refusal.
      */
@@ -592,6 +603,16 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
         if (ownerIdentity !== memo.ownerIdentity) {
             return null;
         }
+        const keyInputs = displayScopes.cachedKeyInputs(
+            request.context,
+            epoch,
+            revisions,
+            chatRecord.data,
+            ownerIdentity,
+        );
+        if (!keyInputs) {
+            return null;
+        }
         const identities = new Map(
             displayScopes.resolveIdentities(
                 [...memo.characterIds, ...request.targets.map((target) => target.sourceId)],
@@ -602,6 +623,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
         const base = baseKey(
             request,
             revisions,
+            keyInputs,
             identities,
             characterId,
             memo.characterIds,
@@ -781,7 +803,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             };
             // A render, read-only: the chat's bound fields that exist must be the ones sent; an
             // unset or gone field renders with the tab's.
-            const { scope, entries, identities } = displayScopes.load(context, {
+            const { scope, entries, identities, keyInputs } = displayScopes.load(context, {
                 // Besides the chat's characters, each target's source.
                 characters: () => request.targets.map((target) => target.sourceId),
             });
@@ -791,6 +813,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             const base = baseKey(
                 request,
                 scope.revisions,
+                keyInputs,
                 identities,
                 scope.characterId,
                 scopeCharacters(scope, identities),

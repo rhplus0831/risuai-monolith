@@ -1,3 +1,6 @@
+import type { RisuPlugin } from "../../../../shared/plugins";
+import type { TransformMode } from "../../../../shared/transform";
+import type { RecordKind } from "../../storage/records.svelte";
 import { flushSync } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,9 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // with the tab's plugin handlers and its deadlines, the Re-render cache bypass, and the emotion
 // effects. Everything the module talks to is mocked: the server is a function of the request
 // (`state.handler`), the chat module a few maps. The module is imported once (its state is per
-// document), so every test uses its own chat or message ids. Timers are fake: a batch goes out on the
-// 16 ms timer (the animation frame is withheld unless a test runs it), and the deadlines are the real
-// 28 s / 23 s.
+// document; the reload regressions import a fresh graph), so every test uses its own chat or
+// message ids. Timers are fake: a batch goes out on the 16 ms timer (the animation frame is withheld
+// unless a test runs it), and the deadlines are the real 28 s / 23 s.
 
 type Reply = { status?: number; body: unknown };
 type Handler = (path: string, body: any, signal?: AbortSignal) => Reply | Response | Promise<Reply | Response>;
@@ -34,6 +37,7 @@ const state = vi.hoisted(() => ({
         modelPresets: [{ id: "model-1" }, { id: "model-bound" }],
         personas: [{ id: "persona-1" }, { id: "persona-bound" }],
     } as Record<string, { id: string }[]>,
+    plugins: [] as RisuPlugin[],
     handler: null as unknown as Handler,
     calls: [] as { path: string; body: any; headers: Record<string, string>; signal: AbortSignal }[],
     hookContexts: [] as unknown[],
@@ -57,7 +61,8 @@ vi.mock("../../network/generationJobs", async () =>
         generationClientId: () => "client-1",
     }),
 );
-vi.mock("../../plugins/apiV3/pluginContext", () => ({
+vi.mock("../../plugins/apiV3/pluginContext", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../../plugins/apiV3/pluginContext")>()),
     capturePluginContext: (ref: { chaId: string; chatId: string } | null) =>
         ref
             ? {
@@ -72,7 +77,11 @@ vi.mock("../../plugins/apiV3/pluginContext", () => ({
         return hook(text);
     },
 }));
-vi.mock("../../plugins/pluginHooks", () => ({ pluginHooks: state.hooks }));
+vi.mock("../../plugins/pluginHooks", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../../plugins/pluginHooks")>();
+    return { ...actual, pluginHooks: { ...actual.pluginHooks, ...state.hooks } };
+});
+vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 vi.mock("../../storage/chatStore.svelte", async () => {
     const { lockSource } = await import("./transformReactive.svelte");
     return (await import("../../storage/tests/chatStoreMock")).createChatStoreMock({
@@ -97,13 +106,22 @@ vi.mock("../../stores.svelte", async () => {
 });
 // The tab's selected prompt preset, model preset, and persona ids, the display rule's fallback
 // (`tabSelectionIds`: `""` when there is none).
-vi.mock("../../storage/settingsViews.svelte", () => ({
-    tabSelectionIds: () => ({
-        presetId: state.preset ?? "",
-        modelPresetId: state.modelPreset ?? "",
-        personaId: state.persona ?? "",
-    }),
-}));
+vi.mock("../../storage/settingsViews.svelte", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../../storage/settingsViews.svelte")>();
+    return {
+        ...actual,
+        settings: new Proxy(actual.settings, {
+            get(target, property, receiver) {
+                return property === "plugins" ? state.plugins : Reflect.get(target, property, receiver);
+            },
+        }),
+        tabSelectionIds: () => ({
+            presetId: state.preset ?? "",
+            modelPresetId: state.modelPreset ?? "",
+            personaId: state.persona ?? "",
+        }),
+    };
+});
 vi.mock("../../storage/serverAuth", async () =>
     (await import("../../storage/tests/serverAuthMock")).createServerAuthMock({
         authFetch: async (path, init) => {
@@ -125,7 +143,10 @@ vi.mock("../../storage/resourceClient", async (importOriginal) => ({
         return new Error(`EpochMismatch ${epoch}`);
     },
 }));
-vi.mock("../../storage/records.svelte", () => ({ trackedRecord: (kind: string) => state.records[kind] }));
+vi.mock("../../storage/records.svelte", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../../storage/records.svelte")>();
+    return { ...actual, trackedRecord: (kind: RecordKind) => state.records[kind] ?? actual.trackedRecord(kind) };
+});
 
 import { CharEmotion } from "../../stores.svelte";
 import * as diagnostics from "../../diagnostics/collector";
@@ -219,6 +240,7 @@ beforeEach(() => {
     state.epochs.length = 0;
     setResourceEpoch("epoch-1");
     setEpochMismatchListener((epoch) => state.epochs.push(epoch));
+    state.plugins = [];
     state.hooks.editdisplay.clear();
     state.hooks.editprocess.clear();
     state.handler = defaultHandler;
@@ -1706,5 +1728,160 @@ describe("a request a restore refused (412 EpochMismatch)", () => {
         await flush();
         expect((await second).data).toBe("Y");
         expect(state.toasts).toEqual(["Render failed: Unavailable"]);
+    });
+});
+
+describe("owned transform handler identities", () => {
+    const plugin = (name = "display-plugin", script = "const suffix = 'loaded';"): RisuPlugin => ({
+        name,
+        script,
+        version: "3.0",
+        enabled: true,
+        arguments: { suffix: "string", count: "int" },
+        realArg: { suffix: "one", count: 2 },
+        argMeta: {},
+        customLink: [],
+    });
+    const boot = async () => {
+        vi.resetModules();
+        state.hooks.editdisplay.clear();
+        state.hooks.editprocess.clear();
+        const client = await import("../transformClient");
+        const v3 = await import("../../plugins/apiV3/v3.svelte");
+        // Plugins name script handlers without the `edit` prefix, which the declared mode type does not spell.
+        type ScriptHandlerApi = Record<
+            "addRisuScriptHandler" | "removeRisuScriptHandler",
+            (name: string, handler: (text: string) => string) => void
+        >;
+        const api = (loaded: RisuPlugin) =>
+            v3.makeRisuaiAPIV3(
+                document.createElement("iframe"),
+                loaded,
+                { name: loaded.name, script: loaded.script },
+                v3.createPluginInstanceRecord(),
+            ) as unknown as ScriptHandlerApi;
+        return { client, api };
+    };
+    const start = (
+        client: typeof import("../transformClient"),
+        ref: ReturnType<typeof newChat>,
+        mode: TransformMode,
+        text = "row",
+    ) => client.serverProcessScript(char(ref.chaId), text, mode, 0, {}, client.captureTransform(0)!, "message");
+    const sentId = async (
+        client: typeof import("../transformClient"),
+        ref: ReturnType<typeof newChat>,
+        mode: TransformMode,
+    ) => {
+        const before = transformPosts().length;
+        const result = start(client, ref, mode);
+        await flush();
+        await result;
+        expect(transformPosts()).toHaveLength(before + 1);
+        expect(state.toasts).toEqual([]);
+        const id: unknown = transformPosts().at(-1)!.body.handlers;
+        expect(typeof id).toBe("string");
+        expect(id).not.toBe("");
+        return id;
+    };
+    const scriptMode = (mode: TransformMode) => (mode === "editdisplay" ? "display" : "process");
+
+    it.each(["editdisplay", "editprocess"] as const)(
+        "%s sends the same owned handlers after a page reload with the same loaded scripts and arguments",
+        async (mode) => {
+            const ref = newChat();
+            state.plugins = [plugin(), plugin("second-plugin")];
+            const register = (page: Awaited<ReturnType<typeof boot>>) => {
+                for (const loaded of state.plugins) {
+                    const api = page.api(loaded);
+                    api.addRisuScriptHandler(scriptMode(mode), (text: string) => text + "1");
+                    api.addRisuScriptHandler(scriptMode(mode), (text: string) => text + "2");
+                }
+            };
+            const first = await boot();
+            register(first);
+            const before = await sentId(first.client, ref, mode);
+            // New module state and fresh API instances/wrappers, with equal persisted values.
+            state.plugins = state.plugins.map((loaded) => ({ ...loaded, realArg: { count: 2, suffix: "one" } }));
+            const reloaded = await boot();
+            register(reloaded);
+            expect(await sentId(reloaded.client, ref, mode)).toBe(before);
+        },
+    );
+
+    it.each([
+        "loaded script",
+        "live argument",
+        "argument after reload",
+        "plugin order",
+        "same-plugin hook order",
+    ] as const)("changes handlers when the %s changes", async (change) => {
+        const ref = newChat();
+        state.plugins = [plugin(), plugin("second-plugin")];
+        let page = await boot();
+        let api = page.api(state.plugins[0]);
+        const first = (text: string) => text + "1";
+        const second = (text: string) => text + "2";
+        api.addRisuScriptHandler("display", first);
+        const other = change === "plugin order" ? page.api(state.plugins[1]) : api;
+        other.addRisuScriptHandler("display", second);
+        const before = await sentId(page.client, ref, "editdisplay");
+        if (change === "loaded script") {
+            // Editing the saved script alone does not replace the running script.
+            state.plugins[0] = { ...state.plugins[0], script: "const suffix = 'changed';" };
+            expect(await sentId(page.client, ref, "editdisplay")).toBe(before);
+        } else if (change === "live argument" || change === "argument after reload") {
+            state.plugins[0] = { ...state.plugins[0], realArg: { suffix: "changed", count: 2 } };
+        } else {
+            api.removeRisuScriptHandler("display", first);
+            api.addRisuScriptHandler("display", first);
+        }
+        if (change === "loaded script" || change === "argument after reload") {
+            page = await boot();
+            api = page.api(state.plugins[0]);
+            api.addRisuScriptHandler("display", first);
+            api.addRisuScriptHandler("display", second);
+        }
+        expect(await sentId(page.client, ref, "editdisplay")).not.toBe(before);
+    });
+
+    it("keeps per-document handler ids when an unowned hook accompanies an owned hook", async () => {
+        const ref = newChat();
+        state.plugins = [plugin()];
+        const register = (page: Awaited<ReturnType<typeof boot>>) => {
+            page.api(state.plugins[0]).addRisuScriptHandler("display", (text: string) => text);
+            state.hooks.editdisplay.add((text: string) => text + "unowned");
+        };
+        const first = await boot();
+        register(first);
+        const before = await sentId(first.client, ref, "editdisplay");
+        expect(before).toMatch(/^[0-9a-f-]{36}:editdisplay:\d+$/);
+        expect(await sentId(first.client, ref, "editdisplay")).toBe(before);
+        const reloaded = await boot();
+        register(reloaded);
+        const after = await sentId(reloaded.client, ref, "editdisplay");
+        expect(after).toMatch(/^[0-9a-f-]{36}:editdisplay:\d+$/);
+        expect(after).not.toBe(before);
+    });
+
+    it("a render after a plugin reload cannot join a queued batch holding the old callback", async () => {
+        const ref = newChat();
+        state.plugins = [plugin()];
+        const page = await boot();
+        const oldApi = page.api(state.plugins[0]);
+        const oldHook = (text: string) => text + "old";
+        oldApi.addRisuScriptHandler("display", oldHook);
+        const before = start(page.client, ref, "editdisplay");
+        oldApi.removeRisuScriptHandler("display", oldHook);
+        page.api(state.plugins[0]).addRisuScriptHandler("display", (text: string) => text + "new");
+        const after = start(page.client, ref, "editdisplay");
+        // Both calls are queued before the controlled batch timer fires.
+        expect(transformPosts()).toHaveLength(0);
+        await flush();
+        expect(await before).toEqual({ data: "post(pre(row)old)", emoChanged: false });
+        expect(await after).toEqual({ data: "post(pre(row)new)", emoChanged: false });
+        expect(transformPosts()).toHaveLength(2);
+        expect(transformPosts()[1].body.handlers).toBe(transformPosts()[0].body.handlers);
+        expect(state.toasts).toEqual([]);
     });
 });

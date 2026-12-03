@@ -1119,37 +1119,270 @@ describe("the transform cache probe", () => {
             }
         });
 
+        it.each([{ kind: "globalChatVariables", data: { legacy: "changed" } }])(
+            "a $kind write invalidates cached display results",
+            async ({ kind, data }) => {
+                const { h, request, service } = setup();
+                try {
+                    expect((await service.transform(request, signal())).results).toMatchObject(rows(false));
+                    expect((await service.transform(request, signal())).results).toMatchObject(rows(true));
+                    const resourceKind = h.kinds.get(kind)!;
+                    const before = h.store.get(resourceKind, "main")!;
+                    h.store.put(resourceKind, "main", { ...(before.data as object), ...data }, before.revision);
+                    expect((await service.transform(request, signal())).results).toMatchObject(rows(false));
+                } finally {
+                    await service.close();
+                }
+            },
+        );
+
         it.each([
-            { kind: "globalChatVariables", data: { legacy: "changed" } },
-            { kind: "ui", data: { language: "ko" } },
-        ])("a $kind write invalidates cached display results", async ({ kind, data }) => {
+            { field: "language", value: "ko" },
+            { field: "jailbreakToggle", value: true },
+            { field: "dynamicAssetsEditDisplay", value: true },
+        ])("a ui.$field write invalidates cached display results", async ({ field, value }) => {
             const { h, request, service } = setup();
+            editRecord(h, "ui", (data) => ({
+                ...data,
+                language: "en",
+                jailbreakToggle: false,
+                dynamicAssetsEditDisplay: false,
+                theme: "fixture",
+            }));
             try {
-                expect((await service.transform(request, signal())).results).toMatchObject(rows(false));
-                expect((await service.transform(request, signal())).results).toMatchObject(rows(true));
-                const resourceKind = h.kinds.get(kind)!;
-                const before = h.store.get(resourceKind, "main")!;
-                h.store.put(resourceKind, "main", { ...(before.data as object), ...data }, before.revision);
-                expect((await service.transform(request, signal())).results).toMatchObject(rows(false));
+                await expectInvalidated(service, request, () =>
+                    editRecord(h, "ui", (data) => ({ ...data, [field]: value })),
+                );
             } finally {
                 await service.close();
             }
         });
 
-        it("classifies every default job scope kind and keeps admission and legacy global variables", () => {
+        type Member = { id: string; [key: string]: unknown };
+        const editRecord = (h: Harness, name: string, edit: (data: any) => unknown) => {
+            const kind = h.kinds.get(name)!;
+            const before = h.store.get(kind, "main");
+            h.store.put(kind, "main", edit(before?.data), before?.revision ?? null);
+            expect(h.store.get(kind, "main")!.data).not.toEqual(before?.data);
+        };
+        const editMember = (h: Harness, kind: string, id: string, fields: Record<string, unknown>) =>
+            editRecord(h, kind, (members: Member[]) =>
+                members.map((member) => (member.id === id ? { ...member, ...fields } : member)),
+            );
+        const patchChat = (h: Harness, set: Record<string, unknown>) => {
+            h.store.applyChanges({
+                chats: [
+                    {
+                        characterId: "a",
+                        chatId: "k",
+                        baseRevision: h.store.chatRevision("a", "k"),
+                        ops: [{ op: "meta", set }],
+                    },
+                ],
+            });
+        };
+        const module = { id: "active-module", name: "Module", description: "Before", namespace: "active-namespace" };
+        const expectInvalidated = async (
+            service: ReturnType<typeof createTransformService>,
+            request: TransformRequest,
+            edit: () => void,
+        ) => {
+            const first = await service.transform(request, signal());
+            expect(first.results).toMatchObject(rows(false));
+            expect((await service.transform(request, signal())).results).toMatchObject(
+                first.results.map((row) => ({ ...row, cached: true })),
+            );
+            edit();
+            const changed = await service.transform(request, signal());
+            expect(changed.results).toMatchObject(rows(false));
+            expect(keyOf(changed)).not.toBe(keyOf(first));
+            expect((await service.transform(request, signal())).results).toMatchObject(
+                changed.results.map((row) => ({ ...row, cached: true })),
+            );
+        };
+
+        it.each(["ui", "modules", "presets", "personas", "secrets"] as const)(
+            "an unrelated %s edit preserves display keys and cache hits",
+            async (kind) => {
+                const { h, request, service } = setup();
+                const collection = kind === "modules" || kind === "presets" || kind === "personas";
+                // Make the disabled state explicit, independently of settings defaults.
+                const ui = h.kinds.get("ui")!;
+                const beforeUi = h.store.get(ui, "main")!;
+                h.store.put(
+                    ui,
+                    "main",
+                    { ...(beforeUi.data as object), dynamicAssetsEditDisplay: false },
+                    beforeUi.revision,
+                );
+                if (collection) {
+                    editRecord(h, kind, (members: Member[] = []) => [
+                        ...members,
+                        { ...(members[0] ?? module), id: "unused", name: "Unused" },
+                    ]);
+                }
+                try {
+                    const first = await service.transform(request, signal());
+                    expect(first.results).toMatchObject(rows(false));
+                    expect((await service.transform(request, signal())).results).toMatchObject(rows(true));
+                    if (collection) editMember(h, kind, "unused", { name: "Edited unused record" });
+                    else
+                        editRecord(h, kind, (data) => ({
+                            ...data,
+                            ...(kind === "ui" ? { theme: "unrelated-theme" } : { voyageApiKey: "changed-key" }),
+                        }));
+                    const cached = first.results.map((row) => ({ ...row, cached: true }));
+                    expect((await service.transform(request, signal())).results).toMatchObject(cached);
+                    // Also exercise cache reuse after a miss forces the scope to load.
+                    const mixed = {
+                        ...request,
+                        targets: [...request.targets, { ...request.targets[0], id: "new", source: "new row" }],
+                    };
+                    expect((await service.transform(mixed, signal())).results).toMatchObject([
+                        ...cached,
+                        { id: "new", ok: true, text: "new row", cached: false },
+                    ]);
+                } finally {
+                    await service.close();
+                }
+            },
+        );
+
+        it.each([
+            "global",
+            "chat",
+            "character",
+            "preset id",
+            "preset namespace",
+            "persona",
+            "embedded persona",
+        ] as const)("an active module edit invalidates display results through its %s link", async (link) => {
+            const { h, request, service } = setup();
+            if (link !== "embedded persona") editRecord(h, "modules", () => [module]);
+            switch (link) {
+                case "global":
+                    editRecord(h, "enabledModules", () => [module.id]);
+                    break;
+                case "chat":
+                    patchChat(h, { modules: [module.id] });
+                    break;
+                case "character":
+                    patchCharacter(h, "a", { modules: [module.id] });
+                    break;
+                case "preset id":
+                case "preset namespace":
+                    editMember(h, "presets", request.context.presetId, {
+                        moduleIntergration: link === "preset id" ? module.id : module.namespace,
+                    });
+                    break;
+                case "persona":
+                case "embedded persona":
+                    patchChat(h, { bindedPersona: request.context.personaId });
+                    editMember(
+                        h,
+                        "personas",
+                        request.context.personaId,
+                        link === "persona" ? { modules: [module.id] } : { embeddedModule: module },
+                    );
+                    break;
+            }
+            try {
+                await expectInvalidated(service, request, () => {
+                    if (link === "embedded persona")
+                        editMember(h, "personas", request.context.personaId, {
+                            embeddedModule: { ...module, description: "After" },
+                        });
+                    else editMember(h, "modules", module.id, { description: "After" });
+                });
+            } finally {
+                await service.close();
+            }
+        });
+
+        it.each(["bound", "sent fallback"] as const)(
+            "an edit to the %s preset changes display keys and invalidates results",
+            async (binding) => {
+                const { h, request, service } = setup();
+                if (binding === "bound") patchChat(h, { promptPresetId: request.context.presetId });
+                try {
+                    await expectInvalidated(service, request, () =>
+                        editMember(h, "presets", request.context.presetId, { name: "Edited selected preset" }),
+                    );
+                } finally {
+                    await service.close();
+                }
+            },
+        );
+
+        it("an edit to the selected sub model profile invalidates display results", async () => {
+            const { h, request, service } = setup();
+            editRecord(h, "modelProfiles", (profiles: Member[]) => [
+                ...profiles,
+                { ...profiles[0], id: "sub-profile", name: "Sub profile", modelId: "gpt-4o-mini" },
+            ]);
+            editMember(h, "modelPresets", request.context.modelPresetId, { subSlot: { profileId: "sub-profile" } });
+            try {
+                await expectInvalidated(service, request, () =>
+                    editMember(h, "modelProfiles", "sub-profile", { modelId: "gpt-4o" }),
+                );
+            } finally {
+                await service.close();
+            }
+        });
+
+        it("an edit to the effective fallback persona invalidates results when the bound persona is gone", async () => {
+            const { h, request, service } = setup();
+            patchChat(h, { bindedPersona: "gone-persona" });
+            try {
+                await expectInvalidated(service, request, () =>
+                    editMember(h, "personas", request.context.personaId, { personaPrompt: "Changed fallback persona" }),
+                );
+            } finally {
+                await service.close();
+            }
+        });
+
+        it.each([
+            { kind: "presets", field: "promptPresetId" },
+            { kind: "modelPresets", field: "modelPresetId" },
+            { kind: "personas", field: "bindedPersona" },
+        ])(
+            "refuses a cached request when its missing bound $kind record reappears with a different sent id",
+            async ({ kind, field }) => {
+                const { h, request, service } = setup();
+                patchChat(h, { [field]: "restored-binding" });
+                try {
+                    expect((await service.transform(request, signal())).results).toMatchObject(rows(false));
+                    expect((await service.transform(request, signal())).results).toMatchObject(rows(true));
+                    // The chat and selected records stay unchanged; only admission changes.
+                    editRecord(h, kind, (members: Member[]) => [...members, { ...members[0], id: "restored-binding" }]);
+                    await expect(service.transform(request, signal())).rejects.toBeInstanceOf(ChatBindingError);
+                } finally {
+                    await service.close();
+                }
+            },
+        );
+
+        it("classifies every default job scope kind, scopes admission records and keeps legacy global variables", () => {
             const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
             const actual = jobScopeKinds(kinds).map(({ name }) => name);
             const classification: Readonly<Record<string, string>> = DISPLAY_KIND_CLASSIFICATION;
             for (const name of actual) {
                 expect(Object.hasOwn(classification, name), name).toBe(true);
-                expect(["keep", "drop", "identity"], name).toContain(classification[name]);
+                expect(["keep", "drop", "identity", "scoped", "dynamic"], name).toContain(classification[name]);
                 expect(isDisplayKeyKind(name), name).toBe(classification[name] === "keep");
+                expect(isDisplayKeyKind(name, true), name).toBe(
+                    classification[name] === "keep" || classification[name] === "dynamic",
+                );
             }
-            for (const name of ["presets", "modelPresets", "personas", "globalChatVariables"]) {
+            // Admission records enter the key through scoped digests and existence bits, not whole revisions.
+            for (const name of ["presets", "modelPresets", "personas"]) {
                 expect(actual).toContain(name);
-                expect(classification[name], name).toBe("keep");
-                expect(isDisplayKeyKind(name), name).toBe(true);
+                expect(classification[name], name).toBe("scoped");
             }
+            expect(actual).toContain("globalChatVariables");
+            expect(classification.globalChatVariables).toBe("keep");
+            expect(isDisplayKeyKind("globalChatVariables")).toBe(true);
         });
     });
 
