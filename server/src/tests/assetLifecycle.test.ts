@@ -306,6 +306,103 @@ it("marks decoded live text, every memory table, and named checkpoint pages with
     for (const [key, bytes] of untouched) expect(readFileSync(resolveStorageKey(f.dir, key)!), key).toEqual(bytes);
 });
 
+// Each wrapper is a serialized JSON value, not another structural object level.
+// The slash stays escaped until the innermost string is decoded.
+function nestedAssetJson(key: string, layers = 1): string {
+    let text = JSON.stringify({ img: key }).replace("assets/", "assets\\u002f");
+    for (let layer = 1; layer < layers; layer++) text = JSON.stringify({ p: [text] });
+    return text;
+}
+
+it("retains escaped nested JSON through two string layers per path and sweeps a third-layer reference", async () => {
+    const f = fixture();
+    const keys = ["assets/one-layer.png", "assets/two-layers.png", "assets/three-layers.png"];
+    const files = keys.map((key) => f.asset(key));
+    f.put("pluginStorage", "main", {
+        first: nestedAssetJson(keys[0]),
+        second: { array: [nestedAssetJson(keys[1], 2)] },
+        third: nestedAssetJson(keys[2], 3),
+    });
+
+    const report = await f.lifecycle.scan();
+    expect(report.complete, report.reasons.join("\n")).toBe(true);
+    expect(report.referenced.count).toBe(2);
+    expect(f.ledger().assets.map(({ key }) => key)).toEqual([keys[2]]);
+    await mature(f);
+    expect(await f.lifecycle.sweep({ dryRun: false })).toMatchObject({ deleted: [keys[2]] });
+    expect(files.slice(0, 2).map((file) => readFileSync(file, "utf8"))).toEqual(["A", "A"]);
+    await expect(fs.stat(files[2])).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each(["before the mark", "after the mark"])(
+    "retains chapter and reroll assets and inlays written %s through a real sweep",
+    async (when) => {
+        const f = fixture({ fullRemarkMaxRows: -1 });
+        const seq = f.chat();
+        const roots = ["chapter", "reroll-payload", "reroll-message"];
+        const keys = roots.map((root) => `assets/${root}.png`);
+        const files = keys.map((key) => f.asset(key));
+        for (const id of roots) {
+            // These records must not themselves retain the files named only by the new roots.
+            f.put("inlays", id, { asset: `assets/absent-${id}.png`, type: "image", name: id, ext: "png" });
+        }
+        const free = "assets/unreferenced-control.png";
+        const freeFile = f.asset(free);
+        f.put("inlays", "orphan-control", {
+            asset: "assets/absent-control.png",
+            type: "image",
+            name: "Orphan",
+            ext: "png",
+        });
+        if (when === "after the mark") {
+            await mature(f);
+            expect(
+                f
+                    .ledger()
+                    .assets.map(({ key }) => key)
+                    .sort(),
+            ).toEqual([...keys, free].sort());
+            expect(
+                f
+                    .ledger()
+                    .inlays.map(({ id }) => id)
+                    .sort(),
+            ).toEqual([...roots, "orphan-control"].sort());
+        }
+        const text = (index: number) => `${keys[index]} {{inlay::${roots[index]}}}`;
+        f.db
+            .prepare("INSERT INTO memory_chapters (chatSeq, id, data) VALUES (?, ?, ?)")
+            .run(seq, "chapter", JSON.stringify({ synopsis: text(0) }));
+        f.db
+            .prepare("INSERT INTO chatRerollAttempts (chatSeq, messageId, generationId, payload) VALUES (?, ?, ?, ?)")
+            .run(
+                seq,
+                "reply",
+                "generation",
+                JSON.stringify({
+                    entries: { image: text(1) },
+                    message: JSON.stringify({ role: "char", data: text(2) }).replace("assets/", "assets\\u002f"),
+                }),
+            );
+        // The SQL fixtures bypass the store API; a normal write announces their committed change.
+        f.put("pluginStorage", "main", {});
+        if (when === "before the mark") {
+            const report = await f.lifecycle.scan();
+            expect(report.complete, report.reasons.join("\n")).toBe(true);
+            expect(f.ledger().assets.map(({ key }) => key)).toEqual([free]);
+            expect(f.ledger().inlays.map(({ id }) => id)).toEqual(["orphan-control"]);
+            await mature(f);
+        }
+
+        const swept = await f.lifecycle.sweep({ dryRun: false, inlays: [...roots, "orphan-control"] });
+        expect(swept.deleted).toEqual([free]);
+        expect(swept.removedInlays).toEqual(["orphan-control"]);
+        expect(files.map((file) => readFileSync(file, "utf8"))).toEqual(["A", "A", "A"]);
+        for (const id of roots) expect(f.store.get(kinds.get("inlays")!, id)).not.toBeNull();
+        await expect(fs.stat(freeFile)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+);
+
 it("keeps since stamps, removes newly referenced keys, and requires both file age and unreferenced grace", async () => {
     const f = fixture();
     const old = f.asset("assets/old", 3);
@@ -436,6 +533,85 @@ it("persists snapshot indexes, finds republished keys, and counts only exclusive
             snapshot.id,
         ).toHaveLength(1);
 });
+
+it("retains snapshot-only nested escapes even when an older snapshot lacks chapters and reroll attempts", async () => {
+    const f = fixture();
+    const key = "assets/snapshot-nested.png";
+    const file = f.asset(key, 3);
+    const free = "assets/snapshot-control.png";
+    f.asset(free);
+    f.put("pluginStorage", "main", { p: nestedAssetJson(key, 2) });
+    const snapshot = await f.snapshots.snapshotNow();
+    const older = new DatabaseSync(path.join(f.dir, "backups", `${snapshot.id}.sqlite`));
+    try {
+        older.exec("DROP TABLE memory_chapters; DROP TABLE chatRerollAttempts;");
+    } finally {
+        older.close();
+    }
+    f.put("pluginStorage", "main", {});
+
+    const report = await f.lifecycle.scan();
+    expect(report.complete, report.reasons.join("\n")).toBe(true);
+    expect(report.snapshots).toContainEqual(expect.objectContaining({ id: snapshot.id, heldBytes: 3 }));
+    expect(f.ledger().assets.map(({ key }) => key)).toEqual([free]);
+    await mature(f);
+    expect(await f.lifecycle.sweep({ dryRun: false })).toMatchObject({ deleted: [free] });
+    expect(readFileSync(file, "utf8")).toBe("AAA");
+});
+
+it.each(["absent", "outdated"])(
+    "clears all snapshot indexes on open with an %s recognizer version and reindexes nested references",
+    async (version) => {
+        const f = fixture();
+        const key = "assets/legacy-nested.png";
+        const file = f.asset(key);
+        const staleKey = "assets/stale-index.png";
+        f.asset(staleKey);
+        f.put("pluginStorage", "main", { p: nestedAssetJson(key), text: "{{inlay::snapshot-inlay}}" });
+        const snapshot = await f.snapshots.snapshotNow();
+        f.put("pluginStorage", "main", {});
+        expect((await f.lifecycle.scan()).complete).toBe(true);
+        await f.lifecycle.close();
+        const ledger = new DatabaseSync(path.join(f.dir, "data", "asset-lifecycle.sqlite"));
+        try {
+            // A legacy recognizer marked this snapshot indexed but missed the nested reference.
+            ledger.exec("DELETE FROM snapshotRefs; DELETE FROM snapshotInlays;");
+            ledger.prepare("INSERT INTO snapshotRefs VALUES (?, ?)").run(snapshot.id, staleKey.slice("assets/".length));
+            ledger.prepare("INSERT INTO snapshotInlays VALUES (?, ?)").run(snapshot.id, "stale-inlay");
+            if (version === "absent") ledger.exec("DROP TABLE metadata");
+            else ledger.prepare("UPDATE metadata SET value = '0' WHERE key = 'snapshotRecognizerVersion'").run();
+
+            await f.reopen();
+            for (const table of ["snapshotIndexed", "snapshotRefs", "snapshotInlays"]) {
+                expect(ledger.prepare(`SELECT * FROM ${table}`).all(), table).toEqual([]);
+            }
+            const persisted = ledger
+                .prepare("SELECT value FROM metadata WHERE key = 'snapshotRecognizerVersion'")
+                .get();
+            expect(persisted).toEqual({ value: expect.any(String) });
+            expect(persisted?.value).not.toBe("");
+            expect(persisted?.value).not.toBe("0");
+            const report = await f.lifecycle.scan();
+            expect(report.complete, report.reasons.join("\n")).toBe(true);
+            expect(f.ledger().assets.map(({ key }) => key)).toEqual([staleKey]);
+            expect(ledger.prepare("SELECT id FROM snapshotInlays WHERE snapshotId = ?").all(snapshot.id)).toEqual([
+                { id: "snapshot-inlay" },
+            ]);
+            await f.reopen();
+            expect(ledger.prepare("SELECT value FROM metadata WHERE key = 'snapshotRecognizerVersion'").get()).toEqual(
+                persisted,
+            );
+            expect(ledger.prepare("SELECT snapshotId FROM snapshotIndexed").all()).toEqual([
+                { snapshotId: snapshot.id },
+            ]);
+            await mature(f);
+            expect(await f.lifecycle.sweep({ dryRun: false })).toMatchObject({ deleted: [staleKey] });
+            expect(readFileSync(file, "utf8")).toBe("A");
+        } finally {
+            ledger.close();
+        }
+    },
+);
 
 it("deletes an unpinned snapshot's file, metadata, and all ledger indexes before responding", async () => {
     const clock = sweepClock();
@@ -1016,6 +1192,7 @@ it.each([
     ["quote", 'assets/a"b', 'assets/a"b'],
     ["backslash", "assets/a\\b", "assets/a\\b"],
     ["newline", "assets/a\nb", "assets/a\nb"],
+    ["nested JSON escape", "assets/nested.png", nestedAssetJson("assets/nested.png", 2)],
 ])("keeps a post-mark reference spelled only as %s in a narrowed recheck", async (_name, key, text) => {
     const f = fixture({ fullRemarkMaxRows: -1 });
     const file = f.asset(key);

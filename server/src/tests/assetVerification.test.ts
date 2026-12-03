@@ -229,8 +229,8 @@ describe("awaited asset verification", () => {
         }
     });
 
-    it.each(["record", "forget", "replace"])("does not report a file present after a concurrent %s", async (change) => {
-        const original = await file("original");
+    it("reports an unchanged file present when the background reader verifies it during a foreground hash", async () => {
+        const original = await file("background and foreground read the same bytes");
         const started = deferred<void>();
         const release = deferred<void>();
         const verification = new AssetVerification();
@@ -244,18 +244,98 @@ describe("awaited asset verification", () => {
         });
         try {
             await started.promise;
-            if (change === "record") verification.recordVerification(original.fullPath, original.stat, false);
-            if (change === "forget") verification.forgetVerification(original.fullPath);
-            if (change === "replace") {
-                const replacement = path.join(directory, "replacement");
-                await fs.writeFile(replacement, "replaced");
-                await fs.rename(replacement, original.fullPath);
-            }
+            expect(verification.request(original.fullPath, original.hash)).toBe(true);
+            await verification.idle();
+            expect(verification.lookupVerification(original.fullPath, original.stat)).toBe("verified");
             release.resolve();
-            expect(await result).toEqual(new Set());
+            expect(await result).toEqual(new Set([original.fullPath]));
         } finally {
             release.resolve();
             await result;
+            await verification.idle();
         }
     });
+
+    it("discards a forgotten acceptance while another file awaits its newer verification recheck", async () => {
+        const first = await file("accepted before the forget");
+        const second = await file("verified again during the check");
+        const verification = new AssetVerification();
+        for (const { fullPath, stat } of [first, second]) verification.recordVerification(fullPath, stat, true);
+        const checkingSecond = deferred<void>();
+        const releaseCheck = deferred<void>();
+        const recheckingSecond = deferred<void>();
+        const releaseRecheck = deferred<void>();
+        const lstat = fs.lstat.bind(fs);
+        let secondChecks = 0;
+        vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
+            if (args[0] === second.fullPath) {
+                if (++secondChecks === 1) {
+                    checkingSecond.resolve();
+                    await releaseCheck.promise;
+                } else {
+                    recheckingSecond.resolve();
+                    await releaseRecheck.promise;
+                }
+            }
+            return lstat(...args);
+        });
+        const result = verification.verifyFiles(
+            [first, second].map(({ fullPath, hash }) => ({ fullPath, expectedHex: hash })),
+        );
+        try {
+            await checkingSecond.promise;
+            verification.recordVerification(second.fullPath, second.stat, true);
+            releaseCheck.resolve();
+            expect(
+                await Promise.race([recheckingSecond.promise.then(() => "rechecking"), result.then(() => "returned")]),
+            ).toBe("rechecking");
+            verification.forgetVerification(first.fullPath);
+            releaseRecheck.resolve();
+            expect(await result).toEqual(new Set([second.fullPath]));
+        } finally {
+            releaseCheck.resolve();
+            releaseRecheck.resolve();
+            await result;
+        }
+    });
+
+    it.each(["record", "forget", "replace", "verified replacement"])(
+        "does not report a file present after a concurrent %s",
+        async (change) => {
+            const original = await file("original");
+            const started = deferred<void>();
+            const release = deferred<void>();
+            const verification = new AssetVerification();
+            const result = verification.verifyFiles([{ fullPath: original.fullPath, expectedHex: original.hash }], {
+                hasher: async (handle) => {
+                    const digest = sha256(await handle.readFile("utf8"));
+                    started.resolve();
+                    await release.promise;
+                    return digest;
+                },
+            });
+            try {
+                await started.promise;
+                if (change === "record") verification.recordVerification(original.fullPath, original.stat, false);
+                if (change === "forget") verification.forgetVerification(original.fullPath);
+                if (change === "replace" || change === "verified replacement") {
+                    const replacement = path.join(directory, "replacement");
+                    await fs.writeFile(replacement, change === "verified replacement" ? "original" : "replaced");
+                    await fs.rename(replacement, original.fullPath);
+                    if (change === "verified replacement") {
+                        verification.recordVerification(
+                            original.fullPath,
+                            await fs.stat(original.fullPath, { bigint: true }),
+                            true,
+                        );
+                    }
+                }
+                release.resolve();
+                expect(await result).toEqual(new Set());
+            } finally {
+                release.resolve();
+                await result;
+            }
+        },
+    );
 });

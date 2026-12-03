@@ -7,7 +7,19 @@ import { isPlainObject } from "../../../../shared/valueKinds.ts";
  * `Database`, and an adapter that gives it the stored records in that shape. The server equivalent of
  * the tab's backup inventory (`src/ts/drive/backuplocal.ts` `referencedAssets`, `shared/backups.ts`
  * `selectPartialBackupAssets`; U `globalApi.svelte.ts` lists the same), plus module assets and icons.
+ * Plugin values and the lifecycle share bounded nested JSON decoding; only the lifecycle recognizes
+ * substrings and object keys across all roots.
  */
+
+/** Decodes object/array strings at most twice along a value's path; invalid candidates stay text. */
+export function decodeNestedAssetJson(value: string, jsonDepth: number): unknown {
+    if (jsonDepth >= 2 || !/^\s*[\[{]/.test(value) || value.trimStart().startsWith("{{")) return undefined;
+    try {
+        return JSON.parse(value);
+    } catch {
+        return undefined;
+    }
+}
 
 /**
  * Every `assets/...` key an upstream `Database` references, once, with the first owner and role that
@@ -84,10 +96,9 @@ export function collectUpstreamAssetReferences(db: Readonly<Record<string, unkno
                     }
                 } else {
                     add(current, owner, "plugin");
-                    if (typeof current === "string" && jsonDepth < 2 && /^\s*[\[{]/.test(current)) {
-                        try {
-                            pending.push({ value: JSON.parse(current), jsonDepth: jsonDepth + 1 });
-                        } catch {}
+                    if (typeof current === "string") {
+                        const decoded = decodeNestedAssetJson(current, jsonDepth);
+                        if (decoded !== undefined) pending.push({ value: decoded, jsonDepth: jsonDepth + 1 });
                     }
                 }
             }

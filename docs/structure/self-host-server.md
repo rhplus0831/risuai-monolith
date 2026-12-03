@@ -207,6 +207,13 @@ admission, wire keys, body caps, and response policy.
 - The mark adds the [chat history](chat-history.md)'s pages, capture previews and field names to the live root through
   `readReferenceChunk`. An unavailable or failing history makes the scan incomplete, and the sweep re-marks when the
   history's `writeCount()` moved since the scan began.
+- The mark, snapshot indexing and the sweep's synchronous re-mark share one recognizer (`walkJson`). It decodes JSON
+  object and array strings at most two layers deep in every root, with `decodeNestedAssetJson` from
+  `server/src/data/upstream/assetReferences.ts`, so an escaped key in plugin storage stays rooted. The roots include
+  `memory_chapters` and `chatRerollAttempts`, which older snapshots may lack.
+- Snapshot indexes in the ledger are recognizer output. Bump `SNAPSHOT_RECOGNIZER_VERSION` whenever recognition widens:
+  an absent or older version clears every snapshot index when the lifecycle opens, and the next mark or sweep batch
+  re-indexes the retained snapshots.
 - `POST /api/assets/sweep` deletes eligible past-grace candidates. See `sweep` for the lock order and the checks in the
   synchronous deletion turn. A real sweep also clears candidates and their grace stamps when it finds a live reference
   or a replaced inlay. The next complete scan starts a fresh grace period if the item becomes a candidate again.

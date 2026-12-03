@@ -2475,6 +2475,8 @@ export function createResourceStore(options: {
                 ["resources", "data", true],
                 ["chats", "meta", true],
                 ["messages", "data", true],
+                ["memory_chapters", "data", true],
+                ["chatRerollAttempts", "payload", true],
                 ["chatCheckpoints", "name", false],
                 ["chatCheckpoints", "preview", true],
                 ["checkpointPages", "text", true],

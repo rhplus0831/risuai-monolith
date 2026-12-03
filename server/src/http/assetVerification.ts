@@ -9,8 +9,10 @@ import { STORAGE_READ_FLAGS } from "./recordStream.ts";
  * in server/src/routes/storage.ts. Cached results bind to absolute path plus size, nanosecond mtime,
  * inode, and device; recording or forgetting advances in-flight generations so stale work cannot
  * overwrite a newer result. The asset route can queue one bounded background reader; awaited checks
- * instead reserve a read budget in input order and bound concurrent hashes. Unknown, unreadable,
- * changed, symlinked, or over-budget files never count as proven present.
+ * instead reserve a read budget in input order and bound concurrent hashes. A moved generation can
+ * still count after a fresh path stat matches the opened file and its current verification succeeds;
+ * accepted generations stay tracked through every recheck and are filtered synchronously at return.
+ * Unknown, unreadable, changed, symlinked, or over-budget files never count as proven present.
  */
 
 type AssetStat = Pick<BigIntStats, "size" | "mtimeNs" | "ino" | "dev">;
@@ -85,7 +87,7 @@ export async function hashAssetFile(
     }
 }
 
-/** Bounded verification results and a single background reader, shared by writers and the asset route. */
+/** Bounded results and one background reader; foreground checks can reuse a newer identical-file verification. */
 export class AssetVerification {
     private readonly entries = new Map<string, Verification>();
     private readonly pending = new Map<string, { expectedHex: string; generation: number }>();
@@ -141,10 +143,12 @@ export class AssetVerification {
      * mismatched, is reused only against the fresh handle's stat; any other file reserves its size,
      * and one larger than the budget left is not hashed and does not count. At most `concurrency`
      * hashes run at once, each reading at most its reservation. A file whose handle stat or path
-     * identity (size, nanosecond mtime, inode, device) changed by the end, or that a write or removal
-     * recorded or forgot meanwhile (its generation moved), does not count, so an older check never
-     * overwrites a newer verification or reports it present. An aborted `signal` starts no further
-     * hash and rejects once the running ones end.
+     * identity (size, nanosecond mtime, inode, device) changed by the end does not count. A moved
+     * generation counts only when a fresh regular-file path stat matches the opened stat and the
+     * current cached result is verified; a forgotten or mismatched result cannot count. An older
+     * check never overwrites a newer verification. Trackers stay registered through all rechecks,
+     * then one synchronous generation filter discards any acceptance invalidated during another
+     * file's recheck. An aborted `signal` starts no further hash and rejects after hashes and rechecks.
      */
     async verifyFiles(
         files: readonly { fullPath: string; expectedHex: string }[],
@@ -161,100 +165,131 @@ export class AssetVerification {
         }
         let remaining = BigInt(readBudgetBytes);
         const active = new Set<Promise<void>>();
-        const results = new Map<
-            string,
-            { tracker: { generation: number; users: number }; verifiedGeneration?: number }
-        >();
+        type VerificationResult = {
+            tracker: { generation: number; users: number };
+            generation: number;
+            openedStat?: AssetStat;
+            verifiedGeneration?: number;
+        };
+        const results = new Map<string, VerificationResult>();
         try {
-            for (const { fullPath, expectedHex } of files) {
-                signal?.throwIfAborted();
-                if (active.size >= concurrency) {
-                    await Promise.race(active);
+            try {
+                for (const { fullPath, expectedHex } of files) {
                     signal?.throwIfAborted();
+                    if (active.size >= concurrency) {
+                        await Promise.race(active);
+                        signal?.throwIfAborted();
+                    }
+                    const file = path.resolve(fullPath);
+                    if (results.has(file)) {
+                        continue;
+                    }
+                    const tracker = this.awaited.get(file) ?? { generation: 0, users: 0 };
+                    tracker.users += 1;
+                    this.awaited.set(file, tracker);
+                    const result: VerificationResult = { tracker, generation: tracker.generation };
+                    results.set(file, result);
+                    const generation = tracker.generation;
+                    let handle: FileHandle | null = null;
+                    try {
+                        handle = await fs.open(file, STORAGE_READ_FLAGS);
+                        const stat = await handle.stat({ bigint: true });
+                        if (!stat.isFile() || stat.size === 0n) {
+                            continue;
+                        }
+                        result.openedStat = stat;
+                        if (generation !== tracker.generation) {
+                            continue;
+                        }
+                        const known = this.lookupVerification(file, stat);
+                        if (known === "mismatch") {
+                            continue;
+                        }
+                        if (known === "verified") {
+                            const current = await fs.lstat(file, { bigint: true });
+                            if (current.isFile() && sameFile(stat, current) && generation === tracker.generation) {
+                                result.verifiedGeneration = generation;
+                            }
+                            continue;
+                        }
+                        if (stat.size > remaining) {
+                            continue;
+                        }
+                        remaining -= stat.size;
+                        signal?.throwIfAborted();
+                        const opened = handle;
+                        handle = null;
+                        const task = (async () => {
+                            try {
+                                const hashHex = await hasher(opened, Number(stat.size), signal);
+                                const after = await opened.stat({ bigint: true });
+                                const current = await fs.lstat(file, { bigint: true });
+                                if (
+                                    hashHex === null ||
+                                    !sameFile(stat, after) ||
+                                    !current.isFile() ||
+                                    !sameFile(stat, current) ||
+                                    generation !== tracker.generation ||
+                                    signal?.aborted
+                                ) {
+                                    return;
+                                }
+                                const ok = hashHex === expectedHex;
+                                this.recordVerification(file, stat, ok);
+                                if (ok) {
+                                    result.verifiedGeneration = tracker.generation;
+                                }
+                            } catch {
+                                // An unreadable or changing file is missing; its upload can repair it.
+                            } finally {
+                                await opened.close().catch(() => {});
+                            }
+                        })();
+                        active.add(task);
+                        void task.then(() => active.delete(task));
+                    } catch {
+                        // Missing or unopenable files are missing, including symlinks.
+                    } finally {
+                        await handle?.close().catch(() => {});
+                    }
                 }
-                const file = path.resolve(fullPath);
-                if (results.has(file)) {
+            } finally {
+                await Promise.all(active);
+            }
+            for (const [file, result] of results) {
+                signal?.throwIfAborted();
+                if (
+                    !result.openedStat ||
+                    (result.verifiedGeneration ?? result.generation) === result.tracker.generation
+                ) {
                     continue;
                 }
-                const tracker = this.awaited.get(file) ?? { generation: 0, users: 0 };
-                tracker.users += 1;
-                this.awaited.set(file, tracker);
-                const result: { tracker: typeof tracker; verifiedGeneration?: number } = { tracker };
-                results.set(file, result);
-                const generation = tracker.generation;
-                let handle: FileHandle | null = null;
                 try {
-                    handle = await fs.open(file, STORAGE_READ_FLAGS);
-                    const stat = await handle.stat({ bigint: true });
-                    if (!stat.isFile() || stat.size === 0n || generation !== tracker.generation) {
-                        continue;
+                    const current = await fs.lstat(file, { bigint: true });
+                    if (
+                        current.isFile() &&
+                        sameFile(result.openedStat, current) &&
+                        this.lookupVerification(file, current) === "verified"
+                    ) {
+                        result.verifiedGeneration = result.tracker.generation;
                     }
-                    const known = this.lookupVerification(file, stat);
-                    if (known === "mismatch") {
-                        continue;
-                    }
-                    if (known === "verified") {
-                        const current = await fs.lstat(file, { bigint: true });
-                        if (current.isFile() && sameFile(stat, current) && generation === tracker.generation) {
-                            result.verifiedGeneration = generation;
-                        }
-                        continue;
-                    }
-                    if (stat.size > remaining) {
-                        continue;
-                    }
-                    remaining -= stat.size;
-                    signal?.throwIfAborted();
-                    const opened = handle;
-                    handle = null;
-                    const task = (async () => {
-                        try {
-                            const hashHex = await hasher(opened, Number(stat.size), signal);
-                            const after = await opened.stat({ bigint: true });
-                            const current = await fs.lstat(file, { bigint: true });
-                            if (
-                                hashHex === null ||
-                                !sameFile(stat, after) ||
-                                !current.isFile() ||
-                                !sameFile(stat, current) ||
-                                generation !== tracker.generation ||
-                                signal?.aborted
-                            ) {
-                                return;
-                            }
-                            const ok = hashHex === expectedHex;
-                            this.recordVerification(file, stat, ok);
-                            if (ok) {
-                                result.verifiedGeneration = tracker.generation;
-                            }
-                        } catch {
-                            // An unreadable or changing file is missing; its upload can repair it.
-                        } finally {
-                            await opened.close().catch(() => {});
-                        }
-                    })();
-                    active.add(task);
-                    void task.then(() => active.delete(task));
                 } catch {
-                    // Missing or unopenable files are missing, including symlinks.
-                } finally {
-                    await handle?.close().catch(() => {});
+                    // A missing or unreadable path cannot reuse the newer verification.
                 }
             }
+            signal?.throwIfAborted();
+            return new Set(
+                [...results]
+                    .filter(([, result]) => result.verifiedGeneration === result.tracker.generation)
+                    .map(([file]) => file),
+            );
         } finally {
-            await Promise.all(active);
             for (const [file, { tracker }] of results) {
                 if (--tracker.users === 0) {
                     this.awaited.delete(file);
                 }
             }
         }
-        signal?.throwIfAborted();
-        return new Set(
-            [...results]
-                .filter(([, result]) => result.verifiedGeneration === result.tracker.generation)
-                .map(([file]) => file),
-        );
     }
 
     /** False means the queue is full; the next request can try again. Accepted paths are deduplicated. */

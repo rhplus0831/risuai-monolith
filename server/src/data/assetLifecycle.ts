@@ -29,17 +29,20 @@ import type { ChatHistoryReferenceChunk, ChatHistoryReferenceSource, ChatHistory
 import { mkdirDurableSync } from "./durableWrite.ts";
 import type { ResourceStore } from "./resourceStore.ts";
 import type { SnapshotManager } from "./snapshots.ts";
-import { collectUpstreamAssetReferences } from "./upstream/assetReferences.ts";
+import { collectUpstreamAssetReferences, decodeNestedAssetJson } from "./upstream/assetReferences.ts";
 
 /**
- * Retention graph and user-started fail-closed sweep: live resource text, chat metadata/messages, all memory records, pages
- * named by checkpoints (including memory manifests/chunks), the chat history's pages and its captures' previews and
- * field names, every retained snapshot, export holds, recent-use leases, and young files. Inlay records retain their
- * assets even when no root's text names their ids.
+ * Retention graph and user-started fail-closed sweep: live resource text, chat metadata/messages, reroll payloads,
+ * all memory records, pages named by checkpoints (including memory manifests/chunks), the chat history's pages,
+ * capture previews and field names, every retained snapshot, export holds, recent-use leases, and young files.
+ * Inlay records retain their assets even when no root's text names their ids.
  * Inlay-id claims protect metadata handed out for reuse; a changed revision disqualifies a deletion candidate.
  *
- * The recognizer walks decoded JSON strings and keys, or scalar text. It keeps bounded UTF-8 tails
- * after assets/, and after valid UTF-8 prefixes of either-case hex /api/asset/ and /sw/img/ URLs.
+ * The recognizer walks decoded JSON strings and keys, or scalar text. String values share the upstream
+ * collector's two-layer nested object/array decoding bound along each path; only strings with a backslash
+ * need decoding to reveal hidden references. Structural memory chunk row parsing does not use that bound.
+ * It keeps bounded UTF-8 tails after assets/, and after valid UTF-8 prefixes of either-case hex
+ * /api/asset/ and /sw/img/ URLs.
  * A disk name is retained by any tail starting with that name. Inlay ids retain their decoded spelling.
  * SQL content filters admit assets/, /api/asset/, /sw/img/, {{inlay, and (for JSON) any \\u or \\/
  * escape. This is a superset: an escaped spelling of a needle must contain one of those escapes.
@@ -51,9 +54,11 @@ import { collectUpstreamAssetReferences } from "./upstream/assetReferences.ts";
  * malformed memory pages, a chat history that is unavailable or fails a read, unsettled exports, an
  * epoch change, and aborts make a run incomplete. A lifecycle given no chat history reads none.
  * The separate WAL ledger holds unreferenced(key,since,bytes), orphanInlays(id,since,revision), snapshotIndexed,
- * snapshotRefs, snapshotInlays, and bounded runs. Complete scans update since stamps: insert once,
- * restart orphan maturity on a changed or unknown revision, update bytes, and remove stamps for referenced
- * or vanished records/files. A real sweep also clears stamps for live references and replaced inlays.
+ * snapshotRefs, snapshotInlays, a recognizer version, and bounded runs. An absent or changed version
+ * clears all three snapshot index tables atomically at open; a fresh complete scan is required to sweep.
+ * Complete scans update since stamps: insert once, restart orphan maturity on a changed or unknown
+ * revision, update bytes, and remove stamps for referenced or vanished records/files. A real sweep also
+ * clears stamps for live references and replaced inlays.
  * Snapshot indexes persist independently of completeness; failed indexes are retried, and rotated snapshots
  * lose their index.
  * The in-memory { runId, epoch, writeCount } records the process-local identity at run start, and the
@@ -70,6 +75,12 @@ import { collectUpstreamAssetReferences } from "./upstream/assetReferences.ts";
 const DAY_MS = 86_400_000;
 const NEEDLES = ["assets/", "/api/asset/", "/sw/img/", "{{inlay"];
 const JSON_NEEDLES = [...NEEDLES, "\\u", "\\/", '"dependencies"'];
+const SNAPSHOT_RECOGNIZER_VERSION = "1";
+/** Required live roots; older snapshots may omit either table. Neither has a title column. */
+const ADDITIONAL_JSON_ROOTS = [
+    ["memory_chapters", "data"],
+    ["chatRerollAttempts", "payload"],
+] as const;
 const MEMORY_TABLES = [
     "memory_pages",
     "memory_events",
@@ -189,21 +200,26 @@ export function recognize(value: string, sink: AssetReferenceSink): void {
     }
 }
 
-/** Pure JSON walk, including object keys; iterative so deeply nested data does not exhaust the stack. */
+/** Iterative JSON/key walk with at most two nested string decodes along each value's path. */
 export function walkJson(value: unknown, sink: AssetReferenceSink): void {
-    const pending = [value];
+    const pending = [{ value, jsonDepth: 0 }];
     while (pending.length) {
-        const item = pending.pop();
+        const { value: item, jsonDepth } = pending.pop()!;
         if (typeof item === "string") {
             recognize(item, sink);
+            // Without escapes the raw substring recognizer already sees every reference.
+            if (item.includes("\\")) {
+                const decoded = decodeNestedAssetJson(item, jsonDepth);
+                if (decoded !== undefined) pending.push({ value: decoded, jsonDepth: jsonDepth + 1 });
+            }
         } else if (Array.isArray(item)) {
             for (const child of item) {
-                pending.push(child);
+                pending.push({ value: child, jsonDepth });
             }
         } else if (item !== null && typeof item === "object") {
             for (const [key, child] of Object.entries(item)) {
                 recognize(key, sink);
-                pending.push(child);
+                pending.push({ value: child, jsonDepth });
             }
         }
     }
@@ -419,8 +435,17 @@ export function createAssetLifecycle(
         CREATE TABLE IF NOT EXISTS snapshotIndexed (snapshotId TEXT PRIMARY KEY, indexedAt REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS snapshotRefs (snapshotId TEXT NOT NULL, tail TEXT NOT NULL, PRIMARY KEY (snapshotId, tail));
         CREATE TABLE IF NOT EXISTS snapshotInlays (snapshotId TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (snapshotId, id));
+        CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS failedImports (key TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS runs (startedAt REAL NOT NULL, complete INTEGER NOT NULL, reasons TEXT NOT NULL, counts TEXT NOT NULL);`);
+    transaction(() => {
+        const version = ledger.prepare("SELECT value FROM metadata WHERE key = 'snapshotRecognizerVersion'").get();
+        if (version?.value === SNAPSHOT_RECOGNIZER_VERSION) return;
+        ledger.exec("DELETE FROM snapshotIndexed; DELETE FROM snapshotRefs; DELETE FROM snapshotInlays;");
+        ledger
+            .prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('snapshotRecognizerVersion', ?)")
+            .run(SNAPSHOT_RECOGNIZER_VERSION);
+    });
     if (
         !ledger
             .prepare("PRAGMA table_info(orphanInlays)")
@@ -547,7 +572,14 @@ export function createAssetLifecycle(
             );
             const required = snapshotId
                 ? ["resources", "chats", "messages"]
-                : ["resources", "chats", "messages", ...CHECKPOINT_TABLES, ...MEMORY_TABLES];
+                : [
+                      "resources",
+                      "chats",
+                      "messages",
+                      ...CHECKPOINT_TABLES,
+                      ...MEMORY_TABLES,
+                      ...ADDITIONAL_JSON_ROOTS.map(([table]) => table),
+                  ];
             for (const table of required) {
                 if (!tables.has(table)) {
                     reasons.push(`${label}: missing table ${table}`);
@@ -654,6 +686,11 @@ export function createAssetLifecycle(
             await rows("messages", "chatSeq, data", contentFilter("data"), (row) =>
                 walkJson(parse("messages", row.scanRowid, row.data), sink(chatCharacters.get(Number(row.chatSeq)))),
             );
+            for (const [table, column] of ADDITIONAL_JSON_ROOTS) {
+                await rows(table, column, contentFilter(column), (row) =>
+                    walkJson(parse(table, row.scanRowid, row[column]), sink()),
+                );
+            }
             for (const table of MEMORY_TABLES) {
                 const titled = !table.endsWith("runs");
                 await rows(

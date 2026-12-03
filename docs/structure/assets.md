@@ -65,6 +65,9 @@ state admission, batching, settlement, and failure.
 - Before an upload skips an existing canonical asset, a verified `missingAssets` answer renews its one-hour sweep lease
   under the server's key lock. `saveAssets` checks the canonical keys again before the caller hands off the references.
   Keep item loaders replayable through that check and any later import hand-off.
+- A background verification that finishes during a presence check does not make the check report the file missing.
+  `verifyFiles` in `server/src/http/assetVerification.ts` still counts the file when its identity is unchanged and the
+  newer recorded verification succeeded. A write, removal or mismatch in the meantime still makes it missing.
 - The Storage controller polls `readStorageStatus` and reads the report when the scan ends or the version changes.
 - At the `loadAssetPreview` deadline, the next queued preview can start. `StorageAssetPreview.svelte` shows the fallback
   icon and can retry the same key on a newer report.
