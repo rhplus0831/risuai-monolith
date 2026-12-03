@@ -159,10 +159,11 @@ or a chat change; Preview ignores a stale answer. Preview runs on demand. `chatE
 The selected chat can be held as a bounded window ([chat store](../chat-store.md)), so the panel and the HypaV3 modal
 share `memoryTranscriptGate`: while mounted it pins the chat and calls `ensureFullChatLoaded` until `chatWindow` reports
 the whole transcript and metadata. Completeness is read from residency each time, because paging can re-window a pinned
-chat; a failed or still-partial load waits for Try again. Tabs stay mounted and receive `transcriptComplete`. Until it
-holds, nothing derived from messages shows or acts: coverage reconciliation and the Coverage view, message positions and
-"message gone" labels, last-send badges and the Log tab, Threads' quiet list, "now" anchor, add and state changes,
-Timeline turn ages, re-record, keep and the orphan sweep, and the writer line's record press.
+chat; a failed or still-partial load waits for Try again. The selected tab mounts while the load runs and receives
+`transcriptComplete`; only the Log tab waits to mount until it holds. Until it holds, nothing derived from messages
+shows or acts: coverage reconciliation and the Coverage view, message positions and "message gone" labels, last-send
+badges and the Log tab, Threads' quiet list, "now" anchor, add and state changes, Timeline turn ages, re-record, keep
+and the orphan sweep, and the writer line's record press.
 
 Contents from `server/src/routes/structuredMemory.ts` supplies `adoption`, `rebuild`, `recordedLanguage`, `health`,
 `unsupportedPages`, and `heldCandidates`; the tab's HypaV3 mirror decides none. A

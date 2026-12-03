@@ -226,7 +226,9 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
   remount after a save, a resize or a new message misses only the rows that read the changed input. See `baseKey`,
   `targetKey` and `cachedResults` in `server/src/prompt/transform.ts`.
   - A message target's `chatIndex` is its absolute transcript index (the held window's `startIndex` plus the local
-    offset), so loading an older page or the full hydration before a send keeps every row's key.
+    offset), so loading an older page or the full hydration before a send keeps every row's key, unless the row's
+    browser pre-pass source changes: that pre-pass still runs with the held-array offset (`chatID: idx` in
+    `Chat.svelte`), and the key hashes the source.
   - Settings enter the key by `DISPLAY_KIND_CLASSIFICATION` (`server/src/prompt/displayKinds.ts`): `keep` kinds by whole
     revision; `ui` as `language`, `jailbreakToggle` and `dynamicAssetsEditDisplay`; `secrets`, `llmSecrets` and
     `memoryTranslateMedia` only while that flag is on.
@@ -246,10 +248,11 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
   - The identity holds the captured message id and absolute transcript index, never the held-array offset.
     `Chats.svelte` captures both per row (`absoluteChatIndex`) and hands them through `Chat.svelte` and
     `ChatBody.svelte` to `captureTransform`; other callers derive the index from `chatWindow` when they capture.
-  - Viewport and browser language stay out of the identity but in the batch key and the request, so a resize still sends
-    `knownKey` and the server's read guard decides. Provisional text shows only in the tab environment its entry version
-    was last confirmed in (`entryEnvironments`, memory only); a hydrated entry adopts the environment of its first
-    observation, and a handed-off correction (`provisionalOutcome`) applies only in its request's environment.
+  - Viewport and browser language stay out of the identity but in the batch key and the request, so after a resize the
+    entry still matches and sends its `knownKey` when it is eligible (a simple character, or emotions already applied),
+    and the server's read guard decides. Provisional text shows only in the tab environment its entry version was last
+    confirmed in (`entryEnvironments`, memory only); a hydrated entry adopts the environment of its first observation,
+    and a handed-off correction (`provisionalOutcome`) applies only in its request's environment.
   - `resourceClient.ts` clears the entries on a changed epoch (`setResourceEpoch`) and at once on `epochMismatch`;
     [Script transform client](#script-transform-client) has the other resets (`rerenderMessage`,
     `resetTransformEffects`).

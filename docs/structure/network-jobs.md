@@ -99,9 +99,9 @@ browser to start the send and provide those callbacks.
   `server/src/routes/proxy.ts` runs the `auxAdmission` callback from `server/src/app.ts` (maintenance gate, then epoch)
   synchronously, before it resolves the profile, reads stored records, plans, and fetches. The epoch header is never
   forwarded upstream.
-- A stale epoch answers 412 `EpochMismatch` with `risu-aux-refusal: epoch`. The tab routes only that marked answer
-  through `epochMismatch` (`src/ts/storage/resourceClient.ts`): the proxy strips that header from upstream answers, so
-  an upstream's own 412 reaches the caller unchanged.
+- A stale epoch answers 412 `EpochMismatch` with `risu-aux-refusal: epoch`. The tab routes only a 412 with that header
+  and an `EpochMismatch` body through `epochMismatch` (`src/ts/storage/resourceClient.ts`): the proxy strips that header
+  from upstream answers, so an upstream's own 412 reaches the caller as an ordinary (redacted) error answer.
 - `AuxOpName` in `server/src/llm/auxOps.ts` names the credentialed operations and their tab callers. Rows read the
   stored `llmSecrets`, `secrets`, and `memoryTranslateMedia` records (`server/src/app.ts` `auxRecords`) and inject the
   key as row data: a header with a prefix (`Authorization`, `x-api-key`, `xi-api-key`) or the `key` query parameter. A

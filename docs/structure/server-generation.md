@@ -126,9 +126,9 @@ The result LRU keeps its defaults (512 entries, 16 MiB).
   confirmation key `sha256(canonical([stableKey, guardDigest]))`. A variant hits only while each recorded dependency
   matches; the chat revision counts only for transcript or clock/random reads. Up to four variants share a stable key,
   and `noCache` invalidates all of them under the stable key's generation.
-- Every target of a probe or load shares one `DisplayReadInputs` object, so each digest of it (chat revision, viewport,
-  language, a variable key, a whole map) is computed once (`readDigests`) for the probe's `matchesGuard` and the run's
-  `buildReadGuard`.
+- The probe and the load each build one `DisplayReadInputs` object that all their targets share, and each digest of it
+  (chat revision, viewport, language, a variable key, a whole map) is computed once per object (`readDigests`): the
+  probe's guard checks share the probe's digests, and the load's cache lookups and `buildReadGuard` share the load's.
 - The `cachedResults` probe takes the guard inputs from `chatMeta` and the global-variable memo in `displayScope.ts`
   (keyed by that record's revision). A new chat revision still costs one scope load for the `chatCharacters` memo; the
   guarded variants then answer without running.

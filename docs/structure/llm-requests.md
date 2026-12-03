@@ -93,8 +93,10 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   `server/src/llm/openrouter.ts`). `server/src/llm/outer.ts` `requestChatDataOuter` is a job's outer loop.
 - `server/src/llm/claudeObserver.ts` `createClaudeObserver`: the server-wide Claude cache warmer. It sends extra
   provider calls outside generation logs; its header owns the warm-call limits. A warm call ends at the last marked
-  block (`truncateWarmPayload`). `getClaudeCacheControls` and `limitCacheControls` read only the marker slots, in prefix
-  order: `tools`, `system`, then the outer message blocks.
+  block (`truncateWarmPayload`) when that shape can still end in a valid request; otherwise the payload is kept whole.
+  The marker slots are read in prefix order: `tools`, `system`, then the outer message blocks (thinking blocks skipped).
+  `getClaudeCacheControls` also returns a request-wide `cache_control`, and `limitCacheControls` counts it against the
+  four-marker budget.
 - `server/src/llm/transport.ts` `createTransport`: provider HTTP, body interception, and exchange capture.
   `server/src/llm/providerFetch.ts` `providerFetch` is the default fetch and the local Ollama client's fetch. See
   `PROVIDER_RESPONSE_TIMEOUT_MS` for header and body idle deadlines on long generations.

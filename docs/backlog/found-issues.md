@@ -36,7 +36,7 @@ Sources the entries name (drop a line when no entry names it any more):
 ## Contents
 
 - [Assets](#assets): 2
-- [Diagnostics](#diagnostics): 2
+- [Diagnostics](#diagnostics): 1
 - [Models and tools](#models-and-tools): 6
 - [Plugins](#plugins): 2
 - [Scripts and triggers](#scripts-and-triggers): 2
@@ -93,24 +93,6 @@ other paths (`getDirectAssetSrc`, `getInlayObjectUrl`, `parser.svelte.ts:1005-10
 or confirm the trade-off and record it as a Limitation in the assets guide.
 
 ## Diagnostics
-
-### Every request-history write runs a full job prune transaction
-
-`pruneTo` (`server/src/data/requestHistory.ts:803-840`) returns early only without a database. Each call opens a write
-transaction, runs `pruneJobs` (`:656-658`), then prepares anew (not in `prepare`) a window-function `DELETE` over every
-`jobs` row (`SUM(...) OVER (ORDER BY seq DESC)`, `:809-821`) and runs it with `maxBytes`, synchronously on the server
-thread. `f22b83c39` removed the early return taken while under both caps. `pruneAfterWrite` (`:844-850`) calls it at
-open (`:905`) and after `begin`, `setPrompt`, `describe`, `firstByte`, `exchange`, `finish`, `beginJob`, `finishJob` and
-`setShared` (`:970-1312`), so one chat request runs it at least five times. Job rows are capped at 10,000 (`:254`) and
-the job byte budget defaults to 512 MiB (`:248`), which rows of a few hundred bytes almost never reach. `setLimits`
-(`:1378-1383`) has no production caller. Read and traced by two readers (the diff of `f22b83c39` and every call site),
-not run or measured. Found 2026-12-02 by the guide audit (diagnostics D1).
-
-**Why it matters:** synchronous SQLite work on every chat send that the earlier code skipped. It grows with the job row
-count; its cost per call is unmeasured.
-
-**Suggested handling:** keep the under-cap early return for request rows, run the job prune only after job writes and
-from `pruneNow`, and prepare the job byte statement once with the others. `setLimits` could go.
 
 ### The settings report includes the CSS import host allowlist
 

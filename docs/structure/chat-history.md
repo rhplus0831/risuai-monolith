@@ -143,8 +143,9 @@
   Only `captured` counts as a capture. The worker is terminated and awaited when the run ends, before its result is
   kept.
 - The worker commits on its own connection before its reply reaches the main thread, so each request holds a capture
-  flight (`beginCaptureFlight()`) from before `postMessage` until the reply was handled, or the worker was terminated,
-  and `noteExternalWrite()` ran. While `captureFlightActive()` holds, a sweep batch deletes nothing.
+  flight (`beginCaptureFlight()`) from before `postMessage` until its reply was handled or the worker was terminated.
+  `noteExternalWrite()` runs before the release on a reply that reports a write (`changed`), and after termination for a
+  request left unanswered. While `captureFlightActive()` holds, a sweep batch deletes nothing.
 - Maintenance (`snapshots.onMaintenance`) and a history file install call `pass.pause()`: it aborts the run, awaits its
   worker, and refuses runs (`maintenance`) until the returned release.
 - On or off, the run then reads the settings again, and calls `markOrphans()`, `cleanup()` with the normalized

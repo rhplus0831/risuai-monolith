@@ -311,9 +311,10 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   only within one section and never across a `cachePoint`. The latest user turn starts its own entry, so volatile
   Structured Memory lands right before it. With automatic cache points, history entries do not merge at all.
 - `db.automaticCachePoint` without a template `cache` card places markers after the final recheck, in template and
-  legacy layouts. It marks one anchor at the end of the leading static run and the last three history entries before the
-  volatile entry. It never marks a memory entry or an object that overlapping ranges share. The provider-side marker cap
-  is in [LLM requests](llm-requests.md#invariants).
+  legacy layouts. It marks the last entry of the leading static run as an anchor and up to the last three history
+  entries before the volatile entry (or the prompt's end when there is none), each only when it is not blank. It never
+  marks a memory entry or an object that overlapping ranges share. The provider-side marker cap is in
+  [LLM requests](llm-requests.md#invariants).
 - Inlay tags live in chat text while metadata and media live in server resources; removing an inlay does not rewrite
   messages ([inlays](#inlays)).
 

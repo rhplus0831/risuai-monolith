@@ -75,9 +75,10 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   notice and readback.
 - `src/lib/Others/HypaV3Modal.svelte` and its `src/lib/Others/HypaV3Modal/` children edit a synced `hypaV3Data` copy.
   The modal shares the Structured Memory panel's whole-transcript gate (`memoryTranscriptGate`,
-  [the memory panel](structured-memory/read.md#the-memory-panel)): orphan marks, reroll, connected-message expansion and
-  its translation, and the next summarization target wait for `transcriptComplete`. See [memory writes](#memory-writes)
-  and the comments on `memoryWriteFence` and `resolveBulkTargets`.
+  [the memory panel](structured-memory/read.md#the-memory-panel)): orphan marks, reroll, a connected message's contents
+  and translation, and the next summarization target wait for `transcriptComplete` (an expanded connected message shows
+  a loading status until then). See [memory writes](#memory-writes) and the comments on `memoryWriteFence` and
+  `resolveBulkTargets`.
 - `src/lib/Others/HypaV3Modal/taskStatusLine.ts` formats task status. The modal calls `startMemoryTask` and
   `cancelMemoryTask` in `src/ts/process/memoryTasks.svelte.ts`; `showMemoryTaskResult` handles their answers.
 - `src/lib/Others/HypaV3Modal/utils.ts`: `processRegexScript` adapts summary messages to the server transform.

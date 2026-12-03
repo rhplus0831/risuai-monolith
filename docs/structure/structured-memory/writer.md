@@ -141,14 +141,15 @@ run `patchFailed`, a compaction warns `compactionFailed`, a chapter step counts 
 request error. The test run uses the same writer and stage routing. See [run fields](records.md#run-fields) for the
 Log's model names.
 
-The default analysis and patch prompts lead with a stable system block: analysis puts the preset's `instructions` (CBS,
-possibly slots) in a second system message, and patch splits its selected rules after the `(was: ...)` rule, so the
-row-state rules, the owner's instructions and the language line follow in a second system message. The parts join back
-to the former single message unchanged, and the `rules` slot of a custom frame keeps the full text. The analysis call
-and both patch paths (the run's own patch and `flushPendingPatches`) mark that block `cachePoint` on the request copy
-only (`writerRequestMessages`), when the stage's resolved model is a listed built-in Anthropic model and `host.tokenize`
-puts the block at or above that model's minimum cacheable length. Stored and replayed input, usage counts, custom frames
-and compaction carry no marker.
+The default analysis and patch prompts lead with a cacheable system block: analysis puts the preset's `instructions`
+(CBS, possibly slots) in a second system message, and patch splits its selected rules after the `(was: ...)` rule
+(`PATCH_STABLE_END`). The leading block keeps the rules before it, which vary only with the kinds of pages, locks and
+hidden sections in the call; the section-marker rules (disputed, userCorrected, maxChars, delta, takenBack), the owner's
+instructions and the language line follow in a second system message. The parts join back to the former single message
+unchanged, and the `rules` slot of a custom frame keeps the full text. The analysis call and both patch paths (the run's
+own patch and `flushPendingPatches`) mark that block `cachePoint` on the request copy only (`writerRequestMessages`),
+when the stage's resolved model is a listed built-in Anthropic model and `host.tokenize` puts the block at or above that
+model's minimum cacheable length. Stored and replayed input, usage counts, custom frames and compaction carry no marker.
 
 Detached callers apply `writerHostDeps`; `recordInJob` and `recordGapInJob` apply `writerRequestDb` to the job request.
 See that function for the writer's temperature and JSON schema policy. Detached starts check the base model and
@@ -449,9 +450,9 @@ captured scope's language and preset instructions.
 - A copy containing a literal source mark such as `[q1] ` and another inserted mark can fail both quote checks. Removing
   the inserted mark also removes the literal one. Decision: Structured Memory Writer Cost D9.
 - Writer cache markers reach only the built-in Anthropic models in `WRITER_CACHE_FLOORS`. Custom, OpenRouter and Bedrock
-  routes, newer Opus models and unresolved stages get none. The floor check uses the main model's tokenizer, so it is an
-  estimate; provider usage shows whether caching happened. Decision: Runtime Seam Remediation plan D5 and audit A10,
-  2026-12-03.
+  routes, Anthropic models missing from that map and unresolved stages get none. The floor check uses the main model's
+  tokenizer, so it is an estimate; provider usage shows whether caching happened. Decision: Runtime Seam Remediation
+  plan D5 and audit A10, 2026-12-03.
 - A patch block below the floor (a call with only non-character pages, about 500 tokens) stays unmarked, and the patch
   block changes when the rows' locked, `notShown` or `reason` rules change. Decision: Runtime Seam Remediation plan D5.
 
