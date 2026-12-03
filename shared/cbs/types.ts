@@ -85,6 +85,8 @@ export type RegisterCallback = (
  * that takes `chatRef` reads or writes that chat, and the selected chat without one.
  */
 export type CBSRegisterArg = {
+    /** Reports an effective clock or random read to hosts that track display dependencies. */
+    noteVolatile?: () => void;
     registerFunction: (arg: {
         name: string;
         callback: RegisterCallback | "doc_only";

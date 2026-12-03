@@ -22,6 +22,7 @@ import { collectStreamingText } from "../llm/outer.ts";
 import type { HostContext } from "../scripts/workerPool.ts";
 import type { RegexMatch, RegexOp } from "../scripts/worker.ts";
 import { stripThoughtsBlock } from "./thoughts.ts";
+import { recordDisplayKey, type DisplayReadTracker } from "./transformCache.ts";
 
 export { displayAllowList, requestAllowList };
 
@@ -76,6 +77,7 @@ export type TriggerResult = {
 
 /** The job a trigger runs in. */
 export type TriggerHost = {
+    tracker?: DisplayReadTracker;
     services: LuaBindingServices;
     /** The job's chat (the client's `contextRef`). */
     chatRef: { chaId: string; chatId: string };
@@ -563,6 +565,7 @@ export function createTriggerRuntime(host: TriggerHost) {
                 return localVar;
             }
 
+            recordDisplayKey(host.tracker, "scriptStateKeys", "$" + key);
             const state = chat.scriptstate?.["$" + key];
             if (state === undefined || state === null) {
                 const findResult = defaultVariables.find((f) => {
@@ -1178,6 +1181,7 @@ export function createTriggerRuntime(host: TriggerHost) {
                         const max =
                             effect.maxType === "value" ? Number(parse(effect.max)) : Number(getVar(parse(effect.max)));
 
+                        if (host.tracker) host.tracker.volatile = true;
                         const random = Math.floor(Math.random() * (max - min + 1) + min);
                         setVar(parse(effect.outputVar), random.toString());
                         break;

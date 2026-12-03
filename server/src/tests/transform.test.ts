@@ -550,7 +550,7 @@ describe("the transform cache's key", () => {
     });
 
     it(
-        "renders again after a committed variable, author's note, local lore, source character, language, viewport, or other message change",
+        "renders again after a committed variable, author's note, local lore, or source character change, and keeps the result across a language, viewport, or other message change it does not read",
         async () => {
             await batch({
                 ops: [character("ck", { customscript: [rx("x", "y")] })],
@@ -564,13 +564,20 @@ describe("the transform cache's key", () => {
             expect(await run()).toMatchObject({ cached: true, key: first.key });
 
             const keys = new Set([first.key]);
+            let last = first.key;
             const expectNew = async (label: string, expectedText: string, extra: Record<string, unknown> = {}) => {
                 const result = await run(extra);
                 expect(result, label).toMatchObject({ ok: true, text: expectedText, cached: false });
                 expect(keys.has(result.key), label).toBe(false);
                 keys.add(result.key);
+                last = result.key;
             };
-            await expectNew("viewport", "y null", { client: client(320) });
+            // The source reads neither the viewport, the language, nor other messages.
+            const expectKept = async (label: string, expectedText: string, extra: Record<string, unknown> = {}) => {
+                const result = await run(extra);
+                expect(result, label).toMatchObject({ ok: true, text: expectedText, cached: true, key: last });
+            };
+            await expectKept("viewport", "y null", { client: client(320) });
             const chat = await readChat("ck", "k");
             await batch({
                 chats: [
@@ -588,7 +595,7 @@ describe("the transform cache's key", () => {
                     },
                 ],
             });
-            await expectNew("other messages", "y null");
+            await expectKept("other messages", "y null");
             await patchChat("ck", "k", { scriptstate: { $v: "1" } });
             await expectNew("variable", "y 1");
             await patchChat("ck", "k", { note: "a note" });
@@ -620,7 +627,7 @@ describe("the transform cache's key", () => {
                 ],
             });
             await expectNew("source character", "z 1");
-            await expectNew("language", "z 1", { client: client(800, "ko") });
+            await expectKept("language", "z 1", { client: client(800, "ko") });
         },
         HANG_GUARD,
     );
@@ -682,7 +689,40 @@ describe("the transform cache's transcript, viewport, and speakers", () => {
         });
     });
 
-    it.each(["chat variable", "message append", "viewport"] as const)(
+    it("confirms a knownKey in same after a message append the target does not read", async () => {
+        const id = "known-message-append";
+        await batch({
+            ops: [character(id)],
+            chats: [chatCreate(id, "k", { scriptstate: { $v: "old" } })],
+        });
+        const row = target("a", id, "{{getvar::v}} / {{screenwidth}}");
+        const first = await render(id, "k", [row]);
+        expect(first.status).toBe(200);
+        expect(first.body.results[0]).toMatchObject({ ok: true, text: "old / 800" });
+        const knownKey = first.body.results[0].key;
+        const chat = await readChat(id, "k");
+        await batch({
+            chats: [
+                {
+                    characterId: id,
+                    chatId: "k",
+                    baseRevision: chat.revision,
+                    ops: [
+                        {
+                            op: "append",
+                            anchor: { end: true },
+                            messages: [{ role: "char", data: "third", chatId: "m3" }],
+                        },
+                    ],
+                },
+            ],
+        });
+        const response = await render(id, "k", [{ ...row, knownKey }]);
+        expect(response.status).toBe(200);
+        expect(response.body).toEqual({ results: [], same: [{ id: "a", key: knownKey }] });
+    });
+
+    it.each(["chat variable", "viewport"] as const)(
         "answers in full for a knownKey after a %s change, even when the new result is cached",
         async (change) => {
             const id = `known-${change.replaceAll(" ", "-")}`;
@@ -697,27 +737,9 @@ describe("the transform cache's transcript, viewport, and speakers", () => {
             const knownKey = first.body.results[0].key;
             if (change === "chat variable") {
                 await patchChat(id, "k", { scriptstate: { $v: "new" } });
-            } else if (change === "message append") {
-                const chat = await readChat(id, "k");
-                await batch({
-                    chats: [
-                        {
-                            characterId: id,
-                            chatId: "k",
-                            baseRevision: chat.revision,
-                            ops: [
-                                {
-                                    op: "append",
-                                    anchor: { end: true },
-                                    messages: [{ role: "char", data: "third", chatId: "m3" }],
-                                },
-                            ],
-                        },
-                    ],
-                });
             }
             const extra = change === "viewport" ? { clientId: "phone", client: client(320) } : {};
-            const text = change === "chat variable" ? "new / 800" : change === "viewport" ? "old / 320" : "old / 800";
+            const text = change === "chat variable" ? "new / 800" : "old / 320";
             for (const cached of [false, true]) {
                 const response = await render(id, "k", [{ ...row, knownKey }], extra);
                 expect(response.status).toBe(200);

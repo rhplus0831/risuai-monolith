@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import type { character, Chat, groupChat } from "../../../shared/database.ts";
 import { type GenerationContext, NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import { createScriptCache, type RegexScriptEffect } from "../../../shared/scripts/regex.ts";
@@ -29,7 +30,14 @@ import {
     type DisplayScopedKeyInputs,
 } from "./displayScope.ts";
 import { runLuaEdit, runScriptTail } from "./scripts.ts";
-import { createTransformCache } from "./transformCache.ts";
+import {
+    buildReadGuard,
+    createDisplayReadTracker,
+    createTransformCache,
+    readGuardDigest,
+    type DisplayReadInputs,
+    type DisplayReadTracker,
+} from "./transformCache.ts";
 import { TriggerEffectLimitError } from "./triggers.ts";
 
 /** The transform cannot run now (maintenance, shutdown, too much queued work, its deadline): 503. */
@@ -77,7 +85,9 @@ type Shared = {
 /** One target's run: a shallow scope copy pinning the loaded scope, its setup, caches and text so far. */
 type TargetRun = {
     target: TransformTarget;
-    key: string;
+    stableKey: string;
+    tracker: DisplayReadTracker;
+    inputs: DisplayReadInputs;
     generation: number;
     setup: RunSetup;
     source: character | groupChat;
@@ -135,7 +145,7 @@ function link(signal: AbortSignal, controller: AbortController): () => void {
 
 /** Per-target retained memory beyond the shared scope, including allowances for lazy setup allocations. */
 function targetRetainedBytes(run: TargetRun): number {
-    let bytes = SNAPSHOT_TARGET_BYTES + Buffer.byteLength(run.text);
+    let bytes = SNAPSHOT_TARGET_BYTES + Buffer.byteLength(run.text) + retainedBytes(run.tracker, MAX_SNAPSHOT_BYTES);
     if (run.text !== run.target.source) {
         bytes += Buffer.byteLength(run.target.source);
     }
@@ -212,33 +222,41 @@ function partitionKnownResults(targets: TransformTarget[], results: TransformRes
  * end path releases them. Cancelling every pending target drops the snapshot without a run slot.
  * Targets that still do not fit fail alone.
  *
- * Results are cached (`transformCache.ts`) under `targetKey`: a digest of the epoch, the stored
- * chat revision the load read, the mode, the full request context, browser language (empty when
- * absent), viewport width and height (null without a client), and handler-set identity (null
- * without handlers). It includes the loaded non-character record revisions kept by
- * `displayKinds.ts` (all admission kinds and `globalChatVariables` stay; unclassified kinds stay),
- * plus the display identities of the owner, valid group members and every valid stored message
- * speaker besides the owner. An identity is the digest of stored JSON before runtime chats are
- * attached, without the frozen legacy `lastInteraction`, preserving property order; absence is `missing`.
- * A separate canonical metadata digest includes `scriptstate`, `GLGlobalVariables`, `note`,
+ * Results are cached (`transformCache.ts`) under a stable lookup key (`targetKey`): a digest of
+ * the epoch, mode, full request context, handler-set identity, scoped configuration and admission
+ * inputs, and non-character revisions kept by `displayKinds.ts` except `globalChatVariables`.
+ * It includes display identities of the owner, valid group members and valid stored message
+ * speakers: stored JSON before runtime chats are attached, without legacy `lastInteraction`,
+ * preserving property order; absence is `missing`. The canonical metadata digest keeps `note`,
  * `localLore`, `loreOverrides`, `name`, `modules`, `bindedPersona`, `promptPresetId`, `modelPresetId`
  * and `fmIndex`, with the defaults in `baseKey`. Each target adds its kind, message id for a
- * message (null otherwise), chat index, source id and that source's display identity (`missing`
- * when absent), `cbsConditions` (empty when absent), and the source text's digest. Sources named
- * only by other targets stay out of its key, so batching does not change it; the correlation id,
- * `knownKey` and `noCache` are not key inputs. A result stays under the loaded chat revision even
- * if the chat changes while it runs. `noCache` invalidates that entry and prevents an older fill
- * from replacing it. A cached result keeps its emotions; the tab applies a key's emotions once.
+ * message (null otherwise), chat index, source id and display identity, `cbsConditions` (empty
+ * when absent), and source text digest. Other targets' sources, correlation ids, `knownKey` and
+ * `noCache` stay out, so batching does not change the stable key.
  *
- * `cachedResults` can answer every target before building a display projection: it reads the
- * current job-scope kind revisions and chat metadata (including its revision), then the
- * `chatCharacters` memo under owner id, chat id and chat revision. That memo remembers member and
- * speaker ids, including missing ones, and is validated against the owner's current display
- * identity; a missing memo or changed owner identity requires a load. Character records are read
- * only on identity-memo misses; no configuration data or message rows are parsed by the probe.
- * First-call confirmations follow `partitionKnownResults`.
- * The key identifies inputs, not output, so random, clock, or plugin output refilled under the
- * same key after eviction or Re-render can differ while `same` still confirms that key.
+ * Each target's `DisplayReadTracker` accumulates reads across both calls: CBS accessors and views,
+ * Lua bindings, native triggers and repeat-back record transcript, variable and client reads;
+ * clock/random readers and live image getters mark volatility. Fallback readers mark broad
+ * dependencies. Tab plugin handlers set no flags; CBS in their returned text is tracked in the tail.
+ * A `ReadGuard` digests the loaded values those reads used, never the target's writable overlay:
+ * `scriptstate` keys and both raw global maps (`GLGlobalVariables` and `globalChatVariables`) per
+ * key, or whole maps for "all". It checks the loaded `chatRevision` only for transcript or volatile
+ * reads, and viewport/browser language only when read. Values remain those captured by the load
+ * even if the store changes during execution. Up to four guarded variants share each stable key;
+ * a hit requires every recorded dependency to match. After the tail, the confirmation key is
+ * `sha256(canonical([stableKey, guardDigest]))`. `noCache` invalidates every variant of the stable
+ * key and fences older fills from repopulating it. Results keep their emotions; the tab applies
+ * a confirmation key's emotions once.
+ *
+ * `cachedResults` can answer before building a display projection: it reads job-scope revisions,
+ * `chatMeta`'s revision, `scriptstate` and `GLGlobalVariables`, and the global-variable value memo
+ * keyed by its record revision (reading that record only on a memo miss). The `chatCharacters`
+ * memo uses owner id, chat id and chat revision, remembers member and speaker ids including missing
+ * ones, and checks the owner's display identity. A missing memo or changed owner requires a load;
+ * other character records are read only on identity-memo misses. The probe reads no message rows.
+ * First-call confirmations follow `partitionKnownResults`. The key identifies inputs, not output,
+ * so random, clock, or plugin output refilled after eviction or Re-render can differ while
+ * `same` still confirms that key.
  *
  * Lifecycle: a request is registered (its controller, its deadline, the epoch, the maintenance
  * count) when it is admitted, before it waits for one of `MAX_ACTIVE` slots (`MAX_QUEUED` may wait;
@@ -513,12 +531,15 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
         characters: readonly string[],
         epoch: string,
         chat: Chat,
-        chatRevision: string,
     ): unknown[] => {
         const included: [string, string][] = [];
         for (const [name, revision] of revisions ?? []) {
             const slash = name.indexOf("/");
-            if (isDisplayKeyKind(name.slice(0, slash), keyInputs.dynamicAssetsEditDisplay)) {
+            const kind = name.slice(0, slash);
+            if (
+                kind !== RESOURCE_KIND.globalChatVariables &&
+                isDisplayKeyKind(kind, keyInputs.dynamicAssetsEditDisplay)
+            ) {
                 included.push([name, revision]);
             }
         }
@@ -529,19 +550,14 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
         included.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
         return [
             epoch,
-            chatRevision,
             request.mode,
             request.context,
-            request.client?.browserLanguage ?? "",
-            request.client ? [request.client.viewport.width, request.client.viewport.height] : null,
             request.handlers ?? null,
             included,
             keyInputs,
             // The chat metadata read by the render and its binding (the load's check).
             sha256(
                 canonical({
-                    scriptstate: chat.scriptstate ?? {},
-                    GLGlobalVariables: chat.GLGlobalVariables ?? {},
                     note: chat.note ?? "",
                     localLore: chat.localLore ?? [],
                     loreOverrides: chat.loreOverrides ?? [],
@@ -629,16 +645,30 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             memo.characterIds,
             epoch,
             chatRecord.data,
-            chatRecord.revision,
         );
+        const inputs: DisplayReadInputs = {
+            chatRevision: chatRecord.revision,
+            scriptstate: chatRecord.data.scriptstate,
+            chatGlobals: chatRecord.data.GLGlobalVariables,
+            globals: displayScopes.globalVariables(epoch, revisions),
+            viewport: request.client?.viewport,
+            browserLanguage: request.client?.browserLanguage,
+        };
         const results: TransformResult[] = [];
         for (const target of request.targets) {
             const key = targetKey(base, identities, target);
-            const hit = cache.get(key);
+            const hit = cache.get(key, inputs);
             if (!hit) {
                 return null;
             }
-            results.push({ id: target.id, ok: true, text: hit.text, emotions: hit.emotions, key, cached: true });
+            results.push({
+                id: target.id,
+                ok: true,
+                text: hit.text,
+                emotions: hit.emotions,
+                key: hit.key,
+                cached: true,
+            });
         }
         return results;
     };
@@ -650,8 +680,9 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
         target: TransformTarget,
         shared: Shared,
         life: Lifecycle,
-        key: string,
+        stableKey: string,
         generation: number,
+        inputs: DisplayReadInputs,
     ): TargetRun => {
         const owner = scope.db.characters.find((entry) => entry?.chaId === scope.characterId)!;
         const chat = scopeChat(scope)!;
@@ -666,17 +697,20 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
         }
         const job = readOnlyJob(context, life.controller.signal, life.epoch);
         const state = { ...createJobRunState(job, shared.budget), cbsUsage: shared.cbsUsage };
+        const tracker = createDisplayReadTracker();
         const setup = createRunSetup(
             job,
             deps,
             state,
             targetScope,
             { runCharacterId: source.chaId, engineCharacterId: scope.characterId },
-            { frozen: true },
+            { frozen: true, tracker },
         );
         return {
             target,
-            key,
+            stableKey,
+            tracker,
+            inputs,
             generation,
             setup,
             source,
@@ -756,8 +790,10 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
     /** A finished target: cached (unless its key moved on) and answered. */
     const finish = (run: TargetRun, emotions: TransformEmotion[], life: Lifecycle): TransformResult => {
         stillValid(life);
-        cache.set(run.key, { text: run.text, emotions }, run.generation);
-        return { id: run.target.id, ok: true, text: run.text, emotions, key: run.key, cached: false };
+        const guard = buildReadGuard(run.tracker, run.inputs);
+        const key = sha256(canonical([run.stableKey, readGuardDigest(guard)]));
+        cache.set(run.stableKey, { key, guard, text: run.text, emotions }, run.generation);
+        return { id: run.target.id, ok: true, text: run.text, emotions, key, cached: false };
     };
 
     /** A target's failure is its own while the request lives; once the request ended, it ends the request. */
@@ -819,8 +855,16 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
                 scopeCharacters(scope, identities),
                 life.epoch,
                 chat,
-                scope.chatRevision,
             );
+            // The loader owns immutable raw maps. Target writes replace only their own overlay.
+            const inputs: DisplayReadInputs = {
+                chatRevision: scope.chatRevision,
+                scriptstate: chat.scriptstate,
+                chatGlobals: chat.GLGlobalVariables,
+                globals: scope.db.globalChatVariables,
+                viewport: context.client ? { ...context.client.viewport } : undefined,
+                browserLanguage: context.client?.browserLanguage,
+            };
             const results: TransformResult[] = [];
             const pending: TargetRun[] = [];
             let ownBytes = 0;
@@ -830,14 +874,14 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
                 if (target.noCache) {
                     cache.invalidate(key);
                 } else {
-                    const hit = cache.get(key);
+                    const hit = cache.get(key, inputs);
                     if (hit) {
                         results.push({
                             id: target.id,
                             ok: true,
                             text: hit.text,
                             emotions: hit.emotions,
-                            key,
+                            key: hit.key,
                             cached: true,
                         });
                         continue;
@@ -855,7 +899,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
                             throw new Refusal("The render's texts are over the limit of one request");
                         }
                     }
-                    const run = prepare(scope, context, target, shared, life, key, cache.generation(key));
+                    const run = prepare(scope, context, target, shared, life, key, cache.generation(key), inputs);
                     await head(run, request.mode);
                     if (request.handlers === undefined) {
                         results.push(finish(run, await tail(run, request.mode), life));

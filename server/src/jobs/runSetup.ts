@@ -12,6 +12,7 @@ import { createCommandExecutor } from "../prompt/commands.ts";
 import type { EmbeddingsService } from "../prompt/embeddings.ts";
 import type { MemoryVectorWarmer } from "../prompt/memory/memoryTasks.ts";
 import type { HypaV3SeparatorLimits } from "../prompt/memory/host.ts";
+import type { DisplayReadTracker } from "../prompt/transformCache.ts";
 import type { SharedScriptCache } from "../prompt/scripts.ts";
 import type { TokenCounter } from "../prompt/tokens.ts";
 import type { TransformersService } from "../prompt/transformers.ts";
@@ -244,6 +245,7 @@ export type LuaOutcome = {
  * bindings runs.
  */
 export type RunSetup = {
+    tracker?: DisplayReadTracker;
     scope: JobScope;
     bindings: LuaBindings;
     nativeCtx: HostContext;
@@ -322,14 +324,16 @@ export function createRunSetup(
     scope: JobScope,
     ids: { runCharacterId: string; engineCharacterId: string },
     /** `frozen`: a render's snapshot (the script transform; `LuaBindingDeps.frozen`). */
-    options: { frozen?: boolean } = {},
+    options: { frozen?: boolean; tracker?: DisplayReadTracker } = {},
 ): RunSetup {
     const { store, kinds } = deps;
+    const tracker = options.tracker;
     const { characterId, chatId } = job.context;
     const flushMetadata = () => {
         if (!scope.detached) flushChatMetadata(job);
     };
     const bindings = createLuaBindings({
+        tracker,
         job,
         scope,
         store,
@@ -379,6 +383,7 @@ export function createRunSetup(
                 },
                 { host: bindings.host, signal: state.runSignal, budget: state.budget },
             );
+            if (result.volatile && tracker) tracker.volatile = true;
             flushMetadata();
             check();
             if (result.aborted) {
@@ -475,6 +480,7 @@ export function createRunSetup(
         runManualTrigger: runManual,
     });
     const runtime = createTriggerRuntime({
+        tracker,
         services,
         chatRef: { chaId: characterId, chatId },
         ctx: nativeCtx,
@@ -535,6 +541,7 @@ export function createRunSetup(
     });
 
     return {
+        tracker,
         scope,
         bindings,
         nativeCtx,

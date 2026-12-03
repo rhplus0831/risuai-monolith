@@ -60,6 +60,7 @@ import { requestChatDataOuter } from "../llm/outer.ts";
 import type { requestDataResponse } from "../llm/request.ts";
 import type { JobRequestSpec, LlmRequests } from "../llm/requests.ts";
 import { mainModelTakesImages, tokenScopeFor } from "../llm/settings.ts";
+import { markDisplayFallback, recordDisplayKey, type DisplayReadTracker } from "../prompt/transformCache.ts";
 import type { TokenCounter } from "../prompt/tokens.ts";
 import {
     claimAssetKey,
@@ -104,6 +105,7 @@ export class LuaJobFatalError extends Error {
 }
 
 export type LuaBindingDeps = {
+    tracker?: DisplayReadTracker;
     job: RunningJob;
     scope: JobScope;
     store: ResourceStore;
@@ -662,6 +664,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     };
 
     const cbsHost: CbsHost = createJobCbsHost(scope, {
+        tracker: deps.tracker,
         rootDir: deps.rootDir,
         setChatVar: (key, value) => setChatVar(key, value),
         client: job.context.client,
@@ -680,6 +683,12 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 throw fatalError;
             }
             try {
+                // Group resolution reads the supplied raw character's transcript before macros run.
+                if (deps.tracker && arg?.chara && typeof arg.chara !== "string" && arg.chara.type === "group") {
+                    deps.tracker.readTranscript = true;
+                }
+                // A caller-supplied database bypasses the instrumented CBS views.
+                if (arg?.db) markDisplayFallback(deps.tracker);
                 return bounded.risuChatParser(text, arg);
             } catch (error) {
                 if (error instanceof CbsLimitError) {
@@ -800,7 +809,10 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         return deps.tokens.count(text, tokenScope);
     };
     // Lua meta.index and its chat accessors use source positions, including disabled messages.
-    const messages = () => engineChat().message;
+    const messages = () => {
+        if (deps.tracker) deps.tracker.readTranscript = true;
+        return engineChat().message;
+    };
     // The message id is given under both `id` and `chatId`.
     const project = (message: Message | undefined) =>
         message
@@ -1468,6 +1480,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     };
 
     const lastMessageOf = (role: "char" | "user") => {
+        if (deps.tracker) deps.tracker.readTranscript = true;
         const chat = engineChat();
         if (!chat) {
             return "";
@@ -1499,6 +1512,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             if (!isSafeOrEdit(ctx)) {
                 return undefined;
             }
+            recordDisplayKey(deps.tracker, "scriptStateKeys", "$" + key);
             const changed = working
                 ? working.setVar(key as string, chatVarText(value))
                 : setChatVar(key as string, chatVarText(value), ctx);
@@ -1978,6 +1992,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             return id === null ? "Error: Image generation failed" : `{{inlay::${id}}}`;
         },
         getCharacterImageMain: async (_args, ctx) => {
+            if (deps.tracker) deps.tracker.volatile = true;
             const character = engineCharacter();
             if (!character || character.type === "group" || !character.image) {
                 return "";
@@ -1990,6 +2005,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             return drawn ? `{{inlayed::${drawn}}}` : "";
         },
         getPersonaImageMain: async (_args, ctx) => {
+            if (deps.tracker) deps.tracker.volatile = true;
             const icon = scope.effectivePersona.icon;
             if (!icon) {
                 return "";
@@ -2063,11 +2079,74 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         },
     };
 
+    // Display-accessible readers are instrumented at their read sites. Other listed readers use
+    // stable-key data (and tracked CBS); listed mutators/provider calls are denied by editDisplay.
+    // A newly exposed binding stays conservative until its reads have been classified here.
+    const classifiedDisplayBindings = deps.tracker
+        ? new Set([
+              // Exact variable keys, transcript, CBS, or live image availability.
+              "getChatVar",
+              "setChatVarChanged",
+              "getGlobalVar",
+              "getChatMain",
+              "getChatData",
+              "getChatRole",
+              "getRecentChatsMain",
+              "getChatLength",
+              "getFullChatMain",
+              "cbs",
+              "getCharacterLastMessage",
+              "getUserLastMessage",
+              "getCharacterImageMain",
+              "getPersonaImageMain",
+              // Stable character, persona, note and lore data; CBS in descriptions/lore is tracked.
+              "getName",
+              "getCharacterFirstMessage",
+              "getPersonaName",
+              "getPersonaDescription",
+              "getAuthorsNote",
+              "getLoreBooksMain",
+              "hash",
+              // The overlay setter has no observable previous-value result.
+              "setChatVar",
+              // Access-gated operations return without reading mutable inputs in a display run.
+              "alertError",
+              "alertNormal",
+              "setChat",
+              "setChatRole",
+              "cutChat",
+              "removeChat",
+              "addChat",
+              "insertChat",
+              "setFullChatMain",
+              "reloadDisplay",
+              "reloadChat",
+              "setName",
+              "getDescription",
+              "setDescription",
+              "setCharacterFirstMessage",
+              "getBackgroundEmbedding",
+              "setBackgroundEmbedding",
+              "upsertLocalLoreBookMain",
+              "alertInputMain",
+              "alertSelectMain",
+              "alertConfirmMain",
+              "getTokens",
+              "similarityMain",
+              "generateImageMain",
+              "LLMMain",
+              "axLLMMain",
+              "simpleLLMMain",
+              "loadLoreBooksMain",
+          ])
+        : undefined;
+
     // Every host function checks the latch and the abort first.
     const guardedSync: NonNullable<LuaHost["sync"]> = {};
     for (const [name, fn] of Object.entries(sync)) {
         guardedSync[name] = (args, ctx) => {
             fence(ctx);
+            if (classifiedDisplayBindings && !classifiedDisplayBindings.has(name)) markDisplayFallback(deps.tracker);
             return fn(args, ctx);
         };
     }
@@ -2075,6 +2154,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     for (const [name, fn] of Object.entries(async)) {
         guardedAsync[name] = async (args, ctx) => {
             fence(ctx);
+            if (classifiedDisplayBindings && !classifiedDisplayBindings.has(name)) markDisplayFallback(deps.tracker);
             const value = await fn(args, ctx);
             fence(ctx);
             return value;

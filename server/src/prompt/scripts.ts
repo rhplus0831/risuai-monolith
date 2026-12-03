@@ -318,6 +318,7 @@ export async function runScriptTail(
                 host: {
                     parse: guarded(parse),
                     repeatBack: guarded(() => {
+                        if (setup.tracker) setup.tracker.readTranscript = true;
                         // The chat `chatID` indexes, and its owner's greeting.
                         const chat = services.liveChat();
                         const owner = scope.db.characters.find((entry) => entry?.chaId === chatRef.chaId) as character;

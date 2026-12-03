@@ -219,9 +219,11 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 - Scoped CSS entries include blocked host metadata, replayed on cache hits. A changed normalized `allowedCssImportHosts`
   snapshot clears the cache and advances `cssImportPolicyVersion`, including synchronized settings changes. Session
   prompts deduplicate by host and retain at most 20 entries; saved grants cap at 100.
-- The server result LRU stores text and emotions (`server/src/prompt/transformCache.ts` `createTransformCache`). Its key
-  includes the stored chat revision, so a remount after a save misses the old server result. See `baseKey`, `targetKey`
-  and `cachedResults` in `server/src/prompt/transform.ts`.
+- The server result LRU stores text and emotions (`server/src/prompt/transformCache.ts` `createTransformCache`) under a
+  stable key without the chat revision, viewport, browser language, chat variables or global variables. Each entry
+  carries a read guard of what its server stages read ([read guards](server-generation.md#transform-read-guards)), so a
+  remount after a save, a resize or a new message misses only the rows that read the changed input. See `baseKey`,
+  `targetKey` and `cachedResults` in `server/src/prompt/transform.ts`.
   - Settings enter the key by `DISPLAY_KIND_CLASSIFICATION` (`server/src/prompt/displayKinds.ts`): `keep` kinds by whole
     revision; `ui` as `language`, `jailbreakToggle` and `dynamicAssetsEditDisplay`; `secrets`, `llmSecrets` and
     `memoryTranslateMedia` only while that flag is on.
@@ -398,9 +400,10 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
 - On a chat switch, already-dispatched chunks can finish before row unmount cancels their last subscribers. See the
   permit rules in `transformClient.ts`. Decision: Found Issues Decisions (owner, 2026-11-08),
   [measurement](../reports/measurements/client/render-work-budget-2026-11-05.md#acceptance-after-slices-14).
-- A chat write the render does not read still moves the chat revision in the transform key: with `useAutoSuggestions`
-  on, a suggestion save (`Suggestion.svelte`, `setChatMeta`) costs one server re-render of the rows on the next visit,
-  and a `{{random}}` row can change. Decision: Found Issues Decisions (owner, 2026-11-08).
+- A chat write the render does not read still moves the chat revision, which rows that read the transcript or a clock or
+  random value are guarded on: with `useAutoSuggestions` on, a suggestion save (`Suggestion.svelte`, `setChatMeta`)
+  re-renders those rows on the next visit, and a `{{random}}` row can change. Decision: Found Issues Decisions (owner,
+  2026-11-08).
 - When whole-chunk cancellation aborts a chunk's first `/api/transform` call (`postOnce`, `transformClient.ts`) before
   its headers arrive, `snapshotGone` stays `true` and the chunk releases its permit at once, though the server may have
   stored the snapshot: it lives until its 30 s TTL and counts toward `MAX_TRANSFORM_SNAPSHOTS_PER_CLIENT`, so the next

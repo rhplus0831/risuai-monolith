@@ -90,6 +90,7 @@ export const defaultCBSRegisterArg: CBSRegisterArg = {
  */
 export function registerCBS(arg: CBSRegisterArg) {
     const {
+        noteVolatile,
         registerFunction,
         getDatabase,
         getUserName,
@@ -542,6 +543,7 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "unixtime",
         callback: (str, matcherArg, args, vars) => {
+            noteVolatile?.();
             const now = new Date();
             return (now.getTime() / 1000).toFixed(0);
         },
@@ -553,6 +555,7 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "time",
         callback: (str, matcherArg, args, vars) => {
+            noteVolatile?.();
             const now = new Date();
             return `${now.getHours()}:${now.getMinutes()}:${now.getSeconds()}`;
         },
@@ -564,6 +567,7 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "isotime",
         callback: (str, matcherArg, args, vars) => {
+            noteVolatile?.();
             const now = new Date();
             return `${now.getUTCHours()}:${now.getUTCMinutes()}:${now.getUTCSeconds()}`;
         },
@@ -575,6 +579,7 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "isodate",
         callback: (str, matcherArg, args, vars) => {
+            noteVolatile?.();
             const now = new Date();
             return `${now.getUTCFullYear()}-${now.getUTCMonth() + 1}-${now.getUTCDate()}`;
         },
@@ -663,6 +668,7 @@ export function registerCBS(arg: CBSRegisterArg) {
                 return "[Cannot get time, message was sent in older version]";
             }
 
+            noteVolatile?.();
             const now = new Date();
 
             let duration = now.getTime() - lastMessage.time;
@@ -1737,6 +1743,7 @@ export function registerCBS(arg: CBSRegisterArg) {
         name: "date",
         callback: (str, matcherArg, args, vars) => {
             if (args.length === 0) {
+                noteVolatile?.();
                 const now = new Date();
                 return `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
             }
@@ -1748,6 +1755,7 @@ export function registerCBS(arg: CBSRegisterArg) {
                     t = 0;
                 }
             }
+            if (t === 0) noteVolatile?.();
             return dateTimeFormat(args[0], t);
         },
         alias: ["datetimeformat"],
@@ -1759,6 +1767,7 @@ export function registerCBS(arg: CBSRegisterArg) {
         name: "time",
         callback: (str, matcherArg, args, vars) => {
             if (args.length === 0) {
+                noteVolatile?.();
                 const now = new Date();
                 return `${now.getHours()}:${now.getMinutes()}:${now.getSeconds()}`;
             }
@@ -1770,6 +1779,7 @@ export function registerCBS(arg: CBSRegisterArg) {
                     t = 0;
                 }
             }
+            if (t === 0) noteVolatile?.();
             return dateTimeFormat(args[0], t);
         },
         alias: [],
@@ -2020,6 +2030,7 @@ export function registerCBS(arg: CBSRegisterArg) {
             if (isNaN(min) || isNaN(max)) {
                 return "NaN";
             }
+            noteVolatile?.();
             return (Math.floor(Math.random() * (max - min + 1)) + min).toString();
         },
         alias: [],
@@ -2039,6 +2050,7 @@ export function registerCBS(arg: CBSRegisterArg) {
             let total = 0;
             for (let i = 0; i < num; i++) {
                 spend(1);
+                noteVolatile?.();
                 total += Math.floor(Math.random() * sides) + 1;
             }
             return total.toString();
@@ -2237,6 +2249,7 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "random",
         callback: (str, matcherArg, args, vars) => {
+            noteVolatile?.();
             return randomPickImpl(str, matcherArg, args, Math.random());
         },
         alias: [],
@@ -2280,6 +2293,7 @@ export function registerCBS(arg: CBSRegisterArg) {
             let total = 0;
             for (let i = 0; i < num; i++) {
                 spend(1);
+                noteVolatile?.();
                 total += Math.floor(Math.random() * sides) + 1;
             }
             return total.toString();

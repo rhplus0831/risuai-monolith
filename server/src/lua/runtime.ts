@@ -59,6 +59,8 @@ export type LuaRunInput = {
 };
 
 export type LuaRunOutput = {
+    /** A clock or PRNG was read, including before a load or dispatch failure. */
+    volatile?: boolean;
     res: unknown;
     stopSending: boolean;
     error?: string;
@@ -96,6 +98,7 @@ class LuaBudgetError extends Error {
 type Budget = { cpuMs: number; startActive: number; excludedMs: number; aborted: () => boolean };
 
 type RunState = {
+    volatile: boolean;
     hooks: LuaRunHooks;
     budget: Budget;
     safeIds: Set<string>;
@@ -188,6 +191,19 @@ package.loadlib = nil
 package.searchpath = nil
 io = nil
 package.loaded.io = nil
+local noteVolatile = __risuNoteVolatile
+__risuNoteVolatile = nil
+local function trackVolatile(fn)
+    return function(...)
+        noteVolatile()
+        return fn(...)
+    end
+end
+os.time = trackVolatile(os.time)
+os.date = trackVolatile(os.date)
+os.clock = trackVolatile(os.clock)
+math.random = trackVolatile(math.random)
+math.randomseed = trackVolatile(math.randomseed)
 local traceback = debug.traceback
 debug = { traceback = traceback }
 package.loaded.debug = debug
@@ -615,6 +631,7 @@ export function createLuaRuntime(options: { jsonLua: string; sleepCaps?: SleepCa
         running = true;
         const budget: Budget = { cpuMs: input.cpuMs, startActive: activeMs(), excludedMs: 0, aborted: hooks.aborted };
         const state: RunState = {
+            volatile: false,
             hooks,
             budget,
             safeIds: new Set(),
@@ -688,6 +705,7 @@ export function createLuaRuntime(options: { jsonLua: string; sleepCaps?: SleepCa
             fault = null;
             faulted.catch(() => {});
             result.stopSending = state.stopSending;
+            result.volatile = state.volatile;
             if (hooks.aborted()) {
                 result.aborted = true;
                 result.error = "request aborted";
@@ -871,6 +889,9 @@ function declareBuiltins(engine: LuaEngine, sleepCaps: SleepCaps): (state: RunSt
         }
         return state;
     };
+    engine.global.set("__risuNoteVolatile", () => {
+        bound().volatile = true;
+    });
     engine.global.set("stopChat", (id: string) => {
         const current = bound();
         checkpoint(current);

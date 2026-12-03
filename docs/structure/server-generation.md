@@ -104,6 +104,25 @@ A tab's `knownKey` (from [the transform client](cbs-rendering.md#script-transfor
 cache hit into a `same` confirmation on the first call only; `partitionKnownResults` holds the rule and what still
 answers in full.
 
+### Transform read guards
+
+- The transform cache looks results up by a stable key without the chat revision, viewport, browser language,
+  `scriptstate`, `GLGlobalVariables` or the `globalChatVariables` record. Each target run owns a `DisplayReadTracker`
+  (`server/src/prompt/transformCache.ts`), created in `prepare` and kept in the snapshot, so a two-call target's tracker
+  holds the reads before and after the tab's plugin handlers; the handlers themselves set no flag.
+- Readers: the CBS host's accessors and its views of the job chat and database (`createJobCbsHost`), Lua `messages()`,
+  `lastMessageOf`, `setChatVarChanged` and the image getters (`createLuaBindings`, whose `classifiedDisplayBindings`
+  list sends any other binding to `markDisplayFallback`), the Lua clock and random wrappers (`LUA_HARDENING`, reported
+  as `LuaRunOutput.volatile`), CBS clock and random macros (`noteVolatile`), the native trigger `getVar` and `v2Random`,
+  and `repeatBack` in `runScriptTail`. CBS on a raw group character counts as a transcript read.
+- `finish` builds a `ReadGuard` from the tracker and the values the load read (never the target's overlay), then the
+  confirmation key `sha256(canonical([stableKey, guardDigest]))`. A variant hits only while each recorded dependency
+  matches; the chat revision counts only for transcript or clock/random reads. Up to four variants share a stable key,
+  and `noCache` invalidates all of them under the stable key's generation.
+- The `cachedResults` probe takes the guard inputs from `chatMeta` and the global-variable memo in `displayScope.ts`
+  (keyed by that record's revision). A new chat revision still costs one scope load for the `chatCharacters` memo; the
+  guarded variants then answer without running.
+
 ### Local model refusals
 
 Prompt jobs and manual trigger commands preserve the queue-refusal status from `localModelRefusal` in
@@ -330,10 +349,11 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
   a SHA-256 key covers the parsed text, whether it has a message index, and the ordered scripts with CBS patterns
   expanded. Only successful worker runs with no host callbacks enter the cache. It holds up to 16 MiB, with a 2 MiB
   per-entry limit, and clears on restore, import and shutdown.
-- The transform service: its result LRU, pending two-call snapshots and pins, plus `createDisplayScopeLoader` (raw
-  configuration and transcript caches, shared read-only, with a fresh projection per request, and bounded memos of
-  scoped key inputs and record digests). Maintenance aborts renders and empties these caches; shutdown aborts renders
-  and clears the loader ([CBS rendering](cbs-rendering.md), [chat pipeline](chat-pipeline.md)).
+- The transform service: its result LRU (up to four guarded variants per stable key, guards charged to its byte limit),
+  pending two-call snapshots and pins, plus `createDisplayScopeLoader` (raw configuration and transcript caches, shared
+  read-only, with a fresh projection per request, bounded memos of scoped key inputs and record digests, and the current
+  global-variable values). Maintenance aborts renders and empties these caches; shutdown aborts renders and clears the
+  loader ([CBS rendering](cbs-rendering.md), [chat pipeline](chat-pipeline.md)).
 - See [Memory state](memory.md#state) for the process-local memory task registry and writer leases.
 
 ## Coupling

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatOp } from "../../../shared/chats.ts";
 import type { TransformContinueRequest, TransformRequest, TransformResponse } from "../../../shared/transform.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
@@ -17,7 +18,12 @@ import {
 import { parseTransformContinue } from "../routes/transform.ts";
 import { createDisplayScopeLoader } from "../prompt/displayScope.ts";
 import { DISPLAY_KIND_CLASSIFICATION, isDisplayKeyKind } from "../prompt/displayKinds.ts";
-import { createTransformCache } from "../prompt/transformCache.ts";
+import {
+    buildReadGuard,
+    createDisplayReadTracker,
+    createTransformCache,
+    type DisplayReadInputs,
+} from "../prompt/transformCache.ts";
 import { createLuaBudget, createScriptWorkerPool } from "../scripts/workerPool.ts";
 
 // The script transform's service (`server/src/prompt/transform.ts`) and its cache
@@ -853,34 +859,55 @@ describe("the transform snapshot's memory budget", () => {
 });
 
 describe("the transform cache", () => {
-    const entry = (text: string) => ({ text, emotions: [] });
+    const inputs: DisplayReadInputs = {
+        chatRevision: "r",
+        viewport: undefined,
+        browserLanguage: undefined,
+        scriptstate: {},
+        chatGlobals: {},
+        globals: {},
+    };
+    // A result that read nothing mutable; every entry carries the same guard and key length.
+    const entry = (text: string) => ({
+        key: "k".repeat(64),
+        guard: buildReadGuard(createDisplayReadTracker(), inputs),
+        text,
+        emotions: [],
+    });
+    /** The bytes an empty result is charged: the smallest entry limit that keeps it. */
+    const overhead = (() => {
+        for (let bytes = 0; ; bytes++) {
+            const probe = createTransformCache({ entries: 1, bytes: Number.MAX_SAFE_INTEGER, entryBytes: bytes });
+            if (probe.set("k", entry(""), probe.generation("k"))) return bytes;
+        }
+    })();
 
     it("evicts the least recently used by count and by bytes, and keeps no result over the entry limit", () => {
-        const cache = createTransformCache({ entries: 2, bytes: 10, entryBytes: 6 });
+        const cache = createTransformCache({ entries: 2, bytes: 2 * overhead + 10, entryBytes: overhead + 6 });
         expect(cache.set("a", entry("aaa"), cache.generation("a"))).toBe(true);
         expect(cache.set("b", entry("bbb"), cache.generation("b"))).toBe(true);
-        expect(cache.get("a")?.text).toBe("aaa");
+        expect(cache.get("a", inputs)?.text).toBe("aaa");
         expect(cache.set("c", entry("ccc"), cache.generation("c"))).toBe(true);
         // `b` was the least recently used.
-        expect(cache.get("b")).toBeUndefined();
+        expect(cache.get("b", inputs)).toBeUndefined();
         expect(cache.size).toBe(2);
         expect(cache.set("d", entry("dddddd"), cache.generation("d"))).toBe(true);
         // 3 + 6 bytes fit, a third does not: the oldest goes.
         expect(cache.set("e", entry("ee"), cache.generation("e"))).toBe(true);
-        expect([cache.get("a"), cache.get("c")].filter(Boolean)).toHaveLength(0);
+        expect([cache.get("a", inputs), cache.get("c", inputs)].filter(Boolean)).toHaveLength(0);
         expect(cache.set("big", entry("1234567"), cache.generation("big"))).toBe(false);
-        expect(cache.get("big")).toBeUndefined();
+        expect(cache.get("big", inputs)).toBeUndefined();
         // An empty result is kept (and answered) as any other.
         expect(cache.set("empty", entry(""), cache.generation("empty"))).toBe(true);
-        expect(cache.get("empty")).toEqual(entry(""));
+        expect(cache.get("empty", inputs)).toEqual(entry(""));
     });
 
     it("counts the emotion name and image path toward the entry limit", () => {
-        const cache = createTransformCache({ entries: 2, bytes: 100, entryBytes: 10 });
-        const result = { text: "x", emotions: [{ name: "e", image: "/face.png" }] };
+        const cache = createTransformCache({ entries: 2, bytes: 10 * overhead, entryBytes: overhead + 10 });
+        const result = { ...entry("x"), emotions: [{ name: "e", image: "/face.png" }] };
 
         expect(cache.set("t", result, cache.generation("t"))).toBe(false);
-        expect(cache.get("t")).toBeUndefined();
+        expect(cache.get("t", inputs)).toBeUndefined();
     });
 
     it("refuses a fill begun before the key's invalidation, also once its generation was forgotten or the cache cleared", () => {
@@ -898,7 +925,7 @@ describe("the transform cache", () => {
         expect(cache.set("t", entry("stale"), before)).toBe(false);
         expect(cache.set("t", entry("stale"), afterNew)).toBe(false);
         expect(cache.set("other", entry("stale"), otherBefore)).toBe(false);
-        expect(cache.get("t")?.text).toBe("new");
+        expect(cache.get("t", inputs)?.text).toBe("new");
         const beforeClear = cache.generation("x");
         cache.clear();
         expect(cache.size).toBe(0);
@@ -1120,7 +1147,7 @@ describe("the transform cache probe", () => {
         });
 
         it.each([{ kind: "globalChatVariables", data: { legacy: "changed" } }])(
-            "a $kind write invalidates cached display results",
+            "a $kind write keeps cached display results that read no global variable",
             async ({ kind, data }) => {
                 const { h, request, service } = setup();
                 try {
@@ -1129,7 +1156,8 @@ describe("the transform cache probe", () => {
                     const resourceKind = h.kinds.get(kind)!;
                     const before = h.store.get(resourceKind, "main")!;
                     h.store.put(resourceKind, "main", { ...(before.data as object), ...data }, before.revision);
-                    expect((await service.transform(request, signal())).results).toMatchObject(rows(false));
+                    expect(h.store.get(resourceKind, "main")!.data).not.toEqual(before.data);
+                    expect((await service.transform(request, signal())).results).toMatchObject(rows(true));
                 } finally {
                     await service.close();
                 }
@@ -2196,5 +2224,259 @@ describe("shared display scopes", () => {
             await service.close();
             await pool.dispose();
         }
+    });
+});
+
+describe("guarded display reads", () => {
+    let h: Harness;
+    let service: ReturnType<typeof createTransformService>;
+    let pool: ReturnType<typeof createScriptWorkerPool>;
+    const signal = () => new AbortController().signal;
+    const lua = (body: string) => [
+        {
+            comment: "reader",
+            type: "start",
+            conditions: [],
+            effect: [{ type: "triggerlua", code: `listenEdit("editDisplay", function(id, data) ${body} end)` }],
+        },
+    ];
+    const patch = (...ops: ChatOp[]) =>
+        h.store.applyChanges({
+            chats: [
+                {
+                    characterId: "a",
+                    chatId: "k",
+                    baseRevision: h.store.chatRevision("a", "k"),
+                    ops,
+                },
+            ],
+        });
+    const append = () =>
+        patch({ op: "append", anchor: { end: true }, messages: [{ role: "char", chatId: "m3", data: "latest" }] });
+    const setup = async (source: string, fields: Record<string, unknown> = {}) => {
+        h = open();
+        const kind = h.kinds.get("characters")!;
+        const record = h.store.get(kind, "a")!;
+        h.store.put(
+            kind,
+            "a",
+            { ...(record.data as object), customscript: [], triggerscript: [], ...fields },
+            record.revision,
+        );
+        patch(
+            { op: "meta", set: { scriptstate: { $x: "old", $unread: "old" } } },
+            {
+                op: "append",
+                anchor: { end: true },
+                messages: [
+                    { role: "char", chatId: "m1", data: "prior" },
+                    { role: "char", chatId: "m2", data: "body" },
+                ],
+            },
+        );
+        // Real reader bindings, with CPU/host allowances above the test hang guard.
+        const allowance = 2 ** 40;
+        pool = createScriptWorkerPool({
+            rootDir: path.resolve(import.meta.dirname, "../../.."),
+            size: 1,
+            maxSize: 1,
+            luaCpuMs: allowance,
+            prepareCpuMs: allowance,
+            regexScriptsCpuMs: allowance,
+            luaBudgetMs: allowance,
+            syncHostTimeoutMs: allowance,
+        });
+        await pool.warm();
+        service = createTransformService({ ...h.deps, scriptWorkers: pool });
+        return h.request("row", {
+            mode: "editdisplay",
+            targets: [
+                {
+                    id: "row",
+                    kind: "message",
+                    messageId: "m2",
+                    sourceId: "a",
+                    chatIndex: 1,
+                    source,
+                },
+            ],
+        });
+    };
+    const result = (response: TransformResponse, text: string, cached: boolean) => {
+        expect(response.results).toMatchObject([{ id: "row", ok: true, text, cached }]);
+        const row = response.results[0];
+        if (!row.ok) throw new Error(row.error);
+        return row.key;
+    };
+    afterEach(async () => {
+        await service?.close();
+        await pool?.dispose();
+    });
+
+    it.each([
+        {
+            reader: "Lua getChatLength",
+            source: "body",
+            fields: { triggerscript: lua("return tostring(getChatLength(id))") },
+            before: "2",
+            after: "3",
+        },
+        { reader: "CBS lastmessage", source: "{{lastmessage}}", fields: {}, before: "body", after: "latest" },
+        {
+            reader: "regex repeat_back",
+            source: "body",
+            fields: {
+                customscript: [{ comment: "", in: "prior", out: "@@repeat_back", type: "editdisplay", flag: "g" }],
+            },
+            before: "bodyprior",
+            after: "bodyprior",
+        },
+        { reader: "CBS random", source: "{{random::fixed}}", fields: {}, before: "fixed", after: "fixed" },
+    ])("$reader reuses within a revision and recomputes after an append", async ({ source, fields, before, after }) => {
+        const request = await setup(source, fields);
+        const key = result(await service.transform(request, signal()), before, false);
+        expect(result(await service.transform(request, signal()), before, true)).toBe(key);
+        append();
+        const next = result(await service.transform(request, signal()), after, false);
+        expect(next).not.toBe(key);
+        expect(result(await service.transform(request, signal()), after, true)).toBe(next);
+    });
+
+    it.each(["CBS chat", "native trigger", "chat global", "global record"] as const)(
+        "%s guards only the variable key it reads",
+        async (reader) => {
+            const native = reader === "native trigger";
+            const global = reader === "global record";
+            const chatGlobal = reader === "chat global";
+            const fields = native
+                ? {
+                      triggerscript: [
+                          {
+                              comment: "display",
+                              type: "display",
+                              conditions: [],
+                              effect: [{ type: "v2SetDisplayState", indent: 0, value: "x", valueType: "var" }],
+                          },
+                      ],
+                  }
+                : {};
+            const request = await setup(
+                native ? "body" : global || chatGlobal ? "{{getglobalvar::x}}" : "{{getvar::x}}",
+                fields,
+            );
+            const write = (x: string, unread: string) => {
+                if (global) {
+                    const kind = h.kinds.get("globalChatVariables")!;
+                    h.store.put(kind, "main", { x, unread }, h.store.revisionOf(kind, "main"));
+                } else {
+                    patch({
+                        op: "meta",
+                        set: chatGlobal
+                            ? { GLGlobalVariables: { x, unread } }
+                            : { scriptstate: { $x: x, $unread: unread } },
+                    });
+                }
+            };
+            write("old", "old");
+            const key = result(await service.transform(request, signal()), "old", false);
+            write("old", "changed");
+            expect(result(await service.transform(request, signal()), "old", true)).toBe(key);
+            write("new", "changed");
+            const next = result(await service.transform(request, signal()), "new", false);
+            expect(next).not.toBe(key);
+            expect(result(await service.transform(request, signal()), "new", true)).toBe(next);
+        },
+    );
+
+    it("keeps Lua head reads and handler-returned CBS reads in the same guard", async () => {
+        const request = await setup("body", { triggerscript: lua('return getChatVar(id, "x") .. ":" .. data') });
+        request.handlers = "editdisplay:plugin";
+        const client = { viewport: { width: 800, height: 600 }, browserLanguage: "en" };
+        request.client = client;
+        const finish = async (head: string, text: string) => {
+            const pending = await service.transform(request, signal());
+            expect(pending.pending).toEqual([{ id: "row", text: head }]);
+            return result(
+                await service.resume(
+                    {
+                        clientId: "tab",
+                        snapshotId: pending.snapshotId!,
+                        texts: [{ id: "row", text: head + "/{{screenwidth}}" }],
+                    },
+                    signal(),
+                ),
+                text,
+                false,
+            );
+        };
+        const first = await finish("old:body", "old:body/800");
+        append();
+        expect(result(await service.transform(request, signal()), "old:body/800", true)).toBe(first);
+        patch({ op: "meta", set: { scriptstate: { $x: "new" } } });
+        const changed = await finish("new:body", "new:body/800");
+        expect(changed).not.toBe(first);
+        client.viewport = { width: 320, height: 600 };
+        const narrow = await finish("new:body", "new:body/320");
+        expect(narrow).not.toBe(changed);
+        expect(result(await service.transform(request, signal()), "new:body/320", true)).toBe(narrow);
+    });
+
+    it("guards Lua write-then-read against the loaded value, not its overlay", async () => {
+        const request = await setup("body", {
+            triggerscript: lua(`
+            local changed = setChatVarChanged(id, "x", "new")
+            return tostring(changed == true) .. ":" .. getChatVar(id, "x")
+        `),
+        });
+        const key = result(await service.transform(request, signal()), "true:new", false);
+        expect(result(await service.transform(request, signal()), "true:new", true)).toBe(key);
+        patch({ op: "meta", set: { scriptstate: { $x: "new", $unread: "old" } } });
+        const next = result(await service.transform(request, signal()), "false:new", false);
+        expect(next).not.toBe(key);
+        expect(result(await service.transform(request, signal()), "false:new", true)).toBe(next);
+    });
+
+    it("retains four viewport variants and Re-render invalidates every variant", async () => {
+        const request = await setup("{{screenwidth}}");
+        const run = (width: number) =>
+            service.transform(
+                {
+                    ...request,
+                    clientId: `tab-${width}`,
+                    client: { viewport: { width, height: 600 }, browserLanguage: "en" },
+                },
+                signal(),
+            );
+        const keys = new Map<number, string>();
+        for (const width of [320, 640, 960, 1280]) keys.set(width, result(await run(width), String(width), false));
+        for (const [width, key] of keys) expect(result(await run(width), String(width), true)).toBe(key);
+        result(await run(1600), "1600", false);
+        expect(service.stats().cached).toBe(4);
+        request.targets[0].noCache = true;
+        result(await run(640), "640", false);
+        delete request.targets[0].noCache;
+        for (const width of [960, 1280, 1600]) result(await run(width), String(width), false);
+        expect(result(await run(640), "640", true)).toBe(keys.get(640));
+    });
+
+    it("memoizes global values by record revision on the transcript-free cached path", async () => {
+        const request = await setup("{{getglobalvar::x}}");
+        const kind = h.kinds.get("globalChatVariables")!;
+        const write = (unread: string) =>
+            h.store.put(kind, "main", { x: "old", unread }, h.store.revisionOf(kind, "main"));
+        write("old");
+        const key = result(await service.transform(request, signal()), "old", false);
+        result(await service.transform(request, signal()), "old", true);
+        const transcript = vi.spyOn(h.store, "readChatSource");
+        const reads = vi.spyOn(h.store, "get");
+        const globalReads = () =>
+            reads.mock.calls.filter(([resource]) => resource.name === "globalChatVariables").length;
+        for (let i = 0; i < 2; i++) expect(result(await service.transform(request, signal()), "old", true)).toBe(key);
+        expect(globalReads()).toBe(0);
+        write("changed");
+        reads.mockClear();
+        for (let i = 0; i < 2; i++) expect(result(await service.transform(request, signal()), "old", true)).toBe(key);
+        expect(globalReads()).toBe(1);
+        expect(transcript).not.toHaveBeenCalled();
     });
 });

@@ -11,6 +11,7 @@ import { personaLinksModule, personaModuleIdSet } from "../../../shared/personas
 import type { GenerationClientEnv } from "../../../shared/jobs.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import { resolveGlobalChatVar, toggleDefinitionsText } from "../../../shared/prompt/toggles.ts";
+import { markDisplayFallback, recordDisplayKey, type DisplayReadTracker } from "../prompt/transformCache.ts";
 import type { JobScope } from "./jobScope.ts";
 
 type ChatRef = matcherArg["chatRef"];
@@ -80,6 +81,7 @@ export type JobChatVarWriter = (key: string, value: string) => boolean;
 /** The caller supplies job-owned limits and variable writes; the CBS host never writes through a tab. */
 export type JobCbsOptions = {
     rootDir: string;
+    tracker?: DisplayReadTracker;
     /** Writes a chat variable of the job's chat (the client's `setChatVarOf`). */
     setChatVar: JobChatVarWriter;
     client?: GenerationClientEnv;
@@ -105,6 +107,7 @@ export type JobCbsOptions = {
  */
 export function createJobCbsHost(scope: JobScope, options: JobCbsOptions): CbsHost {
     const db = scope.db;
+    const tracker = options.tracker;
     // History macros serialize whole messages: candidate payloads never enter the CBS database.
     type ScopeCharacter = character | groupChat;
     type StoredChat = ScopeCharacter["chats"][number];
@@ -118,6 +121,24 @@ export function createJobCbsHost(scope: JobScope, options: JobCbsOptions): CbsHo
         let views = chatViews.get(stored);
         const cached = views?.get(hidden);
         if (cached) return cached;
+        const messages = stored.message
+            .filter((message) => !hidden || message.chatId !== hidden)
+            .map((message) => {
+                if (
+                    !["candidates", "selected", "candidatesRevision", "scriptstateCheckpoint"].some((key) =>
+                        Object.hasOwn(message, key),
+                    )
+                )
+                    return message;
+                const {
+                    candidates: _candidates,
+                    selected: _selected,
+                    candidatesRevision: _revision,
+                    scriptstateCheckpoint: _checkpoint,
+                    ...visible
+                } = message;
+                return visible;
+            });
         const view = {
             ...stored,
             // Synchronous setters replace these fields before the next stored-chat refresh.
@@ -127,25 +148,34 @@ export function createJobCbsHost(scope: JobScope, options: JobCbsOptions): CbsHo
             get note() {
                 return stored.note;
             },
-            message: stored.message
-                .filter((message) => !hidden || message.chatId !== hidden)
-                .map((message) => {
-                    if (
-                        !["candidates", "selected", "candidatesRevision", "scriptstateCheckpoint"].some((key) =>
-                            Object.hasOwn(message, key),
-                        )
-                    )
-                        return message;
-                    const {
-                        candidates: _candidates,
-                        selected: _selected,
-                        candidatesRevision: _revision,
-                        scriptstateCheckpoint: _checkpoint,
-                        ...visible
-                    } = message;
-                    return visible;
-                }),
+            message: messages,
         };
+        if (tracker) {
+            Object.defineProperties(view, {
+                message: {
+                    enumerable: true,
+                    get() {
+                        tracker.readTranscript = true;
+                        if (stored.id !== scope.chatId) markDisplayFallback(tracker);
+                        return messages;
+                    },
+                },
+                scriptstate: {
+                    enumerable: true,
+                    get() {
+                        tracker.scriptStateKeys = "all";
+                        return stored.scriptstate;
+                    },
+                },
+                GLGlobalVariables: {
+                    enumerable: true,
+                    get() {
+                        tracker.globalVarKeys = "all";
+                        return stored.GLGlobalVariables;
+                    },
+                },
+            });
+        }
         if (!views) chatViews.set(stored, (views = new Map()));
         views.set(hidden, view);
         return view;
@@ -182,6 +212,15 @@ export function createJobCbsHost(scope: JobScope, options: JobCbsOptions): CbsHo
         }
         if (changed) {
             cached = { ...db, characters: changed };
+            if (tracker) {
+                Object.defineProperty(cached, "globalChatVariables", {
+                    enumerable: true,
+                    get() {
+                        tracker.globalVarKeys = "all";
+                        return db.globalChatVariables;
+                    },
+                });
+            }
             if (!views) databaseViews.set(characters, (views = new Map()));
             views.set(hidden, cached);
         }
@@ -226,6 +265,8 @@ export function createJobCbsHost(scope: JobScope, options: JobCbsOptions): CbsHo
         return defaultsOf.map.get(key);
     };
     const getChatVar = (key: string, ref?: ChatRef): string => {
+        if (isJobChat(ref)) recordDisplayKey(tracker, "scriptStateKeys", "$" + key);
+        else markDisplayFallback(tracker);
         const char = characterOf(ref);
         if (!char) {
             return "null";
@@ -237,6 +278,8 @@ export function createJobCbsHost(scope: JobScope, options: JobCbsOptions): CbsHo
         return state.toString();
     };
     const getGlobalChatVar = (key: string, ref?: ChatRef): string => {
+        recordDisplayKey(tracker, "globalVarKeys", key);
+        if (!isJobChat(ref)) markDisplayFallback(tracker);
         return resolveGlobalChatVar(key, chatOf(ref)?.GLGlobalVariables, db.globalChatVariables, () => {
             const char = characterOf(ref);
             // The scope forwards the job's preset roots; even a cross-chat ref has only that preset.
@@ -312,8 +355,21 @@ export function createJobCbsHost(scope: JobScope, options: JobCbsOptions): CbsHo
         isMobile: false,
         appVer: serverAppVersion(options.rootDir),
         getTriggerId: () => options.triggerId ?? null,
-        getViewport: () => options.client?.viewport ?? { width: 0, height: 0 },
-        getBrowserLanguage: () => options.client?.browserLanguage ?? "en",
+        getViewport: () => {
+            if (tracker) tracker.readViewport = true;
+            return options.client?.viewport ?? { width: 0, height: 0 };
+        },
+        getBrowserLanguage: () => {
+            if (tracker) tracker.readBrowserLanguage = true;
+            return options.client?.browserLanguage ?? "en";
+        },
+        ...(tracker
+            ? {
+                  noteVolatile: () => {
+                      tracker.volatile = true;
+                  },
+              }
+            : {}),
         findCharacterById,
         limits: options.limits,
     };

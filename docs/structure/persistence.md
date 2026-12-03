@@ -271,8 +271,8 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
   mounting the panel writes no defaults.
 - Checkpoint loads use the `GLGlobalVariables` split defined in `shared/chatCheckpoints.ts`.
 - `Chat.togglePresetId` is outside the summary, metadata merge keys, and the transform key's metadata digest. A saved
-  change still moves the chat revision and thus the transform key. See `importedChatTogglePreset` for link validation on
-  import. Imported toggle values stay as sent.
+  change still moves the chat revision, so transform results that read the transcript or a clock miss. See
+  `importedChatTogglePreset` for link validation on import. Imported toggle values stay as sent.
 - `togglePresets.svelte.ts`: chat operations require `findChat(ref)`; overwrite replaces both maps to drop stale keys.
   Apply projects only defined keys (`toggleValuesForChat`), defaults missing or incompatible values, merges only entries
   whose raw values differ, then links; the two unsent writes coalesce. Never replace the whole map.

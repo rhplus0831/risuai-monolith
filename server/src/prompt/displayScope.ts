@@ -212,6 +212,23 @@ export function createDisplayScopeLoader(
         maxBytes: MAX_TRANSCRIPT_BYTES,
         ...options.transcripts,
     });
+    // Only the current revision is retained; older snapshots pin their own loaded configuration.
+    let globalVariableMemo: { key: string; value: Database["globalChatVariables"] } | undefined;
+    const globalVariables = (
+        epoch: string,
+        revisions: ReadonlyMap<string, string>,
+    ): Database["globalChatVariables"] => {
+        const kind = kinds.get(RESOURCE_KIND.globalChatVariables)!;
+        const revision = revisions.get(`${RESOURCE_KIND.globalChatVariables}/${SINGLETON_RESOURCE_ID}`);
+        const key = JSON.stringify([epoch, revision]);
+        if (globalVariableMemo?.key !== key) {
+            const value = (
+                revision === undefined ? undefined : store.get(kind, SINGLETON_RESOURCE_ID)?.data
+            ) as Database["globalChatVariables"];
+            globalVariableMemo = { key, value };
+        }
+        return globalVariableMemo.value;
+    };
     const characterIdentities = new Map<string, string>();
     const scopedKeyInputs = createDigestMemo<DisplayScopedKeyInputs>(MAX_SCOPED_KEY_INPUTS);
     const memberDigests = createDigestMemo<string>(MAX_MEMBER_DIGESTS);
@@ -509,6 +526,14 @@ export function createDisplayScopeLoader(
             }
         }
 
+        globalVariableMemo = {
+            key: JSON.stringify([
+                read.epoch,
+                revisions.get(`${RESOURCE_KIND.globalChatVariables}/${SINGLETON_RESOURCE_ID}`),
+            ]),
+            value: db.globalChatVariables as Database["globalChatVariables"],
+        };
+
         const scope: JobScope = {
             db: db as unknown as Database,
             characterId: context.characterId,
@@ -541,12 +566,14 @@ export function createDisplayScopeLoader(
         load,
         resolveIdentities,
         cachedKeyInputs,
+        globalVariables,
         clear() {
             configurationCache.clear();
             transcriptCache.clear();
             characterIdentities.clear();
             scopedKeyInputs.clear();
             memberDigests.clear();
+            globalVariableMemo = undefined;
         },
         stats: () => ({ configuration: configurationCache.stats(), transcripts: transcriptCache.stats() }),
     };

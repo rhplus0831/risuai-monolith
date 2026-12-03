@@ -206,13 +206,17 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
      `checkSupported`.
   3. Add the field editor branch.
   4. Add a case to the server runtime (`server/src/prompt/triggers.ts`).
-  5. Update the allowlists (`shared/triggers.ts`) if the effect should run in display or request mode.
+  5. Update the allowlists (`shared/triggers.ts`) if the effect should run in display or request mode. A display effect
+     that reads the chat, a variable outside `getVar`, a clock or a random value marks the run's `DisplayReadTracker`
+     ([transform read guards](server-generation.md#transform-read-guards)).
   6. Add the `triggerDesc` language key in `src/lang/en.ts`.
 - Add a block-type v2 effect: also update `deleteEffect`, `copyEffect`, `getInsertIndent`, `getBlockRange`, and
   `opensBlock`, which `saveEffectEdit` and `affectedBlockEnd` use to generate and bound the closing `v2EndIndent`.
 - Add a Lua API: the server bindings (`server/src/lua/bindings.ts`, with the guard of its provenance), plus the prelude
   wrapper in `server/src/lua/runtime.ts` if it is async or JSON-based. Add a case to
-  `server/src/tests/luaBindings.test.ts` (the name contract).
+  `server/src/tests/luaBindings.test.ts` (the name contract). A display run treats a binding missing from
+  `classifiedDisplayBindings` as reading everything; list it there once its reads are tracked or keyed
+  ([transform read guards](server-generation.md#transform-read-guards)).
 - Change a slash command: check `processMultiCommand` for the composer and `createCommandExecutor` for `v2Command`.
   Update the `/?` help of each executor whose command set changes. For `/trigger`, follow [Command jobs](#command-jobs)
   and the server's nested path in `runSetup.ts`.
