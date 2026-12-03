@@ -675,6 +675,22 @@ describe("createTokenCounter", () => {
             expect(fetchImpl).toHaveBeenCalledTimes(2);
         });
 
+        it("retries Google after a local fallback even with tokenizer caching enabled", async () => {
+            const { tokenizers, calls } = stubTokenizers();
+            const fetchImpl = vi
+                .fn<typeof fetch>()
+                .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
+                .mockResolvedValueOnce(ok(19));
+            const counter = createTokenCounter({ tokenizers, fetchImpl });
+            const selected = google({ useTokenizerCaching: true });
+
+            expect(await counter.count("recovering endpoint", selected)).toBe(2);
+            expect(await counter.count("recovering endpoint", selected)).toBe(19);
+            expect(await counter.count("recovering endpoint", selected)).toBe(19);
+            expect(calls).toEqual([["gemmaSentencePiece", "recovering endpoint"]]);
+            expect(fetchImpl).toHaveBeenCalledTimes(2);
+        });
+
         it("rejects on a network error, as the client did", async () => {
             const { tokenizers } = stubTokenizers();
             const counter = createTokenCounter({

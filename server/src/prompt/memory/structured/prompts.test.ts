@@ -22,6 +22,7 @@ import {
     patchSlots,
     promptThreads,
     assembleAnalysisPrompt,
+    assemblePatchPrompt,
     assembleCompactPrompt,
     assembleBatchCompactPrompt,
     assembleChapterPrompt,
@@ -44,6 +45,44 @@ const analysisInput: AnalysisInput = {
     window: { messages: [], sources: [] },
     speaker: () => "Cara",
 };
+
+it("splits default writer system text at the stable boundaries without changing the joined prompt", () => {
+    const host = { parseChatML: (text: string) => parseChatML(text, (text) => text) };
+    const instructions = "Keep the preset's names.";
+    const analysis = analysisSlots({ ...analysisInput, ownerInstructions: "Owner analysis instructions." });
+    const patch = patchSlots({
+        language: "Korean",
+        ownerInstructions: "Owner patch instructions.",
+        event: memoryRecords(["event"]).events[0],
+        rows: [
+            { ...locationPatchRow, sections: [{ heading: "Gate", body: "Open\n[disputed] Closed", disputed: true }] },
+        ],
+    });
+    const lastStableRule = `- A "(was: ...)" line is code's record of the value a change replaced: never write one into a body, which holds only what is true now.`;
+    const patchBoundary = patch.rules.indexOf(lastStableRule) + lastStableRule.length;
+    expect(patch.rules).toContain(lastStableRule);
+
+    for (const [stage, slots, built, suffix] of [
+        ["analysis", analysis, assembleAnalysisPrompt(host, instructions, analysis), `\n\n${instructions}`],
+        [
+            "patch",
+            patch,
+            assemblePatchPrompt(host, instructions, patch),
+            `${patch.rules.slice(patchBoundary)}\n\nWrite all text but ids in this language: Korean\n\n${instructions}`,
+        ],
+    ] as const) {
+        // The published single-system frame is also a valid custom frame and preserves the former text.
+        const frame = parseCustomFrame(host, defaultPrompts()[stage].frame, stage);
+        if (!frame.ok) throw new Error(frame.error);
+        const former = fillSlots(frame.messages, slots).formated;
+        const messages = built.formated;
+        expect(messages.map(({ role }) => role)).toEqual(["system", "system", "user"]);
+        expect(messages[1].content).toBe(suffix);
+        expect(messages[0].content + messages[1].content).toBe(`${former[0].content}\n\n${instructions}`);
+        expect(messages.slice(2)).toEqual(former.slice(1));
+        expect(messages[0].content.endsWith(stage === "analysis" ? "language: English" : lastStableRule)).toBe(true);
+    }
+});
 
 it("reports each populated slot in the default analysis frame", () => {
     const host = { parseChatML: (text: string) => parseChatML(text, (text) => text) };
@@ -627,11 +666,12 @@ it("expands named slots once after ChatML and CBS parse the frame and instructio
         "Instructions for {{user}}: {{slot::rules}}",
         slots,
     );
-    expect(messages.map(({ role }) => role)).toEqual(["system", "user"]);
-    expect(messages[0].content).toContain("Instructions for Uma: Evidence rules");
+    // The preset's instructions follow the leading system block in a system message of their own.
+    expect(messages.map(({ role }) => role)).toEqual(["system", "system", "user"]);
+    expect(messages[1].content).toContain("Instructions for Uma: Evidence rules");
     expect(messages[0].content).toContain("JSON format");
     expect(messages[0].content).toContain("Write all text but quotes and ids in this language: Korean");
-    expect(messages[1].content).toBe(
+    expect(messages[2].content).toBe(
         `Pages:\nCast names\n\nScene:\nAt the inn\n\nOpen threads:\nOpen promise\n\nBefore these messages:\nEarlier context\n\nMessages to record:\n${literal}`,
     );
 });

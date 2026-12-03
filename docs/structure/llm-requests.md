@@ -298,6 +298,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   Bedrock bodies and every OpenAI Chat send (first request, buffered follow-up, streaming continuation) go through
   `limitCacheControls`, which keeps the earliest marker and the newest ones. A remembered tool replay carries its
   entry's `cachePoint` only on its last message.
+- The Structured Memory writer marks one leading system block of its default analysis and patch prompts, only for listed
+  Claude models whose minimum cacheable length the block reaches
+  ([writer cache markers](structured-memory/writer.md#a-writer-run)).
 - A Claude tool loop whose first request had a marker moves one continuation marker onto the newest `tool_result` each
   round. The Claude adapter keeps one text block per prompt entry and drops blank appended text, so a moving marker
   never regroups the prefix before it.

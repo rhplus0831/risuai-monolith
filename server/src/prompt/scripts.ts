@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isCbsPlainText } from "../../../shared/cbs/evaluator.ts";
 import type { CbsConditions } from "../../../shared/cbs/types.ts";
 import type { character, customscript, groupChat } from "../../../shared/database.ts";
 import { greetingText } from "../../../shared/greetings.ts";
@@ -64,7 +65,7 @@ export type ScriptCache = ReturnType<typeof createScriptCache>;
 
 export type SharedScriptCache = ReturnType<typeof createSharedScriptCache>;
 
-/** Server-wide LRU of callback-free editprocess results, keyed by SHA-256 hex digests. */
+/** Server-wide LRU of pure editprocess results (including plain-text parses), keyed by SHA-256 hex digests. */
 export function createSharedScriptCache({
     maxBytes = 16 * 1024 * 1024,
     maxEntryBytes = 2 * 1024 * 1024,
@@ -236,7 +237,7 @@ async function applyDynamicAssets(
  * (`presetRegex`, the character's, the modules') in a script worker with CBS, `@@repeat_back`, and
  * the effects (`applyEffect`) answered here while the worker waits, then the dynamic-asset step;
  * the result cached in `cache` by the client's key (a non-empty hit returns at once, applying no
- * effect). Callback-free `editprocess` results can also be reused across jobs. A regex worker
+ * effect). Pure `editprocess` results, including plain-text parses, can also be reused across jobs. A regex worker
  * failure is the run's; a fatal host failure inside the worker's run is latched and raised after it.
  */
 export async function runScriptTail(
@@ -298,9 +299,9 @@ export async function runScriptTail(
         let pure = true;
         /** A host answer the engine would swallow: a fatal failure is latched (aborting the run) first. */
         const guarded =
-            <A extends unknown[], R>(fn: (...args: A) => R) =>
+            <A extends unknown[], R>(fn: (...args: A) => R, isPure?: (...args: A) => boolean) =>
             (...args: A): R => {
-                pure = false;
+                if (!isPure?.(...args)) pure = false;
                 try {
                     services.fence(nativeCtx);
                     return fn(...args);
@@ -316,7 +317,8 @@ export async function runScriptTail(
             {
                 signal: nativeCtx.signal,
                 host: {
-                    parse: guarded(parse),
+                    // Plain text still goes through the fence, real parser's CBS budget, and fatal-error latch.
+                    parse: guarded(parse, isCbsPlainText),
                     repeatBack: guarded(() => {
                         if (setup.tracker) setup.tracker.readTranscript = true;
                         // The chat `chatID` indexes, and its owner's greeting.
@@ -364,7 +366,7 @@ export async function runScriptTail(
  * numeric caller's `chatID` before hooks await. It is skipped while any generation owns that message,
  * this job's included (the client's
  * `setMessageText` without a capability is refused there). The job's processors share its regex
- * results and dynamic-asset matches. Callback-free `editprocess` runs also populate the server cache.
+ * results and dynamic-asset matches. Pure `editprocess` runs (including plain-text parses) also populate the server cache.
  *
  * Failures: as `runLuaEdit` and `runScriptTail`. A plugin hook that failed ends the send, as the
  * client's unguarded `invokeHook` does; a hook no longer registered keeps the text, any other refusal

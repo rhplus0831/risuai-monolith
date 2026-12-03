@@ -305,6 +305,10 @@ lookahead starts at stored coverage and does not defer summaries.
 - Embedding provider credentials stay inside the server embedding layer and its `MemoryHost` boundary; module comments
   own redaction and cache-key rules. Never expose credentials in CBS or Lua values, notices, errors, logs, or cache
   rows.
+- A custom embedding endpoint's vector space (`embeddingSpaceKey`) is `endpoint-v2`, a SHA-256 digest of the routing
+  URL's protocol, host, path and query entries in order, so endpoints that differ only in a query value such as
+  `?model=` never share vectors. Userinfo, the fragment and credential-named query entries never enter it. Vectors
+  cached under the former `endpoint-v1` keys are embedded again once.
 
 ### The memory toggle count
 

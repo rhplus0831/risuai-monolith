@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +16,12 @@ import {
     postJson,
 } from "../prompt/embeddings.ts";
 import type { TransformersService } from "../prompt/transformers.ts";
+
+/** The custom-endpoint part of a vector key: a digest of the framed routing URL without credentials. */
+const endpointV2 = (pathname: string) =>
+    `endpoint-v2:${createHash("sha256")
+        .update(JSON.stringify(["http:", "embed.test", pathname, []]))
+        .digest("hex")}`;
 
 // The server embeddings (`server/src/prompt/embeddings.ts`) over a fake `fetch`, a fake model
 // process, and a real vector cache in a temporary file. The providers: the custom URL (`/embeddings`
@@ -219,7 +226,7 @@ describe("HypaProcesser over the providers", () => {
         expect(calls[0].body).toEqual({ input: ["near", "far"], model: "emb-model" });
         expect(first.vectors.map((v) => v.content)).toEqual(["near", "far"]);
         // The key carries the custom model and the requested endpoint, never the API key.
-        expect(shared.get("near|custom-emb-model|endpoint-v1:http://embed.test/v1/embeddings")).toEqual(vector("near"));
+        expect(shared.get(`near|custom-emb-model|${endpointV2("/v1/embeddings")}`)).toEqual(vector("near"));
         expect(shared.get("near|custom")).toBeNull();
         expect(shared.stats().rows).toBe(2);
         // The query is sent as a string, and the ranking follows the dot product.
@@ -304,7 +311,7 @@ describe("HypaProcesser over the providers", () => {
         // No key, no model: neither is sent; the key suffix is absent.
         expect(calls[0].headers).toEqual({ "Content-Type": "application/json" });
         expect(calls[0].body).toEqual({ input: ["t"] });
-        expect(e.cache.get("t|custom|endpoint-v1:http://embed.test/x/embeddings")).toEqual(vector("t"));
+        expect(e.cache.get(`t|custom|${endpointV2("/x/embeddings")}`)).toEqual(vector("t"));
         const empty = env({ fetch: fakeFetch({ calls }), db: { hypaCustomSettings: { url: "", key: "", model: "" } } });
         await expect(new HypaProcesser(empty).addText(["t2"])).rejects.toThrow(
             "Custom model requires a Custom Server URL",
@@ -437,6 +444,63 @@ describe("HypaProcesser over the providers", () => {
 });
 
 describe("custom embedding spaces and cache admission", () => {
+    it("isolates routing query values while sharing userinfo and credential-query changes without exposing secrets", async () => {
+        const calls: Call[] = [];
+        const shared = cache();
+        const gets = vi.spyOn(shared, "get");
+        const sets = vi.spyOn(shared, "set");
+        const fetchImpl = fakeFetch({
+            calls,
+            answer: (call) => ({
+                body: {
+                    data: call.body.input.map(() => ({
+                        embedding: call.url.includes("model=A") ? [1, 0] : [0, 1],
+                    })),
+                },
+            }),
+        });
+        const read = async (url: string) => {
+            const job = env({
+                cache: shared,
+                fetch: fetchImpl,
+                db: {
+                    hypaCustomSettings: { url, key: "header-secret", model: "same-model" },
+                },
+            });
+            const queries = await new HypaProcesser(job).getCachedQueries(["question"]);
+            const documents = new HypaProcessorV2(job);
+            await documents.addTexts([{ id: "doc", content: "document" }]);
+            return { queries, documents: [...documents.vectors.values()].map(({ embedding }) => embedding) };
+        };
+        const endpoint = "http://embed.test/v1/embeddings";
+        expect(await read(`${endpoint}?model=A`)).toEqual({ queries: [[1, 0]], documents: [[1, 0]] });
+        expect(await read(`${endpoint}?model=B`)).toEqual({ queries: [[0, 1]], documents: [[0, 1]] });
+        expect(calls).toHaveLength(4);
+
+        // Credential names match case-insensitively. They come before `model` because the configured URL gets
+        // `/embeddings` appended to its raw text, which would otherwise land in the last query value.
+        const credentials = ["KEY", "Api_Key", "Token", "SESSION_ID"].map((name, index) => [
+            name,
+            `query-secret-${index}`,
+        ]);
+        const rotated = new URL(endpoint);
+        rotated.username = "user-secret";
+        rotated.password = "password-secret";
+        for (const [name, secret] of credentials) rotated.searchParams.append(name, secret);
+        rotated.searchParams.append("model", "A");
+        expect(await read(rotated.href)).toEqual({ queries: [[1, 0]], documents: [[1, 0]] });
+        expect(calls).toHaveLength(4);
+        const keys = [...gets.mock.calls, ...sets.mock.calls].map(([key]) => key).join("\n");
+        for (const secret of [
+            "header-secret",
+            "user-secret",
+            "password-secret",
+            ...credentials.map(([, value]) => value),
+        ]) {
+            expect(keys).not.toContain(secret);
+        }
+    });
+
     it("refreshes documents after a custom endpoint switch and reuses the original space and key rotations", async () => {
         const calls: Call[] = [];
         const shared = cache();
@@ -1033,9 +1097,7 @@ describe("HypaProcessorV2", () => {
             embedding: vector("text 3"),
             metadata: { group: "g" },
         });
-        expect(shared.get("text 3|custom-emb-model|endpoint-v1:http://embed.test/v1/embeddings")).toEqual(
-            vector("text 3"),
-        );
+        expect(shared.get(`text 3|custom-emb-model|${endpointV2("/v1/embeddings")}`)).toEqual(vector("text 3"));
         // A hit of another processor: the cached object with the new metadata, and no `id` of its own.
         const warm = new HypaProcessorV2<Meta>(e);
         await warm.addTexts([{ id: "other", content: "text 3", metadata: { group: "h" } }]);

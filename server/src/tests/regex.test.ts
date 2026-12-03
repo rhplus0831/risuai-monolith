@@ -372,6 +372,19 @@ describe("@@repeat_back", () => {
     });
 });
 
+it("separates concatenation collisions and skipped versus expanded-empty sources in job cache keys", () => {
+    const parse = (text: string) => text.replaceAll("{{blank}}", "");
+    const key = (source: customscript, index: number) =>
+        regexScriptCacheKey([source], "old", "editoutput", index, "c/chat", parse);
+    expect(key(script({ in: "old", out: "z1" }), 2)).not.toBe(key(script({ in: "old", out: "z" }), 12));
+
+    const skipped = script({ in: "", out: "new", flag: "u<cbs>", ableFlag: true });
+    const expanded = { ...skipped, in: "{{blank}}" };
+    expect(run("old", [skipped], { parse }).data).toBe("old");
+    expect(run("old", [expanded], { parse }).data).toBe("newold");
+    expect(key(skipped, 0)).not.toBe(key(expanded, 0));
+});
+
 describe("the cache helpers", () => {
     it("keys a run by its text, mode, chat, and the scripts of the mode with <cbs> patterns expanded", () => {
         const scripts = [
@@ -380,11 +393,11 @@ describe("the cache helpers", () => {
         ];
         const parse = (text: string) => text.replaceAll("{{char}}", "Risu");
         const key = regexScriptCacheKey(scripts, "text", "editoutput", 0, "c/chat", parse);
-        expect(key).toBe("text|||editoutput|||c/chat|||Risu|||x0|||g<cbs>|||1");
+        expect(key).toBe(JSON.stringify(["text", "editoutput", "c/chat", 0, [["Risu", "x", "g<cbs>", 1, false]]]));
         expect(regexScriptCacheKey(scripts, "text", "editoutput", 0, "c/other", parse)).not.toBe(key);
         expect(regexScriptCacheKey(scripts, "text", "editoutput", 1, "c/chat", parse)).not.toBe(key);
         expect(regexScriptCacheKey(scripts, "text", "editinput", 0, "c/chat", parse)).toBe(
-            "text|||editinput|||c/chat|||{{char}}|||y0||||||0",
+            JSON.stringify(["text", "editinput", "c/chat", 0, [["{{char}}", "y", "", 0, false]]]),
         );
     });
 
@@ -395,7 +408,9 @@ describe("the cache helpers", () => {
         const key = regexScriptCacheKey(scripts, "text", "editoutput", 0, "c/chat", parse);
 
         expect(parse).not.toHaveBeenCalled();
-        expect(key).toBe("text|||editoutput|||c/chat|||{{setvar::x::1}}|||x0|||g<cbs>|||0");
+        expect(key).toBe(
+            JSON.stringify(["text", "editoutput", "c/chat", 0, [["{{setvar::x::1}}", "x", "g<cbs>", 0, false]]]),
+        );
     });
 
     it("expands a combined CBS flag in the cache key only when flags are enabled", () => {
@@ -411,9 +426,9 @@ describe("the cache helpers", () => {
                 (text) => text.replaceAll(pattern, name),
             );
 
-        expect(key(true, "Risu")).toContain("|||Risu|||");
+        expect(key(true, "Risu")).toContain('[["Risu",');
         expect(key(true, "Mira")).not.toBe(key(true, "Risu"));
-        expect(key(false, "Risu")).toContain(`|||${pattern}|||`);
+        expect(key(false, "Risu")).toContain(`[[${JSON.stringify(pattern)},`);
         expect(key(false, "Mira")).toBe(key(false, "Risu"));
     });
 
@@ -423,7 +438,7 @@ describe("the cache helpers", () => {
         const data = "Risu met Risu";
 
         expect(run(data, scripts, { parse }).data).toBe("[Risu] met [Risu]");
-        expect(regexScriptCacheKey(scripts, data, "editoutput", 0, "c/chat", parse)).toContain("|||Risu|||");
+        expect(regexScriptCacheKey(scripts, data, "editoutput", 0, "c/chat", parse)).toContain('[["Risu",');
     });
 
     it("keeps the most recent entries up to its limit and resets", () => {

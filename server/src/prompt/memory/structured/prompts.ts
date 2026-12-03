@@ -218,6 +218,9 @@ type PatchRuleCondition =
     | "delta"
     | "takenBack";
 
+/** Last rule of the default patch's stable leading system block. */
+const PATCH_STABLE_END = `- A "(was: ...)" line is code's record of the value a change replaced: never write one into a body, which holds only what is true now.`;
+
 /** The full rules and each call's selection share this order and wording. */
 function renderPatchRules(keep: (condition: PatchRuleCondition) => boolean): string {
     return [
@@ -256,7 +259,7 @@ function renderPatchRules(keep: (condition: PatchRuleCondition) => boolean): str
             `- inventory holds what the character carries or owns, one short line each; remove what is lost, spent, or given away. Keep a notable item's ownership as one line here while its detailed properties, history, and state live on its own item page.`,
         keep("openContinuity") &&
             `- openContinuity holds unresolved details later scenes must stay consistent with (a debt, a promise, a thing left behind), one short line each; remove one once it is resolved.`,
-        `- A "(was: ...)" line is code's record of the value a change replaced: never write one into a body, which holds only what is true now.`,
+        PATCH_STABLE_END,
         keep("disputed") &&
             `- A section marked disputed holds two values, the second on a "[disputed]" line, because an earlier event contradicted the first without settling it. When the event shows which is true, upsert the section with that one value and no "[disputed]" line; otherwise leave the section as it is.`,
         keep("userCorrected") &&
@@ -678,7 +681,12 @@ export function threadReviewSlots({
 }
 
 export type SlotOccurrence = { name: string; text: string };
-export type FilledPrompt = { formated: OpenAIChat[]; slotOccurrences: SlotOccurrence[] };
+export type FilledPrompt = {
+    formated: OpenAIChat[];
+    slotOccurrences: SlotOccurrence[];
+    /** Only a default builder in this run can identify the first system block as a cache candidate. Never stored. */
+    cacheableSystemPrefix?: true;
+};
 
 /** Fill the parsed messages in one pass and keep each nonempty slot insertion. */
 export function fillSlots(messages: readonly OpenAIChat[], slots: Record<string, string>): FilledPrompt {
@@ -703,6 +711,43 @@ function assemblePrompt<Slots extends Record<string, string>>(
 ): FilledPrompt {
     // Each frame starts with a ChatML marker, so it always parses.
     return fillSlots(host.parseChatML(frame)!, slots);
+}
+
+/**
+ * Split only a default writer frame, after parsing once so preset CBS keeps its original context.
+ * The boundary is located in the template, before slot values can quote it. Patch rules split inside
+ * their slot; the full rules insertion and all data-slot occurrences stay intact for usage accounting.
+ * A + B (no added separator) equals the old single system message: B retains the original newlines.
+ * Public default-prompts frames keep only public slots and remain valid custom frames, without this boundary.
+ */
+function assembleWriterPrompt(
+    host: Pick<MemoryHost, "parseChatML">,
+    frame: string,
+    slots: AnalysisSlots | PatchSlots,
+    boundarySlot: "language" | "rules",
+    slotPrefix = slots[boundarySlot],
+): FilledPrompt {
+    const messages = host.parseChatML(frame)!;
+    const prompt = fillSlots(messages, slots);
+    const first = messages[0];
+    const token = `{{slot::${boundarySlot}}}`;
+    const index = first?.content.indexOf(token) ?? -1;
+    if (first?.role !== "system" || index === -1) return prompt;
+    const prefix = fillSlots([{ ...first, content: first.content.slice(0, index + token.length) }], {
+        ...slots,
+        [boundarySlot]: slotPrefix,
+    }).formated[0].content;
+    const system = prompt.formated[0];
+    const suffix = system.content.slice(prefix.length);
+    return {
+        ...prompt,
+        formated: [
+            { ...system, content: prefix },
+            ...(suffix === "" ? [] : [{ ...system, content: suffix }]),
+            ...prompt.formated.slice(1),
+        ],
+        cacheableSystemPrefix: true,
+    };
 }
 
 /** A preset's own frame, parsed and checked, or why it cannot be a call's prompt. */
@@ -765,22 +810,30 @@ export function defaultPrompts(): StructuredMemoryDefaultPromptsAnswer {
     };
 }
 
-/** The analysis call's messages. */
+/** The default analysis call, with preset instructions after the leading system block. */
 export function assembleAnalysisPrompt(
     host: Pick<MemoryHost, "parseChatML">,
     instructions: string,
     slots: AnalysisSlots,
 ): FilledPrompt {
-    return assemblePrompt(host, analysisFrame(instructions), slots);
+    return assembleWriterPrompt(host, analysisFrame(instructions), slots, "language");
 }
 
-/** The patch call's messages. */
+/** The default patch call, with target-varying rule suffixes after the leading system block. */
 export function assemblePatchPrompt(
     host: Pick<MemoryHost, "parseChatML">,
     instructions: string,
     slots: PatchSlots,
 ): FilledPrompt {
-    return assemblePrompt(host, patchFrame(instructions), slots);
+    const end = slots.rules.indexOf(PATCH_STABLE_END);
+    if (end === -1) return assemblePrompt(host, patchFrame(instructions), slots);
+    return assembleWriterPrompt(
+        host,
+        patchFrame(instructions),
+        slots,
+        "rules",
+        slots.rules.slice(0, end + PATCH_STABLE_END.length),
+    );
 }
 
 /** The compaction call's messages. */

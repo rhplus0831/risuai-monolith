@@ -8,7 +8,7 @@ import type { TokenizerFamily, Tokenizers } from "./tokenizers/index.ts";
 /**
  * The server's token counter for jobs and tab-supplied scopes (`/api/tokens/count` and LLM requests).
  * The routing is the shared `selectTokenizer`, the families are the server's tokenizers, and with
- * `useTokenizerCaching` the encoded ids stay in an LRU of 1,500, keyed by the captured scope including
+ * `useTokenizerCaching` the local encoded ids stay in an LRU of 1,500, keyed by the captured scope including
  * the model's `internalID`. A local family's counts also go to the persistent count cache
  * (`server/src/data/tokenCountCache.ts`, when the counter has one) whatever the setting says, keyed by
  * `tokenCountKey`; Google counts do not. Browser ids are a frozen reference captured from the former
@@ -109,8 +109,8 @@ function tokenizerForScope(scope: TokenCountScope) {
  * A counter over the shared tokenizer choice. Concurrent Google counts of the same text and model share one call:
  * a caller's abort cancels it only after its last waiter leaves, while its own 30 s timeout, which starts when the
  * call is sent (not while it waits in the queue), fails every waiter. At most `GOOGLE_COUNT_MAX_CONCURRENT` calls are
- * outstanding. A non-200 Google answer counts
- * with `gemmaSentencePiece`.
+ * outstanding. Google bypasses the generic encode cache and caches only validated HTTP-200 counts in its own LRU.
+ * A non-200 Google answer counts with `gemmaSentencePiece` without caching, so the next call can retry remotely.
  */
 export function createTokenCounter(options: {
     tokenizers: Tokenizers;
@@ -268,17 +268,18 @@ export function createTokenCounter(options: {
 
     async function encode(text: string, scope: TokenCountScope, signal?: AbortSignal): Promise<Encoded> {
         signal?.throwIfAborted();
+        const choice = tokenizerForScope(scope);
+        const cacheLocal = scope.useTokenizerCaching && choice.kind !== "googleCloud";
         let cacheKey = "";
-        if (scope.useTokenizerCaching) {
+        if (cacheLocal) {
             // The shared identity includes the model's `internalID`: two scopes may resolve one `aiModel`
-            // to different models, and Google counts by `internalID`.
+            // to different models.
             cacheKey = JSON.stringify([text, tokenizerIdentityKey(scope)]);
             const cached = encodeCache.get(cacheKey);
             if (cached !== undefined) {
                 return cached;
             }
         }
-        const choice = tokenizerForScope(scope);
         let result: Encoded;
         switch (choice.kind) {
             case "googleCloud":
@@ -291,7 +292,7 @@ export function createTokenCounter(options: {
                 break;
         }
         signal?.throwIfAborted();
-        if (scope.useTokenizerCaching) {
+        if (cacheLocal) {
             encodeCache.set(cacheKey, result);
         }
         return result;

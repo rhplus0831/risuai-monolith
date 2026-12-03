@@ -80,6 +80,18 @@ function fixture(scripts: customscript[]) {
 }
 
 describe("shared editprocess results", () => {
+    it("stores a changed plain-text parse result and reuses it in a later job", async () => {
+        const f = fixture([script({ out: "rewritten" })]);
+
+        expect(await f.send("old")).toBe("rewritten");
+        expect(f.parse.mock.calls.map(([text]) => text)).toContain("rewritten");
+        expect(f.effect).not.toHaveBeenCalled();
+        // send creates a fresh job-local cache each time; only the shared cache survives.
+        expect(await f.send("old")).toBe("rewritten");
+        expect(f.runScripts).toHaveBeenCalledTimes(1);
+        expect(f.sharedCache.stats()).toMatchObject({ entries: 1, hits: 1, misses: 1 });
+    });
+
     it.each(["rewritten", ""])("reuses the worker's callback-free result %j across jobs", async (data) => {
         const f = fixture([script({ out: data })]);
         f.runScripts.mockResolvedValueOnce({ data });

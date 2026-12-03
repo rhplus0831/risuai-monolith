@@ -201,8 +201,10 @@ describe("the server ports against the browser fixture", () => {
     });
 
     // Server contextual documents carry a key version and the chunk's position in its group.
-    // Server custom-model keys also identify the configured endpoint.
-    const customSpace = "custom-em|endpoint-v1:http://embed.test/v1/embeddings";
+    // Server custom-model keys also identify the configured endpoint, as a digest of its routing URL.
+    const customSpace = `custom-em|endpoint-v2:${createHash("sha256")
+        .update(JSON.stringify(["http:", "embed.test", "/v1/embeddings", []]))
+        .digest("hex")}`;
     const serverCustomKey = (key: string) => key.replace(/\|custom-em$/, `|${customSpace}`);
     // The server keeps query vectors under separate keys. Use the frozen provider inputs to pin the
     // queried text and the embedding space without copying opaque checksums into every scenario.

@@ -5,6 +5,8 @@ import type { ChatGroup, ChatOp } from "../../../../../shared/chats.ts";
 import type { Chat, Message, character, groupChat } from "../../../../../shared/database.ts";
 import { selectedHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
 import type { MemoryChatRef, MemoryTokenPolicy } from "../../../../../shared/jobs.ts";
+import { LLMFormat } from "../../../../../shared/llm.ts";
+import { BASE_LLM_MODELS } from "../../../../../shared/llm/models.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import { MAX_READ_RESPONSE_BYTES } from "../../../../../shared/resources.ts";
 import {
@@ -227,12 +229,61 @@ type WriterStore = { memory: WriterMemory } & Pick<ResourceStore, "chatMeta" | "
 
 type PendingEvent = MemoryEvent & { pendingPatch: NonNullable<MemoryEvent["pendingPatch"]> };
 type WriterStage = "analysis" | "patch" | "compact";
-type WriterPrompt = Pick<FilledPrompt, "formated"> & Partial<Pick<FilledPrompt, "slotOccurrences">>;
+type WriterPrompt = Pick<FilledPrompt, "formated" | "cacheableSystemPrefix"> &
+    Partial<Pick<FilledPrompt, "slotOccurrences">>;
+
+// Anthropic prompt-caching minimums. Unmapped models are omitted on purpose; host.tokenize is a
+// best-effort estimate using the main model's tokenizer, not a certification of the stage model's count.
+const WRITER_CACHE_FLOORS = new Map<string, number>([
+    ["claude-opus-4-6", 4096],
+    ["claude-opus-4-5-20251101", 4096],
+    ["claude-haiku-4-5-20251001", 4096],
+    ["claude-3-5-haiku-latest", 2048],
+    ["claude-3-5-haiku-20241022", 2048],
+    ["claude-3-haiku-20240307", 2048],
+    ["claude-sonnet-4-6", 1024],
+    ["claude-sonnet-4-5-20250929", 1024],
+    ["claude-sonnet-4-20250514", 1024],
+    ["claude-3-7-sonnet-latest", 1024],
+    ["claude-3-7-sonnet-20250219", 1024],
+    ["claude-opus-4-1-20250805", 1024],
+    ["claude-opus-4-20250514", 1024],
+]);
+
+/** Mark a request copy only; stored/replayed input and the prompt counted for usage stay unmarked. */
+async function writerRequestMessages(
+    host: Pick<MemoryHost, "tokenize">,
+    prompt: WriterPrompt,
+    stage: WriterStage,
+    resolved: ReturnType<typeof resolveScopeMemoryModel>,
+): Promise<OpenAIChat[]> {
+    const { formated } = prompt;
+    if (stage === "compact" || !prompt.cacheableSystemPrefix || resolved.kind !== "resolved") return formated;
+    const { modelInfo, aiModel } = resolved;
+    if (modelInfo.format !== LLMFormat.Anthropic) return formated;
+    // Resolution clones catalogue entries. Match their catalogue id as well as wire identity: custom
+    // Anthropic descriptors can borrow a built-in internalID without being that catalogue model.
+    const catalog = BASE_LLM_MODELS.find((model) => model.id === aiModel);
+    if (
+        !catalog ||
+        modelInfo.id !== catalog.id ||
+        modelInfo.internalID !== catalog.internalID ||
+        modelInfo.provider !== catalog.provider ||
+        modelInfo.format !== catalog.format
+    )
+        return formated;
+    const floor = WRITER_CACHE_FLOORS.get(catalog.id);
+    const first = formated[0];
+    if (floor === undefined || first?.role !== "system" || !((await host.tokenize(first.content)) >= floor))
+        return formated;
+    return formated.map((message, index) => (index === 0 ? { ...message, cachePoint: true } : { ...message }));
+}
 
 /** A run whose snapshot is stored: what the call and the later commits work from. */
 type OpenedRun = {
     run: MemoryRun;
     formated: OpenAIChat[];
+    cacheableSystemPrefix?: true;
     analysisInput: StageInput;
     revision: string;
     quoteTags: ReadonlyMap<string, string>;
@@ -831,6 +882,7 @@ async function openRun(
             return {
                 run,
                 formated,
+                cacheableSystemPrefix: built.cacheableSystemPrefix,
                 analysisInput: analysisUsage,
                 revision: answer.revision,
                 quoteTags: tags.values,
@@ -1241,10 +1293,11 @@ export function createStructuredWriter(
             let outputTokens = 0;
             let status: MemoryStageUsage["status"] = "failed";
             try {
+                const formated = await writerRequestMessages(host, prompt, stage, resolved);
                 const response =
                     stage === "analysis"
-                        ? await host.request(prompt.formated)
-                        : await host.request(prompt.formated, { profileId: stageProfiles[stage] });
+                        ? await host.request(formated)
+                        : await host.request(formated, { profileId: stageProfiles[stage] });
                 model = response.model ?? model;
                 if (response.model != null) run = { ...run, model: response.model, modelName };
                 if (response.type === "fail") {
@@ -1616,11 +1669,20 @@ export async function flushPendingPatches(
     ): Promise<{ text: string } | { reason: string; error: string }> => {
         const usage = stage === "patch" ? patchUsage : compactUsage;
         const profileId = stageProfiles[stage];
+        const resolved = resolveScopeMemoryModel(arg.scope, profileId);
+        // requestMemoryStage counts the original prompt, then this request-only host marks its copy.
         const response = await requestMemoryStage(
-            arg,
+            {
+                ...arg,
+                host: {
+                    ...host,
+                    request: async (_messages, options) =>
+                        host.request(await writerRequestMessages(host, prompt, stage, resolved), options),
+                },
+            },
             prompt,
             usage,
-            resolveScopeMemoryModel(arg.scope, profileId),
+            resolved,
             profileId,
             now,
         );

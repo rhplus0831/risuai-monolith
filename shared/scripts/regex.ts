@@ -301,8 +301,9 @@ export function runRegexScripts(
 }
 
 /**
- * The cache key of a run: the text, the mode, the chat (`chatKey`), and every script of the mode
+ * The tuple-framed cache key of a run: the text, mode, chat (`chatKey`), message index, and every script of the mode
  * (an enabled `cbs` action expands the input through `parse` for the same chat the scripts run for).
+ * A literally empty source is skipped by execution, unlike a CBS source that expands to an empty regex.
  * `onPattern` shares each effective pattern in declaration order with callers building another key.
  */
 export function regexScriptCacheKey(
@@ -314,7 +315,7 @@ export function regexScriptCacheKey(
     parse: (text: string) => string,
     onPattern?: (pattern: string) => void,
 ): string {
-    let hash = data + "|||" + mode + "|||" + chatKey + "|||";
+    const entries: [string, string, string, number, boolean][] = [];
     for (const script of scripts) {
         if (script.type !== mode) {
             continue;
@@ -323,9 +324,9 @@ export function regexScriptCacheKey(
             script.ableFlag && script.flag?.includes("<") && parseFlagActions(script.flag).actions.includes("cbs");
         const pattern = expandPattern ? parse(script.in) : script.in;
         onPattern?.(pattern);
-        hash += `${pattern}|||${script.out}${chatID}|||${script.flag ?? ""}|||${script.ableFlag ? 1 : 0}`;
+        entries.push([pattern, script.out, script.flag ?? "", script.ableFlag ? 1 : 0, script.in === ""]);
     }
-    return hash;
+    return JSON.stringify([data, mode, chatKey, chatID, entries]);
 }
 
 /** A run's final output by its key: the most recent 1,000. */

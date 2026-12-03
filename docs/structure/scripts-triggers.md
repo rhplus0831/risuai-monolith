@@ -122,8 +122,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   display and request setters write to temporary variables (`createTriggerRuntime`).
 - `runScriptTail` filters preset, character, then module scripts by mode. With no scripts of that mode it skips the
   worker and still runs the dynamic-asset stage. The final-text and dynamic-asset caches belong to one send job or
-  transform target. Callback-free `editprocess` worker results also enter the server-wide `createSharedScriptCache`
-  ([process memory](server-generation.md#process-memory)). See `runScriptTail` for cache hits and effect replay.
+  transform target. Pure `editprocess` worker results also enter the server-wide `createSharedScriptCache`
+  ([process memory](server-generation.md#process-memory)). See `runScriptTail` for purity, cache hits and effect replay.
+- An `editprocess` run stays pure while its only host calls are `parse` on CBS-free text (`isCbsPlainText`), which still
+  runs the fence and the CBS budget; a CBS parse, `@@repeat_back` or an effect makes it impure for good.
 - Each script worker keeps the 512 most recently used compiled expressions of `runRegexScripts` by final flag and
   pattern. A script holds its expression until its use ends; a nested run asking for the same one meanwhile compiles a
   fresh, uncached copy, and every use starts at `lastIndex` 0. It showed no end-to-end gain on a 30-message miss
@@ -162,7 +164,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   imports parse a detached list and apply only while the captured owner/list remains current.
 - `regexScriptCacheKey` shares `parseFlagActions` with execution. It expands the input pattern when `ableFlag` is on and
   an action is `cbs`, including comma-separated blocks such as `<cbs,no_end_nl>`. Its `onPattern` passes the same
-  expanded patterns to the shared `editprocess` cache key (`sharedScriptKey` in `server/src/prompt/scripts.ts`).
+  expanded patterns to the shared `editprocess` cache key (`sharedScriptKey` in `server/src/prompt/scripts.ts`). The
+  job-local key is one JSON tuple (text, mode, chat, message index, and per script its pattern, replacement, flag,
+  enabled flag and literally-empty source), so no field can run into the next.
 - The job's `MAX_TRIGGER_EFFECTS` limit of 100,000 applies across nested runs and ends privileged recursion. The effect
   loop in `createTriggerRuntime` fences cancellation and yields after 50 ms so aborts and pending I/O can run.
 - Lua chat getters expose the stored message id as both `id` and `chatId`. Live and working-copy `setFullChat` use

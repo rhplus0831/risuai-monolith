@@ -1,11 +1,16 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenAIChat } from "../../../shared/openai.ts";
+import { LLMFormat, LLMTokenizer } from "../../../shared/llm.ts";
 import {
     MEMORY_SECTION_BUDGETS,
     normalizeStructuredMemorySettings,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
+    type StructuredMemorySettings,
 } from "../../../shared/structuredMemory.ts";
+import { createStructuredWriter, flushPendingPatches } from "../prompt/memory/structured/writer.ts";
+import { defaultPrompts } from "../prompt/memory/structured/prompts.ts";
+import type { MemoryHost } from "../prompt/memory/host.ts";
 import { MAX_READ_RESPONSE_BYTES } from "../../../shared/resources.ts";
 import { writerGreeting } from "../prompt/memory/structured/window.ts";
 import { readMemoryRecords } from "../prompt/memory/structured/step.ts";
@@ -27,6 +32,7 @@ import {
     cleanups,
     harness,
     type Harness,
+    type WriterCall,
     handOff,
     structuredHarness,
     writerInput,
@@ -46,6 +52,176 @@ import {
 } from "./memoryTasksHarness.ts";
 
 // Structured Memory prompts, failed-run replay, analysis reuse, retention, and vector warming.
+
+describe("writer request cache markers", () => {
+    function fixture(analysisModel: string, patchModel: string, tokens: number, fineTuning = false) {
+        const frames = defaultPrompts();
+        const settings: Partial<StructuredMemorySettings> = {
+            instructions: "Keep the names.",
+            stageProfiles: { patch: "cache-patch", compact: "cache-patch", chapter: "", review: "" },
+            fineTuning,
+            analysisPrompt: frames.analysis.frame,
+            patchPrompt: frames.patch.frame,
+        };
+        const t = structuredHarness({ hypaSettings: { structured: settings } });
+        t.replace("modelProfiles", (profiles) => [
+            ...profiles,
+            ...[
+                ["cache-analysis", analysisModel],
+                ["cache-patch", patchModel],
+            ].map(([id, modelId]) => ({ ...profiles[0], id, modelId })),
+        ]);
+        t.replace("customModels", () => [
+            {
+                id: "xcustom:::cache-test",
+                internalId: "claude-sonnet-4-6",
+                name: "Custom Anthropic",
+                url: "https://mock.test/messages",
+                format: LLMFormat.Anthropic,
+                tokenizer: LLMTokenizer.Claude,
+                flags: [],
+                params: "",
+            },
+        ]);
+        t.write("k1", [{ op: "meta", set: { memoryProfileId: "cache-analysis" } }]);
+        writeMemory(t.store, "c", "k1", { pages: memoryRecords(["harbor"], "Harbor").pages });
+        const scope = t.jobScope("k1");
+        const input = writerInput(t, "m3");
+        const signal = new AbortController().signal;
+        const built = createMemoryTaskHost({ scope, input, deps: t.hostDeps, signal, fence: () => {} });
+        // The model's answer may name page candidates, which the draft type leaves out.
+        const draft = {
+            ...analysis(),
+            pageCandidates: [{ targetId: "harbor", reason: "Gate opens", confidence: 1 }],
+        };
+        const request = vi.fn<MemoryHost["request"]>(async (_messages, options) =>
+            options?.profileId
+                ? { type: "fail", result: "Patch unavailable" }
+                : { type: "success", result: JSON.stringify(draft) },
+        );
+        const host: MemoryHost = {
+            ...built.host,
+            // The full system text exceeds every floor even when its first block is below it.
+            tokenize: async (text) => (text.includes("Keep the names.") ? 8192 : tokens),
+            request,
+        };
+        const messages = t.chat("k1")!.message.slice(0, 2);
+        const arg: WriterCall = {
+            scope,
+            input,
+            host,
+            tokenizer: built.tokenizer,
+            manual: false,
+            trigger: "auto",
+            window: {
+                messages,
+                sources: messages.map((message, index) => ({
+                    messageId: message.chatId!,
+                    index,
+                    hash: messageSourceHash(message),
+                })),
+            },
+            commit: (baseRevision, changes) => ({
+                outcome: "committed",
+                revision: t.store.memory.write("c", "k1", { epoch: input.epoch, baseRevision }, changes),
+            }),
+        };
+        return { t, arg, request, draft, run: () => createStructuredWriter(t.store, { now: () => t.clock.now })(arg) };
+    }
+    const markers = (messages: OpenAIChat[]) =>
+        messages.flatMap((message, index) => (message.cachePoint === true ? [index] : []));
+
+    it("marks eligible analysis, patch and flush blocks at the model floor without marking stored input, replay or compaction", async () => {
+        // One model per floor tier; the sub-floor cases below pin each tier's boundary.
+        const floors: [string, number][] = [
+            ["claude-opus-4-6", 4096],
+            ["claude-3-5-haiku-latest", 2048],
+            ["claude-sonnet-4-6", 1024],
+        ];
+        for (const [model, floor] of floors) {
+            const f = fixture(model, model, floor);
+            expect(await f.run(), model).toMatchObject({ outcome: "failed", error: "Patch unavailable" });
+            expect(f.request.mock.calls).toHaveLength(2);
+            for (const [messages] of f.request.mock.calls) {
+                expect(markers(messages), model).toEqual([0]);
+                expect(messages[0].role).toBe("system");
+            }
+            const stored = runRecord(f.t);
+            for (const text of [stored.input, stored.patchInput]) {
+                expect(text).toBeTypeOf("string");
+                for (const message of JSON.parse(text!)) expect(message).not.toHaveProperty("cachePoint");
+            }
+        }
+
+        const f = fixture("claude-sonnet-4-6", "claude-opus-4-6", 4096);
+        f.request.mockResolvedValueOnce({ type: "fail", result: "Analysis unavailable" });
+        expect(await f.run()).toMatchObject({ outcome: "failed", error: "Analysis unavailable" });
+        expect(markers(f.request.mock.calls[0][0])).toEqual([0]);
+        const stored = runRecord(f.t).input!;
+        expect(markers(JSON.parse(stored))).toEqual([]);
+
+        f.request
+            .mockResolvedValueOnce({ type: "success", result: JSON.stringify(f.draft) })
+            .mockResolvedValueOnce({
+                type: "success",
+                result: JSON.stringify({
+                    patches: [
+                        {
+                            pageId: "harbor",
+                            heading: "Gate",
+                            op: "upsert",
+                            body: "x".repeat(MEMORY_SECTION_BUDGETS.location + 100),
+                        },
+                    ],
+                }),
+            })
+            .mockResolvedValueOnce({ type: "success", result: JSON.stringify({ body: "The gate opened." }) });
+        expect(await f.run()).toMatchObject({ outcome: "recorded" });
+        expect(f.request.mock.calls).toHaveLength(4);
+        expect(f.request.mock.calls[1][0]).toEqual(JSON.parse(stored));
+        expect(f.request.mock.calls.map(([messages]) => markers(messages))).toEqual([[0], [], [0], []]);
+        expect(pageRecords(f.t)[0].sections[0].body).toBe("The gate opened.");
+
+        const pending = {
+            ...event("pending", f.arg.window.sources),
+            pendingPatch: { targets: [{ pageId: "harbor", reason: "New gate facts" }] },
+        };
+        writeMemory(f.t.store, "c", "k1", { events: [pending] });
+        f.request.mockResolvedValueOnce({ type: "success", result: JSON.stringify({ patches: [] }) });
+        expect(
+            await flushPendingPatches(
+                f.t.store,
+                { ...f.arg, trigger: "manual", signal: f.arg.host.signal, tokenPolicy: f.arg.input.tokenPolicy },
+                { now: () => f.t.clock.now },
+            ),
+        ).toMatchObject({ outcome: "flushed" });
+        expect(f.request.mock.calls).toHaveLength(5);
+        expect(markers(f.request.mock.calls[4][0])).toEqual([0]);
+        expect(f.t.store.memory.readRecord("c", "k1", "events", "pending")!.data.pendingPatch).toBeUndefined();
+    });
+
+    it("uses each stage's resolved model and excludes sub-floor blocks, unlisted models, custom models and custom frames", async () => {
+        const cases: [string, string, number, boolean, number[][]][] = [
+            ["claude-opus-4-6", "claude-opus-4-6", 4095, false, [[], []]],
+            ["claude-3-5-haiku-latest", "claude-3-5-haiku-latest", 2047, false, [[], []]],
+            ["claude-sonnet-4-6", "claude-sonnet-4-6", 1023, false, [[], []]],
+            ["claude-sonnet-4-6", "claude-opus-4-6", 1024, false, [[0], []]],
+            ["claude-opus-4-6", "claude-sonnet-4-6", 1024, false, [[], [0]]],
+            ["claude-3-5-sonnet-20241022", "claude-3-5-sonnet-20241022", 4096, false, [[], []]],
+            ["xcustom:::cache-test", "xcustom:::cache-test", 4096, false, [[], []]],
+            ["gpt-4o", "gpt-4o", 4096, false, [[], []]],
+            ["claude-sonnet-4-6", "claude-sonnet-4-6", 4096, true, [[], []]],
+        ];
+        for (const [analysisModel, patchModel, tokens, custom, expected] of cases) {
+            const f = fixture(analysisModel, patchModel, tokens, custom);
+            expect(await f.run()).toMatchObject({ outcome: "failed", error: "Patch unavailable" });
+            expect(
+                f.request.mock.calls.map(([messages]) => markers(messages)),
+                `${analysisModel}/${patchModel}, ${tokens}, custom=${custom}`,
+            ).toEqual(expected);
+        }
+    });
+});
 
 describe("structured memory tasks", () => {
     beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
@@ -188,8 +364,14 @@ describe("structured memory tasks", () => {
             );
             const compact = await nextPatch(t, patchRequest.index + 1, terminal);
             for (const call of [request, patchRequest, compact]) {
-                expect(call.body.messages.map((message: OpenAIChat) => message.role)).toEqual(["system", "user"]);
-                const system: string = call.body.messages[0].content;
+                // The default patch call splits its system text after the stable rules; the parts join back unchanged.
+                expect(call.body.messages.map((message: OpenAIChat) => message.role)).toEqual(
+                    call === patchRequest ? ["system", "system", "user"] : ["system", "user"],
+                );
+                const system: string = call.body.messages
+                    .filter((message: OpenAIChat) => message.role === "system")
+                    .map((message: OpenAIChat) => message.content)
+                    .join("");
                 if (stored === undefined) {
                     expect(system).not.toContain(heading);
                 } else {
@@ -541,12 +723,17 @@ describe("structured memory tasks", () => {
                 { op: "setText", id: "m2", text: literal },
             ]);
             const { request, terminal } = await beginAnalysis(t);
-            expect(request.body.messages.map((message: OpenAIChat) => message.role)).toEqual(["system", "user"]);
+            // The preset's instructions follow the leading system block in a system message of their own.
+            expect(request.body.messages.map((message: OpenAIChat) => message.role)).toEqual([
+                "system",
+                "system",
+                "user",
+            ]);
             expect(request.body.messages[0].content).toContain(
                 `Write all text but quotes and ids in this language: ${row.expected}`,
             );
-            expect(request.body.messages[0].content).toContain("Follow Cara and Uma.");
-            expect(request.body.messages[1].content).toContain(`[m:m2] Cara:\n[s3] ${literal}`);
+            expect(request.body.messages[1].content).toContain("Follow Cara and Uma.");
+            expect(request.body.messages[2].content).toContain(`[m:m2] Cara:\n[s3] ${literal}`);
             request.answer(JSON.stringify(analysis()));
             expect((await terminal).status.state).toBe("done");
             await t.service.drain();
