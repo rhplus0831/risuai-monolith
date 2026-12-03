@@ -80,36 +80,84 @@ type VariableMap = Readonly<Record<string, unknown>> | null | undefined;
 // Preserve absence, null, empty text and an explicitly undefined value in each raw map.
 const slot = (map: VariableMap, key: string) => [!!map && Object.hasOwn(map, key), typeof map?.[key], map?.[key]];
 const mapValue = (map: VariableMap) => [typeof map, map];
-const keyDigest = (maps: VariableMap[], key: string) => digest(maps.map((map) => slot(map, key)));
-const mapDigest = (maps: VariableMap[]) => digest(maps.map(mapValue));
-const guardKeys = (keys: Set<string> | "all", maps: VariableMap[]): KeyGuard =>
-    keys === "all" ? mapDigest(maps) : [...keys].sort().map((key) => [key, keyDigest(maps, key)]);
+
+type VariableDigests = {
+    maps: VariableMap[];
+    keys: Map<string, string>;
+    all?: string;
+};
+type EnvironmentInput = "chatRevision" | "viewport" | "browserLanguage";
+type ReadDigests = {
+    environment: Partial<Record<EnvironmentInput, string>>;
+    scriptstate: VariableDigests;
+    globals: VariableDigests;
+};
+
+/** All targets of a probe or load share immutable inputs, so probes and finishes share their digests. */
+const inputDigests = new WeakMap<DisplayReadInputs, ReadDigests>();
+function readDigests(inputs: DisplayReadInputs): ReadDigests {
+    let memo = inputDigests.get(inputs);
+    if (!memo) {
+        memo = {
+            environment: {},
+            scriptstate: { maps: [inputs.scriptstate], keys: new Map() },
+            globals: { maps: [inputs.chatGlobals, inputs.globals], keys: new Map() },
+        };
+        inputDigests.set(inputs, memo);
+    }
+    return memo;
+}
+
+const environmentDigest = (inputs: DisplayReadInputs, memo: ReadDigests, key: EnvironmentInput): string =>
+    (memo.environment[key] ??= digest(
+        key === "viewport"
+            ? (inputs.viewport ?? { width: 0, height: 0 })
+            : key === "browserLanguage"
+              ? (inputs.browserLanguage ?? "en")
+              : inputs.chatRevision,
+    ));
+const keyDigest = (memo: VariableDigests, key: string): string => {
+    let hash = memo.keys.get(key);
+    if (hash === undefined) {
+        hash = digest(memo.maps.map((map) => slot(map, key)));
+        memo.keys.set(key, hash);
+    }
+    return hash;
+};
+const mapDigest = (memo: VariableDigests): string => (memo.all ??= digest(memo.maps.map(mapValue)));
+const guardKeys = (keys: Set<string> | "all", memo: VariableDigests): KeyGuard =>
+    keys === "all" ? mapDigest(memo) : [...keys].sort().map((key) => [key, keyDigest(memo, key)]);
 
 export function buildReadGuard(tracker: DisplayReadTracker, inputs: DisplayReadInputs): ReadGuard {
+    const memo = readDigests(inputs);
     return {
         readTranscript: tracker.readTranscript,
         volatile: tracker.volatile,
-        ...(tracker.readTranscript || tracker.volatile ? { chatRevision: digest(inputs.chatRevision) } : {}),
-        ...(tracker.readViewport ? { viewport: digest(inputs.viewport ?? { width: 0, height: 0 }) } : {}),
-        ...(tracker.readBrowserLanguage ? { browserLanguage: digest(inputs.browserLanguage ?? "en") } : {}),
-        scriptstate: guardKeys(tracker.scriptStateKeys, [inputs.scriptstate]),
-        globals: guardKeys(tracker.globalVarKeys, [inputs.chatGlobals, inputs.globals]),
+        ...(tracker.readTranscript || tracker.volatile
+            ? { chatRevision: environmentDigest(inputs, memo, "chatRevision") }
+            : {}),
+        ...(tracker.readViewport ? { viewport: environmentDigest(inputs, memo, "viewport") } : {}),
+        ...(tracker.readBrowserLanguage ? { browserLanguage: environmentDigest(inputs, memo, "browserLanguage") } : {}),
+        scriptstate: guardKeys(tracker.scriptStateKeys, memo.scriptstate),
+        globals: guardKeys(tracker.globalVarKeys, memo.globals),
     };
 }
 
 export const readGuardDigest = (guard: ReadGuard): string => digest(guard);
 
 function matchesGuard(guard: ReadGuard, inputs: DisplayReadInputs): boolean {
-    const matchesKeys = (keys: KeyGuard, maps: VariableMap[]) =>
+    const memo = readDigests(inputs);
+    const matchesKeys = (keys: KeyGuard, variables: VariableDigests) =>
         typeof keys === "string"
-            ? keys === mapDigest(maps)
-            : keys.every(([key, hash]) => hash === keyDigest(maps, key));
+            ? keys === mapDigest(variables)
+            : keys.every(([key, hash]) => hash === keyDigest(variables, key));
     return (
-        (guard.chatRevision === undefined || guard.chatRevision === digest(inputs.chatRevision)) &&
-        (guard.viewport === undefined || guard.viewport === digest(inputs.viewport ?? { width: 0, height: 0 })) &&
-        (guard.browserLanguage === undefined || guard.browserLanguage === digest(inputs.browserLanguage ?? "en")) &&
-        matchesKeys(guard.scriptstate, [inputs.scriptstate]) &&
-        matchesKeys(guard.globals, [inputs.chatGlobals, inputs.globals])
+        (guard.chatRevision === undefined || guard.chatRevision === environmentDigest(inputs, memo, "chatRevision")) &&
+        (guard.viewport === undefined || guard.viewport === environmentDigest(inputs, memo, "viewport")) &&
+        (guard.browserLanguage === undefined ||
+            guard.browserLanguage === environmentDigest(inputs, memo, "browserLanguage")) &&
+        matchesKeys(guard.scriptstate, memo.scriptstate) &&
+        matchesKeys(guard.globals, memo.globals)
     );
 }
 

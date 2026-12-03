@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
     current: null as { chaId: string; chatId: string } | null,
     chats: new Map<string, { message: { chatId: string }[]; bindedPersona?: string }>(),
     held: new Set<string>(),
+    windowStarts: new Map<string, number>(),
     /** The chats with a change the server has not acknowledged (`chatHasUnackedWork`). */
     unacked: new Set<string>(),
     locked: new Set<string>(),
@@ -94,6 +95,9 @@ vi.mock("../../storage/chatStore.svelte", async () => {
                 ? { bindedPersona: state.bound, promptPresetId: state.boundPreset, modelPresetId: state.boundModel }
                 : undefined,
         findChat: (ref: { chaId: string; chatId: string }) => state.chats.get(key(ref)),
+        chatWindow: (ref: { chaId: string; chatId: string }) => ({
+            startIndex: state.windowStarts.get(key(ref)) ?? 0,
+        }),
         heldChatRevision: (ref: { chaId: string; chatId: string }) => (state.held.has(key(ref)) ? "rev-1" : null),
         chatHasUnackedWork: (ref: { chaId: string; chatId: string }) => state.unacked.has(key(ref)),
         isMessageLocked: (ref: { chaId: string; chatId: string } | null, messageId: string | undefined) => {
@@ -236,6 +240,7 @@ beforeEach(() => {
     state.boundModel = undefined;
     state.locked.clear();
     state.unacked.clear();
+    state.windowStarts.clear();
     state.calls.length = 0;
     state.hookContexts.length = 0;
     state.toasts.length = 0;
@@ -543,7 +548,10 @@ describe("shared transform subscribers", () => {
             const seeded = [send(ref, "a"), send(ref, "b")];
             await flush();
             await Promise.all(seeded);
-            const identities = read.mock.calls.map(([identity, source]) => ({ identity, source }));
+            // A retained answer is read back after its replacement, so each identity is listed once.
+            const identities = [
+                ...new Map(read.mock.calls.map(([identity, source]) => [identity, { identity, source }])).values(),
+            ];
             const cached = identities.map(({ identity, source }) =>
                 transformResults.getTransformResult(identity, source),
             );
@@ -1450,6 +1458,171 @@ describe("confirmed display results", () => {
     }
     const lastTarget = () => transformPosts().at(-1)!.body.targets[0];
 
+    it("confirms the same absolute message coordinates after an older page and full hydration", async () => {
+        const ref = newChat(150);
+        const transcript = state.chats.get(key(ref))!.message;
+        const replies: { results: ReturnType<typeof ok>[]; same: { id: string; key: string }[] }[] = [];
+        state.handler = (_path, body) => {
+            const reply: (typeof replies)[number] = { results: [], same: [] };
+            for (const target of body.targets) {
+                const resultKey = `key:${target.source}`;
+                if (target.knownKey === resultKey) reply.same.push({ id: target.id, key: resultKey });
+                else reply.results.push(ok(target.id, `display(${target.source})`, { key: resultKey }));
+            }
+            replies.push(reply);
+            return { body: reply };
+        };
+        for (const start of [120, 90, 0]) {
+            state.windowStarts.set(key(ref), start);
+            state.chats.get(key(ref))!.message = transcript.slice(start);
+            const calls = Array.from({ length: 30 }, (_, i) => {
+                const local = 120 + i - start;
+                return serverProcessScript(
+                    char(ref.chaId, "simple"),
+                    `row ${120 + i}`,
+                    "editdisplay",
+                    local,
+                    {},
+                    captureTransform(local)!,
+                    "message",
+                );
+            });
+            const greeting = serverProcessScript(
+                char(ref.chaId, "simple"),
+                "greeting",
+                "editdisplay",
+                -1,
+                {},
+                captureTransform(-1)!,
+                "message",
+            );
+            await flush();
+            expect((await Promise.all(calls)).map((answer) => answer.data)).toEqual(
+                Array.from({ length: 30 }, (_, i) => `display(row ${120 + i})`),
+            );
+            expect((await greeting).data).toBe("display(greeting)");
+            const targets = transformPosts().at(-1)!.body.targets;
+            expect(targets.slice(0, 30)).toMatchObject(
+                Array.from({ length: 30 }, (_, i) => ({
+                    kind: "message",
+                    messageId: `m${120 + i}`,
+                    chatIndex: 120 + i,
+                })),
+            );
+            expect(targets[30].chatIndex).toBe(-1);
+            if (start === 120) {
+                expect(replies[0].results).toHaveLength(31);
+                expect(replies[0].same).toEqual([]);
+            } else {
+                const keys = replies[0].results.map((result) => result.key);
+                expect(targets.map((target: any) => target.knownKey)).toEqual(keys);
+                expect(replies.at(-1)).toEqual({
+                    results: [],
+                    same: targets.map((target: any, i: number) => ({
+                        id: target.id,
+                        key: keys[i],
+                    })),
+                });
+            }
+        }
+        // A row's captured pair remains valid after its old local offset starts pointing at another row.
+        const captured = captureTransform(29, { chatRef: ref, message: { messageId: "m149", chatIndex: 149 } })!;
+        const answer = serverProcessScript(
+            char(ref.chaId, "simple"),
+            "row 149",
+            "editdisplay",
+            29,
+            {},
+            captured,
+            "message",
+        );
+        await flush();
+        expect((await answer).data).toBe("display(row 149)");
+        expect(lastTarget()).toMatchObject({ messageId: "m149", chatIndex: 149, knownKey: "key:row 149" });
+        expect(replies.at(-1)).toEqual({ results: [], same: [{ id: lastTarget().id, key: "key:row 149" }] });
+    });
+
+    it.each(["viewport", "browser language"] as const)(
+        "sends knownKey after a %s change but waits before displaying the retained text",
+        async (change) => {
+            const ref = newChat();
+            vi.spyOn(window, "innerWidth", "get").mockReturnValue(800);
+            const height = vi.spyOn(window, "innerHeight", "get").mockReturnValue(600);
+            const language = vi.spyOn(navigator, "language", "get").mockReturnValue("en");
+            state.handler = full("confirmed", "original-key");
+            await complete(ref);
+            if (change === "viewport") height.mockReturnValue(900);
+            else language.mockReturnValue("ko");
+            let release!: () => void;
+            const gate = new Promise<void>((resolve) => (release = resolve));
+            state.handler = async (path, body) => {
+                await gate;
+                return same(path, body);
+            };
+            const captured = captureTransform(0)!;
+            captured.onProvisional = vi.fn();
+            const pending = settledFlag(send(ref, captured));
+            await flush();
+            expect(lastTarget().knownKey).toBe("original-key");
+            expect(transformPosts().at(-1)!.body.client).toEqual({
+                viewport: { width: 800, height: change === "viewport" ? 900 : 600 },
+                browserLanguage: change === "browser language" ? "ko" : "en",
+            });
+            expect(pending.done).toBe(false);
+            expect(captured.onProvisional).not.toHaveBeenCalled();
+            release();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(pending.value?.data).toBe("confirmed");
+            const next = captureTransform(0)!;
+            next.onProvisional = vi.fn();
+            const provisional = settledFlag(send(ref, next));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(provisional.value?.data).toBe("confirmed");
+            await flush();
+            expect(next.onProvisional).toHaveBeenCalledWith({ replaced: false, mixed: false });
+        },
+    );
+
+    it("hands a correction to the next render only in the environment of its request", async () => {
+        const ref = newChat();
+        const width = vi.spyOn(window, "innerWidth", "get").mockReturnValue(800);
+        const language = vi.spyOn(navigator, "language", "get").mockReturnValue("en");
+        state.handler = full("confirmed", "original-key");
+        await complete(ref);
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        state.handler = async (path, body) => {
+            await gate;
+            return full("correction", "corrected-key")(path, body);
+        };
+        const captured = captureTransform(0)!;
+        const onProvisional = vi.fn();
+        captured.onProvisional = onProvisional;
+        expect((await send(ref, captured)).data).toBe("confirmed");
+        await flush();
+        // The response arrives after resize; its handoff still belongs to the sent width, 800.
+        width.mockReturnValue(900);
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(onProvisional).toHaveBeenCalledWith({ replaced: true, mixed: false, outcome: expect.any(Object) });
+        const outcome = onProvisional.mock.calls[0][0].outcome;
+        for (const environment of ["same", "viewport", "browser language"]) {
+            width.mockReturnValue(environment === "viewport" ? 900 : 800);
+            language.mockReturnValue(environment === "browser language" ? "ko" : "en");
+            const next = captureTransform(0)!;
+            next.onProvisional = vi.fn();
+            next.provisionalOutcome = outcome;
+            const before = transformPosts().length;
+            state.handler = full("fresh", "fresh-key");
+            const pending = settledFlag(send(ref, next));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(pending.done).toBe(environment === "same");
+            await flush();
+            expect(transformPosts()).toHaveLength(before + (environment === "same" ? 0 : 1));
+            expect(pending.value?.data).toBe(environment === "same" ? "correction" : "fresh");
+        }
+    });
+
     it("Re-render discards the message's source variants, bypasses both caches, and retains the new answer", async () => {
         const ref = newChat();
         state.handler = full("confirmed", "original-key");
@@ -2037,6 +2210,7 @@ describe("persisted message display round trips", () => {
         "reloads with %s, displays provisionally, sends knownKey, and accepts same",
         async (hooks) => {
             const ref = newChat();
+            const width = vi.spyOn(window, "innerWidth", "get").mockReturnValue(800);
             const first = await boot();
             if (hooks === "owned hooks") await ownedHook();
             state.handler = full;
@@ -2055,6 +2229,7 @@ describe("persisted message display round trips", () => {
             expect(stored[0]).not.toHaveProperty("emotions");
             first.cache.stopTransformResultsPersistence();
 
+            width.mockReturnValue(900);
             const reloaded = await boot();
             if (hooks === "owned hooks") await ownedHook();
             await drainDisk();
@@ -2077,9 +2252,19 @@ describe("persisted message display round trips", () => {
             await flush();
             expect(transformPosts().at(-1)!.body.targets[0].knownKey).toBe("display-key");
             expect(captured.onProvisional).not.toHaveBeenCalled();
+            // The first observation owns the hydrated entry's environment even before confirmation.
+            width.mockReturnValue(1000);
+            const resized = reloaded.client.captureTransform(0)!;
+            resized.onProvisional = vi.fn();
+            const waiting = settledFlag(send(reloaded, ref, "raw", 0, resized));
+            await flush();
+            expect(waiting.done).toBe(false);
+            expect(transformPosts().at(-1)!.body.targets[0].knownKey).toBe("display-key");
             release();
             await vi.advanceTimersByTimeAsync(0);
             expect(captured.onProvisional).toHaveBeenCalledWith({ replaced: false, mixed: false });
+            expect(waiting.value?.data).toBe("persisted display");
+            expect(resized.onProvisional).not.toHaveBeenCalled();
             await drainDisk();
             expect((await rows())[0].text).toBe("persisted display");
             expect(state.toasts).toEqual([]);

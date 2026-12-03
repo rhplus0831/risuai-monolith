@@ -106,12 +106,15 @@ JWT, authenticated limiter.
 A tab's `knownKey` (from [the transform client](cbs-rendering.md#script-transform-client)) turns an exact successful
 cache hit into a `same` confirmation on the first call only; `partitionKnownResults` holds the rule and what still
 answers in full. The tab's IndexedDB mirror keeps `knownKey` across reloads; after a server restart or an eviction such
-a target still answers in full. The result LRU keeps its defaults (512 entries, 16 MiB).
+a target still answers in full. The tab's lookup leaves out viewport and browser language, so after a resize it still
+sends `knownKey` with the new `client`: a variant that did not read them answers `same`, one that did answers in full.
+The result LRU keeps its defaults (512 entries, 16 MiB).
 
 ### Transform read guards
 
 - The transform cache looks results up by a stable key without the chat revision, viewport, browser language,
-  `scriptstate`, `GLGlobalVariables` or the `globalChatVariables` record. Each target run owns a `DisplayReadTracker`
+  `scriptstate`, `GLGlobalVariables` or the `globalChatVariables` record; a message target's `chatIndex` in it is the
+  absolute transcript index the tab captured, which windowing does not move. Each target run owns a `DisplayReadTracker`
   (`server/src/prompt/transformCache.ts`), created in `prepare` and kept in the snapshot, so a two-call target's tracker
   holds the reads before and after the tab's plugin handlers; the handlers themselves set no flag.
 - Readers: the CBS host's accessors and its views of the job chat and database (`createJobCbsHost`), Lua `messages()`,
@@ -123,6 +126,9 @@ a target still answers in full. The result LRU keeps its defaults (512 entries, 
   confirmation key `sha256(canonical([stableKey, guardDigest]))`. A variant hits only while each recorded dependency
   matches; the chat revision counts only for transcript or clock/random reads. Up to four variants share a stable key,
   and `noCache` invalidates all of them under the stable key's generation.
+- Every target of a probe or load shares one `DisplayReadInputs` object, so each digest of it (chat revision, viewport,
+  language, a variable key, a whole map) is computed once (`readDigests`) for the probe's `matchesGuard` and the run's
+  `buildReadGuard`.
 - The `cachedResults` probe takes the guard inputs from `chatMeta` and the global-variable memo in `displayScope.ts`
   (keyed by that record's revision). A new chat revision still costs one scope load for the `chatCharacters` memo; the
   guarded variants then answer without running.
@@ -404,7 +410,8 @@ measurement and streaming timing checks see the [slow-test table](test-harness.m
   ([test-harness](test-harness.md)); `e2e`: `e2e/multiClientGeneration.spec.ts`, two-client lock.
 - Jobs:
   `pnpm --silent test:agent server/src/tests/{generationJobs*,generationReceipts,generationDelta*,generationChatBaseline,generations,generationBarrier,generationLock,jobChannel*,promptRunner*,outputMeter,completionHolds,rerollRecovery}.test.ts`.
-- Transform and translation: `pnpm --silent test:agent server/src/tests/{transform,transformService,translate}.test.ts`.
+- Transform and translation:
+  `pnpm --silent test:agent server/src/tests/{transform,transformService,transformService.identity,translate}.test.ts`.
 - LLM and tokens: `pnpm --silent test:agent server/src/tests/{llmRoutes,llmRequests*,tokenRoutes,tokens}.test.ts`.
 - Job modules and CBS: `pnpm --silent test:agent server/src/tests/{jobModules,dynamicAssets,cbs}.test.ts`.
 - Job scope and captured memory connection: `pnpm --silent test:agent server/src/tests/jobScopeCharacters.test.ts`.

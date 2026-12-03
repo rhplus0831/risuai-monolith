@@ -50,7 +50,7 @@ export type TransformTarget = {
     kind: TransformTargetKind;
     /** The character whose scripts run (the chat owner, or the speaking member of a group chat). */
     sourceId: string;
-    /** `processScriptFull`'s `chatID`: the message's index in the chat, or -1. */
+    /** The message's absolute index in the full transcript (held-window start plus local offset), or -1. */
     chatIndex: number;
     /** A `message` target's id (resolved by the tab before its first await). */
     messageId?: string;

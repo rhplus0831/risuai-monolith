@@ -49,6 +49,7 @@
     import { type ChatStyle, getChatStyleRegistry } from "../../ts/parser/chatStyles";
     import ChatRowStyles from "./ChatRowStyles.svelte";
     import { type CapturedTransform, captureTransform } from "../../ts/parser/transformClient";
+    import type { ChatRef } from "src/ts/storage/chatStore.svelte";
     import { getFileSrc, recoverDirectAssetElement } from "src/ts/globalApi.svelte";
 
     /**
@@ -83,6 +84,9 @@
         character?: simpleCharacterArgument | string | null;
         firstMessage?: boolean;
         idx?: number;
+        messageId?: string;
+        absoluteChatIndex?: number;
+        chatRef?: ChatRef | null;
         msgDisplay?: string;
         name?: string;
         role: string | null;
@@ -128,6 +132,9 @@
     let {
         character = null,
         idx = 0,
+        messageId,
+        absoluteChatIndex,
+        chatRef,
         firstMessage = false,
         msgDisplay,
         role,
@@ -255,7 +262,16 @@
         const pairing = retryStored ? retryStored.pairing : bilingual;
         // The server transform's context, captured once for every stage and retry of this render (null
         // when the server path does not apply).
-        const transform = retryTransform !== undefined ? retryTransform : captureTransform(chatID);
+        const transform =
+            retryTransform !== undefined
+                ? retryTransform
+                : captureTransform(chatID, {
+                      chatRef,
+                      message:
+                          messageId && absoluteChatIndex !== undefined
+                              ? { messageId, chatIndex: absoluteChatIndex }
+                              : undefined,
+                  });
         if (tries === undefined && pendingTransformOutcome) {
             if (transform && pendingTransformOutcome.run === run - 1) {
                 transform.provisionalOutcome = pendingTransformOutcome.outcome;

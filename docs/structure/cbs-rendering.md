@@ -225,6 +225,8 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
   carries a read guard of what its server stages read ([read guards](server-generation.md#transform-read-guards)), so a
   remount after a save, a resize or a new message misses only the rows that read the changed input. See `baseKey`,
   `targetKey` and `cachedResults` in `server/src/prompt/transform.ts`.
+  - A message target's `chatIndex` is its absolute transcript index (the held window's `startIndex` plus the local
+    offset), so loading an older page or the full hydration before a send keeps every row's key.
   - Settings enter the key by `DISPLAY_KIND_CLASSIFICATION` (`server/src/prompt/displayKinds.ts`): `keep` kinds by whole
     revision; `ui` as `language`, `jailbreakToggle` and `dynamicAssetsEditDisplay`; `secrets`, `llmSecrets` and
     `memoryTranslateMedia` only while that flag is on.
@@ -233,13 +235,21 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
     plus whether each bound and sent id exists, so editing a record the chat does not use keeps the key.
   - `createDisplayScopeLoader` keeps those inputs in a bounded memo keyed by the scoped revisions and the chat's
     selection fields (`cachedKeyInputs`). A changed scoped revision costs one load, whose own probe then hits under the
-    unchanged key; record digests use stored property order, since CBS serializes lore with `JSON.stringify`.
+    unchanged key; record digests and the chat's `localLore` / `loreOverrides` use stored property order, since CBS
+    serializes lore with `JSON.stringify`.
   - The tab's `handlers` value is a fingerprint of its owned display or process hooks
     ([plugin hook entry points](plugin-sandbox.md#hook-entry-points)), so it repeats across reloads.
 - Tab transform (`parser/transformResults.ts`): its header has the bounds and eviction, the `transformClient.ts` header
   `knownKey`, `same`, the emotions, and the generation fences.
   - `serverProcessScript` builds the tab identity and the separate batch and operation keys. See `getTransformResult`
     for the exact-source check after hashing.
+  - The identity holds the captured message id and absolute transcript index, never the held-array offset.
+    `Chats.svelte` captures both per row (`absoluteChatIndex`) and hands them through `Chat.svelte` and
+    `ChatBody.svelte` to `captureTransform`; other callers derive the index from `chatWindow` when they capture.
+  - Viewport and browser language stay out of the identity but in the batch key and the request, so a resize still sends
+    `knownKey` and the server's read guard decides. Provisional text shows only in the tab environment its entry version
+    was last confirmed in (`entryEnvironments`, memory only); a hydrated entry adopts the environment of its first
+    observation, and a handed-off correction (`provisionalOutcome`) applies only in its request's environment.
   - `resourceClient.ts` clears the entries on a changed epoch (`setResourceEpoch`) and at once on `epochMismatch`;
     [Script transform client](#script-transform-client) has the other resets (`rerenderMessage`,
     `resetTransformEffects`).
@@ -250,7 +260,8 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
     epoch or format clears them, and hydration never delays a render or replaces an entry live work has touched.
     `epochMismatch`, an empty epoch or an IndexedDB failure stops persistence and leaves the memory LRU.
   - After a reload the hydrated text shows provisionally and, for `simple` callers, sends `knownKey`; `same` still needs
-    a retained [server cache](server-generation.md#transform-confirmations) hit, an unchanged source and row index.
+    a retained [server cache](server-generation.md#transform-confirmations) hit, an unchanged source and absolute
+    transcript index.
 
 ## Coupling
 
@@ -344,7 +355,7 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
   sit beside `tests/`).
 - Server host and limits: `pnpm --silent test:agent server/src/tests/cbs*.test.ts`.
 - Server transform:
-  `pnpm --silent test:agent server/src/tests/{transform,transformService,transformBudget,dynamicAssets}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{transform,transformService,transformService.identity,transformBudget,dynamicAssets}.test.ts`.
 - Shared toggles: `pnpm --silent test:agent shared/prompt/toggles.test.ts`.
 - `src/lib/ChatScreens/Chat.controls.test.ts` exercises GUI name substitutions against ordinary CBS output.
 - CSS import policy and live approval: `shared/tests/cssImportPolicy.test.ts`,
@@ -446,6 +457,14 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
   clock or tombstones for a rare stale display.
 - Resize and rotation do not re-render rows; the new viewport takes effect on the next remount. Decision: owner,
   2026-11-10 (known-issues review): the next remount is enough.
+- The browser CBS pre-pass (`Chat.svelte` `displayPrePass`) still evaluates with the row's held-array offset, so a row
+  whose display text expands `{{chatindex}}` or another index or history macro sends a different source after an older
+  page loads or the chat hydrates, and misses once. Decision: runtime seam remediation plan, D4 (2026-12-03): a separate
+  client pre-pass coordinate is left to that plan's follow-up.
+- A transform entry hydrated from IndexedDB does not record the viewport or language it was rendered in: after a reload
+  in another window size or language, a row whose server stages read them shows its stored text provisionally until the
+  answer replaces it. Decision: runtime seam remediation plan, slice 4 (2026-12-03): the first observation adopts the
+  tab's environment so reload provisional display keeps working; an in-tab change withholds it.
 - A [permanent display failure](#display-transform-failures) is not retried when only the stored data shrinks: a
   transcript or character trimmed under the limit renders the row on its next mount or a Re-render, not on its own.
   Decision: owner, 2026-11-10 (known-issues review): a fix needs its own invalidation of the remembered failure when

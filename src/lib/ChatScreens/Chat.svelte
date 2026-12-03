@@ -249,6 +249,8 @@
          * preview passes none.
          */
         messageId?: string;
+        /** The message's position in the full transcript, paired with messageId by the row diff. */
+        absoluteChatIndex?: number;
         /** Identifies the preview's editors while its display and row menu keep their preview behavior. */
         bookmarkMessageId?: string;
         chatRef?: ChatRef | null;
@@ -290,6 +292,7 @@
         img = "",
         idx = -1,
         messageId = undefined,
+        absoluteChatIndex,
         bookmarkMessageId,
         chatRef = untrack(currentChatRef),
         rerollIcon = false,
@@ -510,6 +513,8 @@
         candidateCarrier?: boolean;
         rerollIcon?: boolean;
         idx?: number;
+        messageId?: string;
+        absoluteChatIndex?: number;
         isOptimizedStreamingMessage?: boolean;
         streamingOptimizationMode?: StreamingDisplayOptimizationMode;
         rawStreamingText?: string;
@@ -524,6 +529,8 @@
         if ("candidateCarrier" in update) candidateCarrier = update.candidateCarrier;
         if ("rerollIcon" in update) rerollIcon = update.rerollIcon;
         if ("idx" in update) idx = update.idx;
+        if ("messageId" in update) messageId = update.messageId;
+        if ("absoluteChatIndex" in update) absoluteChatIndex = update.absoluteChatIndex;
         if ("isOptimizedStreamingMessage" in update) isOptimizedStreamingMessage = update.isOptimizedStreamingMessage;
         if ("streamingOptimizationMode" in update) streamingOptimizationMode = update.streamingOptimizationMode;
         if ("rawStreamingText" in update) rawStreamingText = update.rawStreamingText;
@@ -1783,6 +1790,9 @@
                     {character}
                     {firstMessage}
                     {idx}
+                    {messageId}
+                    {absoluteChatIndex}
+                    chatRef={displayedChat}
                     {msgDisplay}
                     {name}
                     {bodyRoot}

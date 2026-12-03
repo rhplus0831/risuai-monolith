@@ -8,6 +8,7 @@
     import { createSimpleCharacter, chatRowReload, reloadChatKey } from "src/ts/stores.svelte";
     import {
         type ChatRef,
+        chatWindow,
         currentChatRef,
         isMessageLocked,
         isMessageStreamed,
@@ -99,6 +100,8 @@
         candidateCarrier: boolean;
         rerollIcon: boolean;
         idx: number;
+        messageId: string | undefined;
+        absoluteChatIndex: number;
         isOptimizedStreamingMessage: boolean;
         streamingOptimizationMode: StreamingDisplayOptimizationMode;
         rawStreamingText: string;
@@ -109,6 +112,8 @@
     type RowInput = {
         message: DeepReadonly<Message>;
         idx: number;
+        messageId: string | undefined;
+        absoluteChatIndex: number;
         streaming: boolean;
         optimized: boolean;
         mode: StreamingDisplayOptimizationMode;
@@ -1000,7 +1005,7 @@
             );
             $effect(() => {
                 if (!row.armed) return;
-                const { message, idx, streaming, optimized, mode } = row.input;
+                const { message, idx, messageId, absoluteChatIndex, streaming, optimized, mode } = row.input;
                 const replyHeld = wholeReplyHeld;
                 const ctx = context;
                 const data = message.data;
@@ -1026,6 +1031,8 @@
                     candidateCarrier: message.chatId === carrierId,
                     rerollIcon: message.chatId === rerollRowId,
                     idx,
+                    messageId,
+                    absoluteChatIndex,
                     isOptimizedStreamingMessage: optimized,
                     streamingOptimizationMode: mode,
                     rawStreamingText: data,
@@ -1059,7 +1066,6 @@
                             context: rowContexts,
                             props: {
                                 ...next,
-                                messageId: message.chatId,
                                 chatRef: ref,
                                 onReroll,
                                 unReroll,
@@ -1170,6 +1176,7 @@
         }
         const inputs: { key: string; input: RowInput }[] = [];
         const shownKeys = new Set<string>();
+        const startIndex = chatWindow(ref)?.startIndex ?? 0;
         for (let i = loadStart; i >= Math.max(0, loadEnd); i--) {
             const message = structure[i];
             if (!message) continue;
@@ -1180,6 +1187,8 @@
             const input: RowInput = {
                 message,
                 idx: i,
+                messageId: message.chatId,
+                absoluteChatIndex: startIndex + i,
                 streaming,
                 optimized: streaming && i === streamingIndex,
                 mode,

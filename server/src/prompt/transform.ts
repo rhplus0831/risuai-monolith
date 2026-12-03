@@ -229,8 +229,9 @@ function partitionKnownResults(targets: TransformTarget[], results: TransformRes
  * speakers: stored JSON before runtime chats are attached, without legacy `lastInteraction`,
  * preserving property order; absence is `missing`. The canonical metadata digest keeps `note`,
  * `localLore`, `loreOverrides`, `name`, `modules`, `bindedPersona`, `promptPresetId`, `modelPresetId`
- * and `fmIndex`, with the defaults in `baseKey`. Each target adds its kind, message id for a
- * message (null otherwise), chat index, source id and display identity, `cbsConditions` (empty
+ * and `fmIndex`, with the defaults in `baseKey`; the lore fields keep stored property order because
+ * CBS serializes them. Each target adds its kind, message id for a message (null otherwise), absolute
+ * transcript index, source id and display identity, `cbsConditions` (empty
  * when absent), and source text digest. Other targets' sources, correlation ids, `knownKey` and
  * `noCache` stay out, so batching does not change the stable key.
  *
@@ -559,8 +560,8 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             sha256(
                 canonical({
                     note: chat.note ?? "",
-                    localLore: chat.localLore ?? [],
-                    loreOverrides: chat.loreOverrides ?? [],
+                    localLore: JSON.stringify(chat.localLore ?? []),
+                    loreOverrides: JSON.stringify(chat.loreOverrides ?? []),
                     name: chat.name ?? "",
                     modules: chat.modules ?? [],
                     bindedPersona: chat.bindedPersona ?? null,

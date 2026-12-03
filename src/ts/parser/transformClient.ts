@@ -29,6 +29,7 @@ import {
     type ChatRef,
     chatHasUnackedWork,
     chatInstallVersion,
+    chatWindow,
     currentChatRef,
     findChat,
     heldChatRevision,
@@ -62,8 +63,8 @@ import {
  *
  * A render captures its context before its first await (`captureTransform`; `ChatBody` once for all
  * the stages and retries of a message's render, passed down to `ParseMarkdown` and `translateHTML`):
- * the chat, the message id at `chatID`, the preset and persona ids, the plugin call context, and the
- * message's Re-render generation (the first transform sent at a Re-render's generation skips the
+ * the chat, the message id and absolute transcript index, the preset and persona ids, the plugin call
+ * context, and the message's Re-render generation (the first transform sent at a Re-render's generation skips the
  * server and tab caches, for every later stage of that render too). Calls are batched per context,
  * mode, handler set, and captured viewport/language on the next animation frame (or after 16 ms
  * when frames are withheld). While the message is locked by a generation (it streams), the
@@ -94,19 +95,24 @@ import {
  * Unreadable 200 bodies retain the permit; abandoned known snapshots get one bounded all-cancelled continuation.
  * Server memory pressure, the global snapshot cap across tabs, and TTL expiry can still expire snapshots.
  *
- * A bounded tab LRU keeps confirmed text. A matching target sends `knownKey` when it does not need
- * emotions; `same` confirms the retained text without downloading it. ChatBody's final display stage
- * may show this text while confirmation is pending and render again on a changed or failed answer,
- * handing a non-mixed answer or a raw failure to that correction without another request. A changed
- * mixed answer instead makes the correction request fresh state. Source hashing and enqueueing are
- * synchronous; a cache hit also requires the exact source, so a hash collision is a miss.
+ * A bounded tab LRU keeps confirmed text, keyed by the message id and absolute transcript index rather
+ * than its held-array offset. Viewport and browser language stay out of this candidate identity but
+ * remain in the batch key and request so the server can validate its read guard.
+ * A matching target sends `knownKey` when it does not need emotions; `same` confirms the retained text
+ * without downloading it. ChatBody's final display stage
+ * may show this text while confirmation is pending only in the entry's last confirmed tab environment,
+ * and render again on a changed or failed answer, handing a non-mixed answer or a raw failure to that
+ * correction without another request. A changed mixed answer or a changed environment instead makes
+ * the correction request fresh state. Source hashing and enqueueing are synchronous; a cache hit also
+ * requires the exact source, so a hash collision is a miss.
  * Translation inputs always wait. Re-render drops the message's entries, GUI resets keep entries,
  * and epoch changes clear them. Both the cache generation captured before any await and the message's
  * Re-render generation fence every answer's cache changes, replacement callback, and effects.
  * Overlapping answers condition their writes on the entry version they read. Reload-stable message
  * editdisplay answers also persist in an origin-wide IndexedDB LRU (2,048 rows / 8 MiB estimate).
  * Epoch-fenced hydration feeds this same provisional/knownKey path without delaying the first render;
- * storage failures leave memory-only behavior. Other targets/modes, unowned handlers, emotions and
+ * its first observation adopts the current environment, tracked only in memory per entry version.
+ * Storage failures leave memory-only behavior. Other targets/modes, unowned handlers, emotions and
  * unconfirmed text are never persisted. An epoch replacement clears the mirror; a reload keeps it.
  * Owned handlers use a reload-stable fingerprint of loaded scripts, live arguments and ordered
  * per-mode ordinals for server and tab result keys. An unowned hook keeps document isolation.
@@ -189,6 +195,8 @@ export type CapturedTransform = {
     chatRef: ChatRef;
     context: TransformContext;
     messageId?: string;
+    /** The captured message's absolute transcript index, independent of its held-array offset. */
+    chatIndex?: number;
     pluginContext: PluginCallContext | undefined;
     /** The message's render generation when the call began ("Re-render" raises it). */
     generation: number;
@@ -215,6 +223,8 @@ export type CapturedTransform = {
 
 type TransformOutcome = {
     identity: string;
+    /** The viewport and language sent with the request whose answer this render hands off. */
+    environment: string;
     cacheGeneration: number;
     generation: number;
     /** The originating render's install version, before any of its awaits. */
@@ -225,9 +235,18 @@ type TransformOutcome = {
 };
 
 const generations = new Map<string, number>();
+/** The request environment confirmed for each retained entry version; never persisted. */
+const entryEnvironments = new WeakMap<TransformResultEntry, string>();
 /** The generation a "Re-render" asked to bypass the cache for: the first transform sent at it takes the bypass. */
 const noCacheNext = new Map<string, number>();
 const messageKey = (ref: ChatRef, messageId: string) => JSON.stringify([ref.chaId, ref.chatId, messageId]);
+
+type TransformCaptureOptions = {
+    chatRef?: ChatRef | null;
+    pluginContext?: PluginCallContext;
+    /** A row's id and absolute transcript index, captured together by its structural diff. */
+    message?: { messageId: string; chatIndex: number };
+};
 
 /**
  * The context of a call, read now (before any await): null when the server path does not apply (no
@@ -235,24 +254,19 @@ const messageKey = (ref: ChatRef, messageId: string) => JSON.stringify([ref.chaI
  * depend on the lock version, the selection, or other rows (a lock change on one message would
  * re-render every mounted row); a locked row, and a row of a chat whose first save landed, re-render
  * through `chatBodyRevision`.
- * It holds the chat (the plugin context's, else `chatRef`, else the selected one), the message id at `chatID`, the
+ * It holds the chat (the plugin context's, else `chatRef`, else the selected one), the supplied row id/index
+ * pair or the message id and absolute index resolved together from the held array at local `chatID`, the
  * chat's display ids (`chatDisplayIds`: per field the bound record when it exists, else the tab's; the persona sent
  * as both the effective and the selected one), the plugin call context, the message's lock and Re-render
  * generation, the tab cache's generation, `chatInstallVersion`, and `chatHasUnackedWork`. A render's later stages
  * take it as their last argument (`ParseMarkdown`, `translateHTML`): a capture, null for none (the stage is
  * skipped), or omitted to capture at that call.
  */
-export function captureTransform(
-    chatID: number,
-    options: { chatRef?: ChatRef | null; pluginContext?: PluginCallContext } = {},
-): CapturedTransform | null {
+export function captureTransform(chatID: number, options: TransformCaptureOptions = {}): CapturedTransform | null {
     return untrack(() => readTransformContext(chatID, options));
 }
 
-function readTransformContext(
-    chatID: number,
-    options: { chatRef?: ChatRef | null; pluginContext?: PluginCallContext },
-): CapturedTransform | null {
+function readTransformContext(chatID: number, options: TransformCaptureOptions): CapturedTransform | null {
     const chatRef = options.pluginContext?.chatRef ?? options.chatRef ?? currentChatRef();
     if (!chatRef) {
         return null;
@@ -267,7 +281,10 @@ function readTransformContext(
     if (!presetId || !modelPresetId || !personaId) {
         return null;
     }
-    const messageId = chatID >= 0 ? chat.message[chatID]?.chatId : undefined;
+    const messageId = chatID >= 0 ? (options.message?.messageId ?? chat.message[chatID]?.chatId) : undefined;
+    const chatIndex = messageId
+        ? (options.message?.chatIndex ?? (chatWindow(chatRef)?.startIndex ?? 0) + chatID)
+        : undefined;
     const generation = messageId ? (generations.get(messageKey(chatRef, messageId)) ?? 0) : 0;
     return {
         chatRef: { chaId: chatRef.chaId, chatId: chatRef.chatId },
@@ -280,7 +297,7 @@ function readTransformContext(
             // A chat's render has one persona (the server reads `personaId` only).
             selectedPersonaId: personaId,
         },
-        ...(messageId ? { messageId } : {}),
+        ...(messageId ? { messageId, chatIndex } : {}),
         pluginContext: options.pluginContext ?? capturePluginContext(chatRef),
         generation,
         cacheGeneration: transformResultsGeneration(),
@@ -294,7 +311,7 @@ function readTransformContext(
 
 /**
  * "Re-render": the next transform of the message skips the server cache; older responses apply no effects.
- * It drops the message's tab results (every source, mode, and viewport) and raises its generation, so that
+ * It drops the message's tab results (every source and mode) and raises its generation, so that
  * transform also skips the tab cache and answers captured before it change neither cache nor recovery.
  */
 export function rerenderMessage(chatRef: ChatRef, messageId: string): void {
@@ -1021,12 +1038,13 @@ export async function serverProcessScript(
         viewport: { width: window.innerWidth, height: window.innerHeight },
         browserLanguage: navigator.language,
     };
+    const environment = JSON.stringify(client);
     const onProvisional = captured.onProvisional;
     const target: TransformTarget = {
         id: uuidv4(),
         kind: kind === "message" && !captured.messageId ? "text" : kind,
         sourceId: char.chaId,
-        chatIndex: chatID,
+        chatIndex: chatID >= 0 && captured.messageId ? (captured.chatIndex ?? chatID) : chatID,
         ...(kind === "message" && captured.messageId ? { messageId: captured.messageId } : {}),
         source: data,
         cbsConditions: Object.fromEntries(
@@ -1045,7 +1063,6 @@ export async function serverProcessScript(
         target.cbsConditions,
         captured.context,
         handlers?.id ?? null,
-        client,
     ]);
     const persist =
         mode === "editdisplay" &&
@@ -1057,6 +1074,7 @@ export async function serverProcessScript(
         delete captured.provisionalOutcome;
         if (
             outcome.identity === identity &&
+            outcome.environment === environment &&
             outcome.source === data &&
             outcome.cacheGeneration === captured.cacheGeneration &&
             outcome.generation === captured.generation &&
@@ -1070,6 +1088,9 @@ export async function serverProcessScript(
     }
     // No await between this lookup and enqueue: a frame may flush and remove the batch at any await.
     const entry = noCache ? undefined : getTransformResult(identity, data);
+    // Hydrated entries have no in-tab provenance yet. Adopt it before dispatch so a later resize
+    // cannot make the same unconfirmed entry appear to belong to the new environment.
+    if (entry && !entryEnvironments.has(entry)) entryEnvironments.set(entry, environment);
     const version = entry?.version ?? transformResultVersion(identity);
     if (entry && (char.type === "simple" || appliedEmotions.has(entry.key))) target.knownKey = entry.key;
     // A batch reuses its first plugin context; purpose, owner and job parent must also agree.
@@ -1123,6 +1144,7 @@ export async function serverProcessScript(
     const provisional =
         onProvisional &&
         shared.entry &&
+        entryEnvironments.get(shared.entry) === environment &&
         shared.target.kind === "message" &&
         mode === "editdisplay" &&
         !captured.hadUnackedWork &&
@@ -1167,7 +1189,12 @@ export async function serverProcessScript(
             if (!("ok" in answered)) {
                 // The response belongs to the shared operation's dispatched target, not this caller's id.
                 text = shared.entry!.text;
-                if (current) confirmTransformResult(identity, shared.entry!.version);
+                if (current) {
+                    confirmTransformResult(identity, shared.entry!.version);
+                    if (transformResultVersion(identity) === shared.entry!.version) {
+                        entryEnvironments.set(shared.entry!, environment);
+                    }
+                }
             } else if (answered.ok === false) {
                 console.warn("[Transform]", answered.error);
                 if (current) {
@@ -1187,8 +1214,13 @@ export async function serverProcessScript(
                 }
             } else {
                 text = answered.text;
-                if (current)
+                if (current && transformResultVersion(identity) === shared.version) {
                     replaceTransformResult(identity, shared.version, key, { ...answered, source: data }, persist);
+                    const retained = getTransformResult(identity, data);
+                    if (retained && retained.version !== shared.version) {
+                        entryEnvironments.set(retained, environment);
+                    }
+                }
                 if (
                     char.type !== "simple" &&
                     current &&
@@ -1221,6 +1253,7 @@ export async function serverProcessScript(
                         ? {
                               outcome: {
                                   identity,
+                                  environment,
                                   cacheGeneration: captured.cacheGeneration,
                                   generation: captured.generation,
                                   installVersion: captured.installVersion,

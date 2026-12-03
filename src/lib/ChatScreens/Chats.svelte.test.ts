@@ -9,11 +9,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // streamed text through `updateRow`. The row component is a stub that records both.
 // This file is `.svelte.test.ts` so the props can be `$state` and change on the mounted list.
 
-type RowProps = { message: string; idx: number };
+type RowProps = { message: string; idx: number; messageId: string; absoluteChatIndex: number };
 const hoisted = vi.hoisted(() => ({
     mounts: [] as { props: RowProps; updates: Record<string, unknown>[] }[],
     // Chat key → the message that chat shows as streaming (`streamingEntry`).
     streaming: new Map<string, string>(),
+    windowStart: 0,
 }));
 
 vi.mock("./Chat.svelte", () => ({
@@ -38,6 +39,7 @@ vi.mock("src/ts/storage/chatStore.svelte", async () =>
     (await import("src/ts/storage/tests/chatStoreMock")).createChatStoreMock({
         currentChatRef: () => ({ chaId: "c", chatId: "chat" }),
         selectedChatId: () => "chat",
+        chatWindow: () => ({ startIndex: hoisted.windowStart }),
         streamingEntry: (ref: { chaId: string; chatId: string } | null) => {
             const messageId = ref === null ? undefined : hoisted.streaming.get(`${ref.chaId}/${ref.chatId}`);
             return messageId === undefined ? null : { messageId, mode: undefined };
@@ -60,6 +62,7 @@ afterEach(() => {
     }
     hoisted.mounts.length = 0;
     hoisted.streaming.clear();
+    hoisted.windowStart = 0;
     document.body.innerHTML = "";
     vi.spyOn(console, "log").mockRestore();
 });
@@ -86,6 +89,29 @@ function render(messages: TestMessage[]) {
 const reloaded = (messages: TestMessage[]): TestMessage[] => JSON.parse(JSON.stringify(messages));
 
 describe("Chats row reuse", () => {
+    it("keeps a row's absolute transform coordinate while paging and hydration update its local offset", () => {
+        const transcript: TestMessage[] = Array.from({ length: 150 }, (_, i) => ({
+            role: "char",
+            chatId: `m${i}`,
+            data: `row ${i}`,
+        }));
+        hoisted.windowStart = 120;
+        const props = render(transcript.slice(120));
+        const newest = hoisted.mounts[0];
+        expect(newest.props).toMatchObject({ idx: 29, messageId: "m149", absoluteChatIndex: 149 });
+        for (const start of [90, 0]) {
+            hoisted.windowStart = start;
+            props.messages = reloaded(transcript.slice(start));
+            flushSync();
+            expect(hoisted.mounts.filter((row) => row.props.messageId === "m149")).toEqual([newest]);
+            expect(Object.assign({}, newest.props, ...newest.updates)).toMatchObject({
+                idx: start === 90 ? 59 : 149,
+                messageId: "m149",
+                absoluteChatIndex: 149,
+            });
+        }
+    });
+
     it("keeps rows across a reload of equal text, cloned values included, and moves them by updateRow", () => {
         const messages: TestMessage[] = [
             { role: "char", data: "first ".repeat(1000), chatId: "m1", disabled: { legacy: true } },
@@ -103,8 +129,9 @@ describe("Chats row reuse", () => {
         props.messages = [{ role: "user", data: "zero", chatId: "m0" }, ...reloaded(messages)];
         flushSync();
         expect(hoisted.mounts).toHaveLength(3);
-        expect(hoisted.mounts[0].updates).toEqual([{ idx: 2 }]);
-        expect(hoisted.mounts[1].updates).toEqual([{ idx: 1 }]);
+        // Without a window the absolute transcript index moves with the local offset.
+        expect(hoisted.mounts[0].updates).toEqual([{ idx: 2, absoluteChatIndex: 2 }]);
+        expect(hoisted.mounts[1].updates).toEqual([{ idx: 1, absoluteChatIndex: 1 }]);
     });
 
     it("mounts a row again when its text or disabled state changes", () => {
