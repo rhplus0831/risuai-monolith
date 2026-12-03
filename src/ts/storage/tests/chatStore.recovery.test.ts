@@ -29,6 +29,106 @@ setupChatStoreTests(serverHolder);
 
 describe("conflict recovery", () => {
     it.each(["retry", "edit"] as const)(
+        "replays retained operations on a refused window after %s and preserves unseen history",
+        async (action) => {
+            const { chat, ref, server, take, commit } = await boot();
+            expect(await chat.loadChatWindow(ref, { startIndex: 1, limit: 2 })).toBe(true);
+            expect(chat.chatWindow(ref)).toMatchObject({ hasOlder: true });
+            chat.setMessageText(ref, "b", "retained B");
+            chat.quarantineChat(take().groups[0]);
+            const refused = chat.refusedChatItems()[0];
+            expect(take().groups).toEqual([]);
+            if (action === "retry") expect(chat.retryRefusedChat(refused.key)).toBe(true);
+            else chat.setMessageText(ref, "c", "edited C");
+            const { work } = commit();
+            expect(work.groups[0].ops).toEqual([
+                expectedTextEdit("b", "B", "retained B"),
+                ...(action === "edit" ? [expectedTextEdit("c", "C", "edited C")] : []),
+            ]);
+            expect(server.texts("c", "k")).toEqual(["A", "retained B", action === "edit" ? "edited C" : "C"]);
+            expect(chat.refusedChatItems()).toEqual([]);
+        },
+    );
+
+    it("retains sent and pending operations without a snapshot when a windowed chat is gone", async () => {
+        const { chat, ref, take } = await boot();
+        await chat.loadChatWindow(ref, { startIndex: 1, limit: 2 });
+        const capture = vi.fn();
+        chat.chatJournal.setConflictListener(capture);
+        chat.setMessageText(ref, "b", "sent B");
+        const work = take();
+        chat.setMessageText(ref, "c", "pending C");
+        expect(() =>
+            chat.recoverChatConflicts(work, new Set(["c\u0000k"]), new Set(), [
+                { characterId: "c", id: "k", revision: null, data: null },
+            ]),
+        ).not.toThrow();
+        expect(capture).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                scope: "chat",
+                target: "c\u0000k",
+                layers: {
+                    resend: expect.objectContaining({
+                        ops: [expectedTextEdit("b", "B", "sent B")],
+                    }),
+                    pending: expect.objectContaining({
+                        ops: [{ op: expectedTextEdit("c", "C", "pending C"), before: { value: "C" } }],
+                    }),
+                },
+            }),
+        );
+        expect(capture.mock.calls[0][0].layers.pending).not.toHaveProperty("createSnapshot");
+        expect(take().groups).toEqual([]);
+    });
+
+    it.each(["windowed", "complete"] as const)(
+        "refuses release before changing a %s mirror, queue or refusal while generating",
+        async (kind) => {
+            const { chat, ref, take, commit, server } = await boot();
+            const { language } = await import("src/lang");
+            if (kind === "windowed") await chat.loadChatWindow(ref, { startIndex: 1, limit: 2 });
+            chat.setMessageText(ref, "b", "retained B");
+            chat.quarantineChat(take().groups[0]);
+            // In a full chat even an unrelated lock forbids releasing the whole snapshot.
+            chat.noteRemoteStreaming([
+                {
+                    characterId: "c",
+                    id: "k",
+                    streaming: [{ messageId: kind === "windowed" ? "b" : "a", generationId: "job", seq: 0 }],
+                },
+            ]);
+            const mirror = clone(chat.findChat(ref));
+            const refusal = clone(chat.refusedChatItems());
+            const intent = clone(chat.chatJournal.project({ scope: "chat", target: "c\u0000k" }));
+            for (const edit of [
+                () => chat.setMessageText(ref, "c", "must not land"),
+                () => chat.appendMessage(ref, m("new", "must not append")),
+                () => chat.retryRefusedChat(refusal[0].key),
+            ]) {
+                expect(edit).toThrow(language.chatGenerating);
+                expect(chat.findChat(ref)).toEqual(mirror);
+                expect(chat.refusedChatItems()).toEqual(refusal);
+                expect(chat.chatJournal.project({ scope: "chat", target: "c\u0000k" })).toEqual(intent);
+                expect(take().groups).toEqual([]);
+            }
+            chat.releaseFeedLocks();
+            chat.setMessageText(ref, "c", "admitted C");
+            const { work } = commit();
+            if (kind === "complete")
+                expect(work.groups[0].ops).toEqual([
+                    expect.objectContaining({
+                        op: "replace",
+                        chat: expect.objectContaining({
+                            message: [m("a", "A", "char"), m("b", "retained B"), m("c", "admitted C", "char")],
+                        }),
+                    }),
+                ]);
+            else expect(work.groups[0].ops.map((op) => op.op)).toEqual(["setText", "setText"]);
+            expect(server.texts("c", "k")).toEqual(["A", "retained B", "admitted C"]);
+        },
+    );
+
+    it.each(["retry", "edit"] as const)(
         "keeps compact refused operations on an oversized loaded chat after %s",
         async (action) => {
             const { chat, ref, server, take } = await boot();

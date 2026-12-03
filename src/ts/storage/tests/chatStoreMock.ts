@@ -149,6 +149,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         refusedChatItems: vi.fn(() => []),
         hasRefusedChatWork: vi.fn(() => false),
         retryRefusedChat: vi.fn(() => false),
+        refusedChatOperations: vi.fn(() => undefined),
         discardRefusedChat: vi.fn(async () => false),
         installCharacterChats: vi.fn(),
         forgetCharacterChats: vi.fn(),

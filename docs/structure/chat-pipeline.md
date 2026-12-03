@@ -438,6 +438,11 @@ lore.
 
 - The selected chat can hold only a window of its messages (`chatWindow`, [selection](chat-store.md#selection)).
   `reroll` loads the full chat with `ensureFullChatLoaded` before it reads candidates and the turn's tail.
+- While `hasNewer` holds, `Chats.svelte` hides the tail-only reroll controls and the screen disables Continue;
+  `sendMain` and `sendChatMain` load the authoritative tail before reading its role (`useSayNothing`) or capturing the
+  send anchor, and stop without consuming the composer when it cannot load. `Remove subsequent` (`Chat.svelte`),
+  Draft/BTW history (`runInputHook`) and suggestions hydrate a windowed chat before reading it; a complete chat keeps
+  the synchronous path.
 
 - `editChat` and `editChatSync` in `src/ts/storage/chatEdits.ts` apply changes from a detached copy. Where both writers
   changed one field, the edit's value wins. A plugin's whole-chat setter prefers the retained baseline from its

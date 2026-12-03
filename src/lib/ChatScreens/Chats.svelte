@@ -87,7 +87,9 @@
         holding?: boolean;
     } = $props();
 
-    const rerollRowId = $derived(messages.findLast((message) => !message.isComment)?.chatId);
+    const rerollRowId = $derived(
+        chatWindow(currentChatRef())?.hasNewer ? null : messages.findLast((message) => !message.isComment)?.chatId,
+    );
     const carrierId = $derived(rerollRowId && isRerollCarrier({ message: messages }, rerollRowId) ? rerollRowId : null);
 
     let chatBody: HTMLDivElement = $state();

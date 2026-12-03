@@ -128,9 +128,11 @@
         type ChatRef,
         chatSaveVersion,
         chatOwnerToken,
+        chatWindow,
         chatSelectionVersion,
         currentChatRef,
         ensureChatLoaded,
+        ensureFullChatLoaded,
         findChat,
         isChatGenerating,
         isMessageLocked,
@@ -864,46 +866,40 @@
         return false;
     }
 
-    /** Removes the message and every message after it (by id, where they are now). */
-    function removeFromMessage(target: { ref: ChatRef; id: string }) {
-        const messages = findChat(target.ref)?.message ?? [];
-        const index = messages.findIndex((entry) => entry.chatId === target.id);
-        if (index !== -1) {
-            const ids = messages.slice(index).map((entry) => entry.chatId);
-            if (!refuseLocked(target.ref, ids)) {
-                removeMessages(target.ref, ids);
-            }
-        }
-    }
-
     type MessageRemovalChoice = "cancel" | "one" | "suffix";
 
-    async function rm(e: MouseEvent, rec?: boolean) {
-        const target = messageTarget();
-        if (!target || locked) {
-            return;
-        }
-        if (e.shiftKey) {
-            removeFromMessage(target);
-            return;
-        }
-
+    /**
+     * Pins the chat and captures its suffix before asking. Windowed suffixes hydrate first; a
+     * complete chat's Shift-delete stays synchronous. Messages appended during a dialog survive.
+     */
+    async function removeFromMessage(target: { ref: ChatRef; id: string }, chooseSuffix: boolean, immediate = false) {
         const owner = chatOwnerToken(target.ref.chaId);
-        const messages = findChat(target.ref)?.message ?? [];
-        const index = messages.findIndex((entry) => entry.chatId === target.id);
-        if (index === -1) return;
-        const suffixIds = messages.slice(index).map((entry) => entry.chatId);
-        const chooseSuffix = settings.ui.instantRemove || rec;
         const release = pinChat(target.ref);
         try {
-            if (settings.ui.askRemoval && !(await alertConfirm(language.removeChat))) return;
-            let choice: MessageRemovalChoice = "one";
-            if (chooseSuffix) {
-                const answer = await alertSelect(
-                    [language.cancel, language.removeMessageOnly, language.removeMessageSuffix],
-                    language.removeMessageChoice,
-                );
-                choice = answer === "1" ? "one" : answer === "2" ? "suffix" : "cancel";
+            if (chooseSuffix && chatWindow(target.ref)) {
+                const loaded = await ensureFullChatLoaded(target.ref);
+                if (
+                    popupEditorsDestroyed ||
+                    chatOwnerToken(target.ref.chaId) !== owner ||
+                    !isCurrentMessageTarget(target)
+                )
+                    return;
+                if (!loaded) throw new Error(language.error);
+            }
+            const messages = findChat(target.ref)?.message ?? [];
+            const index = messages.findIndex((entry) => entry.chatId === target.id);
+            if (index === -1) return;
+            const suffixIds = chooseSuffix ? messages.slice(index).map((entry) => entry.chatId) : [];
+            let choice: MessageRemovalChoice = immediate ? "suffix" : "one";
+            if (!immediate) {
+                if (settings.ui.askRemoval && !(await alertConfirm(language.removeChat))) return;
+                if (chooseSuffix) {
+                    const answer = await alertSelect(
+                        [language.cancel, language.removeMessageOnly, language.removeMessageSuffix],
+                        language.removeMessageChoice,
+                    );
+                    choice = answer === "1" ? "one" : answer === "2" ? "suffix" : "cancel";
+                }
             }
             if (
                 choice === "cancel" ||
@@ -920,9 +916,17 @@
                 return;
             }
             removeMessages(target.ref, ids);
+        } catch (error) {
+            alertError(error instanceof Error ? error : String(error));
         } finally {
             release();
         }
+    }
+
+    async function rm(e: MouseEvent, rec?: boolean) {
+        const target = messageTarget();
+        if (!target || locked) return;
+        return removeFromMessage(target, e.shiftKey || !!(settings.ui.instantRemove || rec), e.shiftKey);
     }
 
     /** A generation can lock the message after editing began. A refused save leaves its draft open. */

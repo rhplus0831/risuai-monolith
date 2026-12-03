@@ -2,7 +2,14 @@ import { inputHookHistoryCounts, inputHookMessages, type InputHook } from "../..
 import { buildTranslatorHistory, type TranslatorHistory } from "../../../shared/translation/historySlots.ts";
 import { language } from "../../lang";
 import { capturePluginContext } from "../plugins/apiV3/pluginContext";
-import { chatOwnerToken, findChat, pinChat, type ChatRef } from "../storage/chatStore.svelte";
+import {
+    chatOwnerToken,
+    chatWindow,
+    ensureFullChatLoaded,
+    findChat,
+    pinChat,
+    type ChatRef,
+} from "../storage/chatStore.svelte";
 import { settings } from "../storage/settingsViews.svelte";
 import { countTokensBatchInScope, tabTokenScope } from "../tokenizer";
 import { requestChatData } from "./request/request";
@@ -14,8 +21,9 @@ import { requestChatData } from "./request/request";
  */
 
 /**
- * Builds any requested history with a tokenizer scope captured from the chat's presets before
- * yielding, then requests one buffered reply. Returns its trimmed text (an empty string included).
+ * Hydrates windowed chats before building requested history, with a tokenizer scope captured from
+ * the chat's presets before yielding. Complete chats start history preparation synchronously.
+ * Requests one buffered reply and returns its trimmed text (an empty string included).
  * Missing history chats, request failures, streams, and multiline replies throw; aborts propagate.
  */
 export async function runInputHook(
@@ -34,6 +42,11 @@ export async function runInputHook(
         let history: TranslatorHistory | undefined;
         const counts = inputHookHistoryCounts(hook.prompt);
         if (counts.length > 0) {
+            if (chatWindow(ref)) {
+                const loaded = await ensureFullChatLoaded(ref);
+                signal.throwIfAborted();
+                if (!loaded || chatOwnerToken(ref.chaId) !== owner) throw new Error(language.error);
+            }
             const messages = findChat(ref)?.message;
             if (messages === undefined) {
                 throw new Error(language.error);

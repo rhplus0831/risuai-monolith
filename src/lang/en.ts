@@ -968,6 +968,7 @@ export const languageEnglish = {
         appTitle: "Local changes refused",
         appSummary: (count: number) => `Refused changes (${count})`,
         export: "Export",
+        exportOperations: "Export retained operations",
         retry: "Retry",
         discard: "Discard",
         open: "Open",

@@ -9,7 +9,7 @@
     import { requestChatData } from "src/ts/process/request/request";
     import { type OpenAIChat } from "../../ts/process/index.svelte";
     import { isLocalSend, localSends } from "src/ts/process/localSends";
-    import { type character, type DeepReadonly, type Message, type groupChat } from "../../ts/storage/database.svelte";
+    import { type character, type groupChat } from "../../ts/storage/database.svelte";
     import { translate } from "src/ts/translator/translator";
     import { chatAutoTranslate } from "src/ts/translator/chatTranslation.svelte";
     import { CopyIcon, LanguagesIcon, RefreshCcwIcon } from "@lucide/svelte";
@@ -21,6 +21,10 @@
     import {
         type ChatRef,
         chatEntry,
+        chatOwnerToken,
+        chatWindow,
+        ensureFullChatLoaded,
+        pinChat,
         currentChatRef,
         findChat,
         selectedChat,
@@ -82,7 +86,7 @@
         }
     };
 
-    const requestSuggestions = () => {
+    const requestSuggestions = async () => {
         if (
             sendingSelectedChat ||
             currentCharacter === undefined ||
@@ -105,96 +109,100 @@
         }
         // The chat the suggestions are for, captured before the request.
         const requestChatRef = { chaId: currentChar.chaId, chatId: currentChat.id };
-        let messages: DeepReadonly<Message>[] = [];
-
-        messages = [...messages, ...currentChat.message];
-        let lastMessages: DeepReadonly<Message>[] = messages.slice(Math.max(messages.length - 10, 0));
-        if (lastMessages.length === 0) return;
-        const prompt =
-            activePreset.autoSuggestPrompt && activePreset.autoSuggestPrompt.length > 0
-                ? activePreset.autoSuggestPrompt
-                : defaultAutoSuggestPrompt;
-        let promptbody: OpenAIChat[] = [
-            {
-                role: "system",
-                content: replacePlaceholders(prompt, currentChar.name),
-            },
-            {
-                role: "user",
-                content: lastMessages
-                    .map((b) => (b.role === "char" ? currentChar.name : getUserName()) + ":" + b.data)
-                    .reduce((a, b) => a + "," + b),
-            },
-        ];
-
-        if (subModel === "textgen_webui" || subModel === "mancer" || subModel.startsWith("local_")) {
-            promptbody = [
-                {
-                    role: "system",
-                    content: replacePlaceholders(activePreset.autoSuggestPrompt, currentChar.name),
-                },
-                ...lastMessages.map(({ role, data }) => ({
-                    role: role === "user" ? ("user" as const) : ("assistant" as const),
-                    content: data,
-                })),
-            ];
-        }
-
-        const requestId = suggestionRequestId + 1;
+        const owner = chatOwnerToken(requestCharId);
+        const requestId = ++suggestionRequestId;
         const requestController = new AbortController();
-        suggestionRequestId = requestId;
         abortController = requestController;
         progress = true;
         progressChatRef = requestChatRef;
+        const release = pinChat(requestChatRef);
+        const stillCurrentRequest = () =>
+            !requestController.signal.aborted &&
+            suggestionRequestId === requestId &&
+            chatOwnerToken(requestCharId) === owner &&
+            selectedCharacter()?.chaId === requestCharId &&
+            selectedChatId(requestCharId) === requestChatId;
+        try {
+            if (chatWindow(requestChatRef)) {
+                const loaded = await ensureFullChatLoaded(requestChatRef);
+                if (!loaded) return;
+            }
+            if (!stillCurrentRequest() || sendingSelectedChat) return;
+            const messages = findChat(requestChatRef)?.message;
+            if (!messages) return;
+            const lastMessages = messages.slice(Math.max(messages.length - 10, 0));
+            if (lastMessages.length === 0) return;
+            const prompt =
+                activePreset.autoSuggestPrompt && activePreset.autoSuggestPrompt.length > 0
+                    ? activePreset.autoSuggestPrompt
+                    : defaultAutoSuggestPrompt;
+            let promptbody: OpenAIChat[] = [
+                {
+                    role: "system",
+                    content: replacePlaceholders(prompt, currentChar.name),
+                },
+                {
+                    role: "user",
+                    content: lastMessages
+                        .map((b) => (b.role === "char" ? currentChar.name : getUserName()) + ":" + b.data)
+                        .reduce((a, b) => a + "," + b),
+                },
+            ];
 
-        requestChatData(
-            {
-                formated: promptbody,
-                bias: {},
-                currentChar: currentChar as ClientCharacter,
-                chatRef: requestChatRef,
-            },
-            "submodel",
-            requestController?.signal ?? null,
-        )
-            .then((rq2) => {
-                const stillCurrentRequest =
-                    suggestionRequestId === requestId &&
-                    selectedCharacter()?.chaId === requestCharId &&
-                    selectedChatId(requestCharId) === requestChatId;
-                const currentTargetChat = findChat(requestChatRef);
-                if (
-                    rq2.type !== "fail" &&
-                    rq2.type !== "streaming" &&
-                    rq2.type !== "multiline" &&
-                    progress &&
-                    stillCurrentRequest &&
-                    currentTargetChat
-                ) {
-                    var suggestMessagesNew = rq2.result
-                        .split("\n")
-                        .filter((msg) => msg.startsWith("-"))
-                        .map((msg) => msg.replace("-", "").trim());
-                    // An empty answer over no suggestions changes nothing: a write would move the
-                    // chat's revision, and with it every row's transform key.
-                    if (suggestMessagesNew.length > 0 || currentTargetChat.suggestMessages?.length) {
-                        setChatMeta(requestChatRef, { suggestMessages: suggestMessagesNew });
-                    }
-                    suggestMessages = suggestMessagesNew;
+            if (subModel === "textgen_webui" || subModel === "mancer" || subModel.startsWith("local_")) {
+                promptbody = [
+                    {
+                        role: "system",
+                        content: replacePlaceholders(activePreset.autoSuggestPrompt, currentChar.name),
+                    },
+                    ...lastMessages.map(({ role, data }) => ({
+                        role: role === "user" ? ("user" as const) : ("assistant" as const),
+                        content: data,
+                    })),
+                ];
+            }
+
+            const rq2 = await requestChatData(
+                {
+                    formated: promptbody,
+                    bias: {},
+                    currentChar: currentChar as ClientCharacter,
+                    chatRef: requestChatRef,
+                    chatOwner: owner,
+                },
+                "submodel",
+                requestController.signal,
+            );
+            const currentTargetChat = findChat(requestChatRef);
+            if (
+                rq2.type !== "fail" &&
+                rq2.type !== "streaming" &&
+                rq2.type !== "multiline" &&
+                progress &&
+                stillCurrentRequest() &&
+                currentTargetChat
+            ) {
+                const suggestMessagesNew = rq2.result
+                    .split("\n")
+                    .filter((msg) => msg.startsWith("-"))
+                    .map((msg) => msg.replace("-", "").trim());
+                // An empty answer over no suggestions changes nothing: a write would move the
+                // chat's revision, and with it every row's transform key.
+                if (suggestMessagesNew.length > 0 || currentTargetChat.suggestMessages?.length) {
+                    setChatMeta(requestChatRef, { suggestMessages: suggestMessagesNew });
                 }
-            })
-            .catch((error) => {
-                if (!requestController?.signal.aborted && suggestionRequestId === requestId) {
-                    console.error(error);
-                }
-            })
-            .finally(() => {
-                if (suggestionRequestId === requestId) {
-                    progress = false;
-                    progressChatRef = null;
-                    abortController = undefined;
-                }
-            });
+                suggestMessages = suggestMessagesNew;
+            }
+        } catch (error) {
+            if (stillCurrentRequest()) console.error(error);
+        } finally {
+            release();
+            if (suggestionRequestId === requestId) {
+                progress = false;
+                progressChatRef = null;
+                abortController = undefined;
+            }
+        }
     };
 
     /** A send started in `ref`'s chat: its suggestions are cleared and nothing is requested for it. */

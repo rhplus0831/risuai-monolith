@@ -848,12 +848,19 @@
         btwResults = next;
     }
 
+    /** Resolves an authoritative tail before a send reads its role or captures an anchor. */
+    async function resolveSendTail(ref: ChatRef) {
+        const loaded = await ensureFullChatLoaded(ref);
+        if (!loaded || chatWindow(ref)?.hasNewer) throw new Error(language.error);
+    }
+
     /**
      * Send (`send`) and Continue (`sendContinue`) from the selected chat's composer. The checks run in
      * this order, all before the composer or reroll history is consumed:
      * the chat busy or running a hook (`isScreenBusy`), a slash command (`processMultiCommand`, which
      * reserves the chat and consumes its line only if unchanged), the chat busy again after a line that is not
-     * a command, an incomplete binding (`chatBindingDialog`), then orphaned lore overrides. A chosen Draft hook runs on nonblank main text and returns without
+     * a command, tail hydration with owner/display/busy rechecks, an incomplete binding (`chatBindingDialog`),
+     * then orphaned lore overrides. A chosen Draft hook runs on nonblank main text and returns without
      * consuming anything; Continue, commands, blank main text, and the playground keep the send path.
      * While the binding is incomplete the send button reads "Set up this chat" and keeps the
      * `button-icon-send` class, so the send hotkey opens the setup too, and the composers are read-only.
@@ -874,6 +881,8 @@
         if (!ref) {
             return;
         }
+        const owner = chatOwnerToken(ref.chaId);
+        const display = displayGeneration;
         const key = chatKeyOf(ref);
         const draft = composer.at(key);
         // Only this chat's own work refuses the send (a send of this tab, a followed job, or a lock),
@@ -909,6 +918,23 @@
             }
             if (draft.input !== submitted) return;
             // Not a command: the chat may have started work meanwhile.
+            if (isScreenBusy(ref)) {
+                alertError(language.chatGenerating);
+                return;
+            }
+        }
+        if (chatWindow(ref)?.hasNewer) {
+            const release = pinChat(ref);
+            try {
+                await resolveSendTail(ref);
+            } catch (error) {
+                alertError(error instanceof Error ? error : String(error));
+                return;
+            } finally {
+                release();
+            }
+            if (chatOwnerToken(ref.chaId) !== owner || displayGeneration !== display || chatKey !== key || !chatShown)
+                return;
             if (isScreenBusy(ref)) {
                 alertError(language.chatGenerating);
                 return;
@@ -1420,12 +1446,8 @@
         if (!target) {
             return { ran: false, ok: false, settled: true, blockedChats: [] };
         }
-        const currentMessages = findChat(target)?.message ?? [];
-        const anchor = serverInput
-            ? serverInput.userMessageId
-            : options.rerollByRemoval
-              ? (currentMessages[rerollTurnStart(currentMessages) - 1]?.chatId ?? null)
-              : (currentMessages.at(-1)?.chatId ?? null);
+        const owner = chatOwnerToken(target.chaId);
+        const releasePin = pinChat(target);
         let ok = false;
         let ran = true;
         let end: {
@@ -1439,6 +1461,22 @@
         };
         let releaseAbort: (() => void) | null = null;
         try {
+            if (!serverInput && chatWindow(target)?.hasNewer) {
+                // Repeats after a lore-stop choice may be looking at an older window again.
+                end.settled = true;
+                await resolveSendTail(target);
+                if (chatOwnerToken(target.chaId) !== owner || !findChat(target)) {
+                    ran = false;
+                    end = { settled: true, blockedChats: [] };
+                    return { ran, ok, ...end };
+                }
+            }
+            const currentMessages = findChat(target)?.message ?? [];
+            const anchor = serverInput
+                ? serverInput.userMessageId
+                : options.rerollByRemoval
+                  ? (currentMessages[rerollTurnStart(currentMessages) - 1]?.chatId ?? null)
+                  : (currentMessages.at(-1)?.chatId ?? null);
             // Only this chat's own work refuses it; `sendChat` takes the chat's entry synchronously
             // right after this check.
             if (isScreenBusy(target)) {
@@ -1453,6 +1491,7 @@
             const { signal, release } = sendAborts.begin(target);
             releaseAbort = release;
             const { composer: consumedComposer, ...sendInput } = serverInput ?? {};
+            end.settled = false;
             ok = await sendChat(-1, {
                 target,
                 signal,
@@ -1485,6 +1524,7 @@
             console.error(error);
             alertError(error);
         } finally {
+            releasePin();
             releaseAbort?.();
             if (serverInput) {
                 const landed = holdsUserMessage(target, serverInput.userMessageId);
@@ -1882,7 +1922,10 @@
         {@const displayedChat = currentChatRef()}
         {@const screenBusy =
             displayedChat !== null && (isLocalSend(displayedChat, $localSends) || isScreenBusy(displayedChat))}
-        {@const canContinue = currentChat.message.length >= 2 && currentChat.message.at(-1)?.role === "char"}
+        {@const canContinue =
+            !chatWindow(displayedChat)?.hasNewer &&
+            currentChat.message.length >= 2 &&
+            currentChat.message.at(-1)?.role === "char"}
         {@const draftSendDisabled = !composer.draft.trim() || screenBusy}
         {#if displayedChat}
             <div class="chat-screen-content-width" style:--chat-screen-width="{settings.ui.chatScreenWidth ?? 900}px">

@@ -112,7 +112,8 @@
 - Before accepting the server copy after a failed merge, `captureRecordConflict` and `queueConflictDraft` capture
   discarded local edits for a recovery draft; the next journal flush persists it. Chat and order losses enter through
   `chatJournal.setConflictListener` and `captureChatConflict`. Those comments define which intent is abandoned; explicit
-  `discardRefused` omits the chosen discard while capturing collateral losses.
+  `discardRefused` omits the chosen discard while capturing collateral losses. A chat held only as a window keeps its op
+  layers without a `createSnapshot`, as a recovered resend does ([selection](chat-store.md#selection)).
 - `flushJournal` writes conflict drafts in the transaction that removes replaced layers. Read `queueConflictDraft` and
   `flushJournal` for failure and retry behavior, including the stable ids shared with restore snapshots.
 - Committed captures refresh `recoveryDrafts`, allowing the reload notice to offer Review.
@@ -261,8 +262,10 @@
 - Quarantined chat intent stays local: eligible, in-budget refusals are journaled and become recovery drafts on the next
   boot. Server backups omit them. File backups, compatible exports and Storage snapshots report them through
   `backupRefusedNote` in `src/ts/drive/backuplocal.ts`. Decision: Durable Drafts D5, D8, archive.
-- A Retry or edit that releases a loaded chat's refusal as a whole-chat replacement can conflict on a stale base. The
-  [normal conflict path](resource-sync.md#chat-and-order-conflicts) drafts eligible abandoned work. Decision: as above.
+- A Retry or edit that releases a complete loaded chat's refusal as a whole-chat replacement can conflict on a stale
+  base. A windowed chat replays its retained ops instead, and a multi-id removal or a text edit whose expectation no
+  longer matches conflicts on an older base too. The [normal conflict path](resource-sync.md#chat-and-order-conflicts)
+  drafts eligible abandoned work. Decision: as above.
 - An `expired` answer quarantines a recovered group's rejected and newer ops. Retry uses those ops and a fresh id
   because they never entered the mirror. Discard accepts the server; boot drafts the refused layer. Decision: the
   archive's Durable Drafts entry; no automatic fresh id is D2 (f).

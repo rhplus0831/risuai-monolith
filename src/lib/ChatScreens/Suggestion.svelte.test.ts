@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // `Suggestion.svelte` over the real chat module, selection, and local send registry
@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // is a stand-in that records the chat it was for and answers when the test says.
 
 const mocks = vi.hoisted(() => ({
-    requests: [] as { chat: string; signal: AbortSignal | null; answer: (result: string) => void }[],
+    requests: [] as { chat: string; prompt: string; signal: AbortSignal | null; answer: (result: string) => void }[],
     realParseMarkdown: undefined as typeof import("src/ts/parser/parser.svelte").ParseMarkdown | undefined,
 }));
 
@@ -22,6 +22,7 @@ vi.mock("src/ts/process/request/request", () => ({
                 mocks.requests.push({
                     // The prompt lists the chat's last messages: "User:hello from <chat>,...".
                     chat: /hello from (\w+)/.exec(arg.formated[1].content)?.[1] ?? "?",
+                    prompt: arg.formated[1].content,
                     signal,
                     answer: (result: string) => resolve({ type: "success", result }),
                 });
@@ -413,4 +414,101 @@ describe("the reroll confirmation", () => {
         await settle();
         expect(requested()).toEqual(["k", "n"]);
     });
+});
+
+describe("suggestions from a historical window", () => {
+    async function historicalSuggestions() {
+        const chat = await import("src/ts/storage/chatStore.svelte");
+        const client = await import("src/ts/storage/resourceClient");
+        const epoch = "11111111-2222-4333-8444-555555555555";
+        const revision = `${epoch}:1:1`;
+        const full = {
+            ...JSON.parse(JSON.stringify(findChat(chatK))),
+            message: [
+                message("old", "char", "Earlier context"),
+                message("k1", "user", "hello from k"),
+                message("tail", "char", "Authoritative reply"),
+            ],
+        };
+        chat.forgetCharacter("c");
+        chat.assembleChats(
+            [{ chaId: "c" }],
+            [{ characterId: "c", id: "k", revision, data: full, trashedAt: null }],
+            [{ characterId: "c", revision, ids: ["k"] }],
+        );
+        chat.seedChats([{ characterId: "c", id: "k", revision }], []);
+        select(chatK);
+        const read = vi.spyOn(client, "readRefs").mockResolvedValueOnce({
+            epoch,
+            items: [],
+            chatWindows: [
+                {
+                    characterId: "c",
+                    id: "k",
+                    revision,
+                    data: { ...full, message: [full.message[1]] },
+                    trashedAt: null,
+                    totalMessages: 3,
+                    startIndex: 1,
+                    hasOlder: true,
+                    hasNewer: true,
+                    omittedMeta: [],
+                    memoCount: 0,
+                    oocCount: 0,
+                },
+            ],
+        });
+        expect(await chat.loadChatWindow(chatK, { startIndex: 1, limit: 1 })).toBe(true);
+        let resolve!: () => void;
+        const gate = new Promise<void>((done) => {
+            resolve = done;
+        });
+        read.mockImplementation(async () => {
+            await gate;
+            return { epoch, items: [], chats: [{ characterId: "c", id: "k", revision, data: full, trashedAt: null }] };
+        });
+        const release = vi.fn();
+        const pin = chat.pinChat;
+        vi.spyOn(chat, "pinChat").mockImplementation((ref) => {
+            release.mockImplementation(pin(ref));
+            return release;
+        });
+        return { chat, resolve, release };
+    }
+
+    it("requests suggestions from the hydrated history and holds the chat pin through the answer", async () => {
+        const { chat, resolve, release } = await historicalSuggestions();
+        open();
+        expect(requested()).toEqual([]);
+        expect(release).not.toHaveBeenCalled();
+        const loaded = chat.ensureFullChatLoaded(chatK);
+        resolve();
+        await loaded;
+        await tick();
+        expect(requested()).toEqual(["k"]);
+        expect(mocks.requests[0].prompt).toBe("C:Earlier context,User:hello from k,C:Authoritative reply");
+        expect(release).not.toHaveBeenCalled();
+        await answer(0, "- Follow the latest reply");
+        expect(stored(chatK)).toEqual(["Follow the latest reply"]);
+        expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["unmount", "owner replacement"] as const)(
+        "does not request suggestions after %s during hydration",
+        async (change) => {
+            const { chat, resolve, release } = await historicalSuggestions();
+            open();
+            expect(requested()).toEqual([]);
+            expect(release).not.toHaveBeenCalled();
+            const loaded = chat.ensureFullChatLoaded(chatK);
+            if (change === "unmount") await unmount(mounted.pop()!);
+            else chat.forgetCharacterChats("c");
+            resolve();
+            await loaded;
+            await tick();
+            expect(requested()).toEqual([]);
+            expect(stored(chatK)).toBeUndefined();
+            expect(release).toHaveBeenCalledTimes(1);
+        },
+    );
 });

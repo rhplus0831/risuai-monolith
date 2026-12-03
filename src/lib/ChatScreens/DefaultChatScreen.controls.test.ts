@@ -732,3 +732,153 @@ it("shows quiet threads with the meter off and no health badge until chat memory
     flushSync();
     expect(chip()).toBeNull();
 });
+
+/** A historical two-row window whose authoritative tail is held at the read boundary. */
+async function historicalComposer(
+    existing?: Awaited<ReturnType<typeof mountComposer>>,
+    tailRole: "user" | "char" = "user",
+) {
+    const ui = existing ?? (await mountComposer());
+    const chat = await import("src/ts/storage/chatStore.svelte");
+    const client = await import("src/ts/storage/resourceClient");
+    const ref = { chaId: "c", chatId: "a" };
+    const epoch = io.server!.epoch;
+    const revision = `${epoch}:1:1`;
+    const visible = JSON.parse(JSON.stringify(chat.findChat(ref)));
+    const full = {
+        ...visible,
+        message: [...visible.message, { chatId: "authoritative-tail", role: tailRole, data: "Latest question" }],
+    };
+    chat.seedChats([{ characterId: "c", id: "a", revision }], [{ characterId: "c", ids: ["a", "b"], revision }]);
+    const read = vi.spyOn(client, "readRefs").mockResolvedValueOnce({
+        epoch,
+        items: [],
+        chatWindows: [
+            {
+                characterId: "c",
+                id: "a",
+                revision,
+                data: visible,
+                trashedAt: null,
+                totalMessages: 3,
+                startIndex: 0,
+                hasOlder: false,
+                hasNewer: true,
+                omittedMeta: [],
+                memoCount: 0,
+                oocCount: 0,
+            },
+        ],
+    });
+    expect(await drive(chat.loadChatWindow(ref, { startIndex: 0, limit: 2 }))).toBe(true);
+    let resolve!: (ok: boolean) => void;
+    const gate = new Promise<boolean>((done) => {
+        resolve = done;
+    });
+    read.mockImplementation(async () => {
+        if (!(await gate)) throw new Error("Tail unavailable");
+        return { epoch, items: [], chats: [{ characterId: "c", id: "a", revision, data: full, trashedAt: null }] };
+    });
+    return { ui, chat, ref, resolve };
+}
+
+it("disables Continue and starts no send while the displayed window has newer messages", async () => {
+    const { ui, resolve } = await historicalComposer();
+    const send = vi.spyOn(await import("src/ts/process/index.svelte"), "sendChat").mockResolvedValue(true);
+    ui.menu();
+    const button = ui.menuItem(language.continueResponse) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    ui.click(button);
+    resolve(true);
+    await drive(Promise.resolve());
+    expect(send).not.toHaveBeenCalled();
+});
+
+it("loads the authoritative tail before an empty send checks useSayNothing", async () => {
+    const { ui, chat, ref, resolve } = await historicalComposer();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    settings.ui.useSayNothing = true;
+    const send = vi
+        .spyOn(await import("src/ts/process/index.svelte"), "sendChat")
+        .mockImplementation(async (_index, options) => {
+            options?.onEnd?.({ settled: true, outcome: "started", requestUncertain: false, blockedChats: [] });
+            return true;
+        });
+    ui.click(ui.target.querySelector(".button-icon-send"));
+    expect(send).not.toHaveBeenCalled();
+    expect(chat.findChat(ref)?.message.map((message) => message.chatId)).toEqual(["a-user", "a-answer"]);
+    resolve(true);
+    await until(() => send.mock.calls.length === 1);
+    expect(chat.findChat(ref)?.message.map((message) => [message.chatId, message.data])).toEqual([
+        ["a-user", "earlier question"],
+        ["a-answer", "earlier answer"],
+        ["authoritative-tail", "Latest question"],
+    ]);
+    expect(send.mock.calls[0][1]).toMatchObject({ target: ref });
+    expect(io.alertError).not.toHaveBeenCalled();
+});
+
+it("leaves the composer untouched and sends nothing when the historical tail cannot load", async () => {
+    const { ui, chat, ref, resolve } = await historicalComposer();
+    const send = vi.spyOn(await import("src/ts/process/index.svelte"), "sendChat").mockResolvedValue(true);
+    ui.type("Kept draft");
+    ui.click(ui.target.querySelector(".button-icon-send"));
+    expect(ui.input().value).toBe("Kept draft");
+    resolve(false);
+    await until(() => io.alertError.mock.calls.length > 0);
+    expect(ui.input().value).toBe("Kept draft");
+    expect(chat.findChat(ref)?.message.map((message) => message.chatId)).toEqual(["a-user", "a-answer"]);
+    expect(send).not.toHaveBeenCalled();
+});
+
+it("recaptures Continue's anchor from the authoritative tail after a lore-stop dialog", async () => {
+    const ui = await mountComposer();
+    const chat = await import("src/ts/storage/chatStore.svelte");
+    const { get } = await import("svelte/store");
+    const { loreBudgetStopDialog } = await import("src/ts/stores.svelte");
+    const { loreBudgetStopFixture } = await import("src/ts/process/tests/loreBudgetStopFixture");
+    const send = vi
+        .spyOn(await import("src/ts/process/index.svelte"), "sendChat")
+        .mockImplementationOnce(async (_index, options) => {
+            options?.onEnd?.({
+                settled: true,
+                outcome: "started",
+                requestUncertain: false,
+                blockedChats: [],
+                loreStop: { message: "Lore budget exceeded", lore: loreBudgetStopFixture },
+            });
+            return false;
+        })
+        .mockImplementation(async (_index, options) => {
+            options?.onEnd?.({ settled: true, outcome: "started", requestUncertain: false, blockedChats: [] });
+            return true;
+        });
+    ui.menu();
+    ui.click(ui.menuItem(language.continueResponse));
+    await until(() => get(loreBudgetStopDialog) !== null);
+    expect(send.mock.calls[0][1]?.continueMessageId).toBe("a-answer");
+    // Another tab has already disabled the warning. Repeating the choice queues no metadata write.
+    const ref = { chaId: "c", chatId: "a" };
+    const revision = `${io.server!.epoch}:1:1`;
+    chat.seedChats([{ characterId: "c", id: "a", revision }], []);
+    expect(
+        chat.hydrateChat({
+            characterId: "c",
+            id: "a",
+            revision,
+            data: { ...JSON.parse(JSON.stringify(chat.findChat(ref))), loreBudgetWarnOff: true },
+        }),
+    ).toBe(true);
+    const { resolve } = await historicalComposer(ui, "char");
+    get(loreBudgetStopDialog)!.resolve("warnOffAndSend");
+    await drive(Promise.resolve());
+    expect(send).toHaveBeenCalledTimes(1);
+    resolve(true);
+    await until(() => send.mock.calls.length === 2);
+    expect(send.mock.calls[1][1]).toMatchObject({
+        target: ref,
+        continue: true,
+        continueMessageId: "authoritative-tail",
+    });
+    expect(io.alertError).not.toHaveBeenCalled();
+});

@@ -15,7 +15,7 @@
     import { downloadFile, openPinnedChat } from "src/ts/globalApi.svelte";
     import { DynamicGUI, gridOpenStore, settingsOpen, sideBarStore } from "src/ts/stores.svelte";
     import { findCharacter } from "src/ts/storage/characterStore.svelte";
-    import { chatEntry } from "src/ts/storage/chatStore.svelte";
+    import { chatEntry, refusedChatOperations } from "src/ts/storage/chatStore.svelte";
     import { characterData, recordData, type RecordKind } from "src/ts/storage/records.svelte";
     import { discardRefused, refusedItems, retryRefused, type RefusedItem } from "src/ts/storage/resourceSync.svelte";
     import { refusedItemsFor, refusedRecordExportText, type RefusedRecordItem } from "./refusedData";
@@ -73,6 +73,7 @@
                 return {
                     item,
                     hasLocal: entry !== undefined,
+                    operations: refusedChatOperations(item),
                     label: entry
                         ? language.refusedData.chatLabel(
                               entry.name || language.unnamedPinnedChat,
@@ -82,18 +83,35 @@
                 };
             }
             if (item.kind === "order") {
-                return { item, hasLocal: false, label: language.refusedData.orderLabel(characterName(item.chaId)) };
+                return {
+                    item,
+                    hasLocal: false,
+                    operations: undefined,
+                    label: language.refusedData.orderLabel(characterName(item.chaId)),
+                };
             }
             const hasLocal = localRecord(item) !== undefined;
             const label = recordLabel(item);
-            return { item, hasLocal, label: hasLocal ? label : language.refusedData.deletedRecord(label, item.id) };
+            return {
+                item,
+                hasLocal,
+                operations: undefined,
+                label: hasLocal ? label : language.refusedData.deletedRecord(label, item.id),
+            };
         }),
     );
 
     async function exportItem(item: RefusedItem) {
         try {
             if (item.kind === "chat") {
-                if (chatEntry(item)) await exportChat({ chaId: item.chaId, chatId: item.chatId });
+                const operations = refusedChatOperations(item);
+                if (operations) {
+                    const filename = `retained-chat-operations-${item.chatId}`.replace(
+                        /[<>:"/\\|?*\u0000-\u001f]/g,
+                        "_",
+                    );
+                    await downloadFile(`${filename}.json`, JSON.stringify(operations, null, 2));
+                } else if (chatEntry(item)) await exportChat({ chaId: item.chaId, chatId: item.chatId });
             } else if (item.kind === "record") {
                 const text = refusedRecordExportText(item, localRecord(item));
                 if (text !== undefined) {
@@ -144,7 +162,7 @@
 
 {#snippet refusalRows()}
     <ul class="m-0 list-none p-0">
-        {#each rows as { item, hasLocal, label } (item.key)}
+        {#each rows as { item, hasLocal, label, operations } (item.key)}
             {@const busy = discarding.has(item.key)}
             <li
                 class="refused-item flex flex-wrap items-start gap-x-3 gap-y-1 border-t border-darkborderc py-2 first:border-0"
@@ -164,12 +182,14 @@
                             data-risu-refused-action="open"
                             onclick={() => openChat(item)}>{language.refusedData.open}</button
                         >
-                    {:else if hasLocal && (item.kind === "record" || item.kind === "chat")}
+                    {/if}
+                    {#if operations || (hasLocal && (item.kind === "record" || (item.kind === "chat" && (props.form === "chat" || isArchivedGroup(findCharacter(item.chaId))))))}
                         <button
                             type="button"
                             disabled={busy}
                             data-risu-refused-action="export"
-                            onclick={() => exportItem(item)}>{language.refusedData.export}</button
+                            onclick={() => exportItem(item)}
+                            >{operations ? language.refusedData.exportOperations : language.refusedData.export}</button
                         >
                     {/if}
                     <button

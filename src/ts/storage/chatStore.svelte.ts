@@ -838,7 +838,7 @@ function queuedChatLayer(key: string): ChatLayerValues["pending"] | undefined {
     let createSnapshot: Chat | undefined;
     if (entry.create) {
         const chat = heldChat({ chaId: entry.characterId, chatId: entry.chatId });
-        if (chat) {
+        if (chat && isCompleteChat(chat)) {
             const version = versions.get(key) ?? 0;
             let cached = createSnapshots.get(chat);
             if (!cached || cached.version !== version) {
@@ -874,6 +874,18 @@ function resendLayer(group: Resend | SentChatGroup): ChatLayerValues["resend"] {
     });
 }
 
+/** All retained attempts, including a conflict response and a parked or compact resend. */
+function retainedChatGroups(key: string, group?: SentChatGroup): (Resend | SentChatGroup)[] {
+    const [chaId] = key.split("\u0000");
+    return [
+        ...new Map(
+            [group, inflight.get(key), pending.get(key)?.resend, parkedResends.get(chaId)?.get(key)?.resend]
+                .filter((entry) => entry != null)
+                .map((entry) => [entry.groupId, entry]),
+        ).values(),
+    ];
+}
+
 /**
  * Capture only abandoned work, while its mirror and operation sidecars still exist. Conflict
  * replacement, gone/locally deleted chats, deferred reloads and collection removals reach here
@@ -890,13 +902,7 @@ function captureChatConflict(
     const [chaId, chatId] = key.split("\u0000");
     const entry = pending.get(key);
     const refusal = quarantined.get(key);
-    const groups = [
-        ...new Map(
-            [options.group, inflight.get(key), entry?.resend, parkedResends.get(chaId)?.get(key)?.resend]
-                .filter((group) => group != null)
-                .map((group) => [group.groupId, group]),
-        ).values(),
-    ];
+    const groups = retainedChatGroups(key, options.group);
     const keep = (op: ChatOp) => !options.fulfilledDelete || op.op !== "delete";
     const layers: Partial<ChatLayerValues> = {};
     for (const group of groups) {
@@ -922,12 +928,12 @@ function captureChatConflict(
     }
     if (!Object.keys(layers).length) return;
     // Recovered resends are not installed in the mirror. A loaded server copy cannot stand in for
-    // their final local transcript; those gone chats retain operations for Export only.
+    // their final local transcript; those gone chats and partial mirrors retain operations for Export only.
     const mirrorHoldsIntent = !groups.some((group) => group.recoveredAt !== undefined) && !refusal?.recovered;
     if (options.gone && !mirrorHoldsIntent && layers.pending) delete layers.pending.createSnapshot;
     if (options.gone && mirrorHoldsIntent) {
         const chat = heldChat({ chaId, chatId });
-        if (chat)
+        if (chat && isCompleteChat(chat))
             layers.pending = {
                 ...(layers.pending ?? {
                     ops: [],
@@ -1866,6 +1872,12 @@ function withoutProjection(chat: Chat): Chat {
     return stored;
 }
 
+/** Whether the mirror holds every message and all metadata required for a whole-chat snapshot. */
+function isCompleteChat(chat: Chat): boolean {
+    const window = windowStates.get(chat);
+    return !window || (!window.hasOlder && !window.hasNewer && window.omittedMeta.length === 0);
+}
+
 /**
  * A chat built from the mirror for a write or journal snapshot: `projectChat` without a projection. Creates,
  * replacements, journal snapshots and retries of refused mirror writes all use this shape.
@@ -1874,9 +1886,7 @@ function withoutProjection(chat: Chat): Chat {
  * `server/src/data/chatStore.ts` also strips sealed fields from writes a stale tab or recovered resend carries.
  */
 function sendChat(chat: Chat): Chat {
-    const window = windowStates.get(chat);
-    if (window && (window.hasOlder || window.hasNewer || window.omittedMeta.length))
-        throw new Error("Load the complete chat before replacing it");
+    if (!isCompleteChat(chat)) throw new Error("Load the complete chat before replacing it");
     return withoutProjection(projectChat(chat));
 }
 
@@ -2045,7 +2055,7 @@ function copyOpBefore<T extends ChatOp>(source: ChatOp, copy: T): T {
     return copy;
 }
 
-/** Queues an explicit local edit after its mirror write, releasing any refused intent first. */
+/** Queues an explicit local edit after its admitted mirror write; writers preflight with planChatRefusalRelease. */
 function enqueueLocalEdit(ref: ChatRef, op: ChatOp, before?: JournalBefore) {
     if (before) beforeValues.set(op, before);
     if (releaseChatRefusal(ref) === "snapshot") {
@@ -3934,11 +3944,12 @@ export function createChat(
     chat.message ??= [];
     prepareMessages(chat.message, new Set());
     const key = keyOf(chaId, chat.id);
+    const ref = { chaId, chatId: chat.id };
+    planChatRefusalRelease(ref, chat);
     settleHypaV3Data(key, chat, undefined, chat.memoryMode);
     const index = Math.max(0, Math.min(options.index ?? ids.length, ids.length));
     const created = insertChat(chaId, index, chat);
     changed(key);
-    const ref = { chaId, chatId: chat.id };
     if (!releaseChatRefusal(ref)) {
         const entry = pendingFor(ref);
         entry.create = true;
@@ -4188,6 +4199,7 @@ export function appendMessage(
         }
         position = after + 1;
     }
+    planChatRefusalRelease(ref);
     const atEnd = position === chat.message.length;
     chat.message.splice(position, 0, ...messages);
     if (atEnd) {
@@ -4221,6 +4233,7 @@ export function replaceMessage(ref: ChatRef, input: DeepReadonly<Message>) {
     if (current !== undefined) {
         message.translation = clone<MessageTranslation>(current);
     }
+    planChatRefusalRelease(ref);
     const before = { value: clone(chat.message[index]) };
     chat.message[index] = message;
     dropMessagePositions(keyOf(ref.chaId, ref.chatId));
@@ -4282,6 +4295,7 @@ function prepareMessagePatch(set: unknown, unset: unknown): MessagePatch | null 
  * closes the message's generation fence).
  */
 function applyMessagePatch(ref: ChatRef, chat: Chat, index: number, id: string, patch: MessagePatch) {
+    planChatRefusalRelease(ref);
     const row = chat.message[index] as unknown as Record<string, unknown>;
     const before = fieldsBefore(row, [...Object.keys(patch.set), ...patch.unset]);
     let differs = false;
@@ -4344,6 +4358,7 @@ export function setMessageText(ref: ChatRef, id: string, text: string, observed?
         throw new Error(`No message ${id}`);
     }
     assertUnlocked(ref, [id]);
+    planChatRefusalRelease(ref);
     const before = { value: chat.message[index].data };
     if (chat.message[index].data !== text) {
         chat.message[index].data = text;
@@ -4416,6 +4431,7 @@ export function setMessageTranslation(
     if (value !== null && value.sourceHash !== translationSourceHash(message.data)) {
         return false;
     }
+    planChatRefusalRelease(ref);
     const before: JournalBefore =
         message.translation === undefined ? { absent: true } : { value: clone(message.translation) };
     if (value === null) {
@@ -4450,6 +4466,7 @@ export function selectCandidate(ref: ChatRef, messageId: string, candidateId: st
     const revision = message.candidatesRevision ?? 0;
     const change = selectCandidateChange(message, candidateId, clone(chat.scriptstate));
     if (!change) throw new Error(language.rerollCandidateUnavailable);
+    planChatRefusalRelease(ref);
     if (JSON.stringify(change.message) !== JSON.stringify(message)) {
         change.message.candidatesRevision = revision + 1;
         chat.message[index] = change.message;
@@ -4561,6 +4578,7 @@ async function removeAfterAsking(ref: ChatRef, ids: readonly string[]): Promise<
  * `mark` holds a person's yes to retracting what cites them.
  */
 function applyRemoval(ref: ChatRef, chat: Chat, present: readonly string[], mark: { retract?: true } = {}) {
+    planChatRefusalRelease(ref);
     const removing = new Set(present);
     const positions = [...removing].map((id) => indexOfMessage(ref, chat, id));
     const before = removing.size === 1 ? { value: clone(chat.message[positions[0]]) } : undefined;
@@ -4993,6 +5011,7 @@ export function setChatMeta(
     if (Object.keys(changes).length === 0 && removals.length === 0) {
         return refusedHypaV3Data;
     }
+    planChatRefusalRelease(ref);
     const lore: { op: ChatOp; before: JournalBefore }[] = [];
     for (const field of ["localLore", "loreOverrides"] as const) {
         if (!Object.hasOwn(changes, field)) continue;
@@ -5050,6 +5069,7 @@ export function mergeChatMeta(
         if (key !== "memos" || Object.keys(entries).length || removals.length || ifOocUnanswered !== undefined)
             throw new Error("Memo flags must be a separate targeted write");
         const chat = requireChat(ref);
+        planChatRefusalRelease(ref);
         for (const [id, pinned] of Object.entries(memoPins)) {
             const memo = chat.memos?.[id];
             if (!memo) continue;
@@ -5079,6 +5099,7 @@ export function mergeChatMeta(
         return;
     }
     const chat = requireChat(ref) as unknown as Record<string, unknown>;
+    planChatRefusalRelease(ref);
     const stored = chat[key];
     const before = fieldsBefore(chat, [key]);
     if (isPlainRecord(stored) || adding) {
@@ -5109,8 +5130,8 @@ export function mergeChatMeta(
  * message, which would close the generation's fence).
  */
 function assertCompleteChat(ref: ChatRef) {
-    const state = chatWindow(ref);
-    if (state && (state.hasOlder || state.hasNewer || state.omittedMeta.length))
+    const chat = heldChat(ref);
+    if (chat && !isCompleteChat(chat))
         throw new Error("Load the complete chat before reading or replacing its whole state");
 }
 
@@ -5130,6 +5151,7 @@ export function replaceChat(ref: ChatRef, input: DeepReadonly<Chat>) {
     prepareMessages(chat.message, new Set());
     delete chat.isStreaming;
     delete chat.activeStreamingDisplayOptimizationMode;
+    planChatRefusalRelease(ref);
     settleHypaV3Data(keyOf(ref.chaId, ref.chatId), chat, heldChat(ref), chat.memoryMode);
     dropMessagePositions(keyOf(ref.chaId, ref.chatId));
     const retained = new Set(chat.message.map((message) => message.chatId));
@@ -5866,31 +5888,75 @@ export function hasRefusedChatWork(): boolean {
 }
 
 /**
- * Releases only at an explicit edit/retry. A loaded chat sends its whole current copy on the held
- * revision, unless a compact refusal's snapshot cannot fit the journal; an unloaded chat replays
- * retained metadata ops without inventing an empty transcript.
- * Recovered work is replayed from its ops, since its effects are not in the boot mirror.
+ * Plans release without changing the mirror, queue, sequence, or refusal identity. Writers call this
+ * before their first mirror mutation; release checks again for Retry. An intended create counts as a
+ * member already, so a refused deletion cannot select its gone-chat branch before insertion.
+ * Snapshots are built only after the edit: enqueueLocalEdit omits an edit already in that snapshot.
  */
-function releaseChatRefusal(ref: ChatRef): "snapshot" | "ops" | false {
+function planChatRefusalRelease(ref: ChatRef, creating?: Chat) {
     const key = keyOf(ref.chaId, ref.chatId);
     const refused = quarantined.get(key);
-    if (!refused) return false;
-    const chat = heldChat(ref);
+    if (!refused) return;
+    const chat = creating ?? heldChat(ref);
+    const mode =
+        refused.recovered && chatRevisions.has(key)
+            ? "recovered"
+            : refused.delete && !creating && !isMember(ref)
+              ? "delete"
+              : chat && isCompleteChat(chat) && !refused.recovered
+                ? "snapshot"
+                : "ops";
+    const rewritesLocked = (op: ChatOp): boolean => {
+        switch (op.op) {
+            case "create":
+            case "replace":
+            case "delete":
+                return isChatGenerating(ref);
+            case "remove":
+                return op.ids.some((id) => isMessageLocked(ref, id));
+            case "setMessage":
+                return isMessageLocked(ref, op.message.chatId);
+            case "selectCandidate":
+                return isMessageLocked(ref, op.messageId);
+            case "setText":
+            case "patchText":
+            case "patchMessage":
+            case "setTranslation":
+            case "begin":
+                return isMessageLocked(ref, op.id);
+            default:
+                return false;
+        }
+    };
+    if (((mode === "snapshot" || mode === "delete") && isChatGenerating(ref)) || refused.ops.some(rewritesLocked))
+        throw new Error(language.chatGenerating);
+    return { key, refused, chat, mode };
+}
+
+/**
+ * Releases only at an explicit edit/retry. Complete local mirrors may send a snapshot on their held
+ * revision; partial/unloaded chats and recovered refusals replay retained intent and its sidecars.
+ * Recovered creates on an existing revision replace from their own payload, never the held window.
+ */
+function releaseChatRefusal(ref: ChatRef): "snapshot" | "ops" | false {
+    const plan = planChatRefusalRelease(ref);
+    if (!plan) return false;
+    const { key, refused, chat, mode } = plan;
     const entry = pendingFor(ref, true);
     const seq = nextSeq();
-    let snapshotRetry = !!chat && !refused.recovered;
-    if (refused.recovered && chatRevisions.has(key)) {
+    let snapshotRetry = mode === "snapshot";
+    if (mode === "recovered") {
         entry.create = false;
         entry.resend = null;
         entry.ops = [
             ...refused.ops.map((op): ChatOp =>
-                op.op === "create" ? { op: "replace", chat: withoutProjection(op.chat) } : op,
+                op.op === "create" ? copyOpBefore(op, { op: "replace", chat: withoutProjection(op.chat) }) : op,
             ),
             ...entry.ops,
         ];
         entry.seq = seq;
         staleChats.add(key);
-    } else if (refused.delete && !isMember(ref)) {
+    } else if (mode === "delete") {
         if (refused.create) {
             pending.delete(key);
             settleKey(key, seq);
@@ -5930,6 +5996,27 @@ function releaseChatRefusal(ref: ChatRef): "snapshot" | "ops" | false {
     dirtyChatJournal(key, "pending");
     dirtyChatJournal(key, "resend");
     return snapshotRetry ? "snapshot" : "ops";
+}
+
+/** Detached retained intent for Export when the mirror cannot represent the refused chat. */
+export function refusedChatOperations(ref: ChatRef) {
+    void refusalVersion;
+    const key = keyOf(ref.chaId, ref.chatId);
+    const refusal = quarantined.get(key);
+    const chat = heldChat(ref);
+    const window = chatWindow(ref);
+    if (!refusal || (chat && isCompleteChat(chat) && !refusal.recovered)) return;
+    return clone({
+        format: "retained-chat-operations",
+        completeChatSnapshot: false,
+        chaId: ref.chaId,
+        chatId: ref.chatId,
+        baseRevision: chatRevisions.get(key) ?? null,
+        window: window ?? null,
+        ...chatJournal.project({ scope: "chat", target: key }),
+        // The journal's single resend layer can omit compact attempts or prefer an in-flight one.
+        resends: retainedChatGroups(key).map(resendLayer),
+    });
 }
 
 /** Explicit retry of one chat or order from the refusal inventory. */

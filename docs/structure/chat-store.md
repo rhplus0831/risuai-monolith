@@ -151,6 +151,13 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   (also the legacy `ensureChatLoaded`) and `loadChats` give plugins, exports and whole-chat writers the complete
   history. A whole-chat write or `captureChatBaseline` without a copy throws on a windowed chat (`assertCompleteChat`,
   `sendChat`). Decoded read payloads transfer ownership to the store; unchanged rows retain their identity.
+- Quarantine blocks the read that would complete a window, so a refused windowed chat never builds a whole-chat
+  snapshot: an edit or Retry replays the retained ops (`releaseChatRefusal`), and a `gone` capture keeps op layers
+  without a `createSnapshot` (`captureChatConflict`).
+- Writers run `planChatRefusalRelease` before their first mirror write; it refuses with `chatGenerating` when a released
+  op targets a locked message or a snapshot would cover a generating chat. `refusedChatOperations` gives the
+  refused-data banner a JSON of the retained intent, marked as not a complete chat, for a partial, unloaded or recovered
+  chat.
 - Initial windows omit `memos` and `oocLog`. Counts come from `chatMetaCount`; panels hydrate named fields through
   `ensureChatMetaLoaded` before editing. Omitted fields cannot be submitted as empty replacements. Memo and bookmark
   previews use `loadChatMessageRows`, without expanding the transcript. Reads retain pins and check revisions, owner

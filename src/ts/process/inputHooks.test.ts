@@ -369,3 +369,107 @@ describe("runInputHook", () => {
         expect(release).toHaveBeenCalledTimes(1);
     });
 });
+
+describe("input hook history from a window", () => {
+    async function historicalHook() {
+        const client = await import("../storage/resourceClient");
+        const { settings } = await import("../storage/settingsViews.svelte");
+        const epoch = "11111111-2222-4333-8444-555555555555";
+        const revision = `${epoch}:1:1`;
+        const full = {
+            ...JSON.parse(JSON.stringify(m.chat.findChat(ref))),
+            message: [{ chatId: "earlier", role: "user", data: "Before the door." }, ...structuredClone(messages)],
+        };
+        settings.memoryTranslateMedia.translatorHistoryMaxTokens = 100;
+        m.chat.seedChats([{ characterId: ref.chaId, id: ref.chatId, revision }], []);
+        const read = vi.spyOn(client, "readRefs").mockResolvedValueOnce({
+            epoch,
+            items: [],
+            chatWindows: [
+                {
+                    characterId: ref.chaId,
+                    id: ref.chatId,
+                    revision,
+                    data: { ...full, message: [full.message[1]] },
+                    trashedAt: null,
+                    totalMessages: 3,
+                    startIndex: 1,
+                    hasOlder: true,
+                    hasNewer: true,
+                    omittedMeta: [],
+                    memoCount: 0,
+                    oocCount: 0,
+                },
+            ],
+        });
+        expect(await m.chat.loadChatWindow(ref, { startIndex: 1, limit: 1 })).toBe(true);
+        const gate = deferred<void>();
+        read.mockImplementation(async () => {
+            await gate.promise;
+            return {
+                epoch,
+                items: [],
+                chats: [{ characterId: ref.chaId, id: ref.chatId, revision, data: full, trashedAt: null }],
+            };
+        });
+        return gate;
+    }
+
+    it.each(["draft", "btw"] as const)(
+        "hydrates before building %s history and holds the pin through the reply",
+        async (type) => {
+            const gate = await historicalHook();
+            const response = deferred<requestDataResponse>();
+            const { pin, release } = observePin();
+            const started = deferred<void>();
+            io.request.mockImplementationOnce(() => {
+                started.resolve();
+                return response.promise;
+            });
+            const run = m.runner.runInputHook(
+                { ...hook, type, prompt: "{{slot::history::3}}Input: {{slot::content}}" },
+                input(),
+            );
+            expect(pin).toHaveBeenCalledWith(ref);
+            expect(release).not.toHaveBeenCalled();
+            expect(io.count).not.toHaveBeenCalled();
+            expect(io.request).not.toHaveBeenCalled();
+            gate.resolve();
+            await started.promise;
+            expect(io.request.mock.calls[0][0].formated).toEqual([
+                {
+                    role: "user",
+                    content:
+                        "user: Before the door.\n\n---\n\nuser: The door opens.\n\n---\n\nchar: Someone enters.\n\n---\n\nInput: Original text",
+                },
+            ]);
+            expect(release).not.toHaveBeenCalled();
+            response.resolve({ type: "success", result: "Hydrated reply" });
+            expect(await run).toBe("Hydrated reply");
+            expect(release).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it.each(["abort", "owner replacement"] as const)(
+        "does not build history after %s during hydration",
+        async (change) => {
+            const gate = await historicalHook();
+            const controller = new AbortController();
+            const { release } = observePin();
+            const run = m.runner.runInputHook(
+                { ...hook, prompt: "{{slot::history::3}}" },
+                { ...input(), signal: controller.signal },
+            );
+            expect(io.count).not.toHaveBeenCalled();
+            expect(release).not.toHaveBeenCalled();
+            const rejected = expect(run).rejects.toThrow();
+            if (change === "abort") controller.abort(new Error("Hook stopped"));
+            else seed();
+            gate.resolve();
+            await rejected;
+            expect(io.count).not.toHaveBeenCalled();
+            expect(io.request).not.toHaveBeenCalled();
+            expect(release).toHaveBeenCalledTimes(1);
+        },
+    );
+});

@@ -1225,3 +1225,170 @@ describe("bookmark list interactions", () => {
         cancelMessageJump(jump!.token);
     });
 });
+
+describe("actions from a historical message window", () => {
+    beforeEach(() => {
+        vi.mocked(alertSelect).mockReset();
+        vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(0);
+        vi.spyOn(serverAuth, "authFetch").mockImplementation(async (path, init) => {
+            expect(path).toBe("/api/transform");
+            const body = JSON.parse(init!.body as string) as TransformRequest;
+            return Response.json({
+                results: body.targets.map((target) => ({
+                    id: target.id,
+                    ok: true,
+                    text: target.source,
+                    emotions: [],
+                    key: target.id,
+                    cached: false,
+                })),
+            });
+        });
+    });
+
+    async function windowedChat() {
+        const chat = await import("src/ts/storage/chatStore.svelte");
+        const client = await import("src/ts/storage/resourceClient");
+        const reply = (chatId: string) => ({
+            role: "char" as const,
+            chatId,
+            data: "second reply",
+            selected: 1,
+            candidates: [
+                { id: "first", data: "first reply" },
+                { id: "second", data: "second reply" },
+            ],
+        });
+        const full = {
+            ...JSON.parse(JSON.stringify(findChat(ref))),
+            message: [
+                { role: "user", chatId: "before", data: "Before" },
+                reply("message"),
+                { role: "user", chatId: "after", data: "After" },
+                reply("tail"),
+            ],
+        };
+        chat.forgetCharacter(ref.chaId);
+        chat.assembleChats(
+            characterList(),
+            [
+                {
+                    characterId: ref.chaId,
+                    id: ref.chatId,
+                    revision: "11111111-2222-4333-8444-555555555555:1:1",
+                    data: full,
+                    trashedAt: null,
+                },
+            ],
+            [{ characterId: ref.chaId, revision: "o1", ids: [ref.chatId] }],
+        );
+        selectChat(ref.chaId, ref.chatId);
+        seedChats(
+            [{ characterId: ref.chaId, id: ref.chatId, revision: "11111111-2222-4333-8444-555555555555:1:1" }],
+            [],
+        );
+        const read = vi.spyOn(client, "readRefs").mockResolvedValueOnce({
+            epoch: "epoch",
+            items: [],
+            chatWindows: [
+                {
+                    characterId: ref.chaId,
+                    id: ref.chatId,
+                    revision: "11111111-2222-4333-8444-555555555555:1:1",
+                    data: { ...full, message: [full.message[1]] },
+                    trashedAt: null,
+                    totalMessages: 4,
+                    startIndex: 1,
+                    hasOlder: true,
+                    hasNewer: true,
+                    omittedMeta: ["memos", "oocLog"],
+                    memoCount: 0,
+                    oocCount: 0,
+                },
+            ],
+        });
+        expect(await chat.loadChatWindow(ref, { startIndex: 1, limit: 1 })).toBe(true);
+        let resolve!: () => void;
+        const gate = new Promise<void>((done) => {
+            resolve = done;
+        });
+        read.mockImplementation(async () => {
+            await gate;
+            return {
+                epoch: "epoch",
+                items: [],
+                chats: [
+                    {
+                        characterId: ref.chaId,
+                        id: ref.chatId,
+                        revision: "11111111-2222-4333-8444-555555555555:1:1",
+                        data: full,
+                        trashedAt: null,
+                    },
+                ],
+            };
+        });
+        return { chat, resolve };
+    }
+
+    it.each(["shift", "dialog"] as const)(
+        "removes the full captured suffix through %s after hydrating, with a pin until completion",
+        async (action) => {
+            const { chat, resolve } = await windowedChat();
+            const release = vi.fn();
+            const pin = chat.pinChat;
+            vi.spyOn(chat, "pinChat").mockImplementation((target) => {
+                release.mockImplementation(pin(target));
+                return release;
+            });
+            settings.ui.askRemoval = false;
+            settings.ui.instantRemove = true;
+            let choose!: (value: string) => void;
+            vi.mocked(alertSelect).mockImplementationOnce(
+                () =>
+                    new Promise((done) => {
+                        choose = done;
+                    }),
+            );
+            const row = renderChat("second reply");
+            await settle(16);
+            await row.instance.whenRendered();
+            row.element
+                .querySelector(".button-icon-remove")!
+                .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: action === "shift" }));
+            expect(findChat(ref)?.message.map((m) => m.chatId)).toEqual(["message"]);
+            expect(alertSelect).not.toHaveBeenCalled();
+            expect(release).not.toHaveBeenCalled();
+            resolve();
+            await settle();
+            if (action === "dialog") {
+                expect(alertSelect).toHaveBeenCalledTimes(1);
+                expect(release).not.toHaveBeenCalled();
+                appendMessage(ref, { role: "char", chatId: "late", data: "Arrived while choosing" });
+                choose("2");
+                await settle();
+            }
+            expect(findChat(ref)?.message.map((m) => m.chatId)).toEqual(
+                action === "dialog" ? ["before", "late"] : ["before"],
+            );
+            expect(release).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it("hides reroll and unreroll while newer messages are outside the window and restores them at the tail", async () => {
+        const { chat, resolve } = await windowedChat();
+        const { element, instance, props } = renderChats();
+        await settle(16);
+        await instance.whenRendered();
+        expect(element.querySelector(".button-icon-reroll")).toBeNull();
+        expect(element.querySelector(".button-icon-unreroll")).toBeNull();
+        resolve();
+        await chat.ensureFullChatLoaded(ref);
+        props.messages = findChat(ref)!.message;
+        flushSync();
+        await settle(16);
+        await instance.whenRendered();
+        expect(element.querySelector('[data-chat-id="tail"] .button-icon-reroll')).not.toBeNull();
+        expect(element.querySelector('[data-chat-id="tail"] .button-icon-unreroll')).not.toBeNull();
+    });
+});

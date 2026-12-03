@@ -111,9 +111,81 @@ beforeEach(() => {
 afterEach(async () => {
     for (const instance of mounted.splice(0)) await unmount(instance);
     document.body.replaceChildren();
+    (await import("src/ts/storage/chatStore.svelte")).forgetCharacter("c");
 });
 
 describe("RefusedDataBanner", () => {
+    it.each(["partial", "unloaded", "recovered"] as const)(
+        "downloads retained operations as JSON for a %s chat",
+        async (state) => {
+            const chat = await import("src/ts/storage/chatStore.svelte");
+            const client = await import("src/ts/storage/resourceClient");
+            const item = state === "unloaded" ? deletedChat : openChat;
+            const ref = { chaId: item.chaId, chatId: item.chatId };
+            const op = { op: "setText" as const, id: "message", text: "retained draft" };
+            if (state === "partial") {
+                chat.seedChats(
+                    [{ characterId: "c", id: "open", revision: "11111111-2222-4333-8444-555555555555:1:1" }],
+                    [],
+                );
+                const read = vi.spyOn(client, "readRefs").mockResolvedValueOnce({
+                    epoch: "epoch",
+                    items: [],
+                    chatWindows: [
+                        {
+                            characterId: "c",
+                            id: "open",
+                            revision: "11111111-2222-4333-8444-555555555555:1:1",
+                            data: {
+                                ...JSON.parse(JSON.stringify(chat.findChat(ref))),
+                                message: [{ chatId: "message", role: "user", data: "held row" }],
+                            },
+                            trashedAt: null,
+                            totalMessages: 3,
+                            startIndex: 1,
+                            hasOlder: true,
+                            hasNewer: true,
+                            omittedMeta: ["memos", "oocLog"],
+                            memoCount: 0,
+                            oocCount: 0,
+                        },
+                    ],
+                });
+                try {
+                    expect(await chat.loadChatWindow(ref, { startIndex: 1, limit: 1 })).toBe(true);
+                } finally {
+                    read.mockRestore();
+                }
+            }
+            chat.quarantineChat({
+                key: `c\u0000${ref.chatId}`,
+                seq: 1,
+                ops: [op],
+                ...(state === "recovered" ? { recoveredAt: 1 } : {}),
+            });
+            inventory.set([item]);
+            const { target } = render(state === "unloaded" ? { form: "app" } : { form: "chat", ...ref });
+            if (state === "unloaded") {
+                target.querySelector<HTMLButtonElement>("[data-risu-refused-toggle]")!.click();
+                flushSync();
+            }
+            const button = action(target, "export");
+            expect(button.textContent?.trim()).toBe("Export retained operations");
+            button.click();
+            expect(mocks.exportChat).not.toHaveBeenCalled();
+            expect(mocks.downloadFile).toHaveBeenCalledTimes(1);
+            const [filename, text] = mocks.downloadFile.mock.calls[0];
+            expect(filename).toMatch(/\.json$/);
+            expect(JSON.parse(text as string)).toMatchObject({
+                format: "retained-chat-operations",
+                completeChatSnapshot: false,
+                ...ref,
+                layers: { refused: { ops: [op] } },
+            });
+            expect(chat.refusedChatOperations(ref)?.layers).not.toHaveProperty("pending.createSnapshot");
+        },
+    );
+
     it("shows the open chat's reason, exports by chat ref, retries by refusal key and discards only after confirmation", async () => {
         inventory.set([openChat]);
         const { target } = render({ form: "chat", chaId: "c", chatId: "open" });
