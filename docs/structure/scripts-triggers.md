@@ -124,6 +124,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   worker and still runs the dynamic-asset stage. The final-text and dynamic-asset caches belong to one send job or
   transform target. Callback-free `editprocess` worker results also enter the server-wide `createSharedScriptCache`
   ([process memory](server-generation.md#process-memory)). See `runScriptTail` for cache hits and effect replay.
+- Each script worker keeps the 512 most recently used compiled expressions of `runRegexScripts` by final flag and
+  pattern. A script holds its expression until its use ends; a nested run asking for the same one meanwhile compiles a
+  fresh, uncached copy, and every use starts at `lastIndex` 0. It showed no end-to-end gain on a 30-message miss
+  ([measured](../reports/measurements/server/transform-miss-profile-2026-12-03.md)).
 - When testing ties in script priority, follow the server order above or the
   [tab translation order](translation.md#invariants) for `applyEdittransRegex`.
 

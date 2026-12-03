@@ -39,6 +39,22 @@ export type RegexScriptRun = {
 
 const dreg = /{{data}}/g;
 
+// Per worker. 512 entries keep recurring script sets warm and cap retention of CBS-expanded patterns.
+const COMPILED_REGEX_CACHE_LIMIT = 512;
+const compiledRegexCache = new Map<string, RegExp>();
+// Track loans separately so LRU eviction cannot make an active key available for another loan.
+const lentRegexKeys = new Set<string>();
+
+function getCompiledRegex(key: string, input: string, flag: string): RegExp {
+    const regex = compiledRegexCache.get(key) ?? new RegExp(input, flag);
+    compiledRegexCache.delete(key);
+    compiledRegexCache.set(key, regex);
+    if (compiledRegexCache.size > COMPILED_REGEX_CACHE_LIMIT) {
+        compiledRegexCache.delete(compiledRegexCache.keys().next().value!);
+    }
+    return regex;
+}
+
 type ParsedScript = {
     script: customscript;
     order: number;
@@ -102,6 +118,10 @@ function parseScripts(scripts: customscript[]): ParsedScript[] {
  * empty flag, including one emptied by action extraction, first falls back to legacy `g`.
  * Move actions remove the first `g` before sanitation; repeated `g`s can leave it enabled.
  *
+ * Each worker keeps the 512 most recently used compiled expressions by final flag and pattern.
+ * A script borrows its expression until all its work ends. Nested requests for a borrowed key
+ * compile a fresh, uncached expression. Each use starts with `lastIndex` at zero.
+ *
  * The plain replacement path (`replaceAndParse`) skips `parse` only when `replaced === data`
  * (including a match replaced with the same string) and `isCbsPlainText` in
  * `shared/cbs/evaluator.ts` finds no `{{`, `{#`, or case-insensitive `<user>`/`<char>`/`<bot>`.
@@ -129,47 +149,53 @@ export function runRegexScripts(
     function executeScript(pscript: ParsedScript) {
         const script = pscript.script;
 
-        if (script.in === "") {
+        if (script.in === "" || script.type !== mode) {
             return;
         }
 
-        if (script.type === mode) {
-            let outScript2 = script.out.replaceAll("$n", "\n");
-            let outScript = outScript2.replace(dreg, "$&");
-            let flag = "g";
-            if (script.ableFlag) {
-                flag = script.flag || "g";
-            }
-            if (
-                outScript.startsWith("@@move_top") ||
-                outScript.startsWith("@@move_bottom") ||
-                pscript.actions.includes("move_top") ||
-                pscript.actions.includes("move_bottom")
-            ) {
-                flag = flag.replace("g", ""); //temperary fix
-            }
-            if (outScript.endsWith(">") && !pscript.actions.includes("no_end_nl")) {
-                outScript += "\n";
-            }
-            //remove unsupported flag
-            flag = flag.trim().replace(/[^dgimsuvy]/g, "");
+        let outScript2 = script.out.replaceAll("$n", "\n");
+        let outScript = outScript2.replace(dreg, "$&");
+        let flag = "g";
+        if (script.ableFlag) {
+            flag = script.flag || "g";
+        }
+        if (
+            outScript.startsWith("@@move_top") ||
+            outScript.startsWith("@@move_bottom") ||
+            pscript.actions.includes("move_top") ||
+            pscript.actions.includes("move_bottom")
+        ) {
+            flag = flag.replace("g", ""); //temperary fix
+        }
+        if (outScript.endsWith(">") && !pscript.actions.includes("no_end_nl")) {
+            outScript += "\n";
+        }
+        //remove unsupported flag
+        flag = flag.trim().replace(/[^dgimsuvy]/g, "");
 
-            //remove repeated flags
-            flag = flag
-                .split("")
-                .filter((v, i, a) => a.indexOf(v) === i)
-                .join("");
+        //remove repeated flags
+        flag = flag
+            .split("")
+            .filter((v, i, a) => a.indexOf(v) === i)
+            .join("");
 
-            if (flag.length === 0) {
-                flag = "u";
-            }
+        if (flag.length === 0) {
+            flag = "u";
+        }
 
-            let input = script.in;
-            if (pscript.actions.includes("cbs")) {
-                input = parse(input);
-            }
+        let input = script.in;
+        if (pscript.actions.includes("cbs")) {
+            input = parse(input);
+        }
 
-            const reg = new RegExp(input, flag);
+        const key = typeof input === "string" ? `${flag}:${input}` : undefined;
+        const useCache = key !== undefined && !lentRegexKeys.has(key);
+        if (useCache) {
+            lentRegexKeys.add(key);
+        }
+        try {
+            const reg = useCache ? getCompiledRegex(key, input, flag) : new RegExp(input, flag);
+            reg.lastIndex = 0;
             if (outScript.startsWith("@@") || pscript.actions.length > 0) {
                 if (reg.test(data)) {
                     if (outScript.startsWith("@@emo ")) {
@@ -256,6 +282,10 @@ export function runRegexScripts(
                 }
             } else {
                 data = replaceAndParse(reg, outScript);
+            }
+        } finally {
+            if (useCache) {
+                lentRegexKeys.delete(key);
             }
         }
     }

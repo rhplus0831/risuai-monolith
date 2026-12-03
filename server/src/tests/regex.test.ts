@@ -64,14 +64,17 @@ describe("the script loop", () => {
         expect(run("a", scripts).data).toBe("z");
     });
 
-    it("skips an empty pattern, a malformed pattern, and keeps running the later scripts", () => {
+    it("logs a malformed pattern and runs the later scripts on every run", () => {
         const scripts = [
             script({ in: "", out: "X" }),
             script({ in: "(unclosed", out: "Y" }),
             script({ in: "hello", out: "bye" }),
         ];
-        expect(run("hello", scripts).data).toBe("bye");
-        expect(console.error).toHaveBeenCalledTimes(1);
+        for (const attempt of [1, 2]) {
+            expect(run("hello", scripts)).toEqual({ data: "bye", effects: [] });
+            expect(console.error).toHaveBeenCalledTimes(attempt);
+            expect(console.error).toHaveBeenNthCalledWith(attempt, expect.any(SyntaxError));
+        }
     });
 
     it("drops unsupported and repeated flags, falls back to u, and ignores the flag without ableFlag", () => {
@@ -227,6 +230,29 @@ describe("the effects", () => {
         const result = run("XY", [script({ in: "X", out: "@@inject" })]);
         expect(result.data).toBe("@@injectY");
         expect(result.effects).toEqual([]);
+    });
+
+    it("starts a sticky expression at zero on every run and replaces from the position left by test", () => {
+        const scripts = [script({ in: "[ab]", out: "@@inject", ableFlag: true, flag: "y" })];
+        // test matches `a`, then replace removes `b` and leaves lastIndex at 2.
+        const expected = { data: "a!", effects: [{ kind: "inject", text: "ab!" }] };
+        expect(run("ab!", scripts, { chatID: 0 })).toEqual(expected);
+        expect(run("ab!", scripts, { chatID: 0 })).toEqual(expected);
+    });
+
+    it("preserves the outer sticky match position when an inject effect runs the same script", () => {
+        const scripts = [script({ in: "[xy]", out: "@@inject", ableFlag: true, flag: "y" })];
+        const nestedRuns: ReturnType<typeof run>[] = [];
+        const outer = run("xy!", scripts, {
+            chatID: 0,
+            applyEffect: () => {
+                nestedRuns.push(run("yx?", scripts, { chatID: 0 }));
+            },
+        });
+
+        // The inner use matches `y` and removes `x` while the outer use is between test and replace.
+        expect(nestedRuns).toEqual([{ data: "y?", effects: [{ kind: "inject", text: "yx?" }] }]);
+        expect(outer).toEqual({ data: "x!", effects: [{ kind: "inject", text: "xy!" }] });
     });
 
     it("applies each effect where its script matched, so a later script's CBS reads the write", () => {

@@ -79,6 +79,9 @@ JWT + epoch, authenticated limiter; each route's contract is its registration's 
   [confirmations](#transform-confirmations) on the first. 200 answers go through `compressedJson` (about a ninth of the
   bytes on a 30-message answer, [measured](../reports/measurements/server/transform-response-2026-12-03.md)); errors
   stay plain JSON; every answer is `no-store`.
+- A 30-message transform miss spends about 3% of its time in per-target setup and the rest in each target's Lua and
+  script stages, so its targets share only the scope load
+  ([profiled](../reports/measurements/server/transform-miss-profile-2026-12-03.md)).
 - `POST /api/translate/message` (`server/src/routes/translate.ts` `registerTranslateRoutes`): one stored message
   translated on the server ([translation](translation.md)).
 - `POST /api/memory/tasks` and `DELETE /api/memory/tasks/:characterId/:chatId` (`server/src/routes/memoryTasks.ts`
