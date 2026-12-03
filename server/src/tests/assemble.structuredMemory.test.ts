@@ -261,6 +261,71 @@ describe("the context report", () => {
             );
         });
 
+        it("preserves the automatic cache prefix across systemized turns and cloning editRequest hooks", async () => {
+            for (const cloneEntries of [false, true]) {
+                const records = stored([], [{ id: "open", title: "Find the key", who: [], state: "open" }]);
+                const assembly = structuredAssembly({
+                    messages: fiveMessages,
+                    greeting: "",
+                    records,
+                    maxContext: 10000,
+                    settings: { windowTurns: 10 },
+                    db: { automaticCachePoint: true },
+                    promptSettings: { sendChatAsSystem: true, trimStartNewChat: true },
+                    template: [
+                        { type: "plain", type2: "main", role: "system", text: "Stable instructions" },
+                        { type: "memory" },
+                        { type: "plain", type2: "normal", role: "system", text: "Before history" },
+                        CHAT_CARD,
+                    ],
+                    editRequest: cloneEntries ? (entries) => entries.map((entry) => ({ ...entry })) : undefined,
+                });
+                const first = await assembly.run();
+                assembly.chat.message.push(
+                    { chatId: "m6", role: "char", data: "The next reply" },
+                    { chatId: "m7", role: "user", data: "The next question" },
+                );
+                records.threads[0].title = "Open the gate";
+                const second = await assembly.run();
+                for (const [result, history, markers, task] of [
+                    [first, fiveMessages, [0, 4, 5, 6], "Find the key"],
+                    [second, assembly.chat.message, [0, 6, 7, 8], "Open the gate"],
+                ] as const) {
+                    // The static card directly touches systemized history, with no new-chat separator.
+                    expect(result.texts.slice(0, 3)).toEqual(["Stable instructions", rule, "Before history"]);
+                    expect(result.texts.slice(3, -2)).toEqual(
+                        history
+                            .slice(0, -1)
+                            .map((entry) => `${entry.role === "char" ? "assistant" : "user"}: ${entry.data}`),
+                    );
+                    expect(result.texts.at(-2)).toContain(task);
+                    expect(result.texts.at(-1)).toBe(`user: ${history.at(-1)!.data}`);
+                    expect(result.formated.flatMap((entry, index) => (entry.cachePoint ? [index] : []))).toEqual(
+                        markers,
+                    );
+                    expect(result.report.history).toMatchObject({ total: history.length, kept: history.length });
+                }
+                // m4 is the oldest history boundary still marked on the second turn.
+                const prefix = (entries: OpenAIChat[]) =>
+                    entries.slice(0, 7).map(({ role, content }) => ({ role, content }));
+                expect(prefix(second.formated)).toEqual(prefix(first.formated));
+                expect(first.texts.at(-2)).not.toBe(second.texts.at(-2));
+                // Even without automatic markers, the latest user and section boundaries stay separate.
+                assembly.host.db.automaticCachePoint = false;
+                const unmarked = await assembly.run();
+                expect(unmarked.texts.slice(0, 3)).toEqual(["Stable instructions", rule, "Before history"]);
+                expect(unmarked.texts.slice(3, -2).join("\n\n")).toBe(
+                    assembly.chat.message
+                        .slice(0, -1)
+                        .map((entry) => `${entry.role === "char" ? "assistant" : "user"}: ${entry.data}`)
+                        .join("\n\n"),
+                );
+                expect(unmarked.texts.at(-2)).toContain("Open the gate");
+                expect(unmarked.texts.at(-1)).toBe("user: The next question");
+                expect(unmarked.formated.some((entry) => entry.cachePoint)).toBe(false);
+            }
+        });
+
         it("keeps the complete joined card at the memory template slot when volatile placement is explicitly disabled", async () => {
             const [scene] = memoryRecords(["scene"], "The courtyard").pages;
             Object.assign(scene, { type: "scene", contextMode: "always", participants: [] });

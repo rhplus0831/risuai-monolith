@@ -92,7 +92,9 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   `server/src/llm/google.ts`, and `server/src/llm/openAI/` (helpers `server/src/llm/nai.ts`,
   `server/src/llm/openrouter.ts`). `server/src/llm/outer.ts` `requestChatDataOuter` is a job's outer loop.
 - `server/src/llm/claudeObserver.ts` `createClaudeObserver`: the server-wide Claude cache warmer. It sends extra
-  provider calls outside generation logs; its header owns the warm-call limits.
+  provider calls outside generation logs; its header owns the warm-call limits. A warm call ends at the last marked
+  block (`truncateWarmPayload`). `getClaudeCacheControls` and `limitCacheControls` read only the marker slots, in prefix
+  order: `tools`, `system`, then the outer message blocks.
 - `server/src/llm/transport.ts` `createTransport`: provider HTTP, body interception, and exchange capture.
   `server/src/llm/providerFetch.ts` `providerFetch` is the default fetch and the local Ollama client's fetch. See
   `PROVIDER_RESPONSE_TIMEOUT_MS` for header and body idle deadlines on long generations.
@@ -292,6 +294,13 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   adapter continuations and retries (`MAX_STANDALONE_TOOL_CALLS`, `MAX_STANDALONE_GENERATION_POSTS`); exhaustion ends
   the request, as a `noRetry` failure when no stream was delivered. A job's tool budget is its own. Transport calls
   marked `cleanup` are not charged.
+- A provider request carries at most four `cache_control` breakpoints, counting a top-level one. The Anthropic and
+  Bedrock bodies and every OpenAI Chat send (first request, buffered follow-up, streaming continuation) go through
+  `limitCacheControls`, which keeps the earliest marker and the newest ones. A remembered tool replay carries its
+  entry's `cachePoint` only on its last message.
+- A Claude tool loop whose first request had a marker moves one continuation marker onto the newest `tool_result` each
+  round. The Claude adapter keeps one text block per prompt entry and drops blank appended text, so a moving marker
+  never regroups the prefix before it.
 - A permanent provider failure fails with `noRetry`, and both outer loops stop on it. The OpenAI Chat and Responses
   adapters classify by HTTP status and structured error codes (`server/src/llm/shared.ts` `providerFailureOptions`).
 
@@ -417,6 +426,10 @@ and `credentialId` stay on the profile record.
   empty reply, and a long refusal can pass. Decision: Response Checks plan, owner, 2026-11-20.
 - Response checks do not reach a plugin's `runLLMModel`, a tab request that streams, a stream a Lua script or a native
   trigger reads itself, or any `multiline` answer. Decision: Response Checks plan, owner, 2026-11-20.
+- The reformatter in `server/src/llm/request.ts` still joins same-role entries for a model with `requiresAlternateRole`
+  unless the route passes `preserveLeadingSystemMessages`. Native Claude routes pass it. An OpenRouter or custom route
+  given that flag joins the static, history and volatile entries, so its cache markers cover one growing block.
+  Decision: Runtime Seam Remediation plan D5, 2026-12-03 (`request.ts` was outside its files).
 - The Structured Memory writer is response-checked like every other `memory` request, so a Memory minimum can reject
   valid writer JSON: when the retries of an analysis or a required page patch run out, that recording attempt fails and
   its window stays unrecorded until a later recording; a rejected compaction adds a warning. Decision: Response Checks

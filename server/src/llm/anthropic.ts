@@ -7,7 +7,7 @@ import { LLMFlags, LLMFormat } from "../../../shared/llm.ts";
 import { resolveClaudeThinkingType } from "../../../shared/llm/thinkingResolver.ts";
 import { NANOGPT_MESSAGES_ENDPOINT } from "../../../shared/llm/providers/nanogpt.ts";
 import { defaultCredentialKey } from "./credentials.ts";
-import { getClaudeCacheControls } from "./claudeObserver.ts";
+import { getClaudeCacheControls, limitCacheControls } from "./claudeObserver.ts";
 import type { MultiModal } from "../../../shared/openai.ts";
 import { deferFirstByte, textifyReadableStream } from "./transport.ts";
 import { replaceAsync, simplifySchema, sleep } from "./util.ts";
@@ -139,15 +139,17 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         : { type: "ephemeral" };
 
     const appendBlocks = (target: Claude3ContentBlock[], blocks: Claude3ContentBlock[]) => {
+        // Keep entry boundaries stable when rolling cache markers move between requests.
         for (const block of blocks) {
             const previous = target.at(-1);
-            // Later text must start a new block after a marked prefix, or the cached prefix would grow.
-            if (previous?.type === "text" && !previous.cache_control && block.type === "text") {
-                previous.text += "\n\n" + block.text;
-                if (block.cache_control) previous.cache_control = block.cache_control;
-            } else {
-                target.push(block);
+            if (previous && block.type === "text" && !block.text.trim()) {
+                // Blank suffixes cannot stand alone on the wire; retain their cache boundary when possible.
+                if (block.cache_control && ["text", "image", "tool_use", "tool_result"].includes(previous.type)) {
+                    previous.cache_control = block.cache_control;
+                }
+                continue;
             }
+            target.push(block);
         }
     };
     const appendChat = (chat: Claude3Chat) => {
@@ -223,7 +225,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
             return "";
         });
         if (text !== "" || (content.length === 0 && turns.length === 0)) {
-            content.push({ type: "text", text });
+            appendBlocks(content, [{ type: "text", text }]);
         }
         if (content.length > 0) turns.push({ role: chat.role, content });
         const lastBlock = turns.at(-1)?.content.at(-1);
@@ -373,6 +375,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
             params = applyAdditionalParameters(params, bedrockHeaders, additionalParams);
         }
         normalizeThinkingSampling(params);
+        limitCacheControls(params);
 
         const rq = new HttpRequest({
             method: "POST",
@@ -508,6 +511,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
     if (additionalParams.length > 0) {
         body = applyAdditionalParameters(body, headers, additionalParams);
     }
+    limitCacheControls(body);
     // Custom proxies can explicitly override generated defaults; direct providers require compatible sampling.
     if (aiModel !== "reverse_proxy" && !aiModel.startsWith("xcustom:::")) normalizeThinkingSampling(body);
 
@@ -897,12 +901,30 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
     return requestClaudeHTTP(replacerURL, headers, body, httpArg);
 }
 
+type ClaudeCacheContinuation = {
+    control?: Claude3ToolResponseBlock["cache_control"];
+    previous?: Claude3ToolResponseBlock;
+};
+
 async function requestClaudeHTTP(
     replacerURL: string,
     headers: { [key: string]: string },
     body: any,
     arg: RequestDataArgumentExtended,
+    continuation?: ClaudeCacheContinuation,
 ): Promise<requestDataResponse> {
+    limitCacheControls(body);
+    if (!continuation) {
+        const marker = getClaudeCacheControls(body).at(-1);
+        continuation = {
+            control: marker
+                ? {
+                      type: "ephemeral",
+                      ...(marker.ttl === "1h" || marker.ttl === "5m" ? { ttl: marker.ttl } : {}),
+                  }
+                : undefined,
+        };
+    }
     const registerCache = (usage: any) => {
         const cached = [usage?.cache_creation_input_tokens, usage?.cache_read_input_tokens].some(
             (tokens) => typeof tokens === "number" && tokens > 0,
@@ -1139,10 +1161,19 @@ async function requestClaudeHTTP(
 
         messages.push(response);
 
+        if (continuation.control) {
+            if (continuation.previous) delete continuation.previous.cache_control;
+            const result = response.content.findLast((block) => block.type === "tool_result");
+            if (result) {
+                result.cache_control = { ...continuation.control };
+                continuation.previous = result;
+            }
+        }
+
         body.messages = messages;
         body.stream = false;
 
-        return requestClaudeHTTP(replacerURL, headers, body, arg);
+        return requestClaudeHTTP(replacerURL, headers, body, arg, continuation);
     }
     for (const content of contents) {
         if (content.type === "text") {

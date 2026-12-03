@@ -1613,6 +1613,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
      * copy of the previous entry, since a later chat range can push that same object again).
      */
     const mergedProvenance = new Map<OpenAIChat, EntryProvenance>();
+    const entrySections = new Map<OpenAIChat, PromptSection>();
     const provenanceOf = (chat: OpenAIChat): EntryProvenance | null => {
         const merged = mergedProvenance.get(chat);
         if (merged) {
@@ -2268,6 +2269,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
 
     const lastHistory = chats.at(-1);
     const latestUserHistory = chats.findLast((chat) => sourceOf.get(chat)?.user && !blankEntry(chat));
+    const latestUserSource = latestUserHistory ? sourceOf.get(latestUserHistory) : undefined;
+    const automaticCachePoints = db.automaticCachePoint && !hasCachePoint;
     // Templates need to keep the same trailing reply that the template-less path sets aside.
     const keptHistory = [latestUserHistory ?? lastHistory, promptTemplate ? lastHistory : undefined].filter(
         (entry) => entry !== undefined,
@@ -2334,11 +2337,13 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
 
     /** The entries `pushPrompts` made by merging, which only `formated` holds. */
     const mergedEntries = new Set<OpenAIChat>();
-    function pushPrompts(cha: OpenAIChat[]) {
+    function pushPrompts(cha: OpenAIChat[], section: PromptSection = "static") {
         for (const chat of cha) {
             if (!chat.content.trim() && !(chat.multimodals && chat.multimodals.length > 0)) {
                 continue;
             }
+            const chatSection = memoryEntries.has(chat) ? "memory" : section;
+            entrySections.set(chat, chatSection);
             if (!(
                 db.aiModel.startsWith("gpt") ||
                 db.aiModel.startsWith("claude") ||
@@ -2350,7 +2355,17 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             }
             if (chat.role === "system") {
                 const last = formated.at(-1);
-                if (last && last.role === "system" && last.memo === chat.memo && last.name === chat.name) {
+                if (
+                    last &&
+                    last.role === "system" &&
+                    last.memo === chat.memo &&
+                    last.name === chat.name &&
+                    entrySections.get(last) === chatSection &&
+                    !last.cachePoint &&
+                    !chat.cachePoint &&
+                    !(chatSection === "history" && automaticCachePoints) &&
+                    !(latestUserSource && provenanceOf(chat)?.sources.includes(latestUserSource))
+                ) {
                     const into = provenanceOf(last);
                     const from = provenanceOf(chat);
                     // A later chat range can push the same history object again: merge into a copy,
@@ -2358,6 +2373,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     let endf = last;
                     if (!mergedEntries.has(last)) {
                         endf = { ...last };
+                        entrySections.set(endf, chatSection);
                         mergedEntries.add(endf);
                         formated[formated.length - 1] = endf;
                         if (protectedEntries.has(last)) {
@@ -2516,21 +2532,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                         }
                         historySlices.set(key, chats);
                     }
-                    pushPrompts(chats);
-                    if (db.automaticCachePoint && !hasCachePoint) {
-                        let pointer = formated.length - 1;
-                        let depthRemaining = 3;
-                        while (pointer >= 0) {
-                            if (depthRemaining === 0) {
-                                break;
-                            }
-                            if (formated[pointer].role === "user") {
-                                formated[pointer].cachePoint = true;
-                                depthRemaining--;
-                            }
-                            pointer--;
-                        }
-                    }
+                    pushPrompts(chats, "history");
                     break;
                 }
                 case "memory": {
@@ -2540,7 +2542,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     }
                     applyPromptBlockRole(pmt, card.role2);
                     innerFormat(pmt, card, false, (content) => content);
-                    pushPrompts(pmt);
+                    pushPrompts(pmt, "memory");
                     break;
                 }
                 case "cache": {
@@ -2563,7 +2565,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     } else {
         for (let i = 0; i < formatOrder.length; i++) {
             const cha = unformated[formatOrder[i] as keyof typeof unformated];
-            pushPrompts(cha);
+            pushPrompts(cha, formatOrder[i] === "chats" || formatOrder[i] === "lastChat" ? "history" : "static");
         }
     }
 
@@ -2581,16 +2583,18 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
 
     if (currentChar.depth_prompt && currentChar.depth_prompt.prompt && currentChar.depth_prompt.prompt.length > 0) {
         const depthPrompt = currentChar.depth_prompt;
-        formated.splice(formated.length - depthPrompt.depth, 0, {
+        const entry: OpenAIChat = {
             role: "system",
             content: parse(depthPrompt.prompt, { chatRef: chatTarget, chara: currentChar }),
-        });
+        };
+        entrySections.set(entry, "static");
+        formated.splice(formated.length - depthPrompt.depth, 0, entry);
     }
 
     if (memoryVolatile) {
         memoryEntries.add(memoryVolatile);
-        const latestUser = [...assembledSources].findLast((source) => source.user);
-        formated.splice(volatilePlace(formated, provenanceOf, latestUser), 0, memoryVolatile);
+        entrySections.set(memoryVolatile, "volatile");
+        formated.splice(volatilePlace(formated, provenanceOf, latestUserSource), 0, memoryVolatile);
     }
 
     // With protected entries, an entry `editRequest` returns stays removable only when it is one the
@@ -2604,6 +2608,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             memo: chat.memo,
             signature: entrySignature(chat),
             provenance: provenance ? { ...provenance, sources: provenance.sources.slice() } : null,
+            section: entrySections.get(chat),
         };
     });
     formated = await host.runEditRequest(formated);
@@ -2619,7 +2624,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 sameEntrySignature(chat, beforeEdit[i].signature),
         );
     if (!attributionExact) {
-        traceEditedEntries(formated, beforeEdit, mergedProvenance, messageSourceById);
+        traceEditedEntries(formated, beforeEdit, mergedProvenance, messageSourceById, entrySections);
     }
     if (removableBefore) {
         for (const chat of formated) {
@@ -2709,6 +2714,31 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             inputTokens -= recheckTokens.get(chat)! * occurrences.get(chat)!;
         }
         formated = formated.filter((v) => v.content !== "" || (v.multimodals && v.multimodals.length > 0));
+    }
+
+    if (automaticCachePoints) {
+        const occurrences = new Map<OpenAIChat, number>();
+        for (const chat of formated) {
+            occurrences.set(chat, (occurrences.get(chat) ?? 0) + 1);
+        }
+        const sectionOf = (chat: OpenAIChat) => {
+            const section = entrySections.get(chat);
+            if (section) return section;
+            const provenance = provenanceOf(chat);
+            return provenance && !provenance.memory && provenance.sources.length > 0 ? "history" : undefined;
+        };
+        const eligible = (chat: OpenAIChat) => occurrences.get(chat) === 1 && !blankEntry(chat);
+        let anchor: OpenAIChat | undefined;
+        for (const chat of formated) {
+            if (sectionOf(chat) !== "static") break;
+            anchor = chat;
+        }
+        if (anchor && eligible(anchor)) anchor.cachePoint = true;
+        const volatileIndex = formated.findIndex((chat) => sectionOf(chat) === "volatile");
+        const history = formated
+            .slice(0, volatileIndex === -1 ? formated.length : volatileIndex)
+            .filter((chat) => sectionOf(chat) === "history" && eligible(chat));
+        for (const chat of history.slice(-3)) chat.cachePoint = true;
     }
 
     // estimate tokens
@@ -2827,6 +2857,7 @@ type MemoryRun = {
 
 /** What a prompt entry carries: history-side sources, memory, or a part with no source (`untraced`). */
 type EntryProvenance = { sources: ContextSource[]; memory: boolean; untraced: boolean };
+type PromptSection = "static" | "history" | "memory" | "volatile";
 
 /** The context report's section of a `plain`/`jailbreak`/`cot` card (`plain` cards by `type2`). */
 function plainCardSection(card: PromptItemPlain): ContextSectionKind {
@@ -2977,9 +3008,15 @@ function adoptSources(
  */
 function traceEditedEntries(
     formated: readonly OpenAIChat[],
-    before: readonly { chat: OpenAIChat; signature: EntrySignature; provenance: EntryProvenance | null }[],
+    before: readonly {
+        chat: OpenAIChat;
+        signature: EntrySignature;
+        provenance: EntryProvenance | null;
+        section: PromptSection | undefined;
+    }[],
     mergedProvenance: Map<OpenAIChat, EntryProvenance>,
     messageSourceById: ReadonlyMap<string, ContextSource>,
+    entrySections: Map<OpenAIChat, PromptSection>,
 ) {
     const present = new Set(formated);
     const known = new Map(before.map((entry) => [entry.chat, entry]));
@@ -2990,6 +3027,7 @@ function traceEditedEntries(
             continue;
         }
         const original = known.get(chat);
+        if (original?.section) entrySections.set(chat, original.section);
         const source = !isMemoryEntry(chat) && chat.memo !== undefined ? messageSourceById.get(chat.memo) : undefined;
         let provenance = original
             ? original.provenance
@@ -3009,23 +3047,25 @@ function traceEditedEntries(
             }
         }
     }
-    const bySignature = signatureBuckets<EntryProvenance>();
-    for (const { chat, signature, provenance } of before) {
-        if (
-            provenance &&
-            !present.has(chat) &&
-            !(provenance.sources.length === 1 && claimed.has(provenance.sources[0]))
-        ) {
-            bySignature.add(signature, provenance);
+    const bySignature = signatureBuckets<(typeof before)[number]>();
+    const sectionBySignature = signatureBuckets<(typeof before)[number]>();
+    for (const entry of before) {
+        const { chat, signature, provenance } = entry;
+        if (!present.has(chat) && !(provenance?.sources.length === 1 && claimed.has(provenance.sources[0]))) {
+            (provenance ? bySignature : sectionBySignature).add(signature, entry);
         }
     }
     for (const chat of formated) {
         if (!chat || traced.has(chat)) {
             continue;
         }
-        const matched = bySignature.take(entrySignature(chat));
+        const signature = entrySignature(chat);
+        const matched = bySignature.take(signature) ?? sectionBySignature.take(signature);
+        if (matched?.section) entrySections.set(chat, matched.section);
         const provenance =
-            isMemoryEntry(chat) && !matched?.memory ? { sources: [], memory: true, untraced: true } : matched;
+            isMemoryEntry(chat) && !matched?.provenance?.memory
+                ? { sources: [], memory: true, untraced: true }
+                : matched?.provenance;
         if (provenance) {
             mergedProvenance.set(chat, provenance);
         }

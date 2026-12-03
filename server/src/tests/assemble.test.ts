@@ -1010,6 +1010,61 @@ describe("the context report", () => {
         expect(c.report.history).toEqual({ total: 13, kept: 13, totalUser: 6, keptUser: 6, droppedTokens: 0 });
     });
 
+    it("marks retained history after the token recheck in template and legacy layouts", async () => {
+        for (const legacy of [false, true]) {
+            const depth = "d".repeat(150);
+            const { texts, formated, report } = await contextAssembly({
+                greeting: "",
+                messages: ["one", "two", "three", "four", "five"].map((data) => ({ chatId: data, data })),
+                maxContext: 200,
+                db: { mainPrompt: "Rules", automaticCachePoint: true },
+                template: legacy ? null : [{ type: "plain", type2: "main", role: "system", text: "Rules" }, CHAT_CARD],
+                character: { depth_prompt: { depth: 0, prompt: depth } },
+            }).run();
+            // Rules (8), history (34), and late depth (153) need 195 tokens; the budget is 190.
+            expect(texts).toEqual(["Rules", "two", "three", "four", "five", depth]);
+            expect(formated.filter((entry) => entry.cachePoint).map((entry) => entry.content)).toEqual([
+                "Rules",
+                "three",
+                "four",
+                "five",
+            ]);
+            expect(report.history).toMatchObject({ total: 5, kept: 4 });
+        }
+    });
+
+    it("preserves manual cache boundaries and never marks a shared overlapping history entry", async () => {
+        const messages = ["one", "two", "three", "four", "five"].map((data) => ({ chatId: data, data }));
+        const manual = await contextAssembly({
+            greeting: "",
+            messages,
+            db: { automaticCachePoint: true },
+            template: [
+                { type: "plain", type2: "main", role: "system", text: "Before cache" },
+                { type: "cache", name: "Cache", role: "all", depth: 1 },
+                { type: "plain", type2: "normal", role: "system", text: "After cache" },
+                CHAT_CARD,
+            ],
+        }).run();
+        expect(manual.texts).toEqual(["Before cache", "After cache", ...messages.map(({ data }) => data)]);
+        expect(manual.formated.filter((entry) => entry.cachePoint).map((entry) => entry.content)).toEqual([
+            "Before cache",
+        ]);
+        const overlap = await contextAssembly({
+            greeting: "",
+            messages,
+            db: { automaticCachePoint: true },
+            template: [CHAT_CARD, { type: "chat", rangeStart: -1, rangeEnd: "end" }],
+        }).run();
+        expect(overlap.texts).toEqual(["one", "two", "three", "four", "five", "five"]);
+        expect(overlap.formated[4]).toBe(overlap.formated[5]);
+        expect(overlap.formated.filter((entry) => entry.cachePoint).map((entry) => entry.content)).toEqual([
+            "two",
+            "three",
+            "four",
+        ]);
+    });
+
     it("counts a message emitted by overlapping chat ranges once; the duplicate goes to the adjustment", async () => {
         const { run, chat } = contextAssembly({
             template: [CHAT_CARD, { type: "chat", rangeStart: -1, rangeEnd: "end" }],
@@ -1051,8 +1106,9 @@ describe("the context report", () => {
             promptSettings: { sendChatAsSystem: true },
         });
         const { texts } = await run();
-        const range = "assistant: Hi!\n\nuser: hello\n\nassistant: yo";
-        expect(texts).toEqual([range, "--", range]);
+        // The latest user turn starts its own entry; the reply after it merges into a copy of that entry.
+        const range = ["assistant: Hi!", "user: hello\n\nassistant: yo"];
+        expect(texts).toEqual([...range, "--", ...range]);
     });
 
     it("preserves original roles on an overlapping chat card when the other card sends history as system", async () => {
@@ -1113,13 +1169,14 @@ describe("the context report", () => {
         ];
         const merged = contextAssembly({ messages, promptSettings: { sendChatAsSystem: true } });
         const a = await merged.run();
-        // "assistant: Hi!" + "\n\n" + "user: hello" + "\n\n" + "assistant: yo" = 42 characters.
-        expect(a.texts).toEqual(["assistant: Hi!\n\nuser: hello\n\nassistant: yo"]);
+        // The latest user turn starts its own entry: "assistant: Hi!" (14 characters), then
+        // "user: hello" + "\n\n" + "assistant: yo" (26 characters) merged into one entry.
+        expect(a.texts).toEqual(["assistant: Hi!", "user: hello\n\nassistant: yo"]);
         expect(a.report).toEqual({
             ...fixed(merged.chat),
-            input: 45,
+            input: 46,
             sections: [{ kind: "history", tokens: 19 }],
-            adjustment: 26,
+            adjustment: 27,
             attributionExact: true,
             history: { total: 3, kept: 3, totalUser: 1, keptUser: 1, droppedTokens: 0 },
             trim: {
@@ -1133,7 +1190,8 @@ describe("the context report", () => {
             },
         });
 
-        // The late depth prompt adds 403 tokens. The merged history and the response bring the total to 458.
+        // The late depth prompt adds 403 tokens. The recheck drops the greeting entry (17) but keeps the latest
+        // user turn's entry (29), so with the response (10) the total is 442.
         const { host } = contextAssembly({
             messages,
             maxContext: 420,
@@ -1148,7 +1206,7 @@ describe("the context report", () => {
         });
         expect(b).toEqual({
             type: "error",
-            error: "Error: The minimum required token is greater than the max context size.\n\nAt token rechecking. Required Tokens: 458",
+            error: "Error: The minimum required token is greater than the max context size.\n\nAt token rechecking. Required Tokens: 442",
         });
     });
 

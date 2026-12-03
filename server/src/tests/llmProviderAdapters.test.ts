@@ -1169,7 +1169,7 @@ describe("the server provider adapters", () => {
         expect(calls[0].headers["anthropic-beta"]).toBe(beta);
     });
 
-    it("applies the second Claude user turn's one-hour cache point to the merged text block", async () => {
+    it("applies the second Claude user turn's one-hour cache point to its own block of the merged message", async () => {
         const { calls } = await run({
             settings: {
                 preset: { aiModel: "claude-sonnet-4-5-20250929" },
@@ -1188,9 +1188,178 @@ describe("the server provider adapters", () => {
         expect(calls[0].body).toHaveProperty("messages", [
             {
                 role: "user",
-                content: [{ type: "text", text: "First\n\nSecond", cache_control: { type: "ephemeral", ttl: "1h" } }],
+                content: [
+                    { type: "text", text: "First" },
+                    { type: "text", text: "Second", cache_control: { type: "ephemeral", ttl: "1h" } },
+                ],
             },
         ]);
+    });
+
+    it("caps Anthropic cache markers after replay and overrides without counting schema properties", async () => {
+        const schema = {
+            type: "object",
+            properties: { cache_control: { type: "string", description: "A tool argument" } },
+        };
+        let requests = 0;
+        const recorded = await run({
+            settings: {
+                preset: { aiModel: "claude-sonnet-4-5-20250929" },
+                providers: {
+                    applyAdditionalParamsToAll: true,
+                    additionalParams: [
+                        ["cache_control", 'json::{"type":"ephemeral"}'],
+                        ["system.1.cache_control", 'json::{"type":"ephemeral"}'],
+                    ],
+                },
+            },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "system", content: "Stable", cachePoint: true },
+                    { role: "system", content: "Override marker" },
+                    { role: "user", content: "Old user", cachePoint: true },
+                    { role: "assistant", content: "Old answer", cachePoint: true },
+                    { role: "user", content: "Recent user", cachePoint: true },
+                    { role: "assistant", content: "<tool_call>old</tool_call>After replay", cachePoint: true },
+                    { role: "user", content: "Latest", cachePoint: true },
+                ],
+            },
+            tools: [{ ...ROLL_DICE, inputSchema: schema }],
+            known: {
+                old: { call: { id: "old-call", name: "rollDice", arg: {} }, response: [{ type: "text", text: "4" }] },
+            },
+            toolAnswer: [{ type: "text", text: "4" }],
+            upstream: () =>
+                json({
+                    content:
+                        ++requests === 1
+                            ? [{ type: "tool_use", id: "new-call", name: "rollDice", input: {} }]
+                            : [{ type: "text", text: "done" }],
+                }),
+        });
+        expect(recorded.result).toEqual({ type: "success", result: "done" });
+        expect(recorded.calls).toHaveLength(2);
+        for (const [index, call] of recorded.calls.entries()) {
+            const body = call.body as any;
+            const blocks = [...body.system, ...body.messages.flatMap((message: any) => message.content)];
+            const marked = blocks.filter((block: any) => block.cache_control);
+            expect(marked.map((block: any) => block.text ?? block.tool_use_id)).toEqual(
+                index === 0 ? ["Stable", "After replay", "Latest"] : ["Stable", "Latest", "new-call"],
+            );
+            expect(marked.length + Number(!!body.cache_control)).toBe(4);
+            expect(body.cache_control).toEqual({ type: "ephemeral" });
+            expect(body.tools[0].input_schema).toEqual(schema);
+            expect(blocks.find((block: any) => block.id === "old-call")).not.toHaveProperty("cache_control");
+            expect(blocks.find((block: any) => block.tool_use_id === "old-call")).not.toHaveProperty("cache_control");
+        }
+    });
+
+    it("rolls one Claude continuation marker across two tool rounds without changing thinking or unmarked requests", async () => {
+        const thoughts = [1, 2].map((round) => ({
+            type: "thinking",
+            thinking: `Thought ${round}`,
+            signature: `signed-${round}`,
+        }));
+        for (const initiallyMarked of [true, false]) {
+            let requests = 0;
+            const recorded = await run({
+                settings: {
+                    preset: { aiModel: "claude-sonnet-4-5-20250929", thinkingType: "budget", thinkingTokens: 1024 },
+                    providers: { claude1HourCaching: true },
+                },
+                arg: {
+                    ...prompt(),
+                    formated: [
+                        { role: "system", content: "Stable", ...(initiallyMarked ? { cachePoint: true } : {}) },
+                        { role: "user", content: "Roll twice" },
+                    ],
+                },
+                tools: [ROLL_DICE],
+                toolAnswer: [{ type: "text", text: "4" }],
+                upstream: () =>
+                    json({
+                        content:
+                            ++requests <= 2
+                                ? [
+                                      thoughts[requests - 1],
+                                      {
+                                          type: "tool_use",
+                                          id: `round-${requests}`,
+                                          name: "rollDice",
+                                          input: { sides: 6 },
+                                      },
+                                  ]
+                                : [{ type: "text", text: "done" }],
+                    }),
+            });
+            expect(recorded.calls).toHaveLength(3);
+            expect(recorded.toolCalls).toHaveLength(2);
+            expect(recorded.result).toEqual({ type: "success", result: "done" });
+            for (const [round, call] of recorded.calls.entries()) {
+                const body = call.body as any;
+                const blocks = body.messages.flatMap((message: any) => message.content);
+                expect(blocks.filter((block: any) => block.type === "thinking")).toEqual(thoughts.slice(0, round));
+                const results = blocks.filter((block: any) => block.type === "tool_result");
+                expect(results.map((block: any) => block.tool_use_id)).toEqual(["round-1", "round-2"].slice(0, round));
+                expect(
+                    results.filter((block: any) => block.cache_control).map((block: any) => block.tool_use_id),
+                ).toEqual(initiallyMarked && round > 0 ? [`round-${round}`] : []);
+                const marked = [...body.system, ...blocks].filter((block: any) => block.cache_control);
+                expect(marked.map((block: any) => block.cache_control)).toEqual(
+                    Array.from({ length: initiallyMarked ? (round > 0 ? 2 : 1) : 0 }, () => ({
+                        type: "ephemeral",
+                        ttl: "1h",
+                    })),
+                );
+            }
+        }
+    });
+
+    it("keeps Claude text entries separate and drops blank text appended to text or images", async () => {
+        for (const blank of ["", " \n\t"]) {
+            const recorded = await run({
+                settings: { preset: { aiModel: "claude-sonnet-4-5-20250929" } },
+                arg: {
+                    ...prompt(),
+                    formated: [
+                        { role: "system", content: "First rule" },
+                        { role: "system", content: "Second rule", cachePoint: true },
+                        { role: "user", content: "First" },
+                        { role: "user", content: "Second", cachePoint: true },
+                        { role: "user", content: blank },
+                        {
+                            role: "user",
+                            content: blank,
+                            multimodals: [{ type: "image", base64: "data:image/png;base64,aW1hZ2U=" }],
+                            cachePoint: true,
+                        },
+                    ],
+                },
+                upstream: () => json({ content: [{ type: "text", text: "done" }] }),
+            });
+            expect(recorded.calls).toHaveLength(1);
+            expect(recorded.calls[0].body).toMatchObject({
+                system: [
+                    { type: "text", text: "First rule" },
+                    { type: "text", text: "Second rule", cache_control: { type: "ephemeral" } },
+                ],
+                messages: [
+                    {
+                        role: "user",
+                        content: [
+                            { type: "text", text: "First" },
+                            { type: "text", text: "Second", cache_control: { type: "ephemeral" } },
+                            {
+                                type: "image",
+                                source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" },
+                                cache_control: { type: "ephemeral" },
+                            },
+                        ],
+                    },
+                ],
+            });
+        }
     });
 
     it("preserves Claude system and message cache boundaries after multimodal assembly", async () => {

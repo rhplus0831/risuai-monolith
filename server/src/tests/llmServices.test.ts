@@ -386,9 +386,15 @@ describe("the Claude cache warmer", () => {
         expect(calls).toHaveLength(0);
         await advance(60_000);
         expect(calls).toHaveLength(1);
+        // A system-only marker warms the system prefix with a short user continuation.
         expect(calls[0]).toMatchObject({
             url: target.url,
-            body: { ...target.body, max_tokens: 10, stream: false },
+            body: {
+                ...target.body,
+                max_tokens: 10,
+                stream: false,
+                messages: [{ role: "user", content: [{ type: "text", text: expect.any(String) }] }],
+            },
             headers: { "Content-Type": "application/json", "x-api-key": "k" },
         });
         // The registered body is a copy: the caller's object keeps its max_tokens and stream flag.
@@ -421,6 +427,130 @@ describe("the Claude cache warmer", () => {
 
         observer.dispose();
         oneHour.observer.dispose();
+    });
+
+    it("warms only the last marked prefix with a short valid continuation and the marker's TTL", async () => {
+        vi.useFakeTimers();
+        const text = (value: string) => ({ type: "text", text: value });
+        for (const boundary of ["tools", "system", "user", "assistant"] as const) {
+            const oneHour = boundary === "assistant";
+            const marker = { type: "ephemeral", ...(oneHour ? { ttl: "1h" } : {}) };
+            const tools = [
+                {
+                    name: "first",
+                    input_schema: { type: "object" },
+                    ...(boundary === "tools" ? { cache_control: marker } : {}),
+                },
+                { name: "second", input_schema: { type: "object" } },
+            ];
+            const system = [
+                { ...text("Stable"), ...(boundary === "system" ? { cache_control: marker } : {}) },
+                text("System suffix"),
+            ];
+            const messages = [
+                {
+                    role: "user",
+                    content: [
+                        text("Question"),
+                        { ...text("User boundary"), ...(boundary === "user" ? { cache_control: marker } : {}) },
+                        text("User suffix"),
+                    ],
+                },
+                {
+                    role: "assistant",
+                    content: [
+                        {
+                            ...text("Assistant boundary"),
+                            ...(boundary === "assistant" ? { cache_control: marker } : {}),
+                        },
+                        text("Assistant suffix"),
+                    ],
+                },
+                { role: "user", content: [text("Uncached latest turn")] },
+            ];
+            const body = { model: "claude", max_tokens: 800, stream: true, tools, system, messages };
+            const original = structuredClone(body);
+            const { observer, calls, advance } = warmer();
+            try {
+                observer.register({ ...target, body });
+                await advance(oneHour ? 54 * 60_000 : 4 * 60_000);
+                expect(calls).toHaveLength(0);
+                await advance(2 * 60_000);
+                expect(calls).toHaveLength(1);
+                const warmed = calls[0].body as any;
+                expect(warmed).toMatchObject({ model: "claude", max_tokens: 10, stream: false });
+                expect(warmed.tools).toEqual(boundary === "tools" ? tools.slice(0, 1) : tools);
+                expect(warmed.system).toEqual(
+                    boundary === "tools" ? undefined : boundary === "system" ? system.slice(0, 1) : system,
+                );
+                const retained =
+                    boundary === "user"
+                        ? [{ ...messages[0], content: messages[0].content.slice(0, 2) }]
+                        : boundary === "assistant"
+                          ? [messages[0], { ...messages[1], content: messages[1].content.slice(0, 1) }]
+                          : [];
+                expect(warmed.messages.slice(0, retained.length)).toEqual(retained);
+                expect(warmed.messages).toHaveLength(retained.length + (boundary === "user" ? 0 : 1));
+                if (boundary !== "user") {
+                    const continuation = warmed.messages.at(-1);
+                    expect(continuation.role).toBe("user");
+                    expect(continuation.content).toHaveLength(1);
+                    expect(continuation.content[0].type).toBe("text");
+                    expect(continuation.content[0].text.trim().length).toBeGreaterThan(0);
+                    expect(continuation.content[0].text.length).toBeLessThan(40);
+                }
+                expect(JSON.stringify(warmed)).not.toContain("Uncached latest turn");
+                expect(body).toEqual(original);
+            } finally {
+                observer.dispose();
+            }
+        }
+    });
+
+    it("keeps all paired tool results when warming and falls back to the full request for a marked tool use", async () => {
+        vi.useFakeTimers();
+        for (const markToolUse of [false, true]) {
+            const marker = { cache_control: { type: "ephemeral" } };
+            const messages = [
+                { role: "user", content: [{ type: "text", text: "Roll twice" }] },
+                {
+                    role: "assistant",
+                    content: [
+                        { type: "tool_use", id: "a", name: "rollDice", input: {}, ...(markToolUse ? marker : {}) },
+                        { type: "tool_use", id: "b", name: "rollDice", input: {} },
+                    ],
+                },
+                {
+                    role: "user",
+                    content: [
+                        { type: "tool_result", tool_use_id: "a", content: "4", ...(!markToolUse ? marker : {}) },
+                        { type: "tool_result", tool_use_id: "b", content: "6" },
+                        { type: "text", text: "Uncached suffix" },
+                    ],
+                },
+                { role: "assistant", content: [{ type: "text", text: "The total is ten" }] },
+                { role: "user", content: [{ type: "text", text: "Try again" }] },
+            ];
+            const body = { model: "claude", max_tokens: 800, stream: true, messages };
+            const original = structuredClone(body);
+            const { observer, calls, advance } = warmer();
+            try {
+                observer.register({ ...target, body });
+                await advance(5 * 60_000);
+                expect(calls).toHaveLength(1);
+                expect(calls[0].body).toEqual({
+                    ...body,
+                    max_tokens: 10,
+                    stream: false,
+                    messages: markToolUse
+                        ? messages
+                        : [messages[0], messages[1], { ...messages[2], content: messages[2].content.slice(0, 2) }],
+                });
+                expect(body).toEqual(original);
+            } finally {
+                observer.dispose();
+            }
+        }
     });
 
     it("stops without retries on HTTP error, malformed usage, or zero cache reads, and bounds concurrency and replacement", async () => {

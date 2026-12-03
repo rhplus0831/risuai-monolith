@@ -8,6 +8,7 @@ import {
 } from "../../../../shared/llm/providers/nanogpt.ts";
 import { getFreeOpenRouterModels } from "../openrouter.ts";
 import { defaultCredentialKey } from "../credentials.ts";
+import { limitCacheControls } from "../claudeObserver.ts";
 import { simplifySchema, sleep, toolRetryDelay } from "../util.ts";
 import { SseLines } from "../sseLines.ts";
 
@@ -119,6 +120,7 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
     const aiModel = arg.aiModel;
 
     const processToolCalls = async (text: string, originalMessage: any) => {
+        const { cachePoint, ...fragment } = originalMessage;
         // Split text by tool_call tags and process each segment
         const segments = text.split(/(<tool_call>.*?<\/tool_call>)/gms);
         const processedMessages = [];
@@ -136,7 +138,7 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
                     if (call) {
                         // Create assistant message with accumulated content and this tool call
                         processedMessages.push({
-                            ...originalMessage,
+                            ...fragment,
                             role: "assistant",
                             content: currentContent,
                             tool_calls: [
@@ -163,7 +165,6 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
                             role: "tool",
                             content: textContents.join("\n"),
                             tool_call_id: call.call.id,
-                            cachePoint: true,
                         });
 
                         // Reset content for next segment
@@ -179,12 +180,14 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
         // If there's remaining content without tool calls, add it as a regular message
         if (currentContent.trim()) {
             processedMessages.push({
-                ...originalMessage,
+                ...fragment,
                 role: "assistant",
                 content: currentContent,
             });
         }
 
+        const last = processedMessages.at(-1);
+        if (last && cachePoint) last.cachePoint = cachePoint;
         return processedMessages;
     };
     for (let i = 0; i < formated.length; i++) {
@@ -704,6 +707,7 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
         normalizeGPT5Sampling(body, arg.modelInfo.parameters);
     }
     sanitizeChatCachePoints(body.messages, aiModel === "openrouter" || isOpenRouterURL(replacerURL));
+    limitCacheControls(body, false);
 
     // Some aux flows are intentionally non-streaming (e.g. memory/translate).
     // If custom Additional Parameters contains stream=true, force non-stream mode back.
@@ -803,6 +807,7 @@ export async function requestHTTPOpenAI(
     networkOptions: LocalNetworkRequestOptions = {},
 ): Promise<requestDataResponse> {
     const db = arg.ctx.db;
+    limitCacheControls(body, false);
     const res = await arg.ctx.transport.fetchBuffered(replacerURL, {
         body: body,
         headers: headers,
@@ -1408,6 +1413,7 @@ function wrapToolStream(
                         do {
                             attempt++;
                             if (attempt > 1) arg.ctx.reportRetry?.();
+                            limitCacheControls(body, false);
                             const handshake = await requestProviderStream(arg.ctx.transport, replacerURL, {
                                 body: JSON.stringify(body),
                                 method: "POST",

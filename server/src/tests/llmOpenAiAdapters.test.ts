@@ -289,6 +289,84 @@ describe("DeepSeek V4 thinking and root reasoning_effort", () => {
 });
 
 describe("OpenRouter Chat cache_control translation", () => {
+    it("caps OpenRouter cache markers after remembered tools and overrides on buffered and streaming sends", async () => {
+        for (const useStreaming of [false, true]) {
+            for (const rootMarker of [false, true]) {
+                let requests = 0;
+                const toolCall = {
+                    id: "new-call",
+                    type: "function",
+                    function: { name: "rollDice", arguments: '{"sides":6}' },
+                };
+                const recorded = await run({
+                    settings: {
+                        preset: { aiModel: "openrouter", openrouterRequestModel: "anthropic/claude-sonnet-4.5" },
+                        secrets: { openrouterKey: "or-key" },
+                        providers: {
+                            useStreaming,
+                            applyAdditionalParamsToAll: true,
+                            additionalParams: rootMarker ? [["cache_control", 'json::{"type":"ephemeral"}']] : [],
+                        },
+                    },
+                    arg: {
+                        ...prompt(),
+                        useStreaming,
+                        formated: [
+                            { role: "system", content: "Stable", cachePoint: true },
+                            { role: "user", content: "Old user", cachePoint: true },
+                            { role: "assistant", content: "Old answer", cachePoint: true },
+                            { role: "user", content: "Recent user", cachePoint: true },
+                            {
+                                role: "assistant",
+                                content: "Before replay<tool_call>old</tool_call>After replay",
+                                cachePoint: true,
+                            },
+                            { role: "user", content: "Latest", cachePoint: true },
+                        ],
+                    },
+                    tools: [ROLL_DICE],
+                    known: {
+                        old: {
+                            call: { id: "old-call", name: "rollDice", arg: { sides: 6 } },
+                            response: [{ type: "text", text: "4" }],
+                        },
+                    },
+                    toolAnswer: [{ type: "text", text: "4" }],
+                    upstream: () => {
+                        if (++requests === 1)
+                            return useStreaming
+                                ? sse([{ choices: [{ delta: { tool_calls: [{ index: 0, ...toolCall }] } }] }, "[DONE]"])
+                                : chat("Rolling", { tool_calls: [toolCall] });
+                        return useStreaming
+                            ? sse([{ choices: [{ delta: { content: "done" } }] }, "[DONE]"])
+                            : chat("done");
+                    },
+                });
+                expect(recorded.calls).toHaveLength(2);
+                expect(recorded.toolCalls).toEqual([{ name: "rollDice", args: { sides: 6 } }]);
+                for (const call of recorded.calls) {
+                    const body = call.body as any;
+                    const blocks = body.messages.flatMap((message: any) =>
+                        Array.isArray(message.content) ? message.content : [],
+                    );
+                    const marked = blocks.filter((block: any) => block.cache_control);
+                    expect(marked.map((block: any) => block.text)).toEqual(
+                        rootMarker
+                            ? ["Stable", "After replay", "Latest"]
+                            : ["Stable", "Recent user", "After replay", "Latest"],
+                    );
+                    expect(marked.length + Number(!!body.cache_control)).toBe(4);
+                    expect(body.cache_control).toEqual(rootMarker ? { type: "ephemeral" } : undefined);
+                    const replay = body.messages.find((message: any) => message.tool_call_id === "old-call");
+                    expect(replay).toEqual({ role: "tool", content: "4", tool_call_id: "old-call" });
+                    expect(
+                        body.messages.find((message: any) => message.tool_calls?.[0]?.id === "old-call").content,
+                    ).toBe("Before replay");
+                }
+            }
+        }
+    });
+
     it("translates cachePoint into cache_control on OpenRouter Chat and strips it on ordinary OpenAI", async () => {
         const markedPrompt = () => ({
             ...prompt(),

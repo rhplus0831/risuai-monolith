@@ -10,23 +10,86 @@ const CHECK_INTERVAL_MS = 20_000;
 const WARM_AFTER_MS = 4.5 * 60 * 1000;
 const WARM_ONE_HOUR_AFTER_MS = 55 * 60 * 1000;
 
-/** Collects cache markers in the Messages fields that can contain cached blocks. */
-export function getClaudeCacheControls(body: any): { ttl?: unknown }[] {
-    const controls: { ttl?: unknown }[] = [];
-    const visit = (value: unknown) => {
-        if (!value || typeof value !== "object") return;
-        for (const [key, child] of Object.entries(value)) {
-            if (key === "cache_control" && child && typeof child === "object") {
-                controls.push(child);
-            } else {
-                visit(child);
+const hasCacheControl = (value: any): boolean =>
+    !!value?.cache_control && typeof value.cache_control === "object" && !Array.isArray(value.cache_control);
+
+type CacheSlot = { holder: any; section: "tools" | "system" | "messages"; index: number; blockIndex?: number };
+
+/** Prefix order, without descending into tool schemas or tool_result content. */
+function cacheSlots(body: any, includeSystem = true): CacheSlot[] {
+    const slots: CacheSlot[] = [];
+    for (const section of ["tools", "system", "messages"] as const) {
+        if (section === "system" && !includeSystem) continue;
+        const entries = body?.[section];
+        if (!Array.isArray(entries)) continue;
+        entries.forEach((entry, index) => {
+            if (section === "messages") {
+                if (!Array.isArray(entry?.content)) return;
+                entry.content.forEach((block: any, blockIndex: number) => {
+                    // Thinking blocks are signed provider output, not writable cache slots.
+                    if (block?.type === "thinking" || block?.type === "redacted_thinking") return;
+                    if (hasCacheControl(block)) slots.push({ holder: block, section, index, blockIndex });
+                });
+            } else if (hasCacheControl(entry)) {
+                slots.push({ holder: entry, section, index });
             }
+        });
+    }
+    return slots;
+}
+
+/** Collects explicit block markers and the optional request-wide cache setting. */
+export function getClaudeCacheControls(body: any): { ttl?: unknown }[] {
+    return [
+        ...(hasCacheControl(body) ? [body.cache_control] : []),
+        ...cacheSlots(body).map(({ holder }) => holder.cache_control),
+    ];
+}
+
+/** Keep the stable prefix and newest boundaries within the provider's four-marker budget. */
+export function limitCacheControls(body: any, includeSystem = true): void {
+    const slots = cacheSlots(body, includeSystem);
+    const budget = hasCacheControl(body) ? 3 : 4;
+    if (slots.length <= budget) return;
+    for (const { holder } of slots.slice(1, slots.length - (budget - 1))) {
+        delete holder.cache_control;
+    }
+}
+
+/** Shorten only shapes whose cached prefix can end in a valid Messages request. */
+function truncateWarmPayload(body: any): void {
+    const last = cacheSlots(body).at(-1);
+    if (!last) return;
+    const continuation = () => [{ role: "user", content: [{ type: "text", text: "Continue." }] }];
+    if (last.section === "tools") {
+        const tools = body.tools.slice(0, last.index + 1);
+        if (body.tool_choice?.type === "tool" && !tools.some((tool: any) => tool?.name === body.tool_choice.name)) {
+            return;
         }
-    };
-    visit(body?.system);
-    visit(body?.messages);
-    visit(body?.tools);
-    return controls;
+        body.tools = tools;
+        delete body.system;
+        body.messages = continuation();
+    } else if (last.section === "system") {
+        if (last.holder.type !== "text") return;
+        body.system = body.system.slice(0, last.index + 1);
+        body.messages = continuation();
+    } else {
+        const message = body.messages[last.index];
+        const blockIndex = last.blockIndex!;
+        if (message.role === "user") {
+            if (!["text", "image", "tool_result"].includes(last.holder.type)) return;
+            // All results of the preceding assistant's tool calls must remain paired, even after the marker.
+            const lastResult = message.content.findLastIndex((block: any) => block?.type === "tool_result");
+            message.content = message.content.slice(0, Math.max(blockIndex, lastResult) + 1);
+            body.messages = body.messages.slice(0, last.index + 1);
+        } else if (message.role === "assistant" && ["text", "image"].includes(last.holder.type)) {
+            // A retained tool_use needs its result; a text continuation alone cannot complete it.
+            const content = message.content.slice(0, blockIndex + 1);
+            if (content.some((block: any) => block?.type === "tool_use")) return;
+            message.content = content;
+            body.messages = [...body.messages.slice(0, last.index + 1), ...continuation()];
+        }
+    }
 }
 
 export function createClaudeObserver(options: { fetchImpl?: typeof fetch; now?: () => number } = {}) {
@@ -98,14 +161,15 @@ export function createClaudeObserver(options: { fetchImpl?: typeof fetch; now?: 
             if (disposed) return;
             forget();
             const cloned = structuredClone(arg.body);
-            const controls = getClaudeCacheControls(cloned);
             if (
                 cloned?.thinking?.type === "enabled" ||
                 cloned?.thinking?.type === "adaptive" ||
-                controls.length === 0
+                getClaudeCacheControls(cloned).length === 0
             ) {
                 return;
             }
+            truncateWarmPayload(cloned);
+            const controls = getClaudeCacheControls(cloned);
             warmAfterMs = controls.every((control) => control.ttl === "1h") ? WARM_ONE_HOUR_AFTER_MS : WARM_AFTER_MS;
             lastLoad = now();
             payload = cloned;
