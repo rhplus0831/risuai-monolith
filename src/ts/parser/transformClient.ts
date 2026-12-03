@@ -103,7 +103,11 @@ import {
  * Translation inputs always wait. Re-render drops the message's entries, GUI resets keep entries,
  * and epoch changes clear them. Both the cache generation captured before any await and the message's
  * Re-render generation fence every answer's cache changes, replacement callback, and effects.
- * Overlapping answers condition their writes on the entry version they read.
+ * Overlapping answers condition their writes on the entry version they read. Reload-stable message
+ * editdisplay answers also persist in an origin-wide IndexedDB LRU (2,048 rows / 8 MiB estimate).
+ * Epoch-fenced hydration feeds this same provisional/knownKey path without delaying the first render;
+ * storage failures leave memory-only behavior. Other targets/modes, unowned handlers, emotions and
+ * unconfirmed text are never persisted. An epoch replacement clears the mirror; a reload keeps it.
  * Owned handlers use a reload-stable fingerprint of loaded scripts, live arguments and ordered
  * per-mode ordinals for server and tab result keys. An unowned hook keeps document isolation.
  * Batches additionally key the actual callback list, so reloads cannot join work using old wrappers.
@@ -1043,6 +1047,11 @@ export async function serverProcessScript(
         handlers?.id ?? null,
         client,
     ]);
+    const persist =
+        mode === "editdisplay" &&
+        target.kind === "message" &&
+        !!target.messageId &&
+        (!handlers || handlers.id !== handlers.localId);
     const outcome = captured.provisionalOutcome;
     if (onProvisional && outcome) {
         delete captured.provisionalOutcome;
@@ -1162,7 +1171,7 @@ export async function serverProcessScript(
             } else if (answered.ok === false) {
                 console.warn("[Transform]", answered.error);
                 if (current) {
-                    replaceTransformResult(identity, shared.version, key);
+                    replaceTransformResult(identity, shared.version, key, undefined, persist);
                 }
                 if (mode === "editdisplay") {
                     recordClientEvent({ kind: "notice", notice: "transformFailed" });
@@ -1178,7 +1187,8 @@ export async function serverProcessScript(
                 }
             } else {
                 text = answered.text;
-                if (current) replaceTransformResult(identity, shared.version, key, { ...answered, source: data });
+                if (current)
+                    replaceTransformResult(identity, shared.version, key, { ...answered, source: data }, persist);
                 if (
                     char.type !== "simple" &&
                     current &&

@@ -1,3 +1,5 @@
+import { IDBDatabase, IDBFactory } from "fake-indexeddb";
+import { setImmediate } from "node:timers";
 import type { RisuPlugin } from "../../../../shared/plugins";
 import type { TransformMode } from "../../../../shared/transform";
 import type { RecordKind } from "../../storage/records.svelte";
@@ -1883,5 +1885,326 @@ describe("owned transform handler identities", () => {
         expect(transformPosts()).toHaveLength(2);
         expect(transformPosts()[1].body.handlers).toBe(transformPosts()[0].body.handlers);
         expect(state.toasts).toEqual([]);
+    });
+});
+
+// Only these tests install IndexedDB. Fresh module graphs model reloads while the factory survives.
+describe("persisted message display round trips", () => {
+    type Page = {
+        client: typeof import("../transformClient");
+        cache: typeof import("../transformResults");
+        resources: typeof import("../../storage/resourceClient");
+    };
+    type DiskRow = {
+        identity: string;
+        key: string;
+        source: string;
+        text: string;
+        message: string;
+        epoch: string;
+        used: number;
+    };
+    const originalIndexedDB = globalThis.indexedDB;
+    let factory: IDBFactory;
+    let pages: Page[];
+    let pending: Set<Promise<void>>;
+    function track(target: IDBRequest | IDBTransaction, events: string[]) {
+        let finish!: () => void;
+        const done = new Promise<void>((resolve) => (finish = resolve));
+        pending.add(done);
+        const complete = () => {
+            pending.delete(done);
+            finish();
+        };
+        for (const event of events) target.addEventListener(event, complete, { once: true });
+    }
+    async function drainDisk() {
+        for (let i = 0; i < 100; i++) {
+            await Promise.all([...pending]);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            if (!pending.size) return;
+        }
+        throw new Error("IndexedDB did not become idle after 100 transaction barriers");
+    }
+    const value = <T>(request: IDBRequest<T>) =>
+        new Promise<T>((resolve, reject) => {
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+    async function rows() {
+        const db = await value(factory.open("risu-transform-results", 1));
+        try {
+            if (!db.objectStoreNames.contains("entries")) return [] as DiskRow[];
+            const tx = db.transaction("entries", "readonly");
+            const result = await value<DiskRow[]>(tx.objectStore("entries").getAll());
+            await drainDisk();
+            return result;
+        } finally {
+            db.close();
+        }
+    }
+    async function boot(): Promise<Page> {
+        vi.resetModules();
+        const client = await import("../transformClient");
+        const cache = await import("../transformResults");
+        const resources =
+            await vi.importActual<typeof import("../../storage/resourceClient")>("../../storage/resourceClient");
+        const page = { client, cache, resources };
+        pages.push(page);
+        resources.setResourceEpoch("E");
+        return page;
+    }
+    async function ownedHook() {
+        const loaded: RisuPlugin = {
+            name: "persisted-display",
+            script: "const suffix = 'owned';",
+            version: "3.0",
+            enabled: true,
+            arguments: {},
+            realArg: {},
+            argMeta: {},
+            customLink: [],
+        };
+        state.plugins = [loaded];
+        state.hooks.editdisplay.clear();
+        const v3 = await import("../../plugins/apiV3/v3.svelte");
+        const api = v3.makeRisuaiAPIV3(
+            document.createElement("iframe"),
+            loaded,
+            { name: loaded.name, script: loaded.script },
+            v3.createPluginInstanceRecord(),
+        ) as unknown as {
+            addRisuScriptHandler: (name: string, handler: (text: string) => string) => void;
+        };
+        api.addRisuScriptHandler("display", (text) => `${text}+owned`);
+    }
+    const send = (
+        page: Page,
+        ref: ReturnType<typeof newChat>,
+        source = "raw",
+        index = 0,
+        captured = page.client.captureTransform(index)!,
+    ) =>
+        page.client.serverProcessScript(
+            char(ref.chaId, "simple"),
+            source,
+            "editdisplay",
+            index,
+            {},
+            captured,
+            "message",
+        );
+    const full: Handler = (_path, body) => ({
+        body: {
+            results: body.targets.map((target: any) =>
+                ok(target.id, "persisted display", {
+                    key: "display-key",
+                    emotions: [{ name: "happy", image: "happy.png" }],
+                }),
+            ),
+        },
+    });
+
+    beforeEach(() => {
+        vi.useRealTimers();
+        // fake-indexeddb schedules work with real setImmediate; only production clocks are fake.
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        vi.setSystemTime(1_700_000_000_000);
+        factory = new IDBFactory();
+        pages = [];
+        pending = new Set();
+        vi.stubGlobal("indexedDB", factory);
+        const open = factory.open.bind(factory);
+        vi.spyOn(factory, "open").mockImplementation((...args) => {
+            const request = open(...args);
+            track(request, ["success", "error"]);
+            return request;
+        });
+        const transaction = IDBDatabase.prototype.transaction;
+        vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementation(function (...args) {
+            const tx = transaction.apply(this, args);
+            track(tx, ["complete", "abort"]);
+            return tx;
+        });
+    });
+    afterEach(async () => {
+        for (const page of pages) page.cache.stopTransformResultsPersistence();
+        await drainDisk();
+        vi.stubGlobal("indexedDB", originalIndexedDB);
+    });
+
+    it.each(["no hooks", "owned hooks"] as const)(
+        "reloads with %s, displays provisionally, sends knownKey, and accepts same",
+        async (hooks) => {
+            const ref = newChat();
+            const first = await boot();
+            if (hooks === "owned hooks") await ownedHook();
+            state.handler = full;
+            const initial = send(first, ref);
+            await flush();
+            expect(await initial).toEqual({ data: "persisted display", emoChanged: false });
+            await drainDisk();
+            const stored = await rows();
+            expect(stored).toHaveLength(1);
+            expect(stored[0]).toMatchObject({
+                key: "display-key",
+                source: "raw",
+                text: "persisted display",
+                epoch: "E",
+            });
+            expect(stored[0]).not.toHaveProperty("emotions");
+            first.cache.stopTransformResultsPersistence();
+
+            const reloaded = await boot();
+            if (hooks === "owned hooks") await ownedHook();
+            await drainDisk();
+            let release!: () => void;
+            const gate = new Promise<void>((resolve) => (release = resolve));
+            state.handler = async (_path, body) => {
+                await gate;
+                return {
+                    body: {
+                        results: [],
+                        same: body.targets.map((target: any) => ({ id: target.id, key: "display-key" })),
+                    },
+                };
+            };
+            const captured = reloaded.client.captureTransform(0)!;
+            captured.onProvisional = vi.fn();
+            const provisional = settledFlag(send(reloaded, ref, "raw", 0, captured));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(provisional).toEqual({ done: true, value: { data: "persisted display", emoChanged: false } });
+            await flush();
+            expect(transformPosts().at(-1)!.body.targets[0].knownKey).toBe("display-key");
+            expect(captured.onProvisional).not.toHaveBeenCalled();
+            release();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(captured.onProvisional).toHaveBeenCalledWith({ replaced: false, mixed: false });
+            await drainDisk();
+            expect((await rows())[0].text).toBe("persisted display");
+            expect(state.toasts).toEqual([]);
+        },
+    );
+
+    it.each(["epochMismatch", "empty epoch"] as const)(
+        "%s cancels an in-flight write and forbids later persistence",
+        async (stop) => {
+            const page = await boot();
+            page.cache.replaceTransformResult(
+                "kept",
+                undefined,
+                "message",
+                { key: "kept", source: "raw", text: "on disk" },
+                true,
+            );
+            await drainDisk();
+            const before = await rows();
+            expect(before).toHaveLength(1);
+            page.cache.replaceTransformResult(
+                "in-flight",
+                undefined,
+                "message",
+                { key: "pending", source: "raw", text: "must not land" },
+                true,
+            );
+            // scheduleFlush starts its transaction in a microtask; IDB requests finish on a later task.
+            await Promise.resolve();
+            if (stop === "epochMismatch") page.resources.epochMismatch("F");
+            else page.resources.setResourceEpoch("");
+            page.cache.replaceTransformResult(
+                "after-stop",
+                undefined,
+                "message",
+                { key: "late", source: "raw", text: "memory only" },
+                true,
+            );
+            await drainDisk();
+            expect(await rows()).toEqual(before);
+            expect(page.cache.getTransformResult("after-stop", "raw")).toMatchObject({ text: "memory only" });
+        },
+    );
+
+    it("Re-render deletes unhydrated variants and leaves another message intact", async () => {
+        const ref = newChat();
+        const first = await boot();
+        state.handler = defaultHandler;
+        const initial = [send(first, ref, "raw"), send(first, ref, "edited"), send(first, ref, "neighbor", 1)];
+        await flush();
+        await Promise.all(initial);
+        await drainDisk();
+        expect(await rows()).toHaveLength(3);
+        first.cache.stopTransformResultsPersistence();
+        const reloaded = await boot();
+        reloaded.client.rerenderMessage(ref, "m0");
+        await drainDisk();
+        expect((await rows()).map((row) => row.source)).toEqual(["neighbor"]);
+        const fresh = send(reloaded, ref);
+        await flush();
+        expect((await fresh).data).toBe("<raw>");
+        expect(transformPosts().at(-1)!.body.targets[0]).toMatchObject({ noCache: true });
+        expect(transformPosts().at(-1)!.body.targets[0].knownKey).toBeUndefined();
+    });
+
+    it("keeps other modes, non-message targets, missing ids and unowned handlers off disk", async () => {
+        const ref = newChat();
+        const page = await boot();
+        state.handler = full;
+        const cases = [
+            ["editprocess", "message", 0],
+            ["editdisplay", "background", 0],
+            ["editdisplay", "translation", 0],
+            ["editdisplay", "text", 0],
+            ["editdisplay", "message", -1],
+        ] as const;
+        for (const [mode, kind, index] of cases) {
+            const result = page.client.serverProcessScript(
+                char(ref.chaId, "simple"),
+                "raw",
+                mode,
+                index,
+                {},
+                page.client.captureTransform(index)!,
+                kind,
+            );
+            await flush();
+            expect((await result).data).toBe("persisted display");
+        }
+        state.hooks.editdisplay.add((text) => `${text}+unowned`);
+        const unowned = send(page, ref);
+        await flush();
+        expect((await unowned).data).toBe("persisted display");
+        await drainDisk();
+        expect(await rows()).toEqual([]);
+    });
+
+    it("persists only the confirmed continuation and removes a subsequently failed result", async () => {
+        const ref = newChat();
+        const page = await boot();
+        await ownedHook();
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        state.handler = async (path, body) => {
+            if (path === "/api/transform/continue") await gate;
+            return defaultHandler(path, body);
+        };
+        const result = settledFlag(send(page, ref));
+        await flush();
+        expect(continuePosts()).toHaveLength(1);
+        expect(result.done).toBe(false);
+        await drainDisk();
+        expect(await rows()).toEqual([]);
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(result.value?.data).toBe("post(pre(raw)+owned)");
+        await drainDisk();
+        expect((await rows()).map((row) => row.text)).toEqual(["post(pre(raw)+owned)"]);
+        state.handler = (_path, body) => ({
+            body: { results: body.targets.map((target: any) => ({ id: target.id, ok: false, error: "failed" })) },
+        });
+        const failed = send(page, ref);
+        await flush();
+        expect((await failed).data).toBe("raw");
+        await drainDisk();
+        expect(await rows()).toEqual([]);
     });
 });

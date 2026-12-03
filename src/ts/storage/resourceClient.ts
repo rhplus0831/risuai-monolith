@@ -26,7 +26,11 @@ import {
 } from "../../../shared/resources.ts";
 import { authFetch, getNodeServerProxyAuth } from "./serverAuth";
 import { utf8ByteLength } from "./utf8ByteLength";
-import { clearTransformResults } from "../parser/transformResults";
+import {
+    clearTransformResults,
+    setTransformResultsEpoch,
+    stopTransformResultsPersistence,
+} from "../parser/transformResults";
 
 /**
  * Transport for the server resource routes (`/api/resources`, `/api/backups`). Every resource mutation sends
@@ -34,6 +38,11 @@ import { clearTransformResults } from "../parser/transformResults";
  * replaced the data since, which surfaces as `ResourceEpochMismatchError`. Once an epoch is loaded,
  * every epoch-bearing read is checked too; a mismatch calls the listener before throwing. Normal
  * requests use `authFetch` in `src/ts/storage/serverAuth.ts`; unload uses its prepared token directly.
+ * Establishing an epoch starts non-blocking hydration of confirmed, reload-stable message display text
+ * (no emotions) from the origin-wide transform cache, bounded to 2,048 rows / 8 MiB in memory and disk.
+ * Its atomic format/epoch fence keeps same-epoch rows on reload and clears rows on replacement.
+ * An empty epoch or mismatch immediately stops persistence; IndexedDB failure leaves memory-only behavior.
+ * The cache module has no renderer/storage dependencies, keeping this boot path acyclic.
  */
 
 /** A write named a stale revision; `conflicts` has the current revision of each record, chat, or chat order. */
@@ -118,7 +127,8 @@ export function setMutationAdmission(check: (() => boolean) | null) {
 }
 
 export function setResourceEpoch(epoch: string) {
-    if (epoch !== currentEpoch) clearTransformResults();
+    if (epoch !== currentEpoch) setTransformResultsEpoch(epoch);
+    else if (!epoch) stopTransformResultsPersistence();
     currentEpoch = epoch;
 }
 
@@ -141,6 +151,7 @@ export function setEpochMismatchListener(listener: ((epoch: string) => void) | n
  */
 export function epochMismatch(epoch: string): ResourceEpochMismatchError {
     // A live restore waits on a notice before reloading; pending transform answers are already stale.
+    stopTransformResultsPersistence();
     clearTransformResults();
     try {
         epochMismatchListener?.(epoch);

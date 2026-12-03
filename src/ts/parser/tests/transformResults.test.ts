@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { IDBDatabase, IDBFactory } from "fake-indexeddb";
+import { setImmediate } from "node:timers";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearTransformResults, getTransformResult, replaceTransformResult } from "../transformResults";
 
 beforeEach(clearTransformResults);
@@ -31,4 +33,295 @@ describe("confirmed transform result bounds", () => {
             expect(getTransformResult(identity, source)).toMatchObject({ source, text: "" });
         }
     });
+});
+
+// IndexedDB is opt-in for this describe; the original memory tests run without it.
+describe("persisted confirmed transform results", () => {
+    type Cache = typeof import("../transformResults");
+    type Row = {
+        identity: string;
+        key: string;
+        source: string;
+        text: string;
+        message: string;
+        epoch: string;
+        used: number;
+    };
+    let pages: Cache[];
+    let factory: IDBFactory;
+    let pending: Set<Promise<void>>;
+    let transact: typeof IDBDatabase.prototype.transaction;
+    const originalIndexedDB = globalThis.indexedDB;
+
+    // Observe completion events, including transactions started by promise continuations.
+    // setImmediate yields a turn to fake-indexeddb, without advancing a real deadline.
+    function track(target: IDBRequest | IDBTransaction, events: string[]) {
+        let finish!: () => void;
+        const done = new Promise<void>((resolve) => (finish = resolve));
+        pending.add(done);
+        const complete = () => {
+            pending.delete(done);
+            finish();
+        };
+        for (const event of events) target.addEventListener(event, complete, { once: true });
+    }
+    async function drain() {
+        for (let i = 0; i < 100; i++) {
+            await Promise.all([...pending]);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            if (!pending.size) return;
+        }
+        throw new Error("IndexedDB did not become idle after 100 transaction barriers");
+    }
+    const value = <T>(request: IDBRequest<T>) =>
+        new Promise<T>((resolve, reject) => {
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+    async function disk() {
+        const db = await value(factory.open("risu-transform-results", 1));
+        try {
+            if (!db.objectStoreNames.contains("entries")) return { rows: [] as Row[], meta: undefined };
+            const tx = db.transaction(["entries", "meta"], "readonly");
+            const [rows, meta] = await Promise.all([
+                value<Row[]>(tx.objectStore("entries").getAll()),
+                value(tx.objectStore("meta").get("meta")),
+            ]);
+            await drain();
+            return { rows, meta };
+        } finally {
+            db.close();
+        }
+    }
+    async function page(epoch = "E") {
+        vi.resetModules();
+        const cache = await import("../transformResults");
+        pages.push(cache);
+        cache.setTransformResultsEpoch(epoch);
+        return cache;
+    }
+    function put(cache: Cache, identity: string, text = "confirmed", message = "message") {
+        cache.replaceTransformResult(
+            identity,
+            undefined,
+            message,
+            { key: `key:${identity}`, source: "raw", text },
+            true,
+        );
+    }
+    async function changeFormat() {
+        const db = await value(factory.open("risu-transform-results", 1));
+        const tx = db.transaction("meta", "readwrite");
+        const store = tx.objectStore("meta");
+        const meta = await value(store.get("meta"));
+        store.put({ ...meta, format: 999 }, "meta");
+        await drain();
+        db.close();
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        vi.setSystemTime(1_700_000_000_000);
+        pages = [];
+        pending = new Set();
+        factory = new IDBFactory();
+        vi.stubGlobal("indexedDB", factory);
+        const open = factory.open.bind(factory);
+        vi.spyOn(factory, "open").mockImplementation((...args) => {
+            const request = open(...args);
+            track(request, ["success", "error"]);
+            return request;
+        });
+        transact = IDBDatabase.prototype.transaction;
+        vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementation(function (...args) {
+            const tx = transact.apply(this, args);
+            track(tx, ["complete", "abort"]);
+            return tx;
+        });
+    });
+    afterEach(async () => {
+        for (const cache of pages) cache.stopTransformResultsPersistence();
+        await drain();
+        vi.restoreAllMocks();
+        vi.stubGlobal("indexedDB", originalIndexedDB);
+        vi.useRealTimers();
+    });
+
+    it.each(["epoch", "format"] as const)(
+        "keeps same-epoch rows on reload and clears a different %s",
+        async (replacement) => {
+            const first = await page();
+            put(first, "row");
+            await drain();
+            expect((await disk()).rows).toMatchObject([{ identity: "row", text: "confirmed", epoch: "E" }]);
+            first.stopTransformResultsPersistence();
+            const reloaded = await page();
+            await drain();
+            expect(reloaded.getTransformResult("row", "raw")).toMatchObject({ key: "key:row", text: "confirmed" });
+            await drain();
+            reloaded.stopTransformResultsPersistence();
+            if (replacement === "format") await changeFormat();
+            const replaced = await page(replacement === "epoch" ? "F" : "E");
+            await drain();
+            expect(replaced.getTransformResult("row", "raw")).toBeUndefined();
+            expect((await disk()).rows).toEqual([]);
+            put(replaced, "new", "new epoch/format");
+            await drain();
+            expect((await disk()).rows).toMatchObject([{ identity: "new", text: "new epoch/format" }]);
+        },
+    );
+
+    it.each(["epoch", "format"] as const)(
+        "fences every stale tab write and deletion after the stored %s changes",
+        async (replacement) => {
+            const writer = await page();
+            put(writer, "shared");
+            await drain();
+            const dropper = await page();
+            await drain();
+            const clearer = await page();
+            await drain();
+            if (replacement === "epoch") {
+                const newer = await page("F");
+                put(newer, "shared", "newer tab");
+                await drain();
+            } else await changeFormat();
+            const before = await disk();
+            writer.replaceTransformResult(
+                "shared",
+                writer.transformResultVersion("shared"),
+                "message",
+                { key: "stale", source: "raw", text: "stale tab" },
+                true,
+            );
+            dropper.dropMessageTransformResults("message");
+            clearer.clearTransformResults();
+            await drain();
+            expect(await disk()).toEqual(before);
+        },
+    );
+
+    it("a miss during hydration stays a miss until its fresh answer, which survives another reload", async () => {
+        const first = await page();
+        put(first, "row", "old disk text");
+        await drain();
+        first.stopTransformResultsPersistence();
+        const reloaded = await page();
+        // No await: hydration cannot yet have read the row. The caller captures an absent version.
+        expect(reloaded.getTransformResult("row", "raw")).toBeUndefined();
+        const version = reloaded.transformResultVersion("row");
+        await drain();
+        expect(reloaded.getTransformResult("row", "raw")).toBeUndefined();
+        reloaded.replaceTransformResult(
+            "row",
+            version,
+            "message",
+            { key: "fresh-key", source: "raw", text: "fresh answer" },
+            true,
+        );
+        expect(reloaded.getTransformResult("row", "raw")).toMatchObject({ key: "fresh-key", text: "fresh answer" });
+        await drain();
+        reloaded.stopTransformResultsPersistence();
+        const next = await page();
+        await drain();
+        expect(next.getTransformResult("row", "raw")).toMatchObject({ key: "fresh-key", text: "fresh answer" });
+    });
+
+    it("enforces 2,048 rows across two writers and refreshes LRU on hits and same confirmations", async () => {
+        const a = await page();
+        await drain();
+        const b = await page();
+        await drain();
+        for (let i = 0; i < 1_024; i++) put(a, `a${i}`);
+        const confirmedVersion = a.transformResultVersion("a1")!;
+        vi.setSystemTime(Date.now() + 1);
+        for (let i = 0; i < 1_024; i++) put(b, `b${i}`);
+        await drain();
+        expect((await disk()).rows).toHaveLength(2_048);
+        vi.setSystemTime(Date.now() + 1);
+        expect(a.getTransformResult("a0", "raw")).toBeDefined();
+        a.confirmTransformResult("a1", confirmedVersion);
+        await drain();
+        vi.setSystemTime(Date.now() + 1);
+        put(b, "overflow-1");
+        put(b, "overflow-2");
+        await drain();
+        const { rows, meta } = await disk();
+        expect(rows).toHaveLength(2_048);
+        expect(meta.count).toBe(2_048);
+        const identities = rows.map((row) => row.identity);
+        expect(identities).toEqual(expect.arrayContaining(["a0", "a1", "overflow-1", "overflow-2"]));
+        expect(identities).not.toContain("a2");
+        expect(identities).not.toContain("a3");
+    });
+
+    it("enforces the 8 MiB estimate across two writers by evicting the oldest row", async () => {
+        const a = await page();
+        await drain();
+        const b = await page();
+        await drain();
+        // Ten ~800 KiB rows fit; eleven do not. Neither tab alone reaches the memory budget.
+        const text = "x".repeat(400_000);
+        for (let i = 0; i < 5; i++) put(a, `a${i}`, text);
+        vi.setSystemTime(Date.now() + 1);
+        for (let i = 0; i < 5; i++) put(b, `b${i}`, text);
+        await drain();
+        expect((await disk()).rows).toHaveLength(10);
+        put(b, "overflow", text);
+        await drain();
+        const { rows, meta } = await disk();
+        const estimate = rows.reduce(
+            (total, row) =>
+                total +
+                64 +
+                2 * (row.identity.length + row.key.length + row.source.length + row.text.length + row.message.length),
+            0,
+        );
+        expect(estimate).toBeLessThanOrEqual(8 * 1024 * 1024);
+        expect(meta.bytes).toBe(estimate);
+        expect(rows.map((row) => row.identity).sort()).toEqual([
+            "a1",
+            "a2",
+            "a3",
+            "a4",
+            "b0",
+            "b1",
+            "b2",
+            "b3",
+            "b4",
+            "overflow",
+        ]);
+    });
+
+    it.each(["open failure", "open timeout", "transaction abort"] as const)(
+        "keeps confirmed text in memory after IndexedDB %s",
+        async (failure) => {
+            if (failure === "open failure")
+                vi.spyOn(factory, "open").mockImplementation(() => {
+                    throw new Error("open refused");
+                });
+            if (failure === "open timeout") vi.spyOn(factory, "open").mockReturnValue({} as IDBOpenDBRequest);
+            const cache = await page();
+            if (failure === "open timeout") await vi.advanceTimersByTimeAsync(3_000);
+            else await drain();
+            if (failure === "transaction abort") {
+                vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementationOnce(function (...args) {
+                    // Abort the actual write transaction before any put can commit.
+                    const tx = transact.apply(this, args);
+                    track(tx, ["complete", "abort"]);
+                    tx.abort();
+                    return tx;
+                });
+            }
+            put(cache, "row", "memory text");
+            await drain();
+            expect(cache.getTransformResult("row", "raw")).toMatchObject({ text: "memory text" });
+            put(cache, "later", "also memory");
+            await drain();
+            expect(cache.getTransformResult("later", "raw")).toMatchObject({ text: "also memory" });
+            // Restore the observer so disk inspection cannot itself be the simulated failure.
+            vi.mocked(factory.open).mockRestore();
+            expect((await disk()).rows).toEqual([]);
+        },
+    );
 });

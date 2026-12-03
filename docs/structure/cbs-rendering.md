@@ -59,8 +59,9 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 
 - `src/ts/parser/transformClient.ts`: the tab client of `POST /api/transform` (module header; `captureTransform`,
   `CapturedTransform`, `serverProcessScript`, `rerenderMessage`, `resetTransformEffects`).
-- `src/ts/parser/transformResults.ts`: the tab's bounded transform cache (module header; `getTransformResult`,
-  `replaceTransformResult`, `confirmTransformResult`, `clearTransformResults`). See [Caches](#caches).
+- `src/ts/parser/transformResults.ts`: the tab's bounded transform cache and its IndexedDB mirror (module header;
+  `getTransformResult`, `replaceTransformResult`, `confirmTransformResult`, `clearTransformResults`,
+  `setTransformResultsEpoch`, `stopTransformResultsPersistence`). See [Caches](#caches).
 - `src/ts/parser/displayTransformRecovery.svelte.ts`: failed display transforms and their retry rounds (module header;
   `markDisplayTransformFailed`, `markDisplayTransformSucceeded`, `showDisplayTransformSource`,
   `displayTransformRetryRound`). See [Display transform failures](#display-transform-failures).
@@ -242,6 +243,14 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
   - `resourceClient.ts` clears the entries on a changed epoch (`setResourceEpoch`) and at once on `epochMismatch`;
     [Script transform client](#script-transform-client) has the other resets (`rerenderMessage`,
     `resetTransformEffects`).
+  - Message `editdisplay` results with a reload-stable `handlers` value are mirrored in the origin's
+    `risu-transform-results` IndexedDB database (no emotions, the same 2,048-entry / 8 MiB bounds, enforced inside each
+    write across tabs). Each write checks the stored format and epoch in its own transaction.
+  - `setResourceEpoch` starts persistence (`setTransformResultsEpoch`): rows of the same epoch survive a reload, another
+    epoch or format clears them, and hydration never delays a render or replaces an entry live work has touched.
+    `epochMismatch`, an empty epoch or an IndexedDB failure stops persistence and leaves the memory LRU.
+  - After a reload the hydrated text shows provisionally and, for `simple` callers, sends `knownKey`; `same` still needs
+    a retained [server cache](server-generation.md#transform-confirmations) hit, an unchanged source and row index.
 
 ## Coupling
 
@@ -430,6 +439,11 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
   a random/clock/plugin row can be refilled with different text under the same key, and `same` can still confirm the
   tab's older text: the key names inputs, not output. Decision: owner, 2026-11-10 (known-issues review): upstream
   re-evaluates these on every render too.
+- The transform result mirror in IndexedDB keeps a deleted message's text until the budget evicts it or the epoch
+  changes; only a Re-render deletes a message's rows. A full answer another tab received before this tab's Re-render can
+  still be written after it and return on a later reload (the Re-render generation is per tab); another Re-render
+  recovers. Decision: Transform Cache Stability plan, slice 5 (2026-12-03): a cross-tab generation would need a shared
+  clock or tombstones for a rare stale display.
 - Resize and rotation do not re-render rows; the new viewport takes effect on the next remount. Decision: owner,
   2026-11-10 (known-issues review): the next remount is enough.
 - A [permanent display failure](#display-transform-failures) is not retried when only the stored data shrinks: a

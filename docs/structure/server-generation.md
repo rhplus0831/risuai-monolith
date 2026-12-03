@@ -105,7 +105,8 @@ JWT, authenticated limiter.
 
 A tab's `knownKey` (from [the transform client](cbs-rendering.md#script-transform-client)) turns an exact successful
 cache hit into a `same` confirmation on the first call only; `partitionKnownResults` holds the rule and what still
-answers in full.
+answers in full. The tab's IndexedDB mirror keeps `knownKey` across reloads; after a server restart or an eviction such
+a target still answers in full. The result LRU keeps its defaults (512 entries, 16 MiB).
 
 ### Transform read guards
 
