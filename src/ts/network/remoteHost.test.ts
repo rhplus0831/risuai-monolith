@@ -19,6 +19,7 @@ const stubs = vi.hoisted(() => ({
     started: vi.fn<() => Promise<void>>(),
     reloadPlugins: vi.fn<typeof import("../plugins/plugins.svelte").reloadPluginsWhenIdle>(),
     bootOutcome: Promise.resolve<PluginReloadOutcome>("applied"),
+    bootRead: vi.fn(),
     flush: vi.fn<typeof import("../storage/resourceSync.svelte").flushResources>(),
     mark: vi.fn<typeof import("../storage/resourceSync.svelte").beginMutationScope>(),
     releaseCompletion: vi.fn<typeof import("./generationJobs").releaseCompletionHold>(),
@@ -64,6 +65,7 @@ vi.mock("../plugins/plugins.svelte", async () => ({
         reloadPluginsWhenIdle: stubs.reloadPlugins,
     }),
     get bootPluginLoadOutcome() {
+        stubs.bootRead();
         return stubs.bootOutcome;
     },
 }));
@@ -102,6 +104,7 @@ function deferred<T = void>() {
 let host: typeof import("./remoteHost");
 let read: RemoteCommandReadAnswer;
 let states: RemoteCommandStateBody[];
+let deliveries: Promise<void>[];
 const frame = { type: "remoteCommand", epoch: EPOCH, commandId: "command-7" } as const;
 const end = {
     settled: true,
@@ -110,15 +113,20 @@ const end = {
     blockedChats: [],
 } as const;
 
-// Dynamic imports are part of the runner. Drain them and ready continuations without advancing deadlines.
-async function drain() {
-    await vi.dynamicImportSettled();
-    await vi.advanceTimersByTimeAsync(0);
+// Import-id resolution and async mock factories can outlive dynamicImportSettled(). Await the
+// command itself, or an observable phase when a test deliberately holds the command open.
+// A zero polling interval yields to the runner without advancing the fake retry/quiet/deadline clock.
+async function until(ready: () => boolean) {
+    await expect.poll(ready, { interval: 0, timeout: 60_000 }).toBe(true);
 }
 const sendArgs = () => stubs.send.mock.calls[0]![1]!;
-async function deliver(extra: { stop?: true } = {}) {
-    host.receiveHostCommand({ ...frame, ...extra });
-    await drain();
+function deliver(extra: { stop?: true } = {}) {
+    const delivery = host.receiveHostCommand({ ...frame, ...extra });
+    deliveries.push(delivery);
+    return delivery;
+}
+async function finishDeliveries() {
+    await Promise.all(deliveries);
 }
 function reports() {
     // Every emitted report, including repeated running states, must identify the attempt read over HTTP.
@@ -148,6 +156,7 @@ beforeEach(async () => {
     sessionStorage.clear();
     history.replaceState(null, "", "/");
     states = [];
+    deliveries = [];
     read = {
         command: {
             type: "send",
@@ -203,7 +212,7 @@ beforeEach(async () => {
     host.hostMode.set(true);
 });
 afterEach(async () => {
-    await drain();
+    await finishDeliveries();
     vi.restoreAllMocks();
     vi.useRealTimers();
 });
@@ -244,6 +253,46 @@ describe("remote host sends", () => {
         expect(stubs.send).not.toHaveBeenCalled();
     });
 
+    it("keeps delivery pending through pickup, terminal acknowledgement and command cleanup", async () => {
+        const pickup = deferred();
+        const acknowledge = deferred();
+        const fetch = stubs.fetch.getMockImplementation()!;
+        stubs.fetch.mockImplementation(async (url, init, options) => {
+            const response = await fetch(url, init, options);
+            if (init?.method === "GET") await pickup.promise;
+            else if (JSON.parse(String(init?.body)).state === "done") await acknowledge.promise;
+            return response;
+        });
+        const now = Date.now();
+        let finished = false;
+        const delivery = Promise.resolve(deliver()).then(() => (finished = true));
+        try {
+            await until(() => stubs.fetch.mock.calls.length === 1);
+            expect(finished).toBe(false);
+            expect(stubs.send).not.toHaveBeenCalled();
+            pickup.resolve();
+            await until(() => states.at(-1)?.state === "done");
+            expect(finished).toBe(false);
+            expect(stubs.send).toHaveBeenCalledTimes(1);
+            expect(stubs.unpin).not.toHaveBeenCalled();
+            expect(sessionStorage.getItem(savedKey)).not.toBeNull();
+
+            acknowledge.resolve();
+            await delivery;
+            expect(stubs.unpin).toHaveBeenCalledTimes(1);
+            expect(sessionStorage.getItem(savedKey)).toBeNull();
+            expect(vi.getTimerCount()).toBe(0);
+            expect(Date.now()).toBe(now);
+            // Completion includes removing the active run, so the same id can be picked up again.
+            await deliver();
+            expect(stubs.send).toHaveBeenCalledTimes(2);
+        } finally {
+            pickup.resolve();
+            acknowledge.resolve();
+            await finishDeliveries();
+        }
+    });
+
     it("waits for plugins under a hold, selects the chat and runs the sender's local-only request once", async () => {
         const startup = deferred();
         const sending = deferred<boolean>();
@@ -253,7 +302,8 @@ describe("remote host sends", () => {
         stores.settingsOpen.set(true);
         stores.gridOpenStore.set(true);
         try {
-            await deliver();
+            void deliver();
+            await until(() => stubs.started.mock.calls.length === 1);
             expect(stubs.fetch).toHaveBeenCalledWith(
                 "/api/remote-commands/command-7?clientId=host-client&contractVersion=2",
                 expect.objectContaining({ method: "GET", headers: { "x-resource-epoch": EPOCH } }),
@@ -263,7 +313,7 @@ describe("remote host sends", () => {
             expect(stubs.send).not.toHaveBeenCalled();
             expect(states).toEqual([]);
             startup.resolve();
-            await drain();
+            await until(() => stubs.send.mock.calls.length === 1);
             expect(stubs.send).toHaveBeenCalledTimes(1);
             expect(stubs.send.mock.calls[0]![0]).toBe(-1);
             expect(sendArgs()).toMatchObject({
@@ -300,7 +350,7 @@ describe("remote host sends", () => {
         } finally {
             startup.resolve();
             sending.resolve(true);
-            await drain();
+            await finishDeliveries();
         }
         expect(stubs.release).toHaveBeenCalledTimes(1);
         expect(stubs.unpin).toHaveBeenCalledTimes(1);
@@ -428,7 +478,8 @@ describe("remote host sends", () => {
         const sending = deferred<boolean>();
         stubs.send.mockReturnValue(sending.promise);
         try {
-            await deliver();
+            void deliver();
+            await until(() => stubs.send.mock.calls.length === 1);
             expect(sendArgs().signal?.aborted).toBe(false);
             if (source === "state acknowledgement")
                 stubs.fetch.mockResolvedValueOnce(Response.json({ state: "running", attempt: 7, stopRequested: true }));
@@ -439,7 +490,7 @@ describe("remote host sends", () => {
             sendArgs().onEnd?.(end);
         } finally {
             sending.resolve(false);
-            await drain();
+            await finishDeliveries();
         }
     });
 
@@ -448,10 +499,12 @@ describe("remote host sends", () => {
         const startup = deferred();
         stubs.started.mockReturnValue(startup.promise);
         try {
-            await deliver();
+            void deliver();
+            await until(() => stubs.started.mock.calls.length === 1);
             expect(stubs.started).toHaveBeenCalledTimes(1);
             expect(stubs.send).not.toHaveBeenCalled();
             await deliver({ stop: true });
+            await finishDeliveries();
             expect(reports()).toEqual([
                 {
                     clientId: "host-client",
@@ -463,11 +516,12 @@ describe("remote host sends", () => {
             expect(stubs.release).toHaveBeenCalledTimes(1);
         } finally {
             startup.resolve();
-            await drain();
+            await finishDeliveries();
         }
     });
 
     it("retries a rate-limited completion report after one second and clears the attempt on acknowledgement", async () => {
+        const timers = vi.spyOn(globalThis, "setTimeout");
         const acknowledge = deferred();
         const terminalBodies: unknown[] = [];
         const fetch = stubs.fetch.getMockImplementation()!;
@@ -481,7 +535,8 @@ describe("remote host sends", () => {
         });
 
         try {
-            await deliver();
+            void deliver();
+            await until(() => timers.mock.calls.some(([, delay]) => delay === 1_000));
             expect(reports().map(({ state }) => state)).toEqual(["running", "done"]);
             expect(JSON.parse(sessionStorage.getItem(savedKey)!)).toEqual([
                 { commandId: frame.commandId, epoch: EPOCH, attempt: 7, clientId: "host-client" },
@@ -493,7 +548,7 @@ describe("remote host sends", () => {
             expect(sessionStorage.getItem(savedKey)).not.toBeNull();
         } finally {
             acknowledge.resolve();
-            await drain();
+            await finishDeliveries();
         }
         expect(sessionStorage.getItem(savedKey)).toBeNull();
     });
@@ -507,7 +562,8 @@ describe("remote host sends", () => {
                     signal.addEventListener("abort", () => reject(signal.reason), { once: true });
                 }),
         );
-        await deliver();
+        const pickup = deliver();
+        await until(() => stubs.fetch.mock.calls.length === 1);
         const first = stubs.fetch.mock.calls[0]?.[1];
         expect(first?.method).toBe("GET");
         await vi.advanceTimersByTimeAsync(14_999);
@@ -515,6 +571,7 @@ describe("remote host sends", () => {
         expect(stubs.send).not.toHaveBeenCalled();
 
         await vi.advanceTimersByTimeAsync(1);
+        await pickup;
         expect(first?.signal?.aborted).toBe(true);
         await deliver();
         const reads = stubs.fetch.mock.calls.filter(([, init]) => init?.method === "GET");
@@ -527,8 +584,7 @@ describe("remote host sends", () => {
     it("reports the saved attempt uncertain after reload and removes it after acknowledgement", async () => {
         host.hostMode.set(false);
         sessionStorage.setItem(savedKey, JSON.stringify([{ commandId: "command-7", epoch: EPOCH, attempt: 7 }]));
-        host.recoverHostCommands(EPOCH);
-        await drain();
+        await host.recoverHostCommands(EPOCH);
         expect(reports()).toEqual([{ clientId: "host-client", attempt: 7, state: "uncertain" }]);
         expect(stubs.send).not.toHaveBeenCalled();
         expect(stubs.fetch.mock.calls.every(([, init]) => init?.method === "POST")).toBe(true);
@@ -633,14 +689,19 @@ describe("remote host completion holds", () => {
         stubs.flush.mockReturnValueOnce(save.promise);
         stubs.busy.mockReturnValue(true);
         const finished = vi.fn();
-        void sendChat(-1, { target, input: "Plugin prompt", requestId: "plugin-send", localOnly: true }).then((ok) => {
+        const sending = sendChat(-1, {
+            target,
+            input: "Plugin prompt",
+            requestId: "plugin-send",
+            localOnly: true,
+        }).then((ok) => {
             finished(ok);
             stubs.busy.mockReturnValue(false);
             activity();
         });
 
         try {
-            await drain();
+            await sending;
             expect(finished).toHaveBeenCalledExactlyOnceWith(true);
             expect(serverSend).toHaveBeenCalledExactlyOnceWith(
                 expect.objectContaining({
@@ -660,6 +721,7 @@ describe("remote host completion holds", () => {
             expect(stubs.releaseCompletion).toHaveBeenCalledExactlyOnceWith("plugin-send", EPOCH);
         } finally {
             save.resolve(clean);
+            await sending;
         }
     });
 
@@ -684,7 +746,8 @@ describe("remote host completion holds", () => {
         });
         stubs.flush.mockReturnValue(save.promise);
         try {
-            await deliver();
+            void deliver();
+            await until(() => stubs.release.mock.calls.length === 1);
             expect(reports().map(({ state }) => state)).toEqual(["running"]);
             expect(stubs.release).toHaveBeenCalledTimes(1);
             await vi.advanceTimersByTimeAsync(2_999);
@@ -694,7 +757,7 @@ describe("remote host completion holds", () => {
             expect(stubs.releaseCompletion).not.toHaveBeenCalled();
             expect(stubs.unpin).not.toHaveBeenCalled();
             report.resolve(Response.json({ state: "running", attempt: 7, stopRequested: false }));
-            await drain();
+            await finishDeliveries();
             expect(reports().at(-1)).toMatchObject({ state: "done", result: { ok: true, settled: true } });
             expect(stubs.unpin).toHaveBeenCalledTimes(1);
             await vi.advanceTimersByTimeAsync(1_000);
@@ -733,7 +796,8 @@ describe("remote host completion holds", () => {
             if (change === "activity report") activity();
             else stubs.busy.mockReturnValue(true);
             save.resolve(clean);
-            await drain();
+            // The completion release and the new quiet wait each subscribe to plugin activity.
+            await until(() => stubs.activity.size === 2);
             expect(stubs.releaseCompletion).not.toHaveBeenCalled();
             if (change === "busy without a report") {
                 stubs.busy.mockReturnValue(false);
@@ -759,12 +823,13 @@ describe("remote host completion holds", () => {
             if (pending === "busy plugin") stubs.busy.mockReturnValue(true);
             else stubs.flush.mockReturnValue(save.promise);
             try {
-                await deliver();
+                void deliver();
+                await until(() => stubs.send.mock.calls.length === 1);
                 await vi.advanceTimersByTimeAsync(20_000);
                 expect(stubs.releaseCompletion).not.toHaveBeenCalled();
                 sendArgs().onEnd?.(end);
                 sending.resolve(true);
-                await drain();
+                await finishDeliveries();
                 expect(reports().at(-1)).toMatchObject({ state: "done", result: { ok: true } });
                 await vi.advanceTimersByTimeAsync(9_999);
                 expect(stubs.releaseCompletion).not.toHaveBeenCalled();
@@ -819,7 +884,8 @@ describe("remote host reloads", () => {
             const loading = deferred<PluginReloadOutcome>();
             stubs.reloadPlugins.mockReturnValue(loading.promise);
             try {
-                await deliver();
+                void deliver();
+                await until(() => stubs.reloadPlugins.mock.calls.length === 1);
                 expect(reports()).toEqual([{ clientId: "host-client", attempt: 7, state: "running" }]);
                 expect(stubs.hold).not.toHaveBeenCalled();
                 expect(stubs.reloadPlugins).toHaveBeenCalledTimes(1);
@@ -829,7 +895,7 @@ describe("remote host reloads", () => {
                     { clientId: "host-client", attempt: 7, state: "running" },
                 ]);
                 loading.resolve(outcome);
-                await drain();
+                await finishDeliveries();
                 expect(reports()).toEqual([
                     { clientId: "host-client", attempt: 7, state: "running" },
                     { clientId: "host-client", attempt: 7, state: "running" },
@@ -843,7 +909,7 @@ describe("remote host reloads", () => {
                 expect(get(host.hostCommandLog)[0]).toMatchObject({ type: "reload", state: "done" });
             } finally {
                 loading.resolve(outcome);
-                await drain();
+                await finishDeliveries();
             }
         },
     );
@@ -858,7 +924,8 @@ describe("remote host reloads", () => {
             const reload = vi.spyOn(location, "reload").mockImplementation(() => {});
             stubs.flush.mockReturnValue(flush.promise);
             try {
-                await deliver();
+                void deliver();
+                await until(() => stubs.flush.mock.calls.length === 1);
                 const saved = sessionStorage.getItem(savedKey);
                 expect(JSON.parse(saved!)).toEqual([
                     { commandId: "command-7", epoch: EPOCH, attempt: 7, kind: "page", clientId: "host-client" },
@@ -870,7 +937,7 @@ describe("remote host reloads", () => {
                 // A normal flush completes; a stuck write is bounded by the pending fake deadline.
                 if (outcome === "applied") flush.resolve({ discarded: [], refused: [] });
                 else await vi.runOnlyPendingTimersAsync();
-                await drain();
+                await finishDeliveries();
                 expect(reload).toHaveBeenCalledTimes(1);
                 expect(sessionStorage.getItem(savedKey)).toBe(saved);
 
@@ -886,24 +953,25 @@ describe("remote host reloads", () => {
                     return accepted.promise;
                 });
                 host.hostMode.set(false);
-                host.recoverHostCommands(EPOCH);
+                const recovering = host.recoverHostCommands(EPOCH);
+                deliveries.push(recovering);
                 host.hostMode.set(true);
                 // Registration may immediately re-notify this id, before recovery's imports resolve.
-                host.receiveHostCommand(frame);
-                await drain();
+                await deliver();
+                await until(() => stubs.bootRead.mock.calls.length === 1);
                 expect(reports()).toEqual([]);
                 expect(stubs.fetch).not.toHaveBeenCalled();
                 expect(sessionStorage.getItem(savedKey)).toBe(saved);
                 boot.resolve(outcome);
-                await drain();
+                await until(() => states.length === 1);
                 expect(reports()).toEqual([
                     { clientId: "host-client", attempt: 7, state: "done", result: { outcome } },
                 ]);
                 expect(sessionStorage.getItem(savedKey)).toBe(saved);
                 accepted.resolve(Response.json({ state: "done", attempt: 7, stopRequested: false }));
-                await drain();
+                await recovering;
                 expect(sessionStorage.getItem(savedKey)).toBeNull();
-                host.recoverHostCommands(EPOCH);
+                await host.recoverHostCommands(EPOCH);
                 await deliver();
                 expect(stubs.fetch).toHaveBeenCalledTimes(1);
                 expect(reports()).toEqual([
@@ -915,7 +983,7 @@ describe("remote host reloads", () => {
                 flush.resolve({ discarded: [], refused: [] });
                 boot.resolve(outcome);
                 accepted.resolve(Response.json({ state: "done", attempt: 7, stopRequested: false }));
-                await drain();
+                await finishDeliveries();
             }
         },
     );
@@ -931,8 +999,7 @@ describe("remote host reloads", () => {
         stubs.clientId = "page-after-reload";
         host = await import("./remoteHost");
         states.length = 0;
-        host.recoverHostCommands(EPOCH);
-        await drain();
+        await host.recoverHostCommands(EPOCH);
         expect(states).toEqual([
             { clientId: "host-client", attempt: 7, state: "done", result: { outcome: "applied" } },
         ]);
@@ -976,7 +1043,7 @@ describe("remote host reloads", () => {
         const targetHost = { clientId: "desk", name: "Desk" };
         const requesting = host.requestHostReload(targetHost, mode);
         try {
-            await drain();
+            await until(() => stubs.confirm.mock.calls.length === 1);
             expect(stubs.confirm).toHaveBeenCalledTimes(1);
             expect(stubs.fetch).not.toHaveBeenCalled();
             confirmed.resolve(false);

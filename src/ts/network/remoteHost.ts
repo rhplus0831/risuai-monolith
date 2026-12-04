@@ -381,7 +381,7 @@ async function pumpReports(reporter: Reporter) {
 }
 
 /** First same-epoch hello recovers saved attempts even with host mode now off, before registration. */
-export function recoverHostCommands(epoch: string): void {
+export async function recoverHostCommands(epoch: string): Promise<void> {
     if (epoch !== getResourceEpoch() || recoveredEpochs.has(epoch) || epochHalted) return;
     recoveredEpochs.add(epoch);
     const saved = savedCommands().filter((entry) => entry.epoch === epoch);
@@ -410,21 +410,29 @@ export function recoverHostCommands(epoch: string): void {
             });
         recoveries.set(entry.commandId, recovery);
     }
+    await Promise.all(recoveries.values());
 }
 
-/** A frame is only a wakeup; the command body is read through the authenticated HTTP relay. */
-export function receiveHostCommand(frame: Extract<EventFeedFrame, { type: "remoteCommand" }>): void {
+/**
+ * A frame is only a wakeup; the command body is read through the authenticated HTTP relay.
+ * Resolves after this delivery's run (or a duplicate's report) and its cleanup have finished.
+ * The event feed can leave it detached; callers that need completion can await it.
+ */
+export async function receiveHostCommand(frame: Extract<EventFeedFrame, { type: "remoteCommand" }>): Promise<void> {
     if (!get(hostMode) || epochHalted || frame.epoch !== getResourceEpoch()) return;
     const existing = reloads.get(frame.commandId) ?? runs.get(frame.commandId);
     if (existing) {
         if (frame.stop) existing.controller.abort();
-        if (existing.reporter) repeatReport(existing.reporter);
+        if (existing.reporter) {
+            repeatReport(existing.reporter);
+            await finishReports(existing.reporter);
+        }
         return;
     }
     const run: HostRun = { commandId: frame.commandId, epoch: frame.epoch, controller: new AbortController() };
     runs.set(frame.commandId, run);
     if (frame.stop) run.controller.abort();
-    void runHostCommand(run)
+    await runHostCommand(run)
         .catch(() => {
             console.warn("[Remote host] Could not read command", run.commandId);
         })
