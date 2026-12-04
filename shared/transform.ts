@@ -13,6 +13,8 @@ import type { GenerationClientEnv } from "./jobs.ts";
  * runs `pluginHooks[mode]` on each and sends `POST /api/transform/continue` with a
  * `TransformContinueRequest`, which answers the rest. Both answer `TransformResponse`.
  * A target's `knownKey` confirms an exact cache hit in `same`, without downloading its text again.
+ * A cacheable message with a `knownKey` can send `sourceDigest` instead of `source`: a cache miss
+ * answers `needSource`, and the tab resends only those targets with source through `/api/transform`.
  */
 
 /** Display runs the display hooks before CBS/regex/assets; process runs plugin handlers before CBS/regex. */
@@ -42,7 +44,8 @@ export type TransformContext = {
 };
 
 /**
- * One isolated transform on the supplied source, correlated by id; its overlays never persist.
+ * One isolated transform, correlated by id; its overlays never persist. Exactly one of `source`
+ * and `sourceDigest` is supplied. Digest-only messages probe the cache and never run without source.
  */
 export type TransformTarget = {
     /** The request's correlation id (unique in the request; never a cache identity). */
@@ -54,7 +57,12 @@ export type TransformTarget = {
     chatIndex: number;
     /** A `message` target's id (resolved by the tab before its first await). */
     messageId?: string;
-    source: string;
+    source?: string;
+    /**
+     * SHA-256 of the prepared source's UTF-8 bytes, as 64 lowercase hex characters. Only allowed
+     * instead of source on a message target with knownKey and without noCache.
+     */
+    sourceDigest?: string;
     cbsConditions?: CbsConditions;
     /** Skips the cache and replaces its entry ("Re-render"). */
     noCache?: boolean;
@@ -63,6 +71,7 @@ export type TransformTarget = {
      * ordinary successful cache hit holds exactly that key, it is answered in `same` instead of
      * `results`. The key identifies inputs; output can differ after eviction or a forced re-render.
      * Fresh runs, failures and noCache targets answer in full (or await handlers in pending).
+     * A digest-only miss answers needSource instead of running.
      */
     knownKey?: string;
 };
@@ -112,9 +121,10 @@ export type TransformResult =
       };
 
 /**
- * Each first-call target is answered exactly once in results, same or pending. `same` is a separate
- * { id, key }[] (no text or emotions), omitted when empty. A continuation always answers its
- * non-cancelled pending targets in full in results, without same, snapshotId or pending.
+ * Each first-call target is answered exactly once in results, same, pending or needSource. `same`
+ * and `needSource` carry no text or emotions and are omitted when empty. A continuation always
+ * answers its non-cancelled pending targets in full in results, without same, snapshotId, pending
+ * or needSource.
  * An all-cancelled continuation drops the snapshot and answers { results: [] }.
  */
 export type TransformResponse = {
@@ -123,6 +133,8 @@ export type TransformResponse = {
      * Exact successful cache-hit confirmations of the target's knownKey, on the first call only.
      */
     same?: { id: string; key: string }[];
+    /** Digest-only cache misses: resend these targets with source through `/api/transform`. First call only. */
+    needSource?: { id: string }[];
     /** Present when targets wait for the tab's plugin handlers (`POST /api/transform/continue`). */
     snapshotId?: string;
     pending?: { id: string; text: string }[];

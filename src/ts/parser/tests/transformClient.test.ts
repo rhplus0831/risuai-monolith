@@ -1,4 +1,5 @@
 import { IDBDatabase, IDBFactory } from "fake-indexeddb";
+import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers";
 import type { RisuPlugin } from "../../../../shared/plugins";
 import type { TransformMode } from "../../../../shared/transform";
@@ -224,6 +225,16 @@ const settledFlag = <T>(promise: Promise<T>) => {
     });
     return view;
 };
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((yes, no) => {
+        resolve = yes;
+        reject = no;
+    });
+    return { promise, resolve, reject };
+}
+
 /** Lets the 16 ms batch timer fire and the answers run. */
 const flush = () => vi.advanceTimersByTimeAsync(20);
 
@@ -380,16 +391,6 @@ describe("captureTransform", () => {
 });
 
 describe("shared transform subscribers", () => {
-    function deferred<T>() {
-        let resolve!: (value: T) => void;
-        let reject!: (reason: unknown) => void;
-        const promise = new Promise<T>((yes, no) => {
-            resolve = yes;
-            reject = no;
-        });
-        return { promise, resolve, reject };
-    }
-
     const send = (
         ref: { chaId: string },
         source: string,
@@ -1449,14 +1450,103 @@ describe("confirmed display results", () => {
     const same: Handler = (_path, body) => ({
         body: { results: [], same: body.targets.map((target: any) => ({ id: target.id, key: target.knownKey })) },
     });
-    const send = (ref: { chaId: string }, captured = captureTransform(0)!, source = "raw") =>
-        serverProcessScript(char(ref.chaId, "simple"), source, "editdisplay", 0, {}, captured, "message");
+    const send = (ref: { chaId: string }, captured = captureTransform(0)!, source = "raw", signal?: AbortSignal) =>
+        serverProcessScript(char(ref.chaId, "simple"), source, "editdisplay", 0, {}, captured, "message", signal);
     async function complete(ref: { chaId: string }, source = "raw") {
         const pending = send(ref, captureTransform(0)!, source);
         await flush();
         return pending;
     }
+    async function warm(ref: { chaId: string }, source = "raw") {
+        state.handler = full("confirmed", "original-key");
+        await complete(ref, source);
+    }
     const lastTarget = () => transformPosts().at(-1)!.body.targets[0];
+    const needsSource = (id: string) => ({ body: { results: [], needSource: [{ id }] } });
+
+    it("sends a warm message's UTF-8 digest and uploads its source once on needSource using the original capture", async () => {
+        const ref = newChat(150);
+        const transcript = state.chats.get(key(ref))!.message;
+        state.windowStarts.set(key(ref), 120);
+        state.chats.get(key(ref))!.message = transcript.slice(120);
+        const source = "준비된 🙂\n<prepared source>";
+        await warm(ref, source);
+        const held = deferred<Reply>();
+        state.handler = () => held.promise;
+        const answer = settledFlag(send(ref, captureTransform(0)!, source));
+        await flush();
+        const probe = lastTarget();
+        expect(probe).toMatchObject({ messageId: "m120", chatIndex: 120 });
+        expect(probe.sourceDigest).toBe(createHash("sha256").update(source, "utf8").digest("hex"));
+        expect(probe).not.toHaveProperty("source");
+        state.windowStarts.set(key(ref), 90);
+        state.chats.get(key(ref))!.message = transcript.slice(90);
+        state.handler = full("rendered", "replacement-key");
+        held.resolve(needsSource(probe.id));
+        await flush();
+        expect(transformPosts()).toHaveLength(3);
+        const { sourceDigest: _digest, ...original } = probe;
+        expect(transformPosts()[2].body.targets).toEqual([{ ...original, source }]);
+        expect(continuePosts()).toEqual([]);
+        expect(answer.value).toEqual({ data: "rendered", emoChanged: false });
+    });
+
+    it.each(["Re-render", "tab cache reset", "last caller leaves"] as const)(
+        "settles needSource quietly with the original text after %s without resending",
+        async (withdrawal) => {
+            const ref = newChat();
+            await warm(ref);
+            const held = deferred<Reply>();
+            state.handler = () => held.promise;
+            const controller = new AbortController();
+            const answer = settledFlag(send(ref, captureTransform(0)!, "raw", controller.signal));
+            await flush();
+            expect(lastTarget()).toHaveProperty("sourceDigest");
+            if (withdrawal === "Re-render") rerenderMessage(ref, "m0");
+            else if (withdrawal === "tab cache reset") resetTransformEffects();
+            else controller.abort();
+            held.resolve(needsSource(lastTarget().id));
+            await flush();
+            expect(state.calls).toHaveLength(2);
+            expect(answer.value).toEqual({ data: "raw", emoChanged: false });
+            expect(state.toasts).toEqual([]);
+        },
+    );
+
+    it("resends needSource before a sibling's handler completes and survives that sibling's failed continuation", async () => {
+        const ref = newChat();
+        const hook = deferred<string>();
+        state.hooks.editdisplay.add(() => hook.promise);
+        await warm(ref);
+        const source = deferred<Reply>();
+        state.handler = (path, body) => {
+            if (path === "/api/transform/continue")
+                return body.texts.every((text: any) => text.cancelled)
+                    ? { body: { results: [] } }
+                    : { status: 503, body: { error: "Sibling continuation failed" } };
+            if (body.targets.length === 1) return source.promise;
+            return {
+                body: {
+                    ...needsSource(body.targets[0].id).body,
+                    snapshotId: "sibling",
+                    pending: [{ id: body.targets[1].id, text: "pre(sibling)" }],
+                },
+            };
+        };
+        const answer = settledFlag(send(ref));
+        const sibling = send(ref, captureTransform(1)!, "sibling");
+        await flush();
+        expect(transformPosts()).toHaveLength(3);
+        const [probe, pending] = transformPosts()[1].body.targets;
+        expect(continuePosts()).toEqual([]);
+        hook.resolve("pre(sibling)+plugin");
+        await sibling;
+        expect(continuePosts()[0].body.texts).toEqual([{ id: pending.id, text: "pre(sibling)+plugin" }]);
+        expect(answer.done).toBe(false);
+        source.resolve({ body: { results: [ok(probe.id, "rendered(raw)")] } });
+        await flush();
+        expect(answer.value).toEqual({ data: "rendered(raw)", emoChanged: false });
+    });
 
     it("confirms the same absolute message coordinates after an older page and full hydration", async () => {
         const ref = newChat(150);
@@ -1465,7 +1555,8 @@ describe("confirmed display results", () => {
         state.handler = (_path, body) => {
             const reply: (typeof replies)[number] = { results: [], same: [] };
             for (const target of body.targets) {
-                const resultKey = `key:${target.source}`;
+                // A warm row sends only its digest; its knownKey (`key:<source>`) still names the source.
+                const resultKey = target.source === undefined ? target.knownKey : `key:${target.source}`;
                 if (target.knownKey === resultKey) reply.same.push({ id: target.id, key: resultKey });
                 else reply.results.push(ok(target.id, `display(${target.source})`, { key: resultKey }));
             }
@@ -1756,8 +1847,9 @@ describe("emotion effects", () => {
         (name: string, resultKey: string): Handler =>
         (_path, body) => ({
             body: {
+                // A warm target sends only its digest; the emotions under test do not depend on the text.
                 results: body.targets.map((t: any) =>
-                    ok(t.id, t.source, { emotions: [{ name, image: `${name}.png` }], key: resultKey }),
+                    ok(t.id, t.source ?? "cached", { emotions: [{ name, image: `${name}.png` }], key: resultKey }),
                 ),
             },
         });

@@ -82,9 +82,12 @@ type Shared = {
     cbsUsage: { usedMs: number };
 };
 
+type SourceTarget = TransformTarget & { source: string };
+const hasSource = (target: TransformTarget): target is SourceTarget => target.source !== undefined;
+
 /** One target's run: a shallow scope copy pinning the loaded scope, its setup, caches and text so far. */
 type TargetRun = {
-    target: TransformTarget;
+    target: SourceTarget;
     stableKey: string;
     tracker: DisplayReadTracker;
     inputs: DisplayReadInputs;
@@ -172,12 +175,17 @@ function targetRetainedBytes(run: TargetRun): number {
 /**
  * A target's knownKey changes only the first-call answer for an ordinary successful cache hit with
  * exactly that key: `same` is a separate { id, key }[] without text or emotions, omitted when empty.
- * The first call answers each target exactly once in results, same or pending. Different keys,
- * evicted entries, fresh runs, noCache and failures answer in full (or await handlers in pending).
+ * The first call answers each target exactly once in results, same, pending or needSource.
+ * Digest-only misses need source before running; source-bearing misses, different keys, fresh runs,
+ * noCache and failures answer in full (or await handlers in pending).
  * Continuations answer non-cancelled targets in full and never call this partition. Admission and
  * refusals are unchanged; knownKey is neither authorization nor a promise that newly computed output is equal.
  */
-function partitionKnownResults(targets: TransformTarget[], results: TransformResult[]): TransformResponse {
+function partitionKnownResults(
+    targets: TransformTarget[],
+    results: TransformResult[],
+    needSource: NonNullable<TransformResponse["needSource"]> = [],
+): TransformResponse {
     const knownKeys = new Map(targets.map((target) => [target.id, target.knownKey]));
     const full: TransformResult[] = [];
     const same: NonNullable<TransformResponse["same"]> = [];
@@ -188,7 +196,11 @@ function partitionKnownResults(targets: TransformTarget[], results: TransformRes
             full.push(result);
         }
     }
-    return same.length ? { results: full, same } : { results };
+    return {
+        results: full,
+        ...(same.length ? { same } : {}),
+        ...(needSource.length ? { needSource } : {}),
+    };
 }
 
 /**
@@ -234,6 +246,12 @@ function partitionKnownResults(targets: TransformTarget[], results: TransformRes
  * transcript index, source id and display identity, `cbsConditions` (empty
  * when absent), and source text digest. Other targets' sources, correlation ids, `knownKey` and
  * `noCache` stay out, so batching does not change the stable key.
+ * Cacheable messages with a `knownKey` may supply `sourceDigest` (SHA-256 of the prepared source's
+ * UTF-8 bytes) instead of source. The stable key uses that digest unchanged: hits answer `same`
+ * or full cached `results`, and misses answer `needSource`, without preparing a run or charging a
+ * target's snapshot budget. The tab uploads those sources through a new `/api/transform` request;
+ * plugin continuations remain separate and never answer `needSource`. Each first-call target is
+ * answered exactly once in `results`, `same`, `pending` or `needSource`.
  *
  * Each target's `DisplayReadTracker` accumulates reads across both calls: CBS accessors and views,
  * Lua bindings, native triggers and repeat-back record transcript, variable and client reads;
@@ -255,6 +273,8 @@ function partitionKnownResults(targets: TransformTarget[], results: TransformRes
  * memo uses owner id, chat id and chat revision, remembers member and speaker ids including missing
  * ones, and checks the owner's display identity. A missing memo or changed owner requires a load;
  * other character records are read only on identity-memo misses. The probe reads no message rows.
+ * If every cache miss is digest-only, the probe answers hits plus `needSource` without a load.
+ * Any source-bearing miss or failed admission memo check still requires the ordinary load.
  * First-call confirmations follow `partitionKnownResults`. The key identifies inputs, not output,
  * so random, clock, or plugin output refilled after eviction or Re-render can differ while
  * `same` still confirms that key.
@@ -584,19 +604,19 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
                 target.sourceId,
                 identities.get(target.sourceId) ?? "missing",
                 target.cbsConditions ?? {},
-                sha256(target.source),
+                target.source === undefined ? target.sourceDigest : sha256(target.source),
             ]),
         );
 
     /**
-     * The request's results when every target has an entry: revisions and chat metadata plus
+     * The request's results when every source-bearing target has an entry: revisions and chat metadata plus
      * a memo of scoped content and admission, with character reads only for unknown identities.
      * Changed scoped revisions miss the memo and load; unrelated edits then hit the load's result
      * cache probe under the same content key. A cold chat memo misses before resolving any
      * identity, so its load reads the owner just once. A changed owner identity also misses (group
      * membership may have changed). The load reports any missing record or binding refusal.
      */
-    const cachedResults = (request: TransformRequest, epoch: string): TransformResult[] | null => {
+    const cachedResults = (request: TransformRequest, epoch: string): TransformResponse | null => {
         if (request.targets.length === 0 || request.targets.some((target) => target.noCache)) {
             return null;
         }
@@ -656,11 +676,14 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             browserLanguage: request.client?.browserLanguage,
         };
         const results: TransformResult[] = [];
+        const needSource: NonNullable<TransformResponse["needSource"]> = [];
         for (const target of request.targets) {
             const key = targetKey(base, identities, target);
             const hit = cache.get(key, inputs);
             if (!hit) {
-                return null;
+                if (target.source !== undefined) return null;
+                needSource.push({ id: target.id });
+                continue;
             }
             results.push({
                 id: target.id,
@@ -671,14 +694,14 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
                 cached: true,
             });
         }
-        return results;
+        return partitionKnownResults(request.targets, results, needSource);
     };
 
     /** A target's own copy of the snapshot and its run. */
     const prepare = (
         scope: JobScope,
         context: GenerationContext,
-        target: TransformTarget,
+        target: SourceTarget,
         shared: Shared,
         life: Lifecycle,
         stableKey: string,
@@ -824,7 +847,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             const answered = cachedResults(request, life.epoch);
             stillValid(life);
             if (answered) {
-                return partitionKnownResults(request.targets, answered);
+                return answered;
             }
             const context: GenerationContext = {
                 characterId: request.context.characterId,
@@ -867,6 +890,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
                 browserLanguage: context.client?.browserLanguage,
             };
             const results: TransformResult[] = [];
+            const needSource: NonNullable<TransformResponse["needSource"]> = [];
             const pending: TargetRun[] = [];
             let ownBytes = 0;
             let scopeBytes: number | undefined;
@@ -887,6 +911,10 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
                         });
                         continue;
                     }
+                }
+                if (!hasSource(target)) {
+                    needSource.push({ id: target.id });
+                    continue;
                 }
                 try {
                     if (request.handlers !== undefined) {
@@ -929,7 +957,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             }
             stillValid(life);
             if (pending.length === 0) {
-                return partitionKnownResults(request.targets, results);
+                return partitionKnownResults(request.targets, results, needSource);
             }
             const snapshot: Snapshot = {
                 id: randomUUID(),
@@ -964,7 +992,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             snapshots.set(snapshot.id, snapshot);
             kept = snapshot;
             return {
-                ...partitionKnownResults(request.targets, results),
+                ...partitionKnownResults(request.targets, results, needSource),
                 snapshotId: snapshot.id,
                 pending: pending.map((run) => ({ id: run.target.id, text: run.text })),
             };

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { createHash } from "node:crypto";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Chat as ChatRecord } from "../../../shared/database.ts";
@@ -57,6 +58,18 @@ function deferred<T>() {
     return { promise, resolve };
 }
 
+// The sources this fake server has seen, by digest: a warm target with knownKey sends only its sourceDigest.
+const seenSources = new Map<string, string>();
+function sourceOf(target: TransformRequest["targets"][number]): string {
+    if (target.source !== undefined) {
+        seenSources.set(createHash("sha256").update(target.source).digest("hex"), target.source);
+        return target.source;
+    }
+    const source = seenSources.get(target.sourceDigest!);
+    expect(source).toBeDefined();
+    return source!;
+}
+
 // Only the transport runs this script, against its detached stored transcript. The real browser
 // CBS pre-pass and markdown parser cannot manufacture the history suffix asserted below.
 function serverDisplay(body: TransformRequest): TransformResponse {
@@ -65,7 +78,7 @@ function serverDisplay(body: TransformRequest): TransformResponse {
             id: target.id,
             ok: true,
             text: runRegexScripts(
-                target.source,
+                sourceOf(target),
                 [
                     {
                         in: "\\[(?:stored|saved) history\\]",
@@ -88,7 +101,7 @@ function serverDisplay(body: TransformRequest): TransformResponse {
                 },
             ).data,
             emotions: [],
-            key: `${storedVersion}/${target.messageId}/${target.source}`,
+            key: `${storedVersion}/${target.messageId}/${sourceOf(target)}`,
             cached: false,
         })),
     };
@@ -219,6 +232,7 @@ beforeEach(() => {
     selectCharacter(ref.chaId);
     requests = [];
     continuations = [];
+    seenSources.clear();
     answer = (_body, result) => Response.json(result);
     const snapshots = new Map<string, TransformResponse>();
     vi.spyOn(serverAuth, "authFetch").mockImplementation(async (path, init) => {
@@ -238,7 +252,7 @@ beforeEach(() => {
             return answer(body, {
                 results: [],
                 snapshotId,
-                pending: body.targets.map((target) => ({ id: target.id, text: target.source })),
+                pending: body.targets.map((target) => ({ id: target.id, text: sourceOf(target) })),
             });
         }
         return answer(body, result);

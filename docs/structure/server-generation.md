@@ -76,9 +76,10 @@ JWT + epoch, authenticated limiter; each route's contract is its registration's 
 
 - `POST /api/transform` and `POST /api/transform/continue` (`server/src/routes/transform.ts` `registerTransformRoutes`;
   `TransformRequest`, `TransformContinueRequest`, `TransformResponse`): the script transform's two calls, with
-  [confirmations](#transform-confirmations) on the first. 200 answers go through `compressedJson` (about a ninth of the
-  bytes on a 30-message answer, [measured](../reports/measurements/server/transform-response-2026-12-03.md)); errors
-  stay plain JSON; every answer is `no-store`.
+  [confirmations](#transform-confirmations) and source elision on the first. 200 answers go through `compressedJson`
+  (about a ninth of the bytes on a 30-message answer,
+  [measured](../reports/measurements/server/transform-response-2026-12-03.md)); errors stay plain JSON; every answer is
+  `no-store`.
 - A 30-message transform miss spends about 3% of its time in per-target setup and the rest in each target's Lua and
   script stages, so its targets share only the scope load
   ([profiled](../reports/measurements/server/transform-miss-profile-2026-12-03.md)).
@@ -105,10 +106,15 @@ JWT, authenticated limiter.
 
 A tab's `knownKey` (from [the transform client](cbs-rendering.md#script-transform-client)) turns an exact successful
 cache hit into a `same` confirmation on the first call only; `partitionKnownResults` holds the rule and what still
-answers in full. The tab's IndexedDB mirror keeps `knownKey` across reloads; after a server restart or an eviction such
-a target still answers in full. The tab's lookup leaves out viewport and browser language, so after a resize it still
-sends `knownKey` with the new `client`: a variant that did not read them answers `same`, one that did answers in full.
-The result LRU keeps its defaults (512 entries, 16 MiB).
+answers in full. The tab's IndexedDB mirror keeps `knownKey` across reloads. The tab's lookup leaves out viewport and
+browser language, so after a resize it still sends `knownKey` with the new `client`: a variant that did not read them
+answers `same`, one that did answers in full. The result LRU keeps its defaults (512 entries, 16 MiB).
+
+A `message` target with `knownKey` sends `sourceDigest` (SHA-256 hex of the prepared source's UTF-8 bytes) in place of
+`source`; `targetKey` uses it as the source hash, so both forms share entries. A hit answers `same` or in full; a miss
+answers `needSource` without a run, and the `cachedResults` probe does so without a load when every miss is digest-only.
+The tab resends those targets with `source` at once in a new first call, under the original capture and deadline, or
+settles them cancelled once they are no longer current.
 
 ### Transform read guards
 

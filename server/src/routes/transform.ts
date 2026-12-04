@@ -127,10 +127,19 @@ export function parseTransformRequest(body: Record<string, unknown>): TransformR
         if (value.kind === "message" ? !isValidResourceId(value.messageId) : value.messageId !== undefined) {
             return `targets[${index}].messageId must be a message id for a message target, and absent otherwise`;
         }
-        if (typeof value.source !== "string") {
+        if ((value.source === undefined) === (value.sourceDigest === undefined)) {
+            return `targets[${index}] must have exactly one of source or sourceDigest`;
+        }
+        if (value.source !== undefined && typeof value.source !== "string") {
             return `targets[${index}].source must be a string`;
         }
-        const size = Buffer.byteLength(value.source);
+        if (
+            value.sourceDigest !== undefined &&
+            (typeof value.sourceDigest !== "string" || !/^[0-9a-f]{64}$/.test(value.sourceDigest))
+        ) {
+            return `targets[${index}].sourceDigest must be a string of exactly 64 lowercase hex characters`;
+        }
+        const size = typeof value.source === "string" ? Buffer.byteLength(value.source) : 0;
         if (size > MAX_TRANSFORM_TEXT_BYTES) {
             return `targets[${index}].source is over ${MAX_TRANSFORM_TEXT_BYTES} bytes`;
         }
@@ -152,16 +161,30 @@ export function parseTransformRequest(body: Record<string, unknown>): TransformR
         ) {
             return `targets[${index}].knownKey must be a string of exactly 64 lowercase hex characters`;
         }
+        if (
+            value.sourceDigest !== undefined &&
+            (value.kind !== "message" || value.knownKey === undefined || value.noCache)
+        ) {
+            return `targets[${index}].sourceDigest requires a message target with knownKey and without noCache`;
+        }
         targets.push({
             id: value.id,
-            kind: value.kind as TransformTarget["kind"],
             sourceId: value.sourceId,
             chatIndex: value.chatIndex,
             ...(value.kind === "message" ? { messageId: value.messageId as string } : {}),
-            source: value.source,
             ...(cbsConditions ? { cbsConditions } : {}),
-            ...(value.noCache ? { noCache: true } : {}),
-            ...(value.knownKey !== undefined ? { knownKey: value.knownKey as string } : {}),
+            ...(typeof value.source === "string"
+                ? {
+                      kind: value.kind as TransformTarget["kind"],
+                      source: value.source,
+                      ...(value.noCache ? { noCache: true } : {}),
+                      ...(value.knownKey !== undefined ? { knownKey: value.knownKey as string } : {}),
+                  }
+                : {
+                      kind: "message" as const,
+                      sourceDigest: value.sourceDigest as string,
+                      knownKey: value.knownKey as string,
+                  }),
         });
     }
     if (bytes > MAX_TRANSFORM_REQUEST_TEXT_BYTES) {
@@ -228,14 +251,17 @@ export function parseTransformContinue(body: Record<string, unknown>): Transform
 /**
  * The script transform: `POST /api/transform` (a `TransformRequest`) and
  * `POST /api/transform/continue` (the second call after the tab's plugin handlers), both answering
- * a `TransformResponse` as JSON: the first call returns { results, same? }, with { snapshotId,
- * pending } when targets await the tab's handlers. Continuations return full { results } for
+ * a `TransformResponse` as JSON: each first-call target is answered once in results, same, pending
+ * or needSource, with snapshotId when targets await the tab's handlers. A cacheable message with
+ * knownKey can send sourceDigest instead of source; a miss answers needSource and is resent with
+ * source to `/api/transform`. Continuations never answer needSource and return full { results } for
  * non-cancelled targets; cancelling all pending targets releases the snapshot without a run slot.
  * `same` belongs only to the first call (`server/src/prompt/transform.ts` partitionKnownResults).
  * Both routes send 200 answers through `compressedJson` and mark every answer `Cache-Control: no-store`.
  * Authenticated before the 8 MiB body cap (`MAX_TRANSFORM_BODY_BYTES`, 413), rate-limited, the
  * resource epoch checked (412 `EpochMismatch`). Malformed bodies, including a knownKey other than
- * 64 lowercase hex characters, are 400. A render writes nothing, so it does not hold the maintenance
+ * 64 lowercase hex characters or an invalid source/sourceDigest pair, are 400. Digest-only targets
+ * add no source bytes to the text limits. A render writes nothing, so it does not hold the maintenance
  * gate: maintenance stops it (503, Retry-After: 5), as do shutdown and service unavailability. A
  * missing chat, preset, or persona is 404; a snapshot that is gone is 409 `SnapshotExpired`; an id
  * that is not the chat's bound one (the display rule) is 409 `chatBindingMismatch`.

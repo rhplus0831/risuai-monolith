@@ -1187,6 +1187,35 @@ describe("the two-call protocol", () => {
 
 describe("the transform's admission", () => {
     it.each([
+        ["neither source nor digest", { sourceDigest: undefined }],
+        ["both source and digest", { source: "row" }],
+        ["short digest", { sourceDigest: "a".repeat(63) }],
+        ["uppercase digest", { sourceDigest: "A".repeat(64) }],
+        ["non-hex digest", { sourceDigest: "g".repeat(64) }],
+        ["non-string digest", { sourceDigest: null }],
+        ["non-message digest", { kind: "text", messageId: undefined }],
+        ["digest without knownKey", { knownKey: undefined }],
+        ["digest with noCache", { noCache: true }],
+    ])("refuses %s with 400", async (label, invalid) => {
+        vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+        try {
+            const id = `digest-${label.replaceAll(" ", "-")}`;
+            await batch({ ops: [character(id)], chats: [chatCreate(id, "k")] });
+            const row = target("a", id, "", {
+                source: undefined,
+                sourceDigest: "a".repeat(64),
+                knownKey: "b".repeat(64),
+            });
+            const valid = await render(id, "k", [row]);
+            expect(valid.status).toBe(200);
+            expect(valid.body).toEqual({ results: [], needSource: [{ id: "a" }] });
+            expect((await render(id, "k", [{ ...row, ...invalid }])).status).toBe(400);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each([
         ["wrong length", "a".repeat(63)],
         ["uppercase", "A".repeat(64)],
         ["non-hex", "g".repeat(64)],
