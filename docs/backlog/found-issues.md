@@ -35,8 +35,9 @@ Sources the entries name (drop a line when no entry names it any more):
 
 ## Contents
 
-- [Assets](#assets): 2
-- [Chat history](#chat-history): 1
+- [Assets](#assets): 3
+- [Chat display](#chat-display): 1
+- [Chat history](#chat-history): 3
 - [Diagnostics](#diagnostics): 1
 - [Models and tools](#models-and-tools): 8
 - [Plugins](#plugins): 2
@@ -44,7 +45,7 @@ Sources the entries name (drop a line when no entry names it any more):
 - [Server backups](#server-backups): 2
 - [Structured Memory](#structured-memory): 3
 - [Sync and live updates](#sync-and-live-updates): 1
-- [Docs, comments and tests](#docs-comments-and-tests): 6
+- [Docs, comments and tests](#docs-comments-and-tests): 8
 
 ## Assets
 
@@ -93,6 +94,39 @@ other paths (`getDirectAssetSrc`, `getInlayObjectUrl`, `parser.svelte.ts:1005-10
 **Suggested handling:** keep an oversize plain read alive (pinned outside the LRU, or until the element releases it),
 or confirm the trade-off and record it as a Limitation in the assets guide.
 
+### A recovery draft's mirror-based auto-retire ends its inlay claim without a server read
+
+`src/ts/storage/recoveryDrafts.svelte.ts:35-39` treats a composer recovery draft as landed when the held chat mirror
+shows a user message under its `userMessageId` (`heldMessageById`), and `:48-49` then removes it from the draft journal
+with the same `removeDraft` an explicit discard uses. The journal's unexpired composer rows own inlay claims
+(`DraftJournal.listComposerValues`, polled before each renewal in `src/ts/process/files/inlays.ts`), so this removal
+stops the attachment's claim renewal on mirror evidence, while a send in `src/ts/process/sendDraft.ts` stops only after a
+server read of its user message. Read, not run; found by a review of the claim-ownership change.
+
+**Why it matters:** it is the one path where an unsent attachment's claim can end on unconfirmed evidence. The risk is
+low: the asset sweep still needs the inlay unreferenced past its grace period.
+
+**Suggested handling:** confirm the user message through a `readRefs` `chatRows` read before retiring, or keep the
+claim for one more lease after the removal.
+
+## Chat display
+
+### A warm return to a long chat still has one long main-thread task
+
+On a warm A → B → A switch over 100 rows every row hits the finished-row cache in `src/lib/ChatScreens/ChatBody.svelte`
+(no Markdown, DOMPurify or style restoration runs), yet the longest Long Task is still about 260–300 ms (295.34 ms with
+plain styled rows, 262.39 ms with auto-translated rows, against 328.74 and 286.71 ms before the cache). `ParseMarkdown`
+(`src/ts/parser/parser.svelte.ts`) still runs its entry path for each of the 101 rows before the cache lookup; the rest
+is probably mounting 101 row components (`Chat.svelte`, `ChatBody.svelte`) in one task. Measured in a browser on the
+Vite dev stack ([measurement](../reports/measurements/client/runtime-seam-phase2-2026-12-04.md), "Warm chat switch");
+the cause is not attributed.
+
+**Why it matters:** switching back to a long chat feels about as janky as before; the remount work the cache removed
+was not the bulk of the task.
+
+**Suggested handling:** profile one warm return with the sampling profiler to attribute the task before proposing a
+fix (mounting rows in chunks, or a cache hit before the `ParseMarkdown` entry path).
+
 ## Chat history
 
 ### Chat History exports carry the optional retention indexes, so an older server refuses them
@@ -107,6 +141,34 @@ indexes compares the layout exactly and refuses the file. Read, not run against 
 
 **Suggested handling:** if downgrade compatibility matters, drop the two optional indexes from the staged export copy
 in the worker before streaming it; the importing server recreates them on open.
+
+### Chat activity summaries read the last held row of a detached older window
+
+`characterLastChattedAt`, the chat summary list and the eviction summaries in `src/ts/storage/chatStore.svelte.ts`
+(around `:1457`, `:1698`, `:1766`) take the held chat's last message as the chat's last message. For a detached older
+window (`chatWindow(ref).hasNewer`, after jumping back to an earlier message) that is an older row, so the last-chatted
+time and the list order can be stale until a whole read or a tail window replaces the rows. Read, not run.
+
+**Why it matters:** a user who jumps back in a long chat can see the wrong last-chatted time or order in the lists.
+
+**Suggested handling:** derive the activity from the window's `totalMessages` and the server's summary metadata
+instead of the held tail.
+
+### A slash-prefixed line and a few other paths still load a windowed chat whole
+
+`processMultiCommand` (`src/ts/process/command.ts:45`) calls `ensureChatLoaded`, which loads the whole chat, before it
+decides that a line starting with `/` is not a command; the screen then sends the line as ordinary text. `sendPofile`
+(`src/ts/process/files/multisend.ts:45`) does the same. Rare recovery paths also read the whole chat: the binding
+mismatch `loadChat` (`src/ts/process/serverCommands.ts`, `src/ts/process/request/transport.ts`), flush conflict
+recovery (`src/ts/storage/resourceSync.svelte.ts`), `ensureChatMetaLoaded`'s moved-read fallback
+(`src/ts/storage/chatStore.svelte.ts`), and chats that are not the job's in callback receipts
+(`src/ts/network/jobChannel.ts`). Read, not run.
+
+**Why it matters:** typing a line that starts with `/` in a large chat costs the whole-chat read that ordinary sends
+no longer pay.
+
+**Suggested handling:** check whether the line holds a known command before loading, and load only what the command
+needs; leave the recovery paths unless a measurement shows them.
 
 ## Diagnostics
 
@@ -441,12 +503,14 @@ or keep it as a named test hook and say so in its comment.
 
 ## Docs, comments and tests
 
-### `remoteHost.test.ts` "passes Continue and in-place reroll fields" fails under load
+### `remoteHost.test.ts` send tests fail under load
 
 `src/ts/network/remoteHost.test.ts:221` ("remote host sends > passes Continue and in-place reroll fields from a
-command frame to the local send unchanged") failed in loaded whole-suite runs on 2026-12-02 and 2026-12-03 (`expected
-"vi.fn()" to be called once`, number of calls 0) and passed each time its file ran alone; the runner logs it as
-flaky. The changes under test touched nothing it imports.
+command frame to the local send unchanged") failed in loaded whole-suite runs on 2026-12-02, 2026-12-03 and
+2026-12-04 (`expected "vi.fn()" to be called once`, number of calls 0) and passed each time its file ran alone; the
+runner logs it as flaky. On 2026-12-04 "refuses a command for an existing group chat before selecting or sending" in
+the same `describe` failed beside it the same way (the frames it recorded differed) and also passed alone. The changes
+under test touched nothing it imports.
 
 **Why it matters:** a gate test that depends on scheduling under load makes whole-suite runs look red for unrelated
 changes (STRUCTURE V3).
@@ -522,3 +586,27 @@ target, 3,221 under the 40,000-byte limit. Measured on the working tree at the e
 **Why it matters:** growth past the limit forces a split before the next fact can land (Doc Maintenance, Size limits).
 
 **Suggested handling:** trim it back under the target, or move a section to the Structured Memory guide that owns it.
+
+### `chat-pipeline.md` does not name the inlay claim owners
+
+`pnpm docs:owner src/ts/process/files/inlays.ts` names `docs/structure/chat-pipeline.md`, but the owner-based claim
+renewal (`holdInlayClaims`, `releaseInlayClaims`, `setInlayClaimSource`, `inlayClaimIds` in `inlays.ts`; send owners in
+`src/ts/process/sendDraft.ts`; `DraftJournal.listComposerValues` in `src/ts/storage/draftJournal.ts`) is described only
+in `docs/structure/assets.md` (State). Read.
+
+**Why it matters:** an agent routed to `chat-pipeline.md` for `inlays.ts` does not find the claim-ownership rules and
+may bring back a write-time claim or a release on settlement.
+
+**Suggested handling:** add a one-line pointer from `chat-pipeline.md`'s inlay entry to the assets guide's claim rule.
+
+### `cbs-rendering.md` is 5 bytes under its size limit
+
+`pnpm check:docs` reports `docs/structure/cbs-rendering.md` at 39,995 bytes: above the 36,000-byte file target, 5
+under the 40,000-byte limit. The windowed-chat CBS contract and the finished-row cache contract were put in source
+headers (`shared/cbs/historyProof.ts`, `Chat.svelte` `displayPrePass`, `ParseMarkdown`, `ChatBody.svelte`
+`finishedRows`) to fit.
+
+**Why it matters:** any further fact fails `pnpm check:docs`; above a limit the split lands first, in its own commit
+(Doc Maintenance, Size limits).
+
+**Suggested handling:** split the guide (for example Caches and Limitations into a folder guide) before its next edit.
