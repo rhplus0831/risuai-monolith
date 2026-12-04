@@ -886,8 +886,16 @@ async function retryChangedHandlers(batch: Batch, chunk: Chunk, staleIds: Readon
         const entry = chunk.open.get(id);
         if (!entry) continue;
         if (departed(chunk, id)) continue;
-        if (!isCurrent(entry.captured) || Date.now() >= chunk.deadline || batch.handlerRetries >= MAX_HANDLER_RETRIES) {
+        if (!isCurrent(entry.captured)) {
             settle(entry, { id, cancelled: true });
+            continue;
+        }
+        if (Date.now() >= chunk.deadline) {
+            settle(entry, { id, ok: false, error: "The render took too long" });
+            continue;
+        }
+        if (batch.handlerRetries >= MAX_HANDLER_RETRIES) {
+            settle(entry, { id, ok: false, error: "Plugin arguments kept changing while rendering" });
             continue;
         }
         chunk.open.delete(id);
