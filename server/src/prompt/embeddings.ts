@@ -18,7 +18,7 @@ import type { TransformersService } from "./transformers.ts";
 /**
  * The server's embeddings: `HypaProcesser` (`src/ts/process/memory/hypamemory.ts`),
  * `HypaProcessorV2` (`hypamemoryv2.ts`), and the Voyage contextual providers
- * (`contextualEmbedding.ts`), ported statement for statement with an `EmbeddingEnv` in place of the
+ * (`contextualEmbedding.ts`), ported with an `EmbeddingEnv` in place of the
  * client's module state. One env is bound to one job (`createEmbeddings(...).forJob`).
  *
  * What differs from the tab, on purpose:
@@ -30,7 +30,19 @@ import type { TransformersService } from "./transformers.ts";
  * - The providers are called from the server: OpenAI with the stored memory key (`supaMemoryKey`, a
  *   write-only credential), Voyage and the custom URL with the keys the settings hold. The custom
  *   URL is fetched as the settings name it (the hazard recorded for provider URLs).
+ * - One service-lifetime registry shares in-flight elements across jobs, including warmers. Identity
+ *   includes the cache generation, a digest of the provider's full request shape (URL, sent credentials,
+ *   non-input fields), logical query/document kind, and text or ordered contextual group. No raw
+ *   credentials enter registry keys. Per-text sharing assumes batch-independent vectors, as the
+ *   per-text cache does; contextual groups stay whole. Settled flights retain no results here.
+ * - Stale-generation envs bypass the registry; cache writes stay with each waiter and its generation.
+ *   Each physical batch has its own controller. One job's abort releases its waiters immediately;
+ *   a batch is cancelled only when no waiters remain. HTTP timeouts apply only to fetch and become
+ *   ordinary provider failures; they do not abort the batch controller. Settled
+ *   batches are removed before releasing waiters, and cleanup cannot remove replacement flights.
  * - A local model runs in the Transformers worker on the CPU; the `GPU` variants run the same model.
+ *   Sharing sits below each job's timing/refusal wrappers and keeps the worker's own deadlines.
+ *   HTTP timing belongs to the issuer's fetch wrapper; a joiner's wait is not metered by its wrapper.
  * - A provider's answer is checked before it is used or stored: the expected number of vectors, each
  *   a list of finite numbers, all of one length. Anything else is an error (the client would rank
  *   with it).
@@ -50,6 +62,12 @@ export type memoryVector = {
     alreadySaved?: boolean;
 };
 
+type EmbeddingKind = "query" | "document";
+type FlightKind = EmbeddingKind | "contextual-document";
+type EmbeddingTransformers = Omit<TransformersService, "runEmbedding"> & {
+    runEmbedding(texts: string[], model: string, signal?: AbortSignal, kind?: EmbeddingKind): Promise<Float32Array[]>;
+};
+
 /**
  * What the embeddings read: one env is bound to one job or memory task (`createEmbeddings(...).forJob`)
  * with that run's settings projection, stored memory key, and abort signal; the vector cache is the
@@ -63,7 +81,9 @@ export type EmbeddingEnv = {
     cache: VectorCache;
     /** The cache's generation when the job bound the env: a write after a `clear` is dropped. */
     generation: number;
-    transformers: TransformersService;
+    transformers: EmbeddingTransformers;
+    /** Shared by every env from one service; omitted by standalone embedding envs. */
+    flights?: EmbeddingFlights;
     signal: AbortSignal;
     fetchImpl: typeof fetch;
     /** Removes the embedding keys from a text. */
@@ -88,6 +108,7 @@ export function createEmbeddings(options: {
     transformers: TransformersService;
     fetchImpl?: typeof fetch;
 }): EmbeddingsService {
+    const flights: EmbeddingFlights = new Map();
     return {
         forJob({ db, supaMemoryKey, signal }) {
             // A value of whitespace only is no credential (no request sends it), and as a secret it would
@@ -97,17 +118,38 @@ export function createEmbeddings(options: {
             );
             // The trimmed forms are what the Authorization headers carry.
             const redactor = createRedactor([...keys, ...keys.map((key) => key.trim())]);
-            return {
+            const env: EmbeddingEnv = {
                 db,
                 supaMemoryKey,
                 cache: options.cache,
                 generation: options.cache.generation(),
-                transformers: options.transformers,
+                flights,
+                transformers: {
+                    ...options.transformers,
+                    async runEmbedding(texts, model, signal = env.signal, kind = "query") {
+                        const results = await shareEmbeddingElements(
+                            { ...env, signal },
+                            ["local", model],
+                            kind,
+                            texts,
+                            async (inputs, batchSignal) => {
+                                const vectors = await options.transformers.runEmbedding(inputs, model, batchSignal);
+                                return checkVectors<Float32Array>(vectors, inputs.length).map((vector) => [vector]);
+                            },
+                        );
+                        checkAborted({ ...env, signal });
+                        return checkVectors<Float32Array>(
+                            results.map((group) => group[0]),
+                            texts.length,
+                        );
+                    },
+                },
                 signal,
                 fetchImpl: options.fetchImpl ?? fetch,
                 redact: (text) => redactor.text(text),
                 carries: (value) => redactor.carries(value),
             };
+            return env;
         },
     };
 }
@@ -195,15 +237,15 @@ export async function postJson(
     }
 }
 
-/** A provider's answer as an error text, without the keys. */
-function errorText(env: EmbeddingEnv, data: unknown): string {
+/** Serialize a provider failure; the physical request and waiter redactors run before it escapes. */
+function errorText(data: unknown): string {
     let text: string;
     try {
         text = JSON.stringify(data);
     } catch {
         text = String(data);
     }
-    return env.redact(text ?? String(data));
+    return text ?? String(data);
 }
 
 /**
@@ -231,9 +273,273 @@ function checkVectors<T extends VectorArray>(vectors: unknown, count: number): T
     return vectors as T[];
 }
 
-async function localEmbeds(env: EmbeddingEnv, model: string, inputs: string[]): Promise<Float32Array[]> {
+type EmbeddingFlight = {
+    key: string;
+    batch: EmbeddingBatch;
+    generation: number;
+    waiters: number;
+    promise: Promise<VectorArray[]>;
+    resolve(vectors: VectorArray[]): void;
+    reject(error: unknown): void;
+};
+
+type EmbeddingBatch = {
+    state: "pending" | "settled" | "abandoned";
+    controller: AbortController;
+    signal: AbortSignal;
+    flights: EmbeddingFlight[];
+    onAbort(): void;
+};
+
+type EmbeddingFlights = Map<string, EmbeddingFlight>;
+
+/** Preserve error classes and own properties without invoking constructors with different signatures. */
+function copyEmbeddingError(error: unknown, redact: (text: string) => string): Error {
+    if (!(error instanceof Error)) return new Error(redact(String(error)));
+    const copy = error instanceof DOMException ? new DOMException(redact(error.message), error.name) : new Error();
+    Object.setPrototypeOf(copy, Object.getPrototypeOf(error));
+    const properties = Object.getOwnPropertyDescriptors(error);
+    for (const property of Object.values(properties)) {
+        if (typeof property.value === "string") property.value = redact(property.value);
+    }
+    properties.message = {
+        configurable: true,
+        writable: true,
+        ...properties.message,
+        value: redact(error.message),
+    };
+    Object.defineProperties(copy, properties);
+    return copy;
+}
+
+/** A flight holds a single vector, or the vectors of one indivisible ordered contextual group. */
+async function shareEmbeddingElements<T extends string | string[]>(
+    env: EmbeddingEnv,
+    shape: unknown,
+    kind: FlightKind,
+    elements: T[],
+    execute: (inputs: T[], signal: AbortSignal) => Promise<VectorArray[][]>,
+    redact: (text: string) => string = (text) => text,
+): Promise<VectorArray[][]> {
     checkAborted(env);
-    const results = await env.transformers.runEmbedding(inputs, localModels.models[model], env.signal);
+    const registry = env.flights;
+    if (!registry || env.generation !== env.cache.generation() || elements.length === 0) {
+        try {
+            const result = await execute(elements, env.signal);
+            checkAborted(env);
+            return result;
+        } catch (error) {
+            checkAborted(env);
+            throw copyEmbeddingError(error, (text) => env.redact(redact(text)));
+        }
+    }
+
+    const shapeKey = createHash("sha256").update(JSON.stringify(shape)).digest("hex");
+    let batch: EmbeddingBatch | undefined;
+    function createBatch(): EmbeddingBatch {
+        const controller = new AbortController();
+        const created: EmbeddingBatch = {
+            state: "pending",
+            controller,
+            signal: controller.signal,
+            flights: [],
+            onAbort: () => abandon(created, created.signal.reason),
+        };
+        return created;
+    }
+
+    function retire(target: EmbeddingBatch, state: "settled" | "abandoned"): boolean {
+        if (target.state !== "pending") return false;
+        target.state = state;
+        target.signal.removeEventListener("abort", target.onAbort);
+        for (const flight of target.flights) {
+            if (registry!.get(flight.key) === flight) registry!.delete(flight.key);
+        }
+        return true;
+    }
+
+    function abandon(target: EmbeddingBatch, reason: unknown): void {
+        if (!retire(target, "abandoned")) return;
+        for (const flight of target.flights) flight.reject(reason);
+        if (!target.signal.aborted) target.controller.abort(reason);
+    }
+
+    const newElements: T[] = [];
+    const joined = elements.map((element) => {
+        const key = createHash("sha256")
+            .update(JSON.stringify([env.generation, shapeKey, kind, element]))
+            .digest("hex");
+        let flight = registry.get(key);
+        if (flight?.batch.signal.aborted) abandon(flight.batch, flight.batch.signal.reason);
+        if (!flight || flight.batch.state !== "pending") {
+            let resolve!: EmbeddingFlight["resolve"];
+            let reject!: EmbeddingFlight["reject"];
+            const promise = new Promise<VectorArray[]>((yes, no) => {
+                resolve = yes;
+                reject = no;
+            });
+            batch ??= createBatch();
+            flight = { key, batch, generation: env.generation, waiters: 0, promise, resolve, reject };
+            // Abandoned work can reject after every caller has left; always consume that rejection.
+            void flight.promise.catch(() => {});
+            registry.set(key, flight);
+            batch.flights.push(flight);
+            newElements.push(element);
+        }
+        return flight;
+    });
+    const subscriptions = new Set(joined);
+    for (const flight of subscriptions) flight.waiters++;
+
+    return new Promise<VectorArray[][]>((resolve, reject) => {
+        let released = false;
+        const release = () => {
+            if (released) return;
+            released = true;
+            env.signal.removeEventListener("abort", onAbort);
+            const batches = new Set<EmbeddingBatch>();
+            for (const flight of subscriptions) {
+                flight.waiters--;
+                batches.add(flight.batch);
+            }
+            for (const target of batches) {
+                if (target.flights.every((flight) => flight.waiters === 0)) {
+                    // Remove synchronously, before aborting: a new caller must not join cancelled work.
+                    abandon(target, env.signal.reason);
+                }
+            }
+        };
+        const onAbort = () => {
+            release();
+            reject(env.signal.reason ?? new Error("request aborted"));
+        };
+        env.signal.addEventListener("abort", onAbort, { once: true });
+        void Promise.all(joined.map((flight) => flight.promise)).then(
+            (groups) => {
+                if (released) return;
+                if (env.signal.aborted) return onAbort();
+                release();
+                resolve(groups.map((group) => group.map((vector) => vector.slice())));
+            },
+            (error) => {
+                if (released) return;
+                if (env.signal.aborted) return onAbort();
+                release();
+                reject(copyEmbeddingError(error, env.redact));
+            },
+        );
+        if (env.signal.aborted) onAbort();
+        const dispatched = batch;
+        if (!dispatched || dispatched.state !== "pending") return;
+        dispatched.signal.addEventListener("abort", dispatched.onAbort, { once: true });
+        // All creator subscriptions are installed before the provider can synchronously abort or fail.
+        void (async () => {
+            try {
+                const results = await execute(newElements, dispatched.signal);
+                if (dispatched.signal.aborted) return abandon(dispatched, dispatched.signal.reason);
+                // execute validates the entire physical response before any flight can resolve.
+                if (!retire(dispatched, "settled")) return;
+                dispatched.flights.forEach((flight, index) => flight.resolve(results[index]));
+            } catch (error) {
+                if (!retire(dispatched, "settled")) return;
+                const failure = copyEmbeddingError(error, redact);
+                for (const flight of dispatched.flights) flight.reject(failure);
+            }
+        })();
+    });
+}
+
+/** Include credentials actually sent, even an explicit processor key or a credentialed custom URL. */
+function requestRedactor(url: string, authorization?: string): (text: string) => string {
+    const secrets = authorization ? [authorization, authorization.replace(/^Bearer /i, "")] : [];
+    try {
+        const parsed = new URL(url);
+        secrets.push(decodeURIComponent(parsed.username), decodeURIComponent(parsed.password));
+        for (const [name, value] of parsed.searchParams) {
+            if (EMBEDDING_SECRET_QUERY_FIELDS.has(name.toLowerCase())) secrets.push(value);
+        }
+    } catch {
+        // The fetch reports an invalid URL; the redactor still covers its credential-named fields.
+    }
+    return createRedactor(secrets.filter((value) => value.trim() !== "")).text;
+}
+
+/** Provider-specific validation is inside the shared call; callers validate their reassembled list too. */
+async function httpEmbeddingElements<T extends string | string[]>(
+    env: EmbeddingEnv,
+    provider: string,
+    url: string,
+    authorization: string | undefined,
+    body: Record<string, unknown>,
+    inputField: "input" | "inputs",
+    kind: FlightKind,
+    elements: T[],
+    encodeInputs: (inputs: T[]) => string | string[] | string[][],
+    validate: (data: any, inputs: T[]) => VectorArray[][],
+): Promise<VectorArray[][]> {
+    const { [inputField]: _inputs, ...fields } = body;
+    const redact = requestRedactor(url, authorization);
+    return shareEmbeddingElements(
+        env,
+        [provider, url, authorization, fields],
+        kind,
+        elements,
+        async (inputs, signal) => {
+            const response = await postJson({ ...env, signal }, url, {
+                headers: authorization === undefined ? {} : { Authorization: authorization },
+                // Replacing an existing property preserves body field order and scalar inputs.
+                body: { ...body, [inputField]: encodeInputs(inputs) },
+            });
+            if (!response.ok) throw new Error(errorText(response.data));
+            return validate(response.data, inputs);
+        },
+        redact,
+    );
+}
+
+async function textEmbeddingRequest(
+    env: EmbeddingEnv,
+    provider: string,
+    url: string,
+    authorization: string | undefined,
+    body: Record<string, unknown>,
+    input: string | string[],
+    kind: EmbeddingKind,
+): Promise<VectorArray[]> {
+    const elements = typeof input === "string" ? [input] : input;
+    const results = await httpEmbeddingElements(
+        env,
+        provider,
+        url,
+        authorization,
+        body,
+        "input",
+        kind,
+        elements,
+        (inputs) => (typeof input === "string" ? inputs[0] : inputs),
+        (data, inputs) => {
+            if (!data?.data) throw new Error(errorText(data));
+            return checkVectors<VectorArray>(
+                Array.isArray(data?.data) ? data.data.map((item: { embedding: unknown }) => item?.embedding) : null,
+                inputs.length,
+            ).map((vector) => [vector]);
+        },
+    );
+    checkAborted(env);
+    return checkVectors(
+        results.map((group) => group[0]),
+        elements.length,
+    );
+}
+
+async function localEmbeds(
+    env: EmbeddingEnv,
+    model: string,
+    inputs: string[],
+    kind: EmbeddingKind,
+): Promise<Float32Array[]> {
+    checkAborted(env);
+    const results = await env.transformers.runEmbedding(inputs, localModels.models[model], env.signal, kind);
     checkAborted(env);
     return checkVectors<Float32Array>(results, inputs.length);
 }
@@ -346,36 +652,39 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
 
         let groupOffset = 0;
         for (const batch of batches) {
-            const response = await postJson(this.env, VOYAGE_API_URL, {
-                headers: {
-                    Authorization: "Bearer " + apiKey,
+            const results = await httpEmbeddingElements(
+                this.env,
+                "voyage-context",
+                VOYAGE_API_URL,
+                "Bearer " + apiKey,
+                { model: this.modelId, inputs: batch, input_type: "document" },
+                "inputs",
+                "contextual-document",
+                batch,
+                (inputs) => inputs,
+                (data, inputs) => {
+                    if (!data?.data) throw new Error(errorText(data));
+                    if (!Array.isArray(data.data)) {
+                        throw new Error("The embedding provider returned malformed vectors");
+                    }
+                    if (data.data.length !== inputs.length) {
+                        throw new ContextualEmbeddingCountError(inputs.length, data.data.length);
+                    }
+                    return inputs.map((group, i) => {
+                        const vectors = Array.isArray(data.data[i]?.data)
+                            ? data.data[i].data.map((item: { embedding: VectorArray }) => item?.embedding)
+                            : null;
+                        if (Array.isArray(vectors) && vectors.length !== group.length) {
+                            throw new ContextualEmbeddingCountError(group.length, vectors.length);
+                        }
+                        return checkVectors(vectors, group.length);
+                    });
                 },
-                body: {
-                    model: this.modelId,
-                    inputs: batch,
-                    input_type: "document",
-                },
+            );
+            checkAborted(this.env);
+            results.forEach((vectors, i) => {
+                allResults[groupOffset + i] = checkVectors(vectors, batch[i].length);
             });
-
-            if (!response.ok || !response.data.data) {
-                throw new Error(errorText(this.env, response.data));
-            }
-            if (!Array.isArray(response.data.data)) {
-                throw new Error("The embedding provider returned malformed vectors");
-            }
-            if (response.data.data.length !== batch.length) {
-                throw new ContextualEmbeddingCountError(batch.length, response.data.data.length);
-            }
-
-            for (let i = 0; i < batch.length; i++) {
-                const groupEmbeddings: unknown = Array.isArray(response.data.data[i]?.data)
-                    ? response.data.data[i].data.map((item: { embedding: VectorArray }) => item?.embedding)
-                    : null;
-                if (Array.isArray(groupEmbeddings) && groupEmbeddings.length !== batch[i].length) {
-                    throw new ContextualEmbeddingCountError(batch[i].length, groupEmbeddings.length);
-                }
-                allResults[groupOffset + i] = checkVectors(groupEmbeddings, batch[i].length);
-            }
 
             groupOffset += batch.length;
         }
@@ -385,25 +694,29 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
 
     async embedQueries(queries: string[]): Promise<VectorArray[]> {
         const apiKey = this.getApiKey();
-        const response = await postJson(this.env, VOYAGE_API_URL, {
-            headers: {
-                Authorization: "Bearer " + apiKey,
+        const results = await httpEmbeddingElements(
+            this.env,
+            "voyage-context",
+            VOYAGE_API_URL,
+            "Bearer " + apiKey,
+            { inputs: queries.map((text) => [text]), model: this.modelId, input_type: "query" },
+            "inputs",
+            "query",
+            queries,
+            (inputs) => inputs.map((text) => [text]),
+            (data, inputs) => {
+                if (!data?.data) throw new Error(errorText(data));
+                const vectors = Array.isArray(data.data)
+                    ? data.data.map((group: { data: { embedding: VectorArray }[] }) => group?.data?.[0]?.embedding)
+                    : null;
+                return checkVectors<VectorArray>(vectors, inputs.length).map((vector) => [vector]);
             },
-            body: {
-                inputs: queries.map((s) => [s]),
-                model: this.modelId,
-                input_type: "query",
-            },
-        });
-
-        if (!response.ok || !response.data.data) {
-            throw new Error(errorText(this.env, response.data));
-        }
-
-        const embeddings: unknown = Array.isArray(response.data.data)
-            ? response.data.data.map((group: { data: { embedding: VectorArray }[] }) => group?.data?.[0]?.embedding)
-            : null;
-        return checkVectors(embeddings, queries.length);
+        );
+        checkAborted(this.env);
+        return checkVectors(
+            results.map((group) => group[0]),
+            queries.length,
+        );
     }
 
     getCacheKeySuffix(contextTexts?: string[]): string {
@@ -466,62 +779,70 @@ function embeddingSpaceKey(env: EmbeddingEnv, model: HypaModel, customEmbeddingU
 }
 
 /** The custom embedding server's request (`hypaCustomSettings`), shared by both processors. */
-async function customEmbeds(env: EmbeddingEnv, customEmbeddingUrl: string, input: string[] | string) {
+async function customEmbeds(
+    env: EmbeddingEnv,
+    customEmbeddingUrl: string,
+    input: string[] | string,
+    kind: EmbeddingKind,
+): Promise<VectorArray[]> {
     if (!customEmbeddingUrl) {
         throw new Error("Custom model requires a Custom Server URL");
     }
     const settings = env.db.hypaCustomSettings;
-    return await postJson(env, resolveCustomEmbeddingUrl(customEmbeddingUrl), {
-        headers: {
-            ...(settings?.key?.trim() ? { Authorization: "Bearer " + settings.key.trim() } : {}),
-        },
-        body: {
-            input: input,
-            ...(settings?.model?.trim() ? { model: settings.model.trim() } : {}),
-        },
-    });
+    return textEmbeddingRequest(
+        env,
+        "custom",
+        resolveCustomEmbeddingUrl(customEmbeddingUrl),
+        settings?.key?.trim() ? "Bearer " + settings.key.trim() : undefined,
+        { input, ...(settings?.model?.trim() ? { model: settings.model.trim() } : {}) },
+        input,
+        kind,
+    );
 }
 
-/**
- * The OpenAI embedding request: with the processor's own key when it has one, else the stored
- * memory key (the client's `auxFetch` op `openai-embeddings` injects the same one).
- */
-async function openAIEmbeds(env: EmbeddingEnv, model: string, input: string[] | string, ownKey?: string) {
+/** OpenAI uses the processor's own key when present, else the stored memory key. */
+async function openAIEmbeds(
+    env: EmbeddingEnv,
+    model: string,
+    input: string[] | string,
+    kind: EmbeddingKind,
+    ownKey?: string,
+): Promise<VectorArray[]> {
     const key = ownKey?.trim() ? ownKey.trim() : env.supaMemoryKey;
-    return await postJson(env, "https://api.openai.com/v1/embeddings", {
-        headers: { Authorization: "Bearer " + key },
-        body: {
-            input: input,
-            model: openAIModels[model],
-        },
-    });
+    return textEmbeddingRequest(
+        env,
+        "openai",
+        "https://api.openai.com/v1/embeddings",
+        "Bearer " + key,
+        { input, model: openAIModels[model] },
+        input,
+        kind,
+    );
 }
 
 /**
- * The Voyage `/v1/embeddings` request (`voyageEmbeds` of the client's `hypamemory.ts`): `inputType`
- * is `document` for stored texts and `query` for a search, which give different vectors
- * and are cached separately. It sends what it is given and counts no tokens:
- * `HypaProcesser.getEmbeds` (including `embedDocuments`)
- * and `HypaProcessorV2`'s API batches pass at most 50 texts.
+ * Voyage `/v1/embeddings` has different document and query vectors, cached separately. Both
+ * processors send at most 50 texts per call; sharing can only shrink that physical batch.
  */
 async function voyageEmbeds(
     env: EmbeddingEnv,
     model: string,
     input: string[] | string,
-    inputType: "query" | "document",
-): Promise<FetchResult> {
+    inputType: EmbeddingKind,
+): Promise<VectorArray[]> {
     const apiKey = env.db.voyageApiKey?.trim();
     if (!apiKey) {
         throw voyageKeyMissing(model);
     }
-    return await postJson(env, "https://api.voyageai.com/v1/embeddings", {
-        headers: { Authorization: "Bearer " + apiKey },
-        body: {
-            input: input,
-            model: VOYAGE_EMBEDDING_MODELS[model].id,
-            input_type: inputType,
-        },
-    });
+    return textEmbeddingRequest(
+        env,
+        "voyage",
+        "https://api.voyageai.com/v1/embeddings",
+        "Bearer " + apiKey,
+        { input, model: VOYAGE_EMBEDDING_MODELS[model].id, input_type: inputType },
+        input,
+        inputType,
+    );
 }
 
 /**
@@ -580,41 +901,25 @@ export class HypaProcesser {
             }
             const groups = inputs.map((s) => [s]);
             const results = await provider.embedDocumentGroups(groups);
-            return results.map((group) => group[0]);
+            return checkVectors(
+                results.map((group) => group[0]),
+                inputs.length,
+            );
         }
         if (Object.keys(localModels.models).includes(this.model)) {
             const inputs: string[] = Array.isArray(input) ? input : [input];
-            return await localEmbeds(this.env, this.model, inputs);
+            return await localEmbeds(this.env, this.model, inputs, inputType);
         }
-        let gf: FetchResult | null = null;
         if (this.model === "custom") {
-            gf = await customEmbeds(this.env, this.customEmbeddingUrl, input);
+            return customEmbeds(this.env, this.customEmbeddingUrl, input, inputType);
         }
         if (this.model === "ada" || this.model === "openai3small" || this.model === "openai3large") {
-            gf = await openAIEmbeds(this.env, this.model, input, this.oaikey);
+            return openAIEmbeds(this.env, this.model, input, inputType, this.oaikey);
         }
         if (isVoyageEmbeddingModel(this.model)) {
-            gf = await voyageEmbeds(this.env, this.model, input, inputType);
+            return voyageEmbeds(this.env, this.model, input, inputType);
         }
-        if (!gf) {
-            // The client reads `gf.data` of null here (a TypeError); the model has no provider.
-            throw new Error(`Unsupported model: ${this.model}`);
-        }
-        const data = gf.data;
-
-        if (!gf.ok) {
-            throw errorText(this.env, gf.data);
-        }
-
-        const result: unknown[] = [];
-        if (!Array.isArray(data?.data)) {
-            throw new Error("The embedding provider returned malformed vectors");
-        }
-        for (let i = 0; i < data.data.length; i++) {
-            result.push(data.data[i]?.embedding);
-        }
-
-        return checkVectors<number[]>(result, Array.isArray(input) ? input.length : 1);
+        throw new Error(`Unsupported model: ${this.model}`);
     }
 
     /** Loads cached documents into this processor without embedding; returns unique missing texts. */
@@ -929,8 +1234,14 @@ export class HypaProcessorV2<TMetadata> {
             if (groupsToEmbed.length > 0) {
                 const batches = batchContextualGroups(groupsToEmbed);
                 const embeddingTasks = batches.map((batch) => async () => {
-                    const groups = batch.map((group) => group.map((item) => item.content));
-                    const results = await ctxProvider.embedDocumentGroups(groups);
+                    checkAborted(this.env);
+                    // Another job may have warmed these groups while this task waited for its slot.
+                    const cached = batch.map((group) =>
+                        group.map((item) => loadVector(this.env, cacheKeys.get(item.id)!, item.content)?.embedding),
+                    );
+                    const missing = batch.filter((_group, index) => !cached[index].every(Boolean));
+                    const groups = missing.map((group) => group.map((item) => item.content));
+                    const results = groups.length > 0 ? await ctxProvider.embedDocumentGroups(groups) : [];
 
                     // Validate the entire call before saving any of its vectors.
                     if (results.length !== groups.length) {
@@ -942,7 +1253,13 @@ export class HypaProcessorV2<TMetadata> {
                             throw new ContextualEmbeddingCountError(groups[i].length, received);
                         }
                     }
-                    return results;
+                    let index = 0;
+                    return batch.map((group, i) =>
+                        checkVectors<VectorArray>(
+                            cached[i].every(Boolean) ? cached[i] : results[index++],
+                            group.length,
+                        ),
+                    );
                 });
                 const batchResult = await this.executeEmbeddingTasks(embeddingTasks);
                 const errors: Error[] = [];
@@ -1036,13 +1353,23 @@ export class HypaProcessorV2<TMetadata> {
                     this.progressCallback?.(chunks.length - i - 1);
 
                     const chunk = chunks[i];
-                    const embeddings = await this.getLocalEmbeds(contentsOf(chunk));
+                    const embeddings = await this.getLocalEmbeds(contentsOf(chunk), inputType);
                     checkAborted(this.env);
                     storeResults(chunk, embeddings);
                 }
             } else {
                 // API model: Parallel processing
-                const embeddingTasks = chunks.map((chunk) => () => this.getAPIEmbeds(contentsOf(chunk), inputType));
+                const embeddingTasks = chunks.map((chunk) => async () => {
+                    checkAborted(this.env);
+                    const cached = chunk.map((key) => this.env.cache.get(key));
+                    const missing = chunk.filter((_key, index) => !cached[index]);
+                    const embedded = missing.length > 0 ? await this.getAPIEmbeds(contentsOf(missing), inputType) : [];
+                    let index = 0;
+                    return checkVectors<EmbeddingVector>(
+                        cached.map((vector) => vector ?? embedded[index++]),
+                        chunk.length,
+                    );
+                });
                 const batchResult = await this.executeEmbeddingTasks(embeddingTasks);
                 const errors: Error[] = [];
 
@@ -1165,41 +1492,21 @@ export class HypaProcessorV2<TMetadata> {
         return chunks;
     }
 
-    private async getLocalEmbeds(contents: string[]): Promise<EmbeddingVector[]> {
-        return await localEmbeds(this.env, this.options.model, contents);
+    private async getLocalEmbeds(contents: string[], inputType: EmbeddingKind): Promise<EmbeddingVector[]> {
+        return await localEmbeds(this.env, this.options.model, contents, inputType);
     }
 
-    private async getAPIEmbeds(contents: string[], inputType: "query" | "document"): Promise<EmbeddingVector[]> {
-        let response: FetchResult;
-
+    private async getAPIEmbeds(contents: string[], inputType: EmbeddingKind): Promise<EmbeddingVector[]> {
         if (this.options.model === "custom") {
-            response = await customEmbeds(this.env, this.options.customEmbeddingUrl, contents);
+            return customEmbeds(this.env, this.options.customEmbeddingUrl, contents, inputType);
         } else if (["ada", "openai3small", "openai3large"].includes(this.options.model)) {
-            response = await openAIEmbeds(this.env, this.options.model, contents, this.options.oaiKey);
+            return openAIEmbeds(this.env, this.options.model, contents, inputType, this.options.oaiKey);
         } else if (isVoyageEmbeddingModel(this.options.model)) {
-            response = await voyageEmbeds(this.env, this.options.model, contents, inputType);
+            return voyageEmbeds(this.env, this.options.model, contents, inputType);
         } else if (isContextModel(this.options.model)) {
             const provider = getContextProvider(this.env, this.options.model)!;
-            return await provider.embedQueries(contents);
-        } else {
-            throw new Error(`Unsupported model: ${this.options.model}`);
+            return provider.embedQueries(contents);
         }
-
-        if (!response.ok || !response.data.data) {
-            throw new Error(errorText(this.env, response.data));
-        }
-        if (!Array.isArray(response.data.data)) {
-            throw new Error("The embedding provider returned malformed vectors");
-        }
-
-        const embeddings: EmbeddingVector[] = response.data.data.map((item: { embedding: EmbeddingVector }) => {
-            if (!item?.embedding) {
-                throw new Error("No embeddings found in the response.");
-            }
-
-            return item.embedding;
-        });
-
-        return checkVectors(embeddings, contents.length);
+        throw new Error(`Unsupported model: ${this.options.model}`);
     }
 }

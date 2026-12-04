@@ -3,11 +3,12 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { TaskCanceledError, TaskRateLimiter } from "../../../shared/taskRateLimiter.ts";
 import { createVectorCache, type VectorCache } from "../data/vectorCache.ts";
 import {
     contextHash,
+    ContextualEmbeddingCountError,
     createEmbeddings,
     type EmbeddingEnv,
     getContextProvider,
@@ -36,7 +37,7 @@ const endpointV2 = (pathname: string) =>
 // before a cache write, a write of an earlier cache generation dropped, the rate limiter's waiting
 // tasks ended by an abort; `postJson`'s two JSON contracts; `carries`.
 
-type Call = { url: string; headers: Record<string, string>; body: any };
+type Call = { url: string; headers: Record<string, string>; body: any; signal?: AbortSignal | null };
 
 const CUSTOM_KEY = 'cust"key&x=1 y';
 const VOYAGE_KEY = "voy-key";
@@ -60,6 +61,7 @@ function fakeFetch(options: {
             url: String(input),
             headers: (init?.headers as Record<string, string>) ?? {},
             body: init?.body ? JSON.parse(String(init.body)) : null,
+            signal: init?.signal,
         };
         options.calls.push(call);
         if (options.reject) {
@@ -801,6 +803,18 @@ describe("what a provider answers", () => {
     });
 
     it("leaves the keys out of an error text: plain, JSON-escaped, and URL-encoded; a whitespace-only key is not one", async () => {
+        for (const hypaModel of ["custom", "openai3small", "voyage4"] as const) {
+            const body = { error: { message: `model not found: ${CUSTOM_KEY}` } };
+            const missingData = env({
+                db: { hypaModel },
+                fetch: fakeFetch({ calls: [], answer: () => ({ status: 200, body }) }),
+            });
+            const message = JSON.stringify({ error: { message: "model not found: [redacted]" } });
+            await expect(new HypaProcesser(missingData).getEmbeds("t")).rejects.toMatchObject({ message });
+            await expect(new HypaProcessorV2(missingData).addTexts([{ id: "t", content: "t" }])).rejects.toMatchObject({
+                message,
+            });
+        }
         const echo = (key: string) =>
             `bad key ${key} / ${JSON.stringify(key).slice(1, -1)} / ${encodeURIComponent(key)} / unrelated text`;
         const custom = env({
@@ -1525,4 +1539,408 @@ describe("HypaProcessorV2", () => {
         expect(calls).toHaveLength(1);
         expect(shared.stats().rows).toBe(0);
     });
+});
+
+describe("service-wide cold embedding flights", () => {
+    function deferred<T>() {
+        let resolve!: (value: T) => void;
+        let reject!: (reason: unknown) => void;
+        const promise = new Promise<T>((yes, no) => {
+            resolve = yes;
+            reject = no;
+        });
+        return { promise, resolve, reject };
+    }
+
+    const cleanup: (() => Promise<void>)[] = [];
+    let timeout: MockInstance<typeof AbortSignal.timeout>;
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        // Native AbortSignal deadlines do not use Vitest's clock. Tests trigger this boundary explicitly.
+        timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(new AbortController().signal);
+    });
+    afterEach(async () => {
+        for (const finish of cleanup.splice(0)) await finish();
+        timeout.mockRestore();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+    });
+
+    function flights(transformers = fakeTransformers()) {
+        const shared = cache();
+        const calls: Call[] = [];
+        type Answer = { status?: number; body: unknown };
+        const answers: ReturnType<typeof deferred<Answer>>[] = [];
+        const pending: Promise<unknown>[] = [];
+        const service = createEmbeddings({
+            cache: shared,
+            transformers,
+            fetchImpl: fakeFetch({
+                calls,
+                answer: (call) => {
+                    const answer = deferred<Answer>();
+                    answers.push(answer);
+                    call.signal!.addEventListener("abort", () => answer.reject(call.signal!.reason), { once: true });
+                    return answer.promise;
+                },
+            }),
+        });
+        const job = (options: Partial<Parameters<typeof service.forJob>[0]> = {}) =>
+            service.forJob({
+                db: { hypaModel: "openai3small", voyageApiKey: VOYAGE_KEY } as EmbeddingEnv["db"],
+                supaMemoryKey: MEMORY_KEY,
+                signal: new AbortController().signal,
+                ...options,
+            });
+        const run = <T>(promise: Promise<T>) => {
+            pending.push(promise);
+            void promise.catch(() => {});
+            return promise;
+        };
+        const reply = (index: number, answer = defaultAnswer(calls[index])) => answers[index].resolve(answer);
+        cleanup.push(async () => {
+            // Also release later batches if an assertion failed while the first one was held.
+            for (let index = 0; index < answers.length; index++) {
+                reply(index);
+                await vi.advanceTimersByTimeAsync(0);
+            }
+            await Promise.allSettled(pending);
+        });
+        return { shared, calls, answers, job, run, reply };
+    }
+
+    it("shares each cold batch across eight callers and a warmer, with independent vectors", async () => {
+        const h = flights();
+        const texts = Array.from({ length: 51 }, (_, i) => `shared ${i}`);
+        const direct = Array.from({ length: 4 }, () => new HypaProcesser(h.job()));
+        const retrievals = Array.from({ length: 2 }, () => new HypaProcesser(h.job()));
+        const v2 = Array.from({ length: 2 }, () => new HypaProcessorV2(h.job()));
+        const warmer = new HypaProcesser(h.job());
+        const results = direct.map((p) => h.run(p.getEmbeds(texts, "document")));
+        const work = [
+            ...results,
+            ...retrievals.map((p) => h.run(p.addText(texts))),
+            ...v2.map((p) => h.run(p.addTexts(texts.map((content) => ({ id: content, content }))))),
+            h.run(warmer.addText(texts)),
+        ];
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.calls.map(({ body }) => body.input)).toEqual([texts.slice(0, 50), texts.slice(50)]);
+        h.reply(0);
+        await vi.advanceTimersByTimeAsync(0);
+        h.reply(1);
+        await Promise.all(work);
+        expect(h.calls).toHaveLength(2);
+        for (const result of await Promise.all(results)) expect(result).toEqual(texts.map(vector));
+        for (const p of [...retrievals, warmer]) expect(p.vectors.map((v) => v.embedding)).toEqual(texts.map(vector));
+        for (const p of v2) expect([...p.vectors.values()].map((v) => v.embedding)).toEqual(texts.map(vector));
+        const [first, second] = await Promise.all(results);
+        first[0][0] = -999;
+        expect(second[0]).toEqual(vector(texts[0]));
+        expect(warmer.vectors[0].embedding).toEqual(vector(texts[0]));
+        expect(h.shared.stats().rows).toBe(51);
+        await new HypaProcesser(h.job()).addText(texts);
+        expect(h.calls).toHaveLength(2);
+    });
+
+    it("sends only new overlapping elements and rejects one aborted waiter while the others finish", async () => {
+        const h = flights();
+        const controller = new AbortController();
+        const issuer = h.run(new HypaProcesser(h.job({ signal: controller.signal })).getEmbeds(["a", "b"]));
+        const overlap = h.run(new HypaProcesser(h.job()).getCachedQueries(["b", "c"]));
+        const survivor = h.run(new HypaProcesser(h.job()).getCachedQueries(["a"]));
+        expect(h.calls.map(({ body }) => body.input)).toEqual([["a", "b"], ["c"]]);
+        const rejected = vi.fn();
+        void issuer.catch(rejected);
+        const reason = new Error("only the issuing job stopped");
+        controller.abort(reason);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(rejected).toHaveBeenCalledExactlyOnceWith(reason);
+        expect(h.calls.map(({ signal }) => signal!.aborted)).toEqual([false, false]);
+        h.reply(1);
+        h.reply(0);
+        expect(await overlap).toEqual([vector("b"), vector("c")]);
+        expect(await survivor).toEqual([vector("a")]);
+    });
+
+    it("cancels a physical batch only after all of its logical flights lose their waiters", async () => {
+        const h = flights();
+        const controllers = Array.from({ length: 3 }, () => new AbortController());
+        const reasons = controllers.map((_, i) => new Error(`job ${i} stopped`));
+        const rejected = controllers.map(() => vi.fn());
+        const work = [["a", "b"], ["b", "c"], ["a"]].map((texts, i) => {
+            const promise = h.run(new HypaProcesser(h.job({ signal: controllers[i].signal })).getEmbeds(texts));
+            void promise.catch(rejected[i]);
+            return promise;
+        });
+        expect(h.calls.map(({ body }) => body.input)).toEqual([["a", "b"], ["c"]]);
+        controllers[0].abort(reasons[0]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(rejected[0]).toHaveBeenCalledExactlyOnceWith(reasons[0]);
+        expect(h.calls.map(({ signal }) => signal!.aborted)).toEqual([false, false]);
+        controllers[1].abort(reasons[1]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(rejected[1]).toHaveBeenCalledExactlyOnceWith(reasons[1]);
+        // The [c] batch is abandoned, but [a,b] still has the third job waiting for a.
+        expect(h.calls.map(({ signal }) => signal!.aborted)).toEqual([false, true]);
+        controllers[2].abort(reasons[2]);
+        await Promise.allSettled(work);
+        expect(rejected[2]).toHaveBeenCalledExactlyOnceWith(reasons[2]);
+        expect(h.calls.map(({ signal }) => signal!.aborted)).toEqual([true, true]);
+        const retry = h.run(new HypaProcesser(h.job()).getEmbeds(["a", "b"]));
+        expect(h.calls).toHaveLength(3);
+        h.reply(2);
+        expect(await retry).toEqual([vector("a"), vector("b")]);
+    });
+
+    it("separates query, document and ordered contextual groups even when texts or HTTP bodies match", async () => {
+        const h = flights();
+        const query = h.run(new HypaProcesser(h.job()).getEmbeds(["a", "b"], "query"));
+        const document = h.run(new HypaProcesser(h.job()).getEmbeds(["a", "b"], "document"));
+        const queryJoiner = h.run(new HypaProcesser(h.job()).getCachedQueries(["a", "b"]));
+        expect(h.calls.map(({ body }) => body)).toEqual([
+            { input: ["a", "b"], model: "text-embedding-3-small" },
+            { input: ["a", "b"], model: "text-embedding-3-small" },
+        ]);
+        const provider = () => getContextProvider(h.job(), "voyageContext3")!;
+        const group = h.run(provider().embedDocumentGroups([["a", "b"]]));
+        const groupJoiner = h.run(provider().embedDocumentGroups([["a", "b"], ["b", "a"], ["a"]]));
+        const contextualQuery = h.run(provider().embedQueries(["a"]));
+        const contextualQueryJoiner = h.run(provider().embedQueries(["a"]));
+        expect(h.calls.slice(2).map(({ body }) => body)).toEqual([
+            { model: "voyage-context-3", inputs: [["a", "b"]], input_type: "document" },
+            { model: "voyage-context-3", inputs: [["b", "a"], ["a"]], input_type: "document" },
+            { model: "voyage-context-3", inputs: [["a"]], input_type: "query" },
+        ]);
+        // Distinct answers make accidentally using another kind's flight observable.
+        h.reply(0, { body: { data: [{ embedding: [1, 0] }, { embedding: [2, 0] }] } });
+        h.reply(1, { body: { data: [{ embedding: [0, 1] }, { embedding: [0, 2] }] } });
+        h.reply(2, { body: { data: [{ data: [{ embedding: [3, 1] }, { embedding: [3, 2] }] }] } });
+        h.reply(3, {
+            body: {
+                data: [{ data: [{ embedding: [4, 1] }, { embedding: [4, 2] }] }, { data: [{ embedding: [5, 1] }] }],
+            },
+        });
+        h.reply(4, { body: { data: [{ data: [{ embedding: [6, 1] }] }] } });
+        expect(await query).toEqual([
+            [1, 0],
+            [2, 0],
+        ]);
+        expect(await queryJoiner).toEqual([
+            [1, 0],
+            [2, 0],
+        ]);
+        expect(await document).toEqual([
+            [0, 1],
+            [0, 2],
+        ]);
+        expect(await group).toEqual([
+            [
+                [3, 1],
+                [3, 2],
+            ],
+        ]);
+        expect(await groupJoiner).toEqual([
+            [
+                [3, 1],
+                [3, 2],
+            ],
+            [
+                [4, 1],
+                [4, 2],
+            ],
+            [[5, 1]],
+        ]);
+        expect(await contextualQuery).toEqual([[6, 1]]);
+        expect(await contextualQueryJoiner).toEqual([[6, 1]]);
+    });
+
+    it("shares only requests with compatible credentials, model and endpoint", async () => {
+        const h = flights();
+        const job = (key: string, model: string, url: string) =>
+            h.job({
+                db: {
+                    hypaModel: "custom",
+                    hypaCustomSettings: { key, model, url },
+                } as EmbeddingEnv["db"],
+            });
+        const configurations = [
+            ["key-one", "model-one", "http://embed.test/first"],
+            ["key-two", "model-one", "http://embed.test/first"],
+            ["key-one", "model-two", "http://embed.test/first"],
+            ["key-one", "model-one", "http://embed.test/second"],
+        ] as const;
+        const work = configurations.flatMap(([key, model, url]) =>
+            Array.from({ length: 2 }, () => h.run(new HypaProcesser(job(key, model, url)).getEmbeds(["same text"]))),
+        );
+        expect(h.calls.map(({ url, headers, body }) => [headers.Authorization, body.model, url])).toEqual([
+            ["Bearer key-one", "model-one", "http://embed.test/first/embeddings"],
+            ["Bearer key-two", "model-one", "http://embed.test/first/embeddings"],
+            ["Bearer key-one", "model-two", "http://embed.test/first/embeddings"],
+            ["Bearer key-one", "model-one", "http://embed.test/second/embeddings"],
+        ]);
+        h.calls.forEach((_, i) => h.reply(i, { body: { data: [{ embedding: [i + 1] }] } }));
+        expect(await Promise.all(work)).toEqual([[[1]], [[1]], [[2]], [[2]], [[3]], [[3]], [[4]], [[4]]]);
+    });
+
+    it("bypasses sharing for stale-generation envs and drops their late cache writes", async () => {
+        const h = flights();
+        const stale = h.job();
+        const old = h.run(new HypaProcesser(stale).addText(["same"]));
+        h.shared.clear();
+        const staleJoiner = h.run(new HypaProcesser(stale).addText(["same"]));
+        const current = h.run(new HypaProcesser(h.job()).addText(["same"]));
+        const staleAgain = h.run(new HypaProcesser(stale).addText(["same"]));
+        const currentJoiner = h.run(new HypaProcesser(h.job()).addText(["same"]));
+        expect(h.calls.map(({ body }) => body.input)).toEqual([["same"], ["same"], ["same"], ["same"]]);
+        h.reply(2, { body: { data: [{ embedding: [2] }] } });
+        await Promise.all([current, currentJoiner]);
+        for (const index of [0, 1, 3]) h.reply(index, { body: { data: [{ embedding: [1] }] } });
+        await Promise.all([old, staleJoiner, staleAgain]);
+        const warm = new HypaProcesser(h.job());
+        await warm.addText(["same"]);
+        expect(warm.vectors[0].embedding).toEqual([2]);
+        expect(h.shared.stats().rows).toBe(1);
+        expect(h.calls).toHaveLength(4);
+    });
+
+    it("copies shared failures with each waiter's redaction and preserves contextual error classes", async () => {
+        const h = flights();
+        const firstEnv = h.job({ supaMemoryKey: "first-private" });
+        const secondEnv = h.job({ supaMemoryKey: "second-private" });
+        const processors = [firstEnv, secondEnv].map((e) => {
+            const p = new HypaProcesser(e);
+            p.oaikey = "sent-credential";
+            return p;
+        });
+        const errors = processors.map((p) => h.run(p.getEmbeds(["same"]).catch((error: Error) => error)));
+        expect(h.calls).toHaveLength(1);
+        h.answers[0].resolve({ status: 503, body: { error: "sent-credential first-private second-private" } });
+        const [first, second] = await Promise.all(errors);
+        expect(first).toBeInstanceOf(Error);
+        expect(second).toBeInstanceOf(Error);
+        expect(first).not.toBe(second);
+        expect((first as Error).message).toBe('{"error":"[redacted] [redacted] second-private"}');
+        expect((second as Error).message).toBe('{"error":"[redacted] first-private [redacted]"}');
+        (first as Error).message = "changed by first waiter";
+        expect((second as Error).message).toBe('{"error":"[redacted] first-private [redacted]"}');
+
+        const counts = [firstEnv, secondEnv].map((e) =>
+            h.run(
+                getContextProvider(e, "voyageContext3")!
+                    .embedDocumentGroups([["a", "b"]])
+                    .catch((error: Error) => error),
+            ),
+        );
+        expect(h.calls).toHaveLength(2);
+        h.reply(1, { body: { data: [{ data: [{ embedding: [1] }] }] } });
+        const countErrors = await Promise.all(counts);
+        for (const error of countErrors) {
+            expect(error).toBeInstanceOf(ContextualEmbeddingCountError);
+            expect((error as Error).message).toBe("Contextual embedding count mismatch: expected 2, received 1");
+        }
+        expect(countErrors[0]).not.toBe(countErrors[1]);
+    });
+
+    it("reports a shared provider timeout as ordinary independent errors without aborting jobs", async () => {
+        const deadline = new AbortController();
+        timeout.mockReturnValue(deadline.signal);
+        const h = flights();
+        const envs = [h.job(), h.job()];
+        const work = envs.map((e) => h.run(new HypaProcesser(e).getEmbeds(["same"]).catch((error: Error) => error)));
+        expect(h.calls).toHaveLength(1);
+        const reason = new DOMException("provider deadline reached", "TimeoutError");
+        deadline.abort(reason);
+        const errors = await Promise.all(work);
+        for (const error of errors) {
+            expect(error).toBeInstanceOf(Error);
+            expect((error as Error).name).toBe("Error");
+            expect((error as Error).message).toContain("provider deadline reached");
+            expect(error).not.toBe(reason);
+        }
+        expect(errors[0]).not.toBe(errors[1]);
+        expect(envs.map((e) => e.signal.aborted)).toEqual([false, false]);
+    });
+
+    it("shares local inference below each job wrapper and copies typed vectors and error classes", async () => {
+        const answer = deferred<Float32Array[]>();
+        const failure = deferred<Float32Array[]>();
+        cleanup.push(async () => {
+            answer.resolve([new Float32Array([1, 2])]);
+            failure.resolve([new Float32Array([1, 2])]);
+        });
+        const runEmbedding = vi.fn<TransformersService["runEmbedding"]>().mockReturnValue(answer.promise);
+        const h = flights({ ...fakeTransformers(), runEmbedding });
+        const envs = [h.job(), h.job()];
+        const wrappers = envs.map((e) => {
+            const original = e.transformers.runEmbedding;
+            e.transformers = {
+                ...e.transformers,
+                runEmbedding: vi.fn((...args: Parameters<typeof original>) => original(...args)),
+            };
+            return e.transformers.runEmbedding;
+        });
+        const work = envs.map((e) => h.run(new HypaProcesser(e, "MiniLM").getEmbeds(["same"])));
+        expect(wrappers.map((wrapper) => vi.mocked(wrapper).mock.calls.length)).toEqual([1, 1]);
+        expect(runEmbedding).toHaveBeenCalledTimes(1);
+        expect(runEmbedding.mock.calls[0][2]).not.toBe(envs[0].signal);
+        answer.resolve([new Float32Array([1, 2])]);
+        const [first, second] = await Promise.all(work);
+        expect(first[0]).toBeInstanceOf(Float32Array);
+        expect(second[0]).toBeInstanceOf(Float32Array);
+        first[0][0] = 99;
+        expect(second[0]).toEqual(new Float32Array([1, 2]));
+
+        runEmbedding.mockReturnValue(failure.promise);
+        const errors = envs.map((e) =>
+            h.run(new HypaProcesser(e, "MiniLM").getEmbeds(["same"]).catch((error: Error) => error)),
+        );
+        expect(runEmbedding).toHaveBeenCalledTimes(2);
+        expect(wrappers.map((wrapper) => vi.mocked(wrapper).mock.calls.length)).toEqual([2, 2]);
+        const reason = new TypeError(`worker refused ${MEMORY_KEY}`);
+        failure.reject(reason);
+        const copies = await Promise.all(errors);
+        for (const error of copies) {
+            expect(error).toBeInstanceOf(TypeError);
+            expect((error as Error).message).toBe("worker refused [redacted]");
+            expect(error).not.toBe(reason);
+        }
+        expect(copies[0]).not.toBe(copies[1]);
+    });
+
+    it.each(["openai3small", "voyageContext3"] as const)(
+        "rechecks queued %s tasks after another job warms part of their batch",
+        async (model) => {
+            const h = flights();
+            const limiter = new TaskRateLimiter({ tasksPerMinute: 1, maxConcurrentTasks: 1 });
+            await limiter.executeTask(async () => undefined); // Spend the current minute's quota.
+            const options = { db: { hypaModel: model, voyageApiKey: VOYAGE_KEY } as EmbeddingEnv["db"] };
+            const queued = new HypaProcessorV2(h.job(options), { rateLimiter: limiter });
+            const warmer = new HypaProcessorV2(h.job(options));
+            const group = { group: "warm together" };
+            const items = [
+                { id: "a", content: "a", metadata: group },
+                { id: "b", content: "b", metadata: group },
+                { id: "c", content: "c", metadata: { group: "still cold" } },
+            ];
+            const pending = h.run(queued.addTexts(items));
+            expect(limiter.queuedTaskCount).toBe(1);
+            expect(h.calls).toHaveLength(0);
+            const warming = h.run(warmer.addTexts(items.slice(0, 2)));
+            h.reply(0);
+            await warming;
+            // The warmer has finished: an in-flight join cannot hide a missing cache re-read.
+            await vi.advanceTimersByTimeAsync(60_100);
+            expect(h.calls).toHaveLength(2);
+            expect(h.calls[1].body).toEqual(
+                model === "voyageContext3"
+                    ? { model: "voyage-context-3", inputs: [["c"]], input_type: "document" }
+                    : { model: "text-embedding-3-small", input: ["c"] },
+            );
+            h.reply(1);
+            await pending;
+            expect([...queued.vectors.values()].map(({ content, embedding }) => ({ content, embedding }))).toEqual(
+                items.map(({ content }) => ({ content, embedding: vector(content) })),
+            );
+        },
+    );
 });

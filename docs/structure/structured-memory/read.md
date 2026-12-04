@@ -464,7 +464,9 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
   `server/src/data/memoryStore.ts` reads the newest report with an items list, including an empty list.
 - Cold records can lose semantic matches for a send. `sendEmbeddings` shares the foreground `recordTexts` allowance
   across selection passes in a job. Deferred texts request silent warming through the task service, including when no
-  writer window or ceiling is available.
+  writer window or ceiling is available. A retrieval and a warmer embedding the same texts at the same time share one
+  provider call through the [embedding flights](../memory.md#embedding-flights); query vectors never share with
+  documents.
 - `readMemoryRecords` parses every live page whole each time it reads the records, including history that prompt
   selection never uses. The store has no page projection for the prompt.
 - Writer cast and read path share `pageNamedInTexts` (`pages.ts`): CBS comments removed, then `namesKey` boundaries,

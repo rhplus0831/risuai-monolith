@@ -164,7 +164,8 @@ again.
 Analysis admission uses fresh records and supplies the event for [page updates](page-updates.md#deferring-page-updates).
 `createStructuredWriter` owns closing retries, including stable page IDs and re-admission without another model call. A
 recorded commit warms the same event and section texts retrieval embeds for [enabled lanes](read.md#the-read-path).
-Rebuild and backfill windows warm only the event, not section texts.
+Rebuild and backfill windows warm only the event, not section texts. Warming that overlaps a retrieval or the detached
+warmer on the same texts joins their in-flight provider call ([embedding flights](../memory.md#embedding-flights)).
 
 A settling write passes `pruneRunPrompts` from `commitWindow` to the store. `keptPromptRunIds` in
 `server/src/data/memoryStore.ts` retains `input` and `patchInput` on pending writer runs and the newest failed or

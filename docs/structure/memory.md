@@ -48,7 +48,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 - `src/ts/process/transformers.ts`: the tab's Transformers.js wrappers (`runEmbedding`, `runSummarizer`,
   `runImageEmbedding`, `runVITS`, `runTransformers`).
 - `server/src/prompt/embeddings.ts`: the server's embedding port on a per-run `EmbeddingEnv`; its header owns cache,
-  provider, and redaction differences from the tab.
+  provider, and redaction differences from the tab, and the in-flight registry (`shareEmbeddingElements`) that every env
+  of one `createEmbeddings` service shares ([Embedding flights](#embedding-flights)).
 - `server/src/data/vectorCache.ts`: the server's shared, rebuildable SQLite vector cache (`createVectorCache`).
 - `server/src/prompt/{transformers,transformersWorker}.ts`: server-side local models in one child process; their headers
   define queue, loading, and memory limits. The worker's `none` network mode preserves cache reads and restricts fetches
@@ -311,6 +312,20 @@ lookahead starts at stored coverage and does not defer summaries.
   `?model=` never share vectors. Userinfo, the fragment and credential-named query entries never enter it. Vectors
   cached under the former `endpoint-v1` keys are embedded again once.
 
+### Embedding flights
+
+- Concurrent cold embedding work shares upstream calls across jobs, warmers and the writer. One registry per
+  `createEmbeddings` service keys in-flight elements by cache generation, a digest of the request without its inputs
+  (URL, sent credential, model, `input_type`), logical kind (query, document, contextual group) and element (a text, or
+  a whole ordered group). A caller sends only the elements no live flight holds. Query and document flights never share,
+  even where the request body is the same.
+- Each physical batch owns its `AbortController`: a job abort rejects only that job's wait, and the batch is aborted
+  once no flight in it has a waiter. A provider timeout stays an ordinary provider failure. Each waiter gets its own
+  vector copies and its own error object (class kept, redacted with the request's credentials and the waiter's keys).
+- An env whose generation is not the cache's current one neither joins nor publishes flights. Cache writes stay with
+  each waiter under its own generation; the registry keeps no completed result. Local models share below each job's env
+  wrappers, so a job's own `runEmbedding` wrapper (local-model refusals, timing) still sees its call.
+
 ### The memory toggle count
 
 - Turning a chat's memory on through `setChatMemoryEnabled` or the trim answer removes its `memoryTrimAck` in the same
@@ -439,6 +454,11 @@ lookahead starts at stored coverage and does not defer summaries.
   idle refresh). Decision: owner, 2026-11-10 (known-issues review).
 - Experimental's rate limiter is per execution: no provider-wide allowance across runs or chats. Decision: owner,
   2026-11-10 (known-issues review).
+- [Embedding flights](#embedding-flights) share per text, which assumes a text's vector does not depend on the other
+  texts of its request (the per-text vector cache assumes the same). Overlapping but unequal concurrent requests are not
+  merged into one call: each sends the texts no live flight holds. A job that joins another job's HTTP call waits
+  without its own timing wrapper measuring an embedding fetch. Decision: owner, 2026-12-03 (runtime seam remediation
+  plan, Q3).
 - No API embedding batch (`HypaProcesser.getEmbeds`, `HypaProcessorV2`) counts tokens before sending, so long inputs can
   exceed provider limits; contextual batches likewise count inputs and chunks, not tokens. Decision: owner, 2026-11-10
   (known-issues review): the provider reports the overflow.

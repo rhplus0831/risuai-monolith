@@ -244,7 +244,8 @@ describe("meteredDeps", () => {
         body.enqueue(new TextEncoder().encode(' \r\n{"error":'));
         advance(10);
         const embedding = new HypaProcesser(env).getCachedQueries("the gate");
-        expect(runEmbedding).toHaveBeenCalledWith(["the gate"], "Xenova/all-MiniLM-L6-v2", env.signal);
+        // The worker call carries its shared batch's own signal, not the job's.
+        expect(runEmbedding).toHaveBeenCalledWith(["the gate"], "Xenova/all-MiniLM-L6-v2", expect.any(AbortSignal));
         advance(25);
         body.enqueue(new TextEncoder().encode('"다시 🧭", "n":1}\n '));
         body.close();
