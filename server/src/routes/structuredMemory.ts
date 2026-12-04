@@ -70,6 +70,7 @@ import {
     type StructuredMemoryRestoreAnswer,
     type StructuredMemoryRevertAnswer,
     type StructuredMemoryRevisionsAnswer,
+    type StructuredMemoryRunDetail,
     type StructuredMemoryRunsRound,
     type StructuredMemoryStoryEvent,
     type StructuredMemoryStoryRound,
@@ -175,6 +176,7 @@ const MAX_REVISIONS_BODY_BYTES = 256 * 1024;
 
 const REFUSAL_TEXT = {
     chatGone: "Chat not found",
+    changed: "The chat's memory changed",
     recordGone: "Record not found",
     fenced: "Something is writing this chat's memory",
     tooLarge: "The chat's memory is too large to project",
@@ -676,6 +678,7 @@ type RoundRead = {
     characterId: string;
     chatId: string;
     revision: string;
+    logGeneration: number;
     cursor: number;
     read: <K extends StructuredMemoryRecordKind>(kind: K, id: string) => StructuredMemoryRecordOf[K];
 };
@@ -737,12 +740,13 @@ type RoundRead = {
  *   at most MEMORY_FIND_HITS_MAX hits; a round ends after the row that reaches that cap, with next at
  *   the following row (null at the end), so an answer has fewer than twice the cap. Stored bytes,
  *   cursor, revision, and refusals work as in the package round; keep the same query on every round.
- * - `GET /api/memory/structured/:characterId/:chatId/runs?cursor=N&revision=R`: one round of the chat's
+ * - `GET /api/memory/structured/:characterId/:chatId/runs?cursor=N&revision=R&logGeneration=G`: one round of the chat's
  *   runs, newest first, answered `StructuredMemoryRunsRound`, each without `input` and
  *   `settingsFingerprint`. A round also stops at `MEMORY_RUNS_ROUND_ROWS` runs. Cursor 0 starts at the
  *   newest run; otherwise it is the inclusive starting `seq`, descending. `next` is the first unserved
  *   older seq, or null when done. `total` counts all the chat's runs. Only this kind's metadata is read,
  *   stopping in SQL at the row or byte budget. Bytes, `revision`, and refusals work as in the package round.
+ *   Both list views and `GET .../runs/:runId` return `logGeneration` and refuse a stale supplied generation with 409.
  * - `GET /api/memory/structured/:characterId/:chatId/threads?cursor=N&revision=R`: one round of the chat's
  *   threads, in ascending storage order, whole as stored, answered `StructuredMemoryThreadsRound`: what
  *   a chat file takes beside the package rounds. Cursor is the inclusive starting `seq` (0 starts the
@@ -1128,7 +1132,7 @@ export function registerStructuredMemoryRoutes(
      * Answers one round of a budgeted read: the checks every such route shares, then `answer`, in one
      * synchronous step.
      */
-    const answerRound = async (c: Context<AppEnv>, answer: (round: RoundRead) => object) => {
+    const answerRound = async (c: Context<AppEnv>, answer: (round: RoundRead) => object, { runs = false } = {}) => {
         const characterId = c.req.param("characterId");
         const chatId = c.req.param("chatId");
         if (!isValidResourceId(characterId) || !isValidResourceId(chatId)) {
@@ -1137,6 +1141,11 @@ export function registerStructuredMemoryRoutes(
         const cursor = parseCursor(c.req.query("cursor"));
         if (cursor === null) {
             return c.json({ error: "cursor must be a non-negative integer" }, 400);
+        }
+        const generations = runs ? c.req.queries("logGeneration") : undefined;
+        const requestedGeneration = generations && parseCursor(generations.length === 1 ? generations[0] : "");
+        if (requestedGeneration === null) {
+            return c.json({ error: "logGeneration must be a non-negative safe integer" }, 400);
         }
         const revision = c.req.query("revision");
         if (c.req.header(RESOURCE_EPOCH_HEADER) !== store.epoch()) {
@@ -1147,11 +1156,15 @@ export function registerStructuredMemoryRoutes(
             if (currentRevision === null) {
                 return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
             }
+            const logGeneration = runs ? (store.memory.countKind(characterId, chatId, "evictedRuns") ?? 0) : 0;
+            if (requestedGeneration !== undefined && requestedGeneration !== logGeneration) {
+                return c.json({ error: REFUSAL_TEXT.changed, reason: "changed" }, 409);
+            }
             if (revision !== undefined && revision !== currentRevision) {
-                return c.json({ error: "The chat's memory changed", revision: currentRevision }, 409);
+                return c.json({ error: REFUSAL_TEXT.changed, revision: currentRevision }, 409);
             }
             const read: RoundRead["read"] = (kind, id) => listedRecord(characterId, chatId, kind, id);
-            const value = answer({ characterId, chatId, revision: currentRevision, cursor, read });
+            const value = answer({ characterId, chatId, revision: currentRevision, logGeneration, cursor, read });
             return value instanceof Response ? value : compressedJson(c, value);
         } catch (error) {
             return storeErrorResponse(c, error);
@@ -1361,37 +1374,46 @@ export function registerStructuredMemoryRoutes(
         if (view && (view.length !== 1 || view[0] !== "summary")) {
             return c.json({ error: "Unknown runs view" }, 400);
         }
-        return answerRound(c, ({ characterId, chatId, revision, cursor, read }) => {
-            const { rows, next } = store.memory.readKindPage(characterId, chatId, "runs", {
-                cursor,
-                direction: "desc",
-                byteBudget: packageRoundBytes,
-                rowCap: MEMORY_RUNS_ROUND_ROWS,
-            })!;
-            const response = {
-                revision,
-                total: store.memory.countKind(characterId, chatId, "runs")!,
-                ...(cursor === 0 ? { summary: store.memory.summarizeRuns(characterId, chatId)! } : {}),
-                next,
-            };
-            return view
-                ? { ...response, runs: rows.map(({ id }) => summarizeLogRun(read("runs", id))) }
-                : ({
-                      ...response,
-                      runs: rows.map(({ id }) => logRun(read("runs", id))),
-                  } satisfies StructuredMemoryRunsRound);
-        });
+        return answerRound(
+            c,
+            ({ characterId, chatId, revision, logGeneration, cursor, read }) => {
+                const { rows, next } = store.memory.readKindPage(characterId, chatId, "runs", {
+                    cursor,
+                    direction: "desc",
+                    byteBudget: packageRoundBytes,
+                    rowCap: MEMORY_RUNS_ROUND_ROWS,
+                })!;
+                const response = {
+                    revision,
+                    logGeneration,
+                    total: store.memory.countKind(characterId, chatId, "runs")!,
+                    ...(cursor === 0 ? { summary: store.memory.summarizeRuns(characterId, chatId)! } : {}),
+                    next,
+                };
+                return view
+                    ? { ...response, runs: rows.map(({ id }) => summarizeLogRun(read("runs", id))) }
+                    : ({
+                          ...response,
+                          runs: rows.map(({ id }) => logRun(read("runs", id))),
+                      } satisfies StructuredMemoryRunsRound);
+            },
+            { runs: true },
+        );
     });
 
     app.get(`${STRUCTURED_MEMORY_PATH}/:characterId/:chatId/runs/:runId`, limiter, authenticated, (c) => {
         const runId = c.req.param("runId");
         if (!isValidResourceId(runId)) return c.json({ error: "runId must be an id" }, 400);
-        return answerRound(c, ({ characterId, chatId, revision }) => {
-            const record = store.memory.readRecord(characterId, chatId, "runs", runId);
-            return record
-                ? { revision, run: logRun(record.data) }
-                : c.json({ error: REFUSAL_TEXT.recordGone, reason: "recordGone" }, 404);
-        });
+        return answerRound(
+            c,
+            ({ characterId, chatId, revision, logGeneration }) => {
+                const record = store.memory.readRecord(characterId, chatId, "runs", runId);
+                return record
+                    ? ({ revision, logGeneration, run: logRun(record.data) } satisfies StructuredMemoryRunDetail)
+                    : c.json({ error: REFUSAL_TEXT.recordGone, reason: "recordGone" }, 404);
+            },
+            { runs: true },
+        );
     });
 
     app.get(`${STRUCTURED_MEMORY_PATH}/:characterId/:chatId/threads`, limiter, authenticated, (c) => {

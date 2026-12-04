@@ -1998,43 +1998,39 @@ describe("a request a restore refused (412 EpochMismatch)", () => {
     });
 });
 
+const plugin = (name = "display-plugin", script = "const suffix = 'loaded';"): RisuPlugin => ({
+    name,
+    script,
+    version: "3.0",
+    enabled: true,
+    arguments: { suffix: "string", count: "int" },
+    realArg: { suffix: "one", count: 2 },
+    argMeta: {},
+    customLink: [],
+});
+async function loadPluginApi() {
+    const { makeRisuaiAPIV3, createPluginInstanceRecord } = await import("../../plugins/apiV3/v3.svelte");
+    return (loaded: RisuPlugin) =>
+        makeRisuaiAPIV3(
+            document.createElement("iframe"),
+            loaded,
+            { name: loaded.name, script: loaded.script },
+            createPluginInstanceRecord(),
+        );
+}
+// Plugins register script handlers using names without the edit prefix.
+const display = "display" as TransformMode;
+
 describe("owned transform handler identities", () => {
-    const plugin = (name = "display-plugin", script = "const suffix = 'loaded';"): RisuPlugin => ({
-        name,
-        script,
-        version: "3.0",
-        enabled: true,
-        arguments: { suffix: "string", count: "int" },
-        realArg: { suffix: "one", count: 2 },
-        argMeta: {},
-        customLink: [],
-    });
     const boot = async () => {
         vi.resetModules();
         state.hooks.editdisplay.clear();
         state.hooks.editprocess.clear();
         const client = await import("../transformClient");
-        const v3 = await import("../../plugins/apiV3/v3.svelte");
-        // Plugins name script handlers without the `edit` prefix, which the declared mode type does not spell.
-        type ScriptHandlerApi = Record<
-            "addRisuScriptHandler" | "removeRisuScriptHandler",
-            (name: string, handler: (text: string) => string) => void
-        >;
-        const api = (loaded: RisuPlugin) =>
-            v3.makeRisuaiAPIV3(
-                document.createElement("iframe"),
-                loaded,
-                { name: loaded.name, script: loaded.script },
-                v3.createPluginInstanceRecord(),
-            ) as unknown as ScriptHandlerApi;
-        return { client, api };
+        return { client, api: await loadPluginApi() };
     };
-    const start = (
-        client: typeof import("../transformClient"),
-        ref: ReturnType<typeof newChat>,
-        mode: TransformMode,
-        text = "row",
-    ) => client.serverProcessScript(char(ref.chaId), text, mode, 0, {}, client.captureTransform(0)!, "message");
+    const start = (client: typeof import("../transformClient"), ref: ReturnType<typeof newChat>, mode: TransformMode) =>
+        client.serverProcessScript(char(ref.chaId), "row", mode, 0, {}, client.captureTransform(0)!, "message");
     const sentId = async (
         client: typeof import("../transformClient"),
         ref: ReturnType<typeof newChat>,
@@ -2051,7 +2047,7 @@ describe("owned transform handler identities", () => {
         expect(id).not.toBe("");
         return id;
     };
-    const scriptMode = (mode: TransformMode) => (mode === "editdisplay" ? "display" : "process");
+    const scriptMode = (mode: TransformMode) => mode.slice(4) as TransformMode;
 
     it.each(["editdisplay", "editprocess"] as const)(
         "%s sends the same owned handlers after a page reload with the same loaded scripts and arguments",
@@ -2089,9 +2085,9 @@ describe("owned transform handler identities", () => {
         let api = page.api(state.plugins[0]);
         const first = (text: string) => text + "1";
         const second = (text: string) => text + "2";
-        api.addRisuScriptHandler("display", first);
+        api.addRisuScriptHandler(display, first);
         const other = change === "plugin order" ? page.api(state.plugins[1]) : api;
-        other.addRisuScriptHandler("display", second);
+        other.addRisuScriptHandler(display, second);
         const before = await sentId(page.client, ref, "editdisplay");
         if (change === "loaded script") {
             // Editing the saved script alone does not replace the running script.
@@ -2100,14 +2096,14 @@ describe("owned transform handler identities", () => {
         } else if (change === "live argument" || change === "argument after reload") {
             state.plugins[0] = { ...state.plugins[0], realArg: { suffix: "changed", count: 2 } };
         } else {
-            api.removeRisuScriptHandler("display", first);
-            api.addRisuScriptHandler("display", first);
+            api.removeRisuScriptHandler(display, first);
+            api.addRisuScriptHandler(display, first);
         }
         if (change === "loaded script" || change === "argument after reload") {
             page = await boot();
             api = page.api(state.plugins[0]);
-            api.addRisuScriptHandler("display", first);
-            api.addRisuScriptHandler("display", second);
+            api.addRisuScriptHandler(display, first);
+            api.addRisuScriptHandler(display, second);
         }
         expect(await sentId(page.client, ref, "editdisplay")).not.toBe(before);
     });
@@ -2116,7 +2112,7 @@ describe("owned transform handler identities", () => {
         const ref = newChat();
         state.plugins = [plugin()];
         const register = (page: Awaited<ReturnType<typeof boot>>) => {
-            page.api(state.plugins[0]).addRisuScriptHandler("display", (text: string) => text);
+            page.api(state.plugins[0]).addRisuScriptHandler(display, (text: string) => text);
             state.hooks.editdisplay.add((text: string) => text + "unowned");
         };
         const first = await boot();
@@ -2131,16 +2127,50 @@ describe("owned transform handler identities", () => {
         expect(after).not.toBe(before);
     });
 
+    it.each(["one → two", "one → two → one"])("cancels and retries a continuation after %s", async (change) => {
+        const ref = newChat();
+        const loaded = plugin();
+        state.plugins = [loaded];
+        const { client, api: makeApi } = await boot();
+        const api = makeApi(loaded);
+        const hold = deferred<void>();
+        api.addRisuScriptHandler(display, async (text) => {
+            await hold.promise;
+            return text + (await api.getArgument("suffix"));
+        });
+        state.handler = (path, body) =>
+            path === "/api/transform/continue" && body.texts[0].cancelled
+                ? { body: { results: [] } }
+                : defaultHandler(path, body);
+        const result = start(client, ref, "editdisplay");
+        await flush();
+        expect(state.hookContexts).toHaveLength(1);
+        const final = change === "one → two" ? "two" : "one";
+        for (const suffix of final === "two" ? ["two"] : ["two", "one"]) {
+            loaded.realArg.suffix = suffix;
+            client.notePluginArgumentsChanged();
+        }
+        hold.resolve();
+        await flush();
+        const [first, retry] = transformPosts();
+        expect(continuePosts()[0]?.body.texts).toEqual([{ id: first.body.targets[0].id, cancelled: true }]);
+        expect(transformPosts()).toHaveLength(2);
+        expect(first.body.handlers).toMatch(/^[a-f0-9]{64}$/);
+        expect(retry.body.handlers === first.body.handlers).toBe(final === "one");
+        expect(retry.body.targets[0]).toMatchObject({ source: "row" });
+        expect(await result).toEqual({ data: `post(pre(row)${final})`, emoChanged: false });
+    });
+
     it("a render after a plugin reload cannot join a queued batch holding the old callback", async () => {
         const ref = newChat();
         state.plugins = [plugin()];
         const page = await boot();
         const oldApi = page.api(state.plugins[0]);
         const oldHook = (text: string) => text + "old";
-        oldApi.addRisuScriptHandler("display", oldHook);
+        oldApi.addRisuScriptHandler(display, oldHook);
         const before = start(page.client, ref, "editdisplay");
-        oldApi.removeRisuScriptHandler("display", oldHook);
-        page.api(state.plugins[0]).addRisuScriptHandler("display", (text: string) => text + "new");
+        oldApi.removeRisuScriptHandler(display, oldHook);
+        page.api(state.plugins[0]).addRisuScriptHandler(display, (text: string) => text + "new");
         const after = start(page.client, ref, "editdisplay");
         // Both calls are queued before the controlled batch timer fires.
         expect(transformPosts()).toHaveLength(0);
@@ -2220,28 +2250,10 @@ describe("persisted message display round trips", () => {
         return page;
     }
     async function ownedHook() {
-        const loaded: RisuPlugin = {
-            name: "persisted-display",
-            script: "const suffix = 'owned';",
-            version: "3.0",
-            enabled: true,
-            arguments: {},
-            realArg: {},
-            argMeta: {},
-            customLink: [],
-        };
+        const loaded = { ...plugin("persisted-display", "const suffix = 'owned';"), arguments: {}, realArg: {} };
         state.plugins = [loaded];
         state.hooks.editdisplay.clear();
-        const v3 = await import("../../plugins/apiV3/v3.svelte");
-        const api = v3.makeRisuaiAPIV3(
-            document.createElement("iframe"),
-            loaded,
-            { name: loaded.name, script: loaded.script },
-            v3.createPluginInstanceRecord(),
-        ) as unknown as {
-            addRisuScriptHandler: (name: string, handler: (text: string) => string) => void;
-        };
-        api.addRisuScriptHandler("display", (text) => `${text}+owned`);
+        (await loadPluginApi())(loaded).addRisuScriptHandler(display, (text) => `${text}+owned`);
     }
     const send = (
         page: Page,

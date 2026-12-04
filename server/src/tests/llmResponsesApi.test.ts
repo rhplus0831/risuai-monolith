@@ -6,6 +6,7 @@ import { __testResponsesAPI, requestOpenAIResponseAPI } from "../llm/openAI/resp
 import { requestChatDataOuter } from "../llm/outer.ts";
 import type { RequestDataArgumentExtended } from "../llm/request.ts";
 import type { RequestDb } from "../llm/settings.ts";
+import { createAdapterRuns, json, prompt, sse } from "./llmProviderAdaptersHarness.ts";
 
 // The OpenAI Responses adapter (`server/src/llm/openAI/responses.ts`) at the helper level, through
 // its `__testResponsesAPI` seam and `requestOpenAIResponseAPI` over a fake request context: the body
@@ -153,6 +154,43 @@ const streamResponse = (events: string[]) =>
         headers: { get: () => "text/event-stream" },
         body: sseStream(events),
     }) as unknown as Response;
+
+describe.each([
+    { aiModel: "gpt-5-response-api", host: "api.openai.com", stream: false },
+    { aiModel: "gpt-5-response-api", host: "api.openai.com", stream: true },
+    { aiModel: "ollama-cloud", host: "ollama.com", stream: false },
+    { aiModel: "ollama-cloud", host: "ollama.com", stream: true },
+])("$host Responses (SSE: $stream)", ({ aiModel, host, stream }) => {
+    const { run } = createAdapterRuns({ next: 0 });
+    it.each([
+        ["999", 321],
+        ["{{none}}", 321],
+        ["128", 128],
+    ])("sends the resolved output cap for max_output_tokens=%s", async (value, max_output_tokens) => {
+        const { result, chunks, calls } = await run({
+            settings: {
+                preset: {
+                    aiModel,
+                    maxResponse: 500,
+                    ollamaCloudModel: "llama",
+                    ollamaRequestFormat: LLMFormat.OpenAIResponseAPI,
+                },
+                providers: { applyAdditionalParamsToAll: true, additionalParams: [["max_output_tokens", value]] },
+                secrets: { ollamaApiKey: "ollama-key" },
+            },
+            arg: { ...prompt(), maxTokens: 321, forceStreaming: stream },
+            upstream: () =>
+                stream ? sse([{ type: "response.output_text.delta", delta: "ok" }]) : json({ output_text: "ok" }),
+        });
+        expect(result).toEqual(stream ? { type: "streaming" } : { type: "success", result: "ok" });
+        if (stream) expect(chunks.at(-1)).toMatchObject({ "0": "ok" });
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toMatchObject({
+            url: `https://${host}/v1/responses`,
+            body: { stream, max_output_tokens },
+        });
+    });
+});
 
 describe("OpenAI Responses API helpers", () => {
     beforeEach(() => {

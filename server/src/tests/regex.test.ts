@@ -240,6 +240,28 @@ describe("the effects", () => {
         expect(run("ab!", scripts, { chatID: 0 })).toEqual(expected);
     });
 
+    it("evicts the least recently used compiled expression after 512 expanded patterns", () => {
+        const exec = vi.spyOn(RegExp.prototype, "exec");
+        const scripts = [script({ in: "{{pattern}}", out: "matched", ableFlag: true, flag: "g<cbs>" })];
+        const expand = (index: number) => {
+            const input = `compiled-cache-${index}`;
+            const pattern = `^${input}$`;
+            exec.mockClear();
+            const result = run(input, scripts, { parse: (text) => (text === "{{pattern}}" ? pattern : text) });
+            const regex = exec.mock.contexts.find((regex) => regex instanceof RegExp && regex.source === pattern);
+            expect(result.data).toBe("matched");
+            expect(regex).toBeInstanceOf(RegExp);
+            return regex;
+        };
+        const first = expand(0);
+        const second = expand(1);
+        for (let i = 2; i < 512; i++) expand(i);
+        expect(expand(0)).toBe(first);
+        expand(512);
+        expect(expand(0)).toBe(first);
+        expect(expand(1)).not.toBe(second);
+    });
+
     it("preserves the outer sticky match position when an inject effect runs the same script", () => {
         const scripts = [script({ in: "[xy]", out: "@@inject", ableFlag: true, flag: "y" })];
         const nestedRuns: ReturnType<typeof run>[] = [];

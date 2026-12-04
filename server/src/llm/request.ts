@@ -145,12 +145,17 @@ const invalidOutputTokenCap = {
     noRetry: true,
 } as const;
 
-function isOutputTokenCap(value: unknown): value is number {
+export function isOutputTokenCap(value: unknown): value is number {
     return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
 /** Additional parameters can lower the resolved cap. Restore it if they remove or invalidate it. */
-function enforceOutputTokenCap(body: Record<string, unknown>, field: string, cap: number, parent?: string): void {
+export function enforceOutputTokenCap(
+    body: Record<string, unknown>,
+    field: string,
+    cap: number,
+    parent?: string,
+): void {
     let params = body;
     if (parent) {
         const value = body[parent];

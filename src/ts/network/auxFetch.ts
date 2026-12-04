@@ -88,7 +88,8 @@ export async function auxFetch(
                     (key) =>
                         key === "secrets/main" ||
                         (op === "novelai-image" && key === "memoryTranslateMedia/main") ||
-                        (op === "openai-tts-character" && key === `characters/${init.characterId}`),
+                        (op === "openai-tts-character" &&
+                            (key === "credentials/main" || key === `characters/${init.characterId}`)),
                 ))
         ) {
             throw new Error(language.auxSettingsSaveFailed);

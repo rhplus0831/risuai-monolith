@@ -73,6 +73,8 @@ import { alertError, alertNormal, alertReloadNotice, alertTerminal, reloadNotice
 import { assignsInherited, CHARACTER_FIXED_FIELDS } from "./mutationValidation";
 import { OWNED_PLUGIN_STORAGE_KEY, PLUGIN_STORAGE_KEY } from "./pluginStorageStore.svelte";
 import { PLUGIN_STORAGE_DICTIONARIES } from "../../../shared/pluginStorage.ts";
+import type { RisuPlugin } from "../../../shared/plugins.ts";
+import { notePluginArgumentListChange } from "../parser/transformClient";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import {
     applyFieldPatch,
@@ -4027,6 +4029,9 @@ function acceptRemote(item: RemoteItem, removeAbsentSingleton = false) {
     applyToMirror(item.kind, item.id, item.revision === null ? null : item.data);
     if (removeAbsentSingleton && item.revision === null && COLLECTIONS.includes(item.kind as Collection)) {
         // An explicitly discarded absent singleton (notably pluginStorage) must leave no local copy.
+        if (item.kind === RESOURCE_KIND.plugins) {
+            notePluginArgumentListChange(recordData<RisuPlugin[]>(item.kind), undefined);
+        }
         applyRaw(item.kind as RecordKind, undefined);
     }
     if (item.revision === null) {
@@ -5264,9 +5269,14 @@ function applyToMirror(kind: string, id: string, data: unknown): boolean {
         return false;
     }
     switch (kind) {
+        case RESOURCE_KIND.plugins:
+            if (data !== null) {
+                notePluginArgumentListChange(recordData<RisuPlugin[]>(kind), data as RisuPlugin[] | undefined);
+                applyRaw(kind, data);
+            }
+            return false;
         case RESOURCE_KIND.presets:
         case RESOURCE_KIND.modules:
-        case RESOURCE_KIND.plugins:
         case RESOURCE_KIND.pluginStorage:
             if (data !== null) {
                 applyRaw(kind, data);

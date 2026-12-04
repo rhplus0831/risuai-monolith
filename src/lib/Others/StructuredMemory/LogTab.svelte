@@ -78,8 +78,9 @@
     let summary = $state.raw<StructuredMemoryRunsSummary | "unavailable" | undefined>(undefined);
     let total = $state(0);
     let next = $state<number | null>(null);
-    /** All pagination rounds name the revision of the first. */
-    let revision: string | undefined;
+    /** Pagination and detail reads name the revision and Log generation of the first round. */
+    type LogRevision = { revision: string; logGeneration?: number };
+    let logRevision: LogRevision | undefined;
     let loaded = $state(false);
     let reading = $state(false);
     let failure = $state<string | null>(null);
@@ -157,8 +158,8 @@
         }
     }
 
-    /** A changed revision restarts pagination from the newest run. */
-    async function readRound(cursor: number, held: readonly StructuredMemoryLogRun[], tiedTo: string | undefined) {
+    /** A changed revision or eviction restarts pagination from the newest run. */
+    async function readRound(cursor: number, held: readonly StructuredMemoryLogRun[], tiedTo?: LogRevision) {
         const ref = chatRef;
         if (!mounted) return;
         runsController?.abort();
@@ -169,13 +170,14 @@
             moveWindow(0);
             void readContents(ref);
         }
-        const result = await readStructuredMemoryRuns(ref, cursor, tiedTo, {
+        const result = await readStructuredMemoryRuns(ref, cursor, tiedTo?.revision, {
             summary: true,
+            logGeneration: tiedTo?.logGeneration,
             signal: controller.signal,
         });
         if (!mounted || controller.signal.aborted || !sameChat(ref)) return;
         if (result.outcome === "refused" && result.reason === "changed" && tiedTo !== undefined) {
-            void readRound(0, [], undefined);
+            void readRound(0, []);
             return;
         }
         reading = false;
@@ -188,8 +190,11 @@
             }
             total = result.value.total;
             next = result.value.next;
-            revision = result.value.revision;
-            if (cursor === 0) summary = result.value.summary;
+            if (cursor === 0) {
+                const { revision, logGeneration } = result.value;
+                logRevision = { revision, logGeneration };
+                summary = result.value.summary;
+            }
             failure = null;
         } else {
             failure = memoryReadFailureText(result);
@@ -200,7 +205,7 @@
         refresh;
         chatRef.chaId;
         chatRef.chatId;
-        untrack(() => void readRound(0, [], undefined));
+        untrack(() => void readRound(0, []));
     });
 
     function moveWindow(offset: number) {
@@ -220,8 +225,12 @@
         const ref = chatRef;
         const signal = detailController.signal;
         setDetail(id, "loading");
-        const result = await readStructuredMemoryRunDetail(ref, id, { revision, signal });
+        const result = await readStructuredMemoryRunDetail(ref, id, { ...logRevision, signal });
         if (signal.aborted || !sameChat(ref)) return;
+        if (result.outcome === "refused" && result.reason === "changed") {
+            void readRound(0, []);
+            return;
+        }
         setDetail(id, result.outcome === "ok" ? result.value.run : { error: memoryReadFailureText(result) });
     }
 
@@ -346,11 +355,15 @@
                     {@const page = resolvePage(change.pageId)}
                     <li class="min-w-0 rounded-md border border-darkborderc p-2">
                         <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <MemoryLinkButton
-                                label={page.label}
-                                title={page.title}
-                                onclick={() => openPage(change.pageId, change.historyId)}
-                            />
+                            {#if page.linkable || page.trashed}
+                                <MemoryLinkButton
+                                    label={page.label}
+                                    title={page.title}
+                                    onclick={() => openPage(change.pageId, change.historyId)}
+                                />
+                            {:else}
+                                <span title={page.title}>{page.label}</span>
+                            {/if}
                             <span class="text-xs text-textcolor2"
                                 >{change.created ? text.newPage : text.updatedPage}</span
                             >
@@ -360,11 +373,15 @@
                                 {#each change.sections as section}
                                     {@const heading = codeText(pages.headings, section.heading)}
                                     <li class="min-w-0">
-                                        <MemoryLinkButton
-                                            label={heading}
-                                            quiet
-                                            onclick={() => openPage(change.pageId, section.historyId)}
-                                        />
+                                        {#if page.linkable || page.trashed}
+                                            <MemoryLinkButton
+                                                label={heading}
+                                                quiet
+                                                onclick={() => openPage(change.pageId, section.historyId)}
+                                            />
+                                        {:else}
+                                            <span title={page.title}>{heading}</span>
+                                        {/if}
                                     </li>
                                 {/each}
                             </ul>
@@ -721,7 +738,7 @@
                     size="sm"
                     styled="outlined"
                     disabled={reading}
-                    onclick={() => readRound(cursor, runs, revision)}
+                    onclick={() => readRound(cursor, runs, logRevision)}
                 >
                     {text.loadMore}
                 </Button>

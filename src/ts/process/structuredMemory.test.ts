@@ -677,6 +677,35 @@ it("exports every Log round using decreasing inclusive seq cursors", async () =>
     ]);
 });
 
+it("restarts a Log export after receipt eviction changes the generation within one revision", async () => {
+    const round = (id: string, logGeneration: number, next: number | null) =>
+        Response.json({ revision: "r", total: 2, logGeneration, runs: [{ id }], next });
+    let starts = 0;
+    authFetch.mockImplementation(async (url) => {
+        const query = new URL(String(url), "https://risu.test").searchParams;
+        if (!query.has("cursor")) {
+            starts++;
+            return starts === 1 ? round("discarded", 1, 8) : round("current-first", 2, 7);
+        }
+        if (query.get("logGeneration") === "1") return Response.json({ reason: "changed" }, { status: 409 });
+        return round("current-last", 2, null);
+    });
+
+    const result = await buildStructuredMemoryLog(ref);
+    if (result.outcome !== "ok") throw new Error(JSON.stringify(result));
+    expect(JSON.parse(strFromU8(result.value.bytes))).toEqual({
+        logVersion: expect.any(Number),
+        revision: "r",
+        runs: [{ id: "current-first" }, { id: "current-last" }],
+    });
+    expect(authFetch.mock.calls.map(([url]) => url)).toEqual([
+        `${base}/runs`,
+        `${base}/runs?cursor=8&revision=r&logGeneration=1`,
+        `${base}/runs`,
+        `${base}/runs?cursor=7&revision=r&logGeneration=2`,
+    ]);
+});
+
 // The import route's own reader, loaded by a computed path: a literal import would put the server's module
 // graph into the client type check, whose compiler options it does not build under.
 const importPackagePath = "../../../server/src/prompt/memory/structured/importPackage.ts";

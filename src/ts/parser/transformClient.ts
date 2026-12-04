@@ -1,8 +1,10 @@
 import { Sha256 } from "@aws-crypto/sha256-js";
+import isEqual from "lodash/isEqual";
 import { untrack } from "svelte";
 import { get } from "svelte/store";
 import { v4 as uuidv4 } from "uuid";
 import type { CbsConditions } from "../../../shared/cbs/types.ts";
+import type { RisuPlugin } from "../../../shared/plugins.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import {
     MAX_TRANSFORM_REQUEST_TEXT_BYTES,
@@ -124,6 +126,9 @@ import {
  * Owned handlers use a reload-stable fingerprint of loaded scripts, live arguments and ordered
  * per-mode ordinals for server and tab result keys. An unowned hook keeps document isolation.
  * Batches additionally key the actual callback list, so reloads cannot join work using old wrappers.
+ * A tab-local argument generation also fences continuations. If either it or the live fingerprint
+ * changes before dispatch, the tab cancels the pending texts and retries with fresh handlers and
+ * the original deadline and render capture.
  *
  * Identical inputs and capture provenance share an operation through settlement, including in flight.
  * Each caller subscribes until its completion or abort; a caller without a signal keeps its subscription.
@@ -145,6 +150,21 @@ const documentNonce = uuidv4();
 /** The last handler list of each mode and its version (a new version when the ordered list changes). */
 const handlerVersions = new Map<TransformMode, { hooks: unknown[]; version: number }>();
 let nextHandlerVersion = 0;
+let pluginArgumentGeneration = 0;
+
+export function notePluginArgumentsChanged(): void {
+    pluginArgumentGeneration++;
+}
+
+/** Whole-list replacements can also change the arguments read by a running hook. */
+export function notePluginArgumentListChange(
+    previous: readonly RisuPlugin[] | undefined,
+    next: readonly RisuPlugin[] | undefined,
+): void {
+    const argumentsOf = (plugins: readonly RisuPlugin[] | undefined) =>
+        Array.isArray(plugins) ? plugins.map((plugin) => [plugin?.name, plugin?.realArg]) : [];
+    if (!isEqual(argumentsOf(previous), argumentsOf(next))) notePluginArgumentsChanged();
+}
 
 const argumentDigests = new Map<string, { text: string; digest: string }>();
 const MAX_ARGUMENT_DIGESTS = 256;
@@ -196,6 +216,14 @@ function handlerSet(mode: TransformMode): { hooks: ((text: string) => unknown)[]
         return [pluginName, scriptDigest, argumentDigest, ordinals[mode]];
     });
     return { hooks, id: sha256Hex(JSON.stringify([mode, fingerprint])), localId };
+}
+
+function captureHandlers(mode: TransformMode) {
+    return { argumentGeneration: pluginArgumentGeneration, handlers: handlerSet(mode) };
+}
+
+function handlersAreCurrent(batch: Batch): boolean {
+    return pluginArgumentGeneration === batch.argumentGeneration && handlerSet(batch.mode)?.id === batch.handlers?.id;
 }
 
 /** What a call captured before its first await. */
@@ -351,10 +379,11 @@ type SourceTarget = TransformTarget & { source: string };
 
 type Operation = {
     key: string;
+    identity: string;
     target: SourceTarget;
     sourceDigest?: string;
-    /** Once requested, every retry carries source, including binding resends and split retries. */
-    sourceRequested?: boolean;
+    /** A retry after needSource or a changed fingerprint carries source through any further resends. */
+    fullSourceRetry?: boolean;
     captured: CapturedTransform;
     batch: Batch;
     entry: TransformResultEntry | undefined;
@@ -384,12 +413,14 @@ type Batch = {
     captured: CapturedTransform;
     client: { viewport: { width: number; height: number }; browserLanguage: string };
     handlers: ReturnType<typeof handlerSet>;
+    argumentGeneration: number;
+    handlerRetries: number;
     pending: Operation[];
     /**
      * Whether this batch's failure toast was shown (one per batch, its chunks included) or is
      * suppressed (a restore refused it: the terminal notice tells the user).
      */
-    reported: boolean;
+    report: { shown: boolean };
 };
 
 const batches = new Map<string, Batch>();
@@ -501,12 +532,17 @@ function departed(chunk: Chunk, id: string): boolean {
     return true;
 }
 
-/** Retains body identity unless a target departed, so unchanged continuations serialize once. */
-function continuationBody(chunk: Chunk, request: TransformContinueRequest): () => TransformContinueRequest {
+/** Retains body identity until a target needs cancellation, so unchanged continuations serialize once. */
+function continuationBody(
+    chunk: Chunk,
+    request: TransformContinueRequest,
+    handlersChanged: () => boolean,
+): () => TransformContinueRequest {
     return () => {
+        const stale = handlersChanged();
         let texts = request.texts;
         for (const [index, entry] of request.texts.entries()) {
-            if ("cancelled" in entry || !departed(chunk, entry.id)) continue;
+            if ("cancelled" in entry || (!departed(chunk, entry.id) && !stale)) continue;
             if (texts === request.texts) texts = [...texts];
             texts[index] = { id: entry.id, cancelled: true };
         }
@@ -555,6 +591,8 @@ const textBytes = (text: string) => new TextEncoder().encode(text).length;
 const CHUNK_DEADLINE_MS = TRANSFORM_SNAPSHOT_TTL_MS - 2_000;
 /** The part of a chunk's time kept for the second call: the plugin handlers end this much before its deadline. */
 const CONTINUE_RESERVE_MS = 5_000;
+/** Bounds retries for hooks that keep changing their own arguments. */
+const MAX_HANDLER_RETRIES = 2;
 /** Extra permit retention for authentication and transit before the server starts its snapshot TTL. */
 const SNAPSHOT_EXPIRY_MARGIN_MS = 1_000;
 
@@ -687,10 +725,10 @@ async function postOnce(path: string, body: unknown, chunk: Chunk): Promise<Tran
 
 /** One toast per batch, on its first failure. */
 function reportFailure(batch: Batch, error: string): void {
-    if (batch.reported) {
+    if (batch.report.shown) {
         return;
     }
-    batch.reported = true;
+    batch.report.shown = true;
     alertToast(`${language.serverTransformFailed}: ${error}`);
 }
 
@@ -717,6 +755,7 @@ async function runHandlers(
     entry: { id: string; text: string },
     deadline: number,
     chunk: Chunk,
+    handlersChanged: () => boolean,
 ): Promise<TransformContinueRequest["texts"][number]> {
     const signal = chunk.controller.signal;
     const hooks = batch.handlers?.hooks ?? [];
@@ -739,6 +778,7 @@ async function runHandlers(
             if (abandoned || Date.now() >= deadline) {
                 return timeout;
             }
+            if (handlersChanged()) return { id: entry.id, cancelled: true };
             const result = await invokeHook(hook, context, text);
             if (result !== null && result !== undefined) {
                 text = String(result);
@@ -759,7 +799,7 @@ function elidesSource(operation: Operation): boolean {
         operation.target.kind === "message" &&
         !!operation.target.knownKey &&
         !operation.target.noCache &&
-        !operation.sourceRequested
+        !operation.fullSourceRetry
     );
 }
 
@@ -840,6 +880,39 @@ async function releaseChunkSnapshot(chunk: Chunk): Promise<void> {
     if (remaining > 0) await new Promise<void>((resolve) => setTimeout(resolve, remaining));
 }
 
+async function retryChangedHandlers(batch: Batch, chunk: Chunk, staleIds: ReadonlySet<string>): Promise<void> {
+    const entries: Operation[] = [];
+    for (const id of staleIds) {
+        const entry = chunk.open.get(id);
+        if (!entry) continue;
+        if (departed(chunk, id)) continue;
+        if (!isCurrent(entry.captured) || Date.now() >= chunk.deadline || batch.handlerRetries >= MAX_HANDLER_RETRIES) {
+            settle(entry, { id, cancelled: true });
+            continue;
+        }
+        chunk.open.delete(id);
+        entries.push(entry);
+    }
+    if (entries.length === 0) return;
+
+    const fresh: Batch = {
+        ...batch,
+        ...captureHandlers(batch.mode),
+        handlerRetries: batch.handlerRetries + 1,
+        pending: [],
+    };
+    for (const entry of entries) {
+        entry.batch = fresh;
+        entry.identity = transformIdentity(entry.captured, fresh.mode, entry.target, fresh.handlers?.id);
+        entry.version = transformResultVersion(entry.identity);
+        entry.entry = undefined;
+        entry.fullSourceRetry = true;
+        // A knownKey confirms the original fingerprint's entry. Restart with source and get a full result.
+        delete entry.target.knownKey;
+    }
+    await sendBatch(fresh, entries, chunk.deadline);
+}
+
 /** Every target settles once; the permit outlives any snapshot the chunk still owns. */
 async function sendChunk(batch: Batch, entries: Operation[], deadline = Infinity): Promise<void> {
     const open = new Map(entries.map((entry) => [entry.target.id, entry]));
@@ -856,6 +929,7 @@ async function sendChunk(batch: Batch, entries: Operation[], deadline = Infinity
     const expire = () => controller.abort(new DOMException("The render took too long", "TimeoutError"));
     let timer = Number.isFinite(deadline) ? setTimeout(expire, Math.max(0, deadline - Date.now())) : undefined;
     let retry: Operation[] = [];
+    const staleHandlerIds = new Set<string>();
     let sourceRetry: Promise<void> = Promise.resolve();
     for (const entry of entries) entry.chunk = chunk;
     const release = batch.handlers
@@ -864,7 +938,7 @@ async function sendChunk(batch: Batch, entries: Operation[], deadline = Infinity
     // Install cleanup immediately after acquisition, including admission-time withdrawals.
     try {
         for (const entry of open.values()) {
-            if (entry.sourceRequested && !isCurrent(entry.captured)) {
+            if (entry.fullSourceRetry && !isCurrent(entry.captured)) {
                 settle(entry, { id: entry.target.id, cancelled: true });
             } else {
                 departed(chunk, entry.target.id);
@@ -884,6 +958,7 @@ async function sendChunk(batch: Batch, entries: Operation[], deadline = Infinity
         timer = setTimeout(expire, Math.max(0, chunk.deadline - Date.now()));
         const answer = (results: Answer[]) => {
             for (const received of results) {
+                if (staleHandlerIds.has(received.id)) continue;
                 const result: Answer = chunk.cancelled ? { id: received.id, cancelled: true } : received;
                 const entry = open.get(result.id);
                 if (entry) {
@@ -918,11 +993,11 @@ async function sendChunk(batch: Batch, entries: Operation[], deadline = Infinity
                 targets,
                 ...(batch.handlers ? { handlers: batch.handlers.id } : {}),
             };
-            // Authentication and binding resends may wait after admission. Recheck source retries
+            // Authentication and binding resends may wait after admission. Recheck retried targets
             // at each dispatch without changing their captured context or coordinate.
             const requestBody = () => {
                 for (const entry of open.values()) {
-                    if (entry.sourceRequested && (!isCurrent(entry.captured) || entry.subscribers === 0)) {
+                    if (entry.fullSourceRetry && (!isCurrent(entry.captured) || entry.subscribers === 0)) {
                         settle(entry, { id: entry.target.id, cancelled: true });
                     }
                 }
@@ -957,7 +1032,7 @@ async function sendChunk(batch: Batch, entries: Operation[], deadline = Infinity
                 if (!entry || !digestIds.has(id)) continue;
                 open.delete(id);
                 entry.chunk = undefined;
-                entry.sourceRequested = true;
+                entry.fullSourceRetry = true;
                 if (!isCurrent(entry.captured) || entry.subscribers === 0) {
                     settle(entry, { id, cancelled: true });
                 } else {
@@ -972,41 +1047,51 @@ async function sendChunk(batch: Batch, entries: Operation[], deadline = Infinity
             cancelUnobservedChunk(chunk);
             controller.signal.throwIfAborted();
             if (first.snapshotId && first.pending && first.pending.length > 0) {
+                const pendingTexts = first.pending;
+                const handlersChanged = () => {
+                    // Once observed, the mismatch invalidates every text in this snapshot even if the values return.
+                    if (staleHandlerIds.size === 0 && !handlersAreCurrent(batch)) {
+                        for (const { id } of pendingTexts) {
+                            staleHandlerIds.add(id);
+                            const entry = open.get(id);
+                            if (entry) forgetOperation(entry);
+                        }
+                    }
+                    return staleHandlerIds.size > 0;
+                };
                 // Settle departures before any hook; surviving texts run side by side.
-                const pending = first.pending.map((entry) => ({ entry, cancelled: departed(chunk, entry.id) }));
+                const pending = pendingTexts.map((entry) => ({ entry, cancelled: departed(chunk, entry.id) }));
                 const handlersDeadline = chunk.deadline - CONTINUE_RESERVE_MS;
-                if (Date.now() >= handlersDeadline) throw new Error("The render took too long");
+                if (Date.now() >= handlersDeadline && !handlersChanged()) throw new Error("The render took too long");
                 const texts = await Promise.all(
                     pending.map(({ entry, cancelled }) =>
                         cancelled
                             ? { id: entry.id, cancelled: true as const }
-                            : runHandlers(batch, entry, handlersDeadline, chunk),
+                            : runHandlers(batch, entry, handlersDeadline, chunk, handlersChanged),
                     ),
                 );
                 cancelUnobservedChunk(chunk);
                 controller.signal.throwIfAborted();
                 const second = await post(
                     "/api/transform/continue",
-                    continuationBody(chunk, {
-                        clientId,
-                        snapshotId: first.snapshotId,
-                        texts,
-                    }),
+                    continuationBody(chunk, { clientId, snapshotId: first.snapshotId, texts }, handlersChanged),
                     chunk,
                 );
                 controller.signal.throwIfAborted();
                 answer(second.results);
             }
         } catch (error) {
-            if (!chunk.cancelled && typeof error === "object" && error !== null && epochRefusals.has(error)) {
+            const epochRefused = typeof error === "object" && error !== null && epochRefusals.has(error);
+            if (chunk.cancelled || epochRefused) staleHandlerIds.clear();
+            if (!chunk.cancelled && epochRefused) {
                 // A restore replaced the data: its notice tells the user and the page reloads, so no toast.
-                batch.reported = true;
+                batch.report.shown = true;
             }
             const message = error instanceof Error ? error.message : String(error);
             const refused = typeof error === "object" && error !== null && permanentRefusals.has(error);
             const permanent = targets.length === 1 && refused;
             if (!chunk.cancelled && refused && targets.length > 1) {
-                retry = [...open.values()];
+                retry = [...open.values()].filter((entry) => !staleHandlerIds.has(entry.target.id));
             } else
                 answer(
                     [...open.keys()].map((id) =>
@@ -1043,12 +1128,13 @@ async function sendChunk(batch: Batch, entries: Operation[], deadline = Infinity
             }
         }
     }
-    // Release the original snapshot/permit before awaiting source retries or acquiring split permits.
+    // Release the original snapshot/permit before awaiting or admitting retries.
     // A continuation's snapshot cannot be partitioned, so a refusal restarts the read-only pipeline.
     retry = retry.filter((entry) => !entry.settled);
     const middle = Math.ceil(retry.length / 2);
     await Promise.all([
         sourceRetry,
+        retryChangedHandlers(batch, chunk, staleHandlerIds),
         ...[retry.slice(0, middle), retry.slice(middle)]
             .filter((half) => half.length > 0)
             .map((half) => sendBatch(batch, half, chunk.deadline)),
@@ -1085,6 +1171,26 @@ function sourceHash(source: string): string {
     return (4294967296 * (second & 0x1fffff) + (first >>> 0)).toString(36);
 }
 
+function transformIdentity(
+    captured: CapturedTransform,
+    mode: TransformMode,
+    target: SourceTarget,
+    handlerId: string | undefined,
+): string {
+    return JSON.stringify([
+        captured.chatRef,
+        mode,
+        target.kind,
+        captured.messageId ?? null,
+        target.chatIndex,
+        target.sourceId,
+        sourceHash(target.source),
+        target.cbsConditions,
+        captured.context,
+        handlerId ?? null,
+    ]);
+}
+
 /**
  * `processScriptFull(char, data, mode, chatID, cbsConditions)` on the server for a captured call:
  * `{ data, emoChanged }`. A locked message, a failed request, or a failed target answers the text as
@@ -1104,7 +1210,7 @@ export async function serverProcessScript(
     if (captured.locked) {
         return { data, emoChanged: false };
     }
-    const handlers = handlerSet(mode);
+    const { argumentGeneration, handlers } = captureHandlers(mode);
     const key = captured.messageId ? messageKey(captured.chatRef, captured.messageId) : null;
     let consumedBypass = false;
     // The bypass is taken by a transform actually sent at the marked generation (never by an older render).
@@ -1132,23 +1238,7 @@ export async function serverProcessScript(
         ),
         ...(noCache ? { noCache: true } : {}),
     };
-    const identity = JSON.stringify([
-        captured.chatRef,
-        mode,
-        target.kind,
-        captured.messageId ?? null,
-        target.chatIndex,
-        target.sourceId,
-        sourceHash(data),
-        target.cbsConditions,
-        captured.context,
-        handlers?.id ?? null,
-    ]);
-    const persist =
-        mode === "editdisplay" &&
-        target.kind === "message" &&
-        !!target.messageId &&
-        (!handlers || handlers.id !== handlers.localId);
+    const identity = transformIdentity(captured, mode, target, handlers?.id);
     const outcome = captured.provisionalOutcome;
     if (onProvisional && outcome) {
         delete captured.provisionalOutcome;
@@ -1180,6 +1270,7 @@ export async function serverProcessScript(
         captured.pluginContext,
         handlers?.localId ?? null,
         handlers?.id ?? null,
+        handlers ? argumentGeneration : null,
         client,
     ]);
     const inputs = JSON.stringify([
@@ -1195,7 +1286,16 @@ export async function serverProcessScript(
     if (!operation) {
         let batch = batches.get(batchKey);
         if (!batch) {
-            batch = { mode, captured, client, handlers, pending: [], reported: false };
+            batch = {
+                mode,
+                captured,
+                client,
+                handlers,
+                argumentGeneration,
+                handlerRetries: 0,
+                pending: [],
+                report: { shown: false },
+            };
             batches.set(batchKey, batch);
         }
         let resolve: Operation["resolve"];
@@ -1204,6 +1304,7 @@ export async function serverProcessScript(
         });
         operation = {
             key: operationKey,
+            identity,
             target,
             captured,
             batch,
@@ -1228,7 +1329,9 @@ export async function serverProcessScript(
         shared.target.kind === "message" &&
         mode === "editdisplay" &&
         !captured.hadUnackedWork &&
-        isCurrent(captured);
+        isCurrent(captured)
+            ? shared.entry
+            : undefined;
     if (provisional) captured.pendingProvisional = (captured.pendingProvisional ?? 0) + 1;
     let provisionalPending = !!provisional;
     const giveBackProvisional = () => {
@@ -1262,6 +1365,13 @@ export async function serverProcessScript(
             if (aborted || "cancelled" in answered) return original;
             const current = isCurrent(captured);
             const mixed = isMixedDisplay(mode, captured);
+            const resultIdentity = shared.identity;
+            const handlers = shared.batch.handlers;
+            const persist =
+                mode === "editdisplay" &&
+                shared.target.kind === "message" &&
+                !!shared.target.messageId &&
+                (!handlers || handlers.id !== handlers.localId);
             if (current && mixed) captured.mixedDisplay = true;
             const failed = "ok" in answered && !answered.ok;
             let text = data;
@@ -1270,15 +1380,15 @@ export async function serverProcessScript(
                 // The response belongs to the shared operation's dispatched target, not this caller's id.
                 text = shared.entry!.text;
                 if (current) {
-                    confirmTransformResult(identity, shared.entry!.version);
-                    if (transformResultVersion(identity) === shared.entry!.version) {
+                    confirmTransformResult(resultIdentity, shared.entry!.version);
+                    if (transformResultVersion(resultIdentity) === shared.entry!.version) {
                         entryEnvironments.set(shared.entry!, environment);
                     }
                 }
             } else if (answered.ok === false) {
                 console.warn("[Transform]", answered.error);
                 if (current) {
-                    replaceTransformResult(identity, shared.version, key, undefined, persist);
+                    replaceTransformResult(resultIdentity, shared.version, key, undefined, persist);
                 }
                 if (mode === "editdisplay") {
                     recordClientEvent({ kind: "notice", notice: "transformFailed" });
@@ -1294,9 +1404,9 @@ export async function serverProcessScript(
                 }
             } else {
                 text = answered.text;
-                if (current && transformResultVersion(identity) === shared.version) {
-                    replaceTransformResult(identity, shared.version, key, { ...answered, source: data }, persist);
-                    const retained = getTransformResult(identity, data);
+                if (current && transformResultVersion(resultIdentity) === shared.version) {
+                    replaceTransformResult(resultIdentity, shared.version, key, { ...answered, source: data }, persist);
+                    const retained = getTransformResult(resultIdentity, data);
                     if (retained && retained.version !== shared.version) {
                         entryEnvironments.set(retained, environment);
                     }
@@ -1323,16 +1433,16 @@ export async function serverProcessScript(
             if (!failed && current && mode === "editdisplay" && captured.messageId) {
                 markDisplayTransformSucceeded(captured.chatRef, captured.messageId, captured.generation);
             }
-            if (provisional && current) {
+            if (onProvisional && provisional && current) {
                 giveBackProvisional();
-                const replaced = failed || text !== shared.entry!.text;
+                const replaced = failed || resultIdentity !== identity || text !== provisional.text;
                 onProvisional({
                     replaced,
                     mixed,
                     ...(replaced && (!mixed || failed)
                         ? {
                               outcome: {
-                                  identity,
+                                  identity: resultIdentity,
                                   environment,
                                   cacheGeneration: captured.cacheGeneration,
                                   generation: captured.generation,
@@ -1353,7 +1463,7 @@ export async function serverProcessScript(
     if (provisional) {
         // The row settles without waiting for confirmation; the callback schedules any correction.
         void completion.catch((error) => console.error("[Transform]", error));
-        return aborted ? original : { data: shared.entry!.text, emoChanged: false };
+        return aborted ? original : { data: provisional.text, emoChanged: false };
     }
     return Promise.race([completion, departed]);
 }

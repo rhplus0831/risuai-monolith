@@ -721,8 +721,13 @@ describe("auxFetch character speech saves", () => {
         }
     });
 
-    it.each(["discarded", "refused"] as const)("refuses speech when its character record was %s", async (outcome) => {
-        deps.flushResources.mockResolvedValue({ discarded: [], refused: [], [outcome]: ["characters/화자"] });
+    it.each([
+        ["discarded", "characters/화자"],
+        ["refused", "characters/화자"],
+        ["discarded", "credentials/main"],
+        ["refused", "credentials/main"],
+    ] as const)("refuses speech after a %s save of %s", async (outcome, key) => {
+        deps.flushResources.mockResolvedValue({ discarded: [], refused: [], [outcome]: [key] });
         await expect(
             auxFetch("openai-tts-character", "https://tts.test/v1/audio/speech", { characterId: "화자" }),
         ).rejects.toThrow(languageEnglish.auxSettingsSaveFailed);

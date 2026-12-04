@@ -43,7 +43,12 @@ const row = (kind = "record") => query(`[data-memory-run-kind="${kind}"]`)!;
 const runHeader = (kind = "record") => row(kind).querySelector("button[aria-expanded]")!;
 const round = (
     runs: Record<string, unknown>[],
-    extra: Partial<{ total: number; next: number; summary: StructuredMemoryRunsSummary | "unavailable" }> = {},
+    extra: Partial<{
+        total: number;
+        next: number;
+        logGeneration: number;
+        summary: StructuredMemoryRunsSummary | "unavailable";
+    }> = {},
 ) => Response.json({ revision: "r1", next: null, total: runs.length, runs, ...extra });
 
 function pressButton(container: ParentNode, label: string) {
@@ -94,7 +99,13 @@ it("opens run details while current titles load and resolves live, trashed and s
                     receipt: {
                         patchDeferred: true,
                         pages: [
-                            { pageId: live, title: "Initial draft", created: true },
+                            {
+                                pageId: live,
+                                title: "Initial draft",
+                                created: true,
+                                sections: [{ heading: "Live facts" }],
+                            },
+                            { pageId: trashed, title: "Old trashed name", sections: [{ heading: "Archived facts" }] },
                             { pageId: savedInReceipt, title: "Receipt only", sections: [{ heading: "currentState" }] },
                         ],
                         refused: [{ candidate: { targetId: savedLabel }, refusal: "unknownTarget" }],
@@ -176,8 +187,16 @@ it("opens run details while current titles load and resolves live, trashed and s
     expect(details.querySelector(`[title="${deletedThread}"]`)?.textContent).toBe(log.deletedThread);
     const buttons = [...details.querySelectorAll("button")].map((button) => button.textContent?.trim());
     expect(buttons.filter((label) => label === "Renamed live page")).toHaveLength(7);
-    expect(buttons).toContain(pages.headings.currentState);
-    expect(buttons).not.toContain("In the trash");
+    expect(buttons.filter((label) => label === "In the trash")).toHaveLength(1);
+    const applied = [...details.querySelectorAll("h3")].find(
+        (heading) => heading.textContent === log.appliedChanges,
+    )!.parentElement!;
+    const changes = [...applied.querySelector("ul")!.children];
+    expect(
+        changes.map((change) => [...change.querySelectorAll("button")].map((button) => button.textContent?.trim())),
+    ).toEqual([["Renamed live page", "Live facts"], ["In the trash", "Archived facts"], []]);
+    expect(changes[2].textContent).toContain("Receipt only");
+    expect(changes[2].textContent).toContain(pages.headings.currentState);
 });
 
 it("renders a draft participant as plain text when its receipt title matches two pages", async () => {
@@ -576,6 +595,34 @@ it("loads a summary first and reuses its details after collapsing the card", asy
     await settle();
     expect(query("[data-memory-run-answer]")?.textContent).toBe("Stored diagnostic detail");
     expect(requests()).toEqual([runsPath, detailPath]);
+});
+
+it.each(["pagination", "details"])("refreshes the Log when eviction invalidates %s", async (read) => {
+    let generation = 0;
+    serveResponseAt(runsPath, () =>
+        generation === 0
+            ? round([{ id: "stale", result: "failed", model: "Old writer", detailOmitted: true }], {
+                  logGeneration: 0,
+                  total: 2,
+                  next: 1,
+              })
+            : round([{ id: "fresh", result: "recorded", model: "New writer" }], { logGeneration: 1 }),
+    );
+    const stalePath =
+        read === "pagination"
+            ? `${contentsPath}/runs?cursor=1&revision=r1&logGeneration=0&view=summary`
+            : `${contentsPath}/runs/stale?revision=r1&logGeneration=0`;
+    serveResponseAt(stalePath, () => Response.json({ reason: "changed" }, { status: 409 }));
+    await open();
+    await chooseTab("log");
+    expect(runHeader().textContent).toContain("Old writer");
+    generation++;
+    if (read === "pagination") pressButton(target, log.loadMore);
+    else click("[data-memory-run] button[aria-expanded]");
+    await settle();
+    expect(reads("runs").map(([url]) => url)).toEqual([runsPath, stalePath, runsPath]);
+    expect(runHeader().textContent).toContain("New writer");
+    expect(target.textContent).not.toContain("Old writer");
 });
 
 it("mounts up to 100 runs, moves between windows and starts filtered runs from the first window", async () => {

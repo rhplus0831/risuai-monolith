@@ -110,6 +110,7 @@ import {
     type StructuredMemoryRestoreAnswer,
     type StructuredMemoryRevertAnswer,
     type StructuredMemoryRevisionsAnswer,
+    type StructuredMemoryRunDetail,
     type StructuredMemoryRunsRound,
     type StructuredMemoryRunsSummary,
     type StructuredMemorySettings,
@@ -269,7 +270,7 @@ function refusalOf(response: Response, body: AnswerBody): Unanswered {
     };
 }
 
-/** A round's refusal: a 409 means the memory moved on since the revision the read named. */
+/** A round's 409 refusal means the revision or Log generation the read named changed. */
 function roundRefusalOf(response: Response, body: AnswerBody): Unanswered {
     return response.status === 409 ? { outcome: "refused", reason: "changed" } : refusalOf(response, body);
 }
@@ -1096,10 +1097,15 @@ function storedRunSummary(value: unknown): StructuredMemoryRunsRound["summary"] 
     return value as unknown as StructuredMemoryRunsSummary;
 }
 
-function parseRunsRound(body: AnswerBody, cursor: number): StructuredMemoryRunsRound | null {
-    const { revision, total, runs, next } = body;
+/** Older servers sent Log answers without an eviction count. */
+type LogAnswer<T extends { logGeneration: number }> = Omit<T, "logGeneration"> & { logGeneration?: number };
+
+function parseRunsRound(body: AnswerBody, cursor: number): LogAnswer<StructuredMemoryRunsRound> | null {
+    const { revision, logGeneration, total, runs, next } = body;
+    const generation = isNonnegativeCount(logGeneration) ? logGeneration : undefined;
     if (
         typeof revision !== "string" ||
+        (logGeneration !== undefined && generation === undefined) ||
         typeof total !== "number" ||
         !Number.isFinite(total) ||
         !Array.isArray(runs) ||
@@ -1109,6 +1115,7 @@ function parseRunsRound(body: AnswerBody, cursor: number): StructuredMemoryRunsR
     }
     return {
         revision,
+        ...present("logGeneration", generation),
         total,
         runs,
         next: typeof next === "number" ? next : null,
@@ -1619,10 +1626,10 @@ type RoundsOptions = {
 
 /**
  * One whole read of a route's rounds: every round names `options.revision`, or without one the rounds
- * after the first name the first's, each goes through `take`, and the answer is that revision. Returning
- * false from `take` stops after that round; a path's existing query is kept on every round.
+ * after the first name the first's, along with its Log generation if present. Each goes through `take`,
+ * and the answer is that revision. Returning false from `take` stops after that round.
  */
-async function readRounds<Round extends { revision: string; next: number | null }>(
+async function readRounds<Round extends { revision: string; next: number | null; logGeneration?: number }>(
     path: string,
     parse: (body: AnswerBody, cursor: number) => Round | null,
     take: (round: Round) => void | boolean,
@@ -1630,6 +1637,7 @@ async function readRounds<Round extends { revision: string; next: number | null 
 ): Promise<StructuredMemoryResult<string>> {
     const { signal, deadlineMs } = options;
     let { revision } = options;
+    let logGeneration: number | undefined;
     let cursor = 0;
     for (;;) {
         if (signal?.aborted) return abortedRead(signal);
@@ -1637,15 +1645,18 @@ async function readRounds<Round extends { revision: string; next: number | null 
         const separator = path.includes("?") ? "&" : "?";
         const query =
             revision === undefined ? "" : `${separator}cursor=${position}&revision=${encodeURIComponent(revision)}`;
-        const round = await readAnswer(`${path}${query}`, (body) => parse(body, position), roundRefusalOf, {
-            signal,
-            deadlineMs,
-        });
+        const round = await readAnswer(
+            `${path}${query}${logGenerationQuery(logGeneration)}`,
+            (body) => parse(body, position),
+            roundRefusalOf,
+            { signal, deadlineMs },
+        );
         if (round.outcome !== "ok") {
             return round;
         }
         const keepReading = take(round.value);
         revision ??= round.value.revision;
+        if (position === 0) logGeneration = round.value.logGeneration;
         if (round.value.next === null || keepReading === false) {
             return { outcome: "ok", value: revision };
         }
@@ -2097,37 +2108,52 @@ export function chatFileMemory(list: unknown): ReadonlyMap<string, StructuredMem
 
 /**
  * One round of the chat's runs, newest first, from inclusive storage seq `cursor` (0 starts at the
- * newest). `revision` ties a later round to the first's: refused `changed` when the memory moved on,
- * which restarts the list from the top.
+ * newest). Later rounds carry the first round's revision and Log generation so a change can restart
+ * the list from the top.
  */
 export function readStructuredMemoryRuns(
     ref: ChatRef,
     cursor = 0,
     revision?: string,
-    options?: { summary?: boolean; signal?: AbortSignal },
-): Promise<StructuredMemoryResult<StructuredMemoryRunsRound>> {
+    options?: { summary?: boolean; signal?: AbortSignal; logGeneration?: number },
+): Promise<StructuredMemoryResult<LogAnswer<StructuredMemoryRunsRound>>> {
     const tied = revision === undefined ? "" : `&revision=${encodeURIComponent(revision)}`;
     return readAnswer(
-        `${chatPath(ref)}/runs?cursor=${cursor}${tied}${options?.summary ? "&view=summary" : ""}`,
+        `${chatPath(ref)}/runs?cursor=${cursor}${tied}${logGenerationQuery(options?.logGeneration)}${options?.summary ? "&view=summary" : ""}`,
         (body) => parseRunsRound(body, cursor),
         roundRefusalOf,
         { signal: options?.signal },
     );
 }
 
+function logGenerationQuery(logGeneration: number | undefined): string {
+    return logGeneration === undefined ? "" : `&logGeneration=${logGeneration}`;
+}
+
 export function readStructuredMemoryRunDetail(
     ref: ChatRef,
     runId: string,
-    options: Pick<RoundsOptions, "revision" | "signal"> = {},
-): Promise<StructuredMemoryResult<{ revision: string; run: StructuredMemoryLogRun }>> {
-    const { revision, signal } = options;
-    const query = revision === undefined ? "" : `?revision=${encodeURIComponent(revision)}`;
+    options: Pick<RoundsOptions, "revision" | "signal"> & { logGeneration?: number } = {},
+): Promise<StructuredMemoryResult<LogAnswer<StructuredMemoryRunDetail>>> {
+    const { revision, logGeneration, signal } = options;
+    const query = new URLSearchParams();
+    if (revision !== undefined) query.set("revision", revision);
+    if (logGeneration !== undefined) query.set("logGeneration", String(logGeneration));
     return readAnswer(
-        `${chatPath(ref)}/runs/${encodeURIComponent(runId)}${query}`,
-        (body) =>
-            typeof body.revision === "string" && isPlainObject(body.run) && body.run.id === runId
-                ? { revision: body.revision, run: body.run as unknown as StructuredMemoryLogRun }
-                : null,
+        `${chatPath(ref)}/runs/${encodeURIComponent(runId)}${query.size ? `?${query}` : ""}`,
+        ({ revision, logGeneration, run }) => {
+            const generation = isNonnegativeCount(logGeneration) ? logGeneration : undefined;
+            return typeof revision === "string" &&
+                (logGeneration === undefined || generation !== undefined) &&
+                isPlainObject(run) &&
+                run.id === runId
+                ? {
+                      revision,
+                      ...present("logGeneration", generation),
+                      run: run as unknown as StructuredMemoryLogRun,
+                  }
+                : null;
+        },
         roundRefusalOf,
         { signal },
     );
@@ -2327,8 +2353,8 @@ export function buildStructuredMemoryPackage(
 
 /**
  * The chat's runs, newest first, as a JSON file for `downloadFile`: `{ logVersion, revision, runs }`.
- * A change of the chat's memory during the read restarts it with nothing kept, and a chat that keeps
- * changing is refused `changed`.
+ * A memory revision change or receipt eviction restarts the read. Continued changes are refused
+ * `changed`.
  */
 export function buildStructuredMemoryLog(
     ref: ChatRef,

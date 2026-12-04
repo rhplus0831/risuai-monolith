@@ -365,6 +365,7 @@ it("reads at most one Log page of metadata per round and serves every run newest
             const next = older ? seqs.get(older.id)! : null;
             expect(round).toEqual({
                 revision,
+                logGeneration: 0,
                 total: runs.length,
                 runs: expected,
                 next,
@@ -430,7 +431,7 @@ it.each(["runs", "threads"] as const)(
                 expect(round).toEqual({
                     revision,
                     [kind]: expected,
-                    ...(kind === "runs" ? { total: ordered.length } : {}),
+                    ...(kind === "runs" ? { total: ordered.length, logGeneration: 0 } : {}),
                     ...(kind === "runs" && cursor === 0
                         ? { summary: writerSummary(ordered.length, ordered.length) }
                         : {}),
@@ -1010,6 +1011,7 @@ it("pages runs newest first with a row cap, total, and no input or settings fing
     const first = await answer(await s.request(`${base}/runs`));
     expect(first).toEqual({
         revision,
+        logGeneration: 0,
         total: runs.length,
         runs: publicRuns.slice(0, MEMORY_RUNS_ROUND_ROWS),
         summary: writerSummary(runs.length),
@@ -1017,7 +1019,13 @@ it("pages runs newest first with a row cap, total, and no input or settings fing
     });
     expect(
         await answer(await s.request(`${base}/runs?${new URLSearchParams({ cursor: String(first.next), revision })}`)),
-    ).toEqual({ revision, total: runs.length, runs: publicRuns.slice(MEMORY_RUNS_ROUND_ROWS), next: null });
+    ).toEqual({
+        revision,
+        logGeneration: 0,
+        total: runs.length,
+        runs: publicRuns.slice(MEMORY_RUNS_ROUND_ROWS),
+        next: null,
+    });
 });
 
 it.each(["coverage", "runs"])(
@@ -1719,13 +1727,47 @@ it("returns chat-wide run totals only on the first page and keeps older cursors 
     });
     s.store.memory.appendRun(characterId, chatId, s.epoch, { ...chapter, id: "newer" });
     const last = await answer(
-        await s.request(`${base}/runs?cursor=${first.next}&revision=${encodeURIComponent(revision)}`),
+        await s.request(`${base}/runs?cursor=${first.next}&revision=${encodeURIComponent(revision)}&logGeneration=0`),
     );
     expect(last.runs.map(({ id }: MemoryRun) => id)).toEqual(["older"]);
     expect(last.next).toBeNull();
     expect(last).not.toHaveProperty("summary");
-    expect(last.revision).toBe(revision);
+    expect(last).toMatchObject({ revision, logGeneration: 0 });
     expect((await answer(await s.request(`${base}/runs?cursor=0`))).summary.totalRuns).toBe(3);
+});
+
+it.each(["pagination", "detail"])("validates Log generation for %s across receipt eviction", async (view) => {
+    const s = await server({ routeLimits: { memoryPackageRoundBytes: 1 } });
+    const chapter = (id: string): MemoryRun => ({
+        ...run(id, "recorded"),
+        kind: "chapter",
+        input: undefined,
+        settingsFingerprint: undefined,
+    });
+    const revision = s.write({ runs: Array.from({ length: 500 }, (_, i) => chapter(`chapter-${i}`)) });
+    const first = await answer(await s.request(`${base}/runs?view=summary`));
+    expect(first).toMatchObject({ revision, logGeneration: 0, next: expect.any(Number) });
+    const query = new URLSearchParams({ revision });
+    if (view === "pagination") {
+        query.set("cursor", String(first.next));
+        query.set("view", "summary");
+    }
+    const path = `${base}/runs${view === "detail" ? "/chapter-0" : ""}?${query}&logGeneration=`;
+    expect(await answer(await s.request(`${path}0`))).toMatchObject({ revision, logGeneration: 0 });
+
+    s.store.memory.appendRun(characterId, chatId, s.epoch, chapter("newest"));
+    expect(await answer(await s.request(`${path}0`), 409)).toMatchObject({ reason: "changed" });
+    for (const value of ["", "-1", "1.5", "9007199254740992", "0&logGeneration=0"]) {
+        expect(await answer(await s.request(`${path}${value}`), 400)).toMatchObject({
+            error: "logGeneration must be a non-negative safe integer",
+        });
+    }
+    const current = await s.request(`${path}1`);
+    if (view === "pagination") {
+        expect(await answer(current)).toMatchObject({ revision, logGeneration: 1 });
+    } else {
+        expect(await answer(current, 404)).toMatchObject({ reason: "recordGone" });
+    }
 });
 
 it("marks the first run summary unavailable when stored history exceeds the summary budget", async () => {
@@ -1827,7 +1869,7 @@ it("lists slim Log rows and returns the full public run by ID", async () => {
     };
     const revision = s.write({ runs: [row] });
     const summary = await answer(await s.request(`${base}/runs?view=summary`));
-    expect(summary).toMatchObject({ revision, total: 1, next: null });
+    expect(summary).toMatchObject({ revision, logGeneration: 0, total: 1, next: null });
     expect(summary.runs).toEqual([
         {
             id: row.id,
@@ -1850,6 +1892,7 @@ it("lists slim Log rows and returns the full public run by ID", async () => {
     delete publicRun.settingsFingerprint;
     expect(await answer(await s.request(`${base}/runs/${encodeURIComponent(row.id)}`))).toEqual({
         revision,
+        logGeneration: 0,
         run: publicRun,
     });
     expect(await answer(await s.request(`${base}/runs/missing`), 404)).toMatchObject({ reason: "recordGone" });

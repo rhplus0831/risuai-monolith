@@ -205,6 +205,8 @@ export function createBootMock<K extends keyof BootModules>(
         },
         transformClient: {
             captureTransform: vi.fn<BootModules["transformClient"]["captureTransform"]>(),
+            notePluginArgumentsChanged: vi.fn<BootModules["transformClient"]["notePluginArgumentsChanged"]>(),
+            notePluginArgumentListChange: vi.fn<BootModules["transformClient"]["notePluginArgumentListChange"]>(),
             rerenderMessage: vi.fn<BootModules["transformClient"]["rerenderMessage"]>(),
             resetTransformEffects: vi.fn<BootModules["transformClient"]["resetTransformEffects"]>(),
             serverProcessScript: vi.fn<BootModules["transformClient"]["serverProcessScript"]>(),

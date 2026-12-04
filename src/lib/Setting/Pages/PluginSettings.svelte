@@ -4,6 +4,7 @@
     import { PlusIcon, TrashIcon, LinkIcon, CodeXmlIcon, PowerIcon, PowerOffIcon } from "@lucide/svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertConfirmWithCheckbox, alertError, alertSelect } from "src/ts/alert";
+    import { notePluginArgumentsChanged } from "src/ts/parser/transformClient";
 
     import { hotReloading } from "src/ts/stores.svelte";
     import {
@@ -71,7 +72,11 @@
         if (plugin) edit(plugin);
     }
     function writeArgument(target: PluginRowTarget, arg: string, value: string | number) {
-        updatePluginRow(target, (plugin) => (plugin.realArg[arg] = value));
+        updatePluginRow(target, (plugin) => {
+            if (Object.hasOwn(plugin.realArg, arg) && Object.is(plugin.realArg[arg], value)) return;
+            plugin.realArg[arg] = value;
+            notePluginArgumentsChanged();
+        });
     }
 
     const popupEditorContexts = new Map<symbol, Map<string, PluginFieldContext>>();
@@ -411,6 +416,7 @@
                                 activeMainProfile.currentPluginProvider = "";
                             }
                             plugins.splice(index, 1);
+                            notePluginArgumentsChanged();
                             settings.plugins = plugins;
                             // Capture the loaded script before reload can unload it. Removal persists even if revocation fails.
                             const revocation = resetPluginPermissions(name, script);

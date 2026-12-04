@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { MAX_READ_RESPONSE_BYTES } from "../../../shared/resources.ts";
 import {
     STRUCTURED_MEMORY_LIMITS,
+    isWriterRun,
     sealHypaV3Data,
     type MemoryPage,
     type MemoryRun,
@@ -1340,6 +1341,35 @@ it("keeps retry prompts and writer health independent of auxiliary results", () 
     );
     save([auxiliaryRun("latest")]);
     expect(health()).toMatchObject({ paused: true, lastRunFailed: true });
+});
+
+it.each([false, true])("preserves writer health and language through receipt eviction (recovered: %s)", (recovered) => {
+    const { store } = fileStore();
+    seed(store);
+    const [recorded] = records(["recorded"]).runs;
+    const failures = records(Array.from({ length: 5 }, (_, i) => `failed-${i}`)).runs;
+    const revision = write(store, contents(store).revision, {
+        runs: [
+            { ...recorded, language: "Korean" },
+            ...failures.map((run): MemoryRun => ({ ...run, result: "failed" })),
+            ...(recovered ? [{ ...recorded, id: "recovered", language: "English" }] : []),
+        ],
+    });
+    for (let i = 0; i < 501; i++) {
+        store.memory.appendRun("c", "k", store.epoch(), auxiliaryRun(`aux-${i}`, { language: "French" }));
+    }
+
+    const saved = contents(store);
+    expect(saved.revision).toBe(revision);
+    expect(saved.runs.some(({ id }) => id === "aux-0")).toBe(false);
+    expect(store.memory.readHealth([{ characterId: "c", chatId: "k" }])[0]).toMatchObject({
+        paused: !recovered,
+        lastRunFailed: !recovered,
+    });
+    const latest = saved.runs.findLast((run) => isWriterRun(run) && run.result === "recorded");
+    expect(store.memory.readRecord("c", "k", "runs", latest?.id ?? "")?.data.language).toBe(
+        recovered ? "English" : "Korean",
+    );
 });
 
 it("summarizes all run kinds and stage usage once per run without multiplying totals", () => {

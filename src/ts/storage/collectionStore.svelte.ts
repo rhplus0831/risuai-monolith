@@ -53,6 +53,7 @@ import type { TranslatorPreset } from "../../../shared/settings.ts";
 import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { valueKindOf } from "../../../shared/valueKinds.ts";
 import { definitionNeedsProfile } from "../../../shared/llm/modelSlots.ts";
+import { notePluginArgumentListChange, notePluginArgumentsChanged } from "../parser/transformClient";
 import {
     detach,
     MutationTargetGoneError,
@@ -526,7 +527,9 @@ function checkedPlugin(key: string, plugin: unknown): RisuPlugin {
 /** Replaces the installed plugin list (each entry an object with a name). */
 export function setPlugins(list: unknown) {
     requireArray("plugins", list);
-    settings.plugins = Array.from(list, (plugin, index) => checkedPlugin(`plugins[${index}]`, plugin));
+    const next = Array.from(list, (plugin, index) => checkedPlugin(`plugins[${index}]`, plugin));
+    notePluginArgumentListChange(settings.plugins, next);
+    settings.plugins = next;
 }
 
 /**
@@ -545,6 +548,7 @@ export function upsertPlugin(plugin: unknown) {
     const index = settings.plugins.findIndex((other) => other?.name === entry.name);
     if (index === -1) {
         settings.plugins.push(entry);
+        notePluginArgumentsChanged();
     } else {
         const previous = settings.plugins[index];
         if (previous.allowLegacyUnsafeWrites !== undefined) {
@@ -562,7 +566,9 @@ export function upsertPlugin(plugin: unknown) {
         if (previous.instanceLocalKeys !== undefined) {
             entry.instanceLocalKeys = detach(previous.instanceLocalKeys) as RisuPlugin["instanceLocalKeys"];
         }
+        const argumentsChanged = !isEqual(previous.realArg, entry.realArg);
         settings.plugins[index] = entry;
+        if (argumentsChanged) notePluginArgumentsChanged();
     }
 }
 
@@ -575,12 +581,14 @@ export function setPluginArgument(pluginName: string, key: string, value: unknow
     batchRecordWrites(() => {
         for (const plugin of settings.plugins ?? []) {
             if (plugin?.name === pluginName) {
+                found = true;
                 plugin.realArg ??= {};
+                if (Object.hasOwn(plugin.realArg, key) && Object.is(plugin.realArg[key], value)) continue;
                 const next = writeEntries(plugin.realArg, [[key, value]]);
                 if (next) {
                     plugin.realArg = next as RisuPlugin["realArg"];
                 }
-                found = true;
+                notePluginArgumentsChanged();
             }
         }
     });

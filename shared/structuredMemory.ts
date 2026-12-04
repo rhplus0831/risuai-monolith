@@ -1800,10 +1800,16 @@ export interface StructuredMemoryRunsSummary {
  */
 export type StructuredMemoryRunsRound = {
     revision: string;
+    /** Cumulative run receipt evictions for the chat's Log. */
+    logGeneration: number;
     total: number;
     runs: StructuredMemoryLogRun[];
     next: number | null;
     summary?: StructuredMemoryRunsSummary | "unavailable";
+};
+
+export type StructuredMemoryRunDetail = Pick<StructuredMemoryRunsRound, "revision" | "logGeneration"> & {
+    run: StructuredMemoryLogRun;
 };
 
 /** Persisted slot omission codes. Append new values; never rename existing values. */

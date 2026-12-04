@@ -545,7 +545,7 @@ export function openMemoryRollups(db: DatabaseSync): void {
     db.exec(`CREATE TABLE IF NOT EXISTS memory_run_rollups (
         chatSeq INTEGER PRIMARY KEY REFERENCES chats(seq) ON DELETE CASCADE, data TEXT NOT NULL)`);
 }
-type RunAggregate = Record<string, string | number> & { category: string; name: string };
+type RunAggregate = Record<string, string | number> & { category: string; name: string; runs: number };
 function mergeRunAggregates(rows: RunAggregate[]): RunAggregate[] {
     const merged = new Map<string, RunAggregate>();
     for (const row of rows) {
@@ -648,6 +648,8 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
         AND ${writer} AND result != 'recorded' ORDER BY seq DESC LIMIT 1`);
     const writerStatus = db.prepare(`SELECT id, result, octet_length(data) AS bytes FROM ${runTable}
         WHERE chatSeq = ? AND ${writer} AND result IN ('recorded', 'failed') ORDER BY seq DESC LIMIT ?`);
+    const latestRecordedWriter = db.prepare(`SELECT id FROM ${runTable} WHERE chatSeq = ?
+        AND ${writer} AND result IN ('recorded', 'failed') AND result = 'recorded' ORDER BY seq DESC LIMIT 1`);
     const selectRunsHoldingPrompts = db.prepare(`SELECT id, data FROM ${runTable}
         WHERE chatSeq = ? AND ${prompts} AND NOT (${writer} AND (result = 'pending' OR id IS ?)) ORDER BY seq`);
     // The row keeps its `seq` and its columns: the result does not change, only the stored text.
@@ -775,6 +777,15 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
         if (db.prepare("SELECT 1 FROM chats WHERE seq = ? AND NOT json_valid(meta)").get(seq)) return;
         const retry = latestRetry.get(seq) as { id: string } | undefined;
         const protectedIds = new Set<string>(retry ? [retry.id] : []);
+        const recentWriters = writerStatus.all(
+            seq,
+            STRUCTURED_MEMORY_LIMITS.consecutiveFailures,
+        ) as MemoryContents["runs"];
+        for (const { id } of recentWriters) protectedIds.add(id);
+        if (!recentWriters.some(({ result }) => result === "recorded")) {
+            const recorded = latestRecordedWriter.get(seq) as { id: string } | undefined;
+            if (recorded) protectedIds.add(recorded.id);
+        }
         // Cursor, active and retry references in chat metadata remain usable even beyond the cap.
         for (const row of db
             .prepare(
@@ -1263,6 +1274,12 @@ export function createMemoryTables(
         FROM memory_pages WHERE chatSeq = ? AND type = ?`,
     );
     const selectRunSummary = prepareRunSummary(db);
+    const hasRunRollups = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'memory_run_rollups'");
+    function readRunRollup(seq: number): RunAggregate[] {
+        if (!hasRunRollups.get()) return [];
+        const row = db.prepare("SELECT data FROM memory_run_rollups WHERE chatSeq = ?").get(seq);
+        return row ? (JSON.parse(String(row.data)) as RunAggregate[]) : [];
+    }
     // A checkpoint load replaces the record tables and keeps the chat's current adoption and held state.
     const upsertRevision = db.prepare(
         "INSERT INTO memory_state (chatSeq, revision) VALUES (?, ?) " +
@@ -1633,10 +1650,15 @@ export function createMemoryTables(
             return { rows, next };
         },
 
-        /** One kind's count, with no metadata or record body materialized. Missing chat: null. */
-        countKind(characterId: string, chatId: string, kind: MemoryRecordKind): number | null {
+        /** Count retained records or evicted runs. Missing chat: null. */
+        countKind(characterId: string, chatId: string, kind: MemoryRecordKind | "evictedRuns"): number | null {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
-            return chat ? (tables[kind].count.get(chat.seq) as { count: number }).count : null;
+            if (!chat) return null;
+            if (kind === "evictedRuns") {
+                const total = readRunRollup(chat.seq).find(({ category, name }) => category === "total" && name === "");
+                return total?.runs ?? 0;
+            }
+            return (tables[kind].count.get(chat.seq) as { count: number }).count;
         },
 
         /** One record by id, as stored. Missing chat or record: null. */
@@ -1801,7 +1823,7 @@ export function createMemoryTables(
             return removed;
         },
 
-        /** Adds a settled auxiliary run without invalidating existing memory readers. */
+        /** Adds a settled auxiliary run without moving an existing memory revision. */
         appendRun(characterId: string, chatId: string, run: MemoryRun): void {
             const { text, stored } = serialize(run);
             const row = checkMemoryRow("runs", "runs", text, memoryRowClaims(), 0);
@@ -1832,12 +1854,9 @@ export function createMemoryTables(
             if (!chat) return null;
             const { bytes } = sumRunBytes.get(chat.seq) as { bytes: number };
             if (bytes > budgetBytes) return "unavailable";
-            const rolled = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'memory_run_rollups'").get()
-                ? db.prepare("SELECT data FROM memory_run_rollups WHERE chatSeq = ?").get(chat.seq)
-                : undefined;
             const [total, ...groups] = mergeRunAggregates([
                 ...(selectRunSummary.all(chat.seq) as RunAggregate[]),
-                ...(rolled ? (JSON.parse(String(rolled.data)) as RunAggregate[]) : []),
+                ...readRunRollup(chat.seq),
             ]) as {
                 category: string;
                 name: string;

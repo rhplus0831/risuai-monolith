@@ -5,7 +5,13 @@ import { simplifySchema, sleep, toolRetryDelay } from "../util.ts";
 import { NANOGPT_RESPONSES_ENDPOINT } from "../../../../shared/llm/providers/nanogpt.ts";
 
 import { extractJSON, getOpenAIJSONSchema } from "../jsonSchema.ts";
-import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from "../request.ts";
+import {
+    enforceOutputTokenCap,
+    isOutputTokenCap,
+    type RequestDataArgumentExtended,
+    type requestDataResponse,
+    type StreamResponseChunk,
+} from "../request.ts";
 import {
     applyAdditionalParameters,
     applyParameters,
@@ -926,6 +932,9 @@ export async function requestOpenAIResponseAPI(arg: RequestDataArgumentExtended)
     const headers = buildResponsesHeaders(arg, risuIdentify);
 
     body = applyAdditionalParameters(body, headers, getAdditionalParameters(arg.ctx.db, aiModel));
+    if (isOutputTokenCap(arg.maxTokens)) {
+        enforceOutputTokenCap(body, "max_output_tokens", arg.maxTokens);
+    }
     if (aiModel !== "reverse_proxy" && !aiModel?.startsWith("xcustom:::")) {
         normalizeGPT5Sampling(body, arg.modelInfo.parameters, "responses");
     }

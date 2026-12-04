@@ -31,8 +31,7 @@
 
 The tab's reads reach `server/src/routes/structuredMemory.ts` through `STRUCTURED_MEMORY_PATH`. Routes authenticate,
 rate-limit and check the epoch (412 `EpochMismatch`). The route header owns paths, answers, round ordering, limits and
-refusals. Epoch check and store reads share one synchronous step: each round is one snapshot; only the opaque `revision`
-comparison ties rounds together.
+refusals. Epoch check and store reads share one synchronous step. The opaque `revision` ties rounds together.
 
 - Contents and record reads use `store.memory.readContents` and `store.memory.readRecord`. See
   `registerStructuredMemoryRoutes` and `writerBlockingReason` for the contents fields. Tab callers in the same epoch
@@ -68,10 +67,12 @@ comparison ties rounds together.
   [Prompt fine-tuning](read.md#prompt-fine-tuning) owns that flow. The plugin's batched `POST /revisions` and per-chat
   `GET .../projection` are in [projection](projection.md).
 - `GET /runs` feeds the Log: all kinds newest first, with a chat-wide `summary` at cursor 0. `total` counts stored runs,
-  while the summary also merges the chat's rollup of evicted receipts ([Memory tables](#memory-tables)). `summarizeRuns`
-  checks `MEMORY_HEALTH_ROUND_BYTES` before aggregating. Above the cap the summary is `"unavailable"` and pages still
-  work. `prepareRunSummary` defines the SQLite totals and groups; malformed metrics count zero. Coverage and
-  `recordedLanguage` select writer runs.
+  while the summary includes evicted receipts. `summarizeRuns` checks `MEMORY_HEALTH_ROUND_BYTES` before aggregating.
+  Above the cap the summary is `"unavailable"` and pages still work. `prepareRunSummary` defines the SQLite totals and
+  groups. Malformed metrics count zero. Coverage and `recordedLanguage` select writer runs.
+- Both `/runs` views and run detail return `logGeneration`, the chat's eviction count. Later reads can supply it as a
+  non-negative safe integer. Invalid values return 400. A stale value returns 409 `changed`, so the Log refreshes from
+  cursor 0 and export restarts.
 - `readStructuredMemoryHealth` calls `POST /health` for [the badge](read.md#the-health-badge), charging live pages,
   events and runs, reading no messages. `StructuredMemoryHealthFacts.lastRunFailed` is `writerFailing` over the runs'
   results, the rule a send's `writerState` reports `failed` by. An answer can be a prefix the tab resumes. A chat over
@@ -279,9 +280,9 @@ of the group: no walk reads them.
   (`walkMemoryChapters`) and a native restore installs them; a snapshot without the table restores none. The
   upstream-compatible export omits them. See [Limitations](#limitations) for what other copies carry.
 - `memory_run_rollups` (`chatSeq` primary key, `data`) holds a chat's usage totals of evicted run receipts.
-  `openMemoryRollups` creates it on first use, not at open. `pruneRunReceipts` keeps the newest settled runs up to
-  `maxRunReceipts` (500, a `createResourceStore` option) and merges older ones into the rollup. Pending runs, the newest
-  writer retry, `retryable` or `active` runs, and ids named in chat metadata or a `pendingPatch.runId` are kept.
+  `openMemoryRollups` creates it on first use. `pruneRunReceipts` rolls up older settled runs beyond `maxRunReceipts`
+  (500). It protects pending runs, the latest writer retry and recorded writer run, the five latest recorded or failed
+  writer runs, `retryable` or `active` runs, and ids in chat metadata or a `pendingPatch.runId`.
 - Writes with runs, `appendRun`, a prompt prune and `replace` run the receipt prune. `replace`, and a clear or run
   removal that leaves the chat with no run, delete the rollup. The native snapshot walk validates and restores rollups.
 - `memory_pages` (`type`, `title`), `memory_events` (`title`, `status`, `createdRevision`), `memory_threads` (`title`,

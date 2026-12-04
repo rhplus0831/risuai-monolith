@@ -513,6 +513,66 @@ describe("McpClient over streamable HTTP", () => {
         }
     });
 
+    it("replaces a pending tool listing after tools/list_changed and keeps sharing its replacement", async () => {
+        vi.useFakeTimers();
+        const old = deferred();
+        const replacement = deferred();
+        const requests: Call[] = [];
+        const remote = streamable({
+            onCall: (call) => {
+                const stream = sseStream(call.signal);
+                stream.event({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+                stream.event({ jsonrpc: "2.0", id: call.rpc.id, result: { content: [] } });
+                stream.close();
+                return stream.response;
+            },
+        });
+        const server = recorder(async (call, index) => {
+            if (call.rpc?.method !== "tools/list") return remote(call, index);
+            const first = requests.length === 0;
+            requests.push(call);
+            await (first ? old : replacement).promise;
+            return rpcAnswer(call, { result: { tools: first ? [tool("stale")] : [] } });
+        });
+        const mcp = client(server.fetchImpl);
+        const caller = new AbortController();
+        const waiters: Promise<unknown>[] = [];
+        try {
+            const original = mcp.getToolList(ioOf());
+            waiters.push(original);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(requests).toHaveLength(1);
+            await mcp.callTool("notify", {}, ioOf());
+
+            const fresh = mcp.getToolList(ioOf());
+            const cancelled = mcp.getToolList(ioOf({}, caller.signal));
+            waiters.push(fresh, cancelled);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(requests).toHaveLength(2);
+            old.resolve();
+            expect(await original).toEqual([tool("stale")]);
+
+            const joining = mcp.getToolList(ioOf());
+            waiters.push(joining);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(requests).toHaveLength(2);
+            const reason = new Error("caller left the replacement listing");
+            caller.abort(reason);
+            await expect(cancelled).rejects.toBe(reason);
+            expect(requests[1].signal.aborted).toBe(false);
+            replacement.resolve();
+            expect(await Promise.all([fresh, joining])).toEqual([[], []]);
+            expect(await mcp.getToolList(ioOf())).toEqual([]);
+            expect(requests).toHaveLength(2);
+        } finally {
+            old.resolve();
+            replacement.resolve();
+            const settled = Promise.allSettled(waiters);
+            mcp.destroy();
+            await settled;
+        }
+    });
+
     it("rejects an aborted tool-list waiter while the shared listing completes for another caller", async () => {
         vi.useFakeTimers();
         const listingRequested = deferred<Call>();
