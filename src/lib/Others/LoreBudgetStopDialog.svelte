@@ -33,15 +33,15 @@
     const entry = $derived(chatEntry(request.ref));
     const owner = $derived(characterList().find((character) => character?.chaId === request.ref.chaId));
     /** The limit is the owner's own (`loreSettings.tokenBudget`, 0 included), read now: it names where to change it. */
-    const ownBudget = $derived(owner?.loreSettings?.tokenBudget != null);
+    const ownBudget = $derived(owner?.type === "character" && owner.loreSettings?.tokenBudget != null);
     const navigable = $derived.by(() => {
         const selected = currentChatRef();
         return (
             selected?.chaId === request.ref.chaId &&
             selected.chatId === request.ref.chatId &&
-            owner !== undefined &&
+            owner?.type === "character" &&
             owner.chaId !== "§playground" &&
-            !(owner.type === "character" && owner.license === "private")
+            owner.license !== "private"
         );
     });
     const named = $derived(request.stop.rejected);
@@ -130,9 +130,7 @@
             </div>
             <span class="text-xs text-textcolor2" data-lore-budget-stop-limit>
                 {ownBudget
-                    ? owner?.type === "group"
-                        ? language.loreBudgetStopDialog.limitOwnGroup
-                        : language.loreBudgetStopDialog.limitOwnCharacter
+                    ? language.loreBudgetStopDialog.limitOwnCharacter
                     : language.loreBudgetStopDialog.limitGlobal}
             </span>
         </div>

@@ -7,7 +7,10 @@
     } from "src/ts/storage/characterStore.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
 
-    const currentCharacter = $derived(selectedCharacter());
+    const currentCharacter = $derived.by(() => {
+        const character = selectedCharacter();
+        return character?.type === "character" ? character : undefined;
+    });
     const currentChat = $derived(selectedChat());
     /**
      * The server manual trigger whose id `CurrentTriggerIdStore` holds: only the invocation that set
@@ -278,7 +281,7 @@
         onCloseInlineEditor?: () => void;
         /** Called when an editor opens, through every path (the automatic popup included), before it renders. */
         onEditing?: () => void;
-        character?: simpleCharacterArgument | string | null;
+        character?: simpleCharacterArgument | null;
         firstMessage?: boolean;
         altGreeting?: boolean;
         currentPage?: number;
@@ -429,7 +432,7 @@
     let streaming = $derived(streamingOverride ?? isStreamingMessage(displayedChat, messageId));
     /**
      * Whether this message is locked by a server generation job (its edit, delete, and regenerate are
-     * off): while it streams and until the job releases it, and also a previous group speaker's reply.
+     * off): while it streams and until the job releases it.
      */
     let locked = $derived(isMessageLocked(displayedChat, editorMessageId));
     /**
@@ -1569,10 +1572,9 @@
 
     async function handleButtonTriggerWithin(event: UIEvent) {
         const ref = displayedChat;
-        const currentChar = ref ? characterList().find((entry) => entry.chaId === ref.chaId) : undefined;
-        if (!currentChar || currentChar.type === "group") {
-            return;
-        }
+        if (!ref) return;
+        const currentChar = characterList().find((entry) => entry?.chaId === ref.chaId);
+        if (!currentChar || currentChar.type === "group") return;
 
         const target = event.target as HTMLElement;
         const origin = target.closest("[risu-trigger], [risu-btn]");
@@ -1645,11 +1647,10 @@
             return;
         }
         const ref = displayedChat;
-        const currentChar = ref ? characterList().find((entry) => entry.chaId === ref.chaId) : undefined;
-        if (!currentChar || currentChar.type === "group") {
-            return;
-        }
-        if (!ref || (messageId !== undefined && !findChat(ref)?.message.some((entry) => entry.chatId === messageId))) {
+        if (!ref) return;
+        const currentChar = characterList().find((entry) => entry?.chaId === ref.chaId);
+        if (!currentChar || currentChar.type === "group") return;
+        if (messageId !== undefined && !findChat(ref)?.message.some((entry) => entry.chatId === messageId)) {
             return;
         }
 
@@ -2352,7 +2353,7 @@
         </button>
     {/if}
     {#if idx > -1}
-        {#if currentCharacter.type !== "group" && currentCharacter.ttsMode !== "none" && currentCharacter.ttsMode}
+        {#if currentCharacter?.ttsMode && currentCharacter.ttsMode !== "none"}
             <button
                 class="flex items-center hover:text-blue-500 transition-colors button-icon-tts"
                 onclick={() => {

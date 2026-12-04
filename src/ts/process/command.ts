@@ -92,8 +92,8 @@ async function processCommand(command: string, pipe: string, ref: ChatRef | null
     if (!retired && !commandNames.has(commandName)) return false;
     if (!retired && ref && !(await ensureChatLoaded(ref))) return "";
     const currentChar = ref ? characterList().find((character) => character?.chaId === ref.chaId) : selectedCharacter();
-    if (!currentChar) {
-        // Its character went away; `false` would mean "not a command" and send the line as text.
+    if (!currentChar || currentChar.type === "group") {
+        // Consume the recognized command when its owner is missing or archived.
         return "";
     }
     if (retired) {
@@ -108,14 +108,14 @@ async function processCommand(command: string, pipe: string, ref: ChatRef | null
     }
 
     arg = risuChatParser(arg, {
-        chara: currentChar.type === "character" ? currentChar : null,
+        chara: currentChar,
         chatRef: ref,
     });
 
     const namedArgKeys = Object.keys(namedArg);
     for (const key of namedArgKeys) {
         namedArg[key] = risuChatParser(namedArg[key], {
-            chara: currentChar.type === "character" ? currentChar : null,
+            chara: currentChar,
             chatRef: ref,
         });
     }
@@ -147,14 +147,7 @@ async function processCommand(command: string, pipe: string, ref: ChatRef | null
             return pipe;
         }
         case "speak": {
-            if (currentChar.type === "character") {
-                await sayTTS(currentChar, arg);
-                return pipe;
-            }
-            if (currentChar.type === "group") {
-                //NOT IMPLEMENTED
-                return pipe;
-            }
+            await sayTTS(currentChar, arg);
             return pipe;
         }
         case "send": {
@@ -241,7 +234,7 @@ async function processCommand(command: string, pipe: string, ref: ChatRef | null
             return JSON.stringify(p);
         }
         case "trigger": {
-            if (currentChar.type === "group" || !ref) {
+            if (!ref) {
                 return;
             }
             await runServerManualTrigger(currentChar, arg, ref);

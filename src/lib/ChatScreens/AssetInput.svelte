@@ -3,7 +3,6 @@
     import { characterAssetNames, matchingAssetIndices } from "src/ts/assetList";
     import { characterList, type AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
     import { FileMusicIcon, PlusIcon } from "@lucide/svelte";
-    import { type character, type groupChat } from "src/ts/storage/database.svelte";
     import { alertError } from "src/ts/alert";
     import { savePickedFiles } from "src/ts/storage/assetQueue";
     import { ASSET_LIST_PAGE, assetExtension, selectMultipleFileHandles } from "src/ts/util";

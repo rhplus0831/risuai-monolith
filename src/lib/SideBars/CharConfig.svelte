@@ -11,7 +11,7 @@
     import { language } from "../../lang";
     import { countTokens, tokenCountInput, type TokenCountInput } from "../../ts/tokenizer";
     import { createTokenCountField } from "src/ts/tokenCountField";
-    import { saveImage as saveAsset, type character } from "../../ts/storage/database.svelte";
+    import { saveImage as saveAsset } from "../../ts/storage/database.svelte";
     import { setCurrentChatMeta } from "../../ts/storage/chatEdits";
     import { onDestroy, untrack } from "svelte";
     import { characterAssetNames, matchingAssetIndices } from "src/ts/assetList";
@@ -88,7 +88,7 @@
     /**
      * The editor of the selected character, its tabs picked by `CharConfigSubMenu`. A
      * `private`-licensed card hides its card fields and the other tabs (the `licensed` guards);
-     * `customNotificationMessage` (a character's or group's completion text for Web Push) sits outside those guards,
+     * `customNotificationMessage` (the character's completion text for Web Push) sits outside those guards,
      * since it is local and never in a card.
      *
      * The additional assets and the emotion image table page by `ASSET_LIST_PAGE`, reset per character; only the
@@ -99,7 +99,10 @@
      * `src/lib/ChatScreens/AssetInput.svelte` add assets the same way.
      */
 
-    const currentCharacter = $derived(selectedCharacter());
+    const currentCharacter = $derived.by(() => {
+        const character = selectedCharacter();
+        return character?.type === "character" ? character : undefined;
+    });
     const currentChat = $derived(selectedChat());
 
     function currentMemoryFence() {
@@ -112,11 +115,11 @@
     }
 
     function setVoicevoxScale(key: keyof typeof VOICEVOX_CONFIG_DEFAULTS, value: number) {
-        if (Number.isFinite(value)) currentCharacter.voicevoxConfig[key] = value;
+        if (currentCharacter && Number.isFinite(value)) currentCharacter.voicevoxConfig[key] = value;
     }
 
     function resetNonFiniteVoicevoxScale(key: keyof typeof VOICEVOX_CONFIG_DEFAULTS, value: number) {
-        if (!Number.isFinite(value)) {
+        if (currentCharacter && !Number.isFinite(value)) {
             currentCharacter.voicevoxConfig[key] = VOICEVOX_CONFIG_DEFAULTS[key];
         }
     }
@@ -157,7 +160,7 @@
     });
 
     // Search and paging reset per character; each query starts at the first page of matches.
-    const assetsOwnerId = $derived(currentCharacter.chaId);
+    const assetsOwnerId = $derived(currentCharacter?.chaId);
     let assetQuery = $derived.by(() => {
         assetsOwnerId;
         clearRenameHold();
@@ -187,7 +190,7 @@
     const matchedAssets = $derived.by(() => {
         const ownerId = assetsOwnerId;
         const query = assetQuery.trim().toLowerCase();
-        const list = currentCharacter.type === "character" ? currentCharacter.additionalAssets : undefined;
+        const list = currentCharacter?.additionalAssets;
         const length = list?.length ?? 0;
         if (!query) return null;
         const previous = previousMatches;
@@ -213,7 +216,7 @@
     }
 
     function renameAsset(index: number, name: string) {
-        if (currentCharacter.type !== "character") return;
+        if (!currentCharacter) return;
         const list = currentCharacter.additionalAssets;
         if (!list?.[index]) return;
         currentCharacter.additionalAssets = list.map((asset, i) => {
@@ -223,12 +226,13 @@
             return renamed;
         });
         // The stored list (adoption may store another array than the one assigned).
-        renamedList = untrack(() => (currentCharacter as character).additionalAssets);
+        renamedList = untrack(() => currentCharacter.additionalAssets);
     }
 
     let renamedEmotionList: unknown = null;
 
     function renameEmotion(index: number, name: string) {
+        if (!currentCharacter) return;
         const list = currentCharacter.emotionImages;
         if (!list?.[index]) return;
         currentCharacter.emotionImages = list.map((emotion, i) => {
@@ -239,10 +243,7 @@
         });
         renamedEmotionList = untrack(() => currentCharacter.emotionImages);
     }
-    const assetCount = $derived(
-        matchedAssets?.length ??
-            (currentCharacter.type === "character" ? (currentCharacter.additionalAssets?.length ?? 0) : 0),
-    );
+    const assetCount = $derived(matchedAssets?.length ?? currentCharacter?.additionalAssets?.length ?? 0);
     const assetIndices = $derived(
         matchedAssets?.slice(0, shownAssets) ??
             Array.from({ length: Math.min(shownAssets, assetCount) }, (_, index) => index),
@@ -252,29 +253,24 @@
         assetsOwnerId;
         return ASSET_LIST_PAGE;
     });
-    const emotionCount = $derived(currentCharacter.emotionImages?.length ?? 0);
+    const emotionCount = $derived(currentCharacter?.emotionImages?.length ?? 0);
     const emotionIndices = $derived(Array.from({ length: Math.min(shownEmotions, emotionCount) }, (_, index) => index));
-    let licensed = $state(selectedCharacter().type === "character" ? (selectedCharacter() as character).license : "");
+    const licensed = $derived(currentCharacter?.license);
 
     $effect.pre(() => {
-        const chara = currentCharacter;
-        const desc = chara.type !== "group" ? (chara as character).desc : null;
-        const firstMsg = chara.type !== "group" ? chara.firstMessage : null;
-        const localNote = currentChat?.note ?? "";
-
-        if (desc !== null) descriptionTokens.update(tokenCountInput(desc));
-        else descriptionTokens.reset();
-        if (firstMsg !== null) firstMessageTokens.update(tokenCountInput(firstMsg));
-        else firstMessageTokens.reset();
-        localNoteTokens.update(tokenCountInput(localNote));
+        if (currentCharacter) {
+            descriptionTokens.update(tokenCountInput(currentCharacter.desc));
+            firstMessageTokens.update(tokenCountInput(currentCharacter.firstMessage));
+        } else {
+            descriptionTokens.reset();
+            firstMessageTokens.reset();
+        }
+        localNoteTokens.update(tokenCountInput(currentChat?.note ?? ""));
     });
 
     $effect.pre(() => {
-        licensed = currentCharacter.type === "character" ? (currentCharacter as character).license : "";
-    });
-    $effect.pre(() => {
-        if (currentCharacter.ttsMode === "novelai" && (currentCharacter as character).naittsConfig === undefined) {
-            (currentCharacter as character).naittsConfig = {
+        if (currentCharacter?.ttsMode === "novelai" && currentCharacter.naittsConfig === undefined) {
+            currentCharacter.naittsConfig = {
                 customvoice: false,
                 voice: "Aini",
                 version: "v2",
@@ -282,8 +278,8 @@
         }
     });
     $effect.pre(() => {
-        if (currentCharacter.ttsMode === "gptsovits" && (currentCharacter as character).gptSoVitsConfig === undefined) {
-            (currentCharacter as character).gptSoVitsConfig = {
+        if (currentCharacter?.ttsMode === "gptsovits" && currentCharacter.gptSoVitsConfig === undefined) {
+            currentCharacter.gptSoVitsConfig = {
                 url: "",
                 use_auto_path: false,
                 ref_audio_path: "",
@@ -313,11 +309,8 @@
     }[] = $state([]);
 
     $effect.pre(() => {
-        if (
-            currentCharacter.ttsMode === "fishspeech" &&
-            (currentCharacter as character).fishSpeechConfig === undefined
-        ) {
-            (currentCharacter as character).fishSpeechConfig = {
+        if (currentCharacter?.ttsMode === "fishspeech" && currentCharacter.fishSpeechConfig === undefined) {
+            currentCharacter.fishSpeechConfig = {
                 model: {
                     _id: "",
                     title: "",
@@ -334,21 +327,15 @@
     );
 
     const boundTtsCredential = $derived(
-        settings.credentials?.find((entry) => entry.id === currentCharacter.oaiTTSConfig?.credentialId),
+        settings.credentials?.find((entry) => entry.id === currentCharacter?.oaiTTSConfig?.credentialId),
     );
 
     $effect.pre(() => {
-        if (currentCharacter.ttsMode === "openai" && (currentCharacter as character).oaiTTSConfig === undefined) {
-            (currentCharacter as character).oaiTTSConfig = {
+        if (currentCharacter?.ttsMode === "openai" && currentCharacter.oaiTTSConfig === undefined) {
+            currentCharacter.oaiTTSConfig = {
                 enabled: false,
                 format: "mp3",
             };
-        }
-    });
-
-    $effect.pre(() => {
-        if (currentCharacter.type === "group" && ($CharConfigSubMenu === 4 || $CharConfigSubMenu === 5)) {
-            $CharConfigSubMenu = 0;
         }
     });
 
@@ -377,55 +364,51 @@
     }
 
     function moveAlternateGreetingUp(index: number) {
-        if (index === 0) return;
-        if (currentCharacter.type === "character") {
-            let alternateGreetings = currentCharacter.alternateGreetings;
-            let temp = alternateGreetings[index];
-            alternateGreetings[index] = alternateGreetings[index - 1];
-            alternateGreetings[index - 1] = temp;
-            currentCharacter.alternateGreetings = alternateGreetings;
-        }
+        if (!currentCharacter || index === 0) return;
+        let alternateGreetings = currentCharacter.alternateGreetings;
+        let temp = alternateGreetings[index];
+        alternateGreetings[index] = alternateGreetings[index - 1];
+        alternateGreetings[index - 1] = temp;
+        currentCharacter.alternateGreetings = alternateGreetings;
     }
 
     function moveAlternateGreetingDown(index: number) {
-        if (index === currentCharacter.alternateGreetings.length - 1) return;
-        if (currentCharacter.type === "character") {
-            let alternateGreetings = currentCharacter.alternateGreetings;
-            let temp = alternateGreetings[index];
-            alternateGreetings[index] = alternateGreetings[index + 1];
-            alternateGreetings[index + 1] = temp;
-            currentCharacter.alternateGreetings = alternateGreetings;
-        }
+        if (!currentCharacter || index === currentCharacter.alternateGreetings.length - 1) return;
+        let alternateGreetings = currentCharacter.alternateGreetings;
+        let temp = alternateGreetings[index];
+        alternateGreetings[index] = alternateGreetings[index + 1];
+        alternateGreetings[index + 1] = temp;
+        currentCharacter.alternateGreetings = alternateGreetings;
     }
 </script>
 
-{#if licensed !== "private"}
-    <div class="flex mb-2" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
-        <button
-            class={$CharConfigSubMenu === 0 ? "text-textcolor " : "text-textcolor2"}
-            onclick={() => {
-                $CharConfigSubMenu = 0;
-            }}
-        >
-            <UserIcon size={iconButtonSize} />
-        </button>
-        <button
-            class={$CharConfigSubMenu === 1 ? "text-textcolor" : "text-textcolor2"}
-            onclick={() => {
-                $CharConfigSubMenu = 1;
-            }}
-        >
-            <SmileIcon size={iconButtonSize} />
-        </button>
-        <button
-            class={$CharConfigSubMenu === 3 ? "text-textcolor" : "text-textcolor2"}
-            onclick={() => {
-                $CharConfigSubMenu = 3;
-            }}
-        >
-            <BookIcon size={iconButtonSize} />
-        </button>
-        {#if currentCharacter.type === "character"}
+{#if currentCharacter}
+    {#if licensed !== "private"}
+        <div class="flex mb-2" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
+            <button
+                class={$CharConfigSubMenu === 0 ? "text-textcolor " : "text-textcolor2"}
+                onclick={() => {
+                    $CharConfigSubMenu = 0;
+                }}
+            >
+                <UserIcon size={iconButtonSize} />
+            </button>
+            <button
+                class={$CharConfigSubMenu === 1 ? "text-textcolor" : "text-textcolor2"}
+                onclick={() => {
+                    $CharConfigSubMenu = 1;
+                }}
+            >
+                <SmileIcon size={iconButtonSize} />
+            </button>
+            <button
+                class={$CharConfigSubMenu === 3 ? "text-textcolor" : "text-textcolor2"}
+                onclick={() => {
+                    $CharConfigSubMenu = 3;
+                }}
+            >
+                <BookIcon size={iconButtonSize} />
+            </button>
             <button
                 class={$CharConfigSubMenu === 5 ? "text-textcolor" : "text-textcolor2"}
                 onclick={() => {
@@ -442,16 +425,14 @@
             >
                 <Braces size={iconButtonSize} />
             </button>
-        {/if}
-        <button
-            class={$CharConfigSubMenu === 2 ? "text-textcolor" : "text-textcolor2"}
-            onclick={() => {
-                $CharConfigSubMenu = 2;
-            }}
-        >
-            <ActivityIcon size={iconButtonSize} />
-        </button>
-        {#if currentCharacter.type === "character"}
+            <button
+                class={$CharConfigSubMenu === 2 ? "text-textcolor" : "text-textcolor2"}
+                onclick={() => {
+                    $CharConfigSubMenu = 2;
+                }}
+            >
+                <ActivityIcon size={iconButtonSize} />
+            </button>
             <button
                 class={$CharConfigSubMenu === 6 ? "text-textcolor" : "text-textcolor2"}
                 onclick={() => {
@@ -460,126 +441,105 @@
             >
                 <Share2Icon size={iconButtonSize} />
             </button>
+        </div>
+    {/if}
+
+    {#if $CharConfigSubMenu === 0}
+        {#if licensed !== "private"}
+            <TextInput size="xl" marginBottom placeholder="Character Name" bind:value={currentCharacter.name} />
+            <span class="text-textcolor">{language.description} <Help key="charDesc" /></span>
+            <TextAreaInput
+                popupEditorContext={currentCharacter.chaId}
+                margin="both"
+                autocomplete="off"
+                bind:value={currentCharacter.desc}
+            ></TextAreaInput>
+            <span class="text-textcolor2 mb-6 text-sm">{tokens.desc} {language.tokens}</span>
+            <span class="text-textcolor">{language.firstMessage} <Help key="charFirstMessage" /></span>
+            <TextAreaInput
+                popupEditorContext={currentCharacter.chaId}
+                margin="both"
+                autocomplete="off"
+                bind:value={currentCharacter.firstMessage}
+            ></TextAreaInput>
+            <span class="text-textcolor2 mb-6 text-sm">{tokens.firstMsg} {language.tokens}</span>
         {/if}
-    </div>
-{/if}
-
-{#if $CharConfigSubMenu === 0}
-    {#if currentCharacter.type !== "group" && licensed !== "private"}
-        <TextInput size="xl" marginBottom placeholder="Character Name" bind:value={currentCharacter.name} />
-        <span class="text-textcolor">{language.description} <Help key="charDesc" /></span>
+        <!-- Local to this server, never in a card, so a private card shows it too. -->
+        <span class="text-textcolor">{language.customNotificationMessage} <Help key="customNotificationMessage" /></span
+        >
         <TextAreaInput
             popupEditorContext={currentCharacter.chaId}
             margin="both"
             autocomplete="off"
-            bind:value={(currentCharacter as character).desc}
-        ></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm">{tokens.desc} {language.tokens}</span>
-        <span class="text-textcolor">{language.firstMessage} <Help key="charFirstMessage" /></span>
-        <TextAreaInput
-            popupEditorContext={currentCharacter.chaId}
-            margin="both"
-            autocomplete="off"
-            bind:value={currentCharacter.firstMessage}
-        ></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm">{tokens.firstMsg} {language.tokens}</span>
-    {/if}
-    <!-- Local to this server, never in a card, so a private card shows it too. -->
-    <span class="text-textcolor">{language.customNotificationMessage} <Help key="customNotificationMessage" /></span>
-    <TextAreaInput
-        popupEditorContext={currentCharacter.chaId}
-        margin="both"
-        autocomplete="off"
-        bind:value={currentCharacter.customNotificationMessage}
-    />
-    <!-- The chat's fields wait while the selected chat loads. -->
-    {#if currentChat}
-        <span class="text-textcolor">{language.authorNote} <Help key="chatNote" /></span>
-        <TextAreaInput
-            popupEditorContext={chatContext}
-            margin="both"
-            autocomplete="off"
-            bind:value={() => currentChat.note, (note) => setCurrentChatMeta({ note })}
-            placeholder={getAuthorNoteDefaultText()}
+            bind:value={currentCharacter.customNotificationMessage}
         />
-        <span class="text-textcolor2 mb-6 text-sm">{tokens.localNote} {language.tokens}</span>
-    {/if}
+        <!-- The chat's fields wait while the selected chat loads. -->
+        {#if currentChat}
+            <span class="text-textcolor">{language.authorNote} <Help key="chatNote" /></span>
+            <TextAreaInput
+                popupEditorContext={chatContext}
+                margin="both"
+                autocomplete="off"
+                bind:value={() => currentChat.note, (note) => setCurrentChatMeta({ note })}
+                placeholder={getAuthorNoteDefaultText()}
+            />
+            <span class="text-textcolor2 mb-6 text-sm">{tokens.localNote} {language.tokens}</span>
+        {/if}
 
-    <Toggles chara={currentCharacter} chatRef={currentChatRef()} />
-{:else if licensed === "private"}
-    <span>You are not allowed</span>
-    {(() => {
-        $CharConfigSubMenu = 0;
-    })()}
-{:else if $CharConfigSubMenu === 1}
-    <h2 class="mb-2 text-2xl font-bold mt-2">{language.characterDisplay}</h2>
+        <Toggles chara={currentCharacter} chatRef={currentChatRef()} />
+    {:else if licensed === "private"}
+        <span>You are not allowed</span>
+        {(() => {
+            $CharConfigSubMenu = 0;
+        })()}
+    {:else if $CharConfigSubMenu === 1}
+        <h2 class="mb-2 text-2xl font-bold mt-2">{language.characterDisplay}</h2>
 
-    <div class="flex w-full rounded-md border border-selected mb-4">
-        <button
-            onclick={() => {
-                viewSubMenu = 0;
-            }}
-            class="p-2 flex-1"
-            class:bg-selected={viewSubMenu === 0}
-        >
-            <span>{currentCharacter.type !== "group" ? language.charIcon : language.groupIcon}</span>
-        </button>
-        <button
-            onclick={() => {
-                viewSubMenu = 1;
-            }}
-            class="p2 flex-1 border-r border-l border-selected"
-            class:bg-selected={viewSubMenu === 1}
-        >
-            <span>{language.viewScreen}</span>
-        </button>
-        <button
-            onclick={() => {
-                viewSubMenu = 2;
-            }}
-            class="p-2 flex-1"
-            class:bg-selected={viewSubMenu === 2}
-        >
-            <span>{language.additionalAssets}</span>
-        </button>
-    </div>
-
-    {#if viewSubMenu === 0}
-        {#if currentCharacter.type === "group"}
+        <div class="flex w-full rounded-md border border-selected mb-4">
             <button
-                onclick={async () => {
-                    await selectCharImg(currentCharacter.chaId);
+                onclick={() => {
+                    viewSubMenu = 0;
                 }}
+                class="p-2 flex-1"
+                class:bg-selected={viewSubMenu === 0}
             >
-                {#await getCharImage(currentCharacter.image, "css", 512)}
-                    <div class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3"></div>
-                {:then im}
-                    <div class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3" style={im}></div>
-                {/await}
+                <span>{language.charIcon}</span>
             </button>
-        {:else}
+            <button
+                onclick={() => {
+                    viewSubMenu = 1;
+                }}
+                class="p2 flex-1 border-r border-l border-selected"
+                class:bg-selected={viewSubMenu === 1}
+            >
+                <span>{language.viewScreen}</span>
+            </button>
+            <button
+                onclick={() => {
+                    viewSubMenu = 2;
+                }}
+                class="p-2 flex-1"
+                class:bg-selected={viewSubMenu === 2}
+            >
+                <span>{language.additionalAssets}</span>
+            </button>
+        </div>
+
+        {#if viewSubMenu === 0}
             <div class="p-2 border-darkborderc border rounded-md flex flex-wrap gap-2">
                 {#if currentCharacter.image !== "" && currentCharacter.image}
                     <button
                         onclick={() => {
-                            if (
-                                currentCharacter.type === "character" &&
-                                currentCharacter.image !== "" &&
-                                currentCharacter.image &&
-                                iconRemoveMode
-                            ) {
+                            if (currentCharacter.image !== "" && currentCharacter.image && iconRemoveMode) {
                                 currentCharacter.image = "";
-                                if (
-                                    (currentCharacter as character).ccAssets &&
-                                    (currentCharacter as character).ccAssets.length > 0
-                                ) {
+                                if (currentCharacter.ccAssets && currentCharacter.ccAssets.length > 0) {
                                     changeCharImage(currentCharacter.chaId, 0);
                                 }
                                 iconRemoveMode = false;
                             }
                         }}
                     >
-                        {#await getCharImage(currentCharacter.image, (currentCharacter as character).largePortrait ? "lgcss" : "css", 512)}
+                        {#await getCharImage(currentCharacter.image, currentCharacter.largePortrait ? "lgcss" : "css", 512)}
                             <div
                                 class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer ring-3 transition-shadow"
                                 class:ring-red-500={iconRemoveMode}
@@ -593,20 +553,21 @@
                         {/await}
                     </button>
                 {/if}
-                {#if (currentCharacter as character).ccAssets}
-                    {#each (currentCharacter as character).ccAssets as assets, i}
+                {#if currentCharacter.ccAssets}
+                    {#each currentCharacter.ccAssets as assets, i}
                         <button
                             onclick={async () => {
                                 if (!iconRemoveMode) {
                                     changeCharImage(currentCharacter.chaId, i);
-                                } else if (currentCharacter.type === "character") {
-                                    const character = currentCharacter as character;
-                                    character.ccAssets = character.ccAssets.filter((_, index) => index !== i);
+                                } else {
+                                    currentCharacter.ccAssets = currentCharacter.ccAssets.filter(
+                                        (_, index) => index !== i,
+                                    );
                                     iconRemoveMode = false;
                                 }
                             }}
                         >
-                            {#await getCharImage(assets.uri, (currentCharacter as character).largePortrait ? "lgcss" : "css", 512)}
+                            {#await getCharImage(assets.uri, currentCharacter.largePortrait ? "lgcss" : "css", 512)}
                                 <div
                                     class="rounded-md h-24 w-24 shadow-lg bg-textcolor2 cursor-pointer hover:ring-3 transition-shadow"
                                     class:ring-red-500={iconRemoveMode}
@@ -630,7 +591,7 @@
                 >
                     <div
                         class="rounded-md h-24 w-24 cursor-pointer border-darkborderc border border-dashed flex justify-center items-center hover:border-blue-500"
-                        style={(currentCharacter as character).largePortrait ? "height: 10.66rem;" : ""}
+                        style={currentCharacter.largePortrait ? "height: 10.66rem;" : ""}
                     >
                         <PlusIcon />
                     </div>
@@ -646,199 +607,186 @@
                     <TrashIcon size="18" />
                 </button>
             </div>
-        {/if}
 
-        {#if currentCharacter.type === "character" && currentCharacter.image !== ""}
-            <div class="flex items-center mt-4">
-                <Check bind:check={(currentCharacter as character).largePortrait} name={language.largePortrait} />
-            </div>
-        {/if}
-    {:else if viewSubMenu === 1}
-        <!-- svelte-ignore block_empty -->
+            {#if currentCharacter.image !== ""}
+                <div class="flex items-center mt-4">
+                    <Check bind:check={currentCharacter.largePortrait} name={language.largePortrait} />
+                </div>
+            {/if}
+        {:else if viewSubMenu === 1}
+            <!-- svelte-ignore block_empty -->
 
-        {#if currentCharacter.type !== "group"}
             <SelectInput
                 className="mb-2"
                 bind:value={currentCharacter.viewScreen}
                 onchange={() => {
-                    if (currentCharacter.type === "character") {
-                        updateInlayScreen(currentCharacter as character);
-                    }
+                    updateInlayScreen(currentCharacter);
                 }}
             >
                 <OptionInput value="none">{language.none}</OptionInput>
                 <OptionInput value="emotion">{language.emotionImage}</OptionInput>
                 <OptionInput value="imggen">{language.imageGeneration}</OptionInput>
             </SelectInput>
-        {/if}
 
-        {#if currentCharacter.viewScreen === "emotion"}
-            <span class="text-textcolor mt-6">{language.emotionImage} <Help key="emotion" /></span>
-            <span class="text-textcolor2 text-xs">{language.emotionWarn}</span>
+            {#if currentCharacter.viewScreen === "emotion"}
+                <span class="text-textcolor mt-6">{language.emotionImage} <Help key="emotion" /></span>
+                <span class="text-textcolor2 text-xs">{language.emotionWarn}</span>
 
-            <div class="w-full max-w-full border border-selected p-2 rounded-md">
-                <table class="w-full max-w-full tabler">
-                    <tbody>
-                        <tr>
-                            <th class="font-medium w-1/3">{language.image}</th>
-                            <th class="font-medium w-1/2">{language.emotion}</th>
-                            <th class="font-medium"></th>
-                        </tr>
-                        {#if currentCharacter.emotionImages.length === 0}
+                <div class="w-full max-w-full border border-selected p-2 rounded-md">
+                    <table class="w-full max-w-full tabler">
+                        <tbody>
                             <tr>
-                                <td colspan="3">{language.noImages}</td>
+                                <th class="font-medium w-1/3">{language.image}</th>
+                                <th class="font-medium w-1/2">{language.emotion}</th>
+                                <th class="font-medium"></th>
                             </tr>
-                        {:else}
-                            {#each emotionIndices as index}
+                            {#if currentCharacter.emotionImages.length === 0}
                                 <tr>
-                                    <td class="font-medium truncate w-1/3">
-                                        {#if settings.ui.hideAllImages}
-                                            <img src="/none.webp" alt="img" class="w-full" />
-                                        {:else}
-                                            <LazyFileSrc path={currentCharacter.emotionImages[index][1]}>
-                                                {#snippet children(src)}
-                                                    <img {src} alt="img" class="w-full" />
-                                                {/snippet}
-                                            </LazyFileSrc>
-                                        {/if}
-                                    </td>
-                                    <td
-                                        class="font-medium truncate w-1/2"
-                                        use:guardNameFocus={{
-                                            owner: assetsOwnerId,
-                                            row: currentCharacter.emotionImages[index],
-                                            local: () => currentCharacter.emotionImages === renamedEmotionList,
-                                        }}
-                                    >
-                                        <TextInput
-                                            marginBottom
-                                            size="lg"
-                                            value={currentCharacter.emotionImages[index][0]}
-                                            oninput={(event) => renameEmotion(index, event.currentTarget.value)}
-                                        />
-                                    </td>
-                                    <td>
-                                        <button
-                                            class="font-medium cursor-pointer hover:text-green-500"
-                                            onclick={() => {
-                                                rmCharEmotion(currentCharacter.chaId, index);
-                                            }}><TrashIcon /></button
-                                        >
-                                    </td>
+                                    <td colspan="3">{language.noImages}</td>
                                 </tr>
-                            {/each}
-                            {#if emotionCount > shownEmotions}
-                                <tr>
-                                    <td colspan="3">
-                                        <Button
-                                            className="w-full mt-2"
-                                            onclick={() => (shownEmotions += ASSET_LIST_PAGE)}
+                            {:else}
+                                {#each emotionIndices as index}
+                                    <tr>
+                                        <td class="font-medium truncate w-1/3">
+                                            {#if settings.ui.hideAllImages}
+                                                <img src="/none.webp" alt="img" class="w-full" />
+                                            {:else}
+                                                <LazyFileSrc path={currentCharacter.emotionImages[index][1]}>
+                                                    {#snippet children(src)}
+                                                        <img {src} alt="img" class="w-full" />
+                                                    {/snippet}
+                                                </LazyFileSrc>
+                                            {/if}
+                                        </td>
+                                        <td
+                                            class="font-medium truncate w-1/2"
+                                            use:guardNameFocus={{
+                                                owner: assetsOwnerId,
+                                                row: currentCharacter.emotionImages[index],
+                                                local: () => currentCharacter.emotionImages === renamedEmotionList,
+                                            }}
                                         >
-                                            {language.loadMore}
-                                        </Button>
-                                    </td>
-                                </tr>
+                                            <TextInput
+                                                marginBottom
+                                                size="lg"
+                                                value={currentCharacter.emotionImages[index][0]}
+                                                oninput={(event) => renameEmotion(index, event.currentTarget.value)}
+                                            />
+                                        </td>
+                                        <td>
+                                            <button
+                                                class="font-medium cursor-pointer hover:text-green-500"
+                                                onclick={() => {
+                                                    rmCharEmotion(currentCharacter.chaId, index);
+                                                }}><TrashIcon /></button
+                                            >
+                                        </td>
+                                    </tr>
+                                {/each}
+                                {#if emotionCount > shownEmotions}
+                                    <tr>
+                                        <td colspan="3">
+                                            <Button
+                                                className="w-full mt-2"
+                                                onclick={() => (shownEmotions += ASSET_LIST_PAGE)}
+                                            >
+                                                {language.loadMore}
+                                            </Button>
+                                        </td>
+                                    </tr>
+                                {/if}
                             {/if}
-                        {/if}
-                    </tbody>
-                </table>
-            </div>
+                        </tbody>
+                    </table>
+                </div>
 
-            <div class="text-textcolor2 hover:text-textcolor mt-2 flex">
-                {#if !$addingEmotion}
-                    <button
-                        class="cursor-pointer hover:text-green-500"
-                        onclick={() => {
-                            addCharEmotion(currentCharacter.chaId);
-                        }}
-                    >
-                        <PlusIcon />
-                    </button>
-                {:else}
-                    <span>Loading...</span>
+                <div class="text-textcolor2 hover:text-textcolor mt-2 flex">
+                    {#if !$addingEmotion}
+                        <button
+                            class="cursor-pointer hover:text-green-500"
+                            onclick={() => {
+                                addCharEmotion(currentCharacter.chaId);
+                            }}
+                        >
+                            <PlusIcon />
+                        </button>
+                    {:else}
+                        <span>Loading...</span>
+                    {/if}
+                </div>
+
+                {#if currentCharacter.inlayViewScreen}
+                    <span class="text-textcolor mt-2">{language.imgGenInstructions}</span>
+                    <TextAreaInput
+                        popupEditorContext={currentCharacter.chaId}
+                        bind:value={currentCharacter.newGenData.emotionInstructions}
+                    />
                 {/if}
-            </div>
 
-            {#if (currentCharacter as character).inlayViewScreen}
+                <CheckInput
+                    bind:check={currentCharacter.inlayViewScreen}
+                    name={language.inlayViewScreen}
+                    onChange={() => {
+                        if (currentCharacter.inlayViewScreen && currentCharacter.additionalAssets === undefined) {
+                            currentCharacter.additionalAssets = [];
+                        } else if (
+                            !currentCharacter.inlayViewScreen &&
+                            currentCharacter.additionalAssets.length === 0
+                        ) {
+                            currentCharacter.additionalAssets = undefined;
+                        }
+
+                        updateInlayScreen(currentCharacter);
+                    }}
+                />
+            {/if}
+            {#if currentCharacter.viewScreen === "imggen"}
+                <span class="text-textcolor mt-6">{language.imageGeneration} <Help key="imggen" /></span>
+                <span class="text-textcolor2 text-xs">{language.emotionWarn}</span>
+
+                <span class="text-textcolor mt-2">{language.imgGenPrompt}</span>
+                <TextAreaInput
+                    popupEditorContext={currentCharacter.chaId}
+                    bind:value={currentCharacter.newGenData.prompt}
+                />
+                <span class="text-textcolor mt-2">{language.imgGenNegatives}</span>
+                <TextAreaInput
+                    popupEditorContext={currentCharacter.chaId}
+                    bind:value={currentCharacter.newGenData.negative}
+                />
                 <span class="text-textcolor mt-2">{language.imgGenInstructions}</span>
                 <TextAreaInput
                     popupEditorContext={currentCharacter.chaId}
-                    bind:value={(currentCharacter as character).newGenData.emotionInstructions}
+                    bind:value={currentCharacter.newGenData.instructions}
+                />
+
+                <CheckInput
+                    bind:check={currentCharacter.inlayViewScreen}
+                    name={language.inlayViewScreen}
+                    onChange={() => {
+                        updateInlayScreen(currentCharacter);
+                    }}
                 />
             {/if}
+        {:else if viewSubMenu === 2}
+            {#if settings.memoryTranslateMedia.newImageHandlingBeta}
+                <CheckInput bind:check={currentCharacter.prebuiltAssetCommand} name={language.insertAssetPrompt} />
 
-            <CheckInput
-                bind:check={(currentCharacter as character).inlayViewScreen}
-                name={language.inlayViewScreen}
-                onChange={() => {
-                    if (currentCharacter.type === "character") {
-                        if (
-                            (currentCharacter as character).inlayViewScreen &&
-                            (currentCharacter as character).additionalAssets === undefined
-                        ) {
-                            (currentCharacter as character).additionalAssets = [];
-                        } else if (
-                            !(currentCharacter as character).inlayViewScreen &&
-                            (currentCharacter as character).additionalAssets.length === 0
-                        ) {
-                            (currentCharacter as character).additionalAssets = undefined;
-                        }
-
-                        updateInlayScreen(currentCharacter as character);
-                    }
-                }}
-            />
-        {/if}
-        {#if currentCharacter.viewScreen === "imggen"}
-            <span class="text-textcolor mt-6">{language.imageGeneration} <Help key="imggen" /></span>
-            <span class="text-textcolor2 text-xs">{language.emotionWarn}</span>
-
-            <span class="text-textcolor mt-2">{language.imgGenPrompt}</span>
-            <TextAreaInput
-                popupEditorContext={currentCharacter.chaId}
-                bind:value={(currentCharacter as character).newGenData.prompt}
-            />
-            <span class="text-textcolor mt-2">{language.imgGenNegatives}</span>
-            <TextAreaInput
-                popupEditorContext={currentCharacter.chaId}
-                bind:value={(currentCharacter as character).newGenData.negative}
-            />
-            <span class="text-textcolor mt-2">{language.imgGenInstructions}</span>
-            <TextAreaInput
-                popupEditorContext={currentCharacter.chaId}
-                bind:value={(currentCharacter as character).newGenData.instructions}
-            />
-
-            <CheckInput
-                bind:check={(currentCharacter as character).inlayViewScreen}
-                name={language.inlayViewScreen}
-                onChange={() => {
-                    if ((currentCharacter as character).type === "character") {
-                        updateInlayScreen(currentCharacter as character);
-                    }
-                }}
-            />
-        {/if}
-    {:else if viewSubMenu === 2}
-        {#if settings.memoryTranslateMedia.newImageHandlingBeta}
-            <CheckInput bind:check={currentCharacter.prebuiltAssetCommand} name={language.insertAssetPrompt} />
-
-            <span class="text-textcolor mt-2">{language.assetStyle}</span>
-            <SelectInput className="mb-2" bind:value={currentCharacter.prebuiltAssetStyle}>
-                <OptionInput value="">{language.static}</OptionInput>
-                <OptionInput value="dynamic">{language.dynamic}</OptionInput>
-            </SelectInput>
-        {/if}
-        <div class="w-full max-w-full border border-selected rounded-md p-2 mt-2">
-            <table class="contain w-full max-w-full tabler mt-2">
-                <tbody>
-                    <tr>
-                        <th class="font-medium">{language.value}</th>
-                        <th class="font-medium cursor-pointer w-10">
-                            <button
-                                class="hover:text-green-500"
-                                onclick={async () => {
-                                    if (currentCharacter.type === "character") {
+                <span class="text-textcolor mt-2">{language.assetStyle}</span>
+                <SelectInput className="mb-2" bind:value={currentCharacter.prebuiltAssetStyle}>
+                    <OptionInput value="">{language.static}</OptionInput>
+                    <OptionInput value="dynamic">{language.dynamic}</OptionInput>
+                </SelectInput>
+            {/if}
+            <div class="w-full max-w-full border border-selected rounded-md p-2 mt-2">
+                <table class="contain w-full max-w-full tabler mt-2">
+                    <tbody>
+                        <tr>
+                            <th class="font-medium">{language.value}</th>
+                            <th class="font-medium cursor-pointer w-10">
+                                <button
+                                    class="hover:text-green-500"
+                                    onclick={async () => {
                                         // The character this was opened for, found again after each await.
                                         const chaId = currentCharacter.chaId;
                                         const target = () => {
@@ -892,130 +840,131 @@
                                                 extensions[i],
                                             ]),
                                         ];
-                                    }
-                                }}
-                            >
-                                <PlusIcon />
-                            </button>
-                        </th>
-                    </tr>
-                    <tr>
-                        <td colspan="2">
-                            <TextInput
-                                fullwidth
-                                placeholder={language.search}
-                                bind:value={() => assetQuery, setAssetQuery}
-                            />
-                        </td>
-                    </tr>
-                    {#if matchedAssets?.length === 0}
-                        <tr>
-                            <td colspan="2" class="text-textcolor2">{language.noMatchingAssets}</td>
-                        </tr>
-                    {:else if !currentCharacter.additionalAssets || currentCharacter.additionalAssets.length === 0}
-                        <tr>
-                            <td class="text-textcolor2"> No Assets</td>
-                        </tr>
-                    {:else}
-                        {#each assetIndices as index}
-                            {@const assets = currentCharacter.additionalAssets[index]}
-                            {@const extension = assetExtension(assets)}
-                            <tr>
-                                <td
-                                    class="font-medium truncate"
-                                    use:guardNameFocus={{
-                                        owner: assetsOwnerId,
-                                        row: assets,
-                                        local: () => currentCharacter.additionalAssets === renamedList,
                                     }}
                                 >
-                                    {#if settings.ui.useAdditionalAssetsPreview && ["mp4", "mp3", "png", "webp", "jpeg", "jpg", "gif"].includes(extension)}
-                                        <LazyFileSrc path={assets[1]}>
-                                            {#snippet children(src)}
-                                                {#if extension === "mp4"}
-                                                    <!-- svelte-ignore a11y_media_has_caption -->
-                                                    <video controls class="mt-2 px-2 w-full m-1 rounded-md"
-                                                        ><source {src} type="video/mp4" /></video
-                                                    >
-                                                {:else if extension === "mp3"}
-                                                    <audio controls class="mt-2 px-2 w-full h-16 m-1 rounded-md" loop
-                                                        ><source {src} type="audio/mpeg" /></audio
-                                                    >
-                                                {:else}
-                                                    <img {src} class="w-16 h-16 m-1 rounded-md" alt={assets[0]} />
-                                                {/if}
-                                            {/snippet}
-                                        </LazyFileSrc>
-                                    {/if}
-                                    <TextInput
-                                        size="sm"
-                                        marginBottom
-                                        value={assets[0]}
-                                        oninput={(event) => renameAsset(index, event.currentTarget.value)}
-                                        placeholder="..."
-                                    />
-                                </td>
+                                    <PlusIcon />
+                                </button>
+                            </th>
+                        </tr>
+                        <tr>
+                            <td colspan="2">
+                                <TextInput
+                                    fullwidth
+                                    placeholder={language.search}
+                                    bind:value={() => assetQuery, setAssetQuery}
+                                />
+                            </td>
+                        </tr>
+                        {#if matchedAssets?.length === 0}
+                            <tr>
+                                <td colspan="2" class="text-textcolor2">{language.noMatchingAssets}</td>
+                            </tr>
+                        {:else if !currentCharacter.additionalAssets || currentCharacter.additionalAssets.length === 0}
+                            <tr>
+                                <td class="text-textcolor2"> No Assets</td>
+                            </tr>
+                        {:else}
+                            {#each assetIndices as index}
+                                {@const assets = currentCharacter.additionalAssets[index]}
+                                {@const extension = assetExtension(assets)}
+                                <tr>
+                                    <td
+                                        class="font-medium truncate"
+                                        use:guardNameFocus={{
+                                            owner: assetsOwnerId,
+                                            row: assets,
+                                            local: () => currentCharacter.additionalAssets === renamedList,
+                                        }}
+                                    >
+                                        {#if settings.ui.useAdditionalAssetsPreview && ["mp4", "mp3", "png", "webp", "jpeg", "jpg", "gif"].includes(extension)}
+                                            <LazyFileSrc path={assets[1]}>
+                                                {#snippet children(src)}
+                                                    {#if extension === "mp4"}
+                                                        <!-- svelte-ignore a11y_media_has_caption -->
+                                                        <video controls class="mt-2 px-2 w-full m-1 rounded-md"
+                                                            ><source {src} type="video/mp4" /></video
+                                                        >
+                                                    {:else if extension === "mp3"}
+                                                        <audio
+                                                            controls
+                                                            class="mt-2 px-2 w-full h-16 m-1 rounded-md"
+                                                            loop><source {src} type="audio/mpeg" /></audio
+                                                        >
+                                                    {:else}
+                                                        <img {src} class="w-16 h-16 m-1 rounded-md" alt={assets[0]} />
+                                                    {/if}
+                                                {/snippet}
+                                            </LazyFileSrc>
+                                        {/if}
+                                        <TextInput
+                                            size="sm"
+                                            marginBottom
+                                            value={assets[0]}
+                                            oninput={(event) => renameAsset(index, event.currentTarget.value)}
+                                            placeholder="..."
+                                        />
+                                    </td>
 
-                                <th class="font-medium cursor-pointer w-10">
-                                    <button
-                                        class="hover:text-blue-500"
-                                        onclick={() => {
-                                            if (currentCharacter.type === "character") {
+                                    <th class="font-medium cursor-pointer w-10">
+                                        <button
+                                            class="hover:text-blue-500"
+                                            onclick={() => {
                                                 setCurrentChatMeta({ fmIndex: -1 });
                                                 currentCharacter.additionalAssets =
                                                     currentCharacter.additionalAssets.filter((_, i) => i !== index);
-                                            }
-                                        }}
-                                    >
-                                        <TrashIcon />
-                                    </button>
-                                    {#if settings.ui.useAdditionalAssetsPreview}
-                                        <button
-                                            class="hover:text-blue-500"
-                                            class:text-textcolor2={currentCharacter.prebuiltAssetExclude?.includes?.(
-                                                assets[1],
-                                            )}
-                                            onclick={() => {
-                                                currentCharacter.prebuiltAssetExclude ??= [];
-                                                if (currentCharacter.prebuiltAssetExclude.includes(assets[1])) {
-                                                    currentCharacter.prebuiltAssetExclude =
-                                                        currentCharacter.prebuiltAssetExclude.filter(
-                                                            (e) => e !== assets[1],
-                                                        );
-                                                } else {
-                                                    currentCharacter.prebuiltAssetExclude.push(assets[1]);
-                                                }
                                             }}
                                         >
-                                            {#if currentCharacter?.prebuiltAssetExclude?.includes?.(assets[1])}
-                                                <ImageOffIcon />
-                                            {:else}
-                                                <ImageIcon />
-                                            {/if}
+                                            <TrashIcon />
                                         </button>
-                                    {/if}
-                                </th>
-                            </tr>
-                        {/each}
-                        {#if assetCount > shownAssets}
-                            <tr>
-                                <td colspan="2">
-                                    <Button className="w-full mt-2" onclick={() => (shownAssets += ASSET_LIST_PAGE)}>
-                                        {language.loadMore}
-                                    </Button>
-                                </td>
-                            </tr>
+                                        {#if settings.ui.useAdditionalAssetsPreview}
+                                            <button
+                                                class="hover:text-blue-500"
+                                                class:text-textcolor2={currentCharacter.prebuiltAssetExclude?.includes?.(
+                                                    assets[1],
+                                                )}
+                                                onclick={() => {
+                                                    currentCharacter.prebuiltAssetExclude ??= [];
+                                                    if (currentCharacter.prebuiltAssetExclude.includes(assets[1])) {
+                                                        currentCharacter.prebuiltAssetExclude =
+                                                            currentCharacter.prebuiltAssetExclude.filter(
+                                                                (e) => e !== assets[1],
+                                                            );
+                                                    } else {
+                                                        currentCharacter.prebuiltAssetExclude.push(assets[1]);
+                                                    }
+                                                }}
+                                            >
+                                                {#if currentCharacter?.prebuiltAssetExclude?.includes?.(assets[1])}
+                                                    <ImageOffIcon />
+                                                {:else}
+                                                    <ImageIcon />
+                                                {/if}
+                                            </button>
+                                        {/if}
+                                    </th>
+                                </tr>
+                            {/each}
+                            {#if assetCount > shownAssets}
+                                <tr>
+                                    <td colspan="2">
+                                        <Button
+                                            className="w-full mt-2"
+                                            onclick={() => (shownAssets += ASSET_LIST_PAGE)}
+                                        >
+                                            {language.loadMore}
+                                        </Button>
+                                    </td>
+                                </tr>
+                            {/if}
                         {/if}
-                    {/if}
-                </tbody>
-            </table>
-        </div>
-    {/if}
-{:else if $CharConfigSubMenu === 3}
-    <h2 class="mb-2 text-2xl font-bold mt-2">{language.loreBook} <Help key="lorebook" /></h2>
-    <LoreBook />
-{:else if $CharConfigSubMenu === 4}
-    {#if currentCharacter.type === "character"}
+                    </tbody>
+                </table>
+            </div>
+        {/if}
+    {:else if $CharConfigSubMenu === 3}
+        <h2 class="mb-2 text-2xl font-bold mt-2">{language.loreBook} <Help key="lorebook" /></h2>
+        <LoreBook />
+    {:else if $CharConfigSubMenu === 4}
         <h2 class="mb-2 text-2xl font-bold mt-2">{language.scripts}</h2>
 
         <span class="text-textcolor mt-2">{language.backgroundHTML} <Help key="backgroundHTML" /></span>
@@ -1032,16 +981,14 @@
             <button
                 class="font-medium cursor-pointer hover:text-green-500"
                 onclick={() => {
-                    if (currentCharacter.type === "character") {
-                        let script = currentCharacter.customscript;
-                        script.push({
-                            comment: "",
-                            in: "",
-                            out: "",
-                            type: "editinput",
-                        });
-                        currentCharacter.customscript = script;
-                    }
+                    let script = currentCharacter.customscript;
+                    script.push({
+                        comment: "",
+                        in: "",
+                        out: "",
+                        type: "editinput",
+                    });
+                    currentCharacter.customscript = script;
                 }}><PlusIcon /></button
             >
             <button
@@ -1063,40 +1010,36 @@
 
         <span class="text-textcolor mt-4">{language.triggerScript} <Help key="triggerScript" /></span>
         <TriggerList
-            bind:value={(currentCharacter as character).triggerscript}
+            bind:value={currentCharacter.triggerscript}
             lowLevelAble={currentCharacter.lowLevelAccess}
             popupEditorContext={currentCharacter.chaId}
         />
-    {/if}
-{:else if $CharConfigSubMenu === 6}
-    {#if currentCharacter.license !== "CC BY-NC-SA 4.0" && currentCharacter.license !== "CC BY-SA 4.0" && currentCharacter.license !== "CC BY-ND 4.0" && currentCharacter.license !== "CC BY-NC-ND 4.0"}
-        <Button
-            size="sm"
-            onclick={async () => {
-                const res = await exportChar(currentCharacter.chaId);
-            }}
-            className="mt-2">{language.exportCharacter}</Button
-        >
-    {/if}
+    {:else if $CharConfigSubMenu === 6}
+        {#if currentCharacter.license !== "CC BY-NC-SA 4.0" && currentCharacter.license !== "CC BY-SA 4.0" && currentCharacter.license !== "CC BY-ND 4.0" && currentCharacter.license !== "CC BY-NC-ND 4.0"}
+            <Button
+                size="sm"
+                onclick={async () => {
+                    const res = await exportChar(currentCharacter.chaId);
+                }}
+                className="mt-2">{language.exportCharacter}</Button
+            >
+        {/if}
 
-    <Button
-        onclick={async () => {
-            removeChar(currentCharacter.chaId, currentCharacter.name);
-        }}
-        className="mt-2"
-        size="sm">{currentCharacter.type === "group" ? language.removeGroup : language.removeCharacter}</Button
-    >
-{:else if $CharConfigSubMenu === 5}
-    {#if currentCharacter.type === "character"}
+        <Button
+            onclick={async () => {
+                removeChar(currentCharacter.chaId, currentCharacter.name);
+            }}
+            className="mt-2"
+            size="sm">{language.removeCharacter}</Button
+        >
+    {:else if $CharConfigSubMenu === 5}
         <h2 class="mb-2 text-2xl font-bold mt-2">TTS</h2>
         <span class="text-textcolor">{language.provider}</span>
         <SelectInput
             className="mb-4 mt-2"
             bind:value={currentCharacter.ttsMode}
             onchange={(e) => {
-                if (currentCharacter.type === "character") {
-                    (currentCharacter as character).ttsSpeech = "";
-                }
+                currentCharacter.ttsSpeech = "";
             }}
         >
             <OptionInput value="">{language.disabled}</OptionInput>
@@ -1116,13 +1059,13 @@
                 <span class="text-textcolor">Web Speech isn't supported in your browser or OS</span>
             {:else}
                 <span class="text-textcolor">{language.Speech}</span>
-                <SelectInput className="mb-4 mt-2" bind:value={(currentCharacter as character).ttsSpeech}>
+                <SelectInput className="mb-4 mt-2" bind:value={currentCharacter.ttsSpeech}>
                     <OptionInput value="">Auto</OptionInput>
                     {#each getWebSpeechTTSVoices() as voice}
                         <OptionInput value={voice}>{voice}</OptionInput>
                     {/each}
                 </SelectInput>
-                {#if (currentCharacter as character).ttsSpeech !== ""}
+                {#if currentCharacter.ttsSpeech !== ""}
                     <span class="text-red-400 text-sm"
                         >If you do not set it to Auto, it may not work properly when importing from another OS or
                         browser.</span
@@ -1135,7 +1078,7 @@
             >
             {#await getElevenTTSVoices() then voices}
                 <span class="text-textcolor">{language.Speech}</span>
-                <SelectInput className="mb-4 mt-2" bind:value={(currentCharacter as character).ttsSpeech}>
+                <SelectInput className="mb-4 mt-2" bind:value={currentCharacter.ttsSpeech}>
                     <OptionInput value="">Unset</OptionInput>
                     {#each voices as voice}
                         <OptionInput value={voice.voice_id}>{voice.name}</OptionInput>
@@ -1495,10 +1438,8 @@
                 <Check bind:check={currentCharacter.ttsReadOnlyQuoted} name={language.ttsReadOnlyQuoted} />
             </div>
         {/if}
-    {/if}
-{:else if $CharConfigSubMenu === 2}
-    <h2 class="mb-2 text-2xl font-bold mt-2">{language.advancedSettings}</h2>
-    {#if currentCharacter.type !== "group"}
+    {:else if $CharConfigSubMenu === 2}
+        <h2 class="mb-2 text-2xl font-bold mt-2">{language.advancedSettings}</h2>
         <span class="text-textcolor mt-2">Bias <Help key="bias" /></span>
         <div class="w-full max-w-full border border-selected rounded-md p-2 mb-2">
             <table class="w-full max-w-full tabler mt-2">
@@ -1510,25 +1451,23 @@
                             <button
                                 class="font-medium cursor-pointer hover:text-green-500"
                                 onclick={() => {
-                                    if (currentCharacter.type === "character") {
-                                        (currentCharacter as character).bias.push(["", 0]);
-                                    }
+                                    currentCharacter.bias.push(["", 0]);
                                 }}><PlusIcon /></button
                             >
                         </th>
                     </tr>
-                    {#if (currentCharacter as character).bias.length === 0}
+                    {#if currentCharacter.bias.length === 0}
                         <tr>
                             <td colspan="3">{language.noBias}</td>
                         </tr>
                     {/if}
-                    {#each (currentCharacter as character).bias as bias, i}
+                    {#each currentCharacter.bias as bias, i}
                         <tr class="align-middle text-center">
                             <td class="font-medium truncate w-1/2">
                                 <TextInput
                                     fullh
                                     fullwidth
-                                    bind:value={(currentCharacter as character).bias[i][0]}
+                                    bind:value={currentCharacter.bias[i][0]}
                                     placeholder="string"
                                 />
                             </td>
@@ -1536,7 +1475,7 @@
                                 <NumberInput
                                     fullh
                                     fullwidth
-                                    bind:value={(currentCharacter as character).bias[i][1]}
+                                    bind:value={currentCharacter.bias[i][1]}
                                     max={100}
                                     min={-100}
                                 />
@@ -1545,9 +1484,7 @@
                                 <button
                                     class="font-medium flex justify-center items-center w-full h-full cursor-pointer hover:text-green-500"
                                     onclick={() => {
-                                        if (currentCharacter.type === "character") {
-                                            (currentCharacter as character).bias.splice(i, 1);
-                                        }
+                                        currentCharacter.bias.splice(i, 1);
                                     }}><TrashIcon /></button
                                 >
                             </td>
@@ -1669,11 +1606,9 @@
                             <button
                                 class="hover:text-green-500"
                                 onclick={() => {
-                                    if (currentCharacter.type === "character") {
-                                        let alternateGreetings = currentCharacter.alternateGreetings;
-                                        alternateGreetings.push("");
-                                        currentCharacter.alternateGreetings = alternateGreetings;
-                                    }
+                                    let alternateGreetings = currentCharacter.alternateGreetings;
+                                    alternateGreetings.push("");
+                                    currentCharacter.alternateGreetings = alternateGreetings;
                                 }}
                             >
                                 <PlusIcon />
@@ -1714,12 +1649,10 @@
                                     <button
                                         class="hover:text-red-500 p-1"
                                         onclick={() => {
-                                            if (currentCharacter.type === "character") {
-                                                setCurrentChatMeta({ fmIndex: -1 });
-                                                let alternateGreetings = currentCharacter.alternateGreetings;
-                                                alternateGreetings.splice(i, 1);
-                                                currentCharacter.alternateGreetings = alternateGreetings;
-                                            }
+                                            setCurrentChatMeta({ fmIndex: -1 });
+                                            let alternateGreetings = currentCharacter.alternateGreetings;
+                                            alternateGreetings.splice(i, 1);
+                                            currentCharacter.alternateGreetings = alternateGreetings;
                                         }}
                                     >
                                         <TrashIcon size={16} />
@@ -1803,11 +1736,7 @@
 
         <Button
             onclick={async () => {
-                const char = selectedCharacter();
-                if (char.type === "group") {
-                    return;
-                }
-                const m = convertCharacterToModule(char);
+                const m = convertCharacterToModule(currentCharacter);
                 settings.modules.push(m);
                 alertNormal(language.successfullyConverted);
             }}
@@ -1815,24 +1744,6 @@
         >
             {language.convertToModule}
         </Button>
-    {:else}
-        {#if currentChat && ((currentChat.supaMemoryData && currentChat.supaMemoryData.length > 4) || chatMemoryEnabled(currentChat, currentCharacter, chatMemorySettings()))}
-            {@const fence = currentMemoryFence()}
-            <span class="text-textcolor mt-4">{language.SuperMemory}</span>
-            {#if fence}<p class="text-sm text-textcolor2" role="status">{fence}</p>{/if}
-            <TextAreaInput
-                popupEditorContext={chatContext}
-                margin="both"
-                autocomplete="off"
-                readonly={!!fence}
-                bind:value={() => currentChat.supaMemoryData, setSupaMemoryData}
-            ></TextAreaInput>
-        {/if}
-
-        <div class="flex items-center mt-4">
-            <Check bind:check={currentCharacter.lowLevelAccess} name={language.lowLevelAccess} />
-            <span> <Help key="lowLevelAccess" name={language.lowLevelAccess} /></span>
-        </div>
     {/if}
 {/if}
 

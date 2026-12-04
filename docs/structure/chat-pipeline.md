@@ -86,7 +86,7 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 - `shared/rerollCandidates.ts`: turn boundary (`rerollTurnStart`) and the per-key merge (`restoredScriptstate`) used for
   candidate and bundle switches and recovery.
 
-### Slash commands, groups, and search
+### Slash commands and search
 
 - `src/ts/process/command.ts` handles typed slash commands (`processMultiCommand`, `processCommand`). Each pipeline
   segment is recognized before loading history or evaluating CBS arguments. Unknown segments fall through as text after

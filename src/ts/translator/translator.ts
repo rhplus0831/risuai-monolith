@@ -12,7 +12,7 @@ import {
 } from "../storage/settingsViews.svelte";
 import type { ChatContextIds } from "../storage/chatBinding.svelte";
 import { get } from "svelte/store";
-import { type character, type customscript, type groupChat } from "../storage/database.svelte";
+import { type customscript } from "../storage/database.svelte";
 import type { TranslatorPreset } from "./presets";
 import { currentTranslatorPreset, globalTranslatorPreset } from "./chatTranslation.svelte";
 import type { TranslatorStep } from "../../../shared/settings.ts";

@@ -963,10 +963,7 @@ export async function applyModule() {
     }
 
     const currentChar = chaId === undefined ? undefined : characterList().find((entry) => entry?.chaId === chaId);
-    if (!currentChar) {
-        return;
-    }
-    if (currentChar.type === "group") {
+    if (!currentChar || currentChar.type === "group") {
         return;
     }
 

@@ -35,13 +35,7 @@ import {
 } from "../storage/settingsViews.svelte";
 import DOMPurify from "dompurify";
 import markdownit, { type MarkdownIt } from "markdown-it";
-import {
-    appVer,
-    type character,
-    type customscript,
-    type groupChat,
-    type triggerscript,
-} from "../storage/database.svelte";
+import { appVer, type character, type customscript, type triggerscript } from "../storage/database.svelte";
 import { CurrentTriggerIdStore } from "../stores.svelte";
 import { getDirectAssetSrc, getFileSrc } from "../globalApi.svelte";
 import {
@@ -717,7 +711,7 @@ export function resetAssetsCache(
  * Also read by a parse: tracked, and current even before the root effect has flushed. A change of the live
  * inputs (the selected character's assets and emotions, the enabled modules' assets) drops the maps, so the next
  * asset pass builds them again from those inputs; the character passed to that pass supplies them only while no
- * character, or a group, is selected.
+ * character is selected.
  */
 function syncAssetsCache() {
     const inputs = parserAssetInputs;
@@ -1127,7 +1121,7 @@ function parseThoughtsAndTools(data: string) {
 
 /**
  * Renders a message body for display, in this order:
- * 1. `parseAdditionalAssets`, for a character that is not a group, with picks seeded by the absolute index;
+ * 1. `parseAdditionalAssets`, when a character is available, with picks seeded by the absolute index;
  * 2. the server script stage (`transformClient.ts` `serverProcessScript`, `editdisplay`; target `background` in
  *    `back` mode, else `message`), skipped without a character or a transform context;
  * 3. the asset pass again, only when the script stage changed the text; then `parseInlayAssets`;
@@ -1144,7 +1138,7 @@ function parseThoughtsAndTools(data: string) {
  *
  * The transform context is `capturedTransform` (null: none), or captured here before the first await when it is
  * omitted. `{{source::char}}` is the image of the owner of the render's chat (the capture's, else the selected
- * chat; a group owner included), else of the selected character; `{{source::user}}` is that chat's persona icon.
+ * chat), else of the selected character; `{{source::user}}` is that chat's persona icon.
  * Both are read untracked before the first await and shared by both asset passes.
  * The signal is checked before each awaited stage (both asset passes, the script stage, inlays and Markdown)
  * and after the last; Markdown highlighting also checks before each fence and after each language import.
@@ -1155,7 +1149,7 @@ function parseThoughtsAndTools(data: string) {
  */
 export async function ParseMarkdown(
     data: string,
-    charArg: character | simpleCharacterArgument | groupChat | AnyClientCharacter | string = null,
+    charArg: character | simpleCharacterArgument | AnyClientCharacter | string = null,
     mode: "normal" | "back" | "pretranslate" | "notrim" = "normal",
     chatID = -1,
     cbsConditions: CbsConditions = {},
@@ -1185,7 +1179,7 @@ export async function ParseMarkdown(
 
 async function prepareMarkdown(
     data: string,
-    charArg: character | simpleCharacterArgument | groupChat | AnyClientCharacter | string = null,
+    charArg: character | simpleCharacterArgument | AnyClientCharacter | string = null,
     mode: "normal" | "back" | "pretranslate" | "notrim" = "normal",
     chatID = -1,
     cbsConditions: CbsConditions = {},
@@ -1202,7 +1196,8 @@ async function prepareMarkdown(
     noteRenderText(data, options.metadata);
     let firstParsed = "";
     const additionalAssetMode = mode === "back" ? "back" : "normal";
-    let char = typeof charArg === "string" ? findCharacterbyId(charArg) : charArg;
+    const resolved = typeof charArg === "string" ? findCharacterbyId(charArg) : charArg;
+    const char = resolved?.type === "group" ? null : resolved;
     // The server transform's context: the caller's, or captured before the first await.
     const transform = char ? (capturedTransform === undefined ? captureTransform(chatID) : capturedTransform) : null;
     // The chat this render is for, also when the server path does not apply (no transform).
@@ -1214,7 +1209,7 @@ async function prepareMarkdown(
         const id = transform?.messageId ?? (chatID < 0 ? undefined : findChat(renderRef)?.message[chatID]?.chatId);
         return id || chatID < 0 ? styleHistoryRowKey(renderRef, id) : undefined;
     });
-    // Resolve the chat owner's source icon before either asset pass can await, including group chats.
+    // Resolve the chat owner's source icon before either asset pass can await.
     // Untracked: a render must not rerun on a persona change elsewhere.
     const sourceIcons = untrack(() => {
         const sourceChar =
@@ -1222,11 +1217,11 @@ async function prepareMarkdown(
             selectedCharacter();
         return {
             charIcon: sourceChar?.image,
-            userIcon: char && char.type !== "group" ? getUserIcon(renderRef) : undefined,
+            userIcon: char ? getUserIcon(renderRef) : undefined,
         };
     });
 
-    if (char && char.type !== "group") {
+    if (char) {
         signal?.throwIfAborted();
         data = await parseAdditionalAssets(
             data,
@@ -1261,7 +1256,7 @@ async function prepareMarkdown(
     }
 
     noteRenderText(data, options.metadata);
-    if (firstParsed !== data && char && char.type !== "group") {
+    if (firstParsed !== data && char) {
         signal?.throwIfAborted();
         data = await parseAdditionalAssets(
             data,
@@ -1985,13 +1980,9 @@ export type ClientCbsParseArg = Omit<CbsParseArg, "chara"> & {
 
 /** The argument the shared evaluator gets: a character in the legacy shape it reads (`withCompatChats`). */
 function sharedParseArg(arg: ClientCbsParseArg): CbsParseArg {
-    return {
-        ...arg,
-        chara:
-            arg.chara && typeof arg.chara === "object"
-                ? (withCompatChats(arg.chara) as character | groupChat)
-                : (arg.chara as CbsParseArg["chara"]),
-    };
+    const { chara } = arg;
+    if (typeof chara === "string") return { ...arg, chara };
+    return { ...arg, chara: chara?.type === "character" ? (withCompatChats(chara) as character) : undefined };
 }
 
 /** Only CBS-bearing text subscribes to optimistic transcript coordinates. */

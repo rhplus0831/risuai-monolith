@@ -1566,22 +1566,11 @@ export async function registeredHooks(scope?: PresetScope): Promise<GenerationHo
     };
 }
 
-/**
- * The emotions this tab showed last (`CharEmotion`) for the chat's character, or for each member of
- * its group, oldest first (`GenerationClientEnv.emotions`).
- */
+/** The last five emotions this tab showed for the chat's character, oldest first. */
 export function recentEmotions(chaId: string): Record<string, string[]> {
-    const owner = characterList().find((entry) => entry?.chaId === chaId);
-    const ids = owner?.type === "group" ? owner.characters : [chaId];
-    const shown = get(CharEmotion);
-    const emotions: Record<string, string[]> = {};
-    for (const id of ids.slice(0, 256)) {
-        const names = (shown[id] ?? []).map((entry) => entry[0]).filter((name) => name.length <= 256);
-        if (names.length > 0) {
-            emotions[id] = names.slice(-5);
-        }
-    }
-    return emotions;
+    const shown = get(CharEmotion)[chaId] ?? [];
+    const names = shown.map((entry) => entry[0]).filter((name) => name.length <= 256);
+    return names.length > 0 ? { [chaId]: names.slice(-5) } : {};
 }
 
 // ---------------------------------------------------------------------------------------------

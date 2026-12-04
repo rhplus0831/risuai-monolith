@@ -368,10 +368,7 @@ export class ChatTokenizer extends ChatTokenCounter {
  * return zeroes.
  */
 export async function getCharToken(char?: AnyClientCharacter | null) {
-    if (!char) {
-        const c = selectedCharacter();
-        char = c;
-    }
+    char ??= selectedCharacter();
     if (!char || char.type === "group") {
         return { persistant: 0, dynamic: 0 };
     }

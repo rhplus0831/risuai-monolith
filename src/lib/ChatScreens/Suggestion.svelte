@@ -9,7 +9,6 @@
     import { requestChatData } from "src/ts/process/request/request";
     import { type OpenAIChat } from "../../ts/process/index.svelte";
     import { isLocalSend, localSends } from "src/ts/process/localSends";
-    import { type character, type groupChat } from "../../ts/storage/database.svelte";
     import { translate } from "src/ts/translator/translator";
     import { chatAutoTranslate } from "src/ts/translator/chatTranslation.svelte";
     import { CopyIcon, LanguagesIcon, RefreshCcwIcon } from "@lucide/svelte";

@@ -280,7 +280,10 @@
     setChatStyleRegistry(chatStyles);
     onDestroy(() => chatStyles.destroy());
     let { openModuleList = $bindable(false), openChatList = $bindable(false), customStyle = "" }: Props = $props();
-    let currentCharacter = $derived(selectedCharacter());
+    const currentCharacter = $derived.by(() => {
+        const character = selectedCharacter();
+        return character?.type === "character" ? character : undefined;
+    });
     let currentChat = $derived(selectedChat());
     const ownedJobIds = $derived.by(() => {
         const ref = currentChatRef();
@@ -824,7 +827,7 @@
      * `button-icon-send` class, so the send hotkey opens the setup too, and the composers are read-only.
      * The send text is `composerSendText`, which appends the queued
      * `{{inlayed::id}}` tags; an empty one (Continue included) appends "*says nothing*" only with
-     * `useSayNothing` on, outside a group, and when the last message is not the user's. Consuming the
+     * `useSayNothing` on and when the last message is not the user's. Consuming the
      * input clears the chat's bundle history, and nothing awaits between it and the send's admission.
      *
      * The send asks to stop over the lore budget (`sendChatMain`'s `askLoreStop`). A stop opens the dialog
@@ -900,7 +903,7 @@
         }
         const char = characterOf();
         const cha = findChat(ref)?.message;
-        if (!char || !cha) {
+        if (!char || char.type === "group" || !cha) {
             return;
         }
         // An incomplete binding opens its setup before anything is consumed (also for Continue): the
@@ -929,12 +932,8 @@
         // The job runs the input stage and appends the user message.
         let serverInput: SendDraft | null = null;
         if (input === "") {
-            if (char.type !== "group") {
-                if (cha.length === 0 || cha[cha.length - 1].role !== "user") {
-                    if (settings.ui.useSayNothing) {
-                        appendMessage(ref, { role: "user", data: "*says nothing*" });
-                    }
-                }
+            if (settings.ui.useSayNothing && cha.at(-1)?.role !== "user") {
+                appendMessage(ref, { role: "user", data: "*says nothing*" });
             }
         } else {
             // Retried text keeps its id: the server skips an input it already appended under it.
@@ -1964,7 +1963,6 @@
                                 <MemoryThreadReminder chatRef={displayedChat} height={inputHeight} />
                                 <ContextMeter
                                     chatRef={displayedChat}
-                                    group={currentCharacter.type === "group"}
                                     height={inputHeight}
                                     draft={composer.input}
                                     generating={stoppable ||
@@ -1999,7 +1997,7 @@
                     </div>
                 {/if}
                 <div class="relative flex items-stretch w-full">
-                    {#if settings.ui.useChatSticker && currentCharacter.type !== "group"}
+                    {#if settings.ui.useChatSticker}
                         <div
                             onclick={() => {
                                 toggleStickers = !toggleStickers;
@@ -2278,18 +2276,16 @@
                                 </div>
                             {/if}
 
-                            {#if currentCharacter?.type !== "group"}
-                                <div
-                                    class="flex items-center cursor-pointer hover:text-green-500 transition-colors"
-                                    onclick={() => {
-                                        openOocPanel();
-                                        openMenu = false;
-                                    }}
-                                >
-                                    <MessageCircleQuestionIcon />
-                                    <span class="ml-2">{language.oocPanel.title}</span>
-                                </div>
-                            {/if}
+                            <div
+                                class="flex items-center cursor-pointer hover:text-green-500 transition-colors"
+                                onclick={() => {
+                                    openOocPanel();
+                                    openMenu = false;
+                                }}
+                            >
+                                <MessageCircleQuestionIcon />
+                                <span class="ml-2">{language.oocPanel.title}</span>
+                            </div>
 
                             {#if currentCharacter.chaId !== "§playground" && (settings.inputHooks ?? []).some((hook) => hook.type === "btw")}
                                 <button
@@ -2585,73 +2581,66 @@
             />
 
             {#if !chatWindow(displayedChat)?.hasOlder && (windowEnd ?? currentChat.message.length - 1) < loadPages}
-                {#if currentCharacter.type !== "group"}
-                    {#key chatKey}
-                        {@const greetingChatRef = untrack(currentChatRef)}
-                        <Chat
-                            bind:this={greetingInstance}
-                            chatRef={greetingChatRef}
-                            pendingReveal={revealing}
-                            character={createSimpleCharacter(currentCharacter)}
-                            name={currentCharacter.name}
-                            message={greetingText(currentCharacter, currentChat?.fmIndex)}
-                            role="char"
-                            img={getCharImage(
-                                currentCharacter.image,
-                                "css",
-                                settings.ui.theme === "cardboard" ? undefined : 512,
-                            )}
-                            idx={-1}
-                            altGreeting={currentCharacter.alternateGreetings.length > 0}
-                            rerollBusy={screenBusy}
-                            largePortrait={currentCharacter.largePortrait}
-                            firstMessage={true}
-                            onReroll={() => {
-                                const ref = greetingChatRef;
-                                const cha = characterList().find((entry) => entry.chaId === ref?.chaId);
-                                const chat = ref ? findChat(ref) : undefined;
-                                if (cha && cha.type !== "group" && ref && chat) {
-                                    setChatMeta(ref, {
-                                        fmIndex: nextGreetingIndex(chat.fmIndex, cha.alternateGreetings.length),
-                                    });
-                                }
-                            }}
-                            unReroll={() => {
-                                const ref = greetingChatRef;
-                                const cha = characterList().find((entry) => entry.chaId === ref?.chaId);
-                                const chat = ref ? findChat(ref) : undefined;
-                                if (cha && cha.type !== "group" && ref && chat) {
-                                    setChatMeta(ref, {
-                                        fmIndex: previousGreetingIndex(chat.fmIndex, cha.alternateGreetings.length),
-                                    });
-                                }
-                            }}
-                            isLastMemory={false}
-                            currentPage={greetingIndex(
-                                currentChat?.fmIndex,
-                                currentCharacter.alternateGreetings.length,
-                            ) + 2}
-                            totalPages={currentCharacter.alternateGreetings.length + 1}
-                        />
-                    {/key}
-                    {#if aiLawApplies() && currentChat.message.length === 0}
-                        <div
-                            class="chat-screen-content-width ml-auto mr-auto mt-4 text-textcolor2 italic max-w-2/3 wrap-break-word text-center"
-                        >
-                            {language.aiGenerationWarning}
-                        </div>
-                    {/if}
-                    {#if !currentCharacter.removedQuotes && currentCharacter.creatorNotes.length >= 2}
-                        <CreatorQuote
-                            quote={currentCharacter.creatorNotes}
-                            onRemove={() => {
-                                const cha = selectedCharacter();
-                                if (cha.type !== "group") {
-                                    cha.removedQuotes = true;
-                                }
-                            }}
-                        />
-                    {/if}
+                {#key chatKey}
+                    {@const greetingChatRef = untrack(currentChatRef)}
+                    <Chat
+                        bind:this={greetingInstance}
+                        chatRef={greetingChatRef}
+                        pendingReveal={revealing}
+                        character={createSimpleCharacter(currentCharacter)}
+                        name={currentCharacter.name}
+                        message={greetingText(currentCharacter, currentChat?.fmIndex)}
+                        role="char"
+                        img={getCharImage(
+                            currentCharacter.image,
+                            "css",
+                            settings.ui.theme === "cardboard" ? undefined : 512,
+                        )}
+                        idx={-1}
+                        altGreeting={currentCharacter.alternateGreetings.length > 0}
+                        rerollBusy={screenBusy}
+                        largePortrait={currentCharacter.largePortrait}
+                        firstMessage={true}
+                        onReroll={() => {
+                            const ref = greetingChatRef;
+                            const cha = characterList().find((entry) => entry.chaId === ref?.chaId);
+                            const chat = ref ? findChat(ref) : undefined;
+                            if (cha && cha.type !== "group" && ref && chat) {
+                                setChatMeta(ref, {
+                                    fmIndex: nextGreetingIndex(chat.fmIndex, cha.alternateGreetings.length),
+                                });
+                            }
+                        }}
+                        unReroll={() => {
+                            const ref = greetingChatRef;
+                            const cha = characterList().find((entry) => entry.chaId === ref?.chaId);
+                            const chat = ref ? findChat(ref) : undefined;
+                            if (cha && cha.type !== "group" && ref && chat) {
+                                setChatMeta(ref, {
+                                    fmIndex: previousGreetingIndex(chat.fmIndex, cha.alternateGreetings.length),
+                                });
+                            }
+                        }}
+                        isLastMemory={false}
+                        currentPage={greetingIndex(currentChat?.fmIndex, currentCharacter.alternateGreetings.length) +
+                            2}
+                        totalPages={currentCharacter.alternateGreetings.length + 1}
+                    />
+                {/key}
+                {#if aiLawApplies() && currentChat.message.length === 0}
+                    <div
+                        class="chat-screen-content-width ml-auto mr-auto mt-4 text-textcolor2 italic max-w-2/3 wrap-break-word text-center"
+                    >
+                        {language.aiGenerationWarning}
+                    </div>
+                {/if}
+                {#if !currentCharacter.removedQuotes && currentCharacter.creatorNotes.length >= 2}
+                    <CreatorQuote
+                        quote={currentCharacter.creatorNotes}
+                        onRemove={() => {
+                            if (currentCharacter) currentCharacter.removedQuotes = true;
+                        }}
+                    />
                 {/if}
             {/if}
 

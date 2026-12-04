@@ -88,12 +88,11 @@ export function install(messages: FixtureMessage[], memory?: ChatMemory | null) 
 
 export const CHIP = { x: 500, y: 700, left: 500, right: 600, top: 700, bottom: 744, width: 100, height: 44 };
 
-export type MeterOptions = { group?: boolean; draft?: string; generating?: boolean };
+export type MeterOptions = { draft?: string; generating?: boolean };
 
 export function meterProps(options: MeterOptions = {}) {
     return {
         chatRef: ref,
-        group: options.group ?? false,
         height: "44px",
         draft: options.draft ?? "",
         generating: options.generating ?? false,

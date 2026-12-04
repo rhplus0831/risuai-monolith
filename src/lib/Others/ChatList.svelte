@@ -6,7 +6,6 @@
     import { ReloadGUIPointer } from "../../ts/stores.svelte";
     import { DownloadIcon, SquarePenIcon, HardDriveUploadIcon, PlusIcon, TrashIcon, XIcon } from "@lucide/svelte";
     import { exportChat, importChat } from "../../ts/characters";
-    import { findCharacterbyId } from "../../ts/util";
     import TextInput from "../UI/GUI/TextInput.svelte";
     import { confirmTrashChat } from "src/ts/checkpoints/chatTrash";
     import { changeChatTo } from "src/ts/globalApi.svelte";
@@ -15,7 +14,10 @@
     import { initialChatTranslation } from "src/ts/translator/chatTranslation.svelte";
     import { activeChatList, createChat, selectedChatId, setChatMeta } from "src/ts/storage/chatStore.svelte";
 
-    const currentCharacter = $derived(selectedCharacter());
+    const currentCharacter = $derived.by(() => {
+        const character = selectedCharacter();
+        return character?.type === "character" ? character : undefined;
+    });
     // The chat list entries and the selected chat id (the chat module's).
     const chats = $derived(currentCharacter ? activeChatList(currentCharacter.chaId) : []);
     const selectedId = $derived(currentCharacter ? selectedChatId(currentCharacter.chaId) : null);
@@ -91,16 +93,7 @@
                 class="text-textcolor2 hover:text-green-500 cursor-pointer mr-1"
                 onclick={() => {
                     const cha = currentCharacter;
-                    const len = chats.length;
-                    // A group chat starts with each member's first message.
-                    const message =
-                        cha.type === "group"
-                            ? cha.characters.map((c) => ({
-                                  saying: c,
-                                  role: "char",
-                                  data: findCharacterbyId(c).firstMessage,
-                              }))
-                            : [];
+                    if (!cha) return;
                     createChat(
                         cha.chaId,
                         {
@@ -109,9 +102,9 @@
                             ...initialChatMemory(cha.chaId),
                             ...initialChatTranslation(cha.chaId),
                             ...initialChatToggles(cha.chaId),
-                            message,
+                            message: [],
                             note: "",
-                            name: `New Chat ${len + 1}`,
+                            name: `New Chat ${chats.length + 1}`,
                             localLore: [],
                             fmIndex: -1,
                         },
@@ -126,7 +119,7 @@
             <button
                 class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer"
                 onclick={() => {
-                    importChat();
+                    if (currentCharacter) importChat();
                 }}
             >
                 <HardDriveUploadIcon size={18} />

@@ -26,7 +26,10 @@
      * chosen is dropped, so the newest choice always wins.
      */
 
-    const currentCharacter = $derived(selectedCharacter());
+    const currentCharacter = $derived.by(() => {
+        const character = selectedCharacter();
+        return character?.type === "character" ? character : undefined;
+    });
     let openChatList = $state(false);
     let openModuleList = $state(false);
 
@@ -86,7 +89,7 @@
         <BackgroundDom />
         <div style={bgImg} class="h-full w-full" class:max-w-6xl={settings.ui.classicMaxWidth}>
             {#if currentCharacter !== undefined}
-                {#if currentCharacter.viewScreen !== "none" && (currentCharacter.type === "group" || !currentCharacter.inlayViewScreen)}
+                {#if currentCharacter.viewScreen !== "none" && !currentCharacter.inlayViewScreen}
                     <ResizeBox />
                 {/if}
             {/if}

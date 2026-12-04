@@ -170,7 +170,7 @@ describe("the chip", () => {
         expect(chip()).toBeNull();
     });
 
-    it("is absent without any token information, in a group chat, or while the meter is off", () => {
+    it("is absent without any token information or while the meter is off", () => {
         install([reply("m1")]);
         render();
         expect(chip()).toBeNull();
@@ -183,10 +183,6 @@ describe("the chip", () => {
         settings.ui.contextMeter = true;
         flushSync();
         expect(chip()).not.toBeNull();
-
-        // A second instance for a group adds no chip.
-        render({ group: true });
-        expect(target.querySelectorAll("button.context-meter-chip").length).toBe(1);
     });
 });
 

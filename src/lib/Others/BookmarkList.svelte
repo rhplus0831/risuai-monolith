@@ -6,7 +6,7 @@
     import { XIcon, TrashIcon, PencilIcon, BookOpenCheckIcon, BookLockIcon, ArrowRightIcon } from "@lucide/svelte";
     import Chat from "../ChatScreens/Chat.svelte";
     import { getCharImage } from "src/ts/characters";
-    import { findCharacterbyId, getUserName, getUserIcon } from "src/ts/util";
+    import { getUserName, getUserIcon } from "src/ts/util";
     import { createSimpleCharacter, bookmarkListOpen } from "src/ts/stores.svelte";
     import { language } from "src/lang";
     import { alertInput, alertError, doingAlert, terminalNotice } from "src/ts/alert";
@@ -30,17 +30,19 @@
         setChatMeta,
     } from "src/ts/storage/chatStore.svelte";
 
-    const currentCharacter = $derived(selectedCharacter());
+    const currentCharacter = $derived.by(() => {
+        const character = selectedCharacter();
+        return character?.type === "character" ? character : undefined;
+    });
     const close = () => ($bookmarkListOpen = false);
-    let chara = $derived(currentCharacter);
     const currentChat = $derived(selectedChat());
-    const simpleChar = $derived(createSimpleCharacter(chara));
+    const simpleChar = $derived(createSimpleCharacter(currentCharacter));
     const avatarThumb: 512 | undefined = $derived(settings.ui.theme === "cardboard" ? undefined : 512);
 
     $effect(() => {
         const ref = currentChatRef();
         const ids = currentChat?.bookmarks;
-        if (!ref || !ids?.length) return;
+        if (!currentCharacter || !ref || !ids?.length) return;
         chatInstallVersion(ref);
         const release = pinChat(ref);
         untrack(() => void loadChatMessageRows(ref, ids).catch(alertError));
@@ -48,17 +50,15 @@
     });
 
     const bookmarkedMessages = $derived.by(() => {
-        if (!chara || !currentChat || !currentChat.bookmarks?.length) return [];
+        if (!currentCharacter || !currentChat || !currentChat.bookmarks?.length) return [];
 
-        const ref = chatRef(chara, currentChat);
+        const ref = chatRef(currentCharacter, currentChat);
 
         return currentChat.bookmarks.flatMap((id) => {
             const message = heldMessageById(ref, id);
             if (!message) return [];
             const originalIndex = messagePositionOf(ref, id);
-            const saying = message.saying ?? "";
-            const speaker = chara.type === "group" && saying ? findCharacterbyId(saying) : null;
-            return [{ message, originalIndex, chatRef: ref, chatId: id, saying, speaker }];
+            return [{ message, originalIndex, chatRef: ref, chatId: id }];
         });
     });
 
@@ -227,41 +227,23 @@
 
                         {#if expandAll || expandedBookmarks.has(msg.chatId)}
                             <div class="p-1 border-t border-darkborderc">
-                                {#if chara.type === "group"}
-                                    <Chat
-                                        chatRef={msg.chatRef}
-                                        bookmarkMessageId={msg.chatId}
-                                        streamingOverride={isStreamingMessage(msg.chatRef, msg.chatId)}
-                                        idx={msg.originalIndex}
-                                        message={msg.message.data}
-                                        name={msg.speaker?.name}
-                                        img={getCharImage(msg.speaker?.image, "css", avatarThumb)}
-                                        role={msg.message.role}
-                                        messageGenerationInfo={msg.message.generationInfo}
-                                        rerollIcon={false}
-                                        largePortrait={msg.speaker?.largePortrait}
-                                        character={msg.saying}
-                                        isLastMemory={false}
-                                    />
-                                {:else}
-                                    <Chat
-                                        chatRef={msg.chatRef}
-                                        bookmarkMessageId={msg.chatId}
-                                        streamingOverride={isStreamingMessage(msg.chatRef, msg.chatId)}
-                                        idx={msg.originalIndex}
-                                        message={msg.message.data}
-                                        name={msg.message.role === "user" ? getUserName() : chara.name}
-                                        img={msg.message.role === "user"
-                                            ? getCharImage(getUserIcon(), "css", avatarThumb)
-                                            : getCharImage(chara.image, "css", avatarThumb)}
-                                        role={msg.message.role}
-                                        messageGenerationInfo={msg.message.generationInfo}
-                                        rerollIcon={false}
-                                        largePortrait={chara.largePortrait}
-                                        character={simpleChar}
-                                        isLastMemory={false}
-                                    />
-                                {/if}
+                                <Chat
+                                    chatRef={msg.chatRef}
+                                    bookmarkMessageId={msg.chatId}
+                                    streamingOverride={isStreamingMessage(msg.chatRef, msg.chatId)}
+                                    idx={msg.originalIndex}
+                                    message={msg.message.data}
+                                    name={msg.message.role === "user" ? getUserName() : currentCharacter.name}
+                                    img={msg.message.role === "user"
+                                        ? getCharImage(getUserIcon(), "css", avatarThumb)
+                                        : getCharImage(currentCharacter.image, "css", avatarThumb)}
+                                    role={msg.message.role}
+                                    messageGenerationInfo={msg.message.generationInfo}
+                                    rerollIcon={false}
+                                    largePortrait={currentCharacter.largePortrait}
+                                    character={simpleChar}
+                                    isLastMemory={false}
+                                />
                             </div>
                         {/if}
                     </div>

@@ -114,7 +114,7 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/lib/Others/RecoveryDrafts.svelte`: recovery review dialog. See `apply` for confirmation on a fresh record or chat
   write and [Apply](draft-recovery.md#apply) for settling an earlier answer and preserving unapplied work.
 - `src/lib/Others/ChatCheckpointsDialog.svelte` ([chat store](chat-store.md#chat-checkpoints)) and
-  `src/lib/Others/MessageSearch.svelte` ([search state](chat-pipeline.md#slash-commands-groups-and-search)).
+  `src/lib/Others/MessageSearch.svelte` ([search state](chat-pipeline.md#slash-commands-and-search)).
 - `src/lib/Others/ChatHistoryDialog.svelte` opens above checkpoints and below the preset pickers in the binding stack.
   See its [entry points](chat-history.md#files).
 - `src/lib/Others/MemoPanel.svelte`: sidebar and composer menus open it through `memoPanelOpen`. A message row uses

@@ -422,11 +422,9 @@ export async function sayTTS(character: ClientCharacter, text: string, abortSign
     try {
         signal.throwIfAborted();
         if (!character) {
-            const v = selectedCharacter();
-            if (v.type === "group") {
-                return;
-            }
-            character = v;
+            const selected = selectedCharacter();
+            if (!selected || selected.type === "group") return;
+            character = selected;
         }
 
         if (!text) {

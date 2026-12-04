@@ -77,7 +77,7 @@ credential; both answer the masked record.
 `server/src/routes/messageSearch.ts` `registerMessageSearchRoutes` validates `POST /api/chats/search` and encodes its
 cursor (`MessageSearchQuery`, `MessageSearchPage` in `shared/messageSearch.ts`). `resourceStore.ts` `searchMessages`
 owns the scan budget and scope. `chatStore.ts` `searchBatch` uses SQLite's ASCII-only case folding and literal matching.
-Follow the [chat search client](chat-pipeline.md#slash-commands-groups-and-search) for snippet offsets or continuation.
+Follow the [chat search client](chat-pipeline.md#slash-commands-and-search) for snippet offsets or continuation.
 
 - Every search scope skips archived groups and trashed chats. Naming a group or a trashed chat returns an empty page.
   The all-chats scope also skips trashed characters and the playground.

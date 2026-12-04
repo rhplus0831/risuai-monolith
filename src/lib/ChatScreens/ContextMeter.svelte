@@ -60,8 +60,8 @@
      * word only while the same memory is still on. The popover's memory block states it, says how the last
      * reply differed, and holds the chat's switch and the ways to the memory panel and settings.
      *
-     * `DefaultChatScreen.svelte` mounts it above the composer row, keyed by the open chat; it is hidden in group
-     * chats and with `settings.ui.contextMeter` off. A lore budget rejection replaces the gauge icon (unless the
+     * `DefaultChatScreen.svelte` mounts it above the composer row, keyed by the open chat. It is hidden with
+     * `settings.ui.contextMeter` off. A lore budget rejection replaces the gauge icon (unless the
      * chat set `loreBudgetWarnOff`), and the memory and task marks sit outside the truncated part of the line.
      * The popover is portaled and follows its line on resize, scroll, and composer growth. The estimate is counted
      * asynchronously; a failed count clears it.
@@ -70,8 +70,6 @@
     interface Props {
         /** The displayed chat; the mount is keyed by it, so a chat switch starts closed. */
         chatRef: ChatRef;
-        /** The selected character is a group: the meter is not shown. */
-        group: boolean;
         /** The composer row's height: the line above it moves as it grows, so an open popover follows. */
         height: string;
         /** The composer text (shared across chats), for the displacement estimate. */
@@ -80,7 +78,7 @@
         generating?: boolean;
     }
 
-    const { chatRef, group, height, draft = "", generating = false }: Props = $props();
+    const { chatRef, height, draft = "", generating = false }: Props = $props();
 
     type Source =
         | { kind: "report"; messageId: string | undefined; report: ContextReport }
@@ -103,7 +101,7 @@
     ] as const satisfies readonly { kind: string; color: string; sections: readonly ContextSectionKind[] }[];
     const SPLIT_FROM = 5;
 
-    const visible = $derived(settings.ui.contextMeter && !group);
+    const visible = $derived(settings.ui.contextMeter);
 
     // The newest valid report wins; a reply without one (older, or unreadable) falls back to the
     // newest legacy token counts only when no message has a report. Reads only the message list and
@@ -854,8 +852,7 @@
         }
     }
 
-    // A meter turned off, a group, or a chat whose line is gone (no report and no memory set up) closes
-    // it, so it never reopens on its own when they come back.
+    // Turning the meter off or losing its line (no report and no memory set up) closes the popover.
     $effect(() => {
         if (!chip) {
             untrack(() => (open = false));

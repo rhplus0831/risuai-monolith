@@ -115,7 +115,7 @@
         class="p-2 flex-1"
         class:bg-selected={submenu === 0}
     >
-        <span>{currentCharacter.type === "group" ? language.group : language.character}</span>
+        <span>{language.character}</span>
     </button>
     <button
         onclick={() => {
@@ -138,11 +138,7 @@
 </div>
 {#if submenu !== 2}
     <span class="text-textcolor2 mt-2 mb-6 text-xs"
-        >{submenu === 0
-            ? currentCharacter.type === "group"
-                ? language.groupLoreInfo
-                : language.globalLoreInfo
-            : language.localLoreInfo}</span
+        >{submenu === 0 ? language.globalLoreInfo : language.localLoreInfo}</span
     >
     {#if listLocked}
         <p class="text-xs text-textcolor2 mb-2" role="status">{language.chatGenerating}</p>

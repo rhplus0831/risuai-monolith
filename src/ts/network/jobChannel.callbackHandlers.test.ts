@@ -354,14 +354,10 @@ describe("the reply tail's callbacks", () => {
         ]);
     });
 
-    it("recentEmotions lists the last five emotions shown for the chat's character, or for each member of its group", async () => {
+    it("recentEmotions lists the last five emotions shown for the chat's character", () => {
         const shown = (names: string[]) => names.map((name, i) => [name, `${name}.png`, i] as [string, string, number]);
         stores.CharEmotion.set({ c: shown(["a", "b", "c", "d", "e", "f"]), d: shown(["x"]), other: shown(["z"]) });
         expect(channel.recentEmotions("c")).toEqual({ c: ["b", "c", "d", "e", "f"] });
-        await withCharacter({ chaId: "g", type: "group", characters: ["c", "d", "e"] }, null, () => {
-            // Each member with something shown; a member without is left out, the group itself is not listed.
-            expect(channel.recentEmotions("g")).toEqual({ c: ["b", "c", "d", "e", "f"], d: ["x"] });
-        });
         expect(channel.recentEmotions("unknown")).toEqual({});
     });
 });

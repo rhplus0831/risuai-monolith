@@ -44,7 +44,7 @@
     import { setChatOpen } from "src/ts/storage/selection.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { holdUnloadWarning } from "src/ts/storage/resourceSync.svelte";
-    import { findCharacterbyId, getUserName } from "src/ts/util";
+    import { getUserName } from "src/ts/util";
     import CheckInput from "../UI/GUI/CheckInput.svelte";
 
     /** The selected chat's memo cards and detached editor, mounted by App over the transcript once loaded. */
@@ -254,12 +254,7 @@
     }
 
     function sourceText(source: Extract<ChatMemoSourceLine, { present: true }>): string {
-        const speaker =
-            source.role === "user"
-                ? getUserName()
-                : currentCharacter?.type === "group"
-                  ? findCharacterbyId(source.saying ?? "")?.name
-                  : currentCharacter?.name;
+        const speaker = source.role === "user" ? getUserName() : currentCharacter?.name;
         return `${speaker ?? ""}: ${source.preview}`;
     }
 

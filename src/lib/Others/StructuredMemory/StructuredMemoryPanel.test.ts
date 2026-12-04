@@ -710,7 +710,7 @@ it.each(["Preview", "context meter"] as const)(
             settings.ui.contextMeter = true;
             mountedPanel.instance = mount(ContextMeter, {
                 target,
-                props: { chatRef: ref, group: false, height: "40px" },
+                props: { chatRef: ref, height: "40px" },
             });
             await settle();
             vi.spyOn(query(".context-meter-chip")!, "getBoundingClientRect").mockReturnValue(

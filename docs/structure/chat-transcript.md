@@ -30,7 +30,8 @@
 - `src/lib/ChatScreens/ChatBody.svelte`: sanitized body rendering. Read its component contract for abort, retry, pending
   and held bodies, and `whenRendered` for render settlement. A streaming row reuses settled blocks through
   `StreamingRenderCache` ([CBS display](cbs-rendering/display.md#display)).
-- `src/lib/ChatScreens/TransitionImage.svelte`: cross-fades images. See `processSrc` for stale source handling.
+- `src/lib/ChatScreens/TransitionImage.svelte`: cross-fades the selected character's portrait. See `processSrc` for
+  stale source handling.
 - `src/lib/ChatScreens/messageSelection.ts`: `trackMessageSelection` and `takeMessageSelection` retain selected body
   text through the message actions popup.
 

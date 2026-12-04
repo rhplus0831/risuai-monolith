@@ -9,54 +9,25 @@
     }
 
     /**
-     * Shows `src` and cross-fades from the previous images when it changes. An older (promised) `src`
-     * that resolves after a newer one is dropped, so a slow image never replaces the current one.
+     * Cross-fades between portraits. An older source that resolves after a newer one is dropped.
      */
-
-    let currentSrc: string[] = $state([]);
-    let oldSrc: string[] = $state([]);
-    let showOldImage = $state(false);
-    let styleType: string = $state("normal");
-    let oldStyleType: string = $state("normal");
+    let currentSrc = $state("");
+    let oldSrc = $state("");
 
     interface Props {
-        src?: string[] | Promise<string[]>;
+        src?: string | Promise<string>;
         classType: "waifu" | "risu";
     }
 
-    let { src = [], classType }: Props = $props();
+    let { src = "", classType }: Props = $props();
 
     let sourceRun = 0;
-    async function processSrc(src: string[] | Promise<string[]>) {
+    async function processSrc(src: string | Promise<string>) {
         const run = ++sourceRun;
         const resolved = await src;
-        if (run !== sourceRun) return;
-        const resultSrc = [...resolved];
-
-        let styl = styleType;
-        if (resultSrc.length > 1) {
-            styl = resultSrc[0];
-            resultSrc.splice(0, 1);
-        }
-        if (JSON.stringify(resultSrc) !== JSON.stringify(currentSrc) || styl !== styleType) {
-            handleTransitionEnd();
-            if (currentSrc.length === 0) {
-                currentSrc = resultSrc;
-                styleType = styl;
-            } else {
-                oldSrc = currentSrc;
-                oldStyleType = styleType;
-                currentSrc = resultSrc;
-                styleType = styl;
-                showOldImage = true;
-            }
-        }
-    }
-
-    function handleTransitionEnd() {
-        if (showOldImage) {
-            showOldImage = false;
-        }
+        if (run !== sourceRun || resolved === currentSrc) return;
+        oldSrc = resolved ? currentSrc : "";
+        currentSrc = resolved;
     }
 
     $effect.pre(() => {
@@ -67,86 +38,17 @@
     });
 </script>
 
-{#if currentSrc && currentSrc.length > 0}
+{#if currentSrc}
     <div
         class="image-container"
         class:img-waifu={classType === "waifu"}
         class:img-risu={classType === "risu"}
         onerrorcapture={recover}
     >
-        {#if !showOldImage}
-            {#each currentSrc as img, i}
-                {#if styleType === "normal"}
-                    <img
-                        src={img}
-                        alt="img"
-                        style:width={`${100 / currentSrc.length}%`}
-                        style:left={`${(100 / currentSrc.length) * i}%`}
-                    />
-                {:else if styleType === "emp"}
-                    {#if i <= 1}
-                        <img
-                            src={img}
-                            alt="img"
-                            style:width={`${80 - i * 10}%`}
-                            style:left={`${30 - i * 30}%`}
-                            style:z-index={9 - i}
-                        />
-                    {/if}
-                {/if}
-            {/each}
-        {:else}
-            {#if oldStyleType === "normal"}
-                {#each oldSrc as img2, i}
-                    <img
-                        src={oldSrc[i]}
-                        alt="img"
-                        class="old-image"
-                        onanimationend={handleTransitionEnd}
-                        style:width={`${100 / oldSrc.length}%`}
-                        style:left={`${(100 / oldSrc.length) * i}%`}
-                    />
-                {/each}
-            {:else if oldStyleType === "emp"}
-                {#each oldSrc as img2, i}
-                    {#if i <= 1}
-                        <img
-                            src={oldSrc[i]}
-                            alt="img"
-                            class="old-image"
-                            onanimationend={handleTransitionEnd}
-                            style:width={`${80 - i * 10}%`}
-                            style:left={`${30 - i * 30}%`}
-                            style:z-index={9 - i}
-                        />
-                    {/if}
-                {/each}
-            {/if}
-            {#if styleType === "normal"}
-                {#each currentSrc as img3, i}
-                    <img
-                        src={currentSrc[i]}
-                        alt="img"
-                        class="new-image"
-                        style:width={`${100 / currentSrc.length}%`}
-                        style:left={`${(100 / currentSrc.length) * i}%`}
-                    />
-                {/each}
-            {:else if styleType === "emp"}
-                {#each currentSrc as img3, i}
-                    {#if i <= 1}
-                        <img
-                            src={currentSrc[i]}
-                            alt="img"
-                            class="new-image"
-                            style:width={`${80 - i * 10}%`}
-                            style:left={`${30 - i * 30}%`}
-                            style:z-index={9 - i}
-                        />
-                    {/if}
-                {/each}
-            {/if}
+        {#if oldSrc}
+            <img src={oldSrc} alt="img" class="old-image" onanimationend={() => (oldSrc = "")} />
         {/if}
+        <img src={currentSrc} alt="img" class:new-image={!!oldSrc} />
     </div>
 {/if}
 

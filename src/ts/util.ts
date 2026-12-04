@@ -281,77 +281,23 @@ export function defaultEmotion(em: readonly (readonly [string, string])[]) {
     return "";
 }
 
-/**
- * Returns [] or a mode (emp/normal) followed by render values; depending on type/branch those values
- * can be image URLs, CSS declarations, or a missing image value.
- */
+/** Returns the selected character's emotion or generated image, when available. */
 export async function getEmotion(
     chaEmotion: { [key: string]: [string, string, number][] },
     type: "contain" | "plain" | "css",
 ) {
-    const currentDat = selectedCharacter();
-    if (!currentDat) {
-        return [];
-    }
-    let charIdList: string[] = [];
+    const character = selectedCharacter();
+    if (!character || character.type === "group") return "";
 
-    if (currentDat.type === "group") {
-        if (currentDat.characters.length === 0) {
-            return [];
-        }
-        switch (currentDat.viewScreen) {
-            case "multiple":
-                charIdList = currentDat.characters;
-                break;
-            case "single": {
-                let newist: [string, string, number] = ["", "", 0];
-                let newistChar = currentDat.characters[0];
-                for (const currentChar of currentDat.characters) {
-                    const cha = chaEmotion[currentChar];
-                    if (cha) {
-                        const latestEmotion = cha[cha.length - 1];
-                        if (latestEmotion && latestEmotion[2] > newist[2]) {
-                            newist = latestEmotion;
-                            newistChar = currentChar;
-                        }
-                    }
-                }
-                charIdList = [newistChar];
-                break;
-            }
-            case "emp": {
-                charIdList = currentDat.characters;
-                break;
-            }
-        }
-    } else {
-        charIdList = [currentDat.chaId];
+    const latest = chaEmotion[character.chaId]?.at(-1);
+    if (character.viewScreen === "emotion") {
+        const image = await getCharImage(latest ? latest[1] : defaultEmotion(character.emotionImages), type);
+        return image && image.length > 2 ? image : "";
     }
-
-    let datas: string[] = [currentDat.viewScreen === "emp" ? "emp" : ("normal" as const)];
-    for (const chaid of charIdList) {
-        const currentChar = findCharacterbyId(chaid);
-        if (currentChar.viewScreen === "emotion") {
-            const currEmotion = chaEmotion[currentChar.chaId];
-            let im = "";
-            if (!currEmotion || currEmotion.length === 0) {
-                im = await getCharImage(defaultEmotion(currentChar?.emotionImages), type);
-            } else {
-                im = await getCharImage(currEmotion[currEmotion.length - 1][1], type);
-            }
-            if (im && im.length > 2) {
-                datas.push(im);
-            }
-        } else if (currentChar.viewScreen === "imggen") {
-            const currEmotion = chaEmotion[currentChar.chaId];
-            if (!currEmotion || currEmotion.length === 0) {
-                datas.push(await getCharImage(currentChar.image ?? "", "plain"));
-            } else {
-                datas.push(currEmotion[currEmotion.length - 1][1]);
-            }
-        }
+    if (character.viewScreen === "imggen") {
+        return latest ? latest[1] : getCharImage(character.image ?? "", "plain");
     }
-    return datas;
+    return "";
 }
 
 /** Returns the first author-note template item's default text in the active prompt preset, or "". */
