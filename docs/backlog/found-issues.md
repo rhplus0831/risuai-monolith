@@ -186,6 +186,8 @@ persistence guide, which owns `snapshots.svelte.ts`, does not mention the settin
 **Suggested handling:** the persistence owner confirms it is intended and the guide says so; otherwise add the key to
 `REPORT_REMOVED_KEYS`.
 
+**Decision:** owner, 2026-12-04: add `allowedCssImportHosts` to `REPORT_REMOVED_KEYS` so bug reports omit user-approved external CSS import hosts.
+
 ## Models and tools
 
 ### Single-character "Format Group in Single" still relies on hidden group role and template fields
@@ -203,6 +205,8 @@ can deliberately rely on `sendName` + `groupTemplate`/`groupOtherBotRole` format
 **Suggested handling:** Owner decision — decide whether to retire/hide `sendName` for single-character presets, keep it
 for imported presets only, or expose dedicated single-character speaker-prefix controls without changing existing
 imported presets' emitted roles.
+
+**Decision:** owner, 2026-12-04: hide the `sendName` ("Format Group in Single") checkbox from the preset editor by default while keeping backend compatibility for existing/imported presets that already have `sendName: true` (showing only a legacy opt-out control when already enabled).
 
 ### The tool-schema estimate dedupes descriptors the adapters still send
 
@@ -247,6 +251,8 @@ hook is registered, and on the server path a transient provider error ends the a
 **Suggested handling:** owner decision: run the server answer through `requestChatDataOuter` (or apply
 `responseRejection` and the retry count in the route), or record the exclusion as a Limitation in the llm-requests
 guide.
+
+**Decision:** owner, 2026-12-04: apply `requestRetrys` retries and non-streaming `responseRejection` checks on `/api/ooc/answer` (for example through `requestChatDataOuter`) so the server path matches the fallback path.
 
 ### A very short stored auxiliary key makes `/proxy2` refuse harmless JSON answers
 
@@ -470,6 +476,8 @@ cast, retrieval) and still activates lorebook entries. Read only.
 **Suggested handling:** `[\s\S]+?` (or the `s` flag) in both places; it changes lore activation for existing cards, so
 it is the owner's call.
 
+**Decision:** owner, 2026-12-04: match across newlines (`[\s\S]+?` or the `s` flag) in both `pageNamedInTexts` and lore `searchMatch` so multi-line CBS comments hide names and keywords consistently.
+
 ### Restore accepts unknown and duplicate headings on character pages
 
 `isSection` (`server/src/prompt/memory/structured/restore.ts:117`) checks `heading: isText` and `isPage` (`:136`) does
@@ -482,6 +490,8 @@ make "the" slot ambiguous for deltas and compaction; per-slot code has to defend
 
 **Suggested handling:** validate character headings against `CHARACTER_SECTION_SLOTS` and refuse duplicates in
 `parseRestoredRecords`; refusing hand-edited packages is the owner's call.
+
+**Decision:** owner, 2026-12-04: validate character page headings against `CHARACTER_SECTION_SLOTS` and refuse unknown or duplicate headings in `parseRestoredRecords`.
 
 ## Sync and live updates
 
