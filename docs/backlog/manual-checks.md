@@ -39,6 +39,9 @@ No open checks.
 - **Runtime Seam & Cache Remediation Phase 1**. In a styled chat without client index/history CBS or viewport-reading server scripts, scroll up to load 15 older messages, then resize the window before revisiting. DevTools Network shows no coordinate-only `/api/transform` misses for the first 30 rows on prepend, compact `same` confirmations on the post-resize revisit for rows that do not read the viewport, and fresh renders for rows whose server scripts read viewport dimensions.
 - **Runtime Seam & Cache Remediation Phase 1** (8). Open a chat whose content-named assets are read through `readAsset` (`src/ts/storage/assetClient.ts`, the path used when no worker serves them), then reload: DevTools Network shows those reads as `GET /api/asset/<hex>`, and after the reload they revalidate with `304` and reuse the cached bytes instead of downloading them again.
 
+- **Runtime Seam & Cache Remediation Phase 2** (P2-3). In two tabs, attach an inlay image to a message and send it in one tab, and leave a second attachment unsent in the other tab's composer. Over more than one claim lease (about an hour), the sent attachment stops being renewed once its message is on the server, and the unsent attachment and a recovery draft holding one keep being renewed.
+- **Runtime Seam & Cache Remediation Phase 2** (P2-4). Open a chat of a few hundred messages and jump back to an early message so only an older window is loaded. A row that uses `{{lastmessageid}}`, `{{chatindex}}` or `{{previouschatlog}}` in a display script shows whole-chat values; an OOC segment whose anchor is outside the window says the anchor is not loaded instead of gone; the context meter shows "Context report not loaded" when newer rows are unloaded; DevTool labels the count "Loaded Messages".
+
 ## Real providers and external services
 
 - **Structured Memory Log**. Record with a custom model (`xcustom:::`) and separate patch and compaction connections. Check that the Log shows readable model names, stage token counts, and coherent slot percentages.
@@ -56,4 +59,4 @@ No open checks.
 
 ## Scripts, specs, and measurements nobody ran
 
-No open checks.
+- **Runtime Seam & Cache Remediation Phase 2** (close-out). The close-out measured live-tail sends, Automatic Suggestions, warm transform probes and the warm chat switch ([measurement](../reports/measurements/client/runtime-seam-phase2-2026-12-04.md)); it did not measure job attach or resync after a revision mismatch, a send from a detached older window, paging older rows, or a revisit after a resize.
