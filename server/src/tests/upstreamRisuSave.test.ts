@@ -9,7 +9,14 @@ import {
     encodeUpstreamDatabase,
     UpstreamFormatError,
 } from "../data/upstream/risuSave.ts";
-import { blockSave, encodeBlockSave, encodeRawBlock } from "./fixtures/upstream/blockSave.ts";
+import {
+    blockSave,
+    chatBlock,
+    encodeBlockSave,
+    encodeJsonBlock,
+    encodeRawBlock,
+    splitCharacterBlock,
+} from "./fixtures/upstream/blockSave.ts";
 import { UPSTREAM_FIXTURE_DATABASE } from "./fixtures/upstream/database.ts";
 
 // See fixtures/upstream/README.md: upstream's encoder with upstream's library versions, at this mtime.
@@ -342,12 +349,134 @@ describe("self-contained block saves", () => {
         expect(error.message).toContain(name);
     });
 
-    it.each([3, 13])("refuses block type %i because upstream has no reader for it", (type) => {
-        const unknown = encodeRawBlock({ type, name: "unsupported", compression: true, data: Buffer.from("{}") });
+    it("refuses unsupported legacy type 13", () => {
+        const unknown = encodeRawBlock({ type: 13, name: "unsupported", compression: true, data: Buffer.from("{}") });
         const bytes = Buffer.concat([encodeBlockSave({ characters: [], botPresets: [{ name: "Preset" }] }), unknown]);
         expect(formatError(() => decodeUpstreamSave(bytes, LIMIT))).toMatchObject({
             format: "block",
             message: expect.stringMatching(/unknown block type/i),
+        });
+    });
+});
+
+describe("split-chat block saves", () => {
+    const root = encodeJsonBlock(1, "root", {});
+    const split = (ids: string[]) => splitCharacterBlock("character", { chaId: "owner" }, ids);
+    const decode = (...blocks: Uint8Array[]) => decodeUpstreamSave(blockSave(root, ...blocks), LIMIT).database;
+
+    it("reconstructs listed chats in order and recovers unlisted chats by payload owner", () => {
+        const owner = { chaId: "owner-with-hyphens", name: "Split" };
+        const legacy = { chaId: "legacy", chats: [{ id: "embedded", message: [] }] };
+        const colon = { id: "colon-id", name: "Colon" };
+        const { characters } = decode(
+            chatBlock("chat-owner-with-hyphens-dash-id", owner.chaId, "dash-id", { name: "Dash" }, true),
+            encodeJsonBlock(7, "legacy-owner", legacy),
+            chatBlock("chat:legacy:embedded", owner.chaId, "recovered", { name: "Recovery" }),
+            splitCharacterBlock("split-owner", { ...owner, chatPage: 9 }, ["colon-id", "dash-id"], true),
+            chatBlock("chat:owner-with-hyphens:colon-id", owner.chaId, "colon-id", colon),
+            chatBlock("an arbitrary name", owner.chaId, "extra", { name: "Another recovery" }, true),
+            chatBlock("another arbitrary name", legacy.chaId, "legacy-recovery", { message: [] }),
+            splitCharacterBlock("empty", { chaId: "empty", chatPage: -1 }, []),
+        );
+
+        expect(characters).toEqual([
+            { ...legacy, chats: [...legacy.chats, { id: "legacy-recovery", message: [] }] },
+            {
+                ...owner,
+                chatPage: 0,
+                chats: [
+                    colon,
+                    { id: "dash-id", name: "Dash" },
+                    { id: "recovered", name: "Recovery" },
+                    { id: "extra", name: "Another recovery" },
+                ],
+            },
+            { chaId: "empty", chatPage: 0, chats: [] },
+        ]);
+    });
+
+    it("clones shared chat records for each character with the same chaId", () => {
+        const { characters } = decode(
+            split(["shared"]),
+            chatBlock("record", "owner", "shared", { message: [{ data: "original" }] }),
+            splitCharacterBlock("second-character", { chaId: "owner" }, ["shared"]),
+        );
+        const [first, second] = characters as { chats: { message: { data: string }[] }[] }[];
+        first.chats[0].message[0].data = "edited";
+        expect(second.chats[0].message).toEqual([{ data: "original" }]);
+    });
+
+    it.each([
+        ["missing listed chat", [split(["absent"])], /missing listed chat "absent"/],
+        [
+            "contradictory chat.id",
+            [split(["one"]), chatBlock("record", "owner", "one", { id: "different" })],
+            /contradicts its chatId/,
+        ],
+        [
+            "conflicting duplicate chat",
+            [
+                split(["one"]),
+                chatBlock("first", "owner", "one", {}),
+                chatBlock("second", "owner", "one", { name: "changed" }),
+            ],
+            /conflicting chat blocks/,
+        ],
+        ["ownerless chat", [split([]), chatBlock("record", "missing", "one", {})], /nonexistent character "missing"/],
+        [
+            "malformed split marker",
+            [encodeJsonBlock(7, "character", { chaId: "owner", chats: { __risuSplitChats: 1, ids: ["one", "one"] } })],
+            /malformed split-chat marker/,
+        ],
+        [
+            "split marker in a type-2 block",
+            [encodeJsonBlock(2, "character", { chaId: "owner", chats: { __risuSplitChats: 1, ids: [] } })],
+            /split marker in a legacy block/,
+        ],
+    ] as const)("refuses %s", (_case, blocks, message) => {
+        expect(formatError(() => decode(...blocks))).toMatchObject({
+            format: "block",
+            message: expect.stringMatching(message),
+        });
+    });
+
+    it("enforces the cumulative decoded budget across raw and compressed CHAT blocks", () => {
+        const character = split(["first", "second"]);
+        const chat = { message: [{ data: "x".repeat(128) }] };
+        const a = chatBlock("raw", "owner", "first", chat);
+        const b = chatBlock("gzip", "owner", "second", chat, true);
+        const rawB = chatBlock("gzip", "owner", "second", chat);
+        const bytes = blockSave(root, character, a, b);
+        const cap = root.length + character.length + a.length + rawB.length;
+        expect(decodeUpstreamSave(bytes, { maxDecodedBytes: cap }).database.characters).toHaveLength(1);
+        expect(formatError(() => decodeUpstreamSave(bytes, { maxDecodedBytes: cap - 1 }))).toMatchObject({
+            format: "block",
+            message: expect.stringMatching(/over the limit/),
+        });
+    });
+
+    it("treats prototype keys as ordinary character IDs, chat IDs and block names", () => {
+        const { characters } = decode(
+            splitCharacterBlock("character", { chaId: "__proto__" }, ["constructor", "__proto__"]),
+            chatBlock("__proto__", "__proto__", "constructor", { name: "Constructor chat" }),
+            chatBlock("constructor", "__proto__", "__proto__", { name: "Prototype chat" }),
+            splitCharacterBlock("other", { chaId: "constructor" }, ["constructor"]),
+            chatBlock("elsewhere", "constructor", "constructor", { name: "Another owner" }),
+        );
+        expect(characters).toEqual([
+            {
+                chaId: "__proto__",
+                chatPage: 0,
+                chats: [
+                    { id: "constructor", name: "Constructor chat" },
+                    { id: "__proto__", name: "Prototype chat" },
+                ],
+            },
+            { chaId: "constructor", chatPage: 0, chats: [{ id: "constructor", name: "Another owner" }] },
+        ]);
+        expect(formatError(() => decode(chatBlock("orphan", "__proto__", "constructor", {})))).toMatchObject({
+            format: "block",
+            message: expect.stringContaining('nonexistent character "__proto__"'),
         });
     });
 });

@@ -15,9 +15,16 @@ import { bootMutations, refJ, refK, warmMutationGraph } from "src/ts/storage/tes
 
 type CapturedApi = Record<string, (...args: any[]) => any>;
 
-const { server, alerts, captured } = vi.hoisted(() => ({
+const { server, alerts, captured, hostSignal, hasInlayGrant } = vi.hoisted(() => ({
     server: { current: null as any },
-    alerts: { error: vi.fn(), normal: vi.fn(), normalWait: vi.fn(async () => undefined) },
+    alerts: {
+        error: vi.fn(),
+        normal: vi.fn(),
+        normalWait: vi.fn(async () => undefined),
+        confirm: vi.fn(async () => true),
+    },
+    hostSignal: vi.fn<() => AbortSignal | undefined>(),
+    hasInlayGrant: vi.fn<() => boolean>(),
     captured: { api: null as CapturedApi | null },
 }));
 
@@ -31,7 +38,7 @@ vi.mock("src/ts/alert", async () =>
         alertNormal: alerts.normal,
         alertReloadNotice: alerts.normal,
         alertNormalWait: alerts.normalWait,
-        alertConfirm: vi.fn(async () => true),
+        alertConfirm: alerts.confirm,
     }),
 );
 vi.mock("src/ts/process/modules", () => ({
@@ -46,6 +53,7 @@ vi.mock("src/ts/globalApi.svelte", async () =>
     }),
 );
 vi.mock("./factory", () => ({
+    hostCallSignal: hostSignal,
     SandboxHost: class {
         constructor(apiFactory: CapturedApi) {
             captured.api = apiFactory;
@@ -61,7 +69,7 @@ vi.mock("./factory", () => ({
 // The listener registration asks for the replacer permission: granted, without a prompt.
 vi.mock("./permissionStore", async () =>
     (await import("./tests/permissionStoreMock")).createPermissionStoreMock({
-        hasPermissionGrant: () => true,
+        hasPermissionGrant: (key) => !key.endsWith("_inlay") || hasInlayGrant(),
         getLastGrantTime: () => Date.now(),
         recordPermissionGrants: vi.fn(async () => undefined),
     }),
@@ -170,7 +178,17 @@ async function boot(hook: (api: CapturedApi) => Promise<void> = async () => {}) 
         );
         return received.promise;
     };
-    return { ...booted, api, capture, runWith, run, registerScript, startTransform, runJob };
+    return {
+        ...booted,
+        api,
+        capture,
+        runWith,
+        run,
+        registerScript,
+        startTransform,
+        runJob,
+        unload: () => v3.loadV3Plugins([]),
+    };
 }
 
 function deferred<T = void>() {
@@ -190,6 +208,8 @@ beforeAll(
 );
 
 beforeEach(() => {
+    hostSignal.mockReset();
+    hasInlayGrant.mockReset().mockReturnValue(true);
     localStorage.clear();
     sessionStorage.clear();
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
@@ -300,6 +320,50 @@ describe("the callback persistence contract (beginMutationScope + flushResources
     });
 });
 
+const pluginPng = () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+describe("createInlay lifetime", () => {
+    it.each(["abort", "unload"] as const)("stops a pending image decode on %s before any write", async (stop) => {
+        const b = await boot();
+        const controller = new AbortController();
+        hostSignal.mockReturnValue(controller.signal);
+        const listening = deferred<() => void>();
+        vi.stubGlobal(
+            "Image",
+            class {
+                complete = false;
+                width = 4;
+                height = 2;
+                set onload(finish: () => void) {
+                    listening.resolve(finish);
+                }
+            },
+        );
+        const revoke = vi.spyOn(URL, "revokeObjectURL");
+
+        const pending = b.api.createInlay(pluginPng(), { name: "Interrupted image" }) as Promise<string | null>;
+        const finish = await Promise.race([
+            listening.promise,
+            pending.then(() => {
+                throw new Error("createInlay finished before waiting for image decode");
+            }),
+        ]);
+        const stopped = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+        try {
+            if (stop === "abort") controller.abort();
+            else await b.unload();
+        } finally {
+            finish();
+        }
+
+        await stopped;
+        expect(revoke).toHaveBeenCalledOnce();
+        expect(
+            b.fake.requests.filter(({ method, path }) => method !== "GET" && /inlays|\/api\/write/.test(path)),
+        ).toEqual([]);
+    });
+});
+
 describe("script handlers in transform continuations", () => {
     it.each(["editdisplay", "editprocess"] as const)(
         "%s leaves the saved character unchanged while private storage and own arguments persist",
@@ -324,6 +388,28 @@ describe("script handlers in transform continuations", () => {
                 legacy: "own legacy argument",
             });
             expect(console.warn).toHaveBeenCalled();
+        },
+    );
+
+    it.each(["editdisplay", "editprocess"] as const)(
+        "%s refuses createInlay at host entry without prompting or writing",
+        async (mode) => {
+            hasInlayGrant.mockReturnValue(false);
+            const b = await boot();
+            const makeURL = vi.spyOn(URL, "createObjectURL");
+            const result = vi.fn();
+            await b.registerScript(mode, async (text) => {
+                void b.api.createInlay(pluginPng()).then(result);
+                expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("Refused createInlay"));
+                await Promise.resolve();
+                expect(result).toHaveBeenCalledExactlyOnceWith(null);
+                return `${text} handled`;
+            });
+
+            expect(await (await b.startTransform(mode)).result).toMatchObject({ data: "input handled" });
+            expect(alerts.confirm).not.toHaveBeenCalled();
+            expect(makeURL).not.toHaveBeenCalled();
+            expect(b.fake.requests.filter(({ path }) => path.includes("/inlays/"))).toEqual([]);
         },
     );
 

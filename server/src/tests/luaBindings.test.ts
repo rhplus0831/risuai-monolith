@@ -20,7 +20,7 @@ import { createSnapshotManager } from "../data/snapshots.ts";
 import { assetLeased, withAssetLocks } from "../http/assetLeases.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import { flushChatMetadata, loadJobScope, type JobScope } from "../jobs/jobScope.ts";
-import { createLuaBindings, LuaJobFatalError } from "../lua/bindings.ts";
+import { createLuaBindings, LuaJobFatalError, type LuaBindingDeps } from "../lua/bindings.ts";
 import { resolveStorageKey } from "../routes/storage.ts";
 import type { HostContext } from "../scripts/workerPool.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json, waitFor } from "./testSupport.ts";
@@ -823,8 +823,26 @@ function imageAssetFixture(method: (typeof imageMethods)[number], answerStoredIm
         signal,
         regex: async () => ({ value: false }),
     };
+    const bindings = (runInJob?: LuaBindingDeps["llm"]["runInJob"]) =>
+        createLuaBindings({
+            job,
+            scope: loadJobScope(store, kinds, context),
+            store,
+            kinds,
+            rootDir: REPO_ROOT,
+            savePath: dir,
+            llm: { runInJob } as LuaBindingDeps["llm"],
+            tokens: {} as never,
+            runCharacterId: "c",
+            engineCharacterId: "c",
+        });
     return {
         dir,
+        store,
+        put,
+        kind,
+        bindings,
+        ctx,
         id,
         asset,
         file,
@@ -838,19 +856,7 @@ function imageAssetFixture(method: (typeof imageMethods)[number], answerStoredIm
             store.delete(kind("inlays"), id, store.get(kind("inlays"), id)!.revision);
         },
         invoke() {
-            const bindings = createLuaBindings({
-                job,
-                scope: loadJobScope(store, kinds, context),
-                store,
-                kinds,
-                rootDir: REPO_ROOT,
-                savePath: dir,
-                llm: {} as never,
-                tokens: {} as never,
-                runCharacterId: "c",
-                engineCharacterId: "c",
-            });
-            return Promise.resolve(bindings.host.async![method](["id", "prompt", "", "{}"], ctx));
+            return Promise.resolve(bindings().host.async![method](["id", "prompt", "", "{}"], ctx));
         },
         async close() {
             await lifecycle.close();
@@ -1172,6 +1178,53 @@ it.each(["getCharacterImageMain", "getPersonaImageMain", "generateImageMain"] as
     },
 );
 
+it("Lua request inlay writers stamp new signatures and audio and keep timestamps on repairs", async () => {
+    const f = imageAssetFixture("generateImageMain");
+    const before = 1_700_000_000_000;
+    const now = vi.spyOn(Date, "now").mockReturnValue(before);
+    const createdValues = ["new", "existing", "epoch", "legacy"] as const;
+    const seeded = { existing: before - 1000, epoch: 0, legacy: undefined };
+    const signature = { signatures: [], sourceFormat: 0 as const, source: "lua" };
+    const runInJob: LuaBindingDeps["llm"]["runInJob"] = async ({ inlays }) => {
+        for (const id of createdValues) {
+            await inlays.saveSignature(`sig-${id}`, signature);
+            await inlays.setAsset({
+                id: `audio-${id}`,
+                name: "clip.wav",
+                ext: "wav",
+                data: "data:audio/wav;base64,YWJj",
+            });
+        }
+        return { type: "success", result: "done" };
+    };
+    try {
+        for (const [id, created] of Object.entries(seeded)) {
+            const timestamp = created === undefined ? {} : { created };
+            f.put("inlays", `sig-${id}`, { type: "signature", name: "old", ext: "json", text: "{}", ...timestamp });
+            f.put("inlays", `audio-${id}`, { type: "audio", name: "old", ext: "wav", asset: f.asset, ...timestamp });
+        }
+        const { host } = f.bindings(runInJob);
+
+        expect(JSON.parse((await host.async!.simpleLLMMain(["id", "prompt"], f.ctx)) as string)).toEqual({
+            success: true,
+            result: "done",
+        });
+        for (const id of createdValues) {
+            const sig = f.store.get(f.kind("inlays"), `sig-${id}`)?.data;
+            const audio = f.store.get(f.kind("inlays"), `audio-${id}`)?.data;
+            expect(sig).toMatchObject({ type: "signature", text: JSON.stringify(signature) });
+            expect(audio).toMatchObject({ type: "audio", name: "clip.wav", size: 3 });
+            for (const record of [sig, audio]) {
+                if (id === "legacy") expect(record).not.toHaveProperty("created");
+                else expect(record).toHaveProperty("created", id === "new" ? before : seeded[id]);
+            }
+        }
+    } finally {
+        now.mockRestore();
+        await f.close();
+    }
+});
+
 describe("the host-function contract through the real worker", () => {
     it("forwards image orientation and a valid name, omitting empty, non-string, and missing names", async () => {
         // 200 UTF-16 code units (each emoji is two), the longest name forwarded.
@@ -1199,6 +1252,92 @@ describe("the host-function contract through the real worker", () => {
             { name: "generateImage", payload: { prompt: "p", negative: "n", characterId: chaId } },
             { name: "generateImage", payload: { prompt: "p", negative: "n", characterId: chaId } },
             { name: "generateImage", payload: { prompt: "p", negative: "n", characterId: chaId } },
+        ]);
+    });
+
+    it("forwards per-character prompts, orientation and name from real Lua tables and accepts empty options", async () => {
+        const chaId = await seedCharacter({
+            codes: [
+                button(`
+                local first = generateImage(id, "p", "n", {
+                    orientation = "portrait", name = "Two characters", use_coords = false,
+                    characters = {
+                        { prompt = "fox", negative = "blurry", position = { x = 0.5, y = 0.25 } },
+                        { prompt = "owl" }
+                    }
+                }):await()
+                local empty = generateImage(id, "p", "n", {}):await()
+                local emptyList = generateImage(id, "p", "n", { characters = {} }):await()
+                alertNormal(id, json.encode({first, empty, emptyList, "continued"}))
+            `),
+            ],
+        });
+        const { events, terminal } = await runButton(chaId, {
+            callback: () => ({ outcome: "failed", failure: "hook", error: "no image backend" }),
+        });
+        expect(terminal?.type).toBe("done");
+        const base = { prompt: "p", negative: "n", characterId: chaId };
+        expect(events.filter((event) => event.type === "callback").map((event) => event.payload)).toStrictEqual([
+            {
+                ...base,
+                orientation: "portrait",
+                name: "Two characters",
+                use_coords: false,
+                characters: [
+                    { prompt: "fox", negative: "blurry", position: { x: 0.5, y: 0.25 } },
+                    { prompt: "owl", negative: "" },
+                ],
+            },
+            base,
+            { ...base, characters: [] },
+        ]);
+        expect(JSON.parse(notice(events, "alertNormal")!)).toEqual([
+            "Error: Image generation failed",
+            "Error: Image generation failed",
+            "Error: Image generation failed",
+            "continued",
+        ]);
+    });
+
+    it("returns awaitable errors for invalid Lua tables and limits, then continues execution", async () => {
+        const chaId = await seedCharacter({
+            codes: [
+                button(`
+                local circular = {}
+                circular[1] = circular
+                local seven = {}
+                for i = 1, 7 do seven[i] = { prompt = "cat" } end
+                local long = string.rep("x", 4097)
+                local errors = {}
+                local function check(characters)
+                    table.insert(errors, generateImage(id, "p", "n", { characters = characters }):await())
+                end
+                check({ [1] = { prompt = "cat" }, [3] = { prompt = "dog" } })
+                check({ { prompt = "cat" }, named = { prompt = "dog" } })
+                check(circular)
+                check({ { prompt = string.rep("🌳", 16384) } })
+                check(seven)
+                check({ { prompt = long } })
+                check({ { negative = long } })
+                check({ { negative = 7 } })
+                table.insert(errors, "continued")
+                alertNormal(id, json.encode(errors))
+            `),
+            ],
+        });
+        const { events, terminal } = await runButton(chaId);
+        expect(terminal?.type).toBe("done");
+        expect(events.filter((event) => event.type === "callback")).toEqual([]);
+        expect(JSON.parse(notice(events, "alertNormal")!)).toEqual([
+            "Error: Image options could not be JSON encoded",
+            "Error: Image options could not be JSON encoded",
+            "Error: Image options could not be JSON encoded",
+            "Error: Image options must be at most 65536 JSON bytes",
+            "Error: Image characters must contain at most 6 entries",
+            "Error: Image character 1 prompt must be at most 4096 characters",
+            "Error: Image character 1 negative must be at most 4096 characters",
+            "Error: Image character 1 negative must be a string",
+            "continued",
         ]);
     });
 

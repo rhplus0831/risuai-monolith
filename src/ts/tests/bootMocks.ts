@@ -218,6 +218,7 @@ export function createBootMock<K extends keyof BootModules>(
             invalidateInlayCaches: vi.fn<BootModules["inlays"]["invalidateInlayCaches"]>(),
             postInlayAsset: vi.fn<BootModules["inlays"]["postInlayAsset"]>(),
             writeInlayImage: vi.fn<BootModules["inlays"]["writeInlayImage"]>(),
+            createInlayFromData: vi.fn<BootModules["inlays"]["createInlayFromData"]>(),
             saveInlayedSignature: vi.fn<BootModules["inlays"]["saveInlayedSignature"]>(),
             getInlayAsset: vi.fn<BootModules["inlays"]["getInlayAsset"]>(),
             getInlayMedia: vi.fn<BootModules["inlays"]["getInlayMedia"]>(),

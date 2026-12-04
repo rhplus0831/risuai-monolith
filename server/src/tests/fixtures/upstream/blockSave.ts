@@ -25,6 +25,29 @@ export function encodeRawBlock({ type, name, data, compression = false }: Block)
     return block;
 }
 
+export function encodeJsonBlock(type: number, name: string, value: unknown, compression = false): Uint8Array {
+    return encodeRawBlock({ type, name, data: new TextEncoder().encode(JSON.stringify(value)), compression });
+}
+
+export function splitCharacterBlock(
+    name: string,
+    character: { chaId: string; [key: string]: unknown },
+    ids: string[],
+    compression = false,
+): Uint8Array {
+    return encodeJsonBlock(7, name, { ...character, chats: { __risuSplitChats: 1, ids } }, compression);
+}
+
+export function chatBlock(
+    name: string,
+    chaId: string,
+    chatId: string,
+    chat: Record<string, unknown>,
+    compression = false,
+): Uint8Array {
+    return encodeJsonBlock(3, name, { v: 1, chaId, chatId, chat }, compression);
+}
+
 /** A block save's nine-byte magic followed by already framed blocks, including malformed ones. */
 export function blockSave(...blocks: Uint8Array[]): Uint8Array {
     return Buffer.concat([Buffer.from("RISUSAVE\0"), ...blocks]);
@@ -43,12 +66,7 @@ export function encodeBlockSave(
     const { characters, botPresets, modules, ...root } = database;
     const { compression = true, kv = {} } = options;
     const jsonBlock = (type: number, name: string, value: unknown) =>
-        encodeRawBlock({
-            type,
-            name,
-            data: new TextEncoder().encode(JSON.stringify(value)),
-            compression: typeof compression === "function" ? compression(name) : compression,
-        });
+        encodeJsonBlock(type, name, value, typeof compression === "function" ? compression(name) : compression);
     return blockSave(
         jsonBlock(1, "root", root),
         jsonBlock(4, "preset", botPresets),

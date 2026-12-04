@@ -42,7 +42,7 @@ vi.mock("../../../storage/assetClient", async () =>
 );
 
 vi.mock("uuid", () => ({ v4: vi.fn(() => "test-uuid-1234") }));
-vi.mock(import("src/ts/media"), () => ({ getImageType: vi.fn() }));
+vi.mock(import("src/ts/media"), async () => ({ getImageType: (await import("src/ts/media/imageType")).getImageType }));
 vi.mock(import("src/ts/model/modellist"), () => ({ getModelInfo: vi.fn() }));
 vi.mock(import("src/ts/util"), () => ({ asBuffer: (arr: Uint8Array) => arr }) as typeof import("src/ts/util"));
 
@@ -220,6 +220,7 @@ describe("setInlayAsset", () => {
             height: 2,
             asset: key,
             size: 5,
+            created: Date.now(),
         });
     });
 
@@ -249,7 +250,13 @@ describe("setInlayAsset", () => {
 
     test("stores a signature's JSON in the metadata, without an asset", async () => {
         await I.setInlayAsset("sig", { data: '{"a":1}', ext: "json", type: "signature", name: "sig" });
-        expect(fake.data("inlays", "sig")).toEqual({ name: "sig", ext: "json", type: "signature", text: '{"a":1}' });
+        expect(fake.data("inlays", "sig")).toEqual({
+            name: "sig",
+            ext: "json",
+            type: "signature",
+            text: '{"a":1}',
+            created: Date.now(),
+        });
         expect(assets.size).toBe(0);
     });
 
@@ -279,6 +286,67 @@ describe("setInlayAsset", () => {
         await expect(I.setInlayAsset("x", image(blobOf("x")))).rejects.toBeInstanceOf(
             client.ResourceEpochMismatchError,
         );
+    });
+});
+
+describe("inlay creation timestamps", () => {
+    const signature: import("../inlays").InlaySignature = { signatures: [], sourceFormat: 0, source: "model" };
+
+    test("stamps new uploads, image writes and signatures and retains the timestamp through rewrites", async () => {
+        const before = Date.now();
+        const id = "test-uuid-1234";
+        const uploaded = () => I.postInlayAsset({ name: "clip.mp3", data: new Uint8Array([0xff, 0xfb]) });
+        const drawn = () => I.writeInlayImage(makeImage(4, 2, true), { id: "drawn" });
+        const signed = () => I.saveInlayedSignature("signed", signature);
+        const writes = [
+            [id, uploaded],
+            ["drawn", drawn],
+            ["signed", signed],
+        ] as const;
+        for (const [id, write] of writes) {
+            expect(await write()).toBe(id);
+            const created = fake.data<InlayResource>("inlays", id)!.created;
+            expect(Number.isFinite(created)).toBe(true);
+            expect(created).toBeGreaterThanOrEqual(before);
+        }
+
+        vi.setSystemTime(before + 1000);
+        for (const [id, write] of writes) {
+            await write();
+            expect((await I.getInlayMetadata(id))?.created).toBe(before);
+        }
+    });
+
+    test("preserves epoch zero and absent legacy timestamps through media repair, rewrites and reads", async () => {
+        const key = `assets/inlay_${await sha256(new TextEncoder().encode("abc"))}.wav`;
+        const original = { name: "old", ext: "wav", type: "audio", asset: key, size: 3 };
+        const audio: InlayAsset = { data: blobOf("abc"), ext: "wav", type: "audio", name: "updated" };
+        for (const [id, meta] of [
+            ["epoch", { ...original, created: 0 }],
+            ["legacy", original],
+        ] as const) {
+            assets.delete(key);
+            fake.set("inlays", id, meta);
+            expect(await I.repairInlayMedia(id, audio)).toBe(true);
+            expect(fake.data("inlays", id)).toEqual(meta);
+
+            I.invalidateInlayCaches();
+            await I.setInlayAsset(id, audio);
+            expect(fake.data("inlays", id)).toEqual({ ...meta, name: "updated" });
+            for (const read of [I.getInlayMetadata, I.getInlayAsset, I.getInlayAssetBlob]) {
+                const asset = await read(id);
+                expect(asset).not.toBeNull();
+                if (id === "epoch") expect(asset).toHaveProperty("created", 0);
+                else expect(asset).not.toHaveProperty("created");
+            }
+        }
+    });
+
+    test("keeps the timestamp explicitly supplied to setInlayAsset", async () => {
+        const created = 1234567890;
+        await I.setInlayAsset("imported", { ...image(blobOf("imported image")), created });
+        expect(fake.data<InlayResource>("inlays", "imported")?.created).toBe(created);
+        expect((await I.getInlayAssetBlob("imported"))?.created).toBe(created);
     });
 });
 
@@ -656,6 +724,80 @@ describe("one-shot decode URLs", () => {
         );
         expect(revoke).toHaveBeenCalledWith("blob:decode-1");
         expect(fake.data("inlays", "test-uuid-1234")).toBeNull();
+    });
+
+    describe("createInlayFromData", () => {
+        const png = Buffer.from("89504e470d0a1a0a", "hex");
+        const dataURL = (format: string, bytes: Buffer) => `data:image/${format};base64,${bytes.toString("base64")}`;
+
+        test.each([
+            ["png", png],
+            ["jpeg", Buffer.from("ffd8ffd9", "hex")],
+            ["webp", Buffer.from("RIFF\0\0\0\0WEBP")],
+            ["gif", Buffer.from("GIF89a")],
+            ["avif", Buffer.from("\0\0\0\0ftypavif")],
+            ["bmp", Buffer.from("BM")],
+        ] as const)("decodes a %s data URL and writes a PNG", async (format, bytes) => {
+            const img = makeImage(30, 20, true);
+            stubImage(img);
+            const name = "n".repeat(200);
+            const id = await I.createInlayFromData(dataURL(format, bytes), { name });
+            expect(id).toBe("test-uuid-1234");
+            const meta = fake.data<InlayResource>("inlays", id)!;
+            expect(meta).toMatchObject({ name, type: "image", ext: "png", width: 30, height: 20 });
+            expect(Buffer.from(assets.get(meta.asset!)!).toString()).toBe("png:30x20");
+            const blob = create.mock.calls[0][0] as Blob;
+            expect(blob.type).toBe(`image/${format}`);
+            expect(new Uint8Array(await blob.arrayBuffer())).toEqual(new Uint8Array(bytes));
+            expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:decode-1");
+        });
+
+        test("downscales a raster Uint8Array to at most 1024² pixels", async () => {
+            const img = makeImage(2048, 1024, true);
+            stubImage(img);
+            const id = await I.createInlayFromData(new Uint8Array(png));
+            expect(fakeCtx.drawImage).toHaveBeenCalledExactlyOnceWith(img, 0, 0, 1448, 724);
+            expect(fake.data("inlays", id)).toMatchObject({ width: 1448, height: 724, name: id });
+            expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:decode-1");
+        });
+
+        test("revokes the temporary URL when image loading fails without persisting media", async () => {
+            stubImage(makeImage(0, 0, true));
+            await expect(I.createInlayFromData(new Uint8Array(png))).rejects.toThrow("could not be loaded");
+            expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:decode-1");
+            expect(assets.size).toBe(0);
+            expect(fake.data("inlays", "test-uuid-1234")).toBeNull();
+        });
+
+        test.each([
+            ["SVG", "data:image/svg+xml;base64,PHN2Zy8+", /raster image data URL/],
+            ["bare base64", png.toString("base64"), /raster image data URL/],
+            ["HTTP URL", "https://example.test/image.png", /raster image data URL/],
+            ["blob URL", "blob:example", /raster image data URL/],
+            ["invalid alphabet", "data:image/png;base64,!VBORw0KGgo=", /Invalid base64/],
+            ["missing padding", "data:image/png;base64,iVBORw0KGgo", /Invalid base64/],
+            ["noncanonical padding bits", "data:image/png;base64,iVBORw0KGgp=", /Invalid base64/],
+            ["signature mismatch", dataURL("jpeg", png), /match a supported raster image format/],
+            ["empty byte input", new Uint8Array(), /between 1 byte and 32 MiB/],
+        ] as const)("rejects %s before decoding or writing", async (_case, data, message) => {
+            await expect(I.createInlayFromData(data)).rejects.toThrow(message);
+            expect(create).not.toHaveBeenCalled();
+            expect(assets.size).toBe(0);
+        });
+
+        test("rejects bytes above 32 MiB before decoding", async () => {
+            const oversized = new Uint8Array(32 * 1024 * 1024 + 1);
+            oversized.set(png);
+            await expect(I.createInlayFromData(oversized)).rejects.toThrow(/32 MiB/);
+            expect(create).not.toHaveBeenCalled();
+        });
+
+        test.each(["n".repeat(201), 42])("rejects an invalid name (%j) before decoding", async (name) => {
+            await expect(I.createInlayFromData(new Uint8Array(png), { name: name as string })).rejects.toThrow(
+                /Inlay name/,
+            );
+            expect(create).not.toHaveBeenCalled();
+        });
     });
 
     test("reencodeImage revokes its URL after the decode, before drawing, and also when the decode fails", async () => {

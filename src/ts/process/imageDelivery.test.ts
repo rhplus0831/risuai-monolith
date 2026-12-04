@@ -63,7 +63,7 @@ import * as resourceSync from "../storage/resourceSync.svelte";
 import { llmSecretState, setMaskedSecrets } from "../storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../shared/llmSecrets.ts";
 import { endJobChannel, handleChannelEvent } from "../network/jobChannel";
-import { generateAIImage, stableDiff } from "./stableDiff";
+import { generateAIImage, stableDiff, type ImageGenerationOptions } from "./stableDiff";
 import * as inlays from "./files/inlays";
 
 const char = {
@@ -350,6 +350,97 @@ describe("generated image delivery", () => {
             expect(deps.alert, provider).not.toHaveBeenCalled();
         }
     });
+});
+
+describe("NovelAI per-character prompts", () => {
+    it.each([
+        ["nai-diffusion-4-full", false],
+        ["nai-diffusion-4-full", true],
+        ["nai-diffusion-4-5-full", false],
+        ["nai-diffusion-4-5-full", true],
+        ["nai-diffusion-5-full", false],
+        ["nai-diffusion-5-full", true],
+    ] as const)(
+        "%s forwards character captions with img2img=%s and preserves the empty request",
+        async (model, img2img) => {
+            const media = settings.memoryTranslateMedia;
+            media.sdProvider = "novelai";
+            media.NAIImgModel = model;
+            media.NAII2I = img2img;
+            media.NAIImgConfig.image = img2img ? "source.png" : "";
+            media.NAIImgConfig.base64image = img2img ? "AQID" : "";
+            deps.globalFetch.mockResolvedValue({ ok: true, data: new Uint8Array([1, 2, 3]) });
+            deps.zip.mockResolvedValue(uri);
+
+            const request = async (options?: ImageGenerationOptions) => {
+                await expect(generateAIImage("(garden)", char, "(blurry)", "inlay", options)).resolves.toBe(uri);
+                const body = deps.globalFetch.mock.lastCall![1].body;
+                const { seed, extra_noise_seed, ...parameters } = body.parameters;
+                return { ...body, parameters };
+            };
+
+            const baseline = await request();
+            expect(baseline).toMatchObject({
+                model,
+                input: "{garden}",
+                action: img2img ? "img2img" : "generate",
+                parameters: { image: img2img ? "AQID" : undefined, negative_prompt: "(blurry)" },
+            });
+            expect(baseline.parameters).not.toHaveProperty("characterPrompts");
+            const emptyPrompt = {
+                caption: { base_caption: "{garden}", char_captions: [] },
+                use_coords: false,
+                use_order: true,
+            };
+            const emptyNegative = {
+                caption: { base_caption: "(blurry)", char_captions: [] },
+                legacy_uc: media.NAIImgConfig.legacy_uc,
+            };
+            expect(baseline.parameters.use_coords).toBe(false);
+            expect(baseline.parameters.v4_prompt).toStrictEqual(emptyPrompt);
+            expect(baseline.parameters.v4_negative_prompt).toStrictEqual(emptyNegative);
+            expect(await request({})).toStrictEqual(baseline);
+
+            const center = { x: 0.9, y: 0 };
+            const automatic = { x: 0, y: 0 };
+            const characters = [
+                { prompt: "(fox)", negative: "(fog)", position: { x: 1.5, y: -0.2 } },
+                { prompt: "owl" },
+            ];
+            expect(await request({ characters })).toStrictEqual({
+                ...baseline,
+                parameters: {
+                    ...baseline.parameters,
+                    use_coords: true,
+                    v4_prompt: {
+                        ...emptyPrompt,
+                        use_coords: true,
+                        caption: {
+                            base_caption: "{garden}",
+                            char_captions: [
+                                { char_caption: "{fox}", centers: [center] },
+                                { char_caption: "owl", centers: [automatic] },
+                            ],
+                        },
+                    },
+                    v4_negative_prompt: {
+                        ...emptyNegative,
+                        caption: {
+                            base_caption: "(blurry)",
+                            char_captions: [
+                                { char_caption: "(fog)", centers: [center] },
+                                { char_caption: "", centers: [automatic] },
+                            ],
+                        },
+                    },
+                    characterPrompts: [
+                        { prompt: "{fox}", uc: "(fog)", center, enabled: true },
+                        { prompt: "owl", uc: "", center: automatic, enabled: true },
+                    ],
+                },
+            });
+        },
+    );
 });
 
 describe("image orientation", () => {

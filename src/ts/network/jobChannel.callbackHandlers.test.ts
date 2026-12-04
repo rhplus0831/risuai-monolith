@@ -328,6 +328,32 @@ describe("the reply tail's callbacks", () => {
         expect(tx.answers).toEqual([]);
     });
 
+    it("forwards NovelAI character prompts and an explicit coordinate override to image generation", async () => {
+        const characters = [{ prompt: "(fox)", negative: "(fog)", position: { x: 0.6, y: 0.4 } }];
+        deps.generateAIImage.mockResolvedValue("data:image/png;base64,bGF0ZQ==");
+        deps.writeInlayImage.mockResolvedValue("inlay");
+
+        send(
+            callback("nai-image", "generateImage", {
+                characterId: "c",
+                prompt: "a tree",
+                negative: "fog",
+                orientation: "portrait",
+                characters,
+                use_coords: false,
+            }),
+        );
+        await pump();
+
+        expect(deps.generateAIImage).toHaveBeenCalledExactlyOnceWith(
+            "a tree",
+            expect.objectContaining({ chaId: "c" }),
+            "fog",
+            "inlay",
+            { signal: expect.any(AbortSignal), orientation: "portrait", characters, use_coords: false },
+        );
+    });
+
     it("names generated inlays only when the callback supplies a valid name", async () => {
         // 200 UTF-16 code units (each emoji is two), the longest name the tab keeps.
         const name = "🌳".repeat(100);

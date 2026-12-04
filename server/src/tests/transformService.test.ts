@@ -19,6 +19,7 @@ import {
     buildReadGuard,
     createDisplayReadTracker,
     createTransformCache,
+    recordDisplayKey,
     type DisplayReadInputs,
 } from "../prompt/transformCache.ts";
 import { createScriptWorkerPool } from "../scripts/workerPool.ts";
@@ -760,40 +761,92 @@ describe("the transform cache", () => {
         text,
         emotions: [],
     });
-    /** The bytes an empty result is charged: the smallest entry limit that keeps it. */
-    const overhead = (() => {
-        for (let bytes = 0; ; bytes++) {
-            const probe = createTransformCache({ entries: 1, bytes: Number.MAX_SAFE_INTEGER, entryBytes: bytes });
-            if (probe.set("k", entry(""), probe.generation("k"))) return bytes;
-        }
-    })();
+    // Base record, one-character stable key, 72-character variant key, result key, and three empty arrays.
+    const overhead = 416 + 24 + 160 + 144 + 3 * 32;
 
-    it("evicts the least recently used by count and by bytes, and keeps no result over the entry limit", () => {
-        const cache = createTransformCache({ entries: 2, bytes: 2 * overhead + 10, entryBytes: overhead + 6 });
+    it("evicts least recently used entries by count", () => {
+        const cache = createTransformCache({ entries: 2, bytes: 4096, entryBytes: 4096 });
         expect(cache.set("a", entry("aaa"), cache.generation("a"))).toBe(true);
         expect(cache.set("b", entry("bbb"), cache.generation("b"))).toBe(true);
         expect(cache.get("a", inputs)?.text).toBe("aaa");
-        expect(cache.set("c", entry("ccc"), cache.generation("c"))).toBe(true);
-        // `b` was the least recently used.
+        expect(cache.set("c", entry(""), cache.generation("c"))).toBe(true);
+
         expect(cache.get("b", inputs)).toBeUndefined();
+        expect(cache.get("a", inputs)?.text).toBe("aaa");
+        expect(cache.get("c", inputs)).toEqual(entry(""));
         expect(cache.size).toBe(2);
-        expect(cache.set("d", entry("dddddd"), cache.generation("d"))).toBe(true);
-        // 3 + 6 bytes fit, a third does not: the oldest goes.
-        expect(cache.set("e", entry("ee"), cache.generation("e"))).toBe(true);
-        expect([cache.get("a", inputs), cache.get("c", inputs)].filter(Boolean)).toHaveLength(0);
-        expect(cache.set("big", entry("1234567"), cache.generation("big"))).toBe(false);
-        expect(cache.get("big", inputs)).toBeUndefined();
-        // An empty result is kept (and answered) as any other.
-        expect(cache.set("empty", entry(""), cache.generation("empty"))).toBe(true);
-        expect(cache.get("empty", inputs)).toEqual(entry(""));
     });
 
-    it("counts the emotion name and image path toward the entry limit", () => {
-        const cache = createTransformCache({ entries: 2, bytes: 10 * overhead, entryBytes: overhead + 10 });
-        const result = { ...entry("x"), emotions: [{ name: "e", image: "/face.png" }] };
+    it("charges aligned UTF-16 code units against the entry and total byte limits", () => {
+        // 13 BMP code units and one surrogate pair cost 48 bytes with the header and alignment.
+        const text = "漢".repeat(13) + "🌸";
+        const charge = overhead + 48;
+        const cache = createTransformCache({ entries: 3, bytes: 2 * charge - 1, entryBytes: charge });
+        expect(cache.set("a", entry(text), cache.generation("a"))).toBe(true);
+        expect(cache.bytes).toBe(charge);
+        expect(cache.set("b", entry(text + "漢字"), cache.generation("b"))).toBe(false);
+        expect(cache.bytes).toBe(charge);
+        expect(cache.set("b", entry(text), cache.generation("b"))).toBe(true);
+        expect(cache.get("a", inputs)).toBeUndefined();
+        expect(cache.get("b", inputs)?.text).toBe(text);
+        expect(cache.bytes).toBe(charge);
+    });
 
-        expect(cache.set("t", result, cache.generation("t"))).toBe(false);
-        expect(cache.get("t", inputs)).toBeUndefined();
+    it("charges both lookup keys, guard pairs and emotions and releases their bytes on replacement and eviction", () => {
+        const stable = "long-key";
+        const tracker = createDisplayReadTracker();
+        recordDisplayKey(tracker, "scriptStateKeys", "漢字🌸a");
+        const guarded = {
+            ...entry(""),
+            guard: buildReadGuard(tracker, inputs),
+            emotions: [{ name: "😺", image: "/顔.png" }],
+        };
+        // Stable/variant keys add 8 + 16. The guard adds an array slot and one pair.
+        // The emotion adds an array slot and the name/image strings on top of its object.
+        const charge = overhead + 8 + 16 + (56 - 32) + 64 + 32 + 144 + (56 - 32) + 72 + 24 + 32;
+        const cache = createTransformCache({ entries: 3, bytes: charge + overhead - 1, entryBytes: charge });
+        expect(cache.set(stable, guarded, cache.generation(stable))).toBe(true);
+        expect(cache.bytes).toBe(charge);
+        expect(cache.set(stable, { ...guarded, emotions: [] }, cache.generation(stable))).toBe(true);
+        expect(cache.bytes).toBe(charge - (56 - 32) - 72 - 24 - 32);
+        expect(cache.set(stable, guarded, cache.generation(stable))).toBe(true);
+        expect(cache.set("x", entry(""), cache.generation("x"))).toBe(true);
+        expect(cache.get(stable, inputs)).toBeUndefined();
+        expect(cache.bytes).toBe(overhead);
+        cache.invalidate("x");
+        expect(cache.bytes).toBe(0);
+    });
+
+    it("keeps 600 small results and evicts at the default 2,048-entry limit", () => {
+        const cache = createTransformCache();
+        for (let i = 0; i <= 2048; i++) {
+            const key = String(i);
+            cache.set(key, entry(key), cache.generation(key));
+            if (i === 599) {
+                expect(cache.size).toBe(600);
+                expect(cache.get("0", inputs)?.text).toBe("0");
+            }
+        }
+        expect(cache.size).toBe(2048);
+        expect(cache.get("1", inputs)).toBeUndefined();
+        expect(cache.get("0", inputs)?.text).toBe("0");
+    });
+
+    it("bounds default entries at 1 MiB and retained bytes at 40 MiB", () => {
+        const cache = createTransformCache();
+        const mib = 1024 * 1024;
+        // Three-character stable keys add eight bytes to the variant charge.
+        const text = "漢".repeat((mib - overhead - 8 - 16) / 2);
+        const result = entry(text);
+        expect(cache.set("big", entry(text + "漢"), cache.generation("big"))).toBe(false);
+        for (let i = 100; i <= 140; i++) {
+            const key = String(i);
+            expect(cache.set(key, result, cache.generation(key))).toBe(true);
+        }
+        expect(cache.size).toBe(40);
+        expect(cache.bytes).toBe(40 * mib);
+        expect(cache.get("100", inputs)).toBeUndefined();
+        expect(cache.get("101", inputs)).toBe(result);
     });
 
     it("refuses a fill begun before the key's invalidation, also once its generation was forgotten or the cache cleared", () => {
@@ -893,8 +946,8 @@ describe("the transform cache probe", () => {
             const known = { ...request, targets: request.targets.map((target) => ({ ...target, knownKey: key })) };
             expect(await service.transform(known, signal())).toEqual({ results: [], same: [{ id: "known", key }] });
 
-            // Fill the 512-entry cache with other results, leaving this row least recently used.
-            for (let batch = 0; batch < 8; batch++) {
+            // Fill the 2,048-entry cache with other results, leaving this row least recently used.
+            for (let batch = 0; batch < 32; batch++) {
                 const targets = Array.from({ length: 64 }, (_, i) => h.request(`fill-${batch * 64 + i}`).targets[0]);
                 const filled = await service.transform({ ...request, targets }, signal());
                 expect(filled.results).toHaveLength(64);

@@ -1,17 +1,22 @@
 // @vitest-environment node
 import { mkdtempSync, rmSync } from "node:fs";
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Message } from "../../../shared/database.ts";
 import { projectionHistory } from "./memoryFixtures.ts";
-import { RESOURCE_KIND, type ResourceKindName } from "../../../shared/resources.ts";
+import { RESOURCE_KIND, SINGLETON_RESOURCE_ID, type ResourceKindName } from "../../../shared/resources.ts";
 import { COLLECTION_KIND } from "../../../shared/sections.ts";
 import { createUpstreamImportReport, type UpstreamImportReport } from "../../../shared/upstreamBackup.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, isValidResourceId } from "../data/resourceStore.ts";
-import type { ColdRecordResult } from "../data/upstream/archive.ts";
+import { planUpstreamArchive, type ColdRecordResult } from "../data/upstream/archive.ts";
+import { stageUpstreamImport, STAGED_DATABASE_FILE } from "../data/upstream/importStage.ts";
+import { decodeUpstreamSave } from "../data/upstream/risuSave.ts";
+import { chatBlock, encodeBlockSave, splitCharacterBlock } from "./fixtures/upstream/blockSave.ts";
+import { buildArchive } from "./testSupport.ts";
 import {
     convertUpstreamDatabase,
     type UpstreamConversion,
@@ -1694,4 +1699,85 @@ describe("upstream character speech credentials", () => {
             examples: ["Official speaker", "Custom speaker"],
         });
     });
+});
+
+it("stages split chats with the selected chat's note, archived groups, metadata and cold plugin storage", async () => {
+    const kv = { "plugin:notes": { greeting: "안녕" } };
+    const bytes = Buffer.concat([
+        encodeBlockSave(
+            {
+                formatversion: 5,
+                characters: [
+                    { chaId: "group", name: "Archived group", type: "group", characters: ["owner"], chats: [] },
+                ],
+                pluginCustomStorage: { _coldplugin: { notes: K.plugin } },
+            },
+            { kv },
+        ),
+        chatBlock(
+            "before-owner",
+            "owner",
+            "second",
+            {
+                message: [msg("char", "Split reply", { chatId: "message-id", saying: "owner" })],
+            },
+            true,
+        ),
+        splitCharacterBlock(
+            "owner",
+            {
+                chaId: "owner",
+                name: "Split character",
+                chatPage: 1,
+                postHistoryInstructions: "Selected chat note",
+            },
+            ["first", "second"],
+        ),
+        chatBlock("after-owner", "owner", "first", { note: "First chat note", message: [] }),
+    ]);
+    const maxDecodedBytes = 16 * 1024;
+    expect(decodeUpstreamSave(bytes, { maxDecodedBytes }).kv).toEqual(kv);
+
+    const staging = mkdtempSync(path.join(os.tmpdir(), "risu-upstream-split-"));
+    const archiveFile = path.join(staging, "backup.bin");
+    try {
+        await fs.writeFile(
+            archiveFile,
+            buildArchive([
+                ["database.risudat", bytes],
+                [`coldstorage_${K.plugin}.json`, '{"draft":"cold plugin value"}'],
+            ]),
+        );
+        const handle = await fs.open(archiveFile, "r");
+        const plan = await planUpstreamArchive(handle, staging).finally(() => handle.close());
+        const { report } = await stageUpstreamImport({ staging, archiveFile, plan, maxDecodedBytes, now: 1 });
+        expect(entry(report.excluded, "savekv-namespace")).toEqual({
+            code: "savekv-namespace",
+            count: 1,
+            examples: ["plugin:notes"],
+        });
+
+        const store = createResourceStore({ file: path.join(staging, STAGED_DATABASE_FILE), kinds });
+        try {
+            const characters = kinds.get(RESOURCE_KIND.characters)!;
+            expect(store.get(characters, "owner")?.data).toMatchObject({ name: "Split character" });
+            expect(store.get(characters, "group")?.data).toMatchObject({
+                name: "Archived group",
+                type: "group",
+                characters: ["owner"],
+            });
+            expect(store.readChatSource("owner", "first").data).toMatchObject({ note: "First chat note" });
+            expect(store.readChatSource("owner", "second").data).toMatchObject({
+                note: "Selected chat note",
+                message: [{ role: "char", data: "Split reply", time: 5, chatId: "message-id", saying: "owner" }],
+            });
+            expect(store.get(kinds.get(RESOURCE_KIND.pluginStorage)!, SINGLETON_RESOURCE_ID)?.data).toEqual({
+                _pluginStorage: { notes: { draft: "cold plugin value" } },
+            });
+        } finally {
+            store.close();
+        }
+    } finally {
+        rmSync(staging, { recursive: true, force: true });
+    }
 });

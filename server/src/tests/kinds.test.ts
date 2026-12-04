@@ -231,6 +231,21 @@ describe("default normalizers", () => {
         );
     });
 
+    it("validates optional inlay creation timestamps against the finite Date range", () => {
+        const signature = { name: "n", ext: "json", type: "signature", text: "{}" };
+        for (const created of [undefined, 0, 1_700_000_000_000]) {
+            accepts("inlays", "i", { ...signature, created });
+        }
+        for (const created of ["0", null, NaN, Infinity, -Infinity, 8_640_000_000_000_001, -8_640_000_000_000_001]) {
+            rejects(
+                "inlays",
+                "i",
+                { ...signature, created },
+                "inlay.created must be a finite timestamp within the Date range",
+            );
+        }
+    });
+
     it("require an inlay's type discriminant, a signature's text, and a resolvable asset key for media", () => {
         const media = { name: "n", ext: "png", type: "image" };
         rejects(

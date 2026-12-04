@@ -145,3 +145,14 @@ describe("inlay preview object URLs", () => {
         expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:preview-1");
     });
 });
+
+describe("inlay creation dates", () => {
+    it.each([1_700_000_000_000, 0, undefined])("renders the creation date for %s", async (created) => {
+        await changeLanguage("ko");
+        deps.listInlayAssets.mockResolvedValue([[id, created === undefined ? metadata : { ...metadata, created }]]);
+        await openExplorer();
+
+        const label = created === undefined ? language.playground.inlayUnknownDate : new Date(created).toLocaleString();
+        expect(target.textContent).toContain(label);
+    });
+});

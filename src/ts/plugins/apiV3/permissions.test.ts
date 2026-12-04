@@ -9,8 +9,8 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 type CapturedApi = Record<string, (...args: any[]) => any>;
 
-const { db, captured, grants, standing, times, resets, recorded, confirm, checklist, savedStanding } = vi.hoisted(
-    () => ({
+const { db, captured, grants, standing, times, resets, recorded, confirm, checklist, savedStanding, createInlay } =
+    vi.hoisted(() => ({
         db: { characters: [] as any[], plugins: [] as any[], pluginCustomStorage: undefined as any },
         captured: { api: null as CapturedApi | null },
         grants: new Set<string>(),
@@ -19,6 +19,7 @@ const { db, captured, grants, standing, times, resets, recorded, confirm, checkl
         resets: new Map<string, number>(),
         recorded: vi.fn(async () => undefined),
         confirm: vi.fn(async () => true),
+        createInlay: vi.fn<typeof import("src/ts/process/files/inlays").createInlayFromData>(),
         checklist: vi.fn(
             async (
                 _msg: string,
@@ -34,10 +35,10 @@ const { db, captured, grants, standing, times, resets, recorded, confirm, checkl
                 _expectedResets: number,
             ) => undefined,
         ),
-    }),
-);
+    }));
 
 vi.mock("./factory", () => ({
+    hostCallSignal: () => undefined,
     SandboxHost: class {
         startup = Promise.resolve("ready");
         constructor(apiFactory: CapturedApi) {
@@ -85,7 +86,13 @@ vi.mock("./permissionStore", async () =>
         setStandingPermissionGrants: savedStanding,
     }),
 );
-vi.mock("src/ts/process/files/inlays", () => ({ getInlayAsset: vi.fn(async () => ({ name: "inlay" })) }));
+const readInlayFixture = vi.hoisted(() => ({ name: "inlay", data: "{}", ext: "json", type: "signature" as const }));
+vi.mock("src/ts/process/files/inlays", async () =>
+    (await import("src/ts/tests/bootMocks")).createBootMock("inlays", {
+        getInlayAsset: vi.fn(async () => readInlayFixture),
+        createInlayFromData: createInlay,
+    }),
+);
 
 import {
     disposeChatInstance,
@@ -135,9 +142,42 @@ beforeEach(() => {
     savedStanding.mockReset();
     savedStanding.mockImplementation(async () => undefined);
     recorded.mockClear();
-    confirm.mockClear();
-    confirm.mockResolvedValue(true);
+    confirm.mockReset().mockResolvedValue(true);
+    createInlay.mockReset().mockResolvedValue("stored-inlay");
     vi.useRealTimers();
+});
+
+describe("createInlay permission", () => {
+    it.each([
+        ["recent", 2, true, 0],
+        ["stale", 4, true, 1],
+        ["denied", 4, false, 1],
+    ] as const)("%s inlay grant", async (_case, days, allowed, prompts) => {
+        const { api, plugin } = await makeApi("raster-plugin");
+        const permission = "h(raster-plugin)_inlay";
+        const lastGrant = `${plugin.name}_inlay_lastGrantTime`;
+        grants.add(permission);
+        times.set(lastGrant, Date.now() - days * 24 * 60 * 60 * 1000);
+        confirm.mockResolvedValue(allowed);
+        const data = new Uint8Array([1, 2, 3]);
+        const options = { name: "Plugin image" };
+
+        expect(await api.createInlay(data, options)).toBe(allowed ? "stored-inlay" : null);
+        expect(confirm).toHaveBeenCalledTimes(prompts);
+        if (allowed) {
+            expect(createInlay).toHaveBeenCalledExactlyOnceWith(data, options, { check: expect.any(Function) });
+        } else {
+            expect(createInlay).not.toHaveBeenCalled();
+        }
+        if (allowed && prompts) {
+            expect(recorded).toHaveBeenCalledExactlyOnceWith(
+                { grants: [permission], lastGrantTime: { [lastGrant]: expect.any(Number) } },
+                expect.any(Function),
+            );
+        } else {
+            expect(recorded).not.toHaveBeenCalled();
+        }
+    });
 });
 
 describe("grants", () => {
@@ -156,7 +196,7 @@ describe("grants", () => {
         times.set(`${plugin.name}_db_lastGrantTime`, Date.now());
         expect(await api.getDatabase()).not.toBeNull();
         expect(confirm).not.toHaveBeenCalled();
-        expect(await api.readInlay("x")).toEqual({ name: "inlay" });
+        expect(await api.readInlay("x")).toEqual(readInlayFixture);
         expect(confirm).toHaveBeenCalledTimes(1);
         expect(recorded).toHaveBeenCalledWith(
             { grants: ["h(script-a)_inlay"], lastGrantTime: expect.any(Object) },
@@ -288,7 +328,7 @@ describe("chat instance permissions and dialogs", () => {
     it("honors a grant due for reconfirmation until the main instance denies it", async () => {
         grants.add("h(chat-script)_inlay");
         times.set(`${instance.main.name}_inlay_lastGrantTime`, Date.now() - 4 * 24 * 60 * 60 * 1000);
-        expect(await chat.readInlay("x")).toEqual({ name: "inlay" });
+        expect(await chat.readInlay("x")).toEqual(readInlayFixture);
         expect(confirm).not.toHaveBeenCalled();
         expect(recorded).not.toHaveBeenCalled();
 
@@ -552,7 +592,7 @@ describe("periodic permissions", () => {
         // No time at all: the settings list writes none.
         grants.add("h(script-standing)_inlay");
         standing.add("h(script-standing)_inlay");
-        expect(await api.readInlay("x")).toEqual({ name: "inlay" });
+        expect(await api.readInlay("x")).toEqual(readInlayFixture);
         expect(confirm).not.toHaveBeenCalled();
         expect(recorded).not.toHaveBeenCalled();
     });

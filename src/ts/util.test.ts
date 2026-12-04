@@ -30,6 +30,21 @@ function pickerInput() {
     return input!;
 }
 
+describe("getNodetextToSentence", () => {
+    it("consumes only the Markdown linefeed already represented by a br", () => {
+        const paragraph = document.createElement("p");
+        for (const [html, expected] of [
+            ["a<br>\nb", "a\nb"],
+            ["a<br>b", "a\nb"],
+            ["a<br>\n\nb", "a\n\nb"],
+            ["a<br>\n<br>\nb", "a\n\nb"],
+        ]) {
+            paragraph.innerHTML = html;
+            expect(util.getNodetextToSentence(paragraph), JSON.stringify(html)).toBe(expected);
+        }
+    });
+});
+
 describe("replacePlaceholders", () => {
     it("uses the supplied name for every char marker, falling back to the selected name or an empty string", () => {
         records.initializeRecords({ characters: [{ chaId: "selected", type: "character", name: "Selected" }] });

@@ -244,7 +244,7 @@ describe("translateHTML document ownership", () => {
             const text = new URL(String(input)).searchParams.get("q");
             return Response.json([[[translations.get(text!)]]]);
         });
-        const source = "<p>First combined line<br>Second combined line<br>Third combined line</p>";
+        const source = "<p>First combined line<br>\nSecond combined line<br>\nThird combined line</p>";
         const dom = new DOMParser().parseFromString(source, "text/html");
         vi.spyOn(DOMParser.prototype, "parseFromString").mockReturnValueOnce(dom);
         const createElement = vi.spyOn(dom, "createElement");
@@ -261,9 +261,14 @@ describe("translateHTML document ownership", () => {
             "Second translated line",
             "Third translated line",
         ]);
-        for (const line of lines.slice(0, -1)) {
-            expect(line.nextElementSibling?.tagName).toBe("BR");
-        }
+        expect([...rendered.querySelector("p")!.children].map((node) => node.tagName)).toEqual([
+            "SPAN",
+            "BR",
+            "SPAN",
+            "BR",
+            "SPAN",
+            "BR",
+        ]);
         const createdElements = createElement.mock.results.map(({ value }) => value);
         for (const node of dom.querySelectorAll("p > span, p > br")) {
             expect(createdElements).toContain(node);
