@@ -244,10 +244,10 @@
     }
 
     /**
-     * Rows whose top is above the view keep their last measured height while the reader scrolls (with
-     * `chat-row-locked`, `src/styles.css`), so growth inside them (a late image, a re-render, a far row's
-     * size estimate) stays out of the layout during the scroll animation. Their content sits at the row's
-     * bottom and overflows at its top, the way such growth goes at rest in this reversed scroller, so the
+     * Near rows (`nearRows`) whose top is above the view keep their last measured height while the reader
+     * scrolls (with `chat-row-locked`, `src/styles.css`), so growth from a late image or a re-render stays
+     * out of the layout during the scroll animation. Their content sits at the row's bottom and overflows
+     * at its top, the way such growth goes at rest in this reversed scroller, so the
      * release (with the held rows, after the scroll) moves nothing below the row's top. One pass per
      * scroll, at the reader's first wheel, touch move, or scroll key: rows that pass above the view later
      * in the same scroll are not locked.

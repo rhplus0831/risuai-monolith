@@ -104,7 +104,8 @@ export const recoveryDrafts = {
         refreshing = true;
         try {
             const rows = await journal.listDrafts();
-            // An unavailable journal can still offer displaced sends from this page.
+            // Keep this page's non-composer entries if the journal is unavailable.
+            // listDrafts already includes in-memory composer drafts.
             if (!journal.enabled) rows.push(...drafts.filter((entry) => entry.scope !== "composer"));
             if (version === refreshVersion) recoveryDrafts.replace(rows, getResourceEpoch());
         } finally {

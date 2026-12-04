@@ -156,8 +156,9 @@ export type DiagnosticsJournal = DiagnosticsRecorder & {
     removeShares(target: RequestHistoryShareTarget): boolean;
     /** Removes every copy and temp file in `shared/`. Whether every one is gone. */
     removeAllShares(): boolean;
-    /** The targets with a copy, newest first (the newest copy's time), or null when `shared/` could not be read. */
+    /** Keeps the newest copy per target. Returns whether listing and removal succeeded. */
     reconcileShares?(): boolean;
+    /** The targets with a copy, newest first (the newest copy's time), or null when `shared/` could not be read. */
     listShares(): RequestHistoryShareEntry[] | null;
 };
 

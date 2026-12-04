@@ -85,8 +85,9 @@
      * The root component (`src/startApp.ts` mounts it before any data loads). The screen is the first match, in this
      * order: the April Fools page (April 1 by the local date at mount, until its link dismisses it), the loading
      * branch (`LoadingStatusState.text`) until `loadedStore`, `settingsOpen` → `Settings`, `gridOpenStore` →
-     * `GridChars`, else `Sidebar` and `ChatScreen`. The overlays (alerts, notices, the Realm popup, the chat dialogs,
-     * picker lists, panels, popups, and modals) mount after the screen, over whichever one shows.
+     * `GridCatalog`, else `Sidebar` and `ChatScreen`. Settings, the grid catalog, and many overlays load through
+     * `lazyComponent`. Overlays mount after the screen. `OocPanel` and `MessageSearch` mount on first open and stay
+     * mounted across closes to keep their drafts and searches.
      * Host mode covers the loaded app with a lock and makes its screens and ordinary overlays inert, keeping alerts,
      * the reload and terminal notices, and the lock's own control usable.
      *

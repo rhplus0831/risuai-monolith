@@ -88,13 +88,14 @@ import {
  * The chat mutation module. Chats are server resources of their own
  * (metadata plus one row per message, addressed by `Message.chatId`; each character's chat order is a
  * record of its own). This module holds them: per character, its chat ids in order
- * (the membership), each chat either loaded (the whole chat) or as its summary (the list fields),
+ * (the membership), each chat held as a summary, a bounded message window, or a complete chat,
  * reactive, outside the character records. It is the only code that writes them: every call updates
  * the held chats (the mirror) synchronously and queues an operation that the save loop
- * (`resourceSync.svelte.ts`) sends in its next batch. Boot reads summaries only (`assembleChats`); a
- * chat is loaded on demand (`ensureChatLoaded`, `loadChats`, the selected chat when it is selected),
- * kept loaded while it is pinned or busy, and evicted beyond `MAX_LOADED_CHATS` idle loaded chats
- * (least recently used first). Readers use `chatList`, `chatEntry`, `chatMemberPage`, `chatCount`,
+ * (`resourceSync.svelte.ts`) sends in its next batch. Boot reads summaries only (`assembleChats`).
+ * An unloaded selection opens a bounded window (`ensureChatWindowLoaded`). Whole-chat writes require
+ * full hydration (`assertCompleteChat`, `ensureFullChatLoaded`, also exposed as `ensureChatLoaded` for
+ * legacy callers). Pinned and busy chats stay loaded. Above `MAX_LOADED_CHATS` idle loaded chats,
+ * eviction starts with the least recently used. Readers use `chatList`, `chatEntry`, `chatMemberPage`, `chatCount`,
  * `chatMembershipVersion`, `selectedChat`, `findChat`, and the loading functions. Member pages copy
  * only the requested ids; their untracked version changes with membership, order, and holding lifetime.
  * A character wrapper's `chats`/`chatPage` is a view of the loaded chats

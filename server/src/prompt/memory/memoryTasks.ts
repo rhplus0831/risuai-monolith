@@ -354,13 +354,14 @@ const statusKind = (input: Pick<AnyMemoryTaskInput, "kind">) =>
  *   window no longer reads from the chat as stored under that same ceiling (`windowStillConfirmed`), a
  *   generation job owns one of its messages, the chat holds a rebuild's run, or the memory revision
  *   conflicts. A run's receipt then goes onto the window's assistant messages (`commitWindow`).
- *   No windows is `done` with 0 of 0. Windows beyond the cap end `done windowsLeft`; the next hand-off
- *   continues them, under `manual` only after another person's start. Otherwise a returned `warmingError`
- *   ends `done warmingFailed` with its redacted error; a throw during warming propagates after the
- *   recorded commit to `endFromError`. A `MemoryHostFailure` fails a live task; an ended task keeps
- *   its terminal. After recording at least one window with none left, an opted-in task with enough
- *   time tries one chapter on a separate host unless its model is Plugin. Its outcome never changes
- *   the recording's terminal.
+ *   A returned `warmingError` sets `warmingFailed` and its redacted error on `done`. Otherwise an
+ *   unmarked repair gap sets `repairGap`. If the cap leaves windows open, the task ends with the reason
+ *   already set or `windowsLeft`. The next hand-off continues them, under `manual` only after another
+ *   person's start. A throw during warming propagates after the recorded commit to `endFromError`.
+ *   A `MemoryHostFailure` fails a live task. An ended task keeps its terminal. After recording at least
+ *   one window with none left, an opted-in task with enough time tries one chapter on a separate host
+ *   unless its model is Plugin. A chapter usage log failure adds `usageLogFailed` and an error to `done`
+ *   if it has no reason yet. Recorded windows and completed chapters stay committed.
  * - Rebuild work: the run holds what the task works, so a task takes its plan once and goes on from the
  *   run's cursor, `done` and `total` counting the whole run. Each window reads the chat as stored
  *   (`rebuildWindow`) and the greeting from a direct owner read. A greeting that differs from the stored
@@ -385,9 +386,9 @@ const statusKind = (input: Pick<AnyMemoryTaskInput, "kind">) =>
  *   on the row (`noteRebuildStop`), which outlives the terminal, except that maintenance, an epoch
  *   change, and a trashed chat write nothing. The run waits for a person: nothing resumes it, also
  *   after a restart.
- * - Ends: `done` (`windowsLeft`: the cap stopped a task with windows left; `warmingFailed`: a warming
- *   failure kept what was written; `rebuildContinues`: a chain queued the next task; `rebuilt`: a run
- *   swapped); `failed` (a provider failure, a writer's failure, a host failure, the deadline: errors
+ * - Ends: `done` (optional `warmingFailed`, `repairGap`, `windowsLeft`, or `usageLogFailed` for recording,
+ *   `rebuildContinues` for a queued rebuild task, `rebuilt` for a swapped run); `failed` (a provider
+ *   failure, a writer's failure, a host failure, the deadline: errors
  *   redacted); `skipped` (a start check, `writeSkipped`, `sourceInvalid`, a writer's reason, a run that
  *   is gone, `nothingRecorded`); `cancelled` (`cancel`, a writer lease, an invalidation notice,
  *   maintenance, shutdown). A terminal closes the task's write fence, reads the chat's revision

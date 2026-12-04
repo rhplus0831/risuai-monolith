@@ -416,10 +416,11 @@ export type ChatHistoryStore = {
      * deletes nothing). Protected captures, never deleted here: every pinned capture, and the newest
      * capture of each lineage whose chat exists, trashed or not. The age rule deletes an unprotected
      * capture created more than `days` days ago; the newest capture of a lineage whose chat is gone ages
-     * from the lineage's `orphanedAt` instead, and is kept while that is unset. The size rule then
-     * deletes the oldest unprotected captures one at a time while the counted bytes exceed `maxMb` MiB
-     * (0: no cap). Last, lineages with no capture left and an `orphanedAt` are removed. The over-cap
-     * answer is kept for `status`.
+     * from the lineage's `orphanedAt` instead, and is kept while that is unset. The size rule walks
+     * ordinary captures before `beforeLoss` captures, oldest first within each group by `(createdAt, seq)`.
+     * Each batch deletes only as many unprotected captures as needed to reach `maxMb` MiB, using shared-page
+     * reference counts to compute the bytes freed (0 disables the cap). Last, lineages with no capture left
+     * and an `orphanedAt` are removed. The over-cap answer is kept for `status`.
      */
     cleanup(options: { days: number; maxMb: number; liveChats?: ReadonlySet<string> }): ChatHistoryCleanupResult;
     checkpointWal?(): void;

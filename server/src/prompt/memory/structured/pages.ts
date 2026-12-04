@@ -58,9 +58,9 @@ import type { EditStamp } from "./edits.ts";
  *   and a branch does not rewind. A merge remaps references to the source onto the target in events,
  *   threads, and live pages in the same change set; pages already in the trash keep their links to the
  *   source. A split leaves events on the old page, since nothing says which half they meant.
- * - A person's create makes a note with user naming and one user-corrected section, both kept through
- *   a rebuild. It has no evidence, and its whole-page `create` entry has no event and is not highlighted.
- *   Its title cannot be a name another live note goes by; other page types do not compete for it.
+ * - A person's create uses the requested page type, defaulting to `note`. Its naming and one user-corrected
+ *   section survive a rebuild. It has no evidence, and its whole-page `create` entry has no event and is not highlighted.
+ *   Its title must be distinct from the names of all other live pages of the same type.
  */
 
 /** A writer warning as retained by the receipt. */

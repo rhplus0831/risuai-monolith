@@ -482,7 +482,7 @@ function changedKinds(changes: Pick<MemoryChanges, MemoryRecordKind | "remove">)
 const namesNothing = (kinds: readonly ChangedKind[]) =>
     kinds.every(({ records, removed }) => records.length === 0 && removed.length === 0);
 
-/** The run fields kept only while a retry can use them (`keptPromptRunIds`). */
+/** Prompt fields stripped from runs selected by `pruneRunPrompts`. */
 const RUN_PROMPT_FIELDS = ["input", "patchInput"] as const;
 
 /** Listings preserve the older writer-row shape for absent, explicit record, or unrecognized kinds. */
@@ -825,9 +825,9 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
         );
     }
     /**
-     * Strips `input` and `patchInput` from every run of chat `seq` that `keptPromptRunIds` does not keep,
-     * using the partial prompt index and one descending retry lookup. Pending writer prompts and
-     * the newest eligible retry remain; pruned rows leave the index in the same transaction.
+     * Strips `input` and `patchInput` from runs found by `selectRunsHoldingPrompts` in the partial
+     * prompt index. The query excludes pending writer runs and `latestRetry`, the newest failed or
+     * skipped writer run. Pruned rows leave the index in the same transaction.
      */
     function pruneRunPrompts(seq: number): void {
         const kept = (latestRetry.get(seq) as { id: string } | undefined)?.id ?? null;
@@ -1476,9 +1476,9 @@ export function createMemoryTables(
      * write, so a chat with no `memory_state` row gets one at revision 1.
      *
      * `pruneRunPrompts` is passed by a commit that settles a run: after the upserts, in the same
-     * transaction and under the same revision, every run of the chat that `keptPromptRunIds` does not
-     * keep loses `input` and `patchInput`, the runs just written included. The writer's change set
-     * is never changed: the prune works on the rows, so a dry run's captured changes keep the fields.
+     * transaction and under the same revision, it strips prompts from the chat's runs, including rows
+     * just written. Pending writer runs and the newest failed or skipped writer run keep their prompts.
+     * The prune works on stored rows, so a dry run's captured changes keep these fields.
      *
      * A whole-memory clear passes `allowSceneRemoval` and `dropChapters`. It removes the scene and
      * deletes the chat's chapters in the same transaction, since no event is left for one to list.

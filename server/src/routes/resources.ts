@@ -50,13 +50,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * the revision it was based on (`baseRevision`: null to create); a stale one is a 409 carrying the
  * current revision (null when the record is gone). A batch op may be a record patch instead of whole
  * data (`patch`, with a string `baseRevision`; see `ResourceBatchOperation`). The batch also carries
- * chat groups and reorders, and the reads chats, named rows, and chat collections (`shared/chats.ts`). With a
- * streaming source, whole chats carry authoritative lock lists sampled in the same synchronous step
- * as the read; summaries, row reads and missing chats do not. Whole-chat reads answer a structured
+ * chat groups and reorders. Reads can return chats, windows, named rows, summaries, and chat or summary
+ * collections (`shared/resources.ts`). With a streaming source, whole chats and windows carry authoritative
+ * lock lists sampled in the same synchronous step as the read. Whole-chat reads answer a structured
  * chat's `hypaV3Data` with its projection, which only these routes ask for (`memoryProjection`),
  * so a tab's plugins read it from the chat they hold. Row reads use stored metadata.
- * `POST /api/resources/read` lists each named entry once. With `continue: true`, it uses a soft
- * stored-byte budget (`readResponseBytes`, default `MAX_READ_RESPONSE_BYTES`): the first group is
+ * `POST /api/resources/read` lists each named entry once. With `continue: true` or at least one chat window,
+ * it uses a soft stored-byte budget (`readResponseBytes`, default `MAX_READ_RESPONSE_BYTES`). The first group is
  * always served whole; groups left out are named in `unanswered` (`ResourceReadRefsAnswer`).
  * An edit of a message a generation job owns is a 409 whose entry
  * (or, on the single routes, whose body) carries `reason: "generating"`. Responses passing this
@@ -75,7 +75,7 @@ export function registerResourceRoutes(
         streaming?: () => ChatStreamingSnapshot[];
         /** A read's body cap (default `MAX_READ_BODY_BYTES`; tests lower it). */
         readBodyBytes?: number;
-        /** A `continue: true` read's budget in charged bytes (default `MAX_READ_RESPONSE_BYTES`; tests lower it). */
+        /** The budget for reads with continuation or windows (default `MAX_READ_RESPONSE_BYTES`; tests lower it). */
         readResponseBytes?: number;
     },
 ) {
@@ -203,16 +203,17 @@ export function registerResourceRoutes(
 
     /**
      * POST /api/resources/read: { refs?: [{ kind, id }], chats?: [{ characterId, id }],
-     * chatRows?: [{ characterId, id, revision, messageIds, meta }],
+     * chatWindows?: ChatWindowRequest[], chatRows?: [{ characterId, id, revision, messageIds, meta }],
+     * chatSummaries?: [{ characterId, id }],
      * chatCollections?: [characterId], chatSummaryCollections?: [characterId], continue?: boolean }.
      * Names 1–5000 entries before deduplication; each distinct entry is answered once. Authentication
      * precedes the 32 MiB cap (`MAX_READ_BODY_BYTES`; 413), independent of the app's global limit.
-     * Returns compressed { epoch, items, chats?, chatRows?, chatCollections?, chatSummaryCollections?, unanswered? };
-     * a missing record/chat has null data and revision. Row reads at another revision answer moved,
+     * Returns compressed { epoch, items, chats?, chatWindows?, chatRows?, chatSummaries?, chatCollections?,
+     * chatSummaryCollections?, unanswered? }.
+     * A missing record/chat has null data and revision. Row reads at another revision answer moved,
      * including a missing chat; identical row requests coalesce, conflicting requests for one chat
-     * refuse. Summary collections omit messages, memory, bookmarks and toolCalls (`shared/chats.ts`). With continue:
-     * true, whole groups are served within
-     * the soft stored-byte budget in `data/resourceStore.ts` readRefsWithinBudget; otherwise all are read.
+     * refuse. Summary collections omit messages, memory, bookmarks and toolCalls (`shared/chats.ts`). Reads with
+     * `continue: true` or at least one chat window use the soft stored-byte budget in `readRefsWithinBudget`.
      * Malformed entries, unknown kinds, an empty request or more than 5000 entries are 400.
      */
     app.post(RESOURCE_READ_PATH, limiter, authenticated, limitedBody(readBodyBytes), async (c) => {

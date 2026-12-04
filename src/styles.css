@@ -650,8 +650,8 @@ annotation {
     align-content: unsafe end;
 }
 
-/* Screenshot selection mode (`DefaultChatScreen.svelte`): a row is one click target, dimmed until selected; the
-   screen writes the selected rows' rule by key. */
+/* Screenshot selection mode (`DefaultChatScreen.svelte`) makes each row one click target.
+   Rows stay dimmed until `Chat.svelte` marks them with `data-screenshot-selected`. */
 .default-chat-screen.screenshot-selecting .risu-chat {
     cursor: pointer;
     user-select: none;

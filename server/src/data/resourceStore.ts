@@ -3080,26 +3080,26 @@ export function createResourceStore(options: {
         /**
          * `readRefs` of what `budget` stored bytes cover, in one synchronous call, with the rest named in
          * `unanswered` (`ResourceReadRefsAnswer`; present only when something was left out). The entries
-         * go in groups, each placed at its first mention in `refs`, `chats`, `chatRows`, `chatCollections`,
-         * `chatSummaryCollections` order: a character's record and its two collection entries are one
-         * group, since a client installs them together, and every other entry, a chat or row read included, is alone.
-         * Groups are charged from SQL in that order and served until the first that would pass the
+         * go in groups, each placed at its first mention in `refs`, `chats`, `chatSummaries`, `chatWindows`,
+         * `chatRows`, `chatCollections`, `chatSummaryCollections` order. A character's record and its two
+         * collection entries share a group because the client installs them together. Every other entry stands alone.
+         * Groups are charged in that order and served until the first that would pass the
          * budget; it and every group after it are left unread, and later groups are not charged.
-         * The first group is
-         * served whatever its size. Each list, served or left out, keeps its request order, so
+         * The first group is served whatever its size. Each list, served or left out, keeps its request order, so
          * re-sending `unanswered` finds the remaining groups in the same order. Every ref is checked
          * first: one left out still refuses the request. A read that overlays projections also charges
          * eligible chats' stored events, which is conservative: a projection holds less.
-         * Charges are stored UTF-8 bytes before parsing, not wire sizes: octet_length(data) for a
+         * Charges are generally stored UTF-8 bytes before parsing: octet_length(data) for a
          * resource, meta plus message rows for a chat (two queries), order text plus separate chat-meta
          * and message aggregates for a whole collection, order text plus stored chatSummaries rows
          * for a summary collection (`data/chatStore.ts` chatBytes/collectionBytes/collectionSummaryBytes).
+         * A named summary charges its serialized JSON size. A window is planned against the remaining budget.
          * A row read charges its named rows and, when fields are named, whole stored metadata; a moved
          * answer costs zero and is never deferred for its requested rows' size. Projection reads add
          * memory_events bytes. A chat or collection is never split; the character group is read in this synchronous
          * call, but separate continuation rounds share no snapshot.
-         * Internal readRefs callers are unbudgeted; `routes/resources.ts` opts into this method only
-         * for continue: true and deduplicates each request before calling it.
+         * `routes/resources.ts` deduplicates each request and calls this method for `continue: true` or a
+         * nonempty `chatWindows` list. Other route reads and internal `readRefs` calls are unbudgeted.
          */
         readRefsWithinBudget(
             refs: readonly { kind: ResourceKind; id: string }[],

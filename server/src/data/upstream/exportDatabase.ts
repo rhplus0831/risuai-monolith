@@ -62,7 +62,7 @@ import { collectUpstreamAssetReferences } from "./assetReferences.ts";
  * The metatron store → upstream RisuAI flat `Database` exporter: the inverse of `importDatabase.ts`'s
  * conversion, for a `.bin` upstream's "Load Backup" restores. It reads the rows of a validated store
  * copy (`readSnapshotFile` of a `backupTo` file: every record normalized, the chat tables checked)
- * and does no I/O; `encodeUpstreamDatabase` (`risuSave.ts`) turns the result into `database.risudat`.
+ * and does no I/O. The export stage calls `writeUpstreamDatabase` (`risuSave.ts`) to write `database.risudat`.
  * Upstream behavior is read from RisuAI `669b12ce`; "U" below is its `src/ts/`.
  *
  * - Settings: the sections and collections as a job's projection holds them (`databaseProjection.ts`),
@@ -116,7 +116,7 @@ export type UpstreamExportOptions = {
 };
 
 export type UpstreamExport = {
-    /** The upstream flat `Database`, plain data for `encodeUpstreamDatabase`. */
+    /** The upstream flat `Database`, plain data for `writeUpstreamDatabase`. */
     db: Record<string, unknown>;
     /** The referenced assets to write as records (the existing ones when `hasAsset` is given). */
     assetKeys: UpstreamAssetReference[];

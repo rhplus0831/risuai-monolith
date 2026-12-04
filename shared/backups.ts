@@ -18,8 +18,8 @@ function object(value: unknown): Record<string, unknown> {
  * selected user icon lives on its persona), UI background, folder images (`img` and `imgFile`), and
  * prompt-preset images. Inlays, emotions, additional assets, VITS files, and card assets are excluded.
  * Only logical `assets/` keys qualify; duplicate keys keep the last owner/role.
- * `server/src/routes/backups.ts` selects from the snapshot it archives; the inventory in
- * `src/ts/drive/backuplocal.ts` uses this only to label missing keys, never to select server files.
+ * The export-scrub worker selects from the snapshot the server archives. The inventory in
+ * `src/ts/drive/backuplocal.ts` uses the selection to label missing keys.
  */
 export function selectPartialBackupAssets(records: Iterable<{ kind: string; data: unknown }>): PartialBackupAsset[] {
     const assets = new Map<string, PartialBackupAsset>();

@@ -20,14 +20,15 @@ import type { MaintenanceGate } from "./snapshots.ts";
  * no timer of its own.
  *
  * A run does nothing while the pass is closed, another run is going on, maintenance is active, or the
- * history store is unavailable. With `chatHistoryEnabled` on, it lists every chat's key and examines,
- * one chat per request in a worker reused for that pass, the chats whose key differs from their lineage's (a chat without a lineage is
- * captured with the reason `first`); a chat a job holds is skipped and stays a candidate, since its key
- * did not move. Before the first capture it asks for free space under `save/data/`: the live database's
- * size while a chat has no lineage, otherwise 256 MiB. A known shortage skips that pass's captures and
- * is logged once until space is there again. With the setting on or off, it then marks orphans, runs
+ * history store is unavailable. With `chatHistoryEnabled` on, it lists every chat's key. A worker reused
+ * for the pass examines one chat per request when its key differs from its lineage's. A chat without a
+ * lineage is captured as `first`. A chat a job holds is skipped and stays a candidate, since its key
+ * did not move. Before capturing, the pass asks for free space under `save/data/`: twice the live
+ * database's size if any chat has no lineage, otherwise 256 MiB. A known shortage skips captures and
+ * is logged once until space is available again. With the setting on or off, the pass then marks orphans, runs
  * the retention cleanup with the `ui` record's days and cap, and returns free pages in bounded steps.
- * The result is kept with `recordPass`.
+ * The result is kept with `recordPass`. `requestCleanup` coalesces retention after captures made inside
+ * resource writes and runs it after those writes return, when no pass is active and the epoch still matches.
  *
  * The run stops before its next chat, and leaves out the orphan marks and the cleanup, once the pass
  * closes, maintenance starts, or the resource store's epoch differs from the one the run began with: a

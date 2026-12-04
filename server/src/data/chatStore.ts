@@ -360,8 +360,8 @@ const MEMORY_EVENT_SOURCES_SQL = MEMORY_EVENT_SOURCE_TABLES.map(({ events, sourc
     `;
 }).join("");
 
-/** Display synopses are created at every open and cascade with their chat. Restore walks only the
- * record tables in the memory group, even when the source database also holds chapters. */
+/** Timeline chapters' table is created at every open. Chapters cascade with their chat, and
+ * `walkMemorySnapshot` restores them in `seq` order ahead of memory state and record rows. */
 const MEMORY_CHAPTERS_SQL = `
     CREATE TABLE IF NOT EXISTS memory_chapters (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,

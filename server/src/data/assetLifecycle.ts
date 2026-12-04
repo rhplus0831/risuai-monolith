@@ -1347,7 +1347,7 @@ export function createAssetLifecycle(
     }
 
     /**
-     * User-started deletion, never maintenance: each batch holds exclusive, refreshes snapshot/export
+     * Manual and automatic reclamation share this sweep. Each batch holds exclusive, refreshes snapshot/export
      * roots, then takes sorted key locks. Re-mark, lease/mtime checks, inlay-id claim and revision checks,
      * and unlink/store.delete have no await between them. Live references and replaced inlays clear the
      * candidate and ledger stamp in the same turn on a real sweep, so the next complete scan restarts grace.

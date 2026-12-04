@@ -17,10 +17,9 @@ import { isChatBusy } from "./chatStatus.svelte";
 
 /**
  * Keeps screen-local reroll bundles and restores replies removed by a failed reroll. Tail swaps
- * use `src/ts/storage/chatEdits.ts` only while anchor and current-bundle ids still match. Recovery
- * first withdraws an unsent removal; otherwise it waits for a settled send and current chat mirror,
- * checks the owner token and busy state, and restores only an unchanged empty tail. Uncertain or
- * busy recovery leaves the removed replies untouched rather than inserting beside a new reply.
+ * use `src/ts/storage/chatEdits.ts` only while anchor and current-bundle ids still match. The reroll job
+ * removes the old replies on the server. Once the send has settled, recovery checks the current chat
+ * mirror, owner token, and busy state before restoring an unchanged empty tail.
  */
 
 type Slot = { anchor: string | null; bundles: Message[][]; cursor: number };
@@ -178,11 +177,11 @@ async function syncRerolledChat(ref: ChatRef): Promise<boolean> {
 }
 
 /**
- * Puts back the replies a reroll removed after `anchor` when its send brought none, so they are not
- * lost. A send that did not run first withdraws the removal while it is still unsent
- * (`restoreUnsentRemoval`). Otherwise, once nothing of the send writes to the chat any more (`settled`),
- * they are written back after the anchor while the character is the one the reroll removed them from
- * (`owner`), the chat still ends at the anchor and holds none of them, and the chat is free. Before
+ * Puts back the replies a reroll job removed after `anchor` when its send brought none. The chat
+ * screen leaves removal to the job. If a send never ran and a matching unsent removal exists, it can
+ * still be withdrawn (`restoreUnsentRemoval`). Once the send has settled, replies are written back
+ * only if the owner token still matches (`owner`), the chat ends at the anchor and holds none of the
+ * removed replies, and the chat is free. Before
  * deciding, a chat whose mirror may lack the job's end (marked behind, or local work that kept the
  * job's chat copy from applying) is saved and read again (`syncChat`), the chat pinned meanwhile; a reply
  * that read brings goes to `onReply`.

@@ -400,8 +400,9 @@ async function playAudio(audio: ArrayBuffer, mimeType: string, ctx: TTSPlaybackC
  * gptsovits, or fishspeech, selected by `character.ttsMode`; null uses the selected
  * non-group character. Hooks use the shared callback timeout and ignore late results.
  *
- * VOICEVOX and Hugging Face pass the run's signal to their translators in
- * `src/ts/translator/translator.ts`, suppressing translator alerts after cancellation.
+ * VOICEVOX and Hugging Face pass the shared synthesis signal to their translators in
+ * `src/ts/translator/translator.ts`, suppressing translator alerts after synthesis is cancelled.
+ * Cancelling one run releases its wait and aborts synthesis if it was the last waiter.
  * When `character.hfTTS.language !== "en"`, Hugging Face calls `runTranslator` once
  * before the retry loop and reuses its result. A JSON 503 with a usable `estimated_time`
  * waits with `retryDelay` on the same signal before retrying; any other 503, like any other

@@ -23,10 +23,7 @@ export type BindingLayer =
     | "checkpointsDialog"
     | "bindingDialog";
 
-/**
- * The topmost open chat dialog or picker list, following their mount order in `App.svelte`: the last
- * mounted (the lore budget stop dialog) paints on top and is named first.
- */
+/** Stacking order for panels, plugin overlays, alerts, the popup editor, and terminal notices. */
 export const dialogLayerZ = {
     panel: 50,
     plugin: 1000,
@@ -36,6 +33,7 @@ export const dialogLayerZ = {
     terminal: 1110,
 } as const;
 
+/** An open popup editor sits above its parent alert. Other alerts sit above the editor. */
 export function alertLayerZIndex(): number {
     return popUpEditorStore.open &&
         (!popUpEditorStore.parentAlert || popUpEditorStore.parentAlert !== alertStore.visibleHandle())
@@ -76,6 +74,7 @@ export function canRestoreLayerFocus(element: HTMLElement): boolean {
     return top === null || element.closest('[role="dialog"]') !== null;
 }
 
+/** The open popup editor, or the topmost open chat dialog or picker list in `App.svelte` mount order. */
 export function topBindingLayer(): BindingLayer | null {
     // Capture listeners in application panels yield before handling Escape themselves.
     if (popUpEditorStore.open) return "popupEditor";

@@ -28,9 +28,9 @@ type SupaResult = {
  * `Chat.supaMemoryData` (read from `room`, returned as `memory`) is one of two texts, told apart by
  * its first line: SupaMemory's `lastId + "\n" + summary` (the id of the message the next run resumes
  * at, normally the first one left unsummarized, since a read drops the chats before it; then the
- * summary), or HypaMemory's `"hypa:\n"` followed by the JSON of `HypaData[]` (newest first). Each
- * mode refuses the other's text with an error, except that `asHyper` starts over from a SupaMemory
- * text. Nothing is summarized, and no `memory` is returned, while the count fits the context.
+ * summary), or HypaMemory's `"hypa:\n"` followed by the JSON of `HypaData[]` (newest first). When
+ * the count exceeds the context, each mode refuses the other's text with an error, preserving the
+ * stored summary. Nothing is summarized, and no `memory` is returned, while the count fits the context.
  */
 export async function supaMemory(
     host: MemoryHost,

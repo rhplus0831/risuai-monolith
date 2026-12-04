@@ -38,9 +38,11 @@ import type { TokenCounter } from "../prompt/tokens.ts";
 /**
  * Stored-message translation, admitted through `server/src/routes/translate.ts` or a send hand-off.
  * Send Text As-Is runs the whole source once; otherwise `shared/translation/pipeline.ts` protects
- * empty/asset lines and runs chunks sequentially. Every part shares one deadline, CBS budget and
- * final write. As-Is still uses the pipeline's output reasoning strip. Unlike the tab adapter in
- * `src/ts/translator/translator.ts`, this runner never protects `<risu-style>` with placeholders.
+ * empty/asset lines and runs batches sequentially. Multi-chunk batches frame up to 6000 characters of
+ * chunk text in one request, with per-chunk fallback if framing fails. Larger chunks run alone.
+ * Every part shares one deadline, CBS budget and final write. As-Is still uses the pipeline's output reasoning
+ * strip. Unlike the tab adapter in `src/ts/translator/translator.ts`, this runner never protects `<risu-style>`
+ * with placeholders.
  * A profile step keeps profileId (a deleted profile fails with 502); every step uses the run scope's
  * modelPresetId, including steps with an explicit profile.
  * Exclude Chain-of-Thought strips the whole source once before either mode, and history text after
@@ -410,9 +412,8 @@ export function createTranslationRunner(deps: {
                 },
             );
         };
-        // Send Text As-Is: the whole source in one run, the reply stored as it is; else
-        // the source chunk by chunk around its asset and blank lines, one after another. A source the
-        // reasoning strip left blank is an empty translation, without a request.
+        // Send Text As-Is passes the whole source to the pipeline in one run. Otherwise the pipeline
+        // batches chunks around protected lines. A source the reasoning strip left blank needs no request.
         const text =
             excludeThoughts && sourceText.trim() === ""
                 ? ""

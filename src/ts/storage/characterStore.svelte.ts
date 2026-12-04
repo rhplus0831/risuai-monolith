@@ -139,9 +139,8 @@ function normalizedFields<T extends Record<string, unknown>>(fields: T, key: str
 }
 
 /**
- * Prepares a character that enters the list (every creator and importer goes
- * through `addCharacter` or `replaceCharacterAt`), on a detached copy and before anything is
- * installed, so a refusal changes nothing: the checks; a `chaId` when missing; the shared defaults
+ * Prepares a detached character for admission through `addCharacter` or a bulk plugin write. It
+ * checks the input, assigns a `chaId` when missing, applies shared defaults
  * (`normalizeCharacter`); then the creation steps, each run once here: `ttsMode` `"none"` becomes
  * `""`, `creation_date` is set when absent, old lorebook entries are converted (`upgradeLorebook`:
  * never on later updates, which keep their content), a character without chats gets its first chat,
@@ -368,8 +367,8 @@ export function reconcileCharacterFields(
 }
 
 /**
- * Puts a character with another `chaId` at `index` (an existing index, or the list's length to
- * append) in place of the one there, for internal structural replacements.
+ * Test helper that replaces the character at `index` with a different `chaId`, or appends at the
+ * list's length.
  * Refused when `char` has the id of the character there (that is `replaceCharacterFields` plus the
  * chat module's `reconcileCharacterChats`), when the character there is generating a reply, or when
  * another character already has the new `chaId`. Replaces the old id in the character order,

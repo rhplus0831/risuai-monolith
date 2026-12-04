@@ -1409,9 +1409,10 @@ interface RisuaiPluginAPI {
 
     /**
      * Saves a character at a specific index. Its `chats` use the same read-baseline rules as
-     * setChatToIndex: new or missing ids create chats. Omitted chats keep their slots. Plugins cannot
-     * delete chats. `chatPage` selects an active chat from the supplied list in this tab only. A
-     * supplied chaId must match the captured character; these setters never replace identities.
+     * setChatToIndex. New chats can supply a new id or leave it unset. If an id from the plugin's
+     * read is now gone, the write reports `chat.<id>.deleted` for that chat. Omitted chats keep their
+     * slots. Plugins cannot delete chats. `chatPage` selects an active chat from the supplied list in
+     * this tab only. A supplied chaId must match the captured character.
      * Writes never change a chat's `memos`; chats a plugin creates start without memos.
      * @param index - Character index
      * @param character - Character object to save
