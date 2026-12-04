@@ -1,9 +1,11 @@
 import {
     appendMessage,
     chatOwnerToken,
+    chatWindow,
     currentChatRef,
-    ensureChatLoaded,
+    ensureChatWindowLoaded,
     findChat,
+    loadChatWindow,
     pinChat,
     type ChatRef,
 } from "../../storage/chatStore.svelte";
@@ -42,9 +44,13 @@ async function sendPofile(arg: sendFileArg, ref: ChatRef | null, owner: string |
     if (
         !ref ||
         chatOwnerToken(ref.chaId) !== owner ||
-        !(await ensureChatLoaded(ref)) ||
+        !(await ensureChatWindowLoaded(ref)) ||
         chatOwnerToken(ref.chaId) !== owner
     ) {
+        return;
+    }
+    // PO entries append at the true end and read the reply there; older history is not needed.
+    if (chatWindow(ref)?.hasNewer && (!(await loadChatWindow(ref)) || chatOwnerToken(ref.chaId) !== owner)) {
         return;
     }
     const newline = arg.file.match(/\r?\n/)?.[0] ?? "\n";

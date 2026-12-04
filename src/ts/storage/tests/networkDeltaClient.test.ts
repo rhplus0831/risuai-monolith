@@ -276,7 +276,7 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
         FakeSocket.instances = [];
         vi.stubGlobal("WebSocket", FakeSocket);
         try {
-            const { fake, chat } = await bootMutations((s) => {
+            const { fake, sync } = await bootMutations((s) => {
                 server.current = s;
             });
             const requests: string[] = [];
@@ -298,6 +298,7 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
 
             // 1. Clean boot -> initial hello matches digest with 0 HTTP requests.
             feed.startEventFeed();
+            expect(sync.takeBootEventFeedSeed()).toBeNull();
             await vi.advanceTimersByTimeAsync(0);
             const ws1 = FakeSocket.instances.at(-1)!;
             ws1.open();
@@ -312,6 +313,7 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
             await vi.advanceTimersByTimeAsync(0);
             expect(requests).toEqual([]);
             feed.stopEventFeed();
+            fake.close();
 
             // 2. Intervening single chat edit between boot snapshot and initial hello replays via ?since=
             //    with retained patch payload and installs without a whole-chat /api/resources/read.
@@ -346,7 +348,7 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
                 ...second.fake.store.readKinds([...second.fake.kinds.values()], { chatSummaries: true }),
             };
             const since = bootSnapshot.cursor!;
-            feed2.seedEventFeedFromBoot(bootSnapshot);
+            second.sync.seedResources(bootSnapshot);
             const baseRev = second.chat.heldChatRevision(refK)!;
             second.fake.chatBatch([
                 {
@@ -360,6 +362,7 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
             secondRequests.length = 0;
 
             feed2.startEventFeed();
+            expect(second.sync.takeBootEventFeedSeed()).toBeNull();
             await vi.advanceTimersByTimeAsync(0);
             const ws2 = FakeSocket.instances.at(-1)!;
             ws2.open();

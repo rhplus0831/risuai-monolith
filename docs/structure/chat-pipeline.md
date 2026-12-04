@@ -88,9 +88,11 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 ### Slash commands, groups, and search
 
-- `src/ts/process/command.ts` handles typed slash commands (`processMultiCommand`, `processCommand`).
-  `shared/slashCommands.ts` defines `isRetiredMultisend` for both dispatchers. `server/src/prompt/commands.ts` handles
-  the [stored trigger path](scripts-triggers.md#flows).
+- `src/ts/process/command.ts` handles typed slash commands (`processMultiCommand`, `processCommand`). Each pipeline
+  segment is recognized before loading history or evaluating CBS arguments. Unknown segments fall through as text after
+  any earlier commands' effects; the retired multisend notice needs no chat load. `shared/slashCommands.ts` defines
+  `isRetiredMultisend` for both dispatchers. `server/src/prompt/commands.ts` handles the
+  [stored trigger path](scripts-triggers.md#flows).
 - `src/ts/process/files/multisend.ts`: attachment conversion (`postChatFile`) and PO translation (`sendPofile`). See
   [Attachment and autopilot sends](#attachment-and-autopilot-sends).
 - `src/ts/process/infunctions.ts` binds the shared CBS calculator (`calcString`) to tab variables.
@@ -231,8 +233,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 ### Attachment and autopilot sends
 
 - `postChatFile` pins the captured chat across the picker and all PO files. `sendPofile` rechecks its owner after each
-  send. A PO file downloads once after every entry succeeds. The parser accepts blank lines and EOF as boundaries,
-  preserves newlines, and passes the trimmed value of `#. Note =` into the prompt.
+  send. It loads a tail window, including when the held window is detached from the tail, without loading older history.
+  A PO file downloads once after every entry succeeds. The parser accepts blank lines and EOF as boundaries, preserves
+  newlines, and passes the trimmed value of `#. Note =` into the prompt.
 - PO translation and DevTool autopilot call `checkServerJobBinding` before each raw append. They append to the captured
   chat before calling `sendChat`. See [Limitations](#limitations) for a later admission refusal.
 
@@ -346,8 +349,8 @@ lore.
   `files/inlays.ts` or the parser.
 - Change lore activation: `shared/lore/activation.ts` (search, decorators, budget) and the position mapping in
   `assemblePrompt`.
-- Add a slash command in `command.ts` (`processCommand` and its `?` help). If trigger commands should support it, update
-  the server dispatcher too. Cover the input and stored-command grammars separately.
+- Add a slash command in `command.ts` (`commandNames`, `processCommand`, and its `?` help). If trigger commands should
+  support it, update the server dispatcher too. Cover the input and stored-command grammars separately.
 - Change backend prompt serialization: `shared/prompt/chatTemplate.ts` or the server's request layer
   (`llm-requests.md`).
 

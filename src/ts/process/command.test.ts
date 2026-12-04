@@ -415,8 +415,19 @@ describe("messages and variables", () => {
     });
 
     it("an unknown command is not a command (the line is sent as text)", async () => {
-        freshChat();
-        expect(await processMultiCommand("/nosuchcommand x")).toBe(false);
+        const ref = freshChat();
+        const { risuChatParser } = await import("../parser/parser.svelte");
+        const load = vi.spyOn(chat, "ensureChatLoaded");
+        vi.mocked(risuChatParser).mockClear();
+        for (const line of ["/nosuchcommand {{chat}}", "/sendmore x", "/multisendfoo", "/path/to/file", "/"]) {
+            expect(await processMultiCommand(line, ref)).toBe(false);
+        }
+        expect(load).not.toHaveBeenCalled();
+        expect(risuChatParser).not.toHaveBeenCalled();
+        expect(texts(ref)).toEqual(["A", "B", "C", "D"]);
+        expect(await processMultiCommand("/pass before | /nosuchcommand {{chat}}", ref)).toBe(false);
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(risuChatParser).mock.calls.map(([text]) => text)).toEqual(["before"]);
     });
 });
 

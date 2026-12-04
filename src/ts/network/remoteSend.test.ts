@@ -62,14 +62,17 @@ vi.mock("../storage/chatStore.svelte", async () =>
         pinChat: stubs.pin,
     }),
 );
-vi.mock("../storage/resourceSync.svelte", async () =>
-    (await import("../tests/bootMocks")).createBootMock("resourceSync", {
+vi.mock("../storage/resourceSync.svelte", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../storage/resourceSync.svelte")>();
+    return (await import("../tests/bootMocks")).createBootMock("resourceSync", {
+        seedResources: actual.seedResources,
+        takeBootEventFeedSeed: actual.takeBootEventFeedSeed,
         flushResources: stubs.flush,
         refreshStaleChat: stubs.refresh,
         refusedItems: () => [],
         generatingNoticeCount: () => 0,
-    }),
-);
+    });
+});
 // Keep the extracted preflight real: the test controls its save/read I/O, not its refusal decision.
 vi.mock("../process/serverCommands", async () =>
     (await import("../process/tests/serverCommandsMock")).createServerCommandsMock({
@@ -682,8 +685,10 @@ it("settles frame-only outcomes directly with zero status GETs and coalesces con
     try {
         const { revisionDigest } = await import("../../../shared/resources.ts");
         const bootListing = { epoch: EPOCH, kinds: {}, chatSummaries: [], chatOrders: [] };
-        feed.seedEventFeedFromBoot(bootListing);
+        const sync = await import("../storage/resourceSync.svelte");
+        sync.seedResources(bootListing);
         feed.startEventFeed();
+        expect(sync.takeBootEventFeedSeed()).toBeNull();
         await drain();
         const socket = FakeSocket.instances.at(-1)!;
         socket.open();

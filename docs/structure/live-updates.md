@@ -35,8 +35,9 @@ Identifiers the flows below name are not repeated here.
 - `src/ts/bootstrap.ts` starts resource sync, imports browser-local data, registers the remote resource owners, then
   starts `/api/events/ws` with `startEventFeed`. See the `eventFeed.ts` module header for hello reconciliation,
   digest/replay fallback, read overlays, handoffs, registration, and reconnect timing.
-- The first connect starts from the boot revisions and cursor ([boot load](resource-sync.md#boot-load)), so a matching
-  digest needs no listing read. `seedEventFeedFromBoot` has no production caller; see the [gotcha](#gotchas).
+- The first connect starts from the boot revisions and cursor ([boot load](resource-sync.md#boot-load)), captured by
+  `seedResources` and consumed through `takeBootEventFeedSeed` in `startEventFeed`, so a matching digest needs no
+  listing read.
 - A replay that matches the hello digest passes its entries to `reconcileRemote` as hints. A hint whose revision equals
   the listed one keeps its patch or summary, so it applies without a read. The server retains these payloads only for a
   while ([feed chat entries](live-update-feed.md#feed-chat-entries)).
@@ -175,7 +176,7 @@ Identifiers the flows below name are not repeated here.
 - `resourceSyncLazyChats.test.ts` boots from summaries. `resourceSyncFeedPatches.test.ts` can also boot from summaries
   for individual cases. See [resource sync](resource-sync.md#tests) for the wider adapter's summary-boot coverage.
 - `src/ts/storage/tests/networkDeltaClient.test.ts` (persistence) covers the boot-seeded first connect and replay hints,
-  through `seedEventFeedFromBoot` rather than the boot path.
+  through `seedResources`, `takeBootEventFeedSeed`, and `startEventFeed`, the production boot path.
 
 ## Known Hazards
 
@@ -200,5 +201,5 @@ Identifiers the flows below name are not repeated here.
 
 ### Gotchas
 
-- `seedEventFeedFromBoot` in `eventFeed.ts` looks like the boot seed but only tests call it. Boot seeds the feed through
-  `seedResources` and `takeBootEventFeedSeed`, so a change to the boot listing goes there.
+- The feed consumes its boot seed once. Changes to the boot listing belong in `seedResources`; `startEventFeed` takes it
+  through `takeBootEventFeedSeed` before opening the socket.

@@ -321,9 +321,12 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 
 ### Last chatted
 
-- See `characterLastChattedAt` for how loaded rows and summaries derive activity from active chats.
-  `ChatEntryMeta.lastMessageAt` is a summary field. `applyPluginCharacter` preserves frozen `lastInteraction` for
-  same-character setters; imports and new characters keep their input.
+- See `characterLastChattedAt` for how loaded rows and summaries derive activity from active chats. Detached older
+  windows keep the server summary's true tail time beside their `totalMessages`; activity readers, plugin copies, and
+  eviction use it instead of the last held older row. `loadChatWindow` reads the named summary alongside the window and
+  requires matching revisions before installing a detached window. `ChatEntryMeta.lastMessageAt` is a summary field.
+  `applyPluginCharacter` preserves frozen `lastInteraction` for same-character setters; imports and new characters keep
+  their input.
 
 ### Pins and eviction
 

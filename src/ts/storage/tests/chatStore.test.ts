@@ -62,6 +62,49 @@ function trashOnServer(server: StoreBackedServer, ref: { chaId: string; chatId: 
 }
 
 describe("loading chat summaries", () => {
+    it.each([900, undefined])(
+        "keeps the server tail activity (%s) across an older window and eviction",
+        async (time) => {
+            const { chat, server, ref, commit } = await boot();
+            onTestFinished(() => server.close());
+            chat.replaceChat(ref, {
+                ...chat.findChat(ref)!,
+                message: Array.from({ length: 120 }, (_, index) => ({
+                    ...m(`m-${index}`, `Message ${index}`),
+                    ...(index === 119 ? (time === undefined ? {} : { time }) : { time: index + 1 }),
+                })),
+            });
+            commit();
+            assembleSummaries(chat, server);
+            await chat.ensureChatWindowLoaded(ref);
+            const read = vi.spyOn(server, "fetch");
+            expect(await chat.loadChatWindow(ref, { startIndex: 10, limit: 5 })).toBe(true);
+            expect(chat.chatWindow(ref)).toMatchObject({ hasNewer: true, totalMessages: 120 });
+            expect(chat.findChat(ref)!.message.at(-1)!.time).toBe(15);
+
+            const expected = { id: "k", name: "K", ...(time === undefined ? {} : { lastMessageAt: time }) };
+            expect(chat.characterLastChattedAt("c", 777)).toBe(time ?? 777);
+            expect(chat.chatSummaryList("c")).toEqual([expected]);
+            expect(chat.chatCoordinates(ref)?.totalMessages).toBe(120);
+            expect(chat.withChatsCopy({ chaId: "c", lastInteraction: 777 }, undefined, new Map()).lastInteraction).toBe(
+                time ?? 777,
+            );
+            expect(read).toHaveBeenCalledTimes(1);
+            expect(JSON.parse(read.mock.calls[0][1]!.body as string)).not.toHaveProperty("chats");
+
+            for (let index = 0; index <= chat.MAX_LOADED_CHATS; index++) {
+                chat.createChat("c", { id: `other-${index}`, name: "Other", note: "", localLore: [], message: [] });
+                await chat.ensureChatWindowLoaded({ chaId: "c", chatId: `other-${index}` });
+            }
+            commit();
+            chat.trimLoadedChats();
+            expect(chat.findChat(ref)).toBeUndefined();
+            expect(chat.chatSummaryList("c").find(({ id }) => id === "k")).toEqual(expected);
+            expect(chat.characterLastChattedAt("c", 777)).toBe(time ?? 777);
+            expect(read).toHaveBeenCalledTimes(1);
+        },
+    );
+
     it("shares a single body request between concurrent callers for the same chat", async () => {
         const { chat, server, ref } = await boot();
         onTestFinished(() => server.close());

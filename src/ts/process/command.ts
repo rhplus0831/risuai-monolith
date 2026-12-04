@@ -20,7 +20,7 @@ import { runServerManualTrigger } from "./serverCommands";
 
 /**
  * Executes slash-command pipelines typed in the composer against a captured, pinned chat. `processMultiCommand` loads
- * the chat before dispatch and passes its ref to chat operations and CBS parsing. Calculator variable lookup follows
+ * the chat only for recognized commands and passes its ref to chat operations and CBS parsing. Calculator variable lookup follows
  * `src/ts/process/infunctions.ts`. An unknown command returns false after any earlier effects, allowing the caller to
  * treat the line as text. Manual triggers delegate to `src/ts/process/serverCommands.ts`.
  */
@@ -29,7 +29,7 @@ import { runServerManualTrigger } from "./serverCommands";
  * Runs a command line typed in the chat input. Every command writes to and reads (CBS arguments,
  * lore) `ref`: by default the chat selected when the line started. `/trigger` runs on the server (a
  * server trigger's `v2Command` runs on the server too). The chat is pinned (kept loaded) for the
- * whole line, and loaded first.
+ * whole line, and loaded only after recognizing a command that needs argument evaluation.
  *
  * `|` outside double quotes pipes commands until `/send`, `/sendas`, or `/comment` takes the rest of the
  * input as text, trimming only its edges. The retired `/multisend` consumes the rest of the line and shows
@@ -42,9 +42,6 @@ import { runServerManualTrigger } from "./serverCommands";
 export async function processMultiCommand(command: string, ref: ChatRef | null = currentChatRef()) {
     const release = ref ? pinChat(ref) : null;
     try {
-        if (ref && !(await ensureChatLoaded(ref))) {
-            return "";
-        }
         return await processPinnedCommands(command, ref);
     } finally {
         release?.();
@@ -71,7 +68,7 @@ async function processPinnedCommands(command: string, ref: ChatRef | null) {
     }
     splited.push(command.slice(lastIndex));
     for (let i = 0; i < splited.length; i++) {
-        if (ref && !findChat(ref)) {
+        if (i > 0 && ref && !findChat(ref)) {
             // The chat went away while an earlier command waited: the line is consumed, not sent.
             return "";
         }
@@ -90,18 +87,21 @@ async function processPinnedCommands(command: string, ref: ChatRef | null) {
  * help text (the `"?"` case), which is all `/?` shows.
  */
 async function processCommand(command: string, pipe: string, ref: ChatRef | null): Promise<false | string> {
+    const retired = isRetiredMultisend(command);
+    let { commandName, arg, namedArg } = commandParser(command, pipe);
+    if (!retired && !commandNames.has(commandName)) return false;
+    if (!retired && ref && !(await ensureChatLoaded(ref))) return "";
     const currentChar = ref ? characterList().find((character) => character?.chaId === ref.chaId) : selectedCharacter();
     if (!currentChar) {
         // Its character went away; `false` would mean "not a command" and send the line as text.
         return "";
     }
-    if (isRetiredMultisend(command)) {
+    if (retired) {
         alertNormal(language.multisendRemoved);
         return "";
     }
     // The chat as it is now; chat writes go through the chat module, addressed by `ref`.
     const currentChat = ref ? findChat(ref) : undefined;
-    let { commandName, arg, namedArg } = commandParser(command, pipe);
 
     if (!arg) {
         arg = pipe;
@@ -314,6 +314,27 @@ async function processCommand(command: string, pipe: string, ref: ChatRef | null
     }
     return false;
 }
+
+const commandNames = new Set([
+    "input",
+    "echo",
+    "popup",
+    "pass",
+    "buttons",
+    "speak",
+    "send",
+    "sendas",
+    "comment",
+    "cut",
+    "del",
+    "len",
+    "setvar",
+    "addvar",
+    "getvar",
+    "test_lorebook",
+    "trigger",
+    "?",
+]);
 
 function matchTextCommand(command: string) {
     return /^\s*\/?(send|sendas|comment)(?=\s|$)/.exec(command);

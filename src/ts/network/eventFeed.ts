@@ -12,12 +12,7 @@ import { get, readonly, writable } from "svelte/store";
 import { noteGenerationFrame, replaceGenerations, resetGenerationProgress } from "../process/generationProgress.svelte";
 import { generationClientId } from "./generationJobs";
 import { EVENT_FEED_PATH, type EventFeedFrame } from "../../../shared/events.ts";
-import {
-    revisionDigest,
-    type ChangeSet,
-    type ResourceRevisionListing,
-    type ResourceReadKindsResult,
-} from "../../../shared/resources.ts";
+import { revisionDigest, type ChangeSet, type ResourceRevisionListing } from "../../../shared/resources.ts";
 import {
     epochMismatch,
     getResourceEpoch,
@@ -204,24 +199,6 @@ function seedAdvertised(listing: ResourceRevisionListing, overlay: RevisionMap) 
     overlayRevisionRows(rows.chats, overlay.chats);
     overlayRevisionRows(rows.chatOrders, overlay.chatOrders);
     advertised = { epoch: listing.epoch, rows };
-}
-
-/** Capture the server snapshot before normalization or journal recovery changes the mirror. */
-export function seedEventFeedFromBoot(snapshot: ResourceReadKindsResult) {
-    // Both boot forms include trashed chats and all requested kinds. A partial snapshot fails
-    // the hello digest safely and falls back to the complete listing.
-    const listing: ResourceRevisionListing = {
-        epoch: snapshot.epoch,
-        resources: Object.entries(snapshot.kinds).flatMap(([kind, records]) =>
-            records.map(({ id, revision }) => ({ kind, id, revision })),
-        ),
-        chats: ([...(snapshot.chats ?? snapshot.chatSummaries ?? [])] as ResourceRevisionListing["chats"]).map(
-            ({ characterId, id, revision, trashedAt }) => ({ characterId, id, revision, trashedAt: trashedAt ?? null }),
-        ),
-        chatOrders: (snapshot.chatOrders ?? []).map(({ characterId, revision }) => ({ characterId, revision })),
-    };
-    seedAdvertised(listing, emptyRevisionMap());
-    heldCursor = isCursor(snapshot.cursor) ? snapshot.cursor : null;
 }
 
 function advertisedListing(): ResourceRevisionListing | null {

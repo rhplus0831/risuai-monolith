@@ -139,6 +139,8 @@ type WindowState = {
     totalMessages: number;
     hasOlder: boolean;
     hasNewer: boolean;
+    /** The server summary's true tail time when the held rows end before the transcript does. */
+    lastMessageAt?: number;
     omittedMeta: ("memos" | "oocLog")[];
     memoCount: number;
     oocCount: number;
@@ -1426,8 +1428,15 @@ export function chatsLoaded(chaId: string, activeOnly = false): boolean {
 }
 
 /** Only the final message by position counts, even when an earlier message has a time. */
-function lastMessageTime(chat: { message: readonly { time?: unknown }[] }): number | undefined {
-    const time = chat.message.at(-1)?.time;
+function lastMessageTime(
+    chat: { message: readonly { time?: unknown }[] },
+    window = windowStates.get(chat),
+): number | undefined {
+    const time = window?.hasNewer
+        ? window.totalMessages > 0
+            ? window.lastMessageAt
+            : undefined
+        : chat.message.at(-1)?.time;
     return typeof time === "number" && Number.isFinite(time) ? time : undefined;
 }
 
@@ -1455,7 +1464,10 @@ function metaOf(
         fmIndex: typeof source.fmIndex === "number" ? source.fmIndex : -1,
     };
     if (includeActivity) {
-        const time = source.message !== undefined ? lastMessageTime({ message: source.message }) : source.lastMessageAt;
+        const time =
+            source.message !== undefined
+                ? lastMessageTime(source as { message: readonly { time?: unknown }[] })
+                : source.lastMessageAt;
         if (typeof time === "number" && Number.isFinite(time)) {
             meta.lastMessageAt = time;
         }
@@ -1685,7 +1697,10 @@ export function withChatsCopy<T extends { chaId: string; lastInteraction?: unkno
     if (detached) {
         let newest: number | undefined;
         for (const chat of chats) {
-            const time = lastMessageTime(chat);
+            const held = holding!.chats[slot(chat.id!)];
+            const time = held
+                ? lastMessageTime(held, chatWindow({ chaId: copy.chaId, chatId: chat.id! }))
+                : lastMessageTime(chat);
             if (time !== undefined) {
                 newest = newest === undefined ? time : Math.max(newest, time);
             }
@@ -1759,7 +1774,8 @@ export function chatMembershipVersion(chaId: string): number {
 
 /**
  * The newest last-message time among a character's active chats (reactive). Loaded chats use their own
- * final message, including an undated one; summaries serve unloaded chats only. The frozen legacy
+ * final message, including an undated one; detached older windows use their server summary's tail.
+ * Summaries serve unloaded chats. The frozen legacy
  * value is a fallback only when no chat supplies a finite time, never part of the maximum, and the
  * stored `lastInteraction` is never written or migrated from it (`withChatsCopy` fills a derived copy
  * for plugins).
@@ -1769,7 +1785,9 @@ export function characterLastChattedAt(chaId: string, fallback?: unknown): numbe
     let newest: number | undefined;
     for (const id of activeIds(chaId)) {
         const chat = holding!.chats[slot(id)];
-        const time = chat ? lastMessageTime(chat) : holding!.summaries[slot(id)]?.lastMessageAt;
+        const time = chat
+            ? lastMessageTime(chat, chatWindow({ chaId, chatId: id }))
+            : holding!.summaries[slot(id)]?.lastMessageAt;
         if (typeof time === "number" && Number.isFinite(time)) {
             newest = newest === undefined ? time : Math.max(newest, time);
         }
@@ -1779,7 +1797,8 @@ export function characterLastChattedAt(chaId: string, fallback?: unknown): numbe
 
 /**
  * Fresh summaries in member order, read only from this tab: loaded chats supply their name and
- * final message time, unloaded chats their held summary. Unknown times are omitted. Synchronous
+ * final message time (the server summary's time for detached older windows), unloaded chats their held summary.
+ * Unknown times are omitted. Synchronous
  * and read-only: never loads, pins, flushes, or changes a chat; returns no message counts.
  */
 export function chatSummaryList(chaId: string): { id: string; name: string; lastMessageAt?: number }[] {
@@ -1788,7 +1807,7 @@ export function chatSummaryList(chaId: string): { id: string; name: string; last
         const chat = holding!.chats[slot(id)];
         const summary = holding!.summaries[slot(id)];
         const name = (chat ?? summary)?.name;
-        const time = chat ? lastMessageTime(chat) : summary?.lastMessageAt;
+        const time = chat ? lastMessageTime(chat, chatWindow({ chaId, chatId: id })) : summary?.lastMessageAt;
         return {
             id,
             name: typeof name === "string" ? name : "",
@@ -9415,6 +9434,7 @@ export async function loadChatWindow(
         const read = await deadlineChatRead((signal) =>
             readRefs([], {
                 chatWindows: [{ characterId: ref.chaId, id: ref.chatId, limit: 80, ...options, omitHeavyMeta: true }],
+                chatSummaries: [{ characterId: ref.chaId, id: ref.chatId }],
                 signal,
             }),
         );
@@ -9466,6 +9486,12 @@ export async function loadChatWindow(
                 return held && isEqual(held, row) ? held : row;
             });
         }
+        const hasNewer = startIndex + messages.length < answer.totalMessages;
+        const summary = read.chatSummaries?.find(
+            ({ characterId, id }) => characterId === ref.chaId && id === ref.chatId,
+        );
+        // Continuation reads can cross revisions; never attach another revision's activity to this window.
+        if (hasNewer && (!summary || summary.revision !== answer.revision)) return false;
         // Keep the chat identity so open panels and jump ownership survive page changes.
         chat.message = messages;
         if (answer.revision !== issued) {
@@ -9481,7 +9507,8 @@ export async function loadChatWindow(
             startIndex,
             totalMessages: answer.totalMessages,
             hasOlder: startIndex > 0,
-            hasNewer: startIndex + messages.length < answer.totalMessages,
+            hasNewer,
+            lastMessageAt: summary && "lastMessageAt" in summary ? summary.lastMessageAt : undefined,
             omittedMeta: answer.revision === issued ? [...(state?.omittedMeta ?? [])] : answer.omittedMeta,
             memoCount: answer.memoCount,
             oocCount: answer.oocCount,
