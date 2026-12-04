@@ -1,5 +1,10 @@
 import { classifyCssImport } from "../../../shared/cssImportPolicy.ts";
-import { currentCssImportHosts, onCssImportPolicyChange, recordBlockedCssImport } from "./cssImportTrust.svelte";
+import {
+    collectBlockedCssImports,
+    currentCssImportHosts,
+    onCssImportPolicyChange,
+    recordBlockedCssImport,
+} from "./cssImportTrust.svelte";
 import { boundedDistance } from "./assetSearch";
 import type { ChatStyle } from "./chatStyles";
 import { escapeHtml, sanitizeExportHtml } from "./safeHtml";
@@ -236,14 +241,17 @@ function loadHighlight() {
  * (`customQuotes`), wrapped in `<mark risu-mark>` for styling unless `unformatQuotes`. `$$...$$` becomes KaTeX
  * MathML first and stays as written when KaTeX fails.
  */
-function renderMarkdown(md: MarkdownIt, data: string) {
+function renderMarkdown(md: MarkdownIt, data: string, metadata?: MarkdownRenderMetadata) {
     let quotes = ["“", "”", "‘", "’"];
     if (settings.ui.customQuotes) {
         quotes = settings.ui.customQuotesData ?? quotes;
     }
     if (data.includes("$$") && !katex) void loadMath(data);
     data = data.replace(/\$\$(.*?)\$\$/gs, (match: string, content: string) => {
-        if (!katex) return match;
+        if (!katex) {
+            if (metadata) metadata.reusable = false;
+            return match;
+        }
         try {
             content = content
                 .replace(/\uE9b8/gu, "{")
@@ -257,6 +265,7 @@ function renderMarkdown(md: MarkdownIt, data: string) {
             });
             return rendered;
         } catch (error) {
+            if (metadata) metadata.reusable = false;
             console.error("KaTeX render error:", error);
             return match;
         }
@@ -312,11 +321,12 @@ function cacheFence(key: string, html: string) {
     fenceHighlightBytes += bytes;
 }
 
-async function renderHighlightableMarkdown(data: string, signal?: AbortSignal) {
+async function renderHighlightableMarkdown(data: string, signal?: AbortSignal, metadata?: MarkdownRenderMetadata) {
     const math = loadMath(data);
     if (math) await math;
+    if (metadata && data.includes("$$") && !katex) metadata.reusable = false;
     signal?.throwIfAborted();
-    let rendered = renderMarkdown(mdHighlight, data);
+    let rendered = renderMarkdown(mdHighlight, data, metadata);
     const highlightPlaceholders = rendered.match(/<pre-hljs-placeholder lang="(.+?)">(.+?)<\/pre-hljs-placeholder>/gms);
     if (!highlightPlaceholders) {
         return rendered;
@@ -527,9 +537,12 @@ async function renderHighlightableMarkdown(data: string, signal?: AbortSignal) {
             if (html !== undefined) cacheFence(key, html);
         } catch (error) {
             if (signal?.aborted) throw error;
+            if (metadata) metadata.reusable = false;
         }
     }
     signal?.throwIfAborted();
+    if (metadata && [...new Set(highlightPlaceholders)].some((placeholder) => !replacements.has(placeholder)))
+        metadata.reusable = false;
     return rendered.replace(
         /<pre-hljs-placeholder lang="(.+?)">(.+?)<\/pre-hljs-placeholder>/gms,
         (placeholder) => replacements.get(placeholder) ?? placeholder,
@@ -1149,9 +1162,44 @@ export async function ParseMarkdown(
     /** A render that captured its transform context earlier (`ChatBody`); null: no context (the script stage is skipped). */
     capturedTransform?: CapturedTransform | null,
     signal?: AbortSignal,
-    options: { rejectFailedAssetReads?: boolean } = {},
+    options: {
+        rejectFailedAssetReads?: boolean;
+        metadata?: MarkdownRenderMetadata;
+        prepared?: (prepared: PreparedMarkdown, format: () => Promise<string>) => Promise<string>;
+    } = {},
+) {
+    const prepared = await prepareMarkdown(
+        data,
+        charArg,
+        mode,
+        chatID,
+        cbsConditions,
+        capturedTransform,
+        signal,
+        options,
+    );
+    signal?.throwIfAborted();
+    const format = () => formatPreparedMarkdown(prepared, signal, options.metadata);
+    return options.prepared ? options.prepared(prepared, format) : format();
+}
+
+async function prepareMarkdown(
+    data: string,
+    charArg: character | simpleCharacterArgument | groupChat | AnyClientCharacter | string = null,
+    mode: "normal" | "back" | "pretranslate" | "notrim" = "normal",
+    chatID = -1,
+    cbsConditions: CbsConditions = {},
+    /** A render that captured its transform context earlier (`ChatBody`); null: no context (the script stage is skipped). */
+    capturedTransform?: CapturedTransform | null,
+    signal?: AbortSignal,
+    options: {
+        rejectFailedAssetReads?: boolean;
+        metadata?: MarkdownRenderMetadata;
+        prepared?: (prepared: PreparedMarkdown, format: () => Promise<string>) => Promise<string>;
+    } = {},
 ) {
     signal?.throwIfAborted();
+    noteRenderText(data, options.metadata);
     let firstParsed = "";
     const additionalAssetMode = mode === "back" ? "back" : "normal";
     let char = typeof charArg === "string" ? findCharacterbyId(charArg) : charArg;
@@ -1191,6 +1239,7 @@ export async function ParseMarkdown(
             signal,
             options.rejectFailedAssetReads,
         );
+        noteRenderText(data, options.metadata);
         firstParsed = data;
     }
 
@@ -1211,6 +1260,7 @@ export async function ParseMarkdown(
         ).data;
     }
 
+    noteRenderText(data, options.metadata);
     if (firstParsed !== data && char && char.type !== "group") {
         signal?.throwIfAborted();
         data = await parseAdditionalAssets(
@@ -1226,16 +1276,35 @@ export async function ParseMarkdown(
         );
     }
 
+    noteRenderText(data, options.metadata);
     signal?.throwIfAborted();
     data = await parseInlayAssets(data ?? "", signal, options.rejectFailedAssetReads);
     signal?.throwIfAborted();
 
-    data = parseThoughtsAndTools(data);
+    noteRenderText(data, options.metadata);
+    return { text: data, mode, styleTarget };
+}
+
+export type PreparedMarkdown = {
+    text: string;
+    mode: "normal" | "back" | "pretranslate" | "notrim";
+    styleTarget?: string;
+};
+
+/** Formatting and history admission stay together; certified finished hits alone may skip both. */
+async function formatPreparedMarkdown(
+    prepared: PreparedMarkdown,
+    signal?: AbortSignal,
+    metadata?: MarkdownRenderMetadata,
+) {
+    signal?.throwIfAborted();
+    const { mode, styleTarget } = prepared;
+    let data = parseThoughtsAndTools(prepared.text);
 
     data = encodeStyle(data);
     if (mode === "normal" || mode === "notrim") {
         signal?.throwIfAborted();
-        data = await renderHighlightableMarkdown(data, signal);
+        data = await renderHighlightableMarkdown(data, signal, metadata);
         signal?.throwIfAborted();
     }
     // Both immediate trims and ChatBody's later trim evaluate styles for the selected chat.
@@ -1251,7 +1320,8 @@ export async function ParseMarkdown(
             waitForStyleHistory(admission, styleTarget, signal);
         }
     }
-    return mode === "notrim" ? data : trimMarkdown(data);
+    noteRenderText(data, metadata);
+    return mode === "notrim" ? data : trimMarkdown(data, metadata);
 }
 
 type StyleHistoryState = {
@@ -1415,6 +1485,51 @@ function stylesAreHistoryFree(html: string): boolean {
     return proven && !/<\/?(?:risu-)?style/i.test(rest);
 }
 
+/** Evidence accumulated across preparation, translation, and sanitizing, never registry handles. */
+export type MarkdownRenderMetadata = {
+    reusable: boolean;
+    hasStyles: boolean;
+    blockedImports: { host: string; url: string }[];
+};
+
+function noteRenderText(text: string, metadata?: MarkdownRenderMetadata) {
+    if (!metadata || !text) return;
+    metadata.hasStyles ||= /<\/?(?:risu-)?style|@import\b/i.test(text);
+    if (/blob:/i.test(text)) metadata.reusable = false;
+    // Repaired or incomplete markup is not a reusable-style proof. Admission still inspects the DOM.
+    const rest = text.replace(/<(style|risu-style)(\s(?:[^<>"']|"[^"]*"|'[^']*')*)?>[\s\S]*?<\/\1\s*>/gi, "");
+    if (/<\/?(?:risu-)?style/i.test(rest)) metadata.reusable = false;
+}
+
+function restoreRenderStyles(root: HTMLElement, metadata?: MarkdownRenderMetadata) {
+    if (!metadata) return restoreStyles(root);
+    // Prove the DOM's decoded text before restoration can consume CBS, including template trees.
+    const inspect = (tree: HTMLElement | DocumentFragment) => {
+        for (const node of tree.querySelectorAll("style, risu-style, template")) {
+            if (node.localName === "template") {
+                inspect((node as HTMLTemplateElement).content);
+                continue;
+            }
+            metadata.hasStyles = true;
+            let text = node.textContent ?? "";
+            if (node.localName === "risu-style") {
+                if (!/^(?:[a-f\d]{2})*$/i.test(text)) metadata.reusable = false;
+                text = Buffer.from(text, "hex").toString("utf-8");
+            }
+            if (!isCbsPlainText(text) || /blob:/i.test(text)) metadata.reusable = false;
+            for (const attr of node.attributes) if (/blob:/i.test(attr.value)) metadata.reusable = false;
+        }
+    };
+    inspect(root);
+    collectBlockedCssImports(
+        (host, url) => {
+            if (!metadata.blockedImports.some((item) => item.host === host && item.url === url))
+                metadata.blockedImports.push({ host, url });
+        },
+        () => restoreStyles(root),
+    );
+}
+
 const trimPurifyConfig = {
     ADD_TAGS: [
         "iframe",
@@ -1458,7 +1573,8 @@ const trimPurifyConfig = {
  * The CSS is set as the element's text, not fed back to the HTML parser during restoration.
  * Successful scoping reuses a bounded cache keyed by the exact CSS after CBS evaluation.
  */
-export function trimMarkdown(data: string) {
+export function trimMarkdown(data: string, metadata?: MarkdownRenderMetadata) {
+    noteRenderText(data, metadata);
     if (!data) {
         return "";
     }
@@ -1467,7 +1583,10 @@ export function trimMarkdown(data: string) {
     // parsed tree decides which elements need scoping, never the encoder's spelling.
     if (!/<(?:risu-)?style/i.test(data)) {
         const sanitized = DOMPurify.sanitize(data, trimPurifyConfig);
-        if (!/<(?:risu-)?style/i.test(sanitized)) return sanitized;
+        if (!/<(?:risu-)?style/i.test(sanitized)) {
+            noteRenderText(sanitized, metadata);
+            return sanitized;
+        }
         data = sanitized;
     }
 
@@ -1486,7 +1605,8 @@ export function trimMarkdown(data: string) {
         return "";
     }
 
-    restoreStyles(root);
+    restoreRenderStyles(root, metadata);
+    noteRenderText(root.innerHTML, metadata);
     return root.innerHTML;
 }
 
@@ -1527,7 +1647,9 @@ function restoreStyles(root: HTMLElement | DocumentFragment) {
 export function trimMarkdownSharingStyles(
     data: string,
     prepare?: (root: HTMLElement) => void,
+    metadata?: MarkdownRenderMetadata,
 ): { html: string; styles: ChatStyle[] } {
+    noteRenderText(data, metadata);
     if (!data) {
         return { html: "", styles: [] };
     }
@@ -1538,7 +1660,8 @@ export function trimMarkdownSharingStyles(
     if (!root) {
         return { html: "", styles: [] };
     }
-    restoreStyles(root);
+    restoreRenderStyles(root, metadata);
+    noteRenderText(root.innerHTML, metadata);
     prepare?.(root);
     const styles: ChatStyle[] = [];
     for (const style of Array.from(root.querySelectorAll("style"))) {
@@ -1555,7 +1678,8 @@ export function trimMarkdownSharingStyles(
  * Trims translated HTML lines and renders Markdown, checking the signal before each code fence and after each
  * language import during highlighting.
  */
-export async function postTranslationParse(data: string, signal?: AbortSignal) {
+export async function postTranslationParse(data: string, signal?: AbortSignal, metadata?: MarkdownRenderMetadata) {
+    noteRenderText(data, metadata);
     let lines = data.split("\n");
 
     for (let i = 0; i < lines.length; i++) {
@@ -1565,7 +1689,7 @@ export async function postTranslationParse(data: string, signal?: AbortSignal) {
         }
     }
 
-    data = await renderHighlightableMarkdown(lines.join("\n"), signal);
+    data = await renderHighlightableMarkdown(lines.join("\n"), signal, metadata);
     return data;
 }
 

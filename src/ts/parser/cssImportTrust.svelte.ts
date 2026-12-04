@@ -53,7 +53,23 @@ export function onCssImportPolicyChange(invalidate: () => void) {
     return () => invalidators.delete(invalidate);
 }
 
+// Collect before prompt dismissal/deduplication; collectors never span async work.
+let blockedCollector: ((host: string, url: string) => void) | undefined;
+export function collectBlockedCssImports<T>(collect: (host: string, url: string) => void, work: () => T): T {
+    const previous = blockedCollector;
+    blockedCollector = (host, url) => {
+        previous?.(host, url);
+        collect(host, url);
+    };
+    try {
+        return work();
+    } finally {
+        blockedCollector = previous;
+    }
+}
+
 export function recordBlockedCssImport(host: string, url: string) {
+    blockedCollector?.(host, url);
     untrack(() => {
         if (currentCssImportHosts().includes(host) || dismissed.has(host) || pending.some((item) => item.host === host))
             return;

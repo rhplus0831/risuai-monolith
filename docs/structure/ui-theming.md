@@ -349,6 +349,8 @@ Look for component contracts in their `<script>` headers and module contracts in
     indicator. `BackgroundDom` and suggestions render sanitized parser output. `setChatPanel` in
     `src/ts/plugins/apiV3/v3.svelte.ts` sanitizes panel HTML before publish. Preserve its
     [`globalStyle` check](plugin-sandbox.md#permission-list).
+  - `ChatBody`'s `finishedRows` holds only sanitized output and style descriptors, taken before `checkImg` or media
+    recovery touch the DOM, so a remount hit never sends unsanitized HTML to `{@html}`.
   - Custom GUI rendering uses `risuChatParser` with `renderMode: "gui"` to escape character, nickname, `bot`, and
     persona name substitutions before parsing the owner's template. Ordinary prompt CBS keeps raw names.
     `renderGuiHtmlPart` whitelists tags and keeps link targets starting with `https`.

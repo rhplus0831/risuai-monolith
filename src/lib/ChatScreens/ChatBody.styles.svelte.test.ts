@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, unmount, type ComponentProps } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import MarkdownIt from "markdown-it";
+import DOMPurify from "dompurify";
+import { language } from "src/lang";
+import * as parser from "src/ts/parser/parser.svelte";
 
 // `ChatBody` under a chat screen's `ChatStyleRegistry`: the rows' `<style>`s are placeholders, one
 // shared sheet per distinct CSS sits in the provider's container, ordered as the rows' copies were,
@@ -37,7 +41,12 @@ vi.mock("src/ts/alert", async (original) => ({
 }));
 
 import { settings } from "src/ts/storage/settingsViews.svelte";
-import { allowCssImportHost, removeCssImportHost, resetCssImportTrustState } from "src/ts/parser/cssImportTrust.svelte";
+import {
+    allowCssImportHost,
+    removeCssImportHost,
+    resetCssImportTrustState,
+    cssImportTrust,
+} from "src/ts/parser/cssImportTrust.svelte";
 import { translateHTML } from "src/ts/translator/translator";
 import ChatBody from "./ChatBody.svelte";
 import ChatStyleProviderFixture from "./tests/ChatStyleProviderFixture.svelte";
@@ -310,4 +319,190 @@ describe("ChatBody under a chat style registry", () => {
             }
         },
     );
+});
+
+async function finishedBody(msgDisplay: string, overrides: Partial<ComponentProps<typeof ChatBody>> = {}) {
+    const target = document.createElement("div");
+    target.className = "chattext";
+    document.body.append(target);
+    const instance = mount(ChatBody, {
+        target,
+        props: {
+            msgDisplay,
+            role: "char",
+            translated: false,
+            translating: false,
+            retranslate: false,
+            displayCbsReady: true,
+            ...overrides,
+        },
+    });
+    mounted.push(instance);
+    flushSync();
+    await vi.advanceTimersByTimeAsync(0);
+    await instance.whenRendered();
+    flushSync();
+    return {
+        target,
+        async close() {
+            mounted.splice(mounted.indexOf(instance), 1);
+            await unmount(instance);
+            target.remove();
+        },
+    };
+}
+
+function newScreenRegistry() {
+    registry = new ChatStyleRegistry();
+    const host = document.createElement("div");
+    document.body.append(host);
+    registry.attach(host);
+    styleRegistryOverride.current = registry;
+    return registry;
+}
+
+describe("ChatBody finished styles across remounts", () => {
+    it("reacquires cached style descriptors in a new screen registry without restoring styles again", async () => {
+        const firstRegistry = newScreenRegistry();
+        const source =
+            '<style media="screen" onload="bad()">.probe{color:red}</style><p class="probe">Finished descriptor remount</p>';
+        const first = await finishedBody(source);
+        expect(sheets()).toEqual([RED]);
+        expect(firstRegistry.container.firstElementChild?.getAttribute("media")).toBe("screen");
+        expect(firstRegistry.container.firstElementChild?.hasAttribute("onload")).toBe(false);
+        await first.close();
+        expect(firstRegistry.container.children).toHaveLength(0);
+        firstRegistry.destroy();
+        newScreenRegistry();
+        const markdown = vi.spyOn(MarkdownIt.prototype, "render");
+        const sanitize = vi.spyOn(DOMPurify, "sanitize");
+        const second = await finishedBody(source);
+        expect(second.target.querySelector("p.x-risu-probe")?.textContent).toBe("Finished descriptor remount");
+        expect(second.target.querySelector("style")?.textContent).toBe("/**/");
+        expect(sheets()).toEqual([RED]);
+        expect(registry.container.firstElementChild?.getAttribute("media")).toBe("screen");
+        expect(registry.container.firstElementChild?.hasAttribute("onload")).toBe(false);
+        expect(markdown).not.toHaveBeenCalled();
+        expect(sanitize).not.toHaveBeenCalled();
+        await second.close();
+        expect(sheets()).toEqual([]);
+    });
+
+    it("bypasses finished reuse for CBS in ordinary and hex-encoded styles even when history-free", async () => {
+        const markdown = vi.spyOn(MarkdownIt.prototype, "render");
+        const sanitize = vi.spyOn(DOMPurify, "sanitize");
+        // History-free CBS still must run each time; only isCbsPlainText permits style reuse.
+        const css = ".probe{color:{{lower::RED}}}";
+        for (const style of [`<style>${css}</style>`, `<risu-style>${Buffer.from(css).toString("hex")}</risu-style>`]) {
+            const source = `${style}<p class="probe">Finished CBS bypass</p>`;
+            const first = await finishedBody(source);
+            expect(first.target.querySelector("style")?.textContent).toBe(RED);
+            await first.close();
+            markdown.mockClear();
+            sanitize.mockClear();
+            const second = await finishedBody(source);
+            expect(second.target.querySelector("style")?.textContent).toBe(RED);
+            expect(second.target.querySelector("p.x-risu-probe")?.textContent).toBe("Finished CBS bypass");
+            expect(markdown).toHaveBeenCalled();
+            expect(sanitize).toHaveBeenCalled();
+            await second.close();
+        }
+    });
+
+    it("replays blocked imports to the banner on a finished cache hit", async () => {
+        const source = styled(
+            '@import "https://finished-blocked.example/theme.css";.probe{color:red}',
+            "Finished blocked import replay",
+        );
+        const first = await finishedBody(source);
+        expect(first.target.querySelector("style")?.textContent).toBe(RED);
+        expect(cssImportTrust.pendingCssImportHosts).toEqual([
+            { host: "finished-blocked.example", sampleUrl: "https://finished-blocked.example/theme.css" },
+        ]);
+        await first.close();
+        resetCssImportTrustState();
+        expect(cssImportTrust.pendingCssImportHosts).toEqual([]);
+        const markdown = vi.spyOn(MarkdownIt.prototype, "render");
+        const sanitize = vi.spyOn(DOMPurify, "sanitize");
+        const second = await finishedBody(source);
+        expect(second.target.querySelector("style")?.textContent).toBe(RED);
+        expect(cssImportTrust.pendingCssImportHosts).toEqual([
+            { host: "finished-blocked.example", sampleUrl: "https://finished-blocked.example/theme.css" },
+        ]);
+        expect(markdown).not.toHaveBeenCalled();
+        expect(sanitize).not.toHaveBeenCalled();
+    });
+
+    it("reprepares styled rows on policy changes while leaving plain prose settled", async () => {
+        const parse = vi.spyOn(parser, "ParseMarkdown");
+        const plainText = "Finished plain policy independence";
+        const imported = '@import "https://finished-policy.example/theme.css";';
+        const styledText = styled(imported + ".probe{color:red}", "Finished policy refresh");
+        const plain = await finishedBody(plainText);
+        const styledRow = await finishedBody(styledText);
+        expect(styledRow.target.querySelector("style")?.textContent).toBe(RED);
+        parse.mockClear();
+        allowCssImportHost("finished-policy.example");
+        await until(() => styledRow.target.querySelector("style")?.textContent === imported + RED);
+        expect(parse.mock.calls.map((call) => call[0])).toContain(styledText);
+        expect(parse.mock.calls.map((call) => call[0])).not.toContain(plainText);
+        expect(plain.target.textContent?.trim()).toBe(plainText);
+        parse.mockClear();
+        removeCssImportHost("finished-policy.example");
+        await until(() => styledRow.target.querySelector("style")?.textContent === RED);
+        expect(parse.mock.calls.map((call) => call[0])).toContain(styledText);
+        expect(parse.mock.calls.map((call) => call[0])).not.toContain(plainText);
+        expect(plain.target.textContent?.trim()).toBe(plainText);
+    });
+
+    it("misses finished entries after image visibility, custom quotes or language labels change", async () => {
+        const saved = {
+            hide: settings.ui.hideAllImages,
+            quotes: settings.ui.customQuotes,
+            quoteData: settings.ui.customQuotesData,
+            unformat: settings.ui.unformatQuotes,
+            blockquote: settings.ui.blockquoteStyling,
+            cot: language.cot,
+        };
+        try {
+            settings.ui.hideAllImages = false;
+            settings.ui.customQuotes = false;
+            settings.ui.unformatQuotes = true;
+            settings.ui.blockquoteStyling = false;
+            language.cot = "Original thoughts";
+            const source =
+                'Finished settings remount "hello" <img src="https://example.com/finished.png"> <Thoughts>reason</Thoughts>';
+            const first = await finishedBody(source);
+            expect(first.target.querySelector("img")).not.toBeNull();
+            expect(first.target.textContent).toContain("“hello”");
+            expect(first.target.querySelector("summary")?.textContent).toBe("Original thoughts");
+            await first.close();
+            // Change one independent key input at a time, keeping the prepared source unchanged.
+            const markdown = vi.spyOn(MarkdownIt.prototype, "render");
+            settings.ui.hideAllImages = true;
+            const hidden = await finishedBody(source);
+            expect(hidden.target.querySelector('img[src="https://example.com/finished.png"]')).toBeNull();
+            expect(markdown).toHaveBeenCalled();
+            await hidden.close();
+            markdown.mockClear();
+            settings.ui.customQuotes = true;
+            settings.ui.customQuotesData = ["«", "»", "‹", "›"];
+            const quoted = await finishedBody(source);
+            expect(quoted.target.textContent).toContain("«hello»");
+            expect(markdown).toHaveBeenCalled();
+            await quoted.close();
+            markdown.mockClear();
+            language.cot = "Changed thoughts";
+            const localized = await finishedBody(source);
+            expect(localized.target.querySelector("summary")?.textContent).toBe("Changed thoughts");
+            expect(markdown).toHaveBeenCalled();
+        } finally {
+            settings.ui.hideAllImages = saved.hide;
+            settings.ui.customQuotes = saved.quotes;
+            settings.ui.customQuotesData = saved.quoteData;
+            settings.ui.unformatQuotes = saved.unformat;
+            settings.ui.blockquoteStyling = saved.blockquote;
+            language.cot = saved.cot;
+        }
+    });
 });

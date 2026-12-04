@@ -1303,6 +1303,9 @@
 
     type DisplaySource = "display" | "bilingual" | "copy";
     const prePassRuns = { display: 0, bilingual: 0, copy: 0 };
+    // Readiness is committed only with the text it belongs to, never reset while its next pre-pass is pending.
+    let displayCbsReadiness = $state({ display: false, bilingual: true });
+    type DisplayPrePassResult = { text: string; ready: boolean; current: () => boolean };
     let historyAdmission: { scope: string; stamp: string; flight: Promise<void> | null } | undefined;
 
     /** Local offsets address rows; whole-chat coordinates answer index and seeded-pick macros. */
@@ -1344,7 +1347,7 @@
     function displayPrePass(
         text: string,
         source: DisplaySource = "display",
-    ): string | undefined | Promise<string | undefined> {
+    ): DisplayPrePassResult | undefined | Promise<DisplayPrePassResult | undefined> {
         const run = ++prePassRuns[source];
         const plain = isCbsPlainText(text);
         const ref = displayedChat;
@@ -1364,12 +1367,13 @@
             displayedChat?.chaId === ref?.chaId &&
             displayedChat?.chatId === ref?.chatId &&
             (!ref || chatOwnerToken(ref.chaId) === owner);
+        const historyFree = plain || (ref && chatCoordinates(ref)?.partial && isDisplayCbsHistoryFree(text, arg));
         const evaluate = (afterLoad = false) => {
             if (!current()) return undefined;
             const latest = displayParseArg(!plain);
             // A page replacement can remove this row while full hydration is waiting.
             if (afterLoad && ref && id && idx >= 0 && latest.chatID === -1) return undefined;
-            return streamingPrePass.render(
+            const parsed = streamingPrePass.render(
                 text,
                 (part) => risuChatParserForDisplay(part, latest),
                 streaming,
@@ -1383,8 +1387,9 @@
                     source,
                 ]),
             );
+            return { text: parsed, ready: !!historyFree || !ref || !chatCoordinates(ref)?.partial, current };
         };
-        if (plain || !ref || !chatCoordinates(ref)?.partial || isDisplayCbsHistoryFree(text, arg)) return evaluate();
+        if (historyFree || !ref || !chatCoordinates(ref)?.partial) return evaluate();
 
         const scope = JSON.stringify([ref.chaId, ref.chatId, owner]);
         const admissionState = () => {
@@ -1456,12 +1461,14 @@
         if (!stored) {
             ++prePassRuns.bilingual;
             bilingualDisplay = null;
+            displayCbsReadiness.bilingual = true;
             publishDisplaySource();
             return;
         }
-        const apply = (source: string | undefined) => {
-            if (source === undefined) return;
-            bilingualDisplay = { source, options: stored.options };
+        const apply = (result: DisplayPrePassResult | undefined) => {
+            if (!result?.current()) return;
+            bilingualDisplay = { source: result.text, options: stored.options };
+            displayCbsReadiness.bilingual = result.ready;
             publishDisplaySource();
         };
         const result = displayPrePass(stored.source, "bilingual");
@@ -1470,9 +1477,10 @@
     }
 
     function displaya(text: string) {
-        const apply = (result: string | undefined) => {
-            if (result === undefined) return;
-            msgDisplay = result;
+        const apply = (result: DisplayPrePassResult | undefined) => {
+            if (!result?.current()) return;
+            msgDisplay = result.text;
+            displayCbsReadiness.display = result.ready;
             publishDisplaySource();
         };
         const result = displayPrePass(text);
@@ -1955,6 +1963,7 @@
                     {absoluteChatIndex}
                     chatRef={displayedChat}
                     {msgDisplay}
+                    displayCbsReady={displayCbsReadiness.display && displayCbsReadiness.bilingual}
                     {name}
                     {bodyRoot}
                     renderRevision={chatBodyRevision}
@@ -2050,7 +2059,9 @@
                 const copyUserName = getUserName(copyChat);
                 const copyUserIcon = getUserIcon(copyChat);
                 const copyCharacterIcon = (copyChat ? findCharacter(copyChat.chaId) : selectedCharacter())?.image ?? "";
-                const copyText = renderRawStreaming ? await displayPrePass(rawStreamingText, "copy") : msgDisplay;
+                const copyText = renderRawStreaming
+                    ? (await displayPrePass(rawStreamingText, "copy"))?.text
+                    : msgDisplay;
                 if (copyText === undefined) return;
                 if (window.navigator.clipboard.write) {
                     let copyStatus: alertData | null = null;

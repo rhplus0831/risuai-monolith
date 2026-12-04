@@ -1,12 +1,11 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("src/ts/parser/parser.svelte", () => ({
-    ParseMarkdown: vi.fn(async (text: string) => text),
-    trimMarkdown: (html: string) => html,
-    postTranslationParse: async (html: string) => html,
-}));
+import MarkdownIt from "markdown-it";
+import DOMPurify from "dompurify";
+
+vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock());
 vi.mock("src/ts/parser/assetSearch", async (original) => {
     const actual = await original<typeof import("src/ts/parser/assetSearch")>();
     return { ...actual, findAssetPrefix: vi.fn(actual.findAssetPrefix) };
@@ -16,13 +15,18 @@ vi.mock("src/ts/translator/translator", () => ({
     getLLMCache: async () => null,
     translateHTML: async (html: string) => html,
 }));
-vi.mock("src/ts/parser/transformClient", () => ({ captureTransform: () => null }));
+vi.mock("src/ts/parser/transformClient", async (original) => ({
+    ...(await original<typeof import("src/ts/parser/transformClient")>()),
+    captureTransform: vi.fn(() => null),
+    serverProcessScript: vi.fn(async (_char: unknown, data: string) => ({ data, emoChanged: false })),
+}));
 vi.mock("src/ts/process/modules", () => ({ getModuleAssets: vi.fn(() => []), getModules: () => [] }));
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
-vi.mock("src/ts/util", () => ({ sleep: async () => undefined }));
 
 import ChatBody from "./ChatBody.svelte";
+import { captureTransform, serverProcessScript, type CapturedTransform } from "src/ts/parser/transformClient";
+import * as inlays from "src/ts/process/files/inlays";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { isRecordWrapper, resetRecords } from "src/ts/storage/records.svelte";
@@ -39,17 +43,25 @@ const mounted: ReturnType<typeof mount>[] = [];
 const character = () =>
     characterList().find((entry) => entry?.chaId === "c")! as unknown as { additionalAssets: Asset[] };
 
+beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    vi.mocked(captureTransform).mockReturnValue(null);
+});
+
 afterEach(async () => {
     for (const instance of mounted.splice(0)) await unmount(instance);
     modules.assets = [];
     document.body.innerHTML = "";
     resetRecords();
     vi.clearAllMocks();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
 });
 
 async function settle() {
     flushSync();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.advanceTimersByTimeAsync(0);
     flushSync();
 }
 
@@ -122,5 +134,182 @@ describe("ChatBody image asset fallback", () => {
         await settle();
         expect(target.querySelector("img")?.getAttribute("noimage")).toBe("true");
         expect(findAssetPrefix).toHaveBeenCalledTimes(3);
+    });
+});
+
+// Each source is unique: finished rows intentionally live beyond a component or test.
+function finishedRow(msgDisplay: string, overrides: Partial<import("svelte").ComponentProps<typeof ChatBody>> = {}) {
+    const target = document.createElement("div");
+    document.body.append(target);
+    const props = $state({
+        msgDisplay,
+        character: "c",
+        bodyRoot: target,
+        role: "char",
+        translated: false,
+        translating: false,
+        retranslate: false,
+        displayCbsReady: true,
+        ...overrides,
+    });
+    const instance = mount(ChatBody, { target, props });
+    mounted.push(instance);
+    return {
+        target,
+        props,
+        async ready() {
+            await settle();
+            await instance.whenRendered();
+            flushSync();
+        },
+        async close() {
+            mounted.splice(mounted.indexOf(instance), 1);
+            await unmount(instance);
+            target.remove();
+        },
+    };
+}
+
+function captured(): CapturedTransform {
+    return {
+        chatRef: { chaId: "c", chatId: "finished" },
+        context: {
+            characterId: "c",
+            chatId: "finished",
+            presetId: "",
+            modelPresetId: "",
+            personaId: "",
+            selectedPersonaId: "",
+        },
+        pluginContext: undefined,
+        generation: 0,
+        cacheGeneration: 0,
+        noCache: false,
+        locked: false,
+        installVersion: 0,
+        hadUnackedWork: false,
+        mixedDisplay: false,
+    };
+}
+
+function assetCharacter(additionalAssets: Asset[]) {
+    installFlatDatabase({
+        hideAllImages: false,
+        characters: [
+            { chaId: "c", type: "character", name: "C", additionalAssets, emotionImages: [], customscript: [] },
+        ],
+    });
+    selectCharacter("c");
+    vi.mocked(captureTransform).mockImplementation(captured);
+}
+
+describe("ChatBody finished asset renders", () => {
+    it("reuses sanitized finished HTML on remount after both asset passes, the transform and inlays", async () => {
+        assetCharacter([
+            ["before", "/before-one.png", "png"],
+            ["after", "/after.png", "png"],
+        ]);
+        const input = "Finished asset reuse {{raw::before}}";
+        const transformed =
+            '**Finished asset reuse** {{img::after}} {{inlay::finished-reuse}} <img src="/safe.png" onerror="bad()">';
+        vi.mocked(serverProcessScript).mockResolvedValue({ data: transformed, emoChanged: false });
+        const media = vi.spyOn(inlays, "getInlayMedia").mockResolvedValue({ type: "image", asset: "/inlay.png" });
+        const markdown = vi.spyOn(MarkdownIt.prototype, "render");
+        const sanitize = vi.spyOn(DOMPurify, "sanitize");
+        const first = finishedRow(input);
+        await first.ready();
+        expect(first.target.querySelector("strong")?.textContent).toBe("Finished asset reuse");
+        expect([...first.target.querySelectorAll("img")].map((img) => img.getAttribute("src"))).toEqual([
+            "/after.png",
+            "/inlay.png",
+            "/safe.png",
+        ]);
+        expect(first.target.querySelector("[onerror]")).toBeNull();
+        expect(markdown).toHaveBeenCalled();
+        expect(sanitize).toHaveBeenCalled();
+        const html = first.target.innerHTML;
+        await first.close();
+        // This changes the first pass, but the transform still returns exactly the same text.
+        character().additionalAssets = [
+            ["before", "/before-two.png", "png"],
+            ["after", "/after.png", "png"],
+        ];
+        markdown.mockClear();
+        sanitize.mockClear();
+        media.mockClear();
+        vi.mocked(serverProcessScript).mockClear();
+        const second = finishedRow(input);
+        await second.ready();
+        expect(second.target.innerHTML).toBe(html);
+        expect(vi.mocked(serverProcessScript).mock.calls.map((call) => call[1])).toEqual([
+            "Finished asset reuse /before-two.png",
+        ]);
+        expect(media).toHaveBeenCalledExactlyOnceWith("finished-reuse");
+        expect(markdown).not.toHaveBeenCalled();
+        expect(sanitize).not.toHaveBeenCalled();
+    });
+
+    it("renders a changed character asset on remount under unchanged transform text", async () => {
+        assetCharacter([["portrait", "/portrait-old.png", "png"]]);
+        vi.mocked(serverProcessScript).mockResolvedValue({
+            data: "**Changed finished asset** {{img::portrait}}",
+            emoChanged: false,
+        });
+        const markdown = vi.spyOn(MarkdownIt.prototype, "render");
+        const first = finishedRow("Changed asset source");
+        await first.ready();
+        expect(first.target.querySelector("img")?.getAttribute("src")).toBe("/portrait-old.png");
+        await first.close();
+        character().additionalAssets = [["portrait", "/portrait-new.png", "png"]];
+        markdown.mockClear();
+        const second = finishedRow("Changed asset source");
+        await second.ready();
+        expect(second.target.querySelector("strong")?.textContent).toBe("Changed finished asset");
+        expect(second.target.querySelector("img")?.getAttribute("src")).toBe("/portrait-new.png");
+        expect(markdown).toHaveBeenCalled();
+    });
+
+    it("formats revocable blob media again on every remount", async () => {
+        assetCharacter([]);
+        const text = '**Finished blob bypass** <img src="blob:finished-media">';
+        vi.mocked(serverProcessScript).mockResolvedValue({ data: text, emoChanged: false });
+        const markdown = vi.spyOn(MarkdownIt.prototype, "render");
+        const sanitize = vi.spyOn(DOMPurify, "sanitize");
+        const first = finishedRow(text);
+        await first.ready();
+        expect(first.target.querySelector("img")?.getAttribute("src")).toBe("blob:finished-media");
+        await first.close();
+        markdown.mockClear();
+        sanitize.mockClear();
+        const second = finishedRow(text);
+        await second.ready();
+        expect(second.target.querySelector("img")?.getAttribute("src")).toBe("blob:finished-media");
+        expect(markdown).toHaveBeenCalled();
+        expect(sanitize).toHaveBeenCalled();
+    });
+
+    it("bypasses a warm finished entry for unready, streaming and Re-render captures and keeps held rows pending", async () => {
+        assetCharacter([]);
+        const text = "**Finished eligibility guards**";
+        vi.mocked(serverProcessScript).mockResolvedValue({ data: text, emoChanged: false });
+        const markdown = vi.spyOn(MarkdownIt.prototype, "render");
+        const first = finishedRow(text);
+        await first.ready();
+        expect(first.target.querySelector("strong")?.textContent).toBe("Finished eligibility guards");
+        await first.close();
+        for (const mode of ["unready", "streaming", "noCache"] as const) {
+            vi.mocked(captureTransform).mockImplementation(() => ({ ...captured(), noCache: mode === "noCache" }));
+            markdown.mockClear();
+            const row = finishedRow(text, { displayCbsReady: mode !== "unready", streaming: mode === "streaming" });
+            await row.ready();
+            expect(row.target.querySelector("strong")?.textContent).toBe("Finished eligibility guards");
+            expect(markdown, mode).toHaveBeenCalled();
+            await row.close();
+        }
+        markdown.mockClear();
+        const held = finishedRow(text, { held: true });
+        await held.ready();
+        expect(held.target.textContent).not.toContain("Finished eligibility guards");
+        expect(markdown).not.toHaveBeenCalled();
     });
 });

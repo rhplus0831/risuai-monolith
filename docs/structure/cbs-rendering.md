@@ -107,9 +107,10 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
    the `ParseMarkdown` contract for asset and Markdown stages,
    [Rendered translation](translation.md#rendered-translation) for translation branches, and the `ChatBody` contract and
    `src/ts/parser/renderErrors.ts` for retryable reads.
-3. `ChatBody`'s `shownBody` sanitizes the result (`pruneEmptyBilingualPairs(trimMarkdown(...))`). Under the chat screen
-   (`DefaultChatScreen` provides a `ChatStyleRegistry`), a body that holds a `<style>` or `<risu-style>` goes through
-   `trimMarkdownSharingStyles` instead: [Shared styles](#shared-styles).
+3. `ChatBody`'s `shownBody` sanitizes the result (`trimMarkdown`, then bilingual pruning), or
+   `trimMarkdownSharingStyles` for a body with a `<style>` or `<risu-style>` under a `ChatStyleRegistry`
+   ([Shared styles](#shared-styles)). Eligible rows reuse it on remount from `finishedRows` (the `ChatBody` header),
+   gated by `Chat.svelte`'s `displayCbsReady`.
 
 - On a windowed chat `matcherArg.chatID` stays the held offset; the client adds `absoluteChatIndex` and `totalMessages`
   (`chatCoordinates`) and loads the chat (`ensureFullChatLoaded`) before a `displayPrePass` or `ParseMarkdown` style
@@ -117,9 +118,8 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 - While a row streams, `displayPrePass` evaluates only the text after its stable prefix through `StreamingPrePass`,
   keyed by message id, index and name. `markParsing` reuses settled block HTML through `StreamingRenderCache` on the
   `notrim` path when no stored display or bilingual pairing applies and there is no transform or a locked one, since an
-  unlocked display script may rewrite earlier blocks. Its context holds the assets, `renderRevision`, the CSS import
-  policy version and the image and quote settings; a change resets it. Text that `stableStreamingPrefix` rejects takes
-  the full path.
+  unlocked display script may rewrite earlier blocks. Changed `streamContext` inputs reset it. Text that
+  `stableStreamingPrefix` rejects takes the full path.
 
 ### Display transform
 
@@ -179,8 +179,8 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
 - `scopeCss` removes denied and unapproved `@import` nodes, including inside grouping rules. Built-in font hosts and
   selected Korean font paths on jsDelivr remain allowed. Other HTTPS hosts require approval through the chat banner or
   Display → Theme → Custom CSS. `ui.allowedCssImportHosts` stores exact host grants; Ignore only hides the prompt for
-  the session. Removing a grant blocks it again. `ChatBody` observes the policy version when preparing both pending and
-  settled HTML, updating inline and shared sheets without reloading or remounting rows.
+  the session. Removing a grant blocks it again. A policy change re-prepares only rows whose render saw a style or
+  `@import`.
 - Retained layer sheets keep the first declaration order of layers. The shared-sheet position still matters for
   conflicts the layer step leaves tied. `scopeCss` sends unsupported `@scope` syntax to the CSS error fallback.
 - The registry's hidden container sits at the end of `.default-chat-screen`, after the rows, greeting, `BackgroundDom`,
@@ -219,8 +219,8 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
   label), `scopedEvaluators` and the `syncAssetsCache` maps. Controller loss in `src/ts/bootstrap.ts` clears
   `fileSrcCache` through `invalidateFileSrcCache`. `blob:` sources skip `fileSrcCache`: the fallback cache that owns
   them can revoke them. The tab caches inlay URLs in `mediaObjectUrls` in `src/ts/process/files/inlays.ts`.
-- `decodeStyleContent` remembers style text with no `{{`, `{#` or `<user>`/`<char>`/`<bot>` in `literalStyleSources` and
-  skips CBS for it; other style text is evaluated on every render.
+- `decodeStyleContent` skips CBS for `isCbsPlainText` style text, cached in `literalStyleSources`; other style text is
+  evaluated on every render.
 - Scoped CSS entries include blocked host metadata, replayed on cache hits. A changed normalized `allowedCssImportHosts`
   snapshot clears the cache and advances `cssImportPolicyVersion`, including synchronized settings changes. Session
   prompts deduplicate by host and retain at most 20 entries; saved grants cap at 100.
@@ -425,6 +425,8 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
   branches of a `call::` fan-out, while the call stack limit bounds nesting. A budget error terminates server jobs that
   hit it. Decision: the limits are policy (`server/src/jobs/cbsHost.ts`); the `call::` trade-off is pinned in
   `server/src/tests/cbsCallDepth.test.ts`.
+- `blob:` or style-CBS rows bypass `finishedRows`, keeping media and dynamic CSS fresh. Decision: Runtime Seam & Cache
+  Remediation Q5 (owner, 2026-12-03).
 - On a chat switch, already-dispatched chunks can finish before row unmount cancels their last subscribers. See the
   permit rules in `transformClient.ts`. Decision: Found Issues Decisions (owner, 2026-11-08),
   [measurement](../reports/measurements/client/render-work-budget-2026-11-05.md#acceptance-after-slices-14).

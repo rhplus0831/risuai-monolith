@@ -699,11 +699,16 @@ describe("ChatBody render lifetime", () => {
         );
         vi.mocked(translateHTML).mockResolvedValue("<style>@import</style><p>Translated body</p>");
 
+        // Pretranslation drops the unapproved import, so only a row whose source holds it restarts on a grant.
         await vi.mocked(ParseMarkdown).withImplementation(
-            async (text, _char, mode) =>
-                mode === "pretranslate" && approved ? `<style>@import</style><p>${text}</p>` : `<p>${text}</p>`,
+            async (_text, _char, mode) =>
+                mode === "pretranslate" && approved ? `<style>@import</style><p>Old text</p>` : `<p>Old text</p>`,
             async () => {
-                const props = $state({ ...bodyProps(), autoTranslate: true });
+                const props = $state({
+                    ...bodyProps(),
+                    msgDisplay: '<style>@import url("https://probe.example/a.css");</style>Old text',
+                    autoTranslate: true,
+                });
                 const { instance, target } = mountBody(props);
                 await vi.runAllTimersAsync();
                 flushSync();

@@ -2,6 +2,69 @@
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { getModuleAssets } from "src/ts/process/modules";
     import { findAssetPrefix } from "src/ts/parser/assetSearch";
+    import { Sha256 } from "@aws-crypto/sha256-js";
+    import type { MarkdownRenderMetadata } from "src/ts/parser/parser.svelte";
+    import type { ChatStyle as FinishedStyle } from "src/ts/parser/chatStyles";
+
+    type FinishedBody = { html: string; styles: readonly FinishedStyle[] };
+    type FinishedEntry = FinishedBody & {
+        hasStyles: boolean;
+        blockedImports: { host: string; url: string }[];
+        bytes: number;
+    };
+    /**
+     * Tab-lifetime finished-render LRU, separate from the transform-text cache: at most 256 entries / 8 MiB
+     * of UTF-8 key + serialized value. Kinds: inline, unpruned pretranslation output and finished bodies.
+     * Entries hold sanitized HTML, ChatStyle descriptors (never registry handles), hasStyles and blocked imports.
+     * Keys include format version, stage/parse mode, display mode, SHA-256 of prepared post-asset text and
+     * exact translated text when present, hideAllImages, customQuotes/customQuotesData, unformatQuotes,
+     * blockquoteStyling, returnCSSError, language.error/cot/toolCalled, inline/shared style mode and
+     * cssImportPolicyVersion (a policy-independent sentinel only for certified style-free output).
+     * Inputs are snapshotted before awaits. Admission requires a current run with unchanged options/policy,
+     * displayCbsReady (both display/bilingual pre-passes on complete history or proven history-free, committed
+     * only with their matching text), no streaming/hold and no noCache capture.
+     * No blob: at any stage: prepared/translated text, decoded styles, final HTML or descriptor CSS/attributes.
+     * Well-formed styles are required; actual sanitized style nodes, including template contents, must pass
+     * isCbsPlainText before CBS restoration, with risu-style bodies hex-decoded. KaTeX/highlight failures
+     * are not admitted. A provisional candidate displays immediately and is admitted only after confirmation
+     * without replacement or mixing and another eligibility/currentness check; replaced/mixed results never enter.
+     * Hits skip Markdown, postTranslationParse, DOMPurify, style restoration and style-history admission:
+     * certified entries contain no style CBS requiring that admission. Blocked imports are replayed, and
+     * ChatRowStyles reacquires descriptors by value in the current screen's registry.
+     * Transform, asset and inlay passes still run before lookup; translation still runs, as do checkImg
+     * and media recovery on fresh DOM. Policy changes restart only rows whose render saw styles or @import
+     * at any stage, including styles/imports later removed during pretranslation.
+     */
+    const finishedRows = new Map<string, FinishedEntry>();
+    let finishedRowBytes = 0;
+    const finishedEncoder = new TextEncoder();
+    const styleContent = /<\/?(?:risu-)?style|@import\b/i;
+    function digestText(text: string) {
+        const hash = new Sha256();
+        hash.update(text);
+        return Array.from(hash.digestSync(), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
+    function rememberFinished(key: string, body: FinishedBody, metadata: MarkdownRenderMetadata) {
+        const value = {
+            ...body,
+            hasStyles: metadata.hasStyles,
+            blockedImports: metadata.blockedImports.map((item) => ({ ...item })),
+        };
+        const bytes = finishedEncoder.encode(key + JSON.stringify(value)).byteLength;
+        if (bytes > 8 * 1024 * 1024) return;
+        const previous = finishedRows.get(key);
+        if (previous) {
+            finishedRowBytes -= previous.bytes;
+            finishedRows.delete(key);
+        }
+        while (finishedRows.size >= 256 || finishedRowBytes + bytes > 8 * 1024 * 1024) {
+            const oldest = finishedRows.keys().next().value!;
+            finishedRowBytes -= finishedRows.get(oldest)!.bytes;
+            finishedRows.delete(oldest);
+        }
+        finishedRows.set(key, { ...value, bytes });
+        finishedRowBytes += bytes;
+    }
 
     // This boundary preserves the value on disabled-module edits; every row shares the copies.
     const moduleAssets = $derived(getModuleAssets());
@@ -18,9 +81,10 @@
 </script>
 
 <script lang="ts">
+    import { language } from "src/lang";
     import { StreamingRenderCache } from "src/ts/parser/streamingRender";
-    import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
-    import { onDestroy, tick } from "svelte";
+    import { cssImportTrust, currentCssImportHosts, recordBlockedCssImport } from "src/ts/parser/cssImportTrust.svelte";
+    import { onDestroy, tick, untrack } from "svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import isEqual from "lodash/isEqual";
     import { sleepAbortable } from "src/ts/util";
@@ -57,9 +121,8 @@
      * goes in through `{@html}`. While a render is pending the body shows `lastParsed`: the last finished render,
      * or the loading markup a translation sets with `showTranslationLoading`.
      * `prepareShownBody` reuses the last prepared body while pending only for the same source and
-     * `hideAllImages` and the CSS import policy version; `:then` always prepares again and refreshes it,
-     * so CBS variables read inside a pending
-     * body update on the next run.
+     * `hideAllImages` and the CSS import policy version. Finished static bodies also reuse sanitized HTML
+     * and style descriptors across remounts; live style CBS still prepares in the template on every run.
      *
      * Each render run owns an `AbortController` (`parseController`), aborted when the next run starts in
      * `markParsingResult`, when raw streaming starts, or on destroy. Its signal goes to `ParseMarkdown` and
@@ -94,6 +157,8 @@
         translating: boolean;
         retranslate: boolean;
         renderRevision?: number;
+        /** Both displayed CBS sources are proven or evaluated against complete history. */
+        displayCbsReady?: boolean;
         /** Reports a completed render whose server display transform may have mixed chat states. */
         onMixedRender?: (capture: CapturedTransform) => void;
         bodyRoot?: HTMLElement | null;
@@ -142,6 +207,7 @@
         translating = $bindable(false),
         retranslate = $bindable(false),
         renderRevision = 0,
+        displayCbsReady = false,
         onMixedRender,
         bodyRoot,
         streaming = false,
@@ -216,13 +282,37 @@
         wasRawStreaming = rawStreaming;
     });
 
+    let renderHasStyles = $state(false);
+    const policyRelevant = $derived(
+        renderHasStyles || styleContent.test(msgDisplay ?? "") || styleContent.test(bilingual?.source ?? ""),
+    );
+    function renderOptions() {
+        return JSON.stringify([
+            settings.ui.hideAllImages,
+            settings.ui.customQuotes,
+            settings.ui.customQuotesData,
+            settings.ui.unformatQuotes,
+            settings.ui.blockquoteStyling,
+            settings.ui.returnCSSError,
+            language.error,
+            language.cot,
+            language.toolCalled,
+            !!chatStyles,
+        ]);
+    }
+    let finishedShown:
+        | { run: number; source: string; body: FinishedBody; options: string; policy: number; hasStyles: boolean }
+        | undefined;
+    let finishedCandidate:
+        | { run: number; source: string; metadata: MarkdownRenderMetadata; publish: (body: FinishedBody) => void }
+        | undefined;
     const streamCache = new StreamingRenderCache();
     const streamContext = $derived({
         character,
         moduleAssets,
         imageAssets,
         renderRevision,
-        policy: cssImportTrust.cssImportPolicyVersion,
+        policy: policyRelevant ? cssImportTrust.cssImportPolicyVersion : -1,
         hideImages: settings.ui.hideAllImages,
         quotes: settings.ui.customQuotes,
         quoteData: JSON.stringify(settings.ui.customQuotesData),
@@ -249,6 +339,7 @@
             stored: boolean;
             shownStored: boolean;
             pairing: { source: string; options: BilingualInterleaveOptions } | null;
+            metadata: MarkdownRenderMetadata;
         },
         display = { finished: false, mixed: false, reported: false, replaced: false },
         signal?: AbortSignal,
@@ -260,6 +351,43 @@
         const stored = retryStored ? retryStored.stored : storedPath;
         const shownStored = retryStored ? retryStored.shownStored : storedTranslationShown;
         const pairing = retryStored ? retryStored.pairing : bilingual;
+        // Snapshot reactive inputs before translation or preparation can await.
+        const optionsKey = renderOptions();
+        const ready = displayCbsReady;
+        const canReuse = ready && !streaming && !held;
+        const displayMode = stored
+            ? shownStored
+                ? pairing
+                    ? "bilingual"
+                    : "stored"
+                : "original"
+            : retranslate || translated
+              ? settings.memoryTranslateMedia.translatorType === "llm" &&
+                settings.memoryTranslateMedia.translateBeforeHTMLFormatting
+                  ? "translated-raw"
+                  : settings.memoryTranslateMedia.legacyTranslation
+                    ? "legacy"
+                    : "translated-html"
+              : "original";
+        const capturedPolicy = untrack(() => cssImportTrust.cssImportPolicyVersion);
+        const metadata: MarkdownRenderMetadata = retryStored?.metadata ?? {
+            reusable: true,
+            hasStyles: false,
+            blockedImports: [],
+        };
+        let reportedStyles = false;
+        const observe = (text: string) => {
+            metadata.hasStyles ||= styleContent.test(text ?? "");
+            if (/blob:/i.test(text ?? "")) metadata.reusable = false;
+            if (metadata.hasStyles && !reportedStyles) {
+                reportedStyles = true;
+                queueMicrotask(() => {
+                    if (!destroyed && run === parseRun) renderHasStyles = true;
+                });
+            }
+        };
+        observe(data);
+        let preparedDigest = "";
         // The server transform's context, captured once for every stage and retry of this render (null
         // when the server path does not apply).
         const transform =
@@ -295,11 +423,32 @@
                 onMixedRender?.(transform);
             }
         };
+        let provisionalCandidate: { key: string; body: FinishedBody; metadata: MarkdownRenderMetadata } | undefined;
         const enableProvisional = () => {
             if (!transform) return;
             transform.onProvisional = ({ replaced, mixed, outcome }) => {
-                if (destroyed || run !== parseRun || display.replaced) return;
+                if (destroyed || run !== parseRun || display.replaced) {
+                    provisionalCandidate = undefined;
+                    return;
+                }
                 display.mixed ||= mixed;
+                if (provisionalCandidate) {
+                    if (
+                        replaced ||
+                        display.mixed ||
+                        transform.mixedDisplay ||
+                        !canReuse ||
+                        !metadata.reusable ||
+                        transform.noCache ||
+                        !current()
+                    ) {
+                        provisionalCandidate = undefined;
+                    } else if (!transform.pendingProvisional) {
+                        const candidate = provisionalCandidate;
+                        provisionalCandidate = undefined;
+                        rememberFinished(candidate.key, candidate.body, candidate.metadata);
+                    }
+                }
                 if (replaced) {
                     display.replaced = true;
                     pendingTransformOutcome = outcome ? { run, outcome } : undefined;
@@ -309,10 +458,105 @@
                 }
             };
         };
+        const current = () =>
+            untrack(() => {
+                if (metadata.hasStyles) currentCssImportHosts();
+                return (
+                    !destroyed &&
+                    run === parseRun &&
+                    !signal?.aborted &&
+                    ready === displayCbsReady &&
+                    (!canReuse || (!streaming && !held)) &&
+                    optionsKey === renderOptions() &&
+                    (!metadata.hasStyles || capturedPolicy === cssImportTrust.cssImportPolicyVersion)
+                );
+            });
+        const reuse = async (
+            stage: string,
+            translation: string | undefined,
+            work: () => Promise<{ source: string; body?: FinishedBody }>,
+        ): Promise<string> => {
+            if (translation !== undefined) observe(translation);
+            const base = JSON.stringify([
+                1,
+                stage,
+                displayMode,
+                preparedDigest,
+                translation === undefined ? null : digestText(translation),
+                optionsKey,
+            ]);
+            const key = (policy: number | string) => `${base}:${policy}`;
+            if (canReuse && metadata.reusable && !transform?.noCache && current()) {
+                // A style-free certificate is independent of policy. Styled hits synchronize settings first.
+                for (const policy of ["plain", capturedPolicy]) {
+                    const cached = finishedRows.get(key(policy));
+                    if (!cached || (policy === "plain" && metadata.hasStyles)) continue;
+                    if (cached.hasStyles) {
+                        metadata.hasStyles = true;
+                        if (!current()) break;
+                    }
+                    finishedRows.delete(key(policy));
+                    finishedRows.set(key(policy), cached);
+                    metadata.blockedImports.push(...cached.blockedImports);
+                    for (const { host, url } of cached.blockedImports) recordBlockedCssImport(host, url);
+                    if (stage !== "pretranslate")
+                        finishedShown = {
+                            run,
+                            source: cached.html,
+                            body: cached,
+                            options: optionsKey,
+                            policy: capturedPolicy,
+                            hasStyles: metadata.hasStyles,
+                        };
+                    return cached.html;
+                }
+            }
+            const result = await work();
+            const publish = (body: FinishedBody) => {
+                observe(body.html);
+                if (/blob:/i.test(JSON.stringify(body.styles))) metadata.reusable = false;
+                if (current() && canReuse && metadata.reusable && !transform?.noCache) {
+                    if (stage !== "pretranslate")
+                        finishedShown = {
+                            run,
+                            source: result.source,
+                            body,
+                            options: optionsKey,
+                            policy: capturedPolicy,
+                            hasStyles: metadata.hasStyles,
+                        };
+                    if (!transform?.mixedDisplay && !display.mixed && !display.replaced) {
+                        const entryKey = key(metadata.hasStyles ? capturedPolicy : "plain");
+                        if (transform?.pendingProvisional) {
+                            // Display immediately; only cache admission waits for a clean confirmation.
+                            provisionalCandidate = {
+                                key: entryKey,
+                                body,
+                                metadata: {
+                                    ...metadata,
+                                    blockedImports: metadata.blockedImports.map((item) => ({ ...item })),
+                                },
+                            };
+                        } else rememberFinished(entryKey, body, metadata);
+                    }
+                }
+            };
+            if (result.body) publish(result.body);
+            else if (canReuse && metadata.reusable && !transform?.noCache && current())
+                // Sanitize once in the template, preserving live style CBS's synchronous dependencies.
+                finishedCandidate = { run, source: result.source, metadata, publish };
+            return result.source;
+        };
         const preservePendingContent = lastRenderedRevision !== null && requestedRevision !== lastRenderedRevision;
         let lastParsedQueue = "";
         let mode = "notrim" as const;
-        const parse = async (text: string, parseMode: "notrim" | "pretranslate" = mode) => {
+        const parse = async (
+            text: string,
+            parseMode: "notrim" | "pretranslate" = mode,
+            purpose: "body" | "translation" = "body",
+            translation?: string,
+        ) => {
+            observe(text);
             signal?.throwIfAborted();
             // Locked streaming bypasses display scripts canonically. Unlocked scripted renders
             // cannot be split, since their rules may rewrite earlier blocks.
@@ -330,14 +574,17 @@
                             getCbsCondition(),
                             transform,
                             signal,
-                            { rejectFailedAssetReads: true },
+                            { rejectFailedAssetReads: true, metadata },
                         );
                         signal?.throwIfAborted();
-                        return shownBody(marked).html;
+                        const body = shownBody(marked, metadata);
+                        observe(body.html);
+                        return body.html;
                     },
                     signal,
                 );
                 if (html !== null) {
+                    observe(html);
                     if (!destroyed && run === parseRun)
                         streamBody = { source: html, context, body: { html, styles: NO_STYLES } };
                     return html;
@@ -346,6 +593,22 @@
             streamBody = undefined;
             const result = await ParseMarkdown(text, charArg, parseMode, chatID, getCbsCondition(), transform, signal, {
                 rejectFailedAssetReads: true,
+                metadata,
+                prepared: async (prepared, format) => {
+                    observe(prepared.text);
+                    preparedDigest = digestText(prepared.text);
+                    // Legacy translators consume the untrimmed Markdown output.
+                    if (purpose === "translation" && parseMode === "notrim") return format();
+                    if (!canReuse) return format();
+                    const stage = parseMode === "pretranslate" ? "pretranslate" : "body:notrim";
+                    return reuse(stage, translation, async () => {
+                        const source = await format();
+                        return {
+                            source,
+                            body: parseMode === "pretranslate" ? { html: source, styles: NO_STYLES } : undefined,
+                        };
+                    });
+                },
             });
             signal?.throwIfAborted();
             return result;
@@ -366,6 +629,7 @@
                     cacheOnly,
                 );
                 signal?.throwIfAborted();
+                observe(result);
                 return result;
             } finally {
                 if (translatingRun === run) {
@@ -448,7 +712,7 @@
                             if (cachedOnly) {
                                 translationSource = translateBeforeFormatting
                                     ? data
-                                    : await parse(data, legacyTranslation ? mode : "pretranslate");
+                                    : await parse(data, legacyTranslation ? mode : "pretranslate", "translation");
                                 probeKey = llmTranslationCacheKey(translationSource);
                                 if (restartAuto || policyChanged || probeKey !== lastCacheProbe?.key) {
                                     const cache = await getLLMCache(translationSource);
@@ -507,22 +771,34 @@
                 if (translateBeforeFormatting) {
                     await sleepAbortable(100, signal);
                     const translatedText = await translate(data, cacheOnly);
-                    const marked = await parse(translatedText);
+                    const marked = await parse(translatedText, mode, "body", translatedText);
                     lastParsedQueue = marked;
                     lastCharArg = charArg;
                     transResult = marked;
                 } else if (!legacyTranslation) {
-                    const marked = translationSource ?? (await parse(data, "pretranslate"));
+                    const marked = translationSource ?? (await parse(data, "pretranslate", "translation"));
                     const translatedText = await translate(marked, cacheOnly);
                     signal?.throwIfAborted();
-                    const translated = await postTranslationParse(translatedText, signal);
+                    observe(translatedText);
+                    const translated = canReuse
+                        ? await reuse("body:posttranslation", translatedText, async () => {
+                              const source = await postTranslationParse(translatedText, signal, metadata);
+                              return { source };
+                          })
+                        : await postTranslationParse(translatedText, signal, metadata);
                     signal?.throwIfAborted();
                     lastParsedQueue = translated;
                     lastCharArg = charArg;
                     transResult = translated;
                 } else {
-                    const marked = translationSource ?? (await parse(data));
-                    const translated = await translate(marked, cacheOnly);
+                    const marked = translationSource ?? (await parse(data, mode, "translation"));
+                    const translatedText = await translate(marked, cacheOnly);
+                    observe(translatedText);
+                    const translated = canReuse
+                        ? await reuse("body:legacy", translatedText, async () => ({
+                              source: translatedText,
+                          }))
+                        : translatedText;
                     lastParsedQueue = translated;
                     lastCharArg = charArg;
                     transResult = translated;
@@ -555,7 +831,7 @@
                         policyVersion,
                         (tries ?? 0) + 1,
                         transform,
-                        { stored, shownStored, pairing },
+                        { stored, shownStored, pairing, metadata },
                         display,
                         signal,
                     );
@@ -576,6 +852,10 @@
         } finally {
             // Keep the final source for the next pending render's prepared body.
             if (!destroyed && run === parseRun) {
+                // Union includes sheets removed by pretranslation, so grants restart from the original source.
+                queueMicrotask(() => {
+                    if (!destroyed && run === parseRun) renderHasStyles = metadata.hasStyles;
+                });
                 lastParsed = lastParsedQueue;
                 lastRenderedRevision = requestedRevision;
                 // Retries share the capture; only their outer call reports the completed render.
@@ -661,12 +941,20 @@
     const NO_STYLES: readonly ChatStyle[] = [];
     const styleTag = /<(?:risu-)?style/i;
 
-    function shownBody(source: string): { html: string; styles: readonly ChatStyle[] } {
+    function shownBody(
+        source: string,
+        metadata?: MarkdownRenderMetadata,
+    ): { html: string; styles: readonly ChatStyle[] } {
         if (!chatStyles || !source || !styleTag.test(source)) {
-            return { html: pruneEmptyBilingualPairs(trimMarkdown(source)), styles: NO_STYLES };
+            return {
+                html: pruneEmptyBilingualPairs(metadata ? trimMarkdown(source, metadata) : trimMarkdown(source)),
+                styles: NO_STYLES,
+            };
         }
         // Pruned before the styles are taken out: a pair side holding only a style is kept, as before.
-        return trimMarkdownSharingStyles(source, pruneEmptyBilingualPairsIn);
+        return metadata
+            ? trimMarkdownSharingStyles(source, pruneEmptyBilingualPairsIn, metadata)
+            : trimMarkdownSharingStyles(source, pruneEmptyBilingualPairsIn);
     }
 
     let shownMemo:
@@ -681,7 +969,27 @@
     function prepareShownBody(source: string, pending = false) {
         if (streaming && streamBody?.source === source && streamBody.context === streamContext) return streamBody.body;
         const hideImages = settings.ui.hideAllImages;
-        const policyVersion = cssImportTrust.cssImportPolicyVersion;
+        const policyVersion = policyRelevant || styleContent.test(source) ? cssImportTrust.cssImportPolicyVersion : -1;
+        if (finishedShown?.source === source) {
+            const saved = finishedShown;
+            if (
+                (pending || saved.run === parseRun) &&
+                saved.options === renderOptions() &&
+                (!saved.hasStyles || saved.policy === policyVersion)
+            )
+                return saved.body;
+            // Rehydrate only to re-sanitize a pending shared body when policy or image settings change.
+            if (source === saved.body.html && saved.body.styles.length) {
+                const template = document.createElement("template");
+                template.innerHTML = source;
+                let slot = 0;
+                for (const style of template.content.querySelectorAll("style")) {
+                    if (style.textContent === "/**/" && slot < saved.body.styles.length)
+                        style.textContent = saved.body.styles[slot++].css;
+                }
+                source = template.innerHTML;
+            }
+        }
         if (
             pending &&
             shownMemo?.source === source &&
@@ -690,7 +998,15 @@
         ) {
             return shownMemo.body;
         }
-        const body = shownBody(source);
+        const candidate =
+            !pending && finishedCandidate?.run === parseRun && finishedCandidate.source === source
+                ? finishedCandidate
+                : undefined;
+        const body = shownBody(source, candidate?.metadata);
+        if (candidate) {
+            candidate.publish(body);
+            finishedCandidate = undefined;
+        }
         shownMemo = { source, hideImages, policyVersion, body };
         return body;
     }
@@ -702,7 +1018,8 @@
         confirmedRevision;
         rawStreamingRevision;
         // Pretranslation can filter imports, so a policy change restarts parsing from msgDisplay.
-        const policyVersion = cssImportTrust.cssImportPolicyVersion;
+        const policyVersion = policyRelevant ? cssImportTrust.cssImportPolicyVersion : -1;
+        displayCbsReady;
         parseController?.abort();
         if (held) {
             parseController = undefined;

@@ -3,6 +3,7 @@ import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { flushSync, mount, unmount, type ComponentProps } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import MarkdownIt from "markdown-it";
 import type { StreamingDisplayOptimizationMode } from "../../../shared/database.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 
@@ -544,4 +545,46 @@ it("retries a refused history load when the held window changes without a new te
     expect(target.querySelector(".chattext")?.textContent?.trim()).toBe("Older user.");
     expect(fixture.fullReads()).toBe(2);
     expect(chatStore.chatWindow(ref)).toBeUndefined();
+});
+
+it("reuses finished display HTML only after a history-dependent pre-pass becomes ready", async () => {
+    const source = "Finished history readiness {{previouschatlog::0}}";
+    const fixture = await windowedRow(source);
+    chatStore.setMessageText(ref, "held-user", "Held user.");
+    const markdown = vi.spyOn(MarkdownIt.prototype, "render");
+    const body = () => target.querySelector(".chattext")?.textContent?.trim();
+    const formatted = (text: string) => markdown.mock.calls.some(([input]) => input.includes(text));
+    async function remount() {
+        await unmount(instance);
+        rowMounted = false;
+        markdown.mockClear();
+        await render("off", { message: source, idx: 1 });
+        await finishDisplay();
+    }
+
+    await render("off", { message: source, idx: 1 });
+    await finishDisplay();
+    expect(body()).toBe("Finished history readiness Held user.");
+    expect(chatStore.chatWindow(ref)?.hasOlder).toBe(true);
+    await remount();
+    expect(body()).toBe("Finished history readiness Held user.");
+    expect(formatted("Finished history readiness Held user.")).toBe(true);
+
+    const pending = chatStore.takeChatWork(new Set());
+    chatStore.ackChatWork(
+        pending,
+        pending.groups.map((group) => ({
+            characterId: group.characterId,
+            id: group.chatId,
+            revision: "00000000-0000-0000-0000-000000000000:1:2",
+        })),
+        [],
+    );
+    await finishDisplay();
+    expect(body()).toBe("Finished history readiness Older user.");
+    expect(chatStore.chatWindow(ref)).toBeUndefined();
+    expect(fixture.fullReads()).toBeGreaterThan(0);
+    await remount();
+    expect(body()).toBe("Finished history readiness Older user.");
+    expect(formatted("Finished history readiness Older user.")).toBe(false);
 });

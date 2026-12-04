@@ -27,7 +27,7 @@
 // 'absent', not zero. Optimized css-tools' parse is matched only in its own dependency module,
 // resolving a minified local function name from that module's explicit named export when needed;
 // unidentifiable dependency functions stay absent, with candidate names recorded. Coverage adds
-// overhead. Only open, switch, and switch-mounted enable the Profiler domain. Open reports work
+// overhead. Open, return, switch, and switch-mounted enable the Profiler domain. Open reports work
 // counts without mount timings or a trace. Profile uses its own fresh chat/context without coverage
 // or the Profiler domain: its timings and trace cover the open-button click through settling.
 // Long tasks are outer renderer-main RunTask events >=50 ms; frame gaps use DrawFrame
@@ -64,7 +64,10 @@
 // PNG signature, IHDR, dimensions and IEND are checked. Files are inspected in Playwright's temporary download
 // storage, not retained. Trace gzip files and the default trace directory ARE retained.
 //
-// Env: ROWS=30,150,600; SCENARIOS=open,profile,switch,switch-mounted,screenshot;
+// Return warms A completely, selects home and verifies every row unmounted, then measures only reopening A.
+// Its parser entry counters split nonempty message work from greeting, background/other and empty trims.
+// Run the bounded-cache probe with ROWS=100 SCENARIOS=return; larger sets also expose LRU eviction.
+// Env: ROWS=30,150,600; SCENARIOS=open,profile,switch,switch-mounted,return,screenshot;
 // SWITCH_DELAY_MS=100 (after the open click for switch; after all N message rows mount for switch-mounted);
 // SCREENSHOT_TIMEOUT_MS=900000; RENDER_OUT=<JSON file> (JSON always also printed to stdout);
 // RENDER_HEAP_SNAPSHOT=<file> (optional post-export CDP snapshot; {rows} expands to the row count,
@@ -96,9 +99,16 @@ import {
 } from "./stack.mjs";
 
 const FUNCTIONS = [
-    ...["ParseMarkdown", "decodeStyleContent", "trimMarkdownSharingStyles", "restoreStyles", "scopeCss"].map(
-        (name) => ({ name, pathname: "/src/ts/parser/parser.svelte.ts" }),
-    ),
+    ...[
+        "ParseMarkdown",
+        "renderHighlightableMarkdown",
+        "postTranslationParse",
+        "trimMarkdown",
+        "decodeStyleContent",
+        "trimMarkdownSharingStyles",
+        "restoreStyles",
+        "scopeCss",
+    ].map((name) => ({ name, pathname: "/src/ts/parser/parser.svelte.ts" })),
     ...["translateHTML", "translateLLM", "getLLMCache"].map((name) => ({
         name,
         pathname: "/src/ts/translator/translator.ts",
@@ -113,7 +123,7 @@ const FUNCTIONS = [
     },
 ];
 const ROWS = (process.env.ROWS ?? "30,150,600").split(",").map(Number);
-const SCENARIO_NAMES = ["open", "profile", "switch", "switch-mounted", "screenshot"];
+const SCENARIO_NAMES = ["open", "profile", "switch", "switch-mounted", "return", "screenshot"];
 const SCENARIOS = (process.env.SCENARIOS ?? SCENARIO_NAMES.join(",")).split(",").map((s) => s.trim());
 const SWITCH_DELAY_MS = Number(process.env.SWITCH_DELAY_MS ?? 100);
 const SCREENSHOT_TIMEOUT_MS = Number(process.env.SCREENSHOT_TIMEOUT_MS ?? 900_000);
@@ -739,7 +749,7 @@ function printTables() {
         console.log(`\n${scenario}\n`);
         const results = ROWS.map((n) => report.results.find((r) => r.scenario === scenario && r.rows === n));
         const metrics =
-            scenario === "open"
+            scenario === "open" || scenario === "return"
                 ? [
                       ["Mounted rows (including greeting)", "settled.mountedRows"],
                       ["Rendered message rows", "settled.messageRows"],
@@ -747,6 +757,24 @@ function printTables() {
                       ...FUNCTIONS.map((f) => [f.name, `coverage.functions.${f.name}`]),
                       ["CSS preparations / distinct sheet", "cssPreparationsPerSheet"],
                       ["Registry sheets", "settled.registrySheets"],
+                      ...(scenario === "return"
+                          ? [
+                                ["Warm settle status", "warm.status"],
+                                ["Chat rows on home", "homeRows"],
+                                ...[
+                                    "renderHighlightableMarkdown",
+                                    "postTranslationParse",
+                                    "trimMarkdown",
+                                    "trimMarkdownSharingStyles",
+                                ].flatMap((name) => [
+                                    [`${name}: substantive messages`, `returnWork.${name}.messages`],
+                                    [`${name}: greeting`, `returnWork.${name}.greeting`],
+                                    [`${name}: background/other`, `returnWork.${name}.other`],
+                                    [`${name}: empty`, `returnWork.${name}.empty`],
+                                ]),
+                                ["Background ParseMarkdown calls", "returnWork.ParseMarkdown.background"],
+                            ]
+                          : []),
                       ["Transform requests", "requests.transformRequests"],
                       ["Transform targets", "requests.transformTargets"],
                       ["Browser translation starts", "requests.translationStarts"],
@@ -957,12 +985,34 @@ try {
     });
     report.environment.chrome = browser.version();
     const browserCdp = await browser.newBrowserCDPSession();
-    const newPage = async ({ coverageEnabled = false } = {}) => {
+    const newPage = async ({ coverageEnabled = false, returnProbe = false } = {}) => {
         const context = await browser.newContext({ viewport: report.configuration.viewport, acceptDownloads: true });
         const blocked = await isolateContext(context);
         allBlocked.push(blocked);
         await clearSafeBootAttempts(context);
         const page = await context.newPage();
+        if (returnProbe) {
+            // Only this scenario instruments inputs; coverage alone cannot distinguish trimMarkdown("").
+            await page.route("**/src/ts/parser/parser.svelte.ts*", async (route) => {
+                const response = await route.fetch();
+                let body = await response.text();
+                for (const name of [
+                    "ParseMarkdown",
+                    "renderHighlightableMarkdown",
+                    "postTranslationParse",
+                    "trimMarkdown",
+                    "trimMarkdownSharingStyles",
+                ]) {
+                    const declaration = new RegExp(`(function ${name}\\s*\\([\\s\\S]*?\\)\\s*\\{)`);
+                    if (!declaration.test(body)) throw new Error(`Cannot instrument ${name}`);
+                    body = body.replace(
+                        declaration,
+                        `$1\n globalThis.__renderReturnWork?.record(${JSON.stringify(name)}, data, ${name === "ParseMarkdown" ? "mode" : "undefined"});`,
+                    );
+                }
+                await route.fulfill({ response, body });
+            });
+        }
         const cdp = coverageEnabled ? await context.newCDPSession(page) : null;
         if (cdp) {
             await cdp.send("Profiler.enable");
@@ -1184,8 +1234,13 @@ try {
             await api("/api/resources/batch", batch);
             const oldProcesses = (await browserCdp.send("SystemInfo.getProcessInfo")).processInfo;
             const switches = scenario === "switch" || scenario === "switch-mounted";
-            const usesCoverage = scenario === "open" || switches;
-            const { context, page, state, cdp: coverageCdp } = await newPage({ coverageEnabled: usesCoverage });
+            const usesCoverage = scenario === "open" || scenario === "return" || switches;
+            const {
+                context,
+                page,
+                state,
+                cdp: coverageCdp,
+            } = await newPage({ coverageEnabled: usesCoverage, returnProbe: scenario === "return" });
             const result = { rows: n, scenario, nonce, chatId, seedBytes, coverageEnabled: usesCoverage };
             report.results.push(result);
             try {
@@ -1402,15 +1457,87 @@ try {
                         }
                     }
                     result.settled = await waitSettled(page, state, providerRecords, nonce, n);
+                    if (scenario === "return") {
+                        result.warm = result.settled;
+                        result.warmRequests = requestSummary(state.requests.slice(requestStart));
+                        result.warmProvider = providerSummary(providerRecords.slice(providerStart));
+                        if (result.warm.status !== "settled") throw new Error("Warm A did not settle");
+                        await page.evaluate(() => window.__renderSelection.selectCharacter(null));
+                        await page.waitForFunction(() => document.querySelectorAll(".risu-chat").length === 0);
+                        await waitSettled(page, state, providerRecords, nonce, n, { quietOnly: true });
+                        result.homeRows = await page.locator(".risu-chat").count();
+                        if (result.homeRows !== 0) throw new Error("A rows remained mounted before return");
+                        await page.locator(`[data-char-id="${renderId}"]`).first().click();
+                        const returnButton = await page
+                            .getByRole("button", { name: /Open most recent chat/ })
+                            .elementHandle();
+                        if (!returnButton) throw new Error("Return chat button not found");
+                        const returnRequestStart = state.requests.length;
+                        const returnProviderStart = providerRecords.length;
+                        await page.evaluate(
+                            ({ nonce }) => {
+                                const counts = Object.fromEntries(
+                                    [
+                                        "ParseMarkdown",
+                                        "renderHighlightableMarkdown",
+                                        "postTranslationParse",
+                                        "trimMarkdown",
+                                        "trimMarkdownSharingStyles",
+                                    ].map((name) => [
+                                        name,
+                                        { messages: 0, greeting: 0, background: 0, other: 0, empty: 0, substantive: 0 },
+                                    ]),
+                                );
+                                window.__renderReturnWork = {
+                                    counts,
+                                    record(name, text, mode) {
+                                        const value = counts[name];
+                                        const kind =
+                                            mode === "back"
+                                                ? "background"
+                                                : !text
+                                                  ? "empty"
+                                                  : text.includes(`${nonce} row `)
+                                                    ? "messages"
+                                                    : text.includes(`${nonce} Render greeting`)
+                                                      ? "greeting"
+                                                      : "other";
+                                        value[kind]++;
+                                        if (text) value.substantive++;
+                                    },
+                                };
+                            },
+                            { nonce },
+                        );
+                        await coverage.take();
+                        result.returnStartedAt = Date.now();
+                        await returnButton.evaluate((element) => element.click());
+                        await returnButton.dispose();
+                        result.settled = await waitSettled(page, state, providerRecords, nonce, n);
+                        result.coverage = await coverage.take();
+                        result.returnWork = await page.evaluate(() => {
+                            const counts = window.__renderReturnWork.counts;
+                            delete window.__renderReturnWork;
+                            return counts;
+                        });
+                        result.returnRequests = requestSummary(state.requests.slice(returnRequestStart));
+                        result.returnProvider = providerSummary(providerRecords.slice(returnProviderStart));
+                    }
                     const timing = await page.evaluate(() => window.__renderMeasure);
-                    result.startedAt = timing.startedAt;
+                    result.startedAt = scenario === "return" ? result.returnStartedAt : timing.startedAt;
                     if (scenario === "profile") {
                         result.firstVisibleMs = timing.firstVisibleMs === null ? null : round(timing.firstVisibleMs);
                         result.settledMs = result.settled.at - timing.startedAt;
                     }
-                    if (coverage) result.coverage = await coverage.take();
-                    result.requests = requestSummary(state.requests.slice(requestStart));
-                    result.provider = providerSummary(providerRecords.slice(providerStart));
+                    if (coverage && scenario !== "return") result.coverage = await coverage.take();
+                    result.requests =
+                        scenario === "return"
+                            ? result.returnRequests
+                            : requestSummary(state.requests.slice(requestStart));
+                    result.provider =
+                        scenario === "return"
+                            ? result.returnProvider
+                            : providerSummary(providerRecords.slice(providerStart));
                     if (scenario === "profile")
                         result.trace = await stopTrace(
                             cdp,
