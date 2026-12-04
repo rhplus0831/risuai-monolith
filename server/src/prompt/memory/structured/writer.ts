@@ -411,9 +411,17 @@ function parsedInput(text: string): OpenAIChat[] | null {
     }
 }
 
-/** A message's speaker label: the persona or the chat's character. */
+/** A message's speaker label: the persona, the attributed character when known, else the chat's owner. */
 function speakerLabels(arg: WriterArg, ownerName: string) {
-    return (message: Message): string => (message.role === "user" ? arg.host.userName() : ownerName);
+    return (message: Message): string => {
+        if (message.role === "user") {
+            return arg.host.userName();
+        }
+        const speaker = message.saying
+            ? arg.scope.db.characters.find((entry) => entry?.chaId === message.saying)
+            : undefined;
+        return speaker?.name || ownerName;
+    };
 }
 
 /** Every page `contents` lists, whole: the store has no bulk read. */

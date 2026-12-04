@@ -1278,6 +1278,11 @@ describe("structured memory tasks", () => {
             expect(pageRecords(t).filter(({ type }) => type === "character")).toEqual([]);
             expect(eventRecord(t)).not.toHaveProperty("speakerId");
             expect(t.provider.requests).toHaveLength(1);
+            const promptText = JSON.stringify(t.provider.requests[0]);
+            expect(promptText).toContain("[m:m2] Mira:");
+            if (kind === "multi-speaker group") {
+                expect(promptText).toContain("[m:m4] Nora:");
+            }
         },
     );
 
