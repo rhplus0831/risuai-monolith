@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { language } from "src/lang";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { activePreset } from "src/ts/storage/settingsViews.svelte";
     import TextInput from "../UI/GUI/TextInput.svelte";
@@ -12,6 +13,7 @@
     import {
         appendMessage,
         currentChatRef,
+        chatCoordinates,
         findChat,
         mergeChatMeta,
         selectedChat,
@@ -40,6 +42,9 @@
 
     const currentCharacter = $derived(selectedCharacter());
     const currentChat = $derived(selectedChat());
+    const chatTokenLabel = $derived(
+        chatCoordinates(currentChatRef())?.partial ? language.loadedChatWindow : language.currentChat,
+    );
     let previewMode = $state("chat");
     let previewJoin = $state("yes");
     let instructType = $state("chatml");
@@ -203,10 +208,10 @@
             <div class="p-2 text-center">{token.dynamic} Tokens</div>
         {/await}
         {#await getChatToken(currentChat)}
-            <span>Current Chat</span>
+            <span>{chatTokenLabel}</span>
             <div class="p-2 text-center">Loading...</div>
         {:then token}
-            <span>Current Chat</span>
+            <span>{chatTokenLabel}</span>
             <div class="p-2 text-center">{token} Tokens</div>
         {/await}
         {#if activePreset.promptTemplate}

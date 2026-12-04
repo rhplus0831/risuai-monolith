@@ -444,7 +444,7 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "chatindex",
         callback: (str, matcherArg, args, vars) => {
-            return matcherArg.chatID.toString();
+            return (matcherArg.absoluteChatIndex ?? matcherArg.chatID).toString();
         },
         alias: ["chat_index"],
         description:
@@ -796,6 +796,7 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "lastmessageid",
         callback: (str, matcherArg, args, vars) => {
+            if (matcherArg.totalMessages !== undefined) return (matcherArg.totalMessages - 1).toString();
             const db = getDatabase();
             const selchar = contextChar(matcherArg);
             if (!selchar) {
@@ -2263,7 +2264,7 @@ export function registerCBS(arg: CBSRegisterArg) {
             const db = getDatabase();
             const selchar = contextChar(matcherArg);
             const selChat = contextChat(matcherArg);
-            const cid = selChat.message.length;
+            const cid = matcherArg.totalMessages ?? selChat.message.length;
             const hashRand = pickHashRand(cid, selchar.chaId + (selChat.id ?? ""));
             return randomPickImpl(str, matcherArg, args, hashRand);
         },
@@ -2327,7 +2328,7 @@ export function registerCBS(arg: CBSRegisterArg) {
                 const db = getDatabase();
                 const selchar = contextChar(matcherArg);
                 const selChat = contextChat(matcherArg);
-                const cid = selChat.message.length + i * 15;
+                const cid = (matcherArg.totalMessages ?? selChat.message.length) + i * 15;
                 const hashRand = pickHashRand(cid, selchar.chaId + (selChat.id ?? ""));
                 total += Math.floor(hashRand * sides) + 1;
             }

@@ -151,6 +151,33 @@ export function chatWindow(ref: ChatRef | null): Readonly<WindowState> | undefin
     const chat = heldChat(ref);
     return chat ? windowStates.get(chat) : undefined;
 }
+/**
+ * Coordinates of the optimistic transcript: a complete chat counts its held rows, a tail uses start plus
+ * held length, and an older window's total includes local append/remove/restore adjustments. `partial`
+ * means older or newer rows are missing; omitted metadata alone does not make the transcript partial.
+ */
+export function chatCoordinates(
+    ref: ChatRef | null,
+): { startIndex: number; totalMessages: number; partial: boolean } | undefined {
+    if (!ref) return undefined;
+    const chat = heldChat(ref);
+    if (!chat?.message) return undefined;
+    const window = chatWindow(ref);
+    const partial = !!(window?.hasOlder || window?.hasNewer);
+    const startIndex = partial ? window!.startIndex : 0;
+    return {
+        startIndex,
+        totalMessages: window?.hasNewer ? window.totalMessages : startIndex + chat.message.length,
+        partial,
+    };
+}
+
+/** Structural edits shift the unseen suffix too; stream chunks only change existing rows. */
+function adjustWindowCount(ref: ChatRef, delta: number) {
+    const state = chatWindow(ref);
+    if (state) noteWindow(ref, { ...state, totalMessages: state.totalMessages + delta });
+}
+
 function noteWindow(ref: ChatRef, state?: WindowState) {
     const chat = heldChat(ref);
     if (!chat) return;
@@ -4239,6 +4266,7 @@ export function appendMessage(
     planChatRefusalRelease(ref);
     const atEnd = position === chat.message.length;
     chat.message.splice(position, 0, ...messages);
+    adjustWindowCount(ref, messages.length);
     if (atEnd) {
         messages.forEach((message, offset) => index.positions.set(message.chatId!, position + offset));
         index.notifyMissing?.();
@@ -4626,6 +4654,7 @@ function applyRemoval(ref: ChatRef, chat: Chat, present: readonly string[], mark
     for (let read = first; read < chat.message.length; read++) {
         if (!removedPositions.has(read)) chat.message[write++] = chat.message[read];
     }
+    adjustWindowCount(ref, write - chat.message.length);
     chat.message.length = write;
     dropMessagePositions(keyOf(ref.chaId, ref.chatId));
     changed(keyOf(ref.chaId, ref.chatId));
@@ -4675,6 +4704,7 @@ export function restoreUnsentRemoval(
     const restored = clone<Message[]>(messages);
     restored.forEach((message) => dropInvalidTranslation(message));
     for (const message of restored) chat.message.push(message);
+    adjustWindowCount(ref, restored.length);
     dropMessagePositions(key);
     changed(key);
     staleChats.add(key);

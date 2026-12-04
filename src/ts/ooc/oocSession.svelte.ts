@@ -16,6 +16,8 @@ import { chatBinding, chatContextIds } from "../storage/chatBinding.svelte";
 import { characterList } from "../storage/characterStore.svelte";
 import {
     chatOwnerToken,
+    chatCoordinates,
+    messagePositionOf,
     ensureChatLoaded,
     findChat,
     heldMessageById,
@@ -639,19 +641,36 @@ export function readOocSegments(ref: ChatRef): OocSegmentView[] {
     return segments;
 }
 
-/** A null anchor (or no segment yet) is valid; an unloaded or missing chat is not. */
-export function oocAnchorExists(ref: ChatRef): boolean {
+export type OocAnchorKnowledge =
+    { kind: "none" | "unknown" | "gone" | "presentCountUnknown" } | { kind: "present"; messagesAfter: number };
+
+/** Detached preview rows establish existence, but carry no absolute transcript position. */
+export function oocAnchorKnowledge(ref: ChatRef): OocAnchorKnowledge {
     const chat = findChat(ref);
-    const anchor = chat?.oocSegment?.anchorMessageId;
-    return !!chat && (anchor == null || !!heldMessageById(ref, anchor));
+    const coordinates = chatCoordinates(ref);
+    if (!chat || !coordinates) return { kind: "unknown" };
+    if (!chat.oocSegment) return { kind: "none" };
+    const anchor = chat.oocSegment.anchorMessageId;
+    if (anchor == null) return { kind: "present", messagesAfter: coordinates.totalMessages };
+    const index = messagePositionOf(ref, anchor);
+    if (index >= 0)
+        return {
+            kind: "present",
+            messagesAfter: Math.max(0, coordinates.totalMessages - coordinates.startIndex - index - 1),
+        };
+    if (coordinates.partial && heldMessageById(ref, anchor)) return { kind: "presentCountUnknown" };
+    return { kind: coordinates.partial ? "unknown" : "gone" };
 }
 
-/** Counts all messages for a null anchor; a missing non-null anchor reports zero and needs refresh. */
-export function oocMessagesAfterAnchor(ref: ChatRef): number {
-    const chat = findChat(ref);
-    if (!chat) return 0;
-    const anchor = chat.oocSegment?.anchorMessageId;
-    if (anchor == null) return chat.message.length;
-    const index = chat.message.findIndex((message) => message.chatId === anchor);
-    return index < 0 ? 0 : chat.message.length - index - 1;
+/** Null means the unloaded transcript cannot establish whether the anchor still exists. */
+export function oocAnchorExists(ref: ChatRef): boolean | null {
+    const state = oocAnchorKnowledge(ref);
+    return state.kind === "unknown" ? null : state.kind !== "gone";
+}
+
+/** Unknown positions never turn a loaded-window count into a whole-chat count. */
+export function oocMessagesAfterAnchor(ref: ChatRef): number | null {
+    const state = oocAnchorKnowledge(ref);
+    if (state.kind === "none") return chatCoordinates(ref)?.totalMessages ?? null;
+    return state.kind === "present" ? state.messagesAfter : null;
 }

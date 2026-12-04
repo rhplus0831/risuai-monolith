@@ -5,7 +5,20 @@ import type { ChatStyle } from "./chatStyles";
 import { escapeHtml, sanitizeExportHtml } from "./safeHtml";
 import { untrack } from "svelte";
 import { type AnyClientCharacter, characterList, selectedCharacter } from "../storage/characterStore.svelte";
-import { currentChatRef, withCompatChats } from "../storage/chatStore.svelte";
+import {
+    chatCoordinates,
+    chatHasUnackedWork,
+    chatInstallVersion,
+    chatOwnerToken,
+    findChat,
+    isChatGenerating,
+    isChatStreamedHere,
+    type ChatRef,
+    chatWindow,
+    ensureFullChatLoaded,
+    currentChatRef,
+    withCompatChats,
+} from "../storage/chatStore.svelte";
 import { chatDisplayIds } from "../storage/chatBinding.svelte";
 import { isFrozenAssetList, isRecordWrapper, wrapperFieldStamp } from "../storage/records.svelte";
 import {
@@ -49,12 +62,14 @@ import { language } from "src/lang";
 import { getModelInfo } from "../model/modellist";
 import {
     createCbsEvaluator,
+    isCbsPlainText,
     risuEscape,
     risuUnescape,
     type CbsEvaluator,
     type CbsHost,
     type CbsParseArg,
 } from "../../../shared/cbs/evaluator.ts";
+import { isCbsHistoryFree } from "../../../shared/cbs/historyProof.ts";
 import { CbsLimitError, DEFAULT_CBS_MAX_WORK, type CbsLimits } from "../../../shared/cbs/limits.ts";
 import type { CbsConditions, CbsDatabase } from "../../../shared/cbs/types.ts";
 import { maxContextOverrideOf } from "../../../shared/sections.ts";
@@ -717,7 +732,8 @@ const videoExtensions = ["mp4", "webm", "avi", "m4p", "m4v"];
  * map, no fallback), then, unless `legacyMediaFindings`, the closest asset of `char`'s own list
  * (`getClosestMatch`); no match, or an image macro under `hideAllImages`, expands to nothing, and `bg` expands
  * only in `back` mode. A name with several paths picks
- * one by `pickHashRand` of the chat index and character, so a message keeps its pick. A `<source>` `type` is
+ * one by `pickHashRand` of the absolute chat index and character, so paging keeps a message's pick. The index
+ * is captured before the first await and shared by both asset passes (`-1` stays `-1`). A `<source>` `type` is
  * `shared/assetMime.ts` `assetMimeType` of the path's extension, left out for `application/octet-stream`.
  * `{{source::char}}`/`{{source::user}}` read only the requested icons from `arg`.
  */
@@ -1098,7 +1114,7 @@ function parseThoughtsAndTools(data: string) {
 
 /**
  * Renders a message body for display, in this order:
- * 1. `parseAdditionalAssets`, for a character that is not a group;
+ * 1. `parseAdditionalAssets`, for a character that is not a group, with picks seeded by the absolute index;
  * 2. the server script stage (`transformClient.ts` `serverProcessScript`, `editdisplay`; target `background` in
  *    `back` mode, else `message`), skipped without a character or a transform context;
  * 3. the asset pass again, only when the script stage changed the text; then `parseInlayAssets`;
@@ -1106,7 +1122,12 @@ function parseThoughtsAndTools(data: string) {
  * 5. each `<style ...>...</style>` in any case to a hex `<risu-style>`, carrying its attributes,
  *    so Markdown and the sanitizer leave that CSS alone; the trim step scopes any ordinary styles too;
  * 6. Markdown (`renderHighlightableMarkdown`), in `normal` and `notrim` modes only;
- * 7. `trimMarkdown`, except in `notrim`, which answers the Markdown output unsanitized.
+ * 7. before return in every mode, inspect ordinary and decoded hex style bodies. If the selected chat is
+ *    windowed and any body is unproven, await a full read coalesced per chat. A refused load leaves evaluation
+ *    on held rows; unchanged busy work never retries per chunk. Work/window changes retry once idle, and
+ *    successful hydration refreshes affected mounted rows, including their streaming style caches. This also
+ *    covers `notrim`: ChatBody trims it later, and the trim CBS-parses each style for the selected chat;
+ * 8. `trimMarkdown`, except in `notrim`, which answers the Markdown output unsanitized.
  *
  * The transform context is `capturedTransform` (null: none), or captured here before the first await when it is
  * omitted. `{{source::char}}` is the image of the owner of the render's chat (the capture's, else the selected
@@ -1138,6 +1159,13 @@ export async function ParseMarkdown(
     const transform = char ? (capturedTransform === undefined ? captureTransform(chatID) : capturedTransform) : null;
     // The chat this render is for, also when the server path does not apply (no transform).
     const renderRef = transform?.chatRef ?? untrack(() => currentChatRef());
+    const coordinates = untrack(() => chatCoordinates(renderRef));
+    const assetChatIndex = chatID < 0 ? chatID : (coordinates?.startIndex ?? 0) + chatID;
+    const styleTarget = untrack(() => {
+        if (!renderRef) return undefined;
+        const id = transform?.messageId ?? (chatID < 0 ? undefined : findChat(renderRef)?.message[chatID]?.chatId);
+        return id || chatID < 0 ? styleHistoryRowKey(renderRef, id) : undefined;
+    });
     // Resolve the chat owner's source icon before either asset pass can await, including group chats.
     // Untracked: a render must not rerun on a persona change elsewhere.
     const sourceIcons = untrack(() => {
@@ -1157,7 +1185,7 @@ export async function ParseMarkdown(
             char,
             additionalAssetMode,
             {
-                ch: chatID,
+                ch: assetChatIndex,
                 ...sourceIcons,
             },
             signal,
@@ -1190,7 +1218,7 @@ export async function ParseMarkdown(
             char,
             additionalAssetMode,
             {
-                ch: chatID,
+                ch: assetChatIndex,
                 ...sourceIcons,
             },
             signal,
@@ -1209,12 +1237,182 @@ export async function ParseMarkdown(
         signal?.throwIfAborted();
         data = await renderHighlightableMarkdown(data, signal);
         signal?.throwIfAborted();
-
-        if (mode === "notrim") {
-            return data;
+    }
+    // Both immediate trims and ChatBody's later trim evaluate styles for the selected chat.
+    // Inspect the final HTML, including styles introduced by transforms, assets, inlays or Markdown.
+    const styleRef = untrack(() => currentChatRef());
+    if (chatCoordinates(styleRef)?.partial && !stylesAreHistoryFree(data)) {
+        signal?.throwIfAborted();
+        const admission = styleHistoryAdmission(styleRef!);
+        const flight = loadStyleHistory(admission);
+        if (flight) await flight;
+        signal?.throwIfAborted();
+        if (chatOwnerToken(styleRef!.chaId) === admission.owner && chatCoordinates(styleRef)?.partial) {
+            waitForStyleHistory(admission, styleTarget, signal);
         }
     }
-    return trimMarkdown(data);
+    return mode === "notrim" ? data : trimMarkdown(data);
+}
+
+type StyleHistoryState = {
+    active: boolean;
+    busy: boolean;
+    window: ReturnType<typeof chatWindow>;
+    install: number;
+};
+type StyleHistoryWaiter = { target?: string; signal?: AbortSignal; remove: () => void };
+type StyleHistoryAdmission = {
+    ref: ChatRef;
+    owner: string;
+    observed?: StyleHistoryState;
+    version: number;
+    attempted: number;
+    flight?: Promise<void>;
+    waiting: Set<StyleHistoryWaiter>;
+};
+const styleHistoryAdmissions = new Map<string, StyleHistoryAdmission>();
+const styleHistoryListeners = new Map<string, Set<() => void>>();
+let styleHistoryRevision = $state(0);
+const noteStyleHistory = () =>
+    untrack(() => {
+        styleHistoryRevision += 1;
+    });
+const styleHistoryRowKey = (ref: ChatRef, id?: string) =>
+    JSON.stringify([ref.chaId, ref.chatId, chatOwnerToken(ref.chaId), id ?? null]);
+
+/** Mounted rows discard cached streaming styles after their refused history read eventually succeeds. */
+export function onStyleHistoryLoaded(ref: ChatRef, id: string | undefined, refresh: () => void): () => void {
+    const key = styleHistoryRowKey(ref, id);
+    let listeners = styleHistoryListeners.get(key);
+    if (!listeners) styleHistoryListeners.set(key, (listeners = new Set()));
+    listeners.add(refresh);
+    return () => {
+        listeners.delete(refresh);
+        if (!listeners.size) {
+            styleHistoryListeners.delete(key);
+            for (const admission of styleHistoryAdmissions.values()) {
+                for (const waiter of admission.waiting) if (waiter.target === key) waiter.remove();
+            }
+        }
+    };
+}
+
+function styleHistoryAdmission(ref: ChatRef): StyleHistoryAdmission {
+    const owner = chatOwnerToken(ref.chaId);
+    const key = JSON.stringify([ref.chaId, ref.chatId, owner]);
+    let admission = styleHistoryAdmissions.get(key);
+    if (!admission) {
+        admission = { ref: { ...ref }, owner, version: 0, attempted: -1, waiting: new Set() };
+        styleHistoryAdmissions.set(key, admission);
+        // Keep refusal memory across the gap between a chunk's aborted render and its replacement.
+        // Idle entries retain no rows, signals or callbacks and have a bounded cache.
+        for (const [oldKey, old] of styleHistoryAdmissions) {
+            if (styleHistoryAdmissions.size <= 64) break;
+            if (old !== admission && !old.flight && !old.waiting.size) styleHistoryAdmissions.delete(oldKey);
+        }
+    }
+    return admission;
+}
+
+function observeStyleHistory(admission: StyleHistoryAdmission): StyleHistoryState {
+    const ref = admission.ref;
+    const state = {
+        active: chatOwnerToken(ref.chaId) === admission.owner && !!findChat(ref),
+        busy: chatHasUnackedWork(ref) || (isChatGenerating(ref) && isChatStreamedHere(ref)),
+        window: chatWindow(ref),
+        install: chatInstallVersion(ref),
+    };
+    const previous = admission.observed;
+    if (
+        !previous ||
+        state.active !== previous.active ||
+        state.busy !== previous.busy ||
+        state.window !== previous.window ||
+        state.install !== previous.install
+    ) {
+        admission.observed = state;
+        admission.version += 1;
+    }
+    return state;
+}
+
+function loadStyleHistory(
+    admission: StyleHistoryAdmission,
+    state = observeStyleHistory(admission),
+): Promise<void> | undefined {
+    if (admission.flight) return admission.flight;
+    if (!state.active || !(state.window?.hasOlder || state.window?.hasNewer)) return;
+    if (admission.attempted >= 0 && (state.busy || admission.attempted === admission.version)) return;
+    admission.attempted = admission.version;
+    admission.flight = ensureFullChatLoaded(admission.ref)
+        .then(
+            () => {},
+            () => {},
+        )
+        .finally(() => {
+            admission.flight = undefined;
+            noteStyleHistory();
+        });
+    noteStyleHistory();
+    return admission.flight;
+}
+
+function waitForStyleHistory(admission: StyleHistoryAdmission, target?: string, signal?: AbortSignal) {
+    if (signal?.aborted) return;
+    if ([...admission.waiting].some((waiter) => waiter.target === target && waiter.signal === signal)) return;
+    const waiter: StyleHistoryWaiter = {
+        target,
+        signal,
+        remove: () => {
+            signal?.removeEventListener("abort", waiter.remove);
+            if (admission.waiting.delete(waiter)) noteStyleHistory();
+        },
+    };
+    admission.waiting.add(waiter);
+    signal?.addEventListener("abort", waiter.remove, { once: true });
+    noteStyleHistory();
+}
+
+// Only outstanding style reads subscribe to work/window changes. Text chunks do not advance this state.
+$effect.root(() => {
+    $effect(() => {
+        styleHistoryRevision;
+        for (const [key, admission] of styleHistoryAdmissions) {
+            if (!admission.flight && !admission.waiting.size) continue;
+            const state = observeStyleHistory(admission);
+            if (admission.flight) continue;
+            untrack(() => {
+                if (!state.active || !(state.window?.hasOlder || state.window?.hasNewer)) {
+                    const targets = new Set([...admission.waiting].map((waiter) => waiter.target));
+                    for (const waiter of admission.waiting) waiter.remove();
+                    styleHistoryAdmissions.delete(key);
+                    if (state.active)
+                        for (const target of targets) {
+                            if (target) for (const refresh of styleHistoryListeners.get(target) ?? []) refresh();
+                        }
+                } else if (!state.busy) {
+                    void loadStyleHistory(admission, state);
+                }
+            });
+        }
+    });
+});
+
+/** Proves every body a later trim can CBS-parse; malformed style-like markup is not a proof. */
+function stylesAreHistoryFree(html: string): boolean {
+    if (!/<\/?(?:risu-)?style/i.test(html)) return true;
+    const bodies = /<(style|risu-style)\b(?:[^"'<>]|"[^"]*"|'[^']*')*>([\s\S]*?)<\/\1\s*>/gi;
+    let proven = true;
+    const rest = html.replace(bodies, (_whole, tag: string, body: string) => {
+        if (tag.toLowerCase() === "risu-style") {
+            if (!/^(?:[a-f\d]{2})*$/i.test(body)) proven = false;
+            body = Buffer.from(body, "hex").toString("utf-8");
+        }
+        if (!isDisplayCbsHistoryFree(body)) proven = false;
+        return "";
+    });
+    // The HTML parser can repair markup that our extractor does not understand.
+    return proven && !/<\/?(?:risu-)?style/i.test(rest);
 }
 
 const trimPurifyConfig = {
@@ -1546,15 +1744,21 @@ export type { CbsConditions };
 
 // The evaluator and the registry live in `shared/cbs/`, so the server runs the same code; the
 // client supplies its host here.
-let cbsEvaluator: CbsEvaluator | null = null;
-let guiCbsEvaluator: CbsEvaluator | null = null;
+type ClientCbsEvaluator = CbsEvaluator & { readonly host: CbsHost };
+let cbsEvaluator: ClientCbsEvaluator | null = null;
+let guiCbsEvaluator: ClientCbsEvaluator | null = null;
 
-function clientCbsEvaluator(renderMode?: "gui"): CbsEvaluator {
+/** Keep the proof's reads on the exact host captured by this evaluator. */
+function createClientCbsEvaluator(host: CbsHost): ClientCbsEvaluator {
+    return { ...createCbsEvaluator(host), host };
+}
+
+function clientCbsEvaluator(renderMode?: "gui"): ClientCbsEvaluator {
     if (renderMode === "gui") {
-        guiCbsEvaluator ??= createCbsEvaluator(clientCbsHost(renderMode));
+        guiCbsEvaluator ??= createClientCbsEvaluator(clientCbsHost(renderMode));
         return guiCbsEvaluator;
     }
-    cbsEvaluator ??= createCbsEvaluator(clientCbsHost());
+    cbsEvaluator ??= createClientCbsEvaluator(clientCbsHost());
     return cbsEvaluator;
 }
 
@@ -1657,10 +1861,27 @@ export type ClientCbsParseArg = Omit<CbsParseArg, "chara"> & {
 
 /** The argument the shared evaluator gets: a character in the legacy shape it reads (`withCompatChats`). */
 function sharedParseArg(arg: ClientCbsParseArg): CbsParseArg {
-    if (!arg.chara || typeof arg.chara !== "object") {
-        return arg as CbsParseArg;
-    }
-    return { ...arg, chara: withCompatChats(arg.chara) as character | groupChat };
+    return {
+        ...arg,
+        chara:
+            arg.chara && typeof arg.chara === "object"
+                ? (withCompatChats(arg.chara) as character | groupChat)
+                : (arg.chara as CbsParseArg["chara"]),
+    };
+}
+
+/** Only CBS-bearing text subscribes to optimistic transcript coordinates. */
+function withChatCoordinates(arg: ClientCbsParseArg): ClientCbsParseArg {
+    const coordinates = chatCoordinates(arg.chatRef ?? untrack(() => currentChatRef()));
+    return {
+        ...arg,
+        absoluteChatIndex:
+            arg.absoluteChatIndex ??
+            (arg.chatID !== undefined && arg.chatID >= 0 && coordinates
+                ? coordinates.startIndex + arg.chatID
+                : undefined),
+        totalMessages: arg.totalMessages ?? coordinates?.totalMessages,
+    };
 }
 
 /**
@@ -1668,6 +1889,7 @@ function sharedParseArg(arg: ClientCbsParseArg): CbsParseArg {
  * (`chatDisplayIds`: each bound record that exists, else the tab's selection) for its preset fields
  * and persona, not the settings views, which follow the selected chat: a caller that captured its
  * chat before an await parses for that chat.
+ * Coordinates are attached only to non-plain CBS text, so plain parses gain no transcript dependency.
  */
 export function risuChatParser(da: string, arg: ClientCbsParseArg = {}): string {
     if (arg.chatRef) {
@@ -1676,7 +1898,25 @@ export function risuChatParser(da: string, arg: ClientCbsParseArg = {}): string 
             return risuChatParserScoped(da, arg, ids);
         }
     }
-    return clientCbsEvaluator(arg.renderMode).risuChatParser(da, sharedParseArg(arg));
+    return clientCbsEvaluator(arg.renderMode).risuChatParser(
+        da,
+        sharedParseArg(isCbsPlainText(da) ? arg : withChatCoordinates(arg)),
+    );
+}
+
+/** Uses the same bound preset, persona, character and chat reads as the eventual display parse. */
+export function isDisplayCbsHistoryFree(text: string, arg: ClientCbsParseArg = {}): boolean {
+    if (isCbsPlainText(text)) return true;
+    arg = withChatCoordinates(arg);
+    const ref = arg.chatRef ?? untrack(() => currentChatRef());
+    const hasNewer = !!chatWindow(ref)?.hasNewer;
+    if (arg.chatRef) {
+        const ids = chatDisplayIds(arg.chatRef);
+        if (ids.presetId && ids.modelPresetId && ids.personaId) {
+            return isCbsHistoryFree(text, scopedCbsEvaluator(ids, arg.renderMode).host, sharedParseArg(arg), hasNewer);
+        }
+    }
+    return isCbsHistoryFree(text, clientCbsEvaluator(arg.renderMode).host, sharedParseArg(arg), hasNewer);
 }
 
 /**
@@ -1696,7 +1936,7 @@ export function risuChatParserForDisplay(da: string, arg: ClientCbsParseArg = {}
     }
 }
 
-const scopedEvaluators = new Map<string, CbsEvaluator>();
+const scopedEvaluators = new Map<string, ClientCbsEvaluator>();
 
 /**
  * `risuChatParser` for a frozen plugin call context (a hook's context): the preset fields read the
@@ -1712,11 +1952,21 @@ export function risuChatParserScoped(
     arg: ClientCbsParseArg,
     scope: { presetId: string; modelPresetId: string; personaId: string },
 ): string {
+    return scopedCbsEvaluator(scope, arg.renderMode).risuChatParser(
+        da,
+        sharedParseArg(isCbsPlainText(da) ? arg : withChatCoordinates(arg)),
+    );
+}
+
+function scopedCbsEvaluator(
+    scope: { presetId: string; modelPresetId: string; personaId: string },
+    renderMode?: "gui",
+): ClientCbsEvaluator {
     // Every captured id is part of the key: the cached evaluator closes over its scope.
-    const key = JSON.stringify([scope.presetId, scope.modelPresetId, scope.personaId, arg.renderMode]);
+    const key = JSON.stringify([scope.presetId, scope.modelPresetId, scope.personaId, renderMode]);
     let evaluator = scopedEvaluators.get(key);
     if (!evaluator) {
-        const base = clientCbsHost(arg.renderMode);
+        const base = clientCbsHost(renderMode);
         const personaOf = () => {
             const persona = settings.personas?.find((entry) => entry?.id === scope.personaId);
             if (!persona) {
@@ -1740,7 +1990,7 @@ export function risuChatParserScoped(
             personaOf();
             return cbsDatabase((rootKey) => scopedPresetRoot(scope, rootKey as SettingsRootKey));
         };
-        evaluator = createCbsEvaluator({
+        evaluator = createClientCbsEvaluator({
             ...base,
             getDatabase: scopedDb,
             // The preset-owned reads (variable defaults, module integration) are the scope's too;
@@ -1765,7 +2015,7 @@ export function risuChatParserScoped(
         }
         scopedEvaluators.set(key, evaluator);
     }
-    return evaluator.risuChatParser(da, sharedParseArg(arg));
+    return evaluator;
 }
 
 export function applyMarkdownToNode(node: Node) {

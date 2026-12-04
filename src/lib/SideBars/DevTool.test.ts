@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
+import * as tokenizer from "src/ts/tokenizer";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
@@ -25,6 +27,7 @@ afterEach(async () => {
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.clearAllMocks();
+    vi.restoreAllMocks();
 });
 
 it("renders instruct preview with the starting chat's character and user after switching chats", async () => {
@@ -206,4 +209,51 @@ it.each([
     expect(alertError).toHaveBeenCalledExactlyOnceWith(
         `${language.chatBinding.refused}\n${language.chatBinding.review}`,
     );
+});
+
+it("labels token counts as loaded messages for either partial window and as current chat once complete", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(tokenizer, "getCharToken").mockResolvedValue({ persistant: 0, dynamic: 0 });
+    vi.spyOn(tokenizer, "getChatToken").mockResolvedValue(17);
+    installFlatDatabaseWithChats({
+        characters: [
+            {
+                chaId: "c",
+                type: "character",
+                name: "C",
+                chats: [
+                    {
+                        id: "k",
+                        name: "K",
+                        message: [
+                            { chatId: "a", role: "user", data: "A" },
+                            { chatId: "b", role: "char", data: "B" },
+                        ],
+                    },
+                ],
+            },
+        ],
+    });
+    selectCharacter("c");
+    selectChat("c", "k");
+    const fixture = chatWindowFixture({ chaId: "c", chatId: "k" });
+    await fixture.page(1, 1);
+    target = document.createElement("div");
+    document.body.append(target);
+    component = mount(DevTool, { target });
+    flushSync();
+    [...target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Tokens")!.click();
+    flushSync();
+    expect(target.textContent).toContain(language.loadedChatWindow);
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(target.textContent).toContain("17 Tokens");
+    expect(target.textContent).not.toContain(language.currentChat);
+    await fixture.page(0, 1);
+    flushSync();
+    expect(target.textContent).toContain(language.loadedChatWindow);
+    await fixture.page(0, 2);
+    flushSync();
+    expect(target.textContent).toContain(language.currentChat);
+    expect(target.textContent).not.toContain(language.loadedChatWindow);
 });

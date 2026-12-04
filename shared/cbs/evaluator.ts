@@ -57,6 +57,8 @@ export type CbsHost = Omit<
 
 export type CbsParseArg = {
     chatID?: number;
+    absoluteChatIndex?: number;
+    totalMessages?: number;
     db?: CbsDatabase;
     chara?: string | character | groupChat;
     rmVar?: boolean;
@@ -811,6 +813,8 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
 
     const matcherObj = {
         chatID: chatID,
+        absoluteChatIndex: arg.absoluteChatIndex,
+        totalMessages: arg.totalMessages,
         chara: chara,
         rmVar: arg.rmVar ?? false,
         db: db,

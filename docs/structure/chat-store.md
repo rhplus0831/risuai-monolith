@@ -147,6 +147,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   tail, total count, absolute start, and older/newer flags. SQL sizes rows before loading their bodies; one oversized
   row remains readable. `loadChatWindow` pages adjacent slices or replaces the slice around a message id. The route also
   serves whole `chats`, collections, summaries and revision-guarded `chatRows`.
+- `chatCoordinates` gives the start and count of the optimistic transcript (local appends and removals move the window's
+  count) and whether rows are missing; omitted metadata alone is not partial.
 - `chatWindow` describes the held slice: `message` then holds only the rows from `startIndex`. `ensureFullChatLoaded`
   (also the legacy `ensureChatLoaded`) and `loadChats` give plugins, exports and whole-chat writers the complete
   history. A whole-chat write or `captureChatBaseline` without a copy throws on a windowed chat (`assertCompleteChat`,

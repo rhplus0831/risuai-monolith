@@ -34,6 +34,9 @@ export type CbsConditions = {
 
 export type matcherArg = {
     chatID: number;
+    /** Whole-chat coordinates; chatID remains the offset in the held message array. */
+    absoluteChatIndex?: number;
+    totalMessages?: number;
     /**
      * The chat this parse runs for (a send, a trigger, a Lua hook), by id; without it the selected
      * character's selected chat. Chat variables and chat/history macros read this chat.

@@ -689,7 +689,8 @@ describe("OOC segments and attachments", () => {
         expect(m.ooc.oocMessagesAfterAnchor(ref)).toBe(1);
         m.chat.removeMessages(ref, ["newest"]);
         expect(m.ooc.oocAnchorExists(ref)).toBe(false);
-        expect(m.ooc.oocMessagesAfterAnchor(ref)).toBe(0);
+        // A gone anchor has no position to count from.
+        expect(m.ooc.oocMessagesAfterAnchor(ref)).toBeNull();
         expect(await m.ooc.askOoc(ref, "Blocked")).toMatchObject({ status: "refused", error: { kind: "anchorGone" } });
         expect(await m.ooc.retryOoc(ref, "recent")).toMatchObject({ status: "refused", error: { kind: "anchorGone" } });
         expect(stored().oocSegment).toEqual({ id: "current", anchorMessageId: "newest" });

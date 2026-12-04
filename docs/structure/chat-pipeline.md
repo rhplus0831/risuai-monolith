@@ -447,6 +447,10 @@ lore.
   send anchor, and stop without consuming the composer when it cannot load. `Remove subsequent` (`Chat.svelte`),
   Draft/BTW history (`runInputHook`) and suggestions hydrate a windowed chat before reading it; a complete chat keeps
   the synchronous path.
+- `ContextMeter.svelte` takes the newest structured report from the held rows only when they prove it newest: with
+  `hasNewer`, or with `hasOlder` and no structured report held (a legacy count included), it shows that the report is
+  not loaded instead of a figure or "No reply yet". `DevTool.svelte` labels its chat token count "Loaded Messages" while
+  the transcript is a window.
 
 - `editChat` and `editChatSync` in `src/ts/storage/chatEdits.ts` apply changes from a detached copy. Where both writers
   changed one field, the edit's value wins. A plugin's whole-chat setter prefers the retained baseline from its

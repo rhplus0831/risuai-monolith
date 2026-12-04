@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import * as chatStore from "src/ts/storage/chatStore.svelte";
+import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { flushSync, mount, unmount, type ComponentProps } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { StreamingDisplayOptimizationMode } from "../../../shared/database.ts";
@@ -35,6 +37,14 @@ import { settings } from "src/ts/storage/settingsViews.svelte";
 const ref = { chaId: "owner", chatId: "chat" };
 const message = "A complete sentence.";
 const clone = globalThis.safeStructuredClone;
+
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => {
+        resolve = done;
+    });
+    return { promise, resolve };
+}
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount>;
 let rowMounted = false;
@@ -100,6 +110,7 @@ afterEach(async () => {
     if (rowMounted) await unmount(instance);
     rowMounted = false;
     setStreamingState(ref, null);
+    chatStore.endServerJob("history-reader");
     target.remove();
     alertStore.clearStatus();
     vi.restoreAllMocks();
@@ -336,4 +347,201 @@ it("shows a read candidate's counter between active arrows with swipe off and hi
     flushSync();
     expect(counter.isConnected).toBe(false);
     expect(target.textContent).not.toContain("1/1");
+});
+
+async function windowedRow(source: string, bilingual = false) {
+    const full = JSON.parse(JSON.stringify(findChat(ref)!));
+    full.note = "{{upper::{{previous_chat_log::0}}}}";
+    full.autoTranslate = bilingual;
+    full.bilingualDisplay = bilingual;
+    full.message = [
+        { chatId: "older-user", role: "user", data: "Older user." },
+        { chatId: "older-char", role: "char", data: "Older answer." },
+        { chatId: "held-user", role: "user", data: "Held user." },
+        {
+            ...full.message[0],
+            data: source,
+            translation: bilingual
+                ? {
+                      text: "번역",
+                      sourceHash: translationSourceHash(source),
+                      targetLanguage: "ko",
+                      translatedAt: 1,
+                  }
+                : undefined,
+        },
+    ];
+    chatStore.forgetCharacter(ref.chaId, { discard: true });
+    chatStore.assembleChats(
+        characterList(),
+        [{ characterId: ref.chaId, id: ref.chatId, revision: "r1", trashedAt: null, data: full }],
+        [{ characterId: ref.chaId, revision: "o1", ids: [ref.chatId] }],
+    );
+    selectChat(ref.chaId, ref.chatId);
+    const fixture = chatWindowFixture(ref);
+    await fixture.page(2, 2);
+    return fixture;
+}
+
+async function finishDisplay() {
+    flushSync();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    await instance.whenRendered();
+    flushSync();
+}
+
+it("leaves plain and scalar display text windowed while giving the row its absolute index", async () => {
+    const fixture = await windowedRow("Hello");
+    await render("off", { message: "Hello", idx: 1 });
+    expect(target.querySelector(".chattext")?.textContent?.trim()).toBe("Hello");
+    instance.updateRow({ message: "{{char}}|{{chatindex}}|{{lastmessageid}}" });
+    await finishDisplay();
+    expect(target.querySelector(".chattext")?.textContent?.trim()).toBe("Owner|3|3");
+    expect(fixture.fullReads()).toBe(0);
+    expect(chatStore.chatWindow(ref)?.hasOlder).toBe(true);
+});
+
+it("hydrates display history and indirect fields before parsing and resolves the row position after prepend", async () => {
+    const source = "{{previouschatlog::0}}|{{previous_chat_log::0}}|{{persona}}|{{authornote}}|{{chatindex}}";
+    const fixture = await windowedRow(source);
+    settings.personas = [{ id: "reader", name: "User", personaPrompt: "{{previouschatlog::0}}", icon: "" }];
+    const release = deferred<void>();
+    fixture.holdFullRead(() => release.promise);
+    await render("off", { message: source, idx: 1 });
+    expect(fixture.fullReads()).toBe(1);
+    expect(target.querySelector(".chattext")?.textContent ?? "").not.toContain("Held user.");
+    release.resolve();
+    await finishDisplay();
+    expect(target.querySelector(".chattext")?.textContent?.trim()).toBe(
+        "Older user.|Older user.|Older user.|OLDER USER.|3",
+    );
+    expect(chatStore.chatWindow(ref)).toBeUndefined();
+});
+
+it("hydrates the stored bilingual source even when the displayed translation is plain", async () => {
+    const source = "{{previous_chat_log::0}}";
+    const fixture = await windowedRow(source, true);
+    await render("off", { message: source, idx: 1 });
+    await finishDisplay();
+    const text = target.querySelector(".chattext")?.textContent;
+    expect(text).toContain("번역");
+    expect(text).toContain("Older user.");
+    expect(text).not.toContain("Held user.");
+    expect(fixture.fullReads()).toBe(1);
+});
+
+it("hydrates raw-stream copy before writing its CBS-expanded clipboard text", async () => {
+    const source = "{{previous_chat_log::0}}";
+    const fixture = await windowedRow(source);
+    await render("strong", { message: source, rawStreamingText: source, idx: 1, isOptimizedStreamingMessage: true });
+    expect(fixture.fullReads()).toBe(0);
+    const written = deferred<ClipboardItem[]>();
+    vi.spyOn(navigator.clipboard, "write").mockImplementation(async (items) => {
+        written.resolve(items);
+    });
+    target.querySelector<HTMLButtonElement>(".button-icon-copy")!.click();
+    const items = await written.promise;
+    expect(await (await items[0].getType("text/plain")).text()).toBe("Older user.");
+    expect(fixture.fullReads()).toBe(1);
+});
+
+it.each(["stream", "unacknowledged edit"] as const)(
+    "shows held history after a refused load with %s and retries once work settles, not per chunk",
+    async (work) => {
+        const source = "{{previouschatlog::0}}";
+        const fixture = await windowedRow(source);
+        if (work === "stream")
+            chatStore.applyServerGeneration(ref, {
+                jobId: "history-reader",
+                messageId: "message",
+                generationId: "history-refusal",
+                text: source,
+                seq: 1,
+            });
+        else chatStore.setMessageText(ref, "held-user", "Held user.");
+        const attempts = vi.spyOn(chatStore, "ensureFullChatLoaded");
+        await render("off", { message: source, idx: 1 });
+        await finishDisplay();
+        expect(target.querySelector(".chattext")?.textContent?.trim()).toBe("Held user.");
+        expect(attempts).toHaveBeenCalledTimes(1);
+        for (const chunk of ["one", "two"]) {
+            instance.updateRow({ message: `${source} ${chunk}` });
+            await finishDisplay();
+            expect(target.querySelector(".chattext")?.textContent?.trim()).toBe(`Held user. ${chunk}`);
+        }
+        expect(attempts).toHaveBeenCalledTimes(1);
+        if (work === "stream") chatStore.endServerJob("history-reader");
+        else {
+            const pending = chatStore.takeChatWork(new Set());
+            chatStore.ackChatWork(
+                pending,
+                pending.groups.map((group) => ({
+                    characterId: group.characterId,
+                    id: group.chatId,
+                    revision: "00000000-0000-0000-0000-000000000000:1:2",
+                })),
+                [],
+            );
+        }
+        expect(chatStore.chatHasUnackedWork(ref)).toBe(false);
+        await finishDisplay();
+        expect(target.querySelector(".chattext")?.textContent?.trim()).toBe("Older user. two");
+        expect(attempts).toHaveBeenCalledTimes(2);
+        expect(chatStore.chatWindow(ref)).toBeUndefined();
+    },
+);
+
+it("keeps refused style history reads on held rows until work settles, without loading again for each chunk", async () => {
+    vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(0);
+    const source = `<risu-style>${Buffer.from('.proof { --history: "{{previouschatlog::0}}"; }').toString("hex")}</risu-style>`;
+    const fixture = await windowedRow(source);
+    chatStore.setMessageText(ref, "held-user", "Held user.");
+    await render("off", { message: source, idx: 1 });
+    await finishDisplay();
+    expect(target.querySelector(".chattext style")?.textContent).toContain('"Held user."');
+    expect(fixture.fullReads()).toBe(1);
+    for (const chunk of ["one", "two"]) {
+        instance.updateRow({ message: `${source}${chunk}` });
+        await finishDisplay();
+        expect(target.querySelector(".chattext style")?.textContent).toContain('"Held user."');
+    }
+    expect.soft(fixture.fullReads()).toBe(1);
+    const pending = chatStore.takeChatWork(new Set());
+    chatStore.ackChatWork(
+        pending,
+        pending.groups.map((group) => ({
+            characterId: group.characterId,
+            id: group.chatId,
+            revision: "00000000-0000-0000-0000-000000000000:1:2",
+        })),
+        [],
+    );
+    expect(chatStore.chatHasUnackedWork(ref)).toBe(false);
+    // Drain both controlled frames used by settled display recovery.
+    flushSync();
+    await vi.advanceTimersByTimeAsync(16);
+    flushSync();
+    await vi.advanceTimersByTimeAsync(16);
+    await finishDisplay();
+    expect(target.querySelector(".chattext style")?.textContent).toContain('"Older user."');
+    expect(fixture.fullReads()).toBe(2);
+});
+
+it("retries a refused history load when the held window changes without a new text chunk", async () => {
+    const source = "{{previouschatlog::0}}";
+    const fixture = await windowedRow(source);
+    fixture.holdFullRead(async () => {
+        throw new Error("The complete chat is waiting for local writes to settle");
+    });
+    await render("off", { message: source, idx: 1 });
+    await finishDisplay();
+    expect(target.querySelector(".chattext")?.textContent?.trim()).toBe("Held user.");
+    expect(fixture.fullReads()).toBe(1);
+    fixture.holdFullRead(async () => {});
+    await fixture.page(1, 1, true);
+    await finishDisplay();
+    expect(target.querySelector(".chattext")?.textContent?.trim()).toBe("Older user.");
+    expect(fixture.fullReads()).toBe(2);
+    expect(chatStore.chatWindow(ref)).toBeUndefined();
 });

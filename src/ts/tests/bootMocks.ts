@@ -194,6 +194,8 @@ export function createBootMock<K extends keyof BootModules>(
             parseMarkdownSafe: vi.fn<BootModules["parser"]["parseMarkdownSafe"]>(),
             hasher: vi.fn<BootModules["parser"]["hasher"]>(),
             risuChatParser: vi.fn<BootModules["parser"]["risuChatParser"]>((text) => text),
+            isDisplayCbsHistoryFree: vi.fn<BootModules["parser"]["isDisplayCbsHistoryFree"]>(() => true),
+            onStyleHistoryLoaded: vi.fn<BootModules["parser"]["onStyleHistoryLoaded"]>(() => () => {}),
             risuChatParserForDisplay: vi.fn<BootModules["parser"]["risuChatParserForDisplay"]>(),
             risuChatParserScoped: vi.fn<BootModules["parser"]["risuChatParserScoped"]>(),
             applyMarkdownToNode: vi.fn<BootModules["parser"]["applyMarkdownToNode"]>(),

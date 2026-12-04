@@ -1,4 +1,10 @@
 import { readFileSync } from "node:fs";
+import { createNodeCbsHost } from "../../../../../server/src/tests/cbsHost";
+import type { Database } from "../../../../../shared/database";
+import { chatWindowFixture } from "../../../storage/tests/chatWindowFixture";
+import { settings, activePreset } from "../../../storage/settingsViews.svelte";
+import { createCbsEvaluator } from "../../../../../shared/cbs/evaluator";
+import { pickHashRand } from "../../../../../shared/hashRand";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -28,10 +34,23 @@ vi.mock(import("../../../globalApi.svelte"), async () =>
     (await import("../../../tests/globalApiMock")).createGlobalApiMock({ getFileSrc: () => Promise.resolve("") }),
 );
 
-import { risuChatParser } from "../../parser.svelte";
+import {
+    ParseMarkdown,
+    trimMarkdown,
+    risuChatParserForDisplay,
+    isDisplayCbsHistoryFree,
+    risuChatParser,
+} from "../../parser.svelte";
 import { CurrentTriggerIdStore } from "../../../stores.svelte";
 import { characterList } from "../../../storage/characterStore.svelte";
-import { initializeChats } from "../../../storage/chatStore.svelte";
+import {
+    forgetCharacter,
+    appendMessage,
+    removeMessages,
+    setChatMeta,
+    chatWindow,
+    initializeChats,
+} from "../../../storage/chatStore.svelte";
 import { selectCharacterAt, selectedIndex } from "../../../storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "../../../storage/tests/installFlatDatabase";
 
@@ -80,7 +99,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
-    vi.useFakeTimers({ now: new Date(parity.fixedTime), toFake: ["Date"] });
+    vi.useFakeTimers({ now: new Date(parity.fixedTime), toFake: ["Date", "setTimeout", "clearTimeout"] });
     vi.spyOn(console, "log").mockImplementation(() => {});
     // The capture installed in the records (as the removed `setDatabaseLite` installed a database;
     // there is no whole-database object), since the parser reads the settings through the record
@@ -89,6 +108,7 @@ beforeEach(() => {
     // capture's chats are held in the chat
     // module, as boot assembles them, and each character's chat page selected (every chat page of
     // the capture is 0, its first chat, which `initializeChats` selects).
+    forgetCharacter("char-sel", { discard: true });
     const database = JSON.parse(JSON.stringify(parity.database));
     installFlatDatabaseWithChats(database, "parity-preset");
     initializeChats();
@@ -118,4 +138,130 @@ describe("the client wrapper answers the host-parity cases", () => {
             expect(risuChatParser(entry.input, arg)).toBe(entry.expected);
         });
     }
+});
+
+const windowRef = { chaId: "char-sel", chatId: "chat-sel-1" };
+
+test("window offsets and older-page prepends preserve whole-chat indices and seeded choices without hydration", async () => {
+    const database = structuredClone(parity.database) as Database;
+    (database.characters[0].chats[0] as unknown as { message: unknown[] }).message = Array.from(
+        { length: 6 },
+        (_, i) => ({
+            chatId: `row-${i}`,
+            role: "user",
+            data: `line ${i}`,
+        }),
+    );
+    installFlatDatabaseWithChats(structuredClone(database), "parity-preset");
+    initializeChats();
+    selectCharacterAt(0);
+    // The legacy server host gets neither absoluteChatIndex nor totalMessages.
+    const server = createCbsEvaluator({
+        ...createNodeCbsHost(database, { selectedCharID: 0 }),
+        pickHashRand,
+    }).risuChatParser;
+    const source = "{{chatindex}}|{{lastmessageid}}|{{pick::a::b::c::d::e::f::g::h}}|{{rollp::3d100000}}";
+    const fullAnswer = server(source, { chatID: 5, chatRef: windowRef });
+    expect(fullAnswer.split("|").slice(0, 2)).toEqual(["5", "5"]);
+    expect(risuChatParser(source, { chatID: 5, chatRef: windowRef })).toBe(fullAnswer);
+    const fixture = chatWindowFixture(windowRef);
+    await fixture.page(4, 2);
+    for (const parse of [risuChatParser, risuChatParserForDisplay]) {
+        expect(parse(source, { chatID: 1, chatRef: windowRef })).toBe(fullAnswer);
+        expect(parse("{{chatindex}}", { chatID: -1, chatRef: windowRef })).toBe("-1");
+    }
+    await fixture.page(2, 2, true);
+    expect(risuChatParserForDisplay(source, { chatID: 3, chatRef: windowRef })).toBe(fullAnswer);
+    const appended = { chatId: "optimistic", role: "user" as const, data: "New line" };
+    appendMessage(windowRef, appended);
+    (database.characters[0].chats[0].message as unknown[]).push(appended);
+    const appendedAnswer = server(source, { chatID: 5, chatRef: windowRef });
+    expect(appendedAnswer.split("|").slice(0, 2)).toEqual(["5", "6"]);
+    expect(risuChatParserForDisplay(source, { chatID: 3, chatRef: windowRef })).toBe(appendedAnswer);
+    removeMessages(windowRef, ["optimistic"]);
+    expect(risuChatParserForDisplay(source, { chatID: 3, chatRef: windowRef })).toBe(fullAnswer);
+    expect(chatWindow(windowRef)?.hasOlder).toBe(true);
+    expect(fixture.fullReads()).toBe(0);
+});
+
+test("the history proof admits scalars and safe nested arguments but rejects transcript readers and runtime-built calls", () => {
+    for (const source of [
+        "ordinary text",
+        "{{user}} / {{chat_index}} / {{lastmessageid}}",
+        "{{upper::{{user}}}}",
+        "{{pick::a::b}} {{rollp::1d6}}",
+    ])
+        expect(isDisplayCbsHistoryFree(source), source).toBe(true);
+    for (const source of [
+        "{{previouschatlog::0}}",
+        "{{previous_chat_log::0}}",
+        "{{history}}",
+        "{{messages}}",
+        "{{userhistory}}",
+        "{{charhistory}}",
+        "{{lastmessage}}",
+        "{{previouscharchat}}",
+        "{{previoususerchat}}",
+        "{{messageidleduration}}",
+        "{{idleduration}}",
+        "{{messageunixtimearray}}",
+        "{{upper::{{previouschatlog::0}}}}",
+        "{{bkspc::1}}",
+        "{{erase::1}}",
+        "{{#each a b}}{{slot}}{{/each}}",
+        "{{call::reader}}",
+        "{{#if 1}}safe{{/if}}",
+        "{{previous{{blank}}chatlog::0}}",
+        "{{future_unknown_function}}",
+    ])
+        expect(isDisplayCbsHistoryFree(source), source).toBe(false);
+});
+
+test("the history proof follows persona, author note and prompt text recursively", () => {
+    settings.personas[0].personaPrompt = "Safe {{user}}";
+    activePreset.mainPrompt = "Safe {{chatindex}}";
+    expect(isDisplayCbsHistoryFree("{{persona}} {{authornote}} {{mainprompt}}", { chatRef: windowRef })).toBe(true);
+    settings.personas[0].personaPrompt = "{{previous_chat_log::0}}";
+    expect(isDisplayCbsHistoryFree("{{persona}}", { chatRef: windowRef })).toBe(false);
+    setChatMeta(windowRef, { note: "{{previouschatlog::0}}" });
+    expect(isDisplayCbsHistoryFree("{{authornote}}", { chatRef: windowRef })).toBe(false);
+    activePreset.mainPrompt = "{{persona}}";
+    expect(isDisplayCbsHistoryFree("{{mainprompt}}", { chatRef: windowRef })).toBe(false);
+});
+
+test("ordinary and hex styles hydrate before immediate or deferred trim reads selected-chat history", async () => {
+    const fixture = chatWindowFixture(windowRef);
+    settings.personas[0].personaPrompt = "{{previous_chat_log::0}}";
+    fixture.stored.note = "{{upper::{{previouschatlog::0}}}}";
+    for (const mode of ["normal", "notrim"] as const) {
+        for (const encoded of [false, true]) {
+            await fixture.page(1, 1);
+            const css =
+                '.proof { --first: "{{previous_chat_log::0}}"; --persona: "{{persona}}"; --note: "{{authornote}}"; }';
+            const source = encoded
+                ? `<risu-style>${Buffer.from(css).toString("hex")}</risu-style>`
+                : `<style>${css}</style>`;
+            const html = await ParseMarkdown(source, null, mode, 0, undefined, null);
+            const trimmed = mode === "notrim" ? trimMarkdown(html) : html;
+            expect(trimmed).toContain('"first user line"');
+            expect(trimmed).toContain('"FIRST USER LINE"');
+            expect(trimmed).not.toContain("Sel answers");
+            expect(chatWindow(windowRef)).toBeUndefined();
+        }
+    }
+    expect(fixture.fullReads()).toBe(4);
+});
+
+test("plain markup and history-free styles leave the transcript windowed", async () => {
+    const fixture = chatWindowFixture(windowRef);
+    await fixture.page(1, 1);
+    for (const source of [
+        "Plain paragraph",
+        '<style>.proof { --user: "{{user}}"; }</style>',
+        `<risu-style>${Buffer.from('.proof { --user: "{{user}}"; }').toString("hex")}</risu-style>`,
+    ]) {
+        expect(await ParseMarkdown(source, null, "normal", 0, undefined, null)).not.toContain("{{user}}");
+    }
+    expect(fixture.fullReads()).toBe(0);
+    expect(chatWindow(windowRef)?.hasOlder).toBe(true);
 });

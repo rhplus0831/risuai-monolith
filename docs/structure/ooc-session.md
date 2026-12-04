@@ -96,6 +96,10 @@ reserves and pins the chat. Trash cancels the flight, and permanent removal clea
   answer is already stored (`alreadyAnswered`).
 - When the chat window omits `oocLog`, the open panel loads it with `ensureChatMetaLoaded`
   ([selection](chat-store.md#selection)).
+- `oocAnchorKnowledge` tells the panel what the held rows prove about the segment's anchor: present with the count of
+  later messages (from `chatCoordinates`, whole-chat), present without a position (a detached preview row), unknown (a
+  windowed chat that does not hold it), or gone (a complete chat without it). The panel says the anchor is gone only for
+  gone, says it is not loaded for the unknown states, and shows the new-message count only when it is known.
 - Clearing earlier segments pins the chat across the confirmation and removes only the ids `captureOocRemoval` captured.
   Attachments come from earlier segments and travel on the next question (`attached`).
 - The header gear's "use this chat's own OOC toggles" copies the preset map into the chat (`useOwnOocToggles`). The

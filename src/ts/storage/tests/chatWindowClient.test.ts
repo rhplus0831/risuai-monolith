@@ -168,6 +168,54 @@ describe("recovery of held chat windows", () => {
         return { ...h, rows };
     }
 
+    it("counts optimistic append, removal and restoration in tail and middle-window coordinates", async () => {
+        for (const end of [200, 300]) {
+            const h = await windowed(100, end);
+            const { chat, ref, server } = h;
+            const expected = (totalMessages: number) => ({ startIndex: 100, totalMessages, partial: true });
+            expect(chat.chatCoordinates(ref)).toEqual(expected(300));
+            chat.appendMessage(ref, { chatId: "local", role: "user", data: "Local" });
+            expect(chat.chatCoordinates(ref)).toEqual(expected(301));
+            const removed = clone(chat.findChat(ref)!.message.slice(-2));
+            chat.removeMessages(
+                ref,
+                removed.map((row) => row.chatId!),
+            );
+            expect(chat.chatCoordinates(ref)).toEqual(expected(299));
+            expect(chat.restoreUnsentRemoval(ref, chat.chatOwnerToken(ref.chaId), `m${end - 2}`, removed)).toBe(true);
+            expect(chat.chatCoordinates(ref)).toEqual(expected(301));
+            server.close();
+            serverHolder.current = null;
+        }
+    });
+
+    it("distinguishes unloaded OOC anchors from gone ones and counts messages beyond the held window", async () => {
+        const { chat, ref, server } = await windowed(100, 200);
+        const { oocAnchorKnowledge, oocAnchorExists, oocMessagesAfterAnchor } =
+            await import("../../ooc/oocSession.svelte");
+        chat.setChatMeta(ref, { oocSegment: { id: "segment", anchorMessageId: "m50" } });
+        expect(oocAnchorKnowledge(ref)).toEqual({ kind: "unknown" });
+        expect(oocAnchorExists(ref)).toBeNull();
+        expect(oocMessagesAfterAnchor(ref)).toBeNull();
+        chat.setChatMeta(ref, { oocSegment: { id: "segment", anchorMessageId: "m150" } });
+        expect(oocAnchorKnowledge(ref)).toEqual({ kind: "present", messagesAfter: 149 });
+        expect(oocAnchorExists(ref)).toBe(true);
+        expect(oocMessagesAfterAnchor(ref)).toBe(149);
+        chat.appendMessage(ref, { chatId: "local", role: "user", data: "Local" });
+        expect(oocMessagesAfterAnchor(ref)).toBe(150);
+        chat.setChatMeta(ref, { oocSegment: { id: "segment", anchorMessageId: null } });
+        expect(oocMessagesAfterAnchor(ref)).toBe(301);
+        // A complete transcript can establish absence, rather than merely an unloaded position.
+        server.close();
+        serverHolder.current = null;
+        const complete = await windowed(0, 300);
+        const fullOoc = await import("../../ooc/oocSession.svelte");
+        complete.chat.setChatMeta(complete.ref, { oocSegment: { id: "segment", anchorMessageId: "missing" } });
+        expect(fullOoc.oocAnchorKnowledge(complete.ref)).toEqual({ kind: "gone" });
+        expect(fullOoc.oocAnchorExists(complete.ref)).toBe(false);
+        expect(fullOoc.oocMessagesAfterAnchor(complete.ref)).toBeNull();
+    });
+
     it.each(["job resource", "idle whole read", "conflict whole read", "deferred whole read"])(
         "keeps a surviving tail anchor after a %s and still permits explicit full hydration",
         async (path) => {

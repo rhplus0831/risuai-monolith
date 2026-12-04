@@ -18,6 +18,7 @@
 
 <script lang="ts">
     import { StreamingPrePass } from "src/ts/parser/streamingRender";
+    import { isCbsPlainText } from "../../../shared/cbs/evaluator.ts";
     const streamingPrePass = new StreamingPrePass();
     import { readScreenshotSelection } from "./screenshotSelection";
     const screenshotSelection = readScreenshotSelection();
@@ -116,6 +117,9 @@
         ParseMarkdown,
         risuChatParser,
         risuChatParserForDisplay,
+        isDisplayCbsHistoryFree,
+        onStyleHistoryLoaded,
+        type ClientCbsParseArg,
         type CbsConditions,
         type simpleCharacterArgument,
     } from "../../ts/parser/parser.svelte";
@@ -127,6 +131,10 @@
     import {
         type ChatRef,
         chatSaveVersion,
+        chatCoordinates,
+        chatInstallVersion,
+        chatHasUnackedWork,
+        messagePositionOf,
         chatOwnerToken,
         chatWindow,
         chatSelectionVersion,
@@ -584,6 +592,19 @@
         displayedChat?.chatId;
         messageId;
         return clearSettledRender;
+    });
+
+    // Styles can discover history reads after the pre-pass, inside an asynchronous render. Refresh only
+    // the rows that used a refused read, resetting ChatBody's cached streaming CSS after hydration.
+    $effect(() => {
+        const ref = displayedChat;
+        const id = messageId;
+        if (!ref) return;
+        return untrack(() =>
+            onStyleHistoryLoaded(ref, id, () => {
+                chatBodyRevision += 1;
+            }),
+        );
     });
 
     // The server transform shows a locked (streaming) message raw, and a held one keeps its body: it renders again
@@ -1280,49 +1301,185 @@
         cancelTranslationEdit();
     }
 
-    /** The display CBS pre-pass of the row (`displaya`). */
-    function displayPrePass(text: string): string {
-        return streamingPrePass.render(
-            text,
-            (part) =>
-                risuChatParserForDisplay(part, {
-                    // Display-only name updates do not restart the pre-pass; the next text/render
-                    // change still uses the current name.
-                    chara: untrack(() => name),
-                    chatID: idx,
-                    rmVar: true,
-                    visualize: true,
-                    cbsConditions: getCbsCondition(),
-                }),
-            streaming,
-            JSON.stringify([messageId, idx, untrack(() => name)]),
-        );
+    type DisplaySource = "display" | "bilingual" | "copy";
+    const prePassRuns = { display: 0, bilingual: 0, copy: 0 };
+    let historyAdmission: { scope: string; stamp: string; flight: Promise<void> | null } | undefined;
+
+    /** Local offsets address rows; whole-chat coordinates answer index and seeded-pick macros. */
+    function displayParseArg(includeCoordinates: boolean): ClientCbsParseArg {
+        const ref = displayedChat;
+        const arg: ClientCbsParseArg = {
+            chara: untrack(() => name),
+            chatRef: ref,
+            chatID: idx,
+            rmVar: true,
+            visualize: true,
+            cbsConditions: getCbsCondition(),
+        };
+        if (!includeCoordinates) return arg;
+        const coordinates = chatCoordinates(ref);
+        const position = idx < 0 ? idx : ref && messageId ? messagePositionOf(ref, messageId) : idx;
+        return {
+            ...arg,
+            chatID: position,
+            absoluteChatIndex:
+                position < 0
+                    ? undefined
+                    : ref && messageId
+                      ? (coordinates?.startIndex ?? 0) + position
+                      : absoluteChatIndex,
+            totalMessages: coordinates?.totalMessages,
+        };
     }
 
-    /** The bilingual pairs' source side takes the same pre-pass as the translation. */
-    function updateBilingualDisplay() {
-        bilingualDisplay = storedBilingual
-            ? { source: displayPrePass(storedBilingual.source), options: storedBilingual.options }
-            : null;
+    /**
+     * Pre-pass for displayed text, the stored bilingual source and raw-stream copy. Complete chats, plain
+     * text and proven history-free text evaluate at once, preserving synchronous Svelte dependencies.
+     * Otherwise it awaits `ensureFullChatLoaded`; display callers keep their previous output while loading.
+     * Message id, text, chat and owner lifetime fence the result. After the await, the local offset is
+     * resolved again by message id and completeness is checked again. A refused or incomplete load falls
+     * back to held rows, with a retry only after the chat's work state or window changes and it is idle,
+     * never for each streamed chunk.
+     */
+    function displayPrePass(
+        text: string,
+        source: DisplaySource = "display",
+    ): string | undefined | Promise<string | undefined> {
+        const run = ++prePassRuns[source];
+        const plain = isCbsPlainText(text);
+        const ref = displayedChat;
+        const id = messageId;
+        const rowText = message;
+        const displayedText = displayMessage;
+        const owner = ref ? chatOwnerToken(ref.chaId) : null;
+        const arg = displayParseArg(!plain);
+        const current = () =>
+            !popupEditorsDestroyed &&
+            prePassRuns[source] === run &&
+            messageId === id &&
+            message === rowText &&
+            displayMessage === displayedText &&
+            (source !== "bilingual" || storedBilingual?.source === text) &&
+            (source !== "copy" || rawStreamingText === text) &&
+            displayedChat?.chaId === ref?.chaId &&
+            displayedChat?.chatId === ref?.chatId &&
+            (!ref || chatOwnerToken(ref.chaId) === owner);
+        const evaluate = (afterLoad = false) => {
+            if (!current()) return undefined;
+            const latest = displayParseArg(!plain);
+            // A page replacement can remove this row while full hydration is waiting.
+            if (afterLoad && ref && id && idx >= 0 && latest.chatID === -1) return undefined;
+            return streamingPrePass.render(
+                text,
+                (part) => risuChatParserForDisplay(part, latest),
+                streaming,
+                JSON.stringify([
+                    id,
+                    latest.chatID,
+                    latest.absoluteChatIndex,
+                    latest.totalMessages,
+                    plain ? undefined : chatCoordinates(ref)?.partial,
+                    latest.chara,
+                    source,
+                ]),
+            );
+        };
+        if (plain || !ref || !chatCoordinates(ref)?.partial || isDisplayCbsHistoryFree(text, arg)) return evaluate();
+
+        const scope = JSON.stringify([ref.chaId, ref.chatId, owner]);
+        const admissionState = () => {
+            const busy = chatHasUnackedWork(ref) || isChatGenerating(ref);
+            const window = chatWindow(ref);
+            return {
+                busy,
+                stamp: JSON.stringify([
+                    chatInstallVersion(ref),
+                    busy,
+                    window?.startIndex,
+                    window?.totalMessages,
+                    window?.hasOlder,
+                    window?.hasNewer,
+                ]),
+            };
+        };
+        const { busy, stamp } = admissionState();
+        // A refused load is retried on a settled-state/window change, never for each text chunk.
+        if (
+            !historyAdmission ||
+            historyAdmission.scope !== scope ||
+            (!historyAdmission.flight && !busy && historyAdmission.stamp !== stamp)
+        ) {
+            const admission = { scope, stamp, flight: null as Promise<void> | null };
+            historyAdmission = admission;
+            admission.flight = ensureFullChatLoaded(ref)
+                .then(
+                    () => {},
+                    () => {},
+                )
+                .finally(() => {
+                    admission.flight = null;
+                });
+        }
+        const flight = historyAdmission.flight;
+        if (!flight) return evaluate();
+        return flight.then(() => {
+            if (!current()) return undefined;
+            const settled = admissionState();
+            if (chatCoordinates(ref)?.partial && !settled.busy && historyAdmission?.stamp !== settled.stamp) {
+                return displayPrePass(text, source);
+            }
+            // Re-read completeness and local position at evaluation. If a stream/write or a new
+            // page kept the chat partial, display the available answer and retry when it settles.
+            return evaluate(true);
+        });
     }
 
-    /** This row's entry in the display transform recovery, so a failure of another source is not retried over it. */
+    /** This row's entry in display transform recovery. */
     const shownOwner = {};
     let shownTarget: { ref: ChatRef; id: string } | null = null;
-    function displaya(message: string) {
-        msgDisplay = displayPrePass(message);
-        updateBilingualDisplay();
+    function publishDisplaySource() {
         untrack(() => {
             const target = messageTarget();
             if (shownTarget) releaseDisplayTransformSource(shownTarget.ref, shownTarget.id, shownOwner);
             shownTarget = target;
-            if (target) {
+            if (target)
                 showDisplayTransformSource(target.ref, target.id, shownOwner, {
                     display: msgDisplay,
                     bilingual: bilingualDisplay?.source,
                 });
-            }
         });
+    }
+
+    /** Stored bilingual sources also pass admission during strong streaming. */
+    function updateBilingualDisplay() {
+        const stored = storedBilingual;
+        if (!stored) {
+            ++prePassRuns.bilingual;
+            bilingualDisplay = null;
+            publishDisplaySource();
+            return;
+        }
+        const apply = (source: string | undefined) => {
+            if (source === undefined) return;
+            bilingualDisplay = { source, options: stored.options };
+            publishDisplaySource();
+        };
+        const result = displayPrePass(stored.source, "bilingual");
+        if (result instanceof Promise) void result.then(apply);
+        else apply(result);
+    }
+
+    function displaya(text: string) {
+        const apply = (result: string | undefined) => {
+            if (result === undefined) return;
+            msgDisplay = result;
+            publishDisplaySource();
+        };
+        const result = displayPrePass(text);
+        // Retain the previous rendered value while the first full read is in flight.
+        if (result instanceof Promise) void result.then(apply);
+        else apply(result);
+        updateBilingualDisplay();
     }
 
     const setStatusMessage = (message: string, timeout: number = 0) => {
@@ -1893,7 +2050,8 @@
                 const copyUserName = getUserName(copyChat);
                 const copyUserIcon = getUserIcon(copyChat);
                 const copyCharacterIcon = (copyChat ? findCharacter(copyChat.chaId) : selectedCharacter())?.image ?? "";
-                const copyText = renderRawStreaming ? displayPrePass(rawStreamingText) : msgDisplay;
+                const copyText = renderRawStreaming ? await displayPrePass(rawStreamingText, "copy") : msgDisplay;
+                if (copyText === undefined) return;
                 if (window.navigator.clipboard.write) {
                     let copyStatus: alertData | null = null;
                     try {

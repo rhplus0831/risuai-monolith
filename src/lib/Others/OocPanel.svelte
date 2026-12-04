@@ -100,12 +100,16 @@
                 ? language.oocPanel.emptyQuestion
                 : "",
     );
+    const anchorExists = $derived(ref ? oocAnchorExists(ref) : null);
+    const messagesAfterAnchor = $derived(ref ? oocMessagesAfterAnchor(ref) : null);
     const notice = $derived(
-        ref && chat && !oocAnchorExists(ref)
+        ref && chat && anchorExists === false
             ? language.oocPanel.anchorGone
-            : session?.error?.kind === "oocMemoryAhead"
-              ? language.oocPanel.memoryAhead
-              : "",
+            : ref && chat && (anchorExists === null || messagesAfterAnchor === null)
+              ? language.oocPanel.anchorNotLoaded
+              : session?.error?.kind === "oocMemoryAhead"
+                ? language.oocPanel.memoryAhead
+                : "",
     );
     const picks = $derived(
         (session?.picks ?? []).flatMap((id) => {
@@ -339,9 +343,9 @@
                 {/if}
                 {#if notice}
                     <p class="mt-2 text-xs text-textcolor2" role="status" data-ooc-notice>{notice}</p>
-                {:else if chat.oocSegment}
+                {:else if chat.oocSegment && messagesAfterAnchor !== null}
                     <p class="mt-2 text-xs text-textcolor2" data-ooc-refresh-count>
-                        {language.oocPanel.newMessages(oocMessagesAfterAnchor(target))}
+                        {language.oocPanel.newMessages(messagesAfterAnchor)}
                     </p>
                 {/if}
             {/if}

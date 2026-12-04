@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 
+import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
+import { unmountMeters } from "./tests/contextMeterHarness";
 import { flushSync } from "svelte";
 import { get } from "svelte/store";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +26,7 @@ import { language } from "src/lang";
 import { doingAlert } from "src/ts/alert";
 import { currentJump } from "src/ts/setting/settingJump.svelte";
 import { INTERACTION_SETTINGS_MENU } from "src/ts/settingsMenu";
-import { findChat, patchMessage, removeMessages, setChatMeta } from "src/ts/storage/chatStore.svelte";
+import { forgetCharacter, findChat, patchMessage, removeMessages, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { SettingsMenuIndex, settingsOpen } from "src/ts/stores.svelte";
 import {
@@ -808,4 +810,44 @@ describe("dismissal and focus", () => {
         expect(panel()).toBeNull();
         expect(document.activeElement).toBe(chip());
     });
+});
+
+it("shows not loaded for a window with newer rows or without a held structured report, including legacy counts", async () => {
+    for (const [start, length, info] of [
+        [0, 1, { context: report() }],
+        [1, 1, { inputTokens: 300, maxContext: 1000 }],
+        [1, 1, undefined],
+    ] as const) {
+        forgetCharacter(ref.chaId, { discard: true });
+        install([reply("older", info), reply("tail", info)]);
+        const fixture = chatWindowFixture(ref);
+        await fixture.page(start, length);
+        render();
+        expect(chipText()).toContain(language.contextUsage.notLoaded);
+        expect(chipText()).not.toContain("%");
+        const opened = await openPanel();
+        expect(opened.textContent).toContain(language.contextUsage.reportNotLoaded);
+        expect(opened.textContent).not.toContain(language.contextUsage.noReplyYet);
+        expect(opened.textContent).not.toContain(language.contextUsage.legacyNote);
+        expect(opened.querySelector("[data-context-meter-bar]")).toBeNull();
+        await unmountMeters();
+        fixture.read.mockRestore();
+    }
+});
+
+it("keeps the newest structured report on a complete tail even when older rows are unloaded", async () => {
+    forgetCharacter(ref.chaId, { discard: true });
+    install([
+        reply("old", { context: report() }),
+        reply("report", { context: trimmed() }),
+        reply("legacy", { inputTokens: 300, maxContext: 1000 }),
+    ]);
+    const fixture = chatWindowFixture(ref);
+    await fixture.page(1, 2);
+    render();
+    expect(chipText()).toBe("2 turns · 75%");
+    const opened = await openPanel();
+    expect(opened.textContent).toContain(language.contextUsage.asOfLastReply);
+    expect(opened.textContent).not.toContain(language.contextUsage.reportNotLoaded);
+    fixture.read.mockRestore();
 });

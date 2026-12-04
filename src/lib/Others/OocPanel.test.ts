@@ -19,7 +19,8 @@ type Fixture = {
     chat: Partial<Chat>;
     segments: OocSegmentView[];
     session: OocSessionState;
-    anchorExists: boolean;
+    anchorExists: boolean | null;
+    messagesAfter: number | null;
     generatingKeys: string[];
     definitionsText: string;
     characterType: "character" | "group";
@@ -52,8 +53,9 @@ vi.mock(
             clearOocLog: mocks.clearOocLog,
             readOocState: () => mocks.fixture!.session,
             readOocSegments: () => mocks.fixture!.segments,
+            oocAnchorKnowledge: () => ({ kind: "none" }),
             oocAnchorExists: () => mocks.fixture!.anchorExists,
-            oocMessagesAfterAnchor: () => 12,
+            oocMessagesAfterAnchor: () => mocks.fixture!.messagesAfter,
         }) satisfies typeof import("src/ts/ooc/oocSession.svelte"),
 );
 vi.mock("src/ts/storage/chatStore.svelte", async () =>
@@ -180,6 +182,7 @@ beforeEach(() => {
             picks: [],
         },
         anchorExists: true,
+        messagesAfter: 12,
         generatingKeys: [],
         definitionsText: "",
         characterType: "character",
@@ -640,4 +643,20 @@ it("pins the chat and captures the earlier removal plan before confirmation, rel
     expect(mocks.alertConfirm).not.toHaveBeenCalled();
     expect(mocks.clearOocLog).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
+});
+
+it("uses the not-loaded notice and hides the count when an anchor or its position is outside the loaded window", () => {
+    render();
+    for (const exists of [null, true]) {
+        fixture.anchorExists = exists;
+        fixture.messagesAfter = null;
+        flushSync();
+        expect(element("[data-ooc-notice]").textContent).toBe(language.oocPanel.anchorNotLoaded);
+        expect(document.querySelector("[data-ooc-refresh-count]")).toBeNull();
+        expect(document.body.textContent).not.toContain(language.oocPanel.anchorGone);
+    }
+    fixture.messagesAfter = 127;
+    flushSync();
+    expect(document.querySelector("[data-ooc-notice]")).toBeNull();
+    expect(element("[data-ooc-refresh-count]").textContent?.trim()).toBe(language.oocPanel.newMessages(127));
 });

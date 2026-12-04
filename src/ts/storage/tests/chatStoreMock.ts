@@ -204,6 +204,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         isChatStreamedHere: vi.fn(() => false),
         ensureChatMetaLoaded: vi.fn(async () => undefined),
         chatWindow: vi.fn(() => undefined),
+        chatCoordinates: vi.fn(() => undefined),
         chatMetaCount: vi.fn(() => 0),
         loadChatWindow: vi.fn(async () => false),
         loadChatMessageRows: vi.fn(async () => undefined),

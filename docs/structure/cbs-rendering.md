@@ -20,6 +20,7 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
   `matcherArg`).
 - `shared/cbs/evaluator.ts`: the parse loop, block statements, and matcher (module header; `createCbsEvaluator`,
   `CbsHost`, `CbsParseArg` `callStack`, `risuEscape`/`risuUnescape`, `isCbsPlainText`).
+- `shared/cbs/historyProof.ts`: `isCbsHistoryFree`.
 - `shared/cbs/limits.ts`: cooperative evaluation limits (module header; `CbsLimits`, `CbsLimitError`, `CbsLimitReason`,
   `DEFAULT_CBS_MAX_WORK`, `enterCbsParse`/`leaveCbsParse`, `spendCbsWork`, `replaceAllBound`).
 - `shared/cbs/calc.ts`: the `{{? ...}}` and trigger calculator (`calcString`, `CalcVariables`);
@@ -110,6 +111,9 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
    (`DefaultChatScreen` provides a `ChatStyleRegistry`), a body that holds a `<style>` or `<risu-style>` goes through
    `trimMarkdownSharingStyles` instead: [Shared styles](#shared-styles).
 
+- On a windowed chat `matcherArg.chatID` stays the held offset; the client adds `absoluteChatIndex` and `totalMessages`
+  (`chatCoordinates`) and loads the chat (`ensureFullChatLoaded`) before a `displayPrePass` or `ParseMarkdown` style
+  that `isCbsHistoryFree` cannot prove.
 - While a row streams, `displayPrePass` evaluates only the text after its stable prefix through `StreamingPrePass`,
   keyed by message id, index and name. `markParsing` reuses settled block HTML through `StreamingRenderCache` on the
   `notrim` path when no stored display or bilingual pairing applies and there is no transform or a locked one, since an
@@ -461,10 +465,8 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md).
   clock or tombstones for a rare stale display.
 - Resize and rotation do not re-render rows; the new viewport takes effect on the next remount. Decision: owner,
   2026-11-10 (known-issues review): the next remount is enough.
-- The browser CBS pre-pass (`Chat.svelte` `displayPrePass`) still evaluates with the row's held-array offset, so a row
-  whose display text expands `{{chatindex}}` or another index or history macro sends a different source after an older
-  page loads or the chat hydrates, and misses once. Decision: runtime seam remediation plan, D4 (2026-12-03): a separate
-  client pre-pass coordinate is left to that plan's follow-up.
+- A pre-pass reads only held rows while `ensureFullChatLoaded` is refused, as `edittrans` `cbs`, GUI, background and
+  editor-estimate parses always do. Decision: phase 2 plan Q2 (2026-12-03).
 - A transform entry hydrated from IndexedDB does not record the viewport or language it was rendered in: after a reload
   in another window size or language, a row whose server stages read them shows its stored text provisionally until the
   answer replaces it. Decision: runtime seam remediation plan, slice 4 (2026-12-03): the first observation adopts the

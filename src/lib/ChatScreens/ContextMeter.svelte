@@ -25,7 +25,7 @@
     import { INTERACTION_SETTINGS_MENU } from "src/ts/settingsMenu";
     import { findCharacter } from "src/ts/storage/characterStore.svelte";
     import { chatBinding } from "src/ts/storage/chatBinding.svelte";
-    import { chatEntry, findChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import { chatWindow, chatEntry, findChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { readSettingsRoot, settings } from "src/ts/storage/settingsViews.svelte";
     import { hypaV3ModalOpen, settingsOpen, SettingsMenuIndex, MEMORY_SETTINGS_MENU } from "src/ts/stores.svelte";
     import { createTokenCountField } from "src/ts/tokenCountField";
@@ -84,7 +84,8 @@
 
     type Source =
         | { kind: "report"; messageId: string | undefined; report: ContextReport }
-        | { kind: "legacy"; messageId: string | undefined; input: number; maxContext: number };
+        | { kind: "legacy"; messageId: string | undefined; input: number; maxContext: number }
+        | { kind: "unknown"; messageId?: undefined };
 
     const PANEL_WIDTH = 352;
     const EDGE = 8;
@@ -112,8 +113,10 @@
             return null;
         }
         const messages = findChat(chatRef)?.message;
-        if (!messages) {
-            return null;
+        if (!messages) return null;
+        const window = chatWindow(chatRef);
+        if (window?.hasNewer) {
+            return { kind: "unknown" };
         }
         let legacy: Source | null = null;
         for (let i = messages.length - 1; i >= 0; i--) {
@@ -138,7 +141,7 @@
                 legacy = { kind: "legacy", messageId: messages[i].chatId, input: inputTokens, maxContext };
             }
         }
-        return legacy;
+        return window?.hasOlder ? { kind: "unknown" } : legacy;
     });
 
     const report = $derived(source?.kind === "report" ? source.report : null);
@@ -237,7 +240,12 @@
     const task = $derived(visible ? memoryTaskStatus(chatRef) : null);
     /** The meter's source as content: a new reply, or a continue that rewrote the report, changes it. */
     const sourceKey = (value: Source | null) =>
-        value ? JSON.stringify([value.messageId, value.kind === "report" ? value.report : value.input]) : null;
+        value
+            ? JSON.stringify([
+                  value.messageId,
+                  value.kind === "report" ? value.report : value.kind === "legacy" ? value.input : "unknown",
+              ])
+            : null;
     // A memory task this mount saw run and then commit, with the source it followed: the notice
     // holds until the source changes, and ends for good then (deleting the newer reply does not bring
     // it back).
@@ -536,6 +544,9 @@
         const withStated = (summary: string) => (statedSummary ? `${summary}; ${statedSummary}` : summary);
         if (!source) {
             return stated && statedSummary ? { lead: [], memory: stated, tail: [], summary: statedSummary } : null;
+        }
+        if (source.kind === "unknown") {
+            return { lead: [s.notLoaded], memory: stated, tail: [], summary: withStated(s.reportNotLoaded) };
         }
         if (source.kind === "legacy") {
             const percent = percentOf(source.input, source.maxContext);
@@ -1064,7 +1075,11 @@
                 <div class="flex flex-col">
                     <h2 id="{panelId}-title" class="text-base font-semibold">{language.contextUsage.title}</h2>
                     <span class="text-xs text-textcolor2"
-                        >{source ? language.contextUsage.asOfLastReply : language.contextUsage.noReplyYet}</span
+                        >{source?.kind === "unknown"
+                            ? language.contextUsage.reportNotLoaded
+                            : source
+                              ? language.contextUsage.asOfLastReply
+                              : language.contextUsage.noReplyYet}</span
                     >
                 </div>
                 <div class="flex items-center gap-1">
