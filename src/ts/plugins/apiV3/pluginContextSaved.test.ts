@@ -15,7 +15,7 @@ import { bootMutations, refJ, refK, warmMutationGraph } from "src/ts/storage/tes
 
 type CapturedApi = Record<string, (...args: any[]) => any>;
 
-const { server, alerts, captured, hostSignal, hasInlayGrant } = vi.hoisted(() => ({
+const { server, alerts, captured, hostSignal, hasInlayGrant, authWait } = vi.hoisted(() => ({
     server: { current: null as any },
     alerts: {
         error: vi.fn(),
@@ -25,11 +25,18 @@ const { server, alerts, captured, hostSignal, hasInlayGrant } = vi.hoisted(() =>
     },
     hostSignal: vi.fn<() => AbortSignal | undefined>(),
     hasInlayGrant: vi.fn<() => boolean>(),
+    authWait: { current: null as null | (() => Promise<void>) },
     captured: { api: null as CapturedApi | null },
 }));
 
 vi.mock("src/ts/storage/serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
+    authFetch: async (path: string, init?: RequestInit, options?: { beforeDispatch?: () => void }) => {
+        if (path === "/api/write" && authWait.current) {
+            await authWait.current();
+        }
+        options?.beforeDispatch?.();
+        return server.current.fetch(path, init);
+    },
     getNodeServerProxyAuth: async () => "signed-token",
 }));
 vi.mock("src/ts/alert", async () =>
@@ -210,6 +217,7 @@ beforeAll(
 beforeEach(() => {
     hostSignal.mockReset();
     hasInlayGrant.mockReset().mockReturnValue(true);
+    authWait.current = null;
     localStorage.clear();
     sessionStorage.clear();
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
@@ -358,6 +366,50 @@ describe("createInlay lifetime", () => {
 
         await stopped;
         expect(revoke).toHaveBeenCalledOnce();
+        expect(
+            b.fake.requests.filter(({ method, path }) => method !== "GET" && /inlays|\/api\/write/.test(path)),
+        ).toEqual([]);
+    });
+
+    it("stops /api/write dispatch when the plugin unloads while asset auth is pending", async () => {
+        const b = await boot();
+        vi.stubGlobal(
+            "Image",
+            class {
+                complete = true;
+                naturalWidth = 4;
+                width = 4;
+                height = 2;
+            },
+        );
+        vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+            drawImage: vi.fn(),
+        } as any);
+        vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => {
+            cb(new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2])], { type: "image/png" }));
+        });
+        const writeEntered = deferred();
+        const releaseAuth = deferred();
+        const baseFetch = server.current.fetch;
+        server.current.fetch = async (path: string, init?: RequestInit) => {
+            if (path === "/api/assets/missing") {
+                const body = JSON.parse(init!.body as string) as { names: string[] };
+                return Response.json({ missing: body.names });
+            }
+            return baseFetch(path, init);
+        };
+        authWait.current = () => {
+            writeEntered.resolve();
+            return releaseAuth.promise;
+        };
+
+        const pending = b.api.createInlay(pluginPng(), { name: "Pending auth" }) as Promise<string | null>;
+        await writeEntered.promise;
+        const stopped = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+        await b.unload();
+        releaseAuth.resolve();
+
+        await stopped;
         expect(
             b.fake.requests.filter(({ method, path }) => method !== "GET" && /inlays|\/api\/write/.test(path)),
         ).toEqual([]);

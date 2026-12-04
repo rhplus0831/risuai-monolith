@@ -61,7 +61,7 @@ const MAX_BLOB_CACHE_BYTES = 64 * 1024 * 1024;
 const MISSING_ID_TTL_MS = 30_000;
 
 type Meta = { revision: string; data: InlayResource; claimedAt?: number };
-type WriteMeta = { check?: () => void };
+type WriteMeta = { check?: () => void; signal?: AbortSignal };
 
 /**
  * Metadata cache. Metadata is mutable (a same-id rewrite, a deletion), so the cache is only as fresh
@@ -564,24 +564,33 @@ async function mediaKey(bytes: Uint8Array, ext: string): Promise<string> {
     return `assets/inlay_${await sha256Hex(bytes)}.${safeExt}`;
 }
 
-/** Stores media bytes under their content hash; returns the asset key. `check` throws to stop before the upload. */
+/** Stores media bytes under their content hash; returns the asset key. `write` cancels before upload dispatch. */
 async function storeMedia(
     bytes: Uint8Array,
     ext: string,
     meta: Omit<InlayResource, "asset">,
-    check?: () => void,
+    write?: WriteMeta,
 ): Promise<string> {
     const key = await mediaKey(bytes, ext);
-    check?.();
+    write?.signal?.throwIfAborted();
+    write?.check?.();
+    const requestOptions =
+        write?.signal !== undefined || write?.check !== undefined
+            ? { signal: write.signal, beforeDispatch: write.check }
+            : undefined;
     let upload = true;
     try {
-        upload = (await missingAssets([key])).has(key);
-    } catch {
+        upload = (await (requestOptions ? missingAssets([key], requestOptions) : missingAssets([key]))).has(key);
+    } catch (error) {
+        write?.signal?.throwIfAborted();
+        write?.check?.();
+        if (error instanceof DOMException && error.name === "AbortError") throw error;
         // A failed presence check falls back to uploading.
     }
-    check?.();
+    write?.signal?.throwIfAborted();
+    write?.check?.();
     if (upload) {
-        await writeAsset(key, bytes);
+        await (requestOptions ? writeAsset(key, bytes, requestOptions) : writeAsset(key, bytes));
     }
     if (upload || !blobCache.has(key)) {
         cacheBlob(key, new Blob([asBuffer(bytes)], { type: mimeOf({ ...meta, asset: key }) }));
@@ -593,12 +602,13 @@ async function writeMedia(
     id: string,
     bytes: Uint8Array,
     meta: Omit<InlayResource, "asset" | "size">,
-    check?: () => void,
+    write?: WriteMeta,
 ) {
-    check?.();
-    const asset = await storeMedia(bytes, meta.ext, meta, check);
+    write?.signal?.throwIfAborted();
+    write?.check?.();
+    const asset = await storeMedia(bytes, meta.ext, meta, write);
     const data: InlayResource = { ...meta, asset, size: bytes.byteLength };
-    await putMeta(id, data, check);
+    await putMeta(id, data, write?.check);
 }
 
 /**
@@ -707,7 +717,7 @@ async function drawInlayImage(imgObj: HTMLImageElement, imgid: string, arg: { na
             width: drawWidth,
             type: "image",
         },
-        arg.check,
+        arg,
     );
 
     return `${imgid}`;
@@ -759,7 +769,7 @@ export async function createInlayFromData(data: Uint8Array | string, options?: {
     try {
         const image = new Image();
         image.src = url;
-        return await writeInlayImage(image, { name, check: meta?.check });
+        return await writeInlayImage(image, { name, check: meta?.check, signal: meta?.signal });
     } finally {
         URL.revokeObjectURL(url);
     }

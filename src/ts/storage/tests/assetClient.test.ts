@@ -816,3 +816,55 @@ it("checks presence separately beside each of two write batches", async () => {
     ]);
     expect(uploads()).toEqual(recordsOf(items));
 });
+
+it("stops writeAsset and missingAssets before fetch dispatch when beforeDispatch throws after auth or during a retry wait", async () => {
+    vi.useFakeTimers();
+    const stop = new DOMException("The plugin is unloading", "AbortError");
+    let fenced = false;
+    let authGate!: () => void;
+    vi.mocked(authFetch).mockImplementationOnce(async (path, init = {}, options = {}) => {
+        await new Promise<void>((resolve) => {
+            authGate = resolve;
+        });
+        options.beforeDispatch?.();
+        calls.push({ path, init });
+        return answer.current!(path, init);
+    });
+
+    const pending = writeAsset(KEY, BYTES, {
+        beforeDispatch: () => {
+            if (fenced) throw stop;
+        },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    fenced = true;
+    authGate();
+    await expect(pending).rejects.toBe(stop);
+    expect(calls).toHaveLength(0);
+
+    // Also fences before dispatching a retry after a 503 response.
+    fenced = false;
+    answer.current = () => new Response(null, { status: 503, headers: { "Retry-After": "1" } });
+    const retrying = writeAsset(KEY, BYTES, {
+        beforeDispatch: () => {
+            if (fenced) throw stop;
+        },
+    });
+    const stopped = expect(retrying).rejects.toBe(stop);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(1);
+    fenced = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    await stopped;
+    expect(calls).toHaveLength(1);
+
+    // missingAssets honours beforeDispatch as well.
+    await expect(
+        missingAssets([KEY], {
+            beforeDispatch: () => {
+                throw stop;
+            },
+        }),
+    ).rejects.toBe(stop);
+    expect(calls).toHaveLength(1);
+});

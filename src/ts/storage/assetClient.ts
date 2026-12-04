@@ -60,6 +60,8 @@ export function assetContentHash(key: string): string | null {
 export type AssetRequestOptions = {
     /** Aborts the pending wait and the request in flight. */
     signal?: AbortSignal;
+    /** Runs after auth/signing on every attempt, right before `fetch` dispatches; a throw stops the attempt. */
+    beforeDispatch?: () => void;
 };
 
 /** One asset for `writeAssets`. */
@@ -137,14 +139,21 @@ function discardBody(res: Response) {
  * An error thrown before the request was dispatched (the auth check, the password prompt) is not
  * retried unless it is a `TypeError`, which is what `fetch` throws for a network failure.
  */
-async function requestWithRetry(path: string, init: () => RequestInit, signal: AbortSignal | undefined) {
+async function requestWithRetry(
+    path: string,
+    init: () => RequestInit,
+    signal: AbortSignal | undefined,
+    beforeDispatch?: () => void,
+) {
     for (let attempt = 1; ; attempt++) {
         throwIfAborted(signal);
+        beforeDispatch?.();
         let dispatched = false;
         let res: Response;
         try {
             res = await authFetch(path, signal ? { ...init(), signal } : init(), {
                 beforeDispatch: () => {
+                    beforeDispatch?.();
                     dispatched = true;
                 },
             });
@@ -153,10 +162,12 @@ async function requestWithRetry(path: string, init: () => RequestInit, signal: A
             if ((!dispatched && !(error instanceof TypeError)) || attempt >= MAX_ASSET_ATTEMPTS) {
                 throw error;
             }
+            beforeDispatch?.();
             await delay(backoffMs(attempt), signal);
             continue;
         }
         if ((res.status === 429 || res.status === 503) && attempt < MAX_ASSET_ATTEMPTS) {
+            beforeDispatch?.();
             const wait = retryAfterMs(res) ?? backoffMs(attempt);
             discardBody(res);
             await delay(wait, signal);
@@ -195,8 +206,9 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
  * is never read); an abort of `signal` throws the signal's reason.
  */
 export async function missingAssets(names: readonly string[], options: AssetRequestOptions = {}): Promise<Set<string>> {
-    const { signal } = options;
+    const { signal, beforeDispatch } = options;
     throwIfAborted(signal);
+    beforeDispatch?.();
     const encoder = new TextEncoder();
     const batches: string[][] = [];
     let batch: string[] = [];
@@ -245,6 +257,7 @@ export async function missingAssets(names: readonly string[], options: AssetRequ
                         body: JSON.stringify({ names }),
                     }),
                     requestSignal,
+                    beforeDispatch,
                 ),
                 requestSignal,
             );
@@ -295,7 +308,7 @@ export class AssetWriteError extends Error {
  * non-2xx answer and the answer's `error` for a refused one.
  */
 export async function writeAsset(key: string, value: Uint8Array, options: AssetRequestOptions = {}): Promise<void> {
-    const { signal } = options;
+    const { signal, beforeDispatch } = options;
     const da = await requestWithRetry(
         "/api/write",
         () => ({
@@ -307,6 +320,7 @@ export async function writeAsset(key: string, value: Uint8Array, options: AssetR
             },
         }),
         signal,
+        beforeDispatch,
     );
     if (da.status < 200 || da.status >= 300) {
         throw new AssetWriteError(da.status);
@@ -339,7 +353,7 @@ class AssetReadError extends Error {
  * numeric `status` and message `"getItem Error"` for any other non-2xx answer.
  */
 export async function readAsset(key: string, options: AssetRequestOptions = {}): Promise<Buffer | null> {
-    const { signal } = options;
+    const { signal, beforeDispatch } = options;
     const canonical = assetContentHash(key) !== null;
     const da = await requestWithRetry(
         canonical ? `/api/asset/${encodedPath(key)}` : "/api/read",
@@ -353,6 +367,7 @@ export async function readAsset(key: string, options: AssetRequestOptions = {}):
                       },
                   },
         signal,
+        beforeDispatch,
     );
     if (canonical && da.status === 404) {
         discardBody(da);
@@ -436,8 +451,9 @@ function joinRecords(batch: readonly WriteRecord[]): Uint8Array {
  * batches before the failing one, and possibly some of its records, stay written.
  */
 export async function writeAssets(items: readonly AssetWriteItem[], options: AssetRequestOptions = {}): Promise<void> {
-    const { signal } = options;
+    const { signal, beforeDispatch } = options;
     throwIfAborted(signal);
+    beforeDispatch?.();
     const candidates = new Set<string>();
     const alwaysWrite = new Set<string>();
     for (const item of items) {
@@ -477,6 +493,7 @@ export async function writeAssets(items: readonly AssetWriteItem[], options: Ass
                 },
             }),
             signal,
+            beforeDispatch,
         );
         if (da.status < 200 || da.status >= 300) {
             throw new AssetWriteError(da.status);
@@ -534,7 +551,7 @@ export async function readAssets(
     keys: readonly string[],
     options: AssetRequestOptions = {},
 ): Promise<(Buffer | null)[]> {
-    const { signal } = options;
+    const { signal, beforeDispatch } = options;
     const results: (Buffer | null)[] = [];
     for (let start = 0; start < keys.length; start += ASSET_BATCH_CLIENT_RECORDS) {
         const batch = keys.slice(start, start + ASSET_BATCH_CLIENT_RECORDS);
@@ -548,6 +565,7 @@ export async function readAssets(
                 },
             }),
             signal,
+            beforeDispatch,
         );
         if (da.status < 200 || da.status >= 300) {
             throw "getItem Error";

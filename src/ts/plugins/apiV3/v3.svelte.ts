@@ -3545,6 +3545,7 @@ export const makeRisuaiAPIV3 = (
             if (refuseTransformWrite("createInlay") || signal?.aborted) return null;
             if (!(await permission("inlay", "periodically")) || unloading || signal?.aborted) return null;
             return createInlayFromData(data, options, {
+                signal,
                 check: () => {
                     signal?.throwIfAborted();
                     if (unloading) throw new DOMException("The plugin is unloading", "AbortError");
