@@ -231,8 +231,8 @@ export function pageNamedInTexts(
     return texts.some((text) => {
         const normalized = text
             .toLocaleLowerCase()
-            .replace(/\{\{\/\/([\s\S]+?)\}\}/g, "")
-            .replace(/\{\{comment:([\s\S]+?)\}\}/g, "")
+            .replace(/\{\{\/\/([\s\S]*?)\}\}/g, "")
+            .replace(/\{\{comment:([\s\S]*?)\}\}/g, "")
             .replace(/\s+/g, " ")
             .trim();
         return names.some((key) => namesKey(normalized, key));

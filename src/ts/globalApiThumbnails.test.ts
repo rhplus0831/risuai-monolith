@@ -281,6 +281,32 @@ describe("thumbnail sources", () => {
             expect(create).toHaveBeenCalledTimes(2);
         },
     );
+
+    it("does not evict pending thumbnail requests before they settle when more than 256 load concurrently", async () => {
+        worker.controller = null;
+        const answers: Array<(response: Response) => void> = [];
+        authFetch.mockImplementation(
+            () =>
+                new Promise<Response>((resolve) => {
+                    answers.push(resolve);
+                }),
+        );
+        const paths = Array.from({ length: 260 }, () => path());
+        const pending = paths.map((loc) => api.getThumbSrc(loc, 256));
+        expect(answers).toHaveLength(260);
+        for (const answer of answers) {
+            answer(new Response(new Blob(["webp"], { type: "image/webp" })));
+        }
+        const urls = await Promise.all(pending);
+        expect(urls.every((u) => u.startsWith("blob:thumbnail-"))).toBe(true);
+        expect(revoke).toHaveBeenCalledTimes(4);
+        authFetch.mockClear();
+        await api.getThumbSrc(paths[259], 256);
+        expect(authFetch).not.toHaveBeenCalled();
+        authFetch.mockResolvedValueOnce(new Response(new Blob(["webp"], { type: "image/webp" })));
+        await api.getThumbSrc(paths[0], 256);
+        expect(authFetch).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe("character image thumbnails", () => {

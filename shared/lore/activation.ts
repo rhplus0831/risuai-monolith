@@ -269,12 +269,12 @@ export function searchMatch(
             source: m.source,
             prompt: m.prompt
                 .toLocaleLowerCase()
-                .replace(/\{\{\/\/([\s\S]+?)\}\}/g, "")
-                .replace(/\{\{comment:([\s\S]+?)\}\}/g, ""),
+                .replace(/\{\{\/\/([\s\S]*?)\}\}/g, "")
+                .replace(/\{\{comment:([\s\S]*?)\}\}/g, ""),
             data: m.data
                 .toLocaleLowerCase()
-                .replace(/\{\{\/\/([\s\S]+?)\}\}/g, "")
-                .replace(/\{\{comment:([\s\S]+?)\}\}/g, ""),
+                .replace(/\{\{\/\/([\s\S]*?)\}\}/g, "")
+                .replace(/\{\{comment:([\s\S]*?)\}\}/g, ""),
         };
     });
 

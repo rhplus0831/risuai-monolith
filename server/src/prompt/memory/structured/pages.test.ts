@@ -97,6 +97,11 @@ it.each(["//", "comment:"])("ignores page names inside multiline {{%s}} comments
     expect(pageNamedInTexts(page, [`${comment} They reached the Keep.`])).toBe(true);
 });
 
+it.each(["//", "comment:"])("stops empty {{%s}} comments at their own braces before visible lines", (prefix) => {
+    const page = { title: "Red Tower", aliases: [] };
+    expect(pageNamedInTexts(page, [`{{${prefix}}}\nRed Tower\n{{user}}`])).toBe(true);
+});
+
 it("agrees on named pages in the writer cast and retrieval when ordinary words contain short names", async () => {
     const pages = [
         page("eve", { title: "Eve" }),

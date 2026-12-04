@@ -116,6 +116,15 @@ describe("chat lore overrides", () => {
         },
     );
 
+    it.each(["//", "comment:"])("ends empty {{%s}} comments without swallowing later lines", (prefix) => {
+        const matchLog: LoreMatch[] = [];
+        const scope = { host: makeHost(), userName: "User", charName: "Bot", recursivePrompt: [], matchLog };
+        const options = { searchDepth: 1, fullWordMatching: false, dontSearchWhenRecursive: true };
+        expect(
+            searchMatch([char(`{{${prefix}}}\nBlue Bird\n{{user}}`)], { ...options, keys: ["Blue Bird"] }, scope),
+        ).toBe(true);
+    });
+
     it("exposes the same recent-message matching rules used by lore activation", async () => {
         const cases = [
             { text: "The BLUEBIRD arrives", key: "Blue Bird", depth: 1, matched: true },

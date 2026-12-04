@@ -164,8 +164,10 @@ const PINNED_BLOB_BYTE_LIMIT = 64 * 1024 * 1024;
 const OVERSIZE_PINNED_BLOB_LIMIT = 2;
 let pinnedBlobBytes = 0;
 let pinnedBlobTrimTimer: ReturnType<typeof setTimeout> | undefined;
-const thumbnailSources = new Map<string, { src: Promise<string>; blobUrl?: string }>();
+const pendingThumbnailSources = new Map<string, Promise<string>>();
+const thumbnailSources = new Map<string, string>();
 const THUMBNAIL_SOURCE_LIMIT = 256;
+let thumbnailGeneration = 0;
 /** Let rows shifted by a list edit re-hold their sources before releasing their blobs. */
 const FILE_SOURCE_RELEASE_GRACE_MS = 100;
 
@@ -182,8 +184,10 @@ export function invalidateWorkerFileSources(): void {
         if (source.holders === 0) dropFileSource(loc, source);
     }
     oversizePinnedBlobs.clear();
-    for (const { blobUrl } of thumbnailSources.values()) {
-        if (blobUrl) URL.revokeObjectURL(blobUrl);
+    thumbnailGeneration++;
+    pendingThumbnailSources.clear();
+    for (const blobUrl of thumbnailSources.values()) {
+        URL.revokeObjectURL(blobUrl);
     }
     thumbnailSources.clear();
 }
@@ -307,36 +311,45 @@ export function getThumbSrc(loc: string, size: 256 | 512): Promise<string> {
     if (cached) {
         thumbnailSources.delete(key);
         thumbnailSources.set(key, cached);
-        return cached.src;
+        return Promise.resolve(cached);
     }
-    const source = {
-        blobUrl: undefined as string | undefined,
-        src: (async () => {
-            try {
-                const response = await authFetch(url, { mode: "same-origin" });
-                if (response.ok) {
-                    const blob = await response.blob();
-                    if (blob.size && thumbnailSources.get(key) === source) {
-                        return (source.blobUrl = URL.createObjectURL(blob));
+    const inFlight = pendingThumbnailSources.get(key);
+    if (inFlight) return inFlight;
+
+    const generation = thumbnailGeneration;
+    const request = (async (): Promise<string> => {
+        try {
+            const response = await authFetch(url, { mode: "same-origin" });
+            if (response.ok) {
+                const blob = await response.blob();
+                if (generation !== thumbnailGeneration) return "";
+                if (blob.size) {
+                    const blobUrl = URL.createObjectURL(blob);
+                    const existing = thumbnailSources.get(key);
+                    thumbnailSources.delete(key);
+                    if (existing && existing !== blobUrl) URL.revokeObjectURL(existing);
+                    thumbnailSources.set(key, blobUrl);
+                    for (const [oldestKey, oldestUrl] of thumbnailSources) {
+                        if (thumbnailSources.size <= THUMBNAIL_SOURCE_LIMIT) break;
+                        thumbnailSources.delete(oldestKey);
+                        URL.revokeObjectURL(oldestUrl);
                     }
-                    if (thumbnailSources.get(key) !== source) return "";
+                    return blobUrl;
                 }
-            } catch {
-                // The original file is still usable if the variant request failed.
             }
-            if (thumbnailSources.get(key) !== source) return "";
-            // Original blobs belong to fileSources and can be evicted independently of thumbnails.
-            thumbnailSources.delete(key);
-            return getFileSrc(loc);
-        })(),
-    };
-    thumbnailSources.set(key, source);
-    for (const [oldestKey, oldest] of thumbnailSources) {
-        if (thumbnailSources.size <= THUMBNAIL_SOURCE_LIMIT) break;
-        thumbnailSources.delete(oldestKey);
-        if (oldest.blobUrl) URL.revokeObjectURL(oldest.blobUrl);
-    }
-    return source.src;
+        } catch {
+            // The original file is still usable if the variant request failed.
+        } finally {
+            if (pendingThumbnailSources.get(key) === request) {
+                pendingThumbnailSources.delete(key);
+            }
+        }
+        if (generation !== thumbnailGeneration) return "";
+        // Original blobs belong to fileSources and can be evicted independently of thumbnails.
+        return getFileSrc(loc);
+    })();
+    pendingThumbnailSources.set(key, request);
+    return request;
 }
 
 /**
