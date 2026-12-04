@@ -4,6 +4,7 @@ import { createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { isDeepStrictEqual } from "node:util";
 import { ArchiveRejectedError } from "../archive.ts";
 import { compressSync } from "fflate";
 import { Packr, Unpackr } from "msgpackr";
@@ -34,6 +35,7 @@ const BLOCK_TYPE = {
     CONFIG: 0,
     ROOT: 1,
     CHARACTER_WITH_CHAT: 2,
+    CHAT: 3,
     BOTPRESET: 4,
     MODULES: 5,
     REMOTE: 6,
@@ -251,6 +253,150 @@ function setOwn(target: Record<string, unknown>, key: string, value: unknown): v
     Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
 }
 
+type SplitCharacter = { character: Record<string, unknown>; chaId: string; ids: string[] };
+type ChatBlock = { chaId: string; chatId: string; chat: Record<string, unknown> };
+type ChatsByCharacter = Map<string, Map<string, Record<string, unknown>>>;
+
+function nonEmptyString(value: unknown): value is string {
+    return typeof value === "string" && value.length > 0;
+}
+
+/** Only type 7 carries split markers; its legacy chats arrays still pass through unchanged. */
+function splitCharacter(block: SaveBlock, character: unknown): SplitCharacter | null {
+    if (!isPlainObject(character) || character.chats === undefined || Array.isArray(character.chats)) {
+        return null;
+    }
+    const marker = character.chats;
+    if (block.type !== BLOCK_TYPE.CHARACTER_WITHOUT_CHAT) {
+        if (isPlainObject(marker) && Object.hasOwn(marker, "__risuSplitChats")) {
+            throw blockError(`character block "${block.name}" has a split marker in a legacy block`);
+        }
+        return null;
+    }
+    if (
+        !nonEmptyString(character.chaId) ||
+        !isPlainObject(marker) ||
+        marker.__risuSplitChats !== 1 ||
+        !Array.isArray(marker.ids) ||
+        !marker.ids.every(nonEmptyString) ||
+        new Set(marker.ids).size !== marker.ids.length
+    ) {
+        throw blockError(`character block "${block.name}" has a malformed split-chat marker`);
+    }
+    return { character, chaId: character.chaId, ids: marker.ids };
+}
+
+function parseChatBlock(block: SaveBlock): ChatBlock {
+    const payload = parseBlock(block);
+    if (
+        !isPlainObject(payload) ||
+        payload.v !== 1 ||
+        !nonEmptyString(payload.chaId) ||
+        !nonEmptyString(payload.chatId) ||
+        !isPlainObject(payload.chat)
+    ) {
+        throw blockError(`chat block "${block.name}" has a malformed payload`);
+    }
+    const { chaId, chatId, chat } = payload;
+    if (!Object.hasOwn(chat, "id")) {
+        setOwn(chat, "id", chatId);
+    } else if (chat.id !== chatId) {
+        throw blockError(`chat block "${block.name}" has an id that contradicts its chatId`);
+    }
+    return { chaId, chatId, chat };
+}
+
+/** Payload ids alone determine ownership. Maps preserve first block order, including recovery blocks. */
+function addChatBlock(records: ChatsByCharacter, block: SaveBlock): void {
+    const { chaId, chatId, chat } = parseChatBlock(block);
+    let chats = records.get(chaId);
+    if (!chats) {
+        chats = new Map();
+        records.set(chaId, chats);
+    }
+    const previous = chats.get(chatId);
+    if (previous && !isDeepStrictEqual(previous, chat)) {
+        throw blockError(`conflicting chat blocks for character "${chaId}" and chat "${chatId}"`);
+    }
+    if (!previous) chats.set(chatId, chat);
+}
+
+function reconstructSplitChats(split: SplitCharacter, records: ReadonlyMap<string, Record<string, unknown>>): void {
+    const ordered = new Set(split.ids);
+    const chats = split.ids.map((id) => {
+        const chat = records.get(id);
+        if (!chat) {
+            throw blockError(`character "${split.chaId}" is missing listed chat "${id}"`);
+        }
+        return structuredClone(chat);
+    });
+    for (const [id, chat] of records) {
+        if (!ordered.has(id)) chats.push(structuredClone(chat));
+    }
+    split.character.chats = chats;
+    const page = split.character.chatPage;
+    if (typeof page !== "number" || !Number.isInteger(page) || page < 0 || page >= chats.length) {
+        split.character.chatPage = 0;
+    }
+}
+
+/** Recovery is valid for legacy owners only when their embedded chats form a list without conflicts. */
+function recoverLegacyChats(
+    character: Record<string, unknown>,
+    records: ReadonlyMap<string, Record<string, unknown>>,
+): void {
+    if (!Array.isArray(character.chats)) {
+        throw blockError(`chat blocks for legacy character "${String(character.chaId)}" have no valid chats list`);
+    }
+    const embedded = new Map<string, Record<string, unknown>[]>();
+    for (const chat of character.chats) {
+        if (isPlainObject(chat) && nonEmptyString(chat.id)) {
+            const matches = embedded.get(chat.id) ?? [];
+            matches.push(chat);
+            embedded.set(chat.id, matches);
+        }
+    }
+    for (const [id, chat] of records) {
+        const matches = embedded.get(id);
+        if (matches?.some((existing) => !isDeepStrictEqual(existing, chat))) {
+            throw blockError(`chat block "${id}" conflicts with its legacy character's embedded chat`);
+        }
+        if (!matches) character.chats.push(structuredClone(chat));
+    }
+}
+
+function attachSplitChats(characters: unknown, splits: SplitCharacter[], records: ChatsByCharacter): void {
+    if (splits.length === 0 && records.size === 0) return;
+    if (!Array.isArray(characters)) {
+        throw blockError("split chats have no characters list");
+    }
+    const owners = new Map<string, Record<string, unknown>[]>();
+    const present = new Set(characters);
+    for (const character of characters) {
+        if (isPlainObject(character) && nonEmptyString(character.chaId)) {
+            const matches = owners.get(character.chaId) ?? [];
+            matches.push(character);
+            owners.set(character.chaId, matches);
+        }
+    }
+    const splitOwners = new Set(splits.map(({ character }) => character));
+    for (const split of splits) {
+        if (!present.has(split.character)) {
+            throw blockError(`split character "${split.chaId}" is absent from the characters list`);
+        }
+        reconstructSplitChats(split, records.get(split.chaId) ?? new Map());
+    }
+    for (const [chaId, chats] of records) {
+        const matches = owners.get(chaId);
+        if (!matches) {
+            throw blockError(`chat blocks belong to nonexistent character "${chaId}"`);
+        }
+        for (const character of matches) {
+            if (!splitOwners.has(character)) recoverLegacyChats(character, chats);
+        }
+    }
+}
+
 function decodeBlocks(bytes: Uint8Array, maxDecodedBytes: number) {
     const blocks: SaveBlock[] = [];
     const names = new Set<string>();
@@ -295,6 +441,8 @@ function decodeBlocks(bytes: Uint8Array, maxDecodedBytes: number) {
 
     const database: Record<string, unknown> = {};
     const kv: Record<string, unknown> = {};
+    const splitCharacters: SplitCharacter[] = [];
+    const chatRecords: ChatsByCharacter = new Map();
     let hasRoot = false;
     for (const block of blocks) {
         const field = OPTIONAL_BLOCK_FIELDS[block.type];
@@ -331,6 +479,8 @@ function decodeBlocks(bytes: Uint8Array, maxDecodedBytes: number) {
             case BLOCK_TYPE.CHARACTER_WITH_CHAT:
             case BLOCK_TYPE.CHARACTER_WITHOUT_CHAT: {
                 const character = parseBlock(block);
+                const split = splitCharacter(block, character);
+                if (split) splitCharacters.push(split);
                 database.characters ??= [];
                 if (!Array.isArray(database.characters)) {
                     throw blockError(`block "${block.name}" is damaged (characters is not a list)`);
@@ -338,6 +488,9 @@ function decodeBlocks(bytes: Uint8Array, maxDecodedBytes: number) {
                 database.characters.push(character);
                 break;
             }
+            case BLOCK_TYPE.CHAT:
+                addChatBlock(chatRecords, block);
+                break;
             case BLOCK_TYPE.ROOT_COMPONENT: {
                 const component = parseBlock(block);
                 if (!isPlainObject(component) || typeof component.key !== "string") {
@@ -367,6 +520,7 @@ function decodeBlocks(bytes: Uint8Array, maxDecodedBytes: number) {
     if (database.characters === undefined) {
         database.characters = [];
     }
+    attachSplitChats(database.characters, splitCharacters, chatRecords);
     if (!Array.isArray(database.botPresets) || database.botPresets.length === 0) {
         delete database.botPresets;
         database.botPresetsId = 0;
