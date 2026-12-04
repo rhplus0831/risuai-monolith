@@ -66,7 +66,7 @@ const transfers = new Map<string, Promise<ChatMemoryRestoreOutcome>>();
 const transferKey = ({ chaId, chatId }: ChatRef) => JSON.stringify([chaId, chatId]);
 
 /** The transfer currently running for this chat, if any. Capture it before awaiting other work. */
-export function pendingChatMemoryTransfer(ref: ChatRef): Promise<ChatMemoryRestoreOutcome> | undefined {
+function pendingChatMemoryTransfer(ref: ChatRef): Promise<ChatMemoryRestoreOutcome> | undefined {
     return transfers.get(transferKey(ref));
 }
 
@@ -148,15 +148,6 @@ export function createInheritingChat(
         }
         return { failed: inherited ? [] : [name], tooLarge: [], ok: inherited };
     });
-    return created;
-}
-
-/** A copy/branch entrypoint for callers that also need to wait for its memory transfer. */
-export async function createInheritingChatAsync(
-    ...args: Parameters<typeof createInheritingChat>
-): Promise<DeepReadonly<Chat>> {
-    const created = createInheritingChat(...args);
-    await waitForChatMemoryTransfer({ chaId: args[0].chaId, chatId: created.id });
     return created;
 }
 

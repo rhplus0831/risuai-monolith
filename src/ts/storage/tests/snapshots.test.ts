@@ -134,7 +134,7 @@ const COMPONENT_REMOVED_KEYS = [
 /**
  * Removed later: the saved toggle presets, the input hooks' prompts, the request interception rules, and the module
  * and persona folder names hold free user text like `globalChatVariables` and `customPromptTemplateToggle`, and the
- * blocked Realm creators are third-party ids and names.
+ * blocked Realm creators are third-party ids and names. Approved CSS imports identify external hosts.
  */
 const LATER_REMOVED_KEYS = [
     "togglePresets",
@@ -143,6 +143,7 @@ const LATER_REMOVED_KEYS = [
     "moduleFolders",
     "personaFolders",
     "blockedRealmCreators",
+    "allowedCssImportHosts",
 ];
 
 /** The report's filter: the component's removal list, the later removals, and whether `key` is dropped. */
@@ -489,9 +490,11 @@ describe("buildSettingsReport", () => {
     });
 
     it("is the root snapshot without the component's removal list, the secret section fields, and every key named like a credential, plus meta", () => {
-        boot();
+        const allowedCssImportHosts = ["private-css.example"];
+        installFlatDatabaseWithChats({ ...fixture(), allowedCssImportHosts });
         const root = rootSnapshot();
         const report = buildSettingsReport();
+        expect(root.allowedCssImportHosts).toEqual(allowedCssImportHosts);
         const expected = Object.keys(root).filter((key) => !componentDropped(key));
         expect(
             Object.keys(report)
@@ -523,6 +526,7 @@ describe("buildSettingsReport", () => {
             "inputHooks",
             "moduleFolders",
             "personaFolders",
+            "allowedCssImportHosts",
         ]) {
             expect(Object.hasOwn(report, dropped), dropped).toBe(false);
         }

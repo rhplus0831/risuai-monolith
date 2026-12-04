@@ -446,5 +446,3 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `ContextMeter.svelte`'s `estimate` counts displaced old history; for an ordinary next send with nonempty user and
   reply messages, the next report's kept message count is the previous kept count + 2 minus that displacement, because
   `DefaultChatScreen.svelte` sends a new user message and the previous reply joins history.
-- `ScrollToMessageStore` in `src/ts/stores.svelte.ts` has no writer, so the screen's `pendingBookmark` path never runs.
-  Bookmarks jump through `requestMessageJump`.

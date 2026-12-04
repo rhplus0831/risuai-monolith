@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
+import { language } from "src/lang";
 import { installBootRecords } from "src/ts/bootstrap";
 import type { PromptItem } from "src/ts/process/prompt";
 import { initializeChats, seedChats, selectChat } from "src/ts/storage/chatStore.svelte";
@@ -19,6 +20,7 @@ import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { KINDS } from "src/ts/storage/tests/mutationStoresHarness";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import type { botPreset } from "../../../../shared/database.ts";
+import { PRESET_DEFAULTS } from "../../../../shared/presets.ts";
 import PromptSettings from "./PromptSettings.svelte";
 
 const mocks = vi.hoisted(() => ({ authFetch: vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>() }));
@@ -142,13 +144,26 @@ it("recounts both displayed totals after changing the main model with the prompt
     expect(activePreset.promptTemplate).toEqual(template);
 });
 
-it("hides the stored group role and group template in prompt settings", () => {
+it("hides the stored group fields and lets an enabled preset turn off group formatting", () => {
     vi.useFakeTimers();
     installFlatDatabase({
-        groupOtherBotRole: "assistant",
-        groupTemplate: "Archived speaker: {{slot}}",
+        botPresets: [
+            {
+                id: "default",
+                name: "Default",
+                groupOtherBotRole: "assistant",
+                groupTemplate: "Archived speaker: {{slot}}",
+                promptSettings: { ...PRESET_DEFAULTS.promptSettings },
+            },
+            {
+                id: "legacy",
+                name: "Legacy",
+                promptSettings: { ...PRESET_DEFAULTS.promptSettings, sendName: true },
+            },
+        ],
         characters: [],
     });
+    selectPreset("default");
     const page = render({ subMenu: 1 });
     expect(page.querySelector("[data-preset-ooc-toggles]")).not.toBeNull();
     const rolePickers = [...page.querySelectorAll("select")].filter((field) => field.value === "assistant");
@@ -158,6 +173,20 @@ it("hides the stored group role and group template in prompt settings", () => {
     expect([...page.querySelectorAll("textarea")].map((field) => field.value)).not.toContain(
         "Archived speaker: {{slot}}",
     );
+
+    const groupFormatCheckbox = () =>
+        [...page.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
+            (field) => field.alt === language.formatGroupInSingle,
+        );
+    expect(groupFormatCheckbox()).toBeUndefined();
+    selectPreset("legacy");
+    flushSync();
+    const checkbox = groupFormatCheckbox()!;
+    expect(checkbox.checked).toBe(true);
+    checkbox.click();
+    flushSync();
+    expect(editedPreset.promptSettings.sendName).toBe(false);
+    expect(groupFormatCheckbox()).toBeUndefined();
 });
 
 it("keeps the OOC toggle editor collapsed behind a count of the preset's forced keys", () => {

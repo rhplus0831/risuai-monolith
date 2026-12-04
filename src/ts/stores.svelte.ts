@@ -167,7 +167,6 @@ export function chatRowReload(key: string): number {
 export function reloadChatKey(messageId: string | undefined, idx: number): string {
     return messageId !== undefined ? `m:${messageId}` : `i:${idx}`;
 }
-export const ScrollToMessageStore = $state({ value: -1 });
 /** Set when a notification opens a chat (`openRoute`): the chat screen shows its newest message from the start. */
 export const ShowLatestMessageStore = $state({ value: false });
 /** The Realm browser in place of the home screen (`MainMenu.svelte` → `RealmMain`); its route is `/realm`. */

@@ -41,7 +41,6 @@ export function createStoresMock(overrides: StoresMockOverrides = {}): StoresMod
         ReloadChatPointer: writable<Record<string, number>>({}),
         chatRowReload: vi.fn(() => 0),
         reloadChatKey: vi.fn<StoresModule["reloadChatKey"]>((id, idx) => (id !== undefined ? `m:${id}` : `i:${idx}`)),
-        ScrollToMessageStore: { value: -1 },
         ShowLatestMessageStore: { value: false },
         OpenRealmStore: writable(false),
         PlaygroundStore: writable(0),

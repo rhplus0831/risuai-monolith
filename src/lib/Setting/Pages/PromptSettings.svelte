@@ -324,7 +324,9 @@
         name={language.sendChatAsSystem}
         className="mt-4"
     />
-    <Check bind:check={editedPreset.promptSettings.sendName} name={language.formatGroupInSingle} className="mt-4" />
+    {#if editedPreset.promptSettings.sendName === true}
+        <Check bind:check={editedPreset.promptSettings.sendName} name={language.formatGroupInSingle} className="mt-4" />
+    {/if}
     <Check
         bind:check={editedPreset.promptSettings.trimStartNewChat}
         name={language.trimStartNewChat}

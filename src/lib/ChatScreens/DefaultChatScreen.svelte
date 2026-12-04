@@ -30,7 +30,6 @@
         createSimpleCharacter,
         hypaV3ModalOpen,
         memoPanelOpen,
-        ScrollToMessageStore,
         ShowLatestMessageStore,
         additionalChatMenu,
         additionalFloatingActionButtons,
@@ -443,40 +442,7 @@
             } else void tick().then(() => chatsInstance?.scrollToLatestMessage());
         }
     });
-    /**
-     * A bookmark's jump (`ScrollToMessageStore`, an index into the selected chat). The index names its message
-     * id once, when the jump starts; from there the jump follows the id, as a search hit's does.
-     */
-    let pendingBookmark: Pick<MessageJump, "ref" | "messageId"> | null = null;
-    $effect(() => {
-        const index = ScrollToMessageStore.value;
-        if (index !== -1) {
-            ScrollToMessageStore.value = -1;
-            untrack(() => {
-                stopOwnedJump();
-                const ref = currentChatRef();
-                const messageId = messages[index]?.chatId;
-                pendingBookmark = ref && messageId ? { ref, messageId } : null;
-            });
-        }
-        const ref = currentChatRef();
-        const shown = chatShown;
-        const chats = chatsInstance;
-        const scroller = chatScroller;
-        const jump = pendingBookmark;
-        if (!jump) return;
-        if (!shown || ref?.chaId !== jump.ref.chaId || ref.chatId !== jump.ref.chatId) {
-            pendingBookmark = null;
-            return;
-        }
-        // Keep the captured id while a bookmark opened from the closed chat waits for its transcript.
-        if (!chats || !scroller) return;
-        pendingBookmark = null;
-        untrack(() => void scrollToMessageId(jump));
-    });
-
-    // A search hit's jump (`src/ts/messageSearch.svelte.ts`): claimed once its chat is selected,
-    // loaded and shown, before any await, so it runs once.
+    // Claim a requested jump once its chat is selected, loaded and shown, before any await.
     $effect(() => {
         const pending = pendingMessageJump();
         if (!pending) return;
@@ -502,10 +468,9 @@
     });
 
     let destroyed = false;
-    /** Bookmark and search jumps share one owner, including a way to release pending waits. */
+    /** The active jump and its cancellation when the chat screen changes. */
     let ownedJump: { stop(): void; isCurrent(): boolean } | null = null;
     function stopOwnedJump() {
-        pendingBookmark = null;
         const previous = ownedJump;
         ownedJump = null;
         previous?.stop();
@@ -611,36 +576,27 @@
     }
 
     /**
-     * Runs a bookmark or claimed search jump through `runMessageJump` (`messageJump.ts`), as the screen's one
-     * owned jump. A newer jump, a chat switch, a replaced transcript, or the screen's destruction stops it; after
-     * every await the chat must still be selected and shown. Messages are found by id; a greeting target
-     * loads the full history and finds the row at -1. While it runs,
-     * trimming is suspended and the transcript's scroll anchor is released.
+     * Runs the screen's claimed jump through `runMessageJump`. A newer jump, a chat switch, a replaced transcript,
+     * or the screen's destruction stops it. After every await the chat must still be selected and shown. The jump
+     * finds messages by id and the greeting at -1. While it runs, trimming is suspended and the scroll anchor is released.
      */
-    async function scrollToMessageId(jump: Pick<MessageJump, "ref" | "messageId"> & { token?: number }) {
+    async function scrollToMessageId(jump: MessageJump) {
         const { token, ref, messageId } = jump;
         stopOwnedJump();
         const chats = chatsInstance;
         const scroller = chatScroller;
         if (!chats || !scroller) {
-            if (token !== undefined) cancelMessageJump(token);
+            cancelMessageJump(token);
             return;
         }
-        let stop!: () => void;
-        const localStopped = new Promise<void>((resolve) => {
-            stop = resolve;
-        });
         const owner = {
-            stop: () => {
-                stop();
-                if (token !== undefined) cancelMessageJump(token);
-            },
+            stop: () => cancelMessageJump(token),
             isCurrent: () => {
                 const now = untrack(() => currentChatRef());
                 return (
                     !destroyed &&
                     ownedJump === owner &&
-                    (token === undefined || isMessageJumpCurrent(token)) &&
+                    isMessageJumpCurrent(token) &&
                     now?.chaId === ref.chaId &&
                     now.chatId === ref.chatId &&
                     untrack(() => chatShown && chatsInstance === chats && chatScroller === scroller) &&
@@ -650,7 +606,7 @@
         };
         ownedJump = owner;
         scrollingToMessage += 1;
-        const stopped = token === undefined ? localStopped : Promise.race([localStopped, messageJumpStopped(token)]);
+        const stopped = messageJumpStopped(token);
         const isCurrent = owner.isCurrent;
         try {
             const outcome = await runMessageJump(messageId, {
@@ -709,18 +665,16 @@
                     }, 2000);
                 },
             });
-            if (token !== undefined) {
-                if (outcome === "stopped" || !isCurrent()) {
-                    cancelMessageJump(token);
-                } else {
-                    completeMessageJump(token);
-                    if (outcome === "gone") {
-                        alertNormal(language.messageSearch.messageGone);
-                    }
+            if (outcome === "stopped" || !isCurrent()) {
+                cancelMessageJump(token);
+            } else {
+                completeMessageJump(token);
+                if (outcome === "gone") {
+                    alertNormal(language.messageSearch.messageGone);
                 }
             }
         } catch (error) {
-            if (token !== undefined) cancelMessageJump(token);
+            cancelMessageJump(token);
             console.error("The jump to the message failed", error);
         } finally {
             owner.stop();

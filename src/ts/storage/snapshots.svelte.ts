@@ -133,6 +133,7 @@ export function buildDatabaseSubset(
 /** The keys the settings report leaves out, besides the secret fields and the credential-like names. */
 const REPORT_REMOVED_KEYS: ReadonlySet<string> = new Set([
     "characters",
+    "allowedCssImportHosts",
     "blockedRealmCreators",
     "irisDialogue",
     "googleSearchCredentials",

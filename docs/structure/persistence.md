@@ -335,9 +335,10 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
 - Keep credentials out of preset/profile records and exports. Provider default credentials and named key values live in
   `llmSecrets`, while profiles refer to a named key by id. The server normalizers remove legacy credential fields.
   `downloadPreset` exports the preset's field lists. See [credential binding](llm-requests.md).
-- `exportAsDataset` does no redaction. `buildSettingsReport` also removes request header overrides and masks URL
-  credentials in retained top-level endpoint settings. When a new setting holds free text or identifies a person or
-  service, review `buildSettingsReport` and `REPORT_REMOVED_KEYS` in `src/ts/storage/snapshots.svelte.ts`.
+- `exportAsDataset` does no redaction. `buildSettingsReport` removes approved CSS import hosts and request header
+  overrides and masks URL credentials in retained top-level endpoint settings. When a new setting holds free text or
+  identifies a person or service, review `buildSettingsReport` and `REPORT_REMOVED_KEYS` in
+  `src/ts/storage/snapshots.svelte.ts`.
 - Compatibility rule: data in an upstream RisuAI format is owed a one-way migration into the current store: an upstream
   `.bin` backup (`database.risudat`, its cold-storage records and assets) and an older metatron backup holding
   `database.risudat`. That file is upstream's legacy MessagePack save or the block save; both import, and a live block
