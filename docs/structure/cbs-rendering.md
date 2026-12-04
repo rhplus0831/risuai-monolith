@@ -257,11 +257,12 @@ sentence grouping and translated HTML, and [chat toggles](persistence.md#chat-to
     [Script transform client](#script-transform-client) has the other resets (`rerenderMessage`,
     `resetTransformEffects`).
   - Message `editdisplay` results with a reload-stable `handlers` value are mirrored in the origin's
-    `risu-transform-results` IndexedDB database (no emotions, the same 2,048-entry / 8 MiB bounds, enforced inside each
-    write across tabs). Each write checks the stored format and epoch in its own transaction.
+    `risu-transform-results` IndexedDB database (no emotions, the same 2,048-entry / 8 MiB bounds in one LRU across tabs
+    and epochs). Rows are keyed by `[epoch, identity]`; hydration, Re-render deletions and clears touch only the tab's
+    epoch, at most four epochs are kept, and eviction is a clean miss.
   - `setResourceEpoch` starts persistence (`setTransformResultsEpoch`): rows of the same epoch survive a reload, another
-    epoch or format clears them, and hydration never delays a render or replaces an entry live work has touched.
-    `epochMismatch`, an empty epoch or an IndexedDB failure stops persistence and leaves the memory LRU.
+    format clears them, and hydration never delays a render or replaces an entry live work has touched. `epochMismatch`,
+    an empty epoch or an IndexedDB failure stops persistence and leaves the memory LRU.
   - After a reload the hydrated text shows provisionally and, for `simple` callers, sends `knownKey`; `same` still needs
     a retained [server cache](server-generation.md#transform-confirmations) hit, an unchanged source and absolute
     transcript index.

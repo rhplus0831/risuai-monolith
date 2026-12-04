@@ -19,6 +19,9 @@ import { isJournalEligible } from "./journalEligibility";
  * `createdAt` while the row is live; a write after expiry starts a new entry. A landed send deletes
  * only a hand-off still carrying its id and drops that id from the draft, keeping the draft's text.
  * A displaced hand-off moves unchanged to a recovery draft key, where draft eviction and expiry apply.
+ * `listComposerValues` reads all unexpired editable, hand-off, and displaced composer values without
+ * mutating rows or writer fences, and includes this page's fallback hand-offs and recovery drafts.
+ * Claim renewal uses that read-only listing; a failed read returns null to preserve its prior owners.
  *
  * - Database `risu-draft-journal`, stores `entries` (string keys, below) and `meta` (reserved), one
  *   connection per page kept open. A database missing a store or an index is upgraded to the next
@@ -544,6 +547,8 @@ export interface DraftJournal {
     ): Promise<boolean>;
     /** Composer calls start the journal on first use. Reads omit expired and unreadable rows. */
     readComposer(chatKey: string): Promise<ComposerValue | null>;
+    /** All unexpired composer-related values, including memory fallbacks; null means the read failed. */
+    listComposerValues(): Promise<ComposerValue[] | null>;
     readComposerSend(chatKey: string): Promise<ComposerSend | null>;
     /**
      * Writes the chat's draft. With `takeOver`, a written draft also deletes the hand-off still carrying
@@ -1935,6 +1940,47 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         });
     }
 
+    async function listComposerValues(): Promise<ComposerValue[] | null> {
+        const rows = await afterStart<ComposerValue[] | null>([], async () => {
+            try {
+                return await withDatabase(
+                    "readonly",
+                    async (store) => {
+                        const time = now();
+                        const values: ComposerValue[] = [];
+                        for (const prefix of [COMPOSER_PREFIX, DRAFT_PREFIX]) {
+                            await eachCursor(
+                                store.openCursor(IDBKeyRange.bound(prefix, `${prefix}\uffff`)),
+                                (cursor) => {
+                                    const row = checkJournalRow(cursor.value);
+                                    if (row?.type !== "composer" || isExpired(row.createdAt, time)) return;
+                                    const key = cursor.primaryKey;
+                                    const recovery = prefix === DRAFT_PREFIX ? recoveryOf(row) : undefined;
+                                    if (
+                                        key === composerKey(row.chatKey) ||
+                                        key === composerSendKey(row.chatKey) ||
+                                        (recovery && key === draftKey(recovery.id))
+                                    )
+                                        values.push(row.value);
+                                },
+                            );
+                        }
+                        return values;
+                    },
+                    openTimeoutMs,
+                );
+            } catch (error) {
+                reportFailure(error, "readFailed");
+                return null;
+            }
+        });
+        if (rows === null) return null;
+        const time = now();
+        for (const row of handoffs.values()) if (!isExpired(row.createdAt, time)) rows.push(row.value);
+        for (const row of memoryDrafts.values()) if (!isExpired(row.createdAt, time)) rows.push(row.value);
+        return rows.map((value) => structuredClone(value));
+    }
+
     async function listDrafts(): Promise<DraftEntry[]> {
         const rows = await tracked<DraftEntry[]>([], async () => {
             try {
@@ -2509,6 +2555,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         removeDraft,
         restoreComposerDraft,
         readComposer,
+        listComposerValues,
         readComposerSend,
         putComposer,
         putComposerSend,

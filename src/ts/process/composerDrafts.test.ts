@@ -1,3 +1,4 @@
+import { ASSET_LEASE_MS } from "../../../shared/assetLifecycle.ts";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -828,5 +829,274 @@ describe("durable composers", () => {
             updatedAt: now,
             value: { input: "fresh" },
         });
+    });
+});
+
+describe("composer and send inlay claims", () => {
+    let I: typeof import("./files/inlays");
+    let client: typeof import("../storage/resourceClient");
+    const reads = (id: string) =>
+        vi.mocked(client.getResource).mock.calls.filter(([kind, key]) => kind === "inlays" && key === id).length;
+    const write = (id: string) => I.setInlayAsset(id, { data: "{}", ext: "json", type: "signature", name: id });
+    const halfLease = () => vi.advanceTimersByTimeAsync(ASSET_LEASE_MS / 2);
+
+    beforeEach(async () => {
+        I = await import("./files/inlays");
+        client = await import("../storage/resourceClient");
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        vi.setSystemTime(T0);
+        vi.spyOn(client, "getResourceEpoch").mockReturnValue("claims-epoch");
+        vi.spyOn(client, "getResource").mockResolvedValue({
+            revision: "inlay-revision",
+            data: { name: "signature", ext: "json", type: "signature", text: "{}" },
+        });
+        vi.spyOn(client, "putResource").mockImplementation(async (_kind, _id, data) => ({
+            revision: "inlay-revision",
+            data,
+        }));
+        I.seedInlays([]);
+    });
+    afterEach(() => {
+        I.seedInlays([]);
+        vi.clearAllTimers();
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
+
+    it.each(["landed", "ok"] as const)(
+        "a pending or uncertain send keeps renewing after %s until a server row confirms its user message",
+        async (settlement) => {
+            const { createSendDrafts } = await import("./sendDraft");
+            const sends = createSendDrafts();
+            const ref = { chaId: "c", chatId: "a" };
+            const draft = { input: "hello{{inlayed::sent}}", userMessageId: "user-message", requestId: "request" };
+            const outcome = { landed: false, ok: false, selected: false, composerEmpty: true };
+            let confirmed = false;
+            const read = vi.spyOn(client, "readRefs").mockImplementation(async (_refs, options) => {
+                if (options?.chatSummaries)
+                    return {
+                        epoch: "claims-epoch",
+                        items: [],
+                        chatSummaries: [
+                            { characterId: "c", id: "a", revision: "chat-revision", name: "A", fmIndex: -1 },
+                        ],
+                    };
+                expect(options?.chatRows).toEqual([
+                    {
+                        characterId: "c",
+                        id: "a",
+                        revision: "chat-revision",
+                        messageIds: [draft.userMessageId],
+                        meta: [],
+                    },
+                ]);
+                if (!confirmed) throw new Error("confirmation unavailable");
+                return {
+                    epoch: "claims-epoch",
+                    items: [],
+                    chatRows: [
+                        {
+                            characterId: "c",
+                            id: "a",
+                            revision: "chat-revision",
+                            rows: [
+                                {
+                                    id: draft.userMessageId,
+                                    after: null,
+                                    message: { role: "user", data: draft.input, chatId: draft.userMessageId },
+                                },
+                            ],
+                        },
+                    ],
+                };
+            });
+            try {
+                await write("sent");
+                sends.hold(ref, draft);
+                const initial = reads("sent");
+                await vi.advanceTimersByTimeAsync(2 * ASSET_LEASE_MS);
+                expect(reads("sent")).toBe(initial + 4);
+                expect(sends.settle(ref, draft, { ...outcome, requestUncertain: true })).toBe("keep");
+                sends.finish(ref, draft);
+                await halfLease();
+                expect(reads("sent")).toBe(initial + 5);
+                // The metadata is durable already; screen settlement is still not commit proof.
+                expect(sends.settle(ref, draft, { ...outcome, [settlement]: true })).toBe("drop");
+                await halfLease();
+                expect(reads("sent")).toBe(initial + 6);
+                expect(read).toHaveBeenCalled();
+                confirmed = true;
+                await halfLease();
+                const committed = reads("sent");
+                await vi.advanceTimersByTimeAsync(2 * ASSET_LEASE_MS);
+                expect(reads("sent")).toBe(committed);
+            } finally {
+                sends.destroy();
+                read.mockRestore();
+            }
+        },
+    );
+
+    it("a failed ordinary send transfers attachment ownership to restored marker text until that text is cleared", async () => {
+        const { createComposer } = await import("./composerDrafts.svelte");
+        const { createSendDrafts, composerSendText } = await import("./sendDraft");
+        const composer = createComposer();
+        const sends = createSendDrafts();
+        const key = "c\u0000a";
+        const ref = { chaId: "c", chatId: "a" };
+        try {
+            await write("attachment");
+            await write("removed");
+            composer.switchTo(key);
+            composer.input = "hello";
+            composer.files = ["attachment", "removed"];
+            await vi.advanceTimersByTimeAsync(2 * ASSET_LEASE_MS);
+            const removed = reads("removed");
+            composer.removeFileAt(1);
+            const snapshot = { input: composer.input, draft: "", translate: "", files: [...composer.files] };
+            const draft = { input: composerSendText(snapshot), userMessageId: "failed-message" };
+            sends.hold(ref, draft, snapshot);
+            composer.beginSend(key, { snapshot, userMessageId: draft.userMessageId });
+            composer.input = "";
+            composer.files = [];
+            const pending = reads("attachment");
+            await halfLease();
+            expect(reads("attachment")).toBe(pending + 1);
+            expect(reads("removed")).toBe(removed);
+            expect(sends.settle(ref, draft, { landed: false, ok: false, selected: true, composerEmpty: true })).toBe(
+                "restore",
+            );
+            composer.settleSend(key, draft.userMessageId, false);
+            expect(composer.placeSend(key, draft)).toBe(true);
+            sends.placed(ref, draft);
+            sends.finish(ref, draft);
+            expect(composer.files).toEqual([]);
+            expect(composer.input).toBe("hello{{inlayed::attachment}}");
+            await vi.advanceTimersByTimeAsync(2 * ASSET_LEASE_MS);
+            expect(reads("attachment")).toBe(pending + 5);
+            composer.input = "";
+            await halfLease();
+            expect(reads("attachment")).toBe(pending + 5);
+        } finally {
+            composer.destroy();
+            sends.destroy();
+        }
+    });
+
+    it("retained composer text owns all three inlay marker forms until the chat is deleted", async () => {
+        const { createComposer } = await import("./composerDrafts.svelte");
+        const composer = createComposer();
+        try {
+            for (const id of ["main", "draft", "translation"]) await write(id);
+            const chat = { id: "a", name: "A", message: [], note: "", localLore: [] };
+            installFlatDatabaseWithChats({ characters: [{ chaId: "c", type: "character", name: "C", chats: [chat] }] });
+            seedChats(
+                [{ characterId: "c", id: "a", revision: "chat-revision" }],
+                [{ characterId: "c", revision: "order-revision", ids: ["a"] }],
+            );
+            composer.switchTo("c\u0000a");
+            composer.input = "{{inlay::main}}";
+            composer.draft = "{{inlayed::draft}}";
+            composer.translate = "{{inlayeddata::translation}}";
+            const before = ["main", "draft", "translation"].map(reads);
+            composer.switchTo("c\u0000b");
+            await vi.advanceTimersByTimeAsync(2 * ASSET_LEASE_MS);
+            expect(["main", "draft", "translation"].map(reads)).toEqual(before.map((count) => count + 4));
+            acceptRemoteChat({ characterId: "c", id: "a", revision: null, data: null });
+            await vi.advanceTimersByTimeAsync(ASSET_LEASE_MS);
+            expect(["main", "draft", "translation"].map(reads)).toEqual(before.map((count) => count + 4));
+        } finally {
+            composer.destroy();
+        }
+    });
+
+    it("renews another tab's editable, hand-off and displaced journal rows until each row is removed", async () => {
+        const oldKeyRange = globalThis.IDBKeyRange;
+        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+        const factory = new IDBFactory();
+        const locks = createFakeLockManager();
+        function tab(id: string) {
+            const storage = new Map<string, string>();
+            return createDraftJournal({
+                indexedDB: factory,
+                locks,
+                newId: () => id,
+                report: () => {},
+                storage: () => ({
+                    get length() {
+                        return storage.size;
+                    },
+                    key: (index) => [...storage.keys()][index] ?? null,
+                    getItem: (key) => storage.get(key) ?? null,
+                    setItem: (key, value) => {
+                        storage.set(key, value);
+                    },
+                    removeItem: (key) => {
+                        storage.delete(key);
+                    },
+                    clear: () => storage.clear(),
+                }),
+            });
+        }
+        const reader = tab("renewing-tab");
+        const writer = tab("other-tab");
+        const list = reader.listComposerValues.bind(reader);
+        let polling: ReturnType<typeof list> = Promise.resolve([]);
+        vi.spyOn(reader, "listComposerValues").mockImplementation(() => (polling = list()));
+        const composer = createComposer({ journal: reader });
+        async function renew() {
+            await halfLease();
+            // Let the journal read finish before advancing toward another renewal/deadline.
+            await drive(polling);
+            await vi.advanceTimersByTimeAsync(1);
+        }
+        try {
+            expect(await drive(reader.start())).toBe(true);
+            expect(await drive(writer.start())).toBe(true);
+            const ids = ["editable", "handoff", "displaced"];
+            for (const id of ids) await write(id);
+            const draft = {
+                input: "",
+                translate: "",
+                files: ["displaced"],
+                state: "sending" as const,
+                userMessageId: "old-send",
+            };
+            expect(await drive(writer.putComposerSend(a, draft))).toBe("written");
+            expect(
+                await drive(writer.putComposerSend(a, { ...draft, files: ["handoff"], userMessageId: "new-send" })),
+            ).toBe("written");
+            expect(await drive(writer.putComposer(a, { input: "{{inlay::editable}}", translate: "", files: [] }))).toBe(
+                "written",
+            );
+            const recoveries = await drive(writer.listDrafts());
+            expect(recoveries).toHaveLength(1);
+            await drive(polling);
+            for (let pass = 0; pass < 4; pass++) await renew();
+            const before = ids.map(reads);
+            await renew();
+            expect(ids.map(reads)).toEqual(before.map((count) => count + 1));
+
+            const editable = await drive(writer.readComposer(a));
+            expect(editable).not.toBeNull();
+            await drive(writer.removeComposer(a, { expected: { legacy: editable! } }));
+            expect(await drive(writer.readComposer(a))).toBeNull();
+            const removedEditable = ids.map(reads);
+            await renew();
+            expect(ids.map(reads)).toEqual([removedEditable[0], removedEditable[1] + 1, removedEditable[2] + 1]);
+            await drive(writer.settleComposerSend(a, "new-send"));
+            const removedHandoff = ids.map(reads);
+            await renew();
+            expect(ids.map(reads)).toEqual([removedHandoff[0], removedHandoff[1], removedHandoff[2] + 1]);
+            expect(await drive(writer.removeDraft(recoveries[0].id))).toBe(true);
+            const removedAll = ids.map(reads);
+            await renew();
+            expect(ids.map(reads)).toEqual(removedAll);
+        } finally {
+            composer.destroy();
+            await drive(reader.close());
+            await drive(writer.close());
+            vi.stubGlobal("IDBKeyRange", oldKeyRange);
+        }
     });
 });

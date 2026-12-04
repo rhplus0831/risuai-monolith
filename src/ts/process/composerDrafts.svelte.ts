@@ -10,7 +10,13 @@ import {
     type DraftJournal,
 } from "../storage/draftJournal";
 import { composerSendText, sameComposerSnapshot, type ComposerRetry, type SendDraft } from "./sendDraft";
-import { getInlayMetadata } from "./files/inlays";
+import {
+    getInlayMetadata,
+    holdInlayClaims,
+    releaseInlayClaims,
+    inlayClaimIds,
+    setInlayClaimSource,
+} from "./files/inlays";
 
 /**
  * The chat screen's composers, one per chat (`createComposer`). `input`, `draft`, `translate`, and `files` belong
@@ -18,6 +24,9 @@ import { getInlayMetadata } from "./files/inlays";
  * `at(key)` routes a delayed write to the chat it captured. Setters track edits; getters never schedule
  * writes, and opening an empty composer is not an edit. A separate text revision invalidates hook
  * results after main or draft text changes, but not translation or attachment changes.
+ * Each instance/chat owns the inlays in its files and retained text. Journal sources independently
+ * own every unexpired composer value across tabs; destruction flushes and polls that destination
+ * before releasing this instance's owners. Late callbacks cannot reclaim a forgotten/destroyed draft.
  *
  * Unsaved typing holds the tab's unload warning until written, cleared or handed off durably. Without
  * a journal everything stays in memory. With one (the screen passes `pageDraftJournal()`), edits
@@ -116,6 +125,31 @@ function watchVisibility() {
     window.addEventListener("pagehide", flush);
 }
 
+const journalClaimSources = new WeakMap<DraftJournal, () => Promise<boolean>>();
+let nextJournalOwner = 0;
+let nextComposerOwner = 0;
+function watchJournalClaims(journal: DraftJournal): () => Promise<boolean> {
+    let refresh = journalClaimSources.get(journal);
+    if (!refresh) {
+        refresh = setInlayClaimSource(`composer-journal:${++nextJournalOwner}`, async () => {
+            const values = await journal.listComposerValues();
+            return values === null ? null : values.flatMap((value) => [...inlayClaimIds(value)]);
+        });
+        journalClaimSources.set(journal, refresh);
+    }
+    return refresh;
+}
+
+// Register without opening storage during module evaluation; boot's inlay seed starts the first read.
+setInlayClaimSource(
+    "composer-journal",
+    async () => {
+        const values = await pageDraftJournal().listComposerValues();
+        return values === null ? null : values.flatMap((value) => [...inlayClaimIds(value)]);
+    },
+    { afterSeed: true },
+);
+
 onChatRemoved((removal) => {
     for (const key of sending.keys()) {
         if (
@@ -131,7 +165,10 @@ onChatRemoved((removal) => {
         composer.forget(removal);
         if (composer.journal) journals.add(composer.journal);
     }
-    for (const journal of journals) void journal.removeComposersOf(removal.chaId, removal.chatId ?? undefined);
+    for (const journal of journals)
+        void journal
+            .removeComposersOf(removal.chaId, removal.chatId ?? undefined)
+            .then(() => watchJournalClaims(journal)());
 });
 
 /** Explicit recovery writes through the mounted composer, rechecking the destination at placement. */
@@ -151,6 +188,9 @@ export function createComposer({
     adopt,
     clearRetry,
 }: ComposerOptions = {}) {
+    const claimPrefix = `composer:${++nextComposerOwner}:`;
+    const claimedKeys = new Set<string>();
+    const refreshJournalClaims = journal ? watchJournalClaims(journal) : undefined;
     const live = new ComposerState();
     const drafts = new Map<string, ComposerDraft>();
     const dirty = new Set<string>();
@@ -169,6 +209,18 @@ export function createComposer({
     let shown: string | null = null;
     let generation = 0;
     let destroyed = false;
+
+    function ownDraft(key: string | null) {
+        if (key === null || destroyed || removed(key)) return;
+        const ids = inlayClaimIds(read(key) ?? {});
+        holdInlayClaims(`${claimPrefix}${key}`, ids);
+        if (ids.size) claimedKeys.add(key);
+        else claimedKeys.delete(key);
+    }
+    function releaseDraft(key: string, afterSources = false) {
+        releaseInlayClaims(`${claimPrefix}${key}`, { afterSources });
+        claimedKeys.delete(key);
+    }
 
     function updateUnloadHold() {
         const unsaved =
@@ -226,6 +278,7 @@ export function createComposer({
     function changed(key: string | null) {
         if (key === null) return;
         edits.set(key, version(key) + 1);
+        ownDraft(key);
         schedule(key);
     }
     function schedule(key: string) {
@@ -310,6 +363,7 @@ export function createComposer({
         textChanged(shown);
         textChanged(key);
         if (shown !== null) {
+            ownDraft(shown);
             if (empty(live) || removed(shown)) drafts.delete(shown);
             else drafts.set(shown, snapshot(live));
         }
@@ -317,6 +371,7 @@ export function createComposer({
         shown = key;
         if (key !== null) drafts.delete(key);
         Object.assign(live, snapshot(draft));
+        ownDraft(key);
     }
 
     function view(keyOf: () => string | null): ComposerView {
@@ -459,15 +514,15 @@ export function createComposer({
      * writes at once, replacing the hand-off. The caller gates a draft send on all four parts being empty;
      * an ordinary send leaves queued files alone, making a new input without the send's ids.
      */
-    function placeSend(key: string, send: SendDraft): void {
-        if (destroyed || removed(key)) return;
+    function placeSend(key: string, send: SendDraft): boolean {
+        if (destroyed || removed(key)) return false;
         if (send.composer) Object.assign(at(key), snapshot(send.composer));
         else at(key).input = send.input;
         dirty.add(key);
         // The editable draft now owns these bytes and its hold, even if the journal is unavailable.
         finishSendHold(key, send.userMessageId);
-        if (!journal) return;
-        void write(key, send.userMessageId);
+        if (journal) void write(key, send.userMessageId);
+        return true;
     }
 
     async function restore(
@@ -521,6 +576,7 @@ export function createComposer({
         if (!current()) return;
         const files = value.files.filter((id) => !missing.has(id));
         Object.assign(live, snapshot({ ...value, files }));
+        ownDraft(key);
         textChanged(key);
         if (draft) remember(key, draft);
         if (handoff) {
@@ -556,6 +612,7 @@ export function createComposer({
         else removedKeys.add(key);
         for (const candidate of new Set([
             ...drafts.keys(),
+            ...claimedKeys,
             ...edits.keys(),
             ...textRevisions.keys(),
             ...undurableSends.keys(),
@@ -564,6 +621,7 @@ export function createComposer({
             ...(shown === null ? [] : [shown]),
         ])) {
             if (!matches(candidate)) continue;
+            releaseDraft(candidate);
             cancelTimer(candidate);
             edits.set(candidate, version(candidate) + 1);
             textChanged(candidate);
@@ -607,6 +665,7 @@ export function createComposer({
                 edits.set(key, edit + 1);
                 textChanged(key);
                 Object.assign(live, snapshot(value));
+                ownDraft(key);
                 placed = value;
                 remember(key, value);
                 dirty.add(key);
@@ -635,8 +694,12 @@ export function createComposer({
     if (journal) watchVisibility();
     function destroy(): void {
         if (destroyed) return;
-        void flush();
+        const flushed = flush();
         destroyed = true;
+        void flushed.then(async () => {
+            const refreshed = await refreshJournalClaims?.();
+            for (const key of [...claimedKeys]) releaseDraft(key, refreshed === false);
+        });
         updateUnloadHold();
         generation++;
         for (const key of timers.keys()) cancelTimer(key);

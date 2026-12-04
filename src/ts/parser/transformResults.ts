@@ -3,15 +3,20 @@
  * estimate (two bytes per character of identity, server key, source, text and message, plus 64 per row).
  * Hits and confirmations refresh recency; oversized answers are not retained. Emotions are never kept.
  * Only reload-stable message editdisplay results opt into the origin-wide `risu-transform-results`
- * IndexedDB mirror, with the same bounds enforced atomically across tabs. Hydration is asynchronous:
- * rendering never waits, and identities touched by live work always win over disk. Unconfirmed text
- * never reaches disk. Missing/failed/blocked/timed-out IndexedDB disables persistence for this tab.
- * resourceClient establishes the epoch before hydration; every transaction checks its format/epoch
- * fence. A replacement epoch clears disk, the same boot epoch keeps it, and an empty epoch or mismatch
- * stops persistence immediately. Clear invalidates pending hydration and answers; GUI resets keep text.
- * Re-render deletes all rows of a message, including unhydrated ones. Deleted messages otherwise stay
- * until eviction or an epoch change. Another tab's earlier full answer can still arrive after Re-render
- * and return on reload (its generation is tab-local); another Re-render is the recovery.
+ * IndexedDB mirror, with one shared LRU and the same bounds enforced atomically across tabs/epochs.
+ * At most four epochs (including empty ones) are retained; using an epoch refreshes its recency.
+ * Rows, hydration, message deletions and clears belong to one epoch; eviction is a clean disk miss.
+ * Hydration is asynchronous: rendering never waits, and identities touched by live work always win
+ * over disk. Unconfirmed text never reaches disk. Missing/failed/blocked/timed-out IndexedDB disables
+ * persistence for this tab.
+ * resourceClient establishes the epoch before hydration; every transaction checks the global format
+ * fence. A format mismatch resets disk on initialization and stops existing writers. Epochs coexist;
+ * an empty epoch or resource epoch mismatch stops persistence immediately. The v2 schema upgrade drops
+ * the disposable v1 mirror: already-open v1 tabs close on versionchange and use memory only; a blocked
+ * upgrade also makes the new tab memory-only. Clear invalidates pending hydration and answers; GUI
+ * resets keep text. Re-render deletes this epoch's rows of a message, including unhydrated ones.
+ * Deleted messages otherwise stay until eviction. Another tab's earlier full answer can still arrive
+ * after Re-render and return on reload (its generation is tab-local); another Re-render is the recovery.
  */
 
 /** Confirmed transform text for this tab; effects are never retained here. */
@@ -154,10 +159,12 @@ export function replaceTransformResult(
 
 // No storage/settings/parser imports: resourceClient can start this cache without loading the renderer.
 const DB_NAME = "risu-transform-results";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const FORMAT = 1;
 const TIMEOUT_MS = 3_000;
 const META_KEY = "meta";
+const MAX_EPOCHS = 4;
+const epochKey = (epoch: string) => ["epoch", epoch];
 type DiskRow = {
     identity: string;
     key: string;
@@ -167,7 +174,8 @@ type DiskRow = {
     epoch: string;
     used: number;
 };
-type Meta = { format: number; epoch: string; count: number; bytes: number };
+type Meta = { format: number; count: number; bytes: number };
+type EpochMeta = { epoch: string; used: number };
 type Operation =
     { kind: "put"; row: DiskRow } | { kind: "delete" } | { kind: "touch"; key: string; source: string; used: number };
 type Hydration = { touched: Set<string>; dropped: Set<string> };
@@ -206,7 +214,7 @@ function failPersistence(current: Session, error: unknown): void {
     console.warn("[Transform results] IndexedDB unavailable; using memory only", error);
 }
 
-/** Establishes a boot/restore epoch without destroying rows of the same epoch. Never awaited by rendering. */
+/** Establishes a boot/restore namespace within the shared LRU. Never awaited by rendering. */
 export function setTransformResultsEpoch(epoch: string): void {
     stopTransformResultsPersistence();
     clearMemory();
@@ -259,13 +267,14 @@ function openDatabase(current: Session): Promise<IDBDatabase> {
             }
             try {
                 const db = request.result;
-                const store = db.objectStoreNames.contains("entries")
-                    ? request.transaction!.objectStore("entries")
-                    : db.createObjectStore("entries", { keyPath: "identity" });
-                for (const index of ["message", "used"]) {
-                    if (!store.indexNames.contains(index)) store.createIndex(index, index);
-                }
-                if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
+                // v1 writers clear the whole mirror on an epoch mismatch, so they must lose their connection.
+                if (db.objectStoreNames.contains("entries")) db.deleteObjectStore("entries");
+                if (db.objectStoreNames.contains("meta")) db.deleteObjectStore("meta");
+                const store = db.createObjectStore("entries", { keyPath: ["epoch", "identity"] });
+                store.createIndex("epoch", "epoch");
+                store.createIndex("message", ["epoch", "message"]);
+                store.createIndex("used", "used");
+                db.createObjectStore("meta");
             } catch (error) {
                 finish(error);
                 abortTransaction(request.transaction);
@@ -361,10 +370,39 @@ function validMeta(meta: Meta | undefined): meta is Meta {
 
 async function fencedMeta(current: Session, tx: IDBTransaction): Promise<Meta> {
     const meta: Meta | undefined = await requestValue(tx.objectStore("meta").get(META_KEY));
-    if (session !== current || !validMeta(meta) || meta.epoch !== current.epoch) {
-        throw new Error("Transform cache format/epoch fence changed");
+    if (session !== current || !validMeta(meta)) {
+        throw new Error("Transform cache format fence changed");
     }
     return meta;
+}
+
+function subtractRow(meta: Meta, row: DiskRow): void {
+    meta.count -= 1;
+    meta.bytes -= sizeOf(row.identity, row, row.message);
+}
+
+async function deleteRows(meta: Meta, request: IDBRequest<IDBCursorWithValue | null>): Promise<void> {
+    await visitCursor(request, (cursor) => {
+        subtractRow(meta, cursor.value);
+        cursor.delete();
+        return true;
+    });
+}
+
+/** Epoch eviction and row accounting commit together, including epochs with no remaining rows. */
+async function retainEpoch(tx: IDBTransaction, meta: Meta, epoch: string): Promise<void> {
+    const directory = tx.objectStore("meta");
+    // At most four epochs plus accounting fit in this store; a secondary index adds needless upgrade work.
+    const records: (Meta | EpochMeta)[] = await requestValue(directory.getAll());
+    const epochs = records.filter((record): record is EpochMeta => "epoch" in record).sort((a, b) => a.used - b.used);
+    for (const retained of epochs) used = Math.max(used, retained.used);
+    directory.put({ epoch, used: nextUsed() } satisfies EpochMeta, epochKey(epoch));
+    const others = epochs.filter((retained) => retained.epoch !== epoch);
+    while (others.length >= MAX_EPOCHS) {
+        const oldest = others.shift()!;
+        await deleteRows(meta, tx.objectStore("entries").index("epoch").openCursor(oldest.epoch));
+        directory.delete(epochKey(oldest.epoch));
+    }
 }
 
 async function startPersistence(current: Session): Promise<void> {
@@ -379,11 +417,14 @@ async function startPersistence(current: Session): Promise<void> {
         "readwrite",
         async (tx) => {
             const store = tx.objectStore("meta");
-            const meta: Meta | undefined = await requestValue(store.get(META_KEY));
-            if (!validMeta(meta) || meta.epoch !== current.epoch) {
+            let meta: Meta | undefined = await requestValue(store.get(META_KEY));
+            if (!validMeta(meta)) {
                 tx.objectStore("entries").clear();
-                store.put({ format: FORMAT, epoch: current.epoch, count: 0, bytes: 0 } satisfies Meta, META_KEY);
+                store.clear();
+                meta = { format: FORMAT, count: 0, bytes: 0 };
             }
+            await retainEpoch(tx, meta, current.epoch);
+            store.put(meta, META_KEY);
         },
         TIMEOUT_MS,
     );
@@ -394,18 +435,20 @@ async function startPersistence(current: Session): Promise<void> {
             "readonly",
             async (tx) => {
                 await fencedMeta(current, tx);
+                // Another tab may evict this epoch after initialization but before this read.
+                if (!(await requestValue(tx.objectStore("meta").get(epochKey(current.epoch))))) return [];
                 const rows: DiskRow[] = [];
                 let readBytes = 0;
-                await visitCursor(tx.objectStore("entries").index("used").openCursor(null, "prev"), (cursor) => {
+                // The epoch index bounds the scan to this namespace; global accounting bounds its size.
+                await visitCursor(tx.objectStore("entries").index("epoch").openCursor(current.epoch), (cursor) => {
                     const row = cursor.value as DiskRow;
-                    if (row.epoch !== current.epoch) throw new Error("Transform cache row epoch changed");
                     const size = sizeOf(row.identity, row, row.message);
                     if (rows.length >= MAX_ENTRIES || readBytes + size > MAX_BYTES) return false;
                     rows.push(row);
                     readBytes += size;
                     return rows.length < MAX_ENTRIES && readBytes < MAX_BYTES;
                 });
-                return rows;
+                return rows.sort((a, b) => b.used - a.used);
             },
             TIMEOUT_MS,
         );
@@ -516,25 +559,20 @@ async function flush(current: Session): Promise<void> {
     await transaction(current, "readwrite", async (tx) => {
         const meta = await fencedMeta(current, tx);
         const store = tx.objectStore("entries");
-        const subtract = (row: DiskRow) => {
-            meta.count -= 1;
-            meta.bytes -= sizeOf(row.identity, row, row.message);
-        };
-        if (clear) {
-            store.clear();
-            meta.count = meta.bytes = 0;
-        }
+        const epoch: EpochMeta | undefined = await requestValue(tx.objectStore("meta").get(epochKey(current.epoch)));
+        // Missing metadata means eviction, not failure. Only a confirmed put recreates an evicted epoch.
+        if (!epoch && ![...operations.values()].some((operation) => operation.kind === "put")) return;
+        let changed = clear || messages.size > 0;
+        if (clear) await deleteRows(meta, store.index("epoch").openCursor(current.epoch));
         for (const message of messages) {
-            await visitCursor(store.index("message").openCursor(message), (cursor) => {
-                subtract(cursor.value);
-                cursor.delete();
-                return true;
-            });
+            await deleteRows(meta, store.index("message").openCursor([current.epoch, message]));
         }
         for (const [identity, operation] of operations) {
-            const before: DiskRow | undefined = await requestValue(store.get(identity));
+            const key = [current.epoch, identity];
+            const before: DiskRow | undefined = await requestValue(store.get(key));
             if (operation.kind === "touch") {
                 if (before?.key === operation.key && before.source === operation.source) {
+                    changed = true;
                     // Explicit fields keep effects and any unrelated data out of the mirror.
                     store.put({
                         identity,
@@ -549,21 +587,25 @@ async function flush(current: Session): Promise<void> {
                 continue;
             }
             if (before) {
-                subtract(before);
-                store.delete(identity);
+                changed = true;
+                subtractRow(meta, before);
+                store.delete(key);
             }
             if (operation.kind === "put") {
                 const size = sizeOf(identity, operation.row, operation.row.message);
                 if (size <= MAX_BYTES) {
+                    changed = true;
                     store.put(operation.row);
                     meta.count += 1;
                     meta.bytes += size;
                 }
             }
         }
+        if (!changed) return;
+        await retainEpoch(tx, meta, current.epoch);
         if (meta.count > MAX_ENTRIES || meta.bytes > MAX_BYTES) {
             await visitCursor(store.index("used").openCursor(), (cursor) => {
-                subtract(cursor.value);
+                subtractRow(meta, cursor.value);
                 cursor.delete();
                 return meta.count > MAX_ENTRIES || meta.bytes > MAX_BYTES;
             });

@@ -147,6 +147,66 @@ describe("created inlay lease renewal", () => {
     );
 });
 
+describe("unsent inlay claim owners", () => {
+    const reads = (id: string) =>
+        fake.requests.filter((request) => request.method === "GET" && request.path === `/api/resources/inlays/${id}`)
+            .length;
+    const write = (id: string) => I.setInlayAsset(id, { data: "{}", ext: "json", type: "signature", name: id });
+    const halfLease = () => vi.advanceTimersByTimeAsync(ASSET_LEASE_MS / 2);
+
+    beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] }));
+    afterEach(() => vi.clearAllTimers());
+
+    test("renews once per id while any owner remains, but unowned writes expire within one lease", async () => {
+        await write("shared");
+        await write("unowned");
+        I.holdInlayClaims("composer", ["shared"]);
+        I.holdInlayClaims("send", ["shared"]);
+        const initial = { shared: reads("shared"), unowned: reads("unowned") };
+        await halfLease();
+        expect(reads("shared")).toBe(initial.shared + 1);
+        expect(reads("unowned")).toBe(initial.unowned + 1);
+        await vi.advanceTimersByTimeAsync(ASSET_LEASE_MS);
+        expect(reads("shared")).toBe(initial.shared + 3);
+        expect(reads("unowned")).toBe(initial.unowned + 1);
+        I.releaseInlayClaims("composer");
+        await halfLease();
+        expect(reads("shared")).toBe(initial.shared + 4);
+        I.releaseInlayClaims("send");
+        await vi.advanceTimersByTimeAsync(2 * ASSET_LEASE_MS);
+        expect(reads("shared")).toBe(initial.shared + 4);
+    });
+
+    test("unowned registration pressure cannot evict an owned inlay", async () => {
+        await write("owned");
+        I.holdInlayClaims("composer", ["owned"]);
+        for (let i = 0; i < 513; i++) await write(`unowned-${i}`);
+        const initial = reads("owned");
+        await vi.advanceTimersByTimeAsync(2 * ASSET_LEASE_MS);
+        expect(reads("owned")).toBe(initial + 4);
+        I.releaseInlayClaims("composer");
+        await halfLease();
+        expect(reads("owned")).toBe(initial + 4);
+    });
+
+    test("deletion suspends an owned inlay's renewal and recreation resumes it", async () => {
+        await write("recreated");
+        I.holdInlayClaims("composer", ["recreated"]);
+        await vi.advanceTimersByTimeAsync(2 * ASSET_LEASE_MS);
+        await I.removeInlayAsset("recreated");
+        const deleted = reads("recreated");
+        await vi.advanceTimersByTimeAsync(2 * ASSET_LEASE_MS);
+        expect(reads("recreated")).toBe(deleted);
+        await write("recreated");
+        const recreated = reads("recreated");
+        await vi.advanceTimersByTimeAsync(2 * ASSET_LEASE_MS);
+        expect(reads("recreated")).toBe(recreated + 4);
+        I.releaseInlayClaims("composer");
+        await halfLease();
+        expect(reads("recreated")).toBe(recreated + 4);
+    });
+});
+
 describe("setInlayAsset", () => {
     test("stores the bytes under their content hash and the metadata under the id", async () => {
         await I.setInlayAsset("id-1", image(blobOf("hello")));

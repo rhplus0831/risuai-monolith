@@ -227,6 +227,10 @@ export function createBootMock<K extends keyof BootModules>(
             getInlayMetadata: vi.fn<BootModules["inlays"]["getInlayMetadata"]>(),
             supportsInlayImage: vi.fn<BootModules["inlays"]["supportsInlayImage"]>(),
             reencodeImage: vi.fn<BootModules["inlays"]["reencodeImage"]>(),
+            inlayClaimIds: vi.fn<BootModules["inlays"]["inlayClaimIds"]>(() => new Set()),
+            holdInlayClaims: vi.fn<BootModules["inlays"]["holdInlayClaims"]>(),
+            releaseInlayClaims: vi.fn<BootModules["inlays"]["releaseInlayClaims"]>(),
+            setInlayClaimSource: vi.fn<BootModules["inlays"]["setInlayClaimSource"]>(() => async () => true),
         },
         animation: {
             updateAnimationSpeed: vi.fn<BootModules["animation"]["updateAnimationSpeed"]>(),

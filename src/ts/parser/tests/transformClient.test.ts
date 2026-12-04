@@ -2105,7 +2105,7 @@ describe("persisted message display round trips", () => {
             request.onerror = () => reject(request.error);
         });
     async function rows() {
-        const db = await value(factory.open("risu-transform-results", 1));
+        const db = await value(factory.open("risu-transform-results", 2));
         try {
             if (!db.objectStoreNames.contains("entries")) return [] as DiskRow[];
             const tx = db.transaction("entries", "readonly");

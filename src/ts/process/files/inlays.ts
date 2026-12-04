@@ -29,6 +29,9 @@ import { missingAssets, readAsset, writeAsset } from "../../storage/assetClient"
  * once unreferenced past the grace period, never here. Every media write checks server presence
  * (`missingAssets`) before deciding whether to upload.
  * Every media write also rewrites metadata, even if unchanged, so reuse advances the revision checked by sweep.
+ * Unsent composer, send, and journal owners renew claims while referenced. Creation adds only a one-lease
+ * provisional window; metadata writes are never chat-commit proof. Deletion suspends renewal without
+ * forgetting owners, so recreation resumes it. Async sources refresh before each half-lease renewal.
  */
 
 /** An inlay's media or signature data together with its name, extension, type, and optional dimensions. */
@@ -71,33 +74,184 @@ const pendingBlobs = new Map<string, Promise<Blob | null>>();
 /** Every public write to one id (preparation, upload, and metadata) runs after the previous one. */
 const writeQueues = new Map<string, Promise<unknown>>();
 
-/** Recently created attachments remain claimed while they wait unsent in this tab. */
-const createdClaims = new Set<string>();
+/** Owners replace their references atomically; server presence never erases an owner's intent. */
+const claimOwners = new Map<string, Set<string>>();
+const claimCounts = new Map<string, number>();
+const provisionalClaims = new Map<string, number>();
+const absentClaims = new Set<string>();
+let listedClaims: Set<string> | undefined;
+type ClaimSource = { read: () => Promise<Iterable<string> | null>; ready: boolean; pending?: Promise<boolean> };
+let claimsSeeded = false;
+const claimSources = new Map<string, ClaimSource>();
+const sourceHandoffs = new Map<string, Set<string>>();
 let claimTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** References in queued files and all retained composer text, including failed sends restored as markers. */
+export function inlayClaimIds(value: {
+    files?: readonly string[];
+    input?: string;
+    draft?: string;
+    translate?: string;
+}): Set<string> {
+    const ids = new Set(value.files ?? []);
+    for (const text of [value.input, value.draft, value.translate]) {
+        if (!text) continue;
+        // Forward-only suffix searches match the server's marker grammar without quadratic rescans.
+        const openings = /{{(?:inlay|inlayed|inlayeddata)::/g;
+        const lines = /[\n\r\u2028\u2029]/g;
+        let close = -1;
+        let line = -1;
+        while (openings.exec(text)) {
+            const start = openings.lastIndex;
+            if (close < start + 1) close = text.indexOf("}}", start + 1);
+            if (close < 0) break;
+            if (line < start) {
+                lines.lastIndex = start;
+                line = lines.exec(text)?.index ?? text.length;
+            }
+            if (line < close) continue;
+            ids.add(text.slice(start, close));
+            openings.lastIndex = close + 2;
+        }
+    }
+    return ids;
+}
+
+function claimPresent(id: string) {
+    return !absentClaims.has(id) && (!listedClaims || listedClaims.has(id));
+}
+function renewing(id: string) {
+    return claimPresent(id) && (claimCounts.has(id) || (provisionalClaims.get(id) ?? 0) > Date.now());
+}
+function trimProvisionalClaims() {
+    const unowned: string[] = [];
+    for (const [id, until] of provisionalClaims) {
+        if (until <= Date.now()) provisionalClaims.delete(id);
+        else if (!claimCounts.has(id)) unowned.push(id);
+    }
+    for (const id of unowned.slice(0, Math.max(0, unowned.length - 512))) provisionalClaims.delete(id);
+}
 function dropCreatedClaim(id: string) {
-    createdClaims.delete(id);
-    if (!createdClaims.size && claimTimer !== undefined) {
+    provisionalClaims.delete(id);
+    absentClaims.add(id);
+    listedClaims?.delete(id);
+    scheduleClaims();
+}
+function renewCreatedInlay(id: string) {
+    absentClaims.delete(id);
+    listedClaims?.add(id);
+    provisionalClaims.delete(id);
+    provisionalClaims.set(id, Date.now() + ASSET_LEASE_MS);
+    trimProvisionalClaims();
+    scheduleClaims();
+}
+
+/** The owner now needs exactly these ids. A first owner claims promptly, even with warm metadata. */
+export function holdInlayClaims(owner: string, ids: Iterable<string>): void {
+    const next = new Set(ids);
+    const previous = claimOwners.get(owner) ?? new Set<string>();
+    const newlyNeeded = [...next].filter((id) => !renewing(id));
+    sourceHandoffs.delete(owner);
+    for (const id of next) if (!previous.has(id)) claimCounts.set(id, (claimCounts.get(id) ?? 0) + 1);
+    for (const id of previous) {
+        if (next.has(id)) continue;
+        const count = claimCounts.get(id)! - 1;
+        if (count) claimCounts.set(id, count);
+        else claimCounts.delete(id);
+    }
+    if (next.size) claimOwners.set(owner, next);
+    else claimOwners.delete(owner);
+    trimProvisionalClaims();
+    for (const id of newlyNeeded) if (renewing(id)) void getMeta(id, true).catch(() => {});
+    scheduleClaims();
+}
+
+/**
+ * Ends only this owner. Unproven mirror-only sends get one lease of grace; journal handoffs wait
+ * for a successful source poll so the destination acquires its references before this owner ends.
+ */
+export function releaseInlayClaims(
+    owner: string,
+    options: { provisional?: boolean; afterSources?: boolean } = {},
+): void {
+    const ids = claimOwners.get(owner);
+    if (!ids) return;
+    if (options.afterSources) {
+        sourceHandoffs.set(owner, ids);
+        void Promise.resolve().then(pollClaimSources);
+        return;
+    }
+    if (options.provisional)
+        for (const id of ids) {
+            if (claimPresent(id)) renewCreatedInlay(id);
+        }
+    holdInlayClaims(owner, []);
+}
+
+/** A failed/null read preserves the previous list. The returned refresh also supports journal handoffs. */
+export function setInlayClaimSource(
+    name: string,
+    read: () => Promise<Iterable<string> | null>,
+    options: { afterSeed?: boolean } = {},
+): () => Promise<boolean> {
+    const source: ClaimSource = { read, ready: !options.afterSeed || claimsSeeded };
+    claimSources.set(name, source);
+    const refresh = () => pollClaimSource(name, source);
+    if (source.ready) void refresh();
+    scheduleClaims();
+    return refresh;
+}
+async function pollClaimSource(name: string, source: ClaimSource): Promise<boolean> {
+    if (!source.ready) return true;
+    // Queue a fresh read behind any earlier read, including one begun before a journal write.
+    const previous = source.pending;
+    const pending = (async () => {
+        if (previous) await previous;
+        try {
+            const ids = await source.read();
+            if (ids === null || claimSources.get(name) !== source) return false;
+            holdInlayClaims(`source:${name}`, ids);
+            return true;
+        } catch {
+            return false;
+        }
+    })();
+    source.pending = pending;
+    try {
+        return await pending;
+    } finally {
+        if (source.pending === pending) source.pending = undefined;
+    }
+}
+async function pollClaimSources() {
+    const handoffs = [...sourceHandoffs];
+    const results = await Promise.all([...claimSources].map(([name, source]) => pollClaimSource(name, source)));
+    if (results.every(Boolean))
+        for (const [owner, ids] of handoffs) {
+            if (claimOwners.get(owner) === ids && sourceHandoffs.get(owner) === ids) releaseInlayClaims(owner);
+        }
+}
+function scheduleClaims() {
+    trimProvisionalClaims();
+    const needed =
+        [...claimSources.values()].some((source) => source.ready) ||
+        [...claimCounts.keys(), ...provisionalClaims.keys()].some(renewing);
+    if (!needed && claimTimer !== undefined) {
         clearTimeout(claimTimer);
         claimTimer = undefined;
     }
-}
-function renewCreatedInlay(id: string) {
-    createdClaims.delete(id);
-    createdClaims.add(id);
-    if (createdClaims.size > 512) createdClaims.delete(createdClaims.values().next().value!);
-    scheduleClaims();
-}
-function scheduleClaims() {
-    if (claimTimer !== undefined || !createdClaims.size) return;
+    if (claimTimer !== undefined || !needed) return;
     claimTimer = setTimeout(() => {
         claimTimer = undefined;
         void (async () => {
-            for (const id of [...createdClaims]) {
-                if (!createdClaims.has(id)) continue;
+            await pollClaimSources();
+            trimProvisionalClaims();
+            for (const id of new Set([...claimCounts.keys(), ...provisionalClaims.keys()])) {
+                if (!renewing(id)) continue;
                 try {
-                    if (!(await getMeta(id))) dropCreatedClaim(id);
+                    await getMeta(id);
                 } catch {
-                    /* Retry on the next renewal after transient disconnection. */
+                    /* Retry after transient disconnection at the next renewal. */
                 }
             }
             scheduleClaims();
@@ -108,7 +262,11 @@ function scheduleClaims() {
 
 /** Seeds the metadata cache from the boot read. */
 export function seedInlays(records: readonly ResourceRecord[]) {
-    createdClaims.clear();
+    claimsSeeded = true;
+    for (const source of claimSources.values()) source.ready = true;
+    provisionalClaims.clear();
+    absentClaims.clear();
+    listedClaims = new Set(records.map((record) => record.id));
     if (claimTimer !== undefined) clearTimeout(claimTimer);
     claimTimer = undefined;
     changeCount += 1;
@@ -121,6 +279,8 @@ export function seedInlays(records: readonly ResourceRecord[]) {
             claimedAt: Date.now(),
         });
     }
+    void pollClaimSources();
+    scheduleClaims();
 }
 
 /**
@@ -156,6 +316,9 @@ function fillMeta(id: string, meta: Meta, issuedAt: number): boolean {
         return false;
     }
     metaCache.set(id, { ...meta, claimedAt: Date.now() });
+    absentClaims.delete(id);
+    listedClaims?.add(id);
+    scheduleClaims();
     if (cached?.data.asset !== meta.data.asset) releaseUnusedMediaUrl(cached?.data.asset);
     return true;
 }
@@ -166,6 +329,10 @@ function fillMeta(id: string, meta: Meta, issuedAt: number): boolean {
  */
 export function noteRemoteInlay(id: string, revision: string | null) {
     if (revision === null) dropCreatedClaim(id);
+    else {
+        absentClaims.delete(id);
+        listedClaims?.add(id);
+    }
     const cached = metaCache.get(id);
     if (revision !== null && cached && (compareRevision(cached.revision, revision) ?? -1) >= 0) {
         return;
@@ -174,6 +341,8 @@ export function noteRemoteInlay(id: string, revision: string | null) {
     metaCache.delete(id);
     releaseUnusedMediaUrl(cached?.data.asset);
     missingIds.delete(id);
+    if (revision !== null && renewing(id)) void getMeta(id, true).catch(() => {});
+    scheduleClaims();
 }
 
 /**
@@ -184,9 +353,11 @@ export function noteRemoteInlay(id: string, revision: string | null) {
 export function reconcileInlays(listed: ReadonlyMap<string, string>) {
     changeCount += 1;
     reconciledAt = changeCount;
-    for (const id of [...createdClaims]) {
-        if (!listed.has(id)) dropCreatedClaim(id);
+    listedClaims = new Set(listed.keys());
+    for (const id of [...provisionalClaims.keys()]) {
+        if (!listed.has(id)) provisionalClaims.delete(id);
     }
+    for (const id of listed.keys()) absentClaims.delete(id);
     for (const [id, meta] of [...metaCache]) {
         const revision = listed.get(id);
         if (revision === undefined || (compareRevision(meta.revision, revision) ?? -1) < 0) {
@@ -199,6 +370,8 @@ export function reconcileInlays(listed: ReadonlyMap<string, string>) {
             missingIds.delete(id);
         }
     }
+    for (const id of claimCounts.keys()) if (renewing(id)) void getMeta(id).catch(() => {});
+    scheduleClaims();
 }
 
 /**
@@ -224,9 +397,9 @@ function mimeOf(meta: InlayResource): string {
     return meta.type === "signature" ? "application/json" : assetMimeType(meta.ext);
 }
 
-async function getMeta(id: string): Promise<Meta | null> {
+async function getMeta(id: string, claim = false): Promise<Meta | null> {
     const cached = metaCache.get(id);
-    if (cached && Date.now() - (cached.claimedAt ?? 0) < ASSET_LEASE_MS / 2) {
+    if (!claim && cached && Date.now() - (cached.claimedAt ?? 0) < ASSET_LEASE_MS / 2) {
         return cached;
     }
     const missingUntil = missingIds.get(id);
@@ -254,6 +427,7 @@ async function getMeta(id: string): Promise<Meta | null> {
                             metaCache.delete(id);
                             releaseUnusedMediaUrl(oldKey);
                             missingIds.set(id, Date.now() + MISSING_ID_TTL_MS);
+                            dropCreatedClaim(id);
                         }
                         return null;
                     }
@@ -754,10 +928,7 @@ export function removeInlayAsset(id: string) {
     return serialize(id, async () => {
         for (let attempt = 0; attempt < 2; attempt += 1) {
             const meta = await getMeta(id);
-            if (!meta) {
-                dropCreatedClaim(id);
-                return;
-            }
+            if (!meta) return;
             try {
                 await deleteResource(RESOURCE_KIND.inlays, id, meta.revision);
                 dropCreatedClaim(id);

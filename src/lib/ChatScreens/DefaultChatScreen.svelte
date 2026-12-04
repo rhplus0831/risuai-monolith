@@ -168,6 +168,9 @@
      * the home menu or the playground menu without a selected character, `ClosedChatScreen.svelte` while
      * `selection.chatOpen` is false (the playground chat is always open), a loading or load-failure state while the
      * selected chat loads, and otherwise the chat.
+     * Consumed snapshots acquire an inlay owner before clearing; restored drafts acquire the composer
+     * owner before releasing it. Send ownership covers lore-stop repeats and ends through detached
+     * server confirmation. Unmounted retained drafts hand their claims to the browser journal.
      *
      * The screen owns the transcript's row window (`loadPages`); `Chats.svelte` renders it and asks for trims
      * (`onTrim`), which the screen refuses during a screenshot, a message jump, or an unbounded window. The chat
@@ -222,6 +225,7 @@
     onDestroy(() => {
         displayGeneration++;
         composer.destroy();
+        sendDrafts.destroy();
     });
     let openMenu = $state(false);
     const rerollHistory = createRerollHistory();
@@ -385,7 +389,7 @@
             if (ref) {
                 const draft = sendDrafts.takeUnplaced(ref, (send) => composerEmptyFor(ref, send));
                 if (draft) {
-                    composer.placeSend(chatKeyOf(ref), draft);
+                    if (composer.placeSend(chatKeyOf(ref), draft)) sendDrafts.placed(ref, draft);
                 }
             }
             if (ref) {
@@ -981,6 +985,7 @@
         } else {
             // Retried text keeps its id: the server skips an input it already appended under it.
             serverInput = { input, ...sendDrafts.idsFor(ref, input, !continueResponse) };
+            sendDrafts.hold(ref, serverInput, snapshot);
             composer.beginSend(chatKeyOf(ref), {
                 snapshot,
                 userMessageId: serverInput.userMessageId,
@@ -1027,6 +1032,7 @@
             composer: snapshot,
             ...(hook?.translation === true && snapshot.input.trim() !== "" ? { inputOriginal: snapshot.input } : {}),
         };
+        sendDrafts.hold(ref, serverInput, snapshot);
         composer.beginSend(chatKeyOf(ref), {
             snapshot,
             userMessageId: serverInput.userMessageId,
@@ -1045,31 +1051,35 @@
 
     /** Admits a consumed composer immediately and handles the lore-stop choice for either sent box. */
     async function sendConsumed(continueResponse: boolean, ref: ChatRef, serverInput: SendDraft | null) {
-        const end = await sendChatMain(continueResponse, ref, serverInput, undefined, { askLoreStop: true });
-        if (!end.loreStop) {
-            return;
-        }
-        const owner = chatOwnerToken(ref.chaId);
-        const release = pinChat(ref);
         try {
-            if (serverInput && !holdsUserMessage(ref, serverInput.userMessageId)) {
-                // The text is back in the composer (or kept for it): sending it again asks again.
-                alertError(end.loreStop.message);
+            const end = await sendChatMain(continueResponse, ref, serverInput, undefined, { askLoreStop: true });
+            if (!end.loreStop) {
                 return;
             }
-            // The user message is in the chat and its draft is gone, so the repeat names both ids itself:
-            // the server skips an input the chat already holds under that id. The stopped request's id
-            // would replay its stop.
-            const repeated: SendDraft | null = serverInput && {
-                ...serverInput,
-                requestId: v4(),
-                requestUncertain: false,
-            };
-            await offerLoreStop(ref, owner, end.loreStop, serverInput !== null, () =>
-                sendChatMain(continueResponse, ref, repeated),
-            );
+            const owner = chatOwnerToken(ref.chaId);
+            const release = pinChat(ref);
+            try {
+                if (serverInput && !holdsUserMessage(ref, serverInput.userMessageId)) {
+                    // The text is back in the composer (or kept for it): sending it again asks again.
+                    alertError(end.loreStop.message);
+                    return;
+                }
+                // The user message is in the chat and its draft is gone, so the repeat names both ids itself:
+                // the server skips an input the chat already holds under that id. The stopped request's id
+                // would replay its stop.
+                const repeated: SendDraft | null = serverInput && {
+                    ...serverInput,
+                    requestId: v4(),
+                    requestUncertain: false,
+                };
+                await offerLoreStop(ref, owner, end.loreStop, serverInput !== null, () =>
+                    sendChatMain(continueResponse, ref, repeated),
+                );
+            } finally {
+                release();
+            }
         } finally {
-            release();
+            if (serverInput) sendDrafts.finish(ref, serverInput);
         }
     }
 
@@ -1549,7 +1559,7 @@
                     )?.requestId,
                 });
                 if (result === "restore") {
-                    composer.placeSend(chatKeyOf(target), serverInput);
+                    if (composer.placeSend(chatKeyOf(target), serverInput)) sendDrafts.placed(target, serverInput);
                 }
             }
         }

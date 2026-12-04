@@ -79,7 +79,7 @@ describe("persisted confirmed transform results", () => {
             request.onerror = () => reject(request.error);
         });
     async function disk() {
-        const db = await value(factory.open("risu-transform-results", 1));
+        const db = await value(factory.open("risu-transform-results", 2));
         try {
             if (!db.objectStoreNames.contains("entries")) return { rows: [] as Row[], meta: undefined };
             const tx = db.transaction(["entries", "meta"], "readonly");
@@ -110,7 +110,7 @@ describe("persisted confirmed transform results", () => {
         );
     }
     async function changeFormat() {
-        const db = await value(factory.open("risu-transform-results", 1));
+        const db = await value(factory.open("risu-transform-results", 2));
         const tx = db.transaction("meta", "readwrite");
         const store = tx.objectStore("meta");
         const meta = await value(store.get("meta"));
@@ -148,7 +148,7 @@ describe("persisted confirmed transform results", () => {
     });
 
     it.each(["epoch", "format"] as const)(
-        "keeps same-epoch rows on reload and clears a different %s",
+        "keeps same-epoch rows on reload, keeps another epoch's rows apart, and clears a different %s",
         async (replacement) => {
             const first = await page();
             put(first, "row");
@@ -164,15 +164,21 @@ describe("persisted confirmed transform results", () => {
             const replaced = await page(replacement === "epoch" ? "F" : "E");
             await drain();
             expect(replaced.getTransformResult("row", "raw")).toBeUndefined();
-            expect((await disk()).rows).toEqual([]);
+            expect((await disk()).rows).toEqual(
+                replacement === "epoch" ? [expect.objectContaining({ identity: "row", epoch: "E" })] : [],
+            );
             put(replaced, "new", "new epoch/format");
             await drain();
-            expect((await disk()).rows).toMatchObject([{ identity: "new", text: "new epoch/format" }]);
+            const rows = (await disk()).rows;
+            expect(rows).toEqual(
+                expect.arrayContaining([expect.objectContaining({ identity: "new", text: "new epoch/format" })]),
+            );
+            expect(rows).toHaveLength(replacement === "epoch" ? 2 : 1);
         },
     );
 
     it.each(["epoch", "format"] as const)(
-        "fences every stale tab write and deletion after the stored %s changes",
+        "keeps every stale tab write and deletion away from the rows of a newer %s",
         async (replacement) => {
             const writer = await page();
             put(writer, "shared");
@@ -197,9 +203,72 @@ describe("persisted confirmed transform results", () => {
             dropper.dropMessageTransformResults("message");
             clearer.clearTransformResults();
             await drain();
-            expect(await disk()).toEqual(before);
+            if (replacement === "format") expect(await disk()).toEqual(before);
+            else {
+                // Tabs of the older epoch work only inside their own namespace.
+                const newer = (rows: Row[]) => rows.filter((row) => row.epoch === "F");
+                expect(newer((await disk()).rows)).toEqual(newer(before.rows));
+                expect(newer(before.rows)).toMatchObject([{ identity: "shared", text: "newer tab" }]);
+            }
         },
     );
+
+    it("starting a delayed old-epoch tab preserves newer rows and the newer tab keeps persisting", async () => {
+        const newer = await page("after-restore");
+        put(newer, "shared", "newer answer");
+        await drain();
+        const delayed = await page("before-restore");
+        await drain();
+        expect(delayed.getTransformResult("shared", "raw")).toBeUndefined();
+        expect((await disk()).rows).toMatchObject([
+            { identity: "shared", text: "newer answer", epoch: "after-restore" },
+        ]);
+        put(delayed, "shared", "older answer");
+        put(newer, "later", "newer tab still writes");
+        await drain();
+        expect((await disk()).rows).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ identity: "shared", text: "newer answer", epoch: "after-restore" }),
+                expect.objectContaining({ identity: "shared", text: "older answer", epoch: "before-restore" }),
+                expect.objectContaining({ identity: "later", text: "newer tab still writes", epoch: "after-restore" }),
+            ]),
+        );
+        const reloaded = await page("after-restore");
+        await drain();
+        expect(reloaded.getTransformResult("shared", "raw")).toMatchObject({ text: "newer answer" });
+        expect(reloaded.getTransformResult("later", "raw")).toMatchObject({ text: "newer tab still writes" });
+    });
+
+    it("a fifth epoch evicts the least recently used epoch, whose tab can miss and persist again", async () => {
+        const tabs: Cache[] = [];
+        for (const epoch of ["A", "B", "C", "D"]) {
+            vi.setSystemTime(Date.now() + 1);
+            const tab = await page(epoch);
+            tabs.push(tab);
+            put(tab, "shared", `answer ${epoch}`);
+            await drain();
+        }
+        vi.setSystemTime(Date.now() + 1);
+        expect(tabs[0].getTransformResult("shared", "raw")).toMatchObject({ text: "answer A" });
+        await drain();
+        vi.setSystemTime(Date.now() + 1);
+        const fifth = await page("E");
+        put(fifth, "shared", "answer E");
+        await drain();
+        expect((await disk()).rows.map((row) => row.epoch).sort()).toEqual(["A", "C", "D", "E"]);
+
+        // Re-render after eviction is a harmless disk miss; it must not disable this tab's writes.
+        tabs[1].dropMessageTransformResults("message");
+        await drain();
+        expect(tabs[1].getTransformResult("shared", "raw")).toBeUndefined();
+        vi.setSystemTime(Date.now() + 1);
+        put(tabs[1], "shared", "fresh B answer");
+        await drain();
+        expect((await disk()).rows.map((row) => row.epoch).sort()).toEqual(["A", "B", "D", "E"]);
+        const reloaded = await page("B");
+        await drain();
+        expect(reloaded.getTransformResult("shared", "raw")).toMatchObject({ text: "fresh B answer" });
+    });
 
     it("a miss during hydration stays a miss until its fresh answer, which survives another reload", async () => {
         const first = await page();
@@ -227,10 +296,10 @@ describe("persisted confirmed transform results", () => {
         expect(next.getTransformResult("row", "raw")).toMatchObject({ key: "fresh-key", text: "fresh answer" });
     });
 
-    it("enforces 2,048 rows across two writers and refreshes LRU on hits and same confirmations", async () => {
+    it("enforces 2,048 rows across epochs and refreshes LRU on hits and same confirmations", async () => {
         const a = await page();
         await drain();
-        const b = await page();
+        const b = await page("F");
         await drain();
         for (let i = 0; i < 1_024; i++) put(a, `a${i}`);
         const confirmedVersion = a.transformResultVersion("a1")!;
@@ -253,12 +322,25 @@ describe("persisted confirmed transform results", () => {
         expect(identities).toEqual(expect.arrayContaining(["a0", "a1", "overflow-1", "overflow-2"]));
         expect(identities).not.toContain("a2");
         expect(identities).not.toContain("a3");
+        // The evicted row misses on reload; touching its still-open tab's memory copy is harmless.
+        const reloaded = await page();
+        await drain();
+        expect(reloaded.getTransformResult("a2", "raw")).toBeUndefined();
+        expect(a.getTransformResult("a2", "raw")).toBeDefined();
+        await drain();
+        put(a, "after-eviction", "fresh answer");
+        await drain();
+        expect((await disk()).rows).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ identity: "after-eviction", text: "fresh answer", epoch: "E" }),
+            ]),
+        );
     });
 
-    it("enforces the 8 MiB estimate across two writers by evicting the oldest row", async () => {
+    it("enforces the 8 MiB estimate across epochs by evicting the oldest row", async () => {
         const a = await page();
         await drain();
-        const b = await page();
+        const b = await page("F");
         await drain();
         // Ten ~800 KiB rows fit; eleven do not. Neither tab alone reaches the memory budget.
         const text = "x".repeat(400_000);
