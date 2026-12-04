@@ -164,7 +164,16 @@ describe("by-id chat feed patches", () => {
                 id: "k",
                 revision,
                 trashedAt: null,
-                summaryBase: baseRevision,
+                summary: {
+                    characterId: "c",
+                    id: "k",
+                    revision,
+                    name: "K",
+                    fmIndex: -1,
+                    ...(step === "begin"
+                        ? {}
+                        : { lastMessagePreview: step === "write-back" ? "x".repeat(119) + "…" : "Other" }),
+                },
                 rows: { baseRevision, changed: ["c"], removed: [], count: 3, meta: ["scriptstate"] },
             });
             const fetched = b.store.readRefs([], {
@@ -251,7 +260,14 @@ describe("by-id chat feed patches", () => {
             id: "k",
             revision: b.read().revision,
             trashedAt: null,
-            summaryBase: baseRevision,
+            summary: {
+                characterId: "c",
+                id: "k",
+                revision: b.read().revision,
+                name: "K",
+                fmIndex: -1,
+                lastMessagePreview: "I",
+            },
             rows: { baseRevision, changed: ["b", "inserted"], removed: ["a", "c"], count: 2, meta: [] },
         });
     });
@@ -442,7 +458,14 @@ describe("by-id chat feed patches", () => {
             id: "k",
             revision: b.read().revision,
             trashedAt: null,
-            summaryBase: baseRevision,
+            summary: {
+                characterId: "c",
+                id: "k",
+                revision: b.read().revision,
+                name: "K",
+                fmIndex: -1,
+                lastMessagePreview: "C!",
+            },
             rowDelta: {
                 baseRevision,
                 count: 3,
@@ -499,7 +522,14 @@ describe("by-id chat feed patches", () => {
             id: "k",
             revision: b.read().revision,
             trashedAt: null,
-            summaryBase: baseRevision,
+            summary: {
+                characterId: "c",
+                id: "k",
+                revision: b.read().revision,
+                name: "K",
+                fmIndex: -1,
+                lastMessagePreview: "new",
+            },
             rowDelta: {
                 baseRevision,
                 count: 3,
@@ -780,7 +810,14 @@ describe("by-id chat feed patches", () => {
             revision: b.read().revision,
             trashedAt: null,
             // The rename changes the summary; no message carries a time, so it has no lastMessageAt.
-            summary: { characterId: "c", id: "k", revision: b.read().revision, name: "renamed", fmIndex: -1 },
+            summary: {
+                characterId: "c",
+                id: "k",
+                revision: b.read().revision,
+                name: "renamed",
+                fmIndex: -1,
+                lastMessagePreview: "C!",
+            },
             patch: {
                 baseRevision: storedBase,
                 count: 4,
@@ -844,19 +881,25 @@ describe("by-id chat feed patches", () => {
 
     it("keeps a remove and reappend of the same id without a by-id patch", () => {
         const b = setup();
-        const baseRevision = b.read().revision;
         b.write([
             { op: "remove", ids: ["b"] },
             { op: "append", anchor: { end: true }, messages: [m("b", "moved")] },
         ]);
         expect(b.read().data.message).toEqual([m("a", "A"), m("c", "C"), m("b", "moved")]);
-        // Neither last row has a time and the metadata is unchanged: the summary is the base's.
+        // Moving a row to the tail changes the preview even when no row is dated.
         expect(b.notice()).toEqual({
             characterId: "c",
             id: "k",
             revision: b.read().revision,
             trashedAt: null,
-            summaryBase: baseRevision,
+            summary: {
+                characterId: "c",
+                id: "k",
+                revision: b.read().revision,
+                name: "K",
+                fmIndex: -1,
+                lastMessagePreview: "moved",
+            },
         });
     });
 
@@ -890,8 +933,19 @@ describe("by-id chat feed patches", () => {
                 id: "k",
                 revision: b.read().revision,
                 trashedAt: null,
-                // The summary base is independent of whether the patch fits.
-                summaryBase: baseRevision,
+                // The second append has the same preview, even though the row body grows.
+                ...(excess
+                    ? { summaryBase: baseRevision }
+                    : {
+                          summary: {
+                              characterId: "c",
+                              id: "k",
+                              revision: b.read().revision,
+                              name: "K",
+                              fmIndex: -1,
+                              lastMessagePreview: "한".repeat(100) + "x".repeat(19) + "…",
+                          },
+                      }),
                 ...(excess ? { rows: { baseRevision, changed: [id], removed: [], count, meta: [] } } : { patch }),
             });
             expect(b.read().data.message.at(-1)).toEqual(m(id, text));
@@ -1066,7 +1120,14 @@ describe("a writer's own chat changes", () => {
                 id: "k",
                 revision,
                 trashedAt: null,
-                summary: { characterId: "c", id: "k", revision, name: "renamed", fmIndex: -1 },
+                summary: {
+                    characterId: "c",
+                    id: "k",
+                    revision,
+                    name: "renamed",
+                    fmIndex: -1,
+                    lastMessagePreview: "C!",
+                },
                 patch: {
                     baseRevision,
                     count: 1,

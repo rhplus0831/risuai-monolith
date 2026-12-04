@@ -88,6 +88,12 @@ describe("every section normalizer", () => {
         expect(normalizeUi(input).allowedCssImportHosts).toEqual(["fonts.example.com", "other.example"]);
         expectIdempotent(normalizeUi, input);
     });
+    it("persists favorite character ids in first-occurrence order and normalizes them idempotently", () => {
+        const input = deepFreeze({ characterFavorites: ["z", "a", "z", null, 4, "", "  ", " a "] });
+        expect(normalizeUi(input).characterFavorites).toEqual(["z", "a", " a "]);
+        expect(normalizeUi({ characterFavorites: "z" }).characterFavorites).toEqual([]);
+        expectIdempotent(normalizeUi, input);
+    });
     it("defaults Half Streaming off and preserves an explicit provider preference", () => {
         expect(normalizeProviders(undefined).halfStreaming).toBe(false);
         expect(normalizeProviders({}).halfStreaming).toBe(false);
@@ -231,6 +237,7 @@ function mutationTolerant(section: SectionKind, kept: Record<string, unknown>): 
         // An entry without an id is not a blocked creator.
         out.blockedRealmCreators = [];
         out.allowedCssImportHosts = [];
+        out.characterFavorites = [];
     }
     if (section === "providers") {
         // A marker object is not a Unicode Script name.

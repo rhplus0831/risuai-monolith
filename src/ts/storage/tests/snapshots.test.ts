@@ -132,8 +132,8 @@ const COMPONENT_REMOVED_KEYS = [
 ];
 
 /**
- * Removed later: the saved toggle presets, the input hooks' prompts, the request interception rules, and the module
- * and persona folder names hold free user text like `globalChatVariables` and `customPromptTemplateToggle`, and the
+ * Removed later: the saved toggle presets, the input hooks' prompts, the request interception rules, and folder names
+ * hold free user text like `globalChatVariables` and `customPromptTemplateToggle`, and the
  * blocked Realm creators are third-party ids and names. Approved CSS imports identify external hosts.
  */
 const LATER_REMOVED_KEYS = [
@@ -142,6 +142,9 @@ const LATER_REMOVED_KEYS = [
     "requestInterceptions",
     "moduleFolders",
     "personaFolders",
+    "presetFolders",
+    "modelPresetFolders",
+    "pluginFolders",
     "blockedRealmCreators",
     "allowedCssImportHosts",
 ];

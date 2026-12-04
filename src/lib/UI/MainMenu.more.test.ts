@@ -27,6 +27,7 @@ vi.mock("src/ts/stores.svelte", async () => {
 
 import { language } from "src/lang";
 import { importCharacterAndSelect } from "src/ts/characters";
+import { openPinnedChat } from "src/ts/globalApi.svelte";
 import { hostMode } from "src/ts/network/remoteHost";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
@@ -93,4 +94,37 @@ it("opens the character import from its own card, without the add dialog, Realm 
     expect(importCharacterAndSelect).toHaveBeenCalledTimes(1);
     expect(get(OpenRealmStore)).toBe(false);
     expect(get(hostMode)).toBe(false);
+});
+
+it("lists Recent Chats on Home across characters and opens the chosen chat", async () => {
+    installFlatDatabaseWithChats({
+        characters: [
+            {
+                chaId: "a",
+                name: "Alice",
+                chats: [
+                    { id: "aa", name: "Older", message: [{ chatId: "m1", role: "user", data: "Old line", time: 100 }] },
+                ],
+            },
+            {
+                chaId: "b",
+                name: "Bob",
+                chats: [
+                    { id: "bb", name: "Newer", message: [{ chatId: "m2", role: "char", data: "New line", time: 200 }] },
+                ],
+            },
+        ],
+    });
+    instance = mount(MainMenu, { target });
+    await tick();
+
+    const section = target.querySelector<HTMLElement>('[data-risu-home-section="recent-chats"]')!;
+    expect(section.querySelector("h2")?.textContent).toBe(language.recentChats.tab);
+    expect(section.querySelector('[type="search"]')).not.toBeNull();
+    const rows = [...section.querySelectorAll<HTMLButtonElement>("[data-recent-chat]")];
+    expect(rows.map((row) => row.dataset.recentChat)).toEqual(["bb", "aa"]);
+    expect(rows[0].textContent).toContain("New line");
+    rows[0].click();
+    await tick();
+    expect(openPinnedChat).toHaveBeenCalledExactlyOnceWith({ chaId: "b", chatId: "bb" });
 });

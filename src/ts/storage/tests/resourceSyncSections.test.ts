@@ -220,6 +220,9 @@ const customRecords: Record<string, unknown> = {
     customModels: [{ id: "m", internalId: "i", name: "M" }],
     moduleFolders: [{ id: "mf1", name: "Mods", data: ["mod", "gone"] }],
     personaFolders: [{ id: "pf1", name: "", data: ["persona-1", "missing"] }],
+    presetFolders: [{ id: "prompt-f1", name: "Prompts", data: ["preset-1"] }],
+    modelPresetFolders: [{ id: "model-f1", name: "Models", data: ["preset-1"] }],
+    pluginFolders: [{ id: "plugin-f1", name: "Plugins", data: ["plugin"] }],
     enabledModules: ["mod"],
     statics: { messages: 3, imports: "bad" },
     // The model fields live on the profiles; the stored preset still
@@ -483,6 +486,9 @@ describe("fixed point and no echo (the convergence rule) on the real server stor
             settings.enabledModules.push("mod2");
             settings.moduleFolders.push({ id: "mf2", name: "More", data: ["mod2"] });
             settings.personaFolders[0].name = "People";
+            settings.presetFolders[0].name = "More prompts";
+            settings.modelPresetFolders[0].name = "More models";
+            settings.pluginFolders[0].name = "More plugins";
             settings.statics.messages += 1;
             settings.globalscript.push({ comment: "s2", type: "editoutput", in: "c", out: "d", flag: "" });
             // Forwarded fields: the edits go to the selected (first) persona and

@@ -34,6 +34,11 @@ let target: HTMLDivElement;
 let instance: ReturnType<typeof mount>;
 const initialPopup = { ...popUpEditorStore };
 
+function expandFirstPlugin() {
+    target.querySelector<HTMLElement>('[role="button"][aria-labelledby="show-params"]')!.click();
+    flushSync();
+}
+
 beforeEach(() => {
     vi.useFakeTimers();
     const plugin: RisuPlugin = {
@@ -51,8 +56,7 @@ beforeEach(() => {
     document.body.append(target);
     instance = mount(PluginSettings, { target });
     flushSync();
-    target.querySelector<HTMLElement>('[role="button"][aria-labelledby="show-params"]')!.click();
-    flushSync();
+    expandFirstPlugin();
 });
 
 afterEach(async () => {
@@ -91,6 +95,7 @@ it("keeps the last finite plain int through a blank draft and save, then saves a
         installBootRecords(snapshot);
         startResourceSync();
         flushSync();
+        expandFirstPlugin();
         const input = target.querySelector<HTMLInputElement>('input[type="number"]')!;
         const type = (value: string) => {
             input.value = value;
@@ -149,6 +154,7 @@ it.each(["reorder", "removal", "replacement"] as const)(
         }));
         applyRaw("plugins", plugins);
         flushSync();
+        expandFirstPlugin();
         firstArgumentField()
             .parentElement!.querySelector<HTMLButtonElement>(`button[aria-label="${language.hotkeyDesc.popupEditor}"]`)!
             .click();
@@ -178,6 +184,7 @@ it.each(["reorder", "removal", "replacement"] as const)(
 
         expect(JSON.parse(JSON.stringify(settings.plugins))).toEqual(expected);
         expect(stayedOpen).toBe(false);
+        expandFirstPlugin();
         expect(firstArgumentField().value).toBe("same initial");
     },
 );

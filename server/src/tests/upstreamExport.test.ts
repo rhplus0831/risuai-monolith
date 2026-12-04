@@ -131,6 +131,7 @@ describe("buildUpstreamDatabase: settings", () => {
         ["chatTrashDays", 7],
         ["chatHistoryEnabled", false],
         ["allowedCssImportHosts", ["fonts.example.com"]],
+        ["characterFavorites", ["alice"]],
         ["chatHistoryMinutes", 15],
         ["chatHistoryDays", 7],
         ["chatHistoryMaxMb", 0],

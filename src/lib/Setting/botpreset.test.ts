@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // `botpreset.svelte` lists either preset kind. The model list selects, adds, copies, and removes
@@ -11,12 +11,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
     confirm: vi.fn(),
     error: vi.fn(),
+    input: vi.fn(),
+    select: vi.fn(),
 }));
 
 vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertConfirm: mocks.confirm,
         alertError: mocks.error,
+        alertInput: mocks.input,
+        alertSelect: mocks.select,
     }),
 );
 // Reached through `stores.svelte.ts` and the preset functions' import path; nothing under test needs them.
@@ -90,6 +94,7 @@ afterEach(() => {
         unmount(instance);
     }
     document.body.innerHTML = "";
+    localStorage.clear();
     vi.clearAllMocks();
 });
 
@@ -409,4 +414,137 @@ describe("the lists with a chat open", () => {
         expect(chatEntry(refK)).toMatchObject({ modelPresetId: "m2" });
         expect(selection.modelPresetId).toBe("m1");
     });
+});
+
+it.each([
+    ["prompt", "presetFolders", "Prompt", "p2"],
+    ["model", "modelPresetFolders", "Model", "m2"],
+] as const)(
+    "moves, folds, renames and deletes %s preset folders while keeping the presets",
+    async (kind, field, label, id) => {
+        const list = render(kind);
+        const { itemFolders: copy } = language;
+        async function press(label: string, root: ParentNode = list.target) {
+            root.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click();
+            await tick();
+        }
+        const toggle = () => list.target.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+        const rows = () => list.rows().map((row) => row.textContent?.replace(/\s+/g, " ").trim());
+        mocks.input.mockResolvedValueOnce("Favorites");
+        await press(copy.newFolder);
+        expect(settings[field]).toEqual([{ id: expect.any(String), name: "Favorites", data: [] }]);
+
+        mocks.select.mockResolvedValueOnce("0");
+        await press(copy.moveToFolder, list.rowNamed(`${label} Two`));
+        expect(mocks.select).toHaveBeenCalledWith(["Favorites", copy.noFolder], copy.moveToWhich);
+        expect(settings[field][0].data).toEqual([id]);
+        const first = kind === "prompt" ? "1 Prompt One" : "Model One";
+        const second = kind === "prompt" ? "2 Prompt Two" : "Model Two";
+        expect(rows()).toEqual([second, first]);
+        toggle().click();
+        flushSync();
+        expect(toggle().getAttribute("aria-expanded")).toBe("false");
+        expect(rows()).toEqual([first]);
+        toggle().click();
+        flushSync();
+        expect(rows()).toEqual([second, first]);
+
+        mocks.input.mockResolvedValueOnce("Renamed");
+        await press(`${copy.rename}: Favorites`);
+        expect(toggle().textContent).toContain("Renamed");
+        mocks.confirm.mockResolvedValueOnce(true);
+        await press(`${copy.remove}: Renamed`);
+        expect(settings[field]).toEqual([]);
+        expect(rows()).toEqual([first, second]);
+
+        mocks.input.mockResolvedValueOnce("Cleanup");
+        await press(copy.newFolder);
+        mocks.select.mockResolvedValueOnce("0");
+        await press(copy.moveToFolder, list.rowNamed(`${label} Two`));
+        mocks.confirm.mockResolvedValueOnce(true);
+        list.icon(list.rowNamed(`${label} Two`), "trash")!.click();
+        await tick();
+        flushSync();
+        expect(settings[field][0].data).toEqual([]);
+        const presets: readonly { name?: string }[] = kind === "prompt" ? settings.presets : settings.modelPresets;
+        expect(presets.map(({ name }) => name)).toEqual([`${label} One`]);
+        expect(rows()).toEqual([first]);
+    },
+);
+
+it("keeps archived prompts flat even when they belong to a folder", () => {
+    settings.presets[0].archived = true;
+    settings.presetFolders = [{ id: "folder", name: "Saved", data: ["p1"] }];
+    const list = render("prompt");
+    expect(list.rows().map((row) => row.textContent?.replace(/\s+/g, " ").trim())).toEqual(["1 Prompt Two"]);
+    list.target.querySelector<HTMLButtonElement>("[data-preset-archive-view]")!.click();
+    flushSync();
+    expect(list.rows().map((row) => row.textContent?.replace(/\s+/g, " ").trim())).toEqual(["Prompt One"]);
+    expect(list.target.querySelector("button[aria-expanded]")).toBeNull();
+    expect(list.target.querySelector(`[aria-label="${language.itemFolders.moveToFolder}"]`)).toBeNull();
+    expect(settings.presetFolders[0].data).toEqual(["p1"]);
+});
+
+it("updates folder membership when dragging presets root-to-folder, folder-to-folder, and folder-to-root", () => {
+    settings.presets = [
+        { id: "p1", name: "One", temperature: 80 } as any,
+        { id: "p2", name: "Two", temperature: 70 } as any,
+        { id: "p3", name: "Three", temperature: 60 } as any,
+        { id: "p4", name: "Four", temperature: 50 } as any,
+    ];
+    settings.presetFolders = [
+        { id: "fa", name: "Alpha", data: ["p1"] },
+        { id: "fb", name: "Beta", data: ["p3"] },
+    ];
+    const list = render("prompt");
+    const dropOntoTop = (sourceName: string, targetName: string) => {
+        const source = list.rowNamed(sourceName);
+        const target = list.rowNamed(targetName);
+        const store = new Map<string, string>();
+        const dataTransfer = {
+            effectAllowed: "move",
+            dropEffect: "move",
+            get types() {
+                return [...store.keys()];
+            },
+            setData(type: string, value: string) {
+                store.set(type, value);
+            },
+            getData(type: string) {
+                return store.get(type) ?? "";
+            },
+            setDragImage() {},
+        };
+        target.getBoundingClientRect = () => new DOMRect(0, 0, 100, 40);
+        source.dispatchEvent(Object.assign(new Event("dragstart", { bubbles: true }), { dataTransfer }));
+        target.dispatchEvent(
+            Object.assign(new Event("dragover", { bubbles: true, cancelable: true }), { dataTransfer, clientY: 5 }),
+        );
+        target.dispatchEvent(
+            Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer, clientY: 5 }),
+        );
+        source.dispatchEvent(new Event("dragend", { bubbles: true }));
+        flushSync();
+    };
+
+    // Root -> Folder Alpha (p2 before p1)
+    dropOntoTop("Two", "One");
+    expect(settings.presetFolders[0].data).toEqual(["p1", "p2"]);
+    expect(settings.presets.map((p) => p.id)).toEqual(["p2", "p1", "p3", "p4"]);
+
+    // Folder Alpha -> Folder Beta (p2 before p3)
+    dropOntoTop("Two", "Three");
+    expect(settings.presetFolders[0].data).toEqual(["p1"]);
+    expect(settings.presetFolders[1].data).toEqual(["p3", "p2"]);
+
+    // Folder Beta -> Root (p2 before p4)
+    dropOntoTop("Two", "Four");
+    expect(settings.presetFolders[0].data).toEqual(["p1"]);
+    expect(settings.presetFolders[1].data).toEqual(["p3"]);
+    expect(list.rows().map((row) => row.textContent?.replace(/\s+/g, " ").trim())).toEqual([
+        "1 One",
+        "2 Three",
+        "3 Two",
+        "4 Four",
+    ]);
 });

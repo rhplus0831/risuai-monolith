@@ -666,7 +666,16 @@ describe("feed patches through the tab save adapter", () => {
                 id: "k",
                 revision,
                 trashedAt: null,
-                summaryBase: baseRevision,
+                summary: {
+                    characterId: "c",
+                    id: "k",
+                    revision,
+                    name: "k",
+                    fmIndex: -1,
+                    ...(step === "begin"
+                        ? {}
+                        : { lastMessagePreview: step === "write-back" ? "x".repeat(119) + "…" : "Other" }),
+                },
                 rows: { baseRevision, changed: ["c"], removed: [], count: 3, meta: ["scriptstate"] },
             });
             expect(mirror(b)).toEqual(before);

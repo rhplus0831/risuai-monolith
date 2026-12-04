@@ -427,19 +427,27 @@ describe("modules", () => {
     });
 });
 
-describe.each(["moduleFolders", "personaFolders"] as const)("%s mutations", (kind) => {
+describe.each([
+    ["moduleFolders", "modules"],
+    ["personaFolders", "personas"],
+    ["presetFolders", "presets"],
+    ["modelPresetFolders", "modelPresets"],
+    ["pluginFolders", "plugins"],
+] as const)("%s mutations", (kind, itemsKind) => {
     it("creates, renames, moves, and removes folders without changing the item records", async () => {
         const { collectionStore: c, sync, settings, record } = await boot();
-        const itemsKind = kind === "moduleFolders" ? "modules" : "personas";
         const otherKind = kind === "moduleFolders" ? "personaFolders" : "moduleFolders";
         const items = [
             { id: "item", name: "Item" },
             { id: "root", name: "Root" },
         ];
         if (kind === "moduleFolders") c.setModules(items);
-        else c.setPersonas(items);
+        else if (kind === "personaFolders") c.setPersonas(items);
         const originalItems = plain(settings[itemsKind]);
-        settings[otherKind] = [{ id: "other", name: "Other", data: ["item"] }];
+        const itemId = kind === "pluginFolders" ? originalItems[0].name : originalItems[0].id;
+        await sync.flushResources();
+        const originalRecords = record(itemsKind);
+        settings[otherKind] = [{ id: "other", name: "Other", data: [itemId] }];
 
         const first = c.addItemFolder(kind, "First");
         const second = c.addItemFolder(kind, "Second");
@@ -452,33 +460,37 @@ describe.each(["moduleFolders", "personaFolders"] as const)("%s mutations", (kin
             { id: first, name: "First", data: [] },
             { id: second, name: "Second", data: [] },
         ]);
-        expect(c.moveItemToFolder(kind, "item", first)).toBe(true);
+        expect(c.moveItemToFolder(kind, itemId, first)).toBe(true);
         expect(c.renameItemFolder(kind, first, "Renamed")).toBe(true);
         await sync.flushResources();
         expect(record(kind)).toEqual([
-            { id: first, name: "Renamed", data: ["item"] },
+            { id: first, name: "Renamed", data: [itemId] },
             { id: second, name: "Second", data: [] },
         ]);
 
-        expect(c.moveItemToFolder(kind, "item", second)).toBe(true);
+        expect(c.moveItemToFolder(kind, itemId, second)).toBe(true);
         expect(plain(settings[kind])).toEqual([
             { id: first, name: "Renamed", data: [] },
-            { id: second, name: "Second", data: ["item"] },
+            { id: second, name: "Second", data: [itemId] },
         ]);
-        expect(c.moveItemToFolder(kind, "item", null)).toBe(true);
+        expect(c.moveItemToFolder(kind, itemId, null)).toBe(true);
         expect(plain(settings[kind])).toEqual([
             { id: first, name: "Renamed", data: [] },
             { id: second, name: "Second", data: [] },
         ]);
-        expect(c.moveItemToFolder(kind, "item", second)).toBe(true);
+        expect(c.moveItemToFolder(kind, itemId, second)).toBe(true);
         expect(c.removeItemFolder(kind, second)).toBe(true);
         expect(plain(settings[kind])).toEqual([{ id: first, name: "Renamed", data: [] }]);
         expect(plain(settings[itemsKind])).toEqual(originalItems);
-        expect(groupByFolder(plain(settings[itemsKind]), plain(settings[kind])).root).toEqual(originalItems);
+        const entries: { id: string; item: unknown }[] = originalItems.map((item) => ({
+            id: kind === "pluginFolders" ? item.name : item.id,
+            item,
+        }));
+        expect(groupByFolder(entries, plain(settings[kind])).root.map(({ item }) => item)).toEqual(originalItems);
         await sync.flushResources();
         expect(record(kind)).toEqual([{ id: first, name: "Renamed", data: [] }]);
-        expect(record(itemsKind)).toEqual(originalItems);
-        expect(record(otherKind)).toEqual([{ id: "other", name: "Other", data: ["item"] }]);
+        expect(record(itemsKind)).toEqual(originalRecords);
+        expect(record(otherKind)).toEqual([{ id: "other", name: "Other", data: [itemId] }]);
     });
 
     it("refuses blank names and returns false for gone folders without changing or saving anything", async () => {

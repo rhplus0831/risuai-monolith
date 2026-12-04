@@ -93,7 +93,12 @@ describe("loading chat summaries", () => {
                 { agoFormatter: new Intl.RelativeTimeFormat("en"), unknownText: "", now: 1000 },
             );
             expect(recent.map(({ chaId }) => chaId)).toEqual(["c", "other"]);
-            const expected = { id: "k", name: "K", ...(time === undefined ? {} : { lastMessageAt: time }) };
+            const expected = {
+                id: "k",
+                name: "K",
+                lastMessagePreview: "Message 119",
+                ...(time === undefined ? {} : { lastMessageAt: time }),
+            };
             expect(chat.characterLastChattedAt("c", 777)).toBe(time ?? 777);
             expect(chat.chatSummaryList("c")).toEqual([expected]);
             expect(chat.chatCoordinates(ref)?.totalMessages).toBe(120);

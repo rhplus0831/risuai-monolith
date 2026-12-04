@@ -382,6 +382,7 @@ describe("setChatTranslationSettings on an unloaded chat", () => {
             characterId: "c",
             id: "plain",
             revision: server.chat("c", "plain")!.revision,
+            lastMessagePreview: "plain text",
             name: "PLAIN",
             fmIndex: -1,
             ...set,

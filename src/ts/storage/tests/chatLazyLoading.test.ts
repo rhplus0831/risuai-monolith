@@ -701,6 +701,7 @@ describe("list-field writes on unloaded chats", () => {
             characterId: "c",
             id: "k5",
             revision: after.revision,
+            lastMessagePreview: "K5 text",
             ...listFields,
         });
         expect(server.texts("c", "k5")).toEqual(["K5 text"]);

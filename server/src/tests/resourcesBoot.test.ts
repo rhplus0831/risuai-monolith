@@ -394,7 +394,12 @@ describe("POST /api/resources/boot with chat collections", () => {
                     characterId: "c",
                     chatId: "chat",
                     baseRevision: null,
-                    ops: [{ op: "create", chat: { name: "Original", message: [] } }],
+                    ops: [
+                        {
+                            op: "create",
+                            chat: { name: "Original", message: [{ chatId: "m", role: "user", data: "A preview" }] },
+                        },
+                    ],
                 },
             ],
         });
@@ -402,18 +407,30 @@ describe("POST /api/resources/boot with chat collections", () => {
         const before = await fullRead(s, ["characters"], true);
         const claim = (format: number) => ({
             characterId: "c",
-            claim: chatCollectionClaim(format, "c", before.chatOrders![0].revision, before.chatSummaries!),
+            claim: chatCollectionClaim(
+                format,
+                "c",
+                before.chatOrders![0].revision,
+                before.chatSummaries!.map((summary) => {
+                    if (format !== 3) return summary;
+                    const { lastMessagePreview: _preview, ...previous } = summary;
+                    return previous;
+                }),
+            ),
         });
         const request = (format: number): ResourceBootRequest => ({
             kinds: ["characters"],
             chatSummaries: true,
             known: { chatCollections: [claim(format)] },
         });
-        const foreign = await bootResult(s, request(CHAT_SUMMARY_FORMAT + 1));
-        expect(foreign.chatSummaryFormat).toBe(CHAT_SUMMARY_FORMAT);
-        expect(foreign.cachedChatCollections).toEqual([]);
-        expect(foreign.chatSummaries).toEqual(before.chatSummaries);
-        expect(foreign.chatOrders).toEqual(before.chatOrders);
+        for (const format of [3, CHAT_SUMMARY_FORMAT + 1]) {
+            const foreign = await bootResult(s, request(format));
+            expect(foreign.chatSummaryFormat).toBe(4);
+            expect(foreign.cachedChatCollections).toEqual([]);
+            expect(foreign.chatSummaries).toEqual(before.chatSummaries);
+            expect(foreign.chatSummaries?.[0].lastMessagePreview).toBe("A preview");
+            expect(foreign.chatOrders).toEqual(before.chatOrders);
+        }
 
         // Observe the SQLite I/O boundary: reading meta and filtering it out afterward is still a read.
         const db = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"));

@@ -110,16 +110,18 @@ describe("the change feed", () => {
             last: ChatOp | "deletion";
             known: "summary" | "base" | "unknown";
             name?: string;
+            preview?: string;
         }[] = [
             {
                 first: { op: "meta", set: { name: "Renamed" } },
                 last: { op: "setText", id: "m", text: "checkpoint" },
                 known: "summary",
                 name: "Renamed",
+                preview: "checkpoint",
             },
             {
-                first: { op: "setText", id: "m", text: "one" },
-                last: { op: "setText", id: "m", text: "two" },
+                first: { op: "setText", id: "m", text: " M" },
+                last: { op: "setText", id: "m", text: "M " },
                 known: "base",
             },
             {
@@ -127,6 +129,7 @@ describe("the change feed", () => {
                 last: { op: "meta", set: { name: "Last" } },
                 known: "summary",
                 name: "Last",
+                preview: "M",
             },
             {
                 first: { op: "meta", set: { name: "First" } },
@@ -144,13 +147,13 @@ describe("the change feed", () => {
                         message: [{ chatId: "m", data: "M", role: "char" }],
                     },
                 },
-                last: { op: "setText", id: "m", text: "two" },
+                last: { op: "setText", id: "m", text: "M " },
                 known: "unknown",
             },
             { first: { op: "meta", set: { name: "First" } }, last: "deletion", known: "unknown" },
         ];
         for (const nested of [false, true])
-            for (const { first, last, known, name } of cases) {
+            for (const { first, last, known, name, preview } of cases) {
                 const { store, events } = setup();
                 store.put(characters, "c", { chaId: "c" }, null);
                 store.applyChanges({
@@ -200,7 +203,16 @@ describe("the change feed", () => {
                         ...(revision === null ? {} : { trashedAt: null }),
                         ...(known === "base" ? { summaryBase: base } : {}),
                         ...(known === "summary"
-                            ? { summary: { characterId: "c", id: "k", revision, name, fmIndex: -1 } }
+                            ? {
+                                  summary: {
+                                      characterId: "c",
+                                      id: "k",
+                                      revision,
+                                      name,
+                                      fmIndex: -1,
+                                      lastMessagePreview: preview,
+                                  },
+                              }
                             : {}),
                     },
                 ]);
@@ -515,8 +527,14 @@ describe("the store publishes committed changes", () => {
                             revision: reordered.chats[0].revision,
                             trashedAt: null,
                             patch: { baseRevision: k, messages: [{ after: null, message: stored[0] }], count: 1 },
-                            // The text write leaves the summary as it was at the base.
-                            summaryBase: k,
+                            summary: {
+                                characterId: "c",
+                                id: "k",
+                                revision: reordered.chats[0].revision,
+                                name: "k",
+                                fmIndex: -1,
+                                lastMessagePreview: "A2",
+                            },
                         },
                     ],
                     chatOrders: [{ characterId: "c", revision: reordered.chatOrders[0].revision }],

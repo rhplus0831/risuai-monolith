@@ -208,8 +208,14 @@ describe("missing targets", () => {
                 id: "k",
                 revision: result.revision,
                 trashedAt: null,
-                // Neither the old last row nor the appended one has a time: the summary is the actual base's.
-                summaryBase: current,
+                summary: {
+                    characterId: "c",
+                    id: "k",
+                    revision: result.revision,
+                    name: "K",
+                    fmIndex: -1,
+                    lastMessagePreview: "D",
+                },
                 patch: {
                     baseRevision: current,
                     count: 3,

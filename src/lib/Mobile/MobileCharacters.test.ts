@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { language } from "src/lang";
 
 // The character catalog's default list view: with many characters, only the rows near the viewport call
 // `getCharImage`; an off-screen row keeps its placeholder icon and makes no request. The wrapper itself:
@@ -16,11 +17,12 @@ const characters = Array.from({ length: 50 }, (_, i) => ({
     image: `assets/${i}.png`,
     lastInteraction: 1000 - i,
 }));
-vi.mock("src/ts/characters", () => ({
-    getCharImage: (path: string, type: string, thumb?: 256 | 512) => getCharImage(path, type, thumb),
-    changeChar: (chaId: string) => changeChar(chaId),
-    addCharacter: vi.fn(),
-}));
+vi.mock("src/ts/characters", async () =>
+    (await import("src/ts/tests/characterCatalogMock")).createCharacterCatalogMock({
+        getCharImage: (path, type, thumb) => getCharImage(path, type, thumb),
+        changeChar: (chaId) => changeChar(chaId),
+    }),
+);
 vi.mock("src/ts/storage/characterStore.svelte", () => ({ characterList: () => characters }));
 const activity = new Map<string, number>();
 vi.mock("src/ts/storage/chatStore.svelte", async () =>
@@ -29,6 +31,7 @@ vi.mock("src/ts/storage/chatStore.svelte", async () =>
     }),
 );
 
+import { toggleCharacterFavorite } from "src/ts/characters";
 import MobileCharacters from "./MobileCharacters.svelte";
 
 /** A stand-in observer: `reportVisible(set)` reports the observed elements in `set` as intersecting. */
@@ -161,4 +164,34 @@ it("orders mobile rows by derived chat activity instead of the stored legacy val
     expect(rows.at(-1)?.querySelector(".text-start > span")?.textContent).toBe("Char 00");
     rows[0].click();
     expect(changeChar).toHaveBeenCalledWith("cha-49");
+});
+
+it("uses catalog sort and favorite props and sends both mobile action triggers to the parent menu", async () => {
+    await unmount(instance!);
+    activity.set("cha-20", 2_000);
+    const onMenu = vi.fn();
+    instance = mount(MobileCharacters, {
+        target,
+        props: {
+            sortMode: "recent",
+            favoriteIds: new Set(["cha-0", "cha-20"]),
+            favoritesOnly: true,
+            onMenu,
+        },
+    });
+    flushSync();
+    const rows = [...target.querySelectorAll<HTMLElement>('[role="group"]')];
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["Char 20", "Char 00"]);
+    const star = rows[0].querySelector<HTMLButtonElement>('button[aria-pressed="true"]')!;
+    expect(star.getAttribute("aria-label")).toBe(`${language.characterCatalog.removeFavorite}: Char 20`);
+    star.click();
+    expect(toggleCharacterFavorite).toHaveBeenCalledExactlyOnceWith("cha-20");
+    const trigger = rows[0].querySelector<HTMLButtonElement>("[data-character-menu-trigger]")!;
+    trigger.click();
+    rows[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+    expect(onMenu.mock.calls.map(([id, name, event]) => [id, name, event.type])).toEqual([
+        ["cha-20", "Char 20", "click"],
+        ["cha-20", "Char 20", "contextmenu"],
+    ]);
+    expect(changeChar).not.toHaveBeenCalled();
 });

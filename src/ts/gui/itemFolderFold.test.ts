@@ -42,14 +42,23 @@ it("keeps fold and unfold changes in memory when the device refuses a storage wr
     expect(isFolderFolded("moduleFolders", "folder")).toBe(false);
 });
 
-it("prunes deleted folder ids on a write while preserving existing folded folders", async () => {
-    localStorage.setItem(key, JSON.stringify(["deleted", "kept"]));
+it.each([
+    ["moduleFolders", key],
+    ["presetFolders", "risu-preset-folders-folded"],
+    ["modelPresetFolders", "risu-model-preset-folders-folded"],
+    ["pluginFolders", "risu-plugin-folders-folded"],
+] as const)("prunes deleted %s ids and stores fold changes separately", async (kind, storageKey) => {
+    localStorage.setItem(storageKey, JSON.stringify(["deleted", "kept"]));
     const { isFolderFolded, setFolderFolded } = await import("./itemFolderFold.svelte");
 
-    setFolderFolded("moduleFolders", "added", true, ["kept", "added"]);
+    setFolderFolded(kind, "added", true, ["kept", "added"]);
 
-    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(["kept", "added"]);
-    expect(isFolderFolded("moduleFolders", "deleted")).toBe(false);
-    expect(isFolderFolded("moduleFolders", "kept")).toBe(true);
-    expect(isFolderFolded("moduleFolders", "added")).toBe(true);
+    expect(JSON.parse(localStorage.getItem(storageKey)!)).toEqual(["kept", "added"]);
+    expect(isFolderFolded(kind, "deleted")).toBe(false);
+    expect(isFolderFolded(kind, "kept")).toBe(true);
+    expect(isFolderFolded(kind, "added")).toBe(true);
+    expect(isFolderFolded("personaFolders", "added")).toBe(false);
+    setFolderFolded(kind, "added", false, ["kept", "added"]);
+    expect(isFolderFolded(kind, "added")).toBe(false);
+    expect(JSON.parse(localStorage.getItem(storageKey)!)).toEqual(["kept"]);
 });

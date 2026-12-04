@@ -1,7 +1,7 @@
 // @vitest-environment node
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { normalizeCharacter } from "../../../shared/characters.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
 import type { Message } from "../../../shared/database.ts";
@@ -33,6 +33,56 @@ import {
 } from "./chatStoreHarness.ts";
 
 registerChatStoreHooks();
+
+it("reuses a preview across summary reads and metadata writes, then reads the new tail after an append", ({
+    onTestFinished,
+}) => {
+    const prepare = DatabaseSync.prototype.prepare;
+    let tailReads = 0;
+    const statements = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+        this: DatabaseSync,
+        sql,
+    ) {
+        const statement = prepare.call(this, sql);
+        if (/FROM messages WHERE chatSeq = \? ORDER BY position DESC LIMIT 1/i.test(sql)) {
+            const get = statement.get;
+            statement.get = function (...args) {
+                tailReads++;
+                return Reflect.apply(get, this, args);
+            };
+        }
+        return statement;
+    });
+    onTestFinished(() => statements.mockRestore());
+    const store = memoryStore();
+    seed(store);
+    const read = () => store.chatSummary("c", "k")!;
+    const first = read();
+    expect(first.lastMessagePreview).toBe("C");
+    expect(tailReads).toBe(1);
+    expect(store.readKinds([], { chatSummaries: true }).chatSummaries).toEqual([first]);
+    expect(tailReads).toBe(1);
+    const rename = store.applyChanges({
+        chats: [group("k", first.revision, [{ op: "meta", set: { name: "Renamed" } }])],
+    });
+    // The rename publishes a summary inside its transaction. The following read can still use the committed memo.
+    const afterRename = tailReads;
+    expect(read()).toMatchObject({ name: "Renamed", lastMessagePreview: "C" });
+    expect(tailReads).toBe(afterRename);
+
+    store.applyChanges({
+        chats: [
+            group("k", rename.chats[0].revision, [{ op: "append", anchor: { end: true }, messages: [m("d", "D")] }]),
+        ],
+    });
+    // The writer also reads the old and new tail transactionally to decide what the feed carries.
+    tailReads = 0;
+    expect(read().lastMessagePreview).toBe("D");
+    expect(
+        store.readRefs([], { chatSummaryCollections: ["c"] }).chatSummaryCollections![0].chats[0].lastMessagePreview,
+    ).toBe("D");
+    expect(tailReads).toBe(1);
+});
 
 it("opens a pre-trash database and keeps plugin trashedAt metadata separate across edits and replacement", () => {
     const dir = tempDir();

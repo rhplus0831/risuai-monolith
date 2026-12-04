@@ -1,9 +1,9 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
-import { alertConfirm } from "src/ts/alert";
+import { alertConfirm, alertInput, alertSelect } from "src/ts/alert";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
-import { reloadPluginsWhenIdle, type RisuPlugin } from "src/ts/plugins/plugins.svelte";
+import { loadPlugins, reloadPluginsWhenIdle, type RisuPlugin } from "src/ts/plugins/plugins.svelte";
 import { applyRaw } from "src/ts/storage/records.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
@@ -14,6 +14,7 @@ vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globa
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("src/ts/plugins/plugins.svelte", async (importOriginal) => ({
     ...(await importOriginal<typeof import("src/ts/plugins/plugins.svelte")>()),
+    loadPlugins: vi.fn<typeof loadPlugins>().mockResolvedValue(undefined),
     reloadPluginsWhenIdle: vi.fn<typeof reloadPluginsWhenIdle>().mockResolvedValue("applied"),
 }));
 
@@ -32,6 +33,7 @@ const initialPopup = { ...popUpEditorStore };
 beforeEach(() => {
     vi.useFakeTimers();
     vi.mocked(reloadPluginsWhenIdle).mockClear();
+    vi.mocked(loadPlugins).mockClear();
     vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
     for (const draft of [...editorDrafts.records]) discardEditorDraft(draft.id);
     const plugins: RisuPlugin[] = ["Asset Maid", "Another Plugin"].map((name) => ({
@@ -56,6 +58,7 @@ afterEach(async () => {
     target.remove();
     Object.assign(popUpEditorStore, initialPopup);
     for (const draft of [...editorDrafts.records]) discardEditorDraft(draft.id);
+    localStorage.clear();
     vi.useRealTimers();
 });
 
@@ -230,4 +233,52 @@ it("gates allowLegacyUnsafeWrites behind confirmation, isolates per plugin, turn
     flushSync();
     expect(settings.plugins[0].allowLegacyUnsafeWrites).not.toBe(true);
     expect(settings.plugins[1].allowLegacyUnsafeWrites).not.toBe(true);
+});
+
+it("keeps plugin params on the same row after moving it and reordering the plugin list", async () => {
+    const copy = language.itemFolders;
+    settings.plugins[0].arguments = { "Maid option": "int" };
+    settings.plugins[1].arguments = { "Other option": "int" };
+    flushSync();
+    const rows = () => [...target.querySelectorAll<HTMLElement>('[role="button"][aria-expanded]')];
+    const row = (name: string) => rows().find((entry) => entry.textContent?.includes(name))!;
+    async function press(label: string, scope: ParentNode = target) {
+        scope.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click();
+        await tick();
+    }
+    vi.mocked(alertInput).mockResolvedValueOnce("Utilities");
+    await press(copy.newFolder);
+
+    row("Another Plugin").click();
+    flushSync();
+    expect(row("Another Plugin").getAttribute("aria-expanded")).toBe("true");
+    vi.mocked(alertSelect).mockResolvedValueOnce("0");
+    await press(copy.moveToFolder, row("Another Plugin"));
+    expect(settings.pluginFolders).toEqual([{ id: expect.any(String), name: "Utilities", data: ["Another Plugin"] }]);
+    expect(rows()[0]).toBe(row("Another Plugin"));
+    expect(rows().map((entry) => entry.getAttribute("aria-expanded"))).toEqual(["true", "false"]);
+    expect(target.textContent).toContain("Other option");
+    expect(target.textContent).not.toContain("Maid option");
+
+    vi.mocked(alertInput).mockResolvedValueOnce("Renamed");
+    await press(`${copy.rename}: Utilities`);
+    expect(settings.pluginFolders[0].name).toBe("Renamed");
+    await press(`${copy.disableAll}: Renamed`);
+    expect(settings.plugins.map(({ enabled }) => enabled)).toEqual([true, false]);
+    expect(loadPlugins).toHaveBeenCalledTimes(1);
+    await press(`${copy.enableAll}: Renamed`);
+    expect(settings.plugins.map(({ enabled }) => enabled)).toEqual([true, true]);
+    expect(loadPlugins).toHaveBeenCalledTimes(2);
+
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    await press(`${copy.remove}: Renamed`);
+    expect(settings.pluginFolders).toEqual([]);
+    expect(settings.plugins.map(({ name }) => name)).toEqual(["Asset Maid", "Another Plugin"]);
+    expect(rows().map((entry) => entry.getAttribute("aria-expanded"))).toEqual(["false", "true"]);
+    settings.plugins.reverse();
+    flushSync();
+    expect(settings.plugins.map(({ name }) => name)).toEqual(["Another Plugin", "Asset Maid"]);
+    expect(rows().map((entry) => entry.getAttribute("aria-expanded"))).toEqual(["true", "false"]);
+    expect(target.textContent).toContain("Other option");
+    expect(target.textContent).not.toContain("Maid option");
 });

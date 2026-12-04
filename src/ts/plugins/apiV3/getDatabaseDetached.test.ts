@@ -106,7 +106,7 @@ const requestedChats = (fake: StoreBackedServer) => resourceReads(fake).flatMap(
 /** A character as a plugin receives it: its own mutable copy. */
 type ReturnedCharacter = Omit<character, "chats" | "chatPage"> & { chats: Chat[]; chatPage: number };
 type SummaryCharacter = Omit<ReturnedCharacter, "chats" | "chatPage"> & {
-    chatSummaries: { id: string; name: string; lastMessageAt?: number }[];
+    chatSummaries: { id: string; name: string; lastMessageAt?: number; lastMessagePreview?: string }[];
 };
 const returnedCharacter = (value: { characters: ReturnedCharacter[] }, chaId: string) =>
     value.characters.find((entry) => entry.chaId === chaId)!;
@@ -351,11 +351,11 @@ it.each(["outside a hook", "inside a hook"])(
         expect(b.fake.chat("c", "held")).toEqual(stored);
         expect(got.characters.map(({ chatSummaries }) => chatSummaries)).toStrictEqual([
             [
-                { id: "other", name: "other", lastMessageAt: 400 },
-                { id: "held", name: "Local name", lastMessageAt: 900 },
-                { id: "unknown", name: "unknown" },
+                { id: "other", name: "other", lastMessageAt: 400, lastMessagePreview: "Saved other" },
+                { id: "held", name: "Local name", lastMessageAt: 900, lastMessagePreview: "Unsaved" },
+                { id: "unknown", name: "unknown", lastMessagePreview: "Saved unknown" },
             ],
-            [{ id: "untimed", name: "untimed" }],
+            [{ id: "untimed", name: "untimed", lastMessagePreview: "No time" }],
         ]);
         for (const char of got.characters) {
             expect(char).not.toHaveProperty("chats");

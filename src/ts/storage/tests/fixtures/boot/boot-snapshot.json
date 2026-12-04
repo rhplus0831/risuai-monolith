@@ -441,6 +441,7 @@
   "falLoraScale": 1,
   "customCSS": "",
   "allowedCssImportHosts": [],
+  "characterFavorites": [],
   "jsonSchemaEnabled": false,
   "jsonSchema": "",
   "strictJsonSchema": true,
@@ -612,6 +613,9 @@
   "customModels": [],
   "moduleFolders": [],
   "personaFolders": [],
+  "presetFolders": [],
+  "modelPresetFolders": [],
+  "pluginFolders": [],
   "inputHooks": [
     {
       "id": "default-translate",

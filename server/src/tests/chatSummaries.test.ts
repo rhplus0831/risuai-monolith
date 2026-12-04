@@ -28,6 +28,7 @@ const SUMMARY_KEYS = [
     "bindingReview",
     "characterId",
     "fmIndex",
+    "lastMessagePreview",
     "folderId",
     "id",
     "modelPresetId",
@@ -219,6 +220,7 @@ describe("the store's summary reads", () => {
                 id: "k",
                 revision: result.chats[0].revision,
                 name: "K",
+                lastMessagePreview: "B",
                 folderId: "folder-k",
                 bindedPersona: "persona-k",
                 promptPresetId: "prompt-k",
@@ -226,7 +228,14 @@ describe("the store's summary reads", () => {
                 bindingReview: true,
                 fmIndex: 2,
             },
-            { characterId: "c", id: "j", revision: result.chats[1].revision, name: "J", fmIndex: -1 },
+            {
+                characterId: "c",
+                id: "j",
+                revision: result.chats[1].revision,
+                name: "J",
+                fmIndex: -1,
+                lastMessagePreview: "X",
+            },
             { characterId: "d", id: "kd", revision: result.chats[2].revision, name: "KD", fmIndex: -1 },
         ]);
         // The revisions are the chats' own, so a summary can be compared with a held revision.
@@ -350,6 +359,7 @@ describe("the store's summary reads", () => {
             revision: seeded.chats[0].revision,
             name: "Full",
             fmIndex: -1,
+            lastMessagePreview: "A",
             ...full,
         });
         expect(byId.malformed).toEqual({
@@ -418,6 +428,7 @@ describe("the store's summary reads", () => {
                     id: chat.id,
                     revision: chat.revision,
                     name: chat.data.name,
+                    lastMessagePreview: chat.id === "k" ? "B" : "X",
                     ...(chat.data.folderId ? { folderId: chat.data.folderId } : {}),
                     ...(chat.data.bindedPersona ? { bindedPersona: chat.data.bindedPersona } : {}),
                     ...(chat.data.promptPresetId ? { promptPresetId: chat.data.promptPresetId } : {}),
@@ -791,6 +802,7 @@ describe("the routes", () => {
                 id: "k",
                 revision: full.chats![0].revision,
                 name: "K",
+                lastMessagePreview: "B",
                 folderId: "folder-k",
                 bindedPersona: "persona-k",
                 promptPresetId: "prompt-k",
@@ -836,6 +848,7 @@ describe("the routes", () => {
                             id: "k",
                             revision: full.chatCollections![0].chats[0].revision,
                             name: "K",
+                            lastMessagePreview: "B",
                             folderId: "folder-k",
                             bindedPersona: "persona-k",
                             promptPresetId: "prompt-k",

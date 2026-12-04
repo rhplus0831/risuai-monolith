@@ -389,8 +389,17 @@ describe("generation delta chunks on the owner socket", () => {
                                 id: "k",
                                 revision: body.chats[0].revision,
                                 trashedAt: null,
-                                // A text write keeps the last row's time and the metadata: the base's summary.
-                                summaryBase: baseRevision,
+                                summary: {
+                                    characterId: "c",
+                                    id: "k",
+                                    revision: body.chats[0].revision,
+                                    name: "K",
+                                    fmIndex: -1,
+                                    promptPresetId: bound.presetId,
+                                    modelPresetId: bound.modelPresetId,
+                                    bindedPersona: bound.personaId,
+                                    lastMessagePreview: "checkpoint",
+                                },
                                 patch: {
                                     baseRevision,
                                     count: 2,

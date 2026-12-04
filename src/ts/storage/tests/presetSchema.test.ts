@@ -1072,7 +1072,9 @@ describe("field-to-resource partition", () => {
         ]) {
             expect(union, toggle).not.toContain(toggle);
         }
-        expect(SECTION_FIELDS.ui).toEqual(expect.arrayContaining(["autoSuggestPrefix", "autoSuggestClean"]));
+        expect(SECTION_FIELDS.ui).toEqual(
+            expect.arrayContaining(["autoSuggestPrefix", "autoSuggestClean", "characterFavorites"]),
+        );
         expect(SECTION_FIELDS.llmSecrets).toContain("supaMemoryKey");
         expect(SECTION_FIELDS.llmSecrets).toContain("openAIKey");
         expect(DROPPED_FIELDS).toContain("hypaMemoryKey");
@@ -1080,10 +1082,10 @@ describe("field-to-resource partition", () => {
         expect(COLLECTION_FIELDS.statics).toBe("statics");
     });
 
-    it("lists five sections and nineteen collections, two of them with a selection field, modelPresets, modelProfiles, inputHooks, moduleFolders, and personaFolders among them", () => {
+    it("lists five sections and twenty-two collections, two of them with a selection field", () => {
         expect(Object.keys(SECTION_KIND)).toHaveLength(5);
         expect(Object.keys(SECTION_FIELDS).sort()).toEqual(Object.keys(SECTION_KIND).sort());
-        expect(Object.keys(COLLECTION_KIND)).toHaveLength(19);
+        expect(Object.keys(COLLECTION_KIND)).toHaveLength(22);
         expect(Object.keys(COLLECTION_FIELDS).sort()).toEqual(Object.keys(COLLECTION_KIND).sort());
         expect(COLLECTION_KIND.modelPresets).toBe("modelPresets");
         expect(COLLECTION_FIELDS.modelPresets).toBe("modelPresets");

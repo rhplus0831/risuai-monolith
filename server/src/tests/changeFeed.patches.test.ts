@@ -802,15 +802,25 @@ describe("the publication patch budget", () => {
         const first = chat(store, "first");
         const second = chat(store, "second");
         const dropped = chat(store, "dropped");
-        // Each append of an undated row leaves its chat's summary unchanged, so each entry also carries its base as
-        // `summaryBase`, after its patch on the wire: the small patch fills exactly what the four kept
-        // 60 KiB patches and the four summary bases (the dropped entry's included, which still fits) leave.
-        const summaryBaseBytes = (baseRevision: string) => Buffer.byteLength(JSON.stringify(baseRevision));
+        const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+        const expectedSummary = (id: string, baseRevision: string) => ({
+            characterId: "c",
+            id,
+            revision: baseRevision.replace(/:1$/, ":2"),
+            name: id,
+            fmIndex: -1,
+            lastMessagePreview: "€".repeat(119) + "…",
+        });
+        // Each append changes the preview. The small patch fills the space left by four 60 KiB
+        // patches and all four summaries, including the summary whose patch is dropped.
+        const priorSummaryBytes = [first, second, dropped].reduce(
+            (sum, entry) => sum + bytes(expectedSummary(entry.group.chatId, entry.group.baseRevision)),
+            0,
+        );
         const smallBytes = (baseRevision: string) =>
-            remainder -
-            [first, second, dropped].reduce((sum, entry) => sum + summaryBaseBytes(entry.group.baseRevision), 0) -
-            summaryBaseBytes(baseRevision);
+            remainder - priorSummaryBytes - bytes(expectedSummary("small", baseRevision));
         const chats = [first, second, dropped, chat(store, "small", smallBytes)];
+        const summaries = chats.map(({ group }) => expectedSummary(group.chatId, group.baseRevision));
         const order = store.readRefs([], { chatCollections: ["c"] }).chatCollections[0].order!;
         const streaming = [
             {
@@ -843,14 +853,12 @@ describe("the publication patch budget", () => {
             { committed: () => streaming },
         );
 
-        expect(publicationPatchBytes(events)).toEqual([
-            nearCap,
-            nearCap,
-            nearCap,
-            nearCap,
-            0,
-            smallBytes(chats[3].group.baseRevision),
-        ]);
+        const patchBytes = publicationPatchBytes(events);
+        expect(patchBytes).toEqual([nearCap, nearCap, nearCap, nearCap, 0, smallBytes(chats[3].group.baseRevision)]);
+        expect(
+            patchBytes.reduce((sum, size) => sum + size, 0) +
+                summaries.reduce((sum, summary) => sum + bytes(summary), 0),
+        ).toBe(MAX_FEED_PUBLICATION_PATCH_BYTES);
         expect(events).toEqual([
             {
                 type: "change",
@@ -862,10 +870,10 @@ describe("the publication patch budget", () => {
                         { kind: "list", id: "items", revision: result.results[1].revision, patch: itemPatch },
                     ],
                     chats: [
-                        { ...chats[0].ref(), patch: chats[0].patch, summaryBase: chats[0].group.baseRevision },
-                        { ...chats[1].ref(), patch: chats[1].patch, summaryBase: chats[1].group.baseRevision },
-                        { ...chats[2].ref(), summaryBase: chats[2].group.baseRevision },
-                        { ...chats[3].ref(), patch: chats[3].patch, summaryBase: chats[3].group.baseRevision },
+                        { ...chats[0].ref(), patch: chats[0].patch, summary: summaries[0] },
+                        { ...chats[1].ref(), patch: chats[1].patch, summary: summaries[1] },
+                        { ...chats[2].ref(), summary: summaries[2] },
+                        { ...chats[3].ref(), patch: chats[3].patch, summary: summaries[3] },
                     ],
                     chatOrders: [{ characterId: "c", revision: result.chatOrders[0].revision }],
                 },

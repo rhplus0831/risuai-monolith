@@ -609,15 +609,15 @@ describe("last-message activity", () => {
                             id: "k",
                             name: "K",
                             message: [
-                                { ...m("a"), time: 900 },
-                                { ...m("b"), time: 100 },
+                                { ...m("a", "Earlier"), time: 900 },
+                                { ...m("b", "  Original   tail "), time: 100 },
                             ],
                         } as never,
                     },
                 ]),
             ],
         });
-        const check = (expected: number | undefined) => {
+        const check = (expected: number | undefined, preview?: string) => {
             const read = (source: ResourceStore) => [
                 source.chatSummary("c", "k")!,
                 source.readKinds([], { chatSummaries: true }).chatSummaries![0],
@@ -627,6 +627,8 @@ describe("last-message activity", () => {
             for (const summary of summaries) {
                 if (expected === undefined) expect(summary).not.toHaveProperty("lastMessageAt");
                 else expect(summary.lastMessageAt).toBe(expected);
+                if (preview === undefined) expect(summary).not.toHaveProperty("lastMessagePreview");
+                else expect(summary.lastMessagePreview).toBe(preview);
             }
             const fresh = createResourceStore({ file: path.join(dir, "live.sqlite"), kinds });
             try {
@@ -635,17 +637,22 @@ describe("last-message activity", () => {
                 fresh.close();
             }
         };
-        const apply = (op: ChatOp, expected: number | undefined) => {
+        const apply = (op: ChatOp, expected: number | undefined, preview?: string) => {
             store.applyChanges({ chats: [group("k", store.chatRevision("c", "k"), [op])] });
-            check(expected);
+            check(expected, preview);
         };
-        check(100); // The earlier message has the largest time.
-        apply({ op: "append", anchor: { end: true }, messages: [{ ...m("c"), time: 300 }] }, 300);
+        check(100, "Original tail"); // The earlier message has the largest time.
+        apply(
+            { op: "append", anchor: { end: true }, messages: [{ ...m("c", "Appended"), time: 300 }] },
+            300,
+            "Appended",
+        );
         apply({ op: "append", anchor: { after: "c" }, messages: [{ ...m("d"), time: 200 }] }, 200);
         apply({ op: "append", anchor: { start: true }, messages: [{ ...m("first"), time: 1000 }] }, 200);
         apply({ op: "setMessage", message: { ...m("d"), time: 50 } }, 50);
         apply({ op: "patchMessage", id: "d", set: { time: 75 } }, 75);
-        apply({ op: "remove", ids: ["d"] }, 300);
+        apply({ op: "setText", id: "d", text: "  edited\n tail  " }, 75, "edited tail");
+        apply({ op: "remove", ids: ["d"] }, 300, "Appended");
         apply(
             {
                 op: "replace",
@@ -668,19 +675,26 @@ describe("last-message activity", () => {
             ops: [createCharacter("c")],
             chats: [
                 group("k", null, [
-                    { op: "create", chat: { id: "k", name: "K", message: [{ ...m("a"), time: 100 }] } as never },
+                    {
+                        op: "create",
+                        chat: { id: "k", name: "K", message: [{ ...m("a", "Committed"), time: 100 }] } as never,
+                    },
                 ]),
             ],
         });
         const before = store.chatSummary("c", "k")!;
-        expect(before.lastMessageAt).toBe(100);
+        expect(before).toMatchObject({ lastMessageAt: 100, lastMessagePreview: "Committed" });
         let rolledBackRevision: string | undefined;
         expect(() =>
             store.applyChanges(
                 {
                     chats: [
                         group("k", before.revision, [
-                            { op: "append", anchor: { end: true }, messages: [{ ...m("b"), time: 400 }] },
+                            {
+                                op: "append",
+                                anchor: { end: true },
+                                messages: [{ ...m("b", "Rolled back"), time: 400 }],
+                            },
                         ]),
                     ],
                 },
@@ -688,7 +702,10 @@ describe("last-message activity", () => {
                     inTransaction: {
                         after: () => {
                             const provisional = store.chatSummary("c", "k")!;
-                            expect(provisional.lastMessageAt).toBe(400);
+                            expect(provisional).toMatchObject({
+                                lastMessageAt: 400,
+                                lastMessagePreview: "Rolled back",
+                            });
                             rolledBackRevision = provisional.revision;
                             throw new Error("roll back the reply");
                         },
@@ -697,11 +714,13 @@ describe("last-message activity", () => {
             ),
         ).toThrow("roll back the reply");
         expect(messageIds(store, "k")).toEqual(["a"]);
+        expect(store.chatSummary("c", "k")).toEqual(before);
         store.applyChanges({ chats: [group("k", before.revision, [{ op: "meta", set: { name: "Renamed" } }])] });
         expect(store.chatSummary("c", "k")).toMatchObject({
             revision: rolledBackRevision,
             name: "Renamed",
             lastMessageAt: 100,
+            lastMessagePreview: "Committed",
         });
         expect(store.readKinds([], { chatSummaries: true }).chatSummaries![0].lastMessageAt).toBe(100);
     });

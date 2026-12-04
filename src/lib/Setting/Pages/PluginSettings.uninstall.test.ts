@@ -58,14 +58,15 @@ it("keeps local plugins after an atomic uninstall conflict and adopts the server
     });
     const targetPlugin = makePlugin("Remove me");
     const otherPlugin = makePlugin("Keep me");
-    fake.set("plugins", "main", [targetPlugin, otherPlugin]);
+    fake.set("plugins", "main", [targetPlugin, { ...targetPlugin, displayName: "Extra instance" }, otherPlugin]);
+    const folder = { id: "tools", name: "Tools", data: [targetPlugin.name, otherPlugin.name] };
+    fake.set("pluginFolders", "main", [folder]);
     fetch.mockImplementation(fake.fetch);
     const snapshot = await readKinds(Object.values(RESOURCE_KIND));
     resourceSync.seedResources(snapshot);
     installBootRecords(snapshot);
     resourceSync.startResourceSync();
     const uninstall = vi.spyOn(resourceSync, "uninstallPluginWithStorage");
-    const revision = fake.record("plugins", "main")!.revision;
     const atomicRequest = vi
         .fn<typeof fetch>()
         .mockResolvedValueOnce(Response.json({ error: "Revision conflict" }, { status: 409 }))
@@ -101,6 +102,16 @@ it("keeps local plugins after an atomic uninstall conflict and adopts the server
         flushSync();
     };
 
+    removeButtons()[1].click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(uninstall).not.toHaveBeenCalled();
+    expect(settings.plugins).toEqual([targetPlugin, otherPlugin]);
+    expect(settings.pluginFolders).toEqual([folder]);
+    await resourceSync.flushResources();
+    const revision = fake.record("plugins", "main")!.revision;
+    vi.mocked(loadPlugins).mockClear();
+
     await removeFirst();
     expect(uninstall).toHaveBeenCalledExactlyOnceWith(targetPlugin.name, {
         deleteOwnedStorage: true,
@@ -116,12 +127,17 @@ it("keeps local plugins after an atomic uninstall conflict and adopts the server
     expect(alertError).toHaveBeenCalledWith(expect.stringContaining("Revision conflict"));
     expect(settings.plugins.map(({ name }) => name)).toEqual([targetPlugin.name, otherPlugin.name]);
     expect(loadPlugins).not.toHaveBeenCalled();
+    expect(settings.pluginFolders).toEqual([folder]);
 
     await removeFirst();
     expect(atomicRequest).toHaveBeenCalledTimes(2);
     expect(settings.plugins).toEqual([otherPlugin]);
     expect(removeButtons()).toHaveLength(1);
     expect(loadPlugins).toHaveBeenCalledOnce();
+    const remainingFolder = { ...folder, data: [otherPlugin.name] };
+    expect(settings.pluginFolders).toEqual([remainingFolder]);
+    await resourceSync.flushResources();
+    expect(fake.record("pluginFolders", "main")!.data).toEqual([remainingFolder]);
 
     // Concurrent replacement of the remaining plugin during save flush is rejected before dispatch.
     vi.mocked(alertError).mockClear();

@@ -36,6 +36,7 @@ vi.mock("src/lang", () => ({
         resourceRestored: "restored",
         removeConfirm: "?",
         removeConfirm2: "?",
+        characterCatalog: { duplicateFailed: "Could not duplicate" },
         characterTrash: {
             changed: "changed",
             unknown: "unknown",
@@ -79,7 +80,10 @@ function character(chaId: string, name: string, extra: Record<string, unknown> =
     return { chaId, name, type: "character", ...extra };
 }
 
-async function boot() {
+async function boot({
+    summaries = false,
+    seed,
+}: { summaries?: boolean; seed?: (fake: StoreBackedServer) => void } = {}) {
     vi.resetModules();
     const fake = await StoreBackedServer.create();
     onTestFinished(() => fake.close());
@@ -109,6 +113,7 @@ async function boot() {
             ],
         })),
     );
+    seed?.(fake);
     const transport = characterTrashTransport(fake);
     server.current = transport;
 
@@ -120,10 +125,13 @@ async function boot() {
     const selectionModule: SelectionModule = await import("./storage/selection.svelte");
     vi.spyOn(await import("./util"), "selectMultipleFileHandles").mockImplementation(() => picker.current());
 
-    const snapshot = await client.readKinds(Object.values(RESOURCE_KIND), { chats: true });
+    const snapshot = await client.readKinds(
+        Object.values(RESOURCE_KIND),
+        summaries ? { chatSummaries: true } : { chats: true },
+    );
     sync.seedResources(snapshot);
     const chat = await import("./storage/chatStore.svelte");
-    chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
+    chat.seedChats(snapshot.chatSummaries ?? snapshot.chats ?? [], snapshot.chatOrders ?? []);
     onTestFinished(() => sync.stopResourceSync());
     // The real boot installs the records; the tab starts at home.
     bootstrap.installBootRecords(snapshot);
@@ -133,7 +141,16 @@ async function boot() {
     await tick();
     await sync.flushResources();
     fake.requests.length = 0;
-    return { fake, sync, characters, chat, transport, characterList: () => characterStore.characterList() as any[] };
+    const { settings } = await import("./storage/settingsViews.svelte");
+    return {
+        fake,
+        sync,
+        characters,
+        chat,
+        transport,
+        settings,
+        characterList: () => characterStore.characterList() as any[],
+    };
 }
 
 beforeAll(
@@ -420,4 +437,385 @@ describe("permanent delete confirmations", () => {
             expect(alerts.error).toHaveBeenCalledWith("unknown");
         },
     );
+});
+
+describe("character catalog actions", () => {
+    it("saves favorite changes only to UI settings and drops the id only on permanent removal", async () => {
+        const { fake, sync, characters, settings } = await boot();
+        const revision = fake.record("characters", "b")!.revision;
+        expect(characters.toggleCharacterFavorite("a")).toBe(true);
+        expect(characters.toggleCharacterFavorite("b")).toBe(true);
+        expect(characters.isCharacterFavorite("b")).toBe(true);
+        await sync.flushResources();
+        expect(fake.record("ui", "main")!.data.characterFavorites).toEqual(["a", "b"]);
+        expect(fake.record("characters", "b")!.revision).toBe(revision);
+        expect(
+            fake
+                .batchBodies()
+                .flatMap(({ ops }) => ops ?? [])
+                .map(({ kind }) => kind),
+        ).toEqual(["ui"]);
+
+        expect(characters.toggleCharacterFavorite("b")).toBe(false);
+        expect(characters.isCharacterFavorite("b")).toBe(false);
+        expect(characters.toggleCharacterFavorite("b")).toBe(true);
+        await characters.removeChar("b", "Bob", "normal");
+        expect(settings.ui.characterFavorites).toEqual(["a", "b"]);
+        await characters.removeChar("b", "Bob", "permanent");
+        await sync.flushResources();
+        expect(fake.record("characters", "b")).toBeNull();
+        expect(fake.record("ui", "main")!.data.characterFavorites).toEqual(["a"]);
+    });
+
+    it("duplicates metadata and complete active chats with new server identities", async () => {
+        const messages = Array.from({ length: 120 }, (_, index) => ({
+            chatId: `source-${index}`,
+            data: `Line ${index}`,
+            role: "user" as const,
+        }));
+        const story = { chaId: "a", chatId: "story" };
+        const { fake, sync, characters, chat } = await boot({
+            summaries: true,
+            seed(fake) {
+                fake.set("characters", "a", character("a", "Alice", { desc: "Traveler", firstMessage: "Hello" }));
+                fake.chatBatch([
+                    {
+                        characterId: "a",
+                        chatId: "story",
+                        baseRevision: fake.chat("a", "story")!.revision,
+                        ops: [
+                            {
+                                op: "replace",
+                                chat: {
+                                    id: "story",
+                                    name: "Story",
+                                    note: "Private note",
+                                    localLore: [],
+                                    pinned: true,
+                                    folderId: "folder",
+                                    message: messages,
+                                },
+                            },
+                        ],
+                    },
+                    ...["second", "discarded"].map((id) => ({
+                        characterId: "a",
+                        chatId: id,
+                        baseRevision: null,
+                        ops: [{ op: "create" as const, chat: { id, name: id, note: "", localLore: [], message: [] } }],
+                    })),
+                ]);
+                const result = fake.store.changeChatTrash(
+                    "trash",
+                    {
+                        characterId: "a",
+                        chatId: "discarded",
+                        revision: fake.chat("a", "discarded")!.revision,
+                    },
+                    fake.store.epoch(),
+                    fake.chatHeld,
+                );
+                expect(result).not.toHaveProperty("error");
+            },
+        });
+        await chat.ensureChatWindowLoaded(story);
+        expect(await chat.loadChatWindow(story, { startIndex: 110, limit: 10 })).toBe(true);
+        expect(chat.chatWindow(story)?.hasOlder).toBe(true);
+        expect(chat.findChat({ chaId: "a", chatId: "second" })).toBeUndefined();
+        chat.setStreamingState(story, { messageId: "source-119", mode: undefined });
+
+        const id = await characters.duplicateCharacter("a");
+        expect(id).toEqual(expect.any(String));
+        expect(["a", "b"]).not.toContain(id);
+        await sync.flushResources();
+        expect(fake.record("characters", id!)!.data).toMatchObject({
+            chaId: id,
+            name: "Alice Copy",
+            desc: "Traveler",
+            firstMessage: "Hello",
+        });
+        const copy = fake.store.readRefs([], { chatCollections: [id!] }).chatCollections[0];
+        expect(copy.chats.map(({ data }) => data.name)).toEqual(["Story", "second"]);
+        const [copiedStory, copiedSecond] = copy.chats;
+        expect(new Set(copy.chats.map(({ id }) => id)).size).toBe(2);
+        for (const record of copy.chats) {
+            expect(record.characterId).toBe(id);
+            expect(["story", "second", "discarded"]).not.toContain(record.id);
+            expect(record.data.id).toBe(record.id);
+            for (const field of ["pinned", "folderId", "isStreaming", "activeStreamingDisplayOptimizationMode"]) {
+                expect(record.data).not.toHaveProperty(field);
+            }
+        }
+        expect(copiedStory.data.note).toBe("Private note");
+        expect(copiedStory.data.message.map(({ data, role }) => ({ data, role }))).toEqual(
+            messages.map(({ data, role }) => ({ data, role })),
+        );
+        const copiedIds = copiedStory.data.message.map(({ chatId }) => chatId);
+        expect(new Set(copiedIds).size).toBe(messages.length);
+        expect(copiedIds.every((id) => typeof id === "string" && id.length > 0)).toBe(true);
+        expect(copiedIds.some((id) => messages.some(({ chatId }) => chatId === id))).toBe(false);
+        expect(copiedSecond.data.message).toEqual([]);
+        expect(chat.streamingEntry({ chaId: id!, chatId: copiedStory.id })).toBeNull();
+        expect(fake.chat("a", "story")!.data).toMatchObject({ pinned: true, folderId: "folder", message: messages });
+        expect(alerts.error).not.toHaveBeenCalled();
+    });
+
+    it("refuses trashed characters and archived groups before reading their chats", async () => {
+        const { fake, characters, sync } = await boot({
+            summaries: true,
+            seed(fake) {
+                fake.set("characters", "b", { chaId: "b", name: "Group", type: "group", characters: ["a"] });
+            },
+        });
+        await characters.removeChar("a", "Alice");
+        await sync.flushResources();
+        expect(fake.record("characters", "a")!.data.trashTime).toBe(NOW);
+        fake.requests.length = 0;
+        expect(await characters.duplicateCharacter("a")).toBeNull();
+        expect(await characters.duplicateCharacter("b")).toBeNull();
+        await sync.flushResources();
+        expect(fake.requests).toEqual([]);
+        expect(alerts.error).not.toHaveBeenCalled();
+    });
+
+    it.each(["chat unavailable", "character removed"] as const)("aborts a duplicate when the %s", async (failure) => {
+        const { fake, sync, characters, characterList, transport } = await boot({ summaries: true });
+        const readStarted = deferred<Response>();
+        const reply = deferred<Response>();
+        onTestFinished(() => reply.resolve(Response.json({ error: "Test ended" }, { status: 400 })));
+        server.current = {
+            async fetch(path: string, init: RequestInit) {
+                const response = await transport.fetch(path, init);
+                if (path === "/api/resources/read" && JSON.parse(String(init.body)).chats?.length) {
+                    readStarted.resolve(response);
+                    return reply.promise;
+                }
+                return response;
+            },
+        };
+        const duplicating = characters.duplicateCharacter("a");
+        const heldResponse = await Promise.race([
+            readStarted.promise,
+            duplicating.then(() => {
+                throw new Error("Duplication finished before requesting the chat");
+            }),
+        ]);
+        if (failure === "character removed") {
+            await characters.removeChar("a", "Alice");
+            await characters.removeChar("a", "Alice", "permanent");
+            expect(fake.record("characters", "a")).toBeNull();
+            expect(heldResponse.ok).toBe(true);
+            reply.resolve(heldResponse);
+        } else {
+            reply.resolve(Response.json({ error: "Chat read failed" }, { status: 400 }));
+        }
+        expect(await duplicating).toBeNull();
+        expect(alerts.error).toHaveBeenCalledExactlyOnceWith("Could not duplicate");
+        await sync.flushResources();
+        const ids = failure === "character removed" ? ["b"] : ["a", "b"];
+        expect(characterList().map(({ chaId }) => chaId)).toEqual(ids);
+        expect(
+            fake.store
+                .readKinds([fake.kind("characters")], { chats: true })
+                .chats?.map(({ characterId }) => characterId),
+        ).toEqual(ids);
+    });
+
+    it("remaps bookmarks, memos, OOC anchors, and memory message references when duplicating a character", async () => {
+        const messages = [
+            { role: "user" as const, chatId: "source-0", data: "First" },
+            { role: "char" as const, chatId: "source-1", data: "Second" },
+        ];
+        const { fake, sync, characters } = await boot({
+            summaries: true,
+            seed(fake) {
+                fake.set("characters", "a", character("a", "Alice", { desc: "Traveler", firstMessage: "Hello" }));
+                fake.chatBatch([
+                    {
+                        characterId: "a",
+                        chatId: "story",
+                        baseRevision: fake.chat("a", "story")!.revision,
+                        ops: [
+                            {
+                                op: "replace",
+                                chat: {
+                                    id: "story",
+                                    name: "Story",
+                                    note: "",
+                                    localLore: [],
+                                    message: messages,
+                                    bookmarks: ["source-0"],
+                                    bookmarkNames: { "source-0": "Opening" },
+                                    memos: {
+                                        memo1: {
+                                            text: "Keep this",
+                                            messageIds: ["source-0", "source-1"],
+                                            createdAt: 10,
+                                            updatedAt: 20,
+                                        },
+                                    },
+                                    oocSegment: { id: "seg-1", anchorMessageId: "source-1" },
+                                    oocLog: {
+                                        ex1: {
+                                            id: "ex1",
+                                            segment: "seg-1",
+                                            anchorMessageId: "source-0",
+                                            question: "Q",
+                                            time: 30,
+                                        },
+                                    },
+                                    supaMemoryData: "source-0\nStored Supa summary",
+                                    lastMemory: "source-1",
+                                    hypaV2Data: {
+                                        lastMainChunkID: 1,
+                                        mainChunks: [
+                                            {
+                                                id: 1,
+                                                text: "Chunk",
+                                                chatMemos: ["source-0"],
+                                                lastChatMemo: "source-0",
+                                            },
+                                        ],
+                                        chunks: [],
+                                    },
+                                    hypaV3Data: {
+                                        summaries: [
+                                            { text: "Summary", chatMemos: ["source-0", null], isImportant: false },
+                                        ],
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                    {
+                        characterId: "a",
+                        chatId: "hypa",
+                        baseRevision: null,
+                        ops: [
+                            {
+                                op: "create",
+                                chat: {
+                                    id: "hypa",
+                                    name: "Hypa",
+                                    note: "",
+                                    localLore: [],
+                                    message: [{ role: "user", chatId: "hypa-src", data: "Line" }],
+                                    supaMemoryData: `hypa:\n${JSON.stringify([{ id: "hypa-src", supa: "Remembered", hypa: [] }])}`,
+                                    lastMemory: "hypa-src",
+                                },
+                            },
+                        ],
+                    },
+                ]);
+            },
+        });
+
+        const id = await characters.duplicateCharacter("a");
+        expect(id).toEqual(expect.any(String));
+        await sync.flushResources();
+        const copiedChats = fake.store.readRefs([], { chatCollections: [id!] }).chatCollections[0].chats;
+        const copiedStory = copiedChats.find(({ data }) => data.name === "Story")!.data;
+        const copiedHypa = copiedChats.find(({ data }) => data.name === "Hypa")!.data;
+        const [newFirst, newSecond] = copiedStory.message.map(({ chatId }) => chatId);
+        const [newHypaId] = copiedHypa.message.map(({ chatId }) => chatId);
+        expect(newFirst).not.toBe("source-0");
+        expect(newSecond).not.toBe("source-1");
+        expect(newHypaId).not.toBe("hypa-src");
+        expect(copiedStory.bookmarks).toEqual([newFirst]);
+        expect(copiedStory.bookmarkNames).toEqual({ [newFirst]: "Opening" });
+        expect(copiedStory.memos?.memo1.messageIds).toEqual([newFirst, newSecond]);
+        expect(copiedStory.oocSegment).toEqual({ id: "seg-1", anchorMessageId: newSecond });
+        expect(copiedStory.oocLog?.ex1.anchorMessageId).toBe(newFirst);
+        expect(copiedStory.supaMemoryData).toBe(`${newFirst}\nStored Supa summary`);
+        expect(copiedStory.lastMemory).toBe(newSecond);
+        expect(copiedHypa.supaMemoryData).toBe(
+            `hypa:\n${JSON.stringify([{ id: newHypaId, supa: "Remembered", hypa: [] }])}`,
+        );
+        expect(copiedHypa.lastMemory).toBe(newHypaId);
+        expect(copiedStory.hypaV2Data?.mainChunks[0]).toEqual({
+            id: 1,
+            text: "Chunk",
+            chatMemos: [newFirst],
+            lastChatMemo: newFirst,
+        });
+        expect(copiedStory.hypaV3Data?.summaries[0].chatMemos).toEqual([newFirst, null]);
+    });
+
+    it("keeps a full snapshot of an earlier chat when its live window shrinks while a sibling chat is still loading", async () => {
+        const messages = Array.from({ length: 120 }, (_, i) => ({
+            role: (i % 2 === 0 ? "user" : "char") as "user" | "char",
+            chatId: `src-${i}`,
+            data: `Turn ${i}`,
+        }));
+        const secondReadStarted = deferred<void>();
+        const releaseSecondRead = deferred<void>();
+        onTestFinished(() => releaseSecondRead.resolve());
+        const story = { chaId: "a", chatId: "story" };
+        const { fake, sync, characters, chat, transport } = await boot({
+            summaries: true,
+            seed(fake) {
+                fake.set("characters", "a", character("a", "Alice"));
+                fake.chatBatch([
+                    {
+                        characterId: "a",
+                        chatId: "story",
+                        baseRevision: fake.chat("a", "story")!.revision,
+                        ops: [
+                            {
+                                op: "replace",
+                                chat: { id: "story", name: "Story", note: "", localLore: [], message: messages },
+                            },
+                        ],
+                    },
+                    {
+                        characterId: "a",
+                        chatId: "second",
+                        baseRevision: null,
+                        ops: [
+                            {
+                                op: "create",
+                                chat: { id: "second", name: "Second", note: "", localLore: [], message: [] },
+                            },
+                        ],
+                    },
+                ]);
+            },
+        });
+        await chat.ensureChatWindowLoaded(story);
+        expect(await chat.loadChatWindow(story, { startIndex: 110, limit: 10 })).toBe(true);
+        expect(chat.chatWindow(story)?.hasOlder).toBe(true);
+
+        server.current = {
+            async fetch(path: string, init: RequestInit) {
+                const response = await transport.fetch(path, init);
+                if (path === "/api/resources/read") {
+                    const parsed = JSON.parse(String(init.body));
+                    if (parsed.chats?.some((c: { id: string }) => c.id === "second")) {
+                        secondReadStarted.resolve();
+                        await releaseSecondRead.promise;
+                    }
+                }
+                return response;
+            },
+        };
+
+        const duplicating = characters.duplicateCharacter("a");
+        await secondReadStarted.promise;
+        for (let step = 0; step < 50 && (chat.findChat(story)?.message.length ?? 0) < 120; step++) {
+            await tick();
+        }
+        await tick();
+        expect(chat.findChat(story)?.message).toHaveLength(120);
+        // Simulate an unrelated view switching "story" back to a partial window before "second" resolves.
+        expect(await chat.loadChatWindow(story, { startIndex: 110, limit: 10 })).toBe(true);
+        expect(chat.findChat(story)?.message).toHaveLength(10);
+        releaseSecondRead.resolve();
+
+        const id = await duplicating;
+        expect(id).toEqual(expect.any(String));
+        await sync.flushResources();
+        const copy = fake.store.readRefs([], { chatCollections: [id!] }).chatCollections[0];
+        const copiedStory = copy.chats.find(({ data }) => data.name === "Story")!;
+        expect(copiedStory.data.message).toHaveLength(120);
+    });
 });
