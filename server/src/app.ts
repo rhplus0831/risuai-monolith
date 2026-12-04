@@ -1,3 +1,7 @@
+import { PLUGIN_UNINSTALL_PATH } from "../../shared/pluginUninstall.ts";
+import { DATA_HEALTH_SCAN_PATH, DATA_HEALTH_REPAIR_PATH } from "../../shared/dataHealth.ts";
+import { registerPluginUninstallRoutes } from "./routes/pluginUninstall.ts";
+import { registerDataHealthRoutes } from "./routes/dataHealth.ts";
 import { retryStagingCleanup } from "./http/spool.ts";
 import type { Credential, Database, ModelProfile } from "../../shared/database.ts";
 import { credentialSlotOf } from "../../shared/llm/credentialSlots.ts";
@@ -128,6 +132,7 @@ import { PUSH_SUBSCRIPTION_PATH, registerPushRoutes } from "./routes/push.ts";
 import { createPushService, type PushTransport } from "./push/pushService.ts";
 import { createCompletionHolds } from "./push/completionHolds.ts";
 import { createEventSockets } from "./routes/events.ts";
+import { registerHealthRoute } from "./routes/health.ts";
 import { createRemoteCommands, type RemoteCommandLimits } from "./remoteCommands.ts";
 import { registerRemoteCommandRoutes } from "./routes/remoteCommands.ts";
 import { REMOTE_COMMANDS_PATH } from "../../shared/remoteCommands.ts";
@@ -167,6 +172,7 @@ import type { AppEnv } from "./types.ts";
  * legacy storage, batch asset, proxy, auth, and backup responses. Chat-history routes have independent
  * admission because history lives outside the store's epoch. Its file export and import admit
  * their own operation (`snapshots.track`), check the shutdown again after the auth, and stop at its abort.
+ * `/health` reports readiness and shutdown with no-store and runs without tracking, auth, or a limiter.
  *
  * Four independent client-IP limiter buckets use server/src/http/clientIp.ts and
  * server/src/http/rateLimit.ts: authenticated, storage, and auth each allow 2000/minute by default;
@@ -443,6 +449,7 @@ export function createServerContext(options: {
             return digest;
         },
         cursor: () => resources.cursor(),
+        build: () => formatBuildId(readServerBuildInfo(options.rootDir, readCheckoutBuild)),
         authorize: auth.isAuthorizedToken,
         // The services are built below; a socket connects only once the context exists.
         streaming: () => generationJobs.streamingSnapshot(),
@@ -922,7 +929,11 @@ export function createServerContext(options: {
         const chatTrash = c.req.path === CHAT_TRASH_PATH || c.req.path.startsWith(`${CHAT_TRASH_PATH}/`);
         const remoteCommand = c.req.path === REMOTE_COMMANDS_PATH || c.req.path.startsWith(`${REMOTE_COMMANDS_PATH}/`);
         const oocAnswer = c.req.path.replace(/\/+$/, "") === OOC_ANSWER_PATH;
+        const pluginUninstall = c.req.path.replace(/\/+$/, "") === PLUGIN_UNINSTALL_PATH;
+        const dataHealth = [DATA_HEALTH_SCAN_PATH, DATA_HEALTH_REPAIR_PATH].includes(c.req.path.replace(/\/+$/, ""));
         const resource =
+            pluginUninstall ||
+            dataHealth ||
             oocAnswer ||
             /^\/api\/(?:resources|llm-secrets|secrets)(?:\/|$)/.test(c.req.path) ||
             c.req.path.replace(/\/+$/, "") === MESSAGE_SEARCH_PATH ||
@@ -1017,11 +1028,25 @@ export function createServerContext(options: {
                 assetLifecycleRoute ||
                 oocAnswer ||
                 remoteCommand ||
-                privateNoStore
+                privateNoStore ||
+                pluginUninstall ||
+                dataHealth
             ) {
                 c.header("Cache-Control", "no-store");
             }
         }
+    });
+
+    registerHealthRoute(app, {
+        shuttingDown: () => shuttingDown,
+        isHealthy: () => {
+            try {
+                resources.cursor();
+                return true;
+            } catch {
+                return false;
+            }
+        },
     });
 
     // The backup (version-2 and upstream), module, CharX, and chat history imports stream their bodies to
@@ -1042,7 +1067,9 @@ export function createServerContext(options: {
         const route = c.req.path.replace(/\/+$/, "");
         const ownLimit =
             (c.req.method === "POST" &&
-                (route === BACKUP_IMPORT_PATH ||
+                (route === PLUGIN_UNINSTALL_PATH ||
+                    route === DATA_HEALTH_REPAIR_PATH ||
+                    route === BACKUP_IMPORT_PATH ||
                     route === CHAT_HISTORY_IMPORT_PATH ||
                     route === UPSTREAM_IMPORT_PREPARE_PATH ||
                     route === MODULE_IMPORT_PATH ||
@@ -1312,6 +1339,22 @@ export function createServerContext(options: {
         maintenance: snapshots.gate,
         maxBatchRecords: options.routeLimits?.assetBatchRecords,
         maxWriteBytes: maxBodyBytes,
+    });
+    registerPluginUninstallRoutes(app, {
+        store: resources,
+        auth,
+        limiter: authenticatedRouteLimiter.middleware,
+        maintenance: snapshots.gate,
+    });
+    registerDataHealthRoutes(app, {
+        store: resources,
+        auth,
+        limiter: storageRouteLimiter.middleware,
+        maintenance: snapshots.gate,
+        snapshots,
+        savePath,
+        shuttingDown: () => shuttingDown,
+        hasActiveGenerations: () => generationJobs.live() > 0,
     });
     registerResourceRoutes(app, {
         store: resources,

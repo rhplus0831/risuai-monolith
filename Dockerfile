@@ -47,6 +47,8 @@ COPY --from=builder /app/version.json ./version.json
 ENV NODE_ENV=production
 EXPOSE 6001
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 6001) + '/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
 # Node runs as PID 1 (not through pnpm) so SIGTERM reaches its graceful shutdown, which lets a
 # running snapshot or archive import, and a restore or upstream import past its install check, finish
 # before the resource database closes (a restore or upstream import before its install is aborted).

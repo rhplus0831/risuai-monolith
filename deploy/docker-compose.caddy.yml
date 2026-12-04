@@ -1,0 +1,35 @@
+services:
+  metatron:
+    build:
+      context: ..
+      args:
+        # Set these to the git commit and its committer date (YYYY-MM-DD) for build notices.
+        RISU_BUILD_COMMIT: ${RISU_BUILD_COMMIT:-}
+        RISU_BUILD_DATE: ${RISU_BUILD_DATE:-}
+    environment:
+      TRUST_PROXY: "1"
+    expose: ["6001"]
+    volumes:
+      - ${RISU_SAVE_DIR:-./save}:/app/save
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      # Set to the hostname pointing at this host for public HTTPS.
+      METATRON_DOMAIN: ${METATRON_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      metatron:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

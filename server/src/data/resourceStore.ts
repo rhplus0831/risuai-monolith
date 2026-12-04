@@ -1,3 +1,5 @@
+import { createDataHealthAdapter } from "./dataHealth.ts";
+import type { PluginUninstallResult } from "../../../shared/pluginUninstall.ts";
 import { migrateCharacterTtsCredentials } from "./migrations/characterTtsCredentials.ts";
 import {
     initializeAutoVacuum,
@@ -1049,6 +1051,10 @@ export function createResourceStore(options: {
         throw error;
     }
 
+    db.exec("CREATE TABLE IF NOT EXISTS pendingPluginStorageDeletion (name TEXT PRIMARY KEY)");
+    let hasPendingPluginDeletions = false;
+    hasPendingPluginDeletions = Boolean(db.prepare("SELECT 1 FROM pendingPluginStorageDeletion LIMIT 1").get());
+
     const selectOne = db.prepare("SELECT seq, revision, data FROM resources WHERE kind = ? AND id = ?");
     const selectKind = db.prepare("SELECT id, seq, revision, data FROM resources WHERE kind = ? ORDER BY seq");
     const selectRevisions = db.prepare("SELECT kind, id, seq, revision FROM resources ORDER BY seq");
@@ -1398,6 +1404,7 @@ export function createResourceStore(options: {
         if (db.isTransaction) {
             db.exec("ROLLBACK");
         }
+        hasPendingPluginDeletions = Boolean(db.prepare("SELECT 1 FROM pendingPluginStorageDeletion LIMIT 1").get());
     }
 
     /** Hands `notice` to `listeners`: one that throws is logged and takes nothing from the others. */
@@ -2328,7 +2335,6 @@ export function createResourceStore(options: {
         }
     }
 
-    db.exec("CREATE TABLE IF NOT EXISTS pendingPluginStorageDeletion (name TEXT PRIMARY KEY)");
     function pluginName(name: string) {
         if (!name || name.includes("\u0000")) throw new ResourceValidationError("Invalid plugin name");
     }
@@ -2351,7 +2357,7 @@ export function createResourceStore(options: {
         const entries = Object.entries(owned);
         const kept = entries.filter(([key, value]) => {
             // Only delimited owned keys and legacy per-plugin dictionaries are namespaces.
-            if (!key.includes("\u0000") && (!value || typeof value !== "object" || Array.isArray(value))) return true;
+            if (!key.includes("\u0000") && !isPlainObject(value)) return true;
             const name = key.split("\u0000", 1)[0];
             return installed.has(name) || (selected !== undefined && !selected.has(name));
         });
@@ -2367,6 +2373,7 @@ export function createResourceStore(options: {
         return entries.length - kept.length;
     }
     function reconcilePluginStorageInTransaction(): number {
+        if (!hasPendingPluginDeletions) return 0;
         const pending = db.prepare("SELECT name FROM pendingPluginStorageDeletion").all() as { name: string }[];
         if (!pending.length || !kinds.has(RESOURCE_KIND.plugins) || !kinds.has(RESOURCE_KIND.pluginStorage)) return 0;
         const plugins = store.get(kinds.get(RESOURCE_KIND.plugins)!, SINGLETON_RESOURCE_ID)?.data;
@@ -2375,16 +2382,40 @@ export function createResourceStore(options: {
         const names = pending.map((row) => row.name).filter((name) => !installed.has(name));
         const removed = pruneOwnedStorage(names);
         for (const name of names) db.prepare("DELETE FROM pendingPluginStorageDeletion WHERE name = ?").run(name);
+        hasPendingPluginDeletions = Boolean(db.prepare("SELECT 1 FROM pendingPluginStorageDeletion LIMIT 1").get());
         return removed;
     }
 
+    const dataHealth = createDataHealthAdapter(db, {
+        assertOpen,
+        assertWritable,
+        epoch: () => epoch,
+        token,
+        putSingleton(kindName, data) {
+            const kind = kinds.get(kindName);
+            if (!kind) throw new ResourceValidationError(`Unknown resource kind: ${kindName}`);
+            const record = store.get(kind, SINGLETON_RESOURCE_ID);
+            store.put(kind, SINGLETON_RESOURCE_ID, data, record?.revision ?? null);
+        },
+        pruneOwnedStorage,
+        deletedChat(characterId, id) {
+            recordChat({ characterId, id, revision: null });
+            recordInvalidation(characterId, id);
+            chatTables.forgetChatMemos();
+        },
+        changedOrder: recordOrder,
+        countWrite,
+    });
+
     const store = {
+        dataHealth,
         /** Durable consent only for owned data; installed namespaces wait until removal. */
         requestPluginStorageDeletion(name: string): void {
             pluginName(name);
             assertWritable();
             store.transaction(() => {
                 db.prepare("INSERT OR IGNORE INTO pendingPluginStorageDeletion VALUES (?)").run(name);
+                hasPendingPluginDeletions = true;
                 countWrite();
             });
         },
@@ -2394,6 +2425,9 @@ export function createResourceStore(options: {
             store.transaction(() => {
                 if (db.prepare("DELETE FROM pendingPluginStorageDeletion WHERE name = ?").run(name).changes)
                     countWrite();
+                hasPendingPluginDeletions = Boolean(
+                    db.prepare("SELECT 1 FROM pendingPluginStorageDeletion LIMIT 1").get(),
+                );
             });
         },
         reconcilePendingPluginStorageDeletions(): number {
@@ -2405,22 +2439,45 @@ export function createResourceStore(options: {
             assertWritable();
             return store.transaction(() => pruneOwnedStorage(pluginNames));
         },
-        deletePluginAndOwnedStorage(name: string): void {
+        deletePluginAndOwnedStorage(
+            name: string,
+            options?: { baseRevision?: string; deleteOwnedStorage?: boolean },
+        ): PluginUninstallResult {
             pluginName(name);
             assertWritable();
-            store.transaction(() => {
+            return store.transaction(() => {
                 const kind = kinds.get(RESOURCE_KIND.plugins);
                 if (!kind) throw new ResourceValidationError("Plugins are unavailable");
                 const record = store.get(kind, SINGLETON_RESOURCE_ID);
-                db.prepare("INSERT OR IGNORE INTO pendingPluginStorageDeletion VALUES (?)").run(name);
-                if (record)
-                    store.put(
-                        kind,
-                        SINGLETON_RESOURCE_ID,
-                        (record.data as { name: string }[]).filter((plugin) => plugin.name !== name),
-                        record.revision,
-                    );
-                countWrite();
+                if (options?.baseRevision !== undefined && (record?.revision ?? null) !== options.baseRevision) {
+                    throw new ResourceConflictError(record?.revision ?? null);
+                }
+                if (options?.deleteOwnedStorage !== false) {
+                    db.prepare("INSERT OR IGNORE INTO pendingPluginStorageDeletion VALUES (?)").run(name);
+                    hasPendingPluginDeletions = true;
+                    countWrite();
+                }
+                const remaining =
+                    record && Array.isArray(record.data)
+                        ? record.data.filter((plugin) => (plugin as { name?: unknown })?.name !== name)
+                        : null;
+                const removedPluginCount =
+                    remaining && record ? (record.data as unknown[]).length - remaining.length : 0;
+                if (record && removedPluginCount > 0)
+                    store.put(kind, SINGLETON_RESOURCE_ID, remaining, record.revision);
+                const removedOwnedCount = reconcilePluginStorageInTransaction();
+                const plugins = store.get(kind, SINGLETON_RESOURCE_ID);
+                const storageKind = kinds.get(RESOURCE_KIND.pluginStorage);
+                const pluginStorage = storageKind ? store.get(storageKind, SINGLETON_RESOURCE_ID) : null;
+                return {
+                    epoch,
+                    plugins: plugins ? { revision: plugins.revision, data: plugins.data as unknown[] } : null,
+                    pluginStorage: pluginStorage
+                        ? { revision: pluginStorage.revision, data: pluginStorage.data as Record<string, unknown> }
+                        : null,
+                    removedPluginCount,
+                    removedOwnedCount,
+                };
             });
         },
         storageMetrics: () => {
@@ -4062,6 +4119,7 @@ export function createResourceStore(options: {
                     }
                 }
             }
+            hasPendingPluginDeletions = false;
             epoch = nextEpoch;
             replayPayloads.clear();
             replayBytes = 0;

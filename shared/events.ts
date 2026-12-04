@@ -76,7 +76,8 @@ export type GenerationProgressEntry = {
  *   snapshots replace the client's whole sets. The optional `digest` fingerprints the revision listing
  *   sampled with those snapshots. A matching advertised map reconciles locally; otherwise the client reads
  *   `GET /api/resources/revisions`, as a digest-checked log replay up to the optional `cursor`
- *   (the change log's high-water mark) or as the whole listing;
+ *   (the change log's high-water mark) or as the whole listing. The optional `build` identifies the
+ *   client build served by this server.
  * - `change`: one committed write's refs and revisions, optionally with record or by-id chat patches;
  *   `streaming` lists the locks of every chat a generation job's write touched, or whose locks the
  *   job's end released (then `changes` may be empty); the optional `cursor` is the newest log row
@@ -101,6 +102,7 @@ export type EventFeedFrame =
           digest?: string;
           /** Optional on older servers; the log high-water cursor sampled with the digest. */
           cursor?: number;
+          build?: string;
           handoffs?: HandoffOffer[];
           generations?: GenerationProgressEntry[];
           clients?: FeedClient[];

@@ -1,3 +1,4 @@
+import { uninstallPluginAtomic } from "./resourceClient";
 import isEqual from "lodash/isEqual";
 import {
     ABSENT,
@@ -100,6 +101,7 @@ import {
     patchRawPluginStorage,
     pluginStorageRevision,
     recordData,
+    recordValueIdentity,
     REMOVE_FIELD,
     setCharacterWriteListener,
     setRecordWriteListener,
@@ -499,6 +501,8 @@ const listRefresh = new Set<string>();
 /** List refreshes parked while the character is absent locally; a same-id re-add resumes them. */
 const parkedListRefresh = new Set<string>();
 let inFlight: Promise<boolean> | null = null;
+let pluginUninstallWrite: Promise<void> | null = null;
+const uninstallKind = (kind: string) => kind === RESOURCE_KIND.plugins || kind === RESOURCE_KIND.pluginStorage;
 /** A direct trash request serializes with the save loop; edits made meanwhile remain queued. */
 let characterTrashWrite: { characterId: string; done: Promise<void> } | null = null;
 const submittedCharacterDeletes = new WeakSet<CharacterTrashCapture>();
@@ -3259,6 +3263,7 @@ function runCycle(): Promise<boolean> {
     if (halted) {
         return Promise.resolve(false);
     }
+    if (pluginUninstallWrite) return pluginUninstallWrite.then(runCycle);
     if (characterTrashWrite) return characterTrashWrite.done.then(runCycle);
     if (inFlight) {
         return inFlight;
@@ -5545,6 +5550,7 @@ function applyRemotePatch(ref: {
     blockedLocal?: string;
     patch?: RecordPatch;
 }): boolean {
+    if (pluginUninstallWrite && uninstallKind(ref.kind)) return false;
     const patch = ref.patch;
     if (
         !patch ||
@@ -5929,6 +5935,7 @@ function applyCollectionPatch(kind: string, id: string, heldText: string, patch:
  * (`applyPluginStorageEntryPatch`); queued refresh work still compares the whole projection here.
  */
 function canApplyRemote(key: string, entry: { kind: string; id: string; blockedLocal?: string }): boolean {
+    if (pluginUninstallWrite && uninstallKind(entry.kind)) return false;
     if (characterTrashWrite?.characterId === entry.id && entry.kind === RESOURCE_KIND.characters) return false;
     if (sendingKeys.has(key) || recordQuarantine(key) || isRecordJobBlocked(key) || inDoubt.has(key)) {
         return false;
@@ -6221,6 +6228,7 @@ export function applyHydration(record: HydrationRecord): boolean {
         return false;
     }
     if (
+        (pluginUninstallWrite !== null && uninstallKind(record.kind)) ||
         (record.kind === RESOURCE_KIND.characters && characterTrashWrite?.characterId === record.id) ||
         sendingKeys.has(key) ||
         isRecordJobBlocked(key) ||
@@ -6360,6 +6368,7 @@ export function resourceSyncIdle(): boolean {
     }
     return (
         characterTrashWrite === null &&
+        pluginUninstallWrite === null &&
         timer === null &&
         inFlight === null &&
         refreshTimer === null &&
@@ -6367,6 +6376,124 @@ export function resourceSyncIdle(): boolean {
         !hasPendingWork() &&
         !hasRefreshWork()
     );
+}
+
+/** Serializes an atomic uninstall with saves and adopts its canonical records without echo writes. */
+export async function uninstallPluginWithStorage(
+    name: string,
+    options: { deleteOwnedStorage: boolean; expectedRow?: symbol },
+): Promise<boolean> {
+    const flushed = await flushResources();
+    while (inFlight || pluginUninstallWrite) {
+        if (pluginUninstallWrite) await pluginUninstallWrite;
+        else if (inFlight) await inFlight;
+    }
+    const key = collectionKey(RESOURCE_KIND.plugins);
+    const held = persisted.get(key);
+    if (!held) return false;
+    const kinds = [RESOURCE_KIND.plugins, RESOURCE_KIND.pluginStorage] as const;
+    if (
+        [...flushed.discarded, ...flushed.refused].some((target) =>
+            kinds.some((kind) => target === `${kind}/${SINGLETON_RESOURCE_ID}`),
+        )
+    ) {
+        throw new Error(language.pluginRemovalChanged);
+    }
+    const baseRevision = held.revision;
+    const verifyTarget = () => {
+        assertSaveAdmission();
+        for (const kind of kinds) {
+            const target = collectionKey(kind);
+            if (
+                inDoubt.has(target) ||
+                sendingKeys.has(target) ||
+                recordQuarantine(target) ||
+                projectRecord(kind, SINGLETON_RESOURCE_ID) !== persisted.get(target)?.text
+            ) {
+                throw new Error(language.pluginRemovalSaving);
+            }
+            const notice = remoteRecords.get(target);
+            const deferred = deferredHydrations.get(target);
+            const current = persisted.get(target)?.revision ?? null;
+            if (
+                (notice &&
+                    (notice.revision === null || !current || (compareRevision(notice.revision, current) ?? 1) > 0)) ||
+                (deferred && (!current || (compareRevision(deferred.revision, current) ?? 1) > 0))
+            ) {
+                throw new Error(language.pluginRemovalChanged);
+            }
+        }
+        if (persisted.get(key)?.revision !== baseRevision) {
+            throw new Error(language.pluginRemovalChanged);
+        }
+        const plugins = recordData(RESOURCE_KIND.plugins);
+        if (!Array.isArray(plugins)) {
+            throw new Error(language.pluginRemovalChanged);
+        }
+        const matches = plugins.filter(
+            (entry): entry is Record<string, unknown> =>
+                typeof entry === "object" && entry !== null && (entry as { name?: unknown }).name === name,
+        );
+        if (
+            matches.length !== 1 ||
+            (options.expectedRow !== undefined && recordValueIdentity(matches[0]) !== options.expectedRow)
+        ) {
+            throw new Error(language.pluginRemovalChanged);
+        }
+    };
+    verifyTarget();
+    let release!: () => void;
+    pluginUninstallWrite = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    try {
+        const answer = await uninstallPluginAtomic(
+            {
+                name,
+                baseRevision,
+                deleteOwnedStorage: options.deleteOwnedStorage,
+            },
+            { beforeDispatch: verifyTarget },
+        );
+        assertSaveAdmission();
+        for (const kind of kinds) {
+            const record = answer[kind];
+            const target = collectionKey(kind);
+            const item: RemoteItem = {
+                kind,
+                id: SINGLETON_RESOURCE_ID,
+                revision: record?.revision ?? null,
+                data: record?.data ?? null,
+            };
+            if (projectRecord(kind, SINGLETON_RESOURCE_ID) === persisted.get(target)?.text) {
+                if (!record) applyRaw(kind, undefined);
+                applyRemoteRecord(item);
+                settle(target, generation);
+                dirty.delete(target);
+            } else {
+                const abandoned = captureRecordConflict(target, undefined, !record);
+                if (!mergeConcurrentChange(item, target)) {
+                    if (abandoned) queueConflictDraft(abandoned);
+                    acceptRemote(item, true);
+                } else if (projectRecord(kind, SINGLETON_RESOURCE_ID) === persisted.get(target)?.text) {
+                    settle(target, generation);
+                    dirty.delete(target);
+                    journalSettled(target);
+                }
+            }
+        }
+        settleRemoteRecords();
+        return true;
+    } finally {
+        pluginUninstallWrite = null;
+        release();
+        schedule(0);
+        scheduleRefresh(0);
+        for (const record of [...deferredHydrations.values()]) {
+            deferredHydrations.delete(recordKey(record.kind, record.id));
+            applyHydration(record);
+        }
+    }
 }
 
 /** The delete confirmation's immutable identity, captured before opening its first dialog. */
@@ -6633,6 +6760,7 @@ export async function flushResources(
 ): Promise<{ discarded: string[]; refused: string[] }> {
     const firstDiscard = (options.scope?.resource ?? discardSequence) + 1;
     const firstChatDiscard = options.scope?.chat ?? chatDiscardSequence();
+    if (pluginUninstallWrite) await pluginUninstallWrite;
     if (characterTrashWrite) await characterTrashWrite.done;
     await tick();
     assertSaveAdmission();
@@ -6946,7 +7074,7 @@ export function startResourceSync() {
             return;
         }
         void flushJournal(true);
-        if (characterTrashWrite) return;
+        if (characterTrashWrite || pluginUninstallWrite) return;
         try {
             for (const request of unloadPendingChatWork(UNLOAD_BODY_LIMIT - unloadBytes)) {
                 sendUnload(request);

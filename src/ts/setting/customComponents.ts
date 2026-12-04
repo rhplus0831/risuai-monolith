@@ -23,6 +23,7 @@ import SettingsExportButtons from "src/lib/Setting/Pages/Advanced/SettingsExport
 import DiagnosticsPanel from "src/lib/Setting/Pages/Advanced/DiagnosticsPanel.svelte";
 import BrowserLogPanel from "src/lib/Setting/Pages/Advanced/BrowserLogPanel.svelte";
 import TrafficPanel from "src/lib/Setting/Pages/Advanced/TrafficPanel.svelte";
+import StorageHealth from "src/lib/Setting/Pages/Storage/StorageHealth.svelte";
 import StorageOverview from "src/lib/Setting/Pages/Storage/StorageOverview.svelte";
 import StorageCleanup from "src/lib/Setting/Pages/Storage/StorageCleanup.svelte";
 import StorageSnapshots from "src/lib/Setting/Pages/Storage/StorageSnapshots.svelte";
@@ -52,6 +53,7 @@ export const customComponents: Record<string, Component<any>> = {
     DiagnosticsPanel: DiagnosticsPanel,
     BrowserLogPanel,
     TrafficPanel,
+    StorageHealth,
     StorageOverview,
     StorageCleanup,
     StorageSnapshots,

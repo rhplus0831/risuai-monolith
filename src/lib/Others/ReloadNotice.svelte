@@ -1,6 +1,7 @@
 <script lang="ts">
     import { language } from "src/lang";
     import { dismissReloadNotice, reloadNotice } from "../../ts/alert";
+    import { dismissServerUpdateNotice, serverUpdateNotice } from "../../ts/network/serverUpdateNotice";
     import { recoveryDrafts } from "../../ts/storage/recoveryDrafts.svelte";
     import RecoveryDrafts from "./RecoveryDrafts.svelte";
     import Button from "../UI/GUI/Button.svelte";
@@ -11,6 +12,7 @@
      * Dismiss shows the next queued conflict reason, and clears the conflict store when none is queued;
      * the draft reminder's own dismissal lasts for this component lifetime and leaves drafts intact.
      * Review opens RecoveryDrafts and hides its reminder while open.
+     * The server update notice offers a reload and dismisses by server build.
      * The status panel sits above the alert layer and therefore above a plugin's full-screen container
      * without making the page inert or trapping focus. Its controls stop keydown, keyup and keypress
      * propagation so they cannot answer an underlying alert through src/ts/hotkey.ts; earlier capture
@@ -23,7 +25,7 @@
 
 <!-- Conflict and draft notices stay above the alert layer and therefore above a plugin's full-screen container.
      They dismiss independently without becoming modal. -->
-{#if $reloadNotice !== null || showDrafts}
+{#if $reloadNotice !== null || showDrafts || $serverUpdateNotice !== null}
     <div
         class="fixed top-2 left-1/2 -translate-x-1/2 z-1110 w-max max-w-[calc(100%-1rem)] bg-darkbg border border-darkborderc p-4 break-any rounded-md flex flex-col shadow-lg"
         data-reload-notice={$reloadNotice !== null ? "" : undefined}
@@ -49,6 +51,19 @@
                 <Button className="mt-4" onclick={() => (draftsDismissed = true)}
                     >{language.resourceNoticeDismiss}</Button
                 >
+            {/if}
+            {#if $serverUpdateNotice !== null}
+                <div class="flex flex-col not-first:mt-4" data-server-update-notice="">
+                    <span class="text-textcolor whitespace-pre-wrap">
+                        {language.serverUpdateNotice.replace("{build}", $serverUpdateNotice.serverBuild)}
+                    </span>
+                    <Button className="mt-4" onclick={() => window.location.reload()}
+                        >{language.serverUpdateReload}</Button
+                    >
+                    <Button className="mt-4" onclick={dismissServerUpdateNotice}
+                        >{language.resourceNoticeDismiss}</Button
+                    >
+                </div>
             {/if}
         </div>
     </div>

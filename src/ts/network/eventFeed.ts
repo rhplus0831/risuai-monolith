@@ -8,6 +8,7 @@ import {
 } from "./handoff";
 import { hostMode, receiveHostCommand, recoverHostCommands } from "./remoteHost";
 import { receiveRemoteCommandState, reconcileRemoteSends } from "./remoteSend";
+import { noteServerBuild } from "./serverUpdateNotice";
 import { get, readonly, writable } from "svelte/store";
 import { noteGenerationFrame, replaceGenerations, resetGenerationProgress } from "../process/generationProgress.svelte";
 import { generationClientId } from "./generationJobs";
@@ -477,6 +478,7 @@ function receive(gen: number, ws: WebSocket, frame: EventFeedFrame, connectAttem
                 epochMismatch(frame.epoch);
                 return;
             }
+            noteServerBuild(frame.build);
             recoverHostCommands(frame.epoch);
             rerollInPlace = frame.rerollInPlace === true;
             helloPending = false;

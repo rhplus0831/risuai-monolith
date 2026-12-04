@@ -35,6 +35,26 @@ export const storageSettingsItems: SettingItem[] = [
     },
     {
         type: "custom",
+        id: "storage.healthPanel",
+        labelKey: "storagePage.health.title",
+        componentId: "StorageHealth",
+        keywords: [
+            "health",
+            "integrity",
+            "scan",
+            "repair",
+            "orphan",
+            "snapshot",
+            "데이터 상태",
+            "무결성",
+            "검사",
+            "복구",
+            "고아",
+            "스냅샷",
+        ],
+    },
+    {
+        type: "custom",
         id: "storage.cleanupPanel",
         labelKey: "storagePage.cleanup.title",
         componentId: "StorageCleanup",
@@ -210,6 +230,11 @@ export const storageSettingsSections: SettingSection[] = [
         id: "storage.overview",
         labelKey: "storagePage.overview.title",
         items: itemsById(storageSettingsItems, ["adv.storagePanel"]),
+    },
+    {
+        id: "storage.health",
+        labelKey: "storagePage.health.title",
+        items: itemsById(storageSettingsItems, ["storage.healthPanel"]),
     },
     {
         id: "storage.cleanup",

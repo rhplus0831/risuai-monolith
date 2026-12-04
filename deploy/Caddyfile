@@ -1,0 +1,3 @@
+{$METATRON_DOMAIN:localhost} {
+	reverse_proxy metatron:6001
+}

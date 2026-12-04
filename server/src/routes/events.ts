@@ -47,8 +47,8 @@ const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
  * A client reconciles from its advertised map when the digest matches, otherwise from a log replay or
  * a fetched revision listing.
  * A failed `digest` logs only the error name (or the type of a non-Error throw) and omits only that
- * field; failure of any other hello snapshot closes the socket with 1011.
- * The optional change-log `cursor` is sampled in the same step, and a failed one is omitted like `digest`.
+ * field. The optional change-log `cursor` and served `build` are sampled in the same step and omitted
+ * on failure like `digest`. Failure of any other hello snapshot closes the socket with 1011.
  * Every published event goes to every socket in publication order, also one published
  * while another is being sent; a socket too far behind to take a frame (`MAX_BUFFERED_BYTES`) is
  * terminated before it is queued, and the other sockets still receive the frame. Sockets are not
@@ -67,6 +67,8 @@ export function createEventSockets(options: {
     digest?: () => string;
     /** Committed log high-water cursor, sampled synchronously with the digest. */
     cursor?: () => number;
+    /** Formatted build ID of the served client, when known. */
+    build?: () => string | null;
     /** Open handoff offers, sampled with the other hello snapshots. */
     handoffs?: () => HandoffOffer[];
     /** Content-free running job progress, sampled synchronously with the other hello snapshots. */
@@ -247,6 +249,12 @@ export function createEventSockets(options: {
                     "[Live updates] hello cursor failed:",
                     error instanceof Error ? error.name : typeof error,
                 );
+            }
+            try {
+                const build = options.build?.();
+                if (typeof build === "string" && build.length > 0) frame.build = build;
+            } catch (error) {
+                console.error("[Live updates] hello build failed:", error instanceof Error ? error.name : typeof error);
             }
             hello = JSON.stringify(frame);
         } catch (error) {

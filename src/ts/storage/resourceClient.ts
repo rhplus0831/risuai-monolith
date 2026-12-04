@@ -1,3 +1,8 @@
+import {
+    PLUGIN_UNINSTALL_PATH,
+    type PluginUninstallRequest,
+    type PluginUninstallResult,
+} from "../../../shared/pluginUninstall.ts";
 import { secretSpec, type WriteOnlyKind } from "../../../shared/llmSecrets.ts";
 import {
     isValidCharacterTrashTime,
@@ -785,5 +790,31 @@ export async function importBackup(
     } catch (error) {
         // The restore may have committed even when its successful answer cannot be read.
         throw new ResourceRequestError(0, error instanceof Error ? error.message : String(error), null, false);
+    }
+}
+
+/** Uninstalls a plugin and optionally its owned storage in one revision-fenced server transaction. */
+export async function uninstallPluginAtomic(
+    request: PluginUninstallRequest,
+    options: { beforeDispatch?: () => void } = {},
+): Promise<PluginUninstallResult> {
+    try {
+        return checkedEpoch(
+            await sendJson<PluginUninstallResult>(PLUGIN_UNINSTALL_PATH, {
+                method: "POST",
+                mutation: true,
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(request),
+                beforeDispatch: options.beforeDispatch,
+            }),
+        );
+    } catch (error) {
+        if (
+            error instanceof ResourceRequestError ||
+            error instanceof ResourceConflictError ||
+            error instanceof ResourceEpochMismatchError
+        )
+            throw error;
+        throw new ResourceRequestError(0, error instanceof Error ? error.message : String(error));
     }
 }

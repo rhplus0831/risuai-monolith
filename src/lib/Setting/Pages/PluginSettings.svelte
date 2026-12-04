@@ -25,6 +25,7 @@
     import { safeBootOff } from "src/ts/safeBoot";
     import { resetPluginPermissions, reviewPluginPermissions } from "src/ts/plugins/apiV3/runtime";
     import PluginDataSettings from "./PluginDataSettings.svelte";
+    import { uninstallPluginWithStorage } from "src/ts/storage/resourceSync.svelte";
     import { deleteOwnedPluginStorage } from "src/ts/storage/pluginStorageStore.svelte";
     import { recordValueIdentity } from "src/ts/storage/records.svelte";
     import type { RisuPlugin } from "src/ts/plugins/plugins.svelte";
@@ -412,12 +413,27 @@
                             );
                             if (index === -1) return;
                             const script = plugins[index].script;
+                            const atomic =
+                                Boolean(name) &&
+                                !name.includes("\u0000") &&
+                                plugins.filter((entry) => entry.name === name).length === 1 &&
+                                (await uninstallPluginWithStorage(name, {
+                                    deleteOwnedStorage: removal.checked,
+                                    expectedRow: target.row,
+                                }));
+                            if (!atomic) {
+                                const currentPlugins = settings.plugins ?? [];
+                                const currentIndex = currentPlugins.findIndex(
+                                    (entry) => entry.name === target.name && recordValueIdentity(entry) === target.row,
+                                );
+                                if (currentIndex === -1) return;
+                                currentPlugins.splice(currentIndex, 1);
+                                settings.plugins = currentPlugins;
+                            }
                             if (activeMainProfile.currentPluginProvider === name) {
                                 activeMainProfile.currentPluginProvider = "";
                             }
-                            plugins.splice(index, 1);
                             notePluginArgumentsChanged();
-                            settings.plugins = plugins;
                             // Capture the loaded script before reload can unload it. Removal persists even if revocation fails.
                             const revocation = resetPluginPermissions(name, script);
                             await Promise.all([
