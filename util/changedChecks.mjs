@@ -8,23 +8,23 @@
 //   - `format [--write]`: Prettier on the changed files that still exist, `--check` unless `--write`, with
 //     the same cache as `pnpm format:check`. `.prettierignore` still applies, and files Prettier cannot
 //     parse are skipped.
-//   - `types`: the whole client (`svelte-check`), server (`tsc`), and e2e (`tsc --noEmit`) programs, in
-//     parallel. A type error can surface in a file nobody touched, so a program is never narrowed to the
+//   - `types`: the whole client (`svelte-check`), server, e2e, and util (`tsc`) programs, in parallel.
+//     A type error can surface in a file nobody touched, so a program is never narrowed to the
 //     changed files: it is only skipped when every changed path is one it cannot read. The e2e program
-//     reads `e2e/`, `src/`, `shared/`, and `util/` imports, plus the root tsconfig and dependencies; it
-//     does not read the Playwright runner config. An unknown path runs all three programs. The server
-//     `tsc` keeps an incremental cache in `node_modules/.cache/tsc/`.
+//     reads `e2e/`, `src/`, `shared/`, and `util/` imports, plus the root tsconfig and dependencies.
+//     The util program reads `util/` and follows its imports into `server/` and `shared/`. Unknown paths
+//     run all four programs. The server `tsc` keeps an incremental cache in `node_modules/.cache/tsc/`.
 //     Its first line names the guides that own the changed paths (`ownersLine`, from the manifest
 //     `util/docsOwner.mjs` reads), the guides sharing a file included, then the changed paths under the owned
 //     roots (`src/`, `server/`, `shared/`, `util/`, `e2e/`, `public/`) that no rule owns. A changed path
 //     outside those roots with no rule (docs, root Markdown, the lockfile) is left out of the line.
-//   - `types --all` (`pnpm check`): all three programs, whatever changed, with no changed-path lookup and
+//   - `types --all` (`pnpm check`): all four programs, whatever changed, with no changed-path lookup and
 //     no owner line (the result cache still reads the git tree for its keys). No program is skipped.
 // Either `types` form starts its programs together: each prints one block when it ends (its name, its
 // duration, its exit code, then its whole output), so blocks never interleave and come in the order
 // the programs finish, not a fixed one. The last line is the verdict (`typeCheckVerdict`): it names
 // every program that failed, since a failed block can sit above a later passing one. The exit code
-// is 1 when any program failed. Side by side the three take as long as `svelte-check` alone.
+// is 1 when any program failed.
 // Either form replays a program's stored result instead of running it when nothing the program reads
 // has changed since a run in any worktree of the repository (`util/typeCheckCache.mjs` says what the
 // key holds); the block and the verdict say so. `--force` runs every selected program and replaces
@@ -35,9 +35,16 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { OWNED_ROOTS, ownerOf, readOwnership } from "./docsOwner.mjs";
-import { cacheDirectory, cachedRun, checkSettings, programKey, workingTreeFiles } from "./typeCheckCache.mjs";
+import {
+    cacheDirectory,
+    cachedRun,
+    checkSettings,
+    compilerInputsDigest,
+    programKey,
+    workingTreeFiles,
+} from "./typeCheckCache.mjs";
 
-/** Paths outside all three type-checked programs: docs and assets. */
+/** Paths outside the type-checked programs: docs and assets. */
 const INERT = [
     /\.md$/i,
     /^(docs|handover|\.claude|\.github|\.vscode|\.idea)\//,
@@ -47,7 +54,7 @@ const INERT = [
 ];
 
 /** Tooling and e2e sources are outside the client and server programs. */
-const E2E_ONLY = /^(util|e2e)\//;
+const APP_UNREAD = /^(util|e2e)\//;
 
 /** The e2e program imports client/shared code and tools, but no server, public assets, or build config. */
 const E2E_UNREAD = [
@@ -55,13 +62,16 @@ const E2E_UNREAD = [
     /^(index\.html|tsconfig\.node\.json|vite\.config\.ts|svelte\.config\.[cm]?[jt]s)$/,
 ];
 
+/** The util program follows headlessHostConfig.mjs imports into server and shared. */
+const UTIL_UNREAD = /^(src|e2e|public)\//;
+
 /** Paths the client program reads but the server program does not. */
 const CLIENT_ONLY = [
     /^(src|public)\//,
     /^(index\.html|tsconfig\.json|tsconfig\.node\.json|vite\.config\.ts|svelte\.config\.[cm]?[jt]s)$/,
 ];
 
-/** The three type-checked programs, by their `typeCheckTargets` key. */
+/** The type-checked programs, by their `typeCheckTargets` key. */
 const PROGRAMS = {
     // Not `svelte-check --incremental`: with svelte-check 4.7 it reported two errors the normal run
     // does not, an unused `@ts-expect-error` and a `LegacyComponentType` mismatch.
@@ -84,20 +94,22 @@ const PROGRAMS = {
         ],
     },
     e2e: { label: "tsc e2e", pkg: "typescript", bin: "tsc", args: ["-p", "e2e/tsconfig.json", "--noEmit"] },
+    util: { label: "tsc util", pkg: "typescript", bin: "tsc", args: ["-p", "util/tsconfig.json", "--noEmit"] },
 };
 
 const isInert = (file) => INERT.some((pattern) => pattern.test(file));
 
-/** Which whole programs a changed set reaches: `client` (`svelte-check`), `server` and `e2e` (`tsc`). */
+/** Which whole programs a changed set reaches: `client` (`svelte-check`), `server`, `e2e`, and `util` (`tsc`). */
 export function typeCheckTargets(files) {
     const reaching = files.filter((file) => !isInert(file));
-    const app = reaching.filter((file) => !E2E_ONLY.test(file));
+    const app = reaching.filter((file) => !APP_UNREAD.test(file));
     return {
         client: app.length > 0,
         server: app.some((file) => !CLIENT_ONLY.some((pattern) => pattern.test(file))),
         e2e:
             files.some((file) => file.startsWith("e2e/")) ||
             reaching.some((file) => !E2E_UNREAD.some((pattern) => pattern.test(file))),
+        util: reaching.some((file) => !UTIL_UNREAD.test(file)),
     };
 }
 
@@ -229,13 +241,22 @@ async function format(root, files, write) {
 
 /**
  * The result-cache key of each program for the working tree's `files` (`workingTreeFiles`) under
- * `settings` (`checkSettings`): a program's key covers only the files `typeCheckTargets` says reach it.
+ * `settings` (`checkSettings`): a program's tree inputs come from `typeCheckTargets`. A null
+ * `utilInputs` means TypeScript's inputs could not be read, so the util result is never stored or replayed.
+ * @param {string | null} [utilInputs]
  */
-export function programKeys(settings, files) {
+export function programKeys(settings, files, utilInputs) {
     return Object.fromEntries(
         Object.entries(PROGRAMS).map(([program, { pkg, bin, args }]) => [
             program,
-            programKey([pkg, bin, ...args], settings, files, (file) => typeCheckTargets([file])[program]),
+            program === "util" && utilInputs === null
+                ? null
+                : programKey(
+                      [pkg, bin, ...args],
+                      program === "util" ? { ...settings, utilInputs } : settings,
+                      files,
+                      (file) => typeCheckTargets([file])[program],
+                  ),
         ]),
     );
 }
@@ -249,13 +270,16 @@ async function types(root, tag, targets, force) {
     // What shapes a program's stored output: colors for a terminal, and `svelte-check` picks its
     // machine format when CLAUDECODE is 1. A person never gets an agent's block replayed, nor the reverse.
     const style = { terminal: Boolean(process.stdout.isTTY), agent: process.env.CLAUDECODE === "1" };
-    const readKeys = () => {
+    const readKeys = (includeUtil) => {
         const installed = checkSettings(root);
         const tree = installed && workingTreeFiles(root);
-        return tree ? programKeys({ ...installed, style }, tree.files) : null;
+        if (!tree) return null;
+        const { pkg, bin, args } = PROGRAMS.util;
+        const utilInputs = includeUtil ? compilerInputsDigest(root, binPath(root, pkg, bin), args) : undefined;
+        return programKeys({ ...installed, style }, tree.files, utilInputs);
     };
     const dir = cacheDirectory(root);
-    const keys = dir && readKeys();
+    const keys = dir && readKeys(targets.util);
     if (!keys) console.log(`[${tag}] no result cache: not a git checkout, or the installed packages cannot be read`);
     const runs = [];
     for (const [program, { label, pkg, bin, args }] of Object.entries(PROGRAMS)) {
@@ -270,7 +294,7 @@ async function types(root, tag, targets, force) {
             dir,
             key,
             force,
-            unchanged: () => readKeys()?.[program] === key,
+            unchanged: () => readKeys(program === "util")?.[program] === key,
             run: () => execute(root, pkg, bin, shown),
         });
         runs.push(
@@ -306,7 +330,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
         process.exit(2);
     }
     if (all) {
-        process.exitCode = await types(root, "check", { client: true, server: true, e2e: true }, force);
+        process.exitCode = await types(root, "check", { client: true, server: true, e2e: true, util: true }, force);
     } else {
         const base = resolveBase(root, baseIndex === -1 ? undefined : args[baseIndex + 1]);
         const files = changedFiles(root, base);

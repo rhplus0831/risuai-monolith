@@ -14,8 +14,10 @@
 import { writeFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { inspect } from "node:util";
-import type { Reporter, TestModule, TestRunEndReason, UserConsoleLog, Vitest } from "vitest/node";
+import type { Reporter, TestModule, TestRunEndReason, Vitest } from "vitest/node";
 import { RESULTS_FILE_ENV, summaryLine } from "./agentTestResults.mjs";
+
+type UserConsoleLog = Parameters<NonNullable<Reporter["onUserConsoleLog"]>>[0];
 
 // The text fields are `unknown`: an error thrown outside `expect` (node:assert, a custom error) can
 // carry a number or an object as `actual`/`expected`, and the reporter must still print the failure.

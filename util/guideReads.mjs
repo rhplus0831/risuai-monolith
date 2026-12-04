@@ -469,6 +469,7 @@ export function devReader(root, ref = "refs/heads/dev") {
 /**
  * Streams the transcripts and counts their guide reads: `{ tally, files }`. `textAt(timestamp, guide)` reads a guide
  * as it was (see `devReader`); `known(guide)` says whether a guide of that name exists now.
+ * @param {(guide: string) => boolean} [known]
  */
 export async function scanTranscripts(dirs, textAt, known = () => true) {
     const tally = emptyTally();

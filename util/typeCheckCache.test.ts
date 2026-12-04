@@ -25,24 +25,25 @@ function write(root: string, file: string, text: string) {
 const settings = { tools: ["typescript@5.9.3"], installed: "installed-1", rules: ["rules-1"] };
 const tree = [
     { path: "src/App.svelte", id: "100644 a1" },
-    { path: "server/src/main.ts", id: "100644 b1" },
-    { path: "shared/session.ts", id: "100644 c1" },
+    { path: "server/src/listenConfig.ts", id: "100644 b1" },
+    { path: "shared/events.ts", id: "100644 c1" },
     { path: "util/playwright/stack.mjs", id: "100644 d1" },
     { path: "e2e/fixtures.ts", id: "100644 e1" },
     { path: "docs/structure/app-shell.md", id: "100644 f1" },
+    { path: "util/tsconfig.json", id: "100644 g1" },
 ];
 const withFile = (file: string, id: string) => [...tree.filter((entry) => entry.path !== file), { path: file, id }];
 const changedKeys = (files: typeof tree, other = settings) => {
     const before = programKeys(settings, tree);
     const after = programKeys(other, files);
-    return (["client", "server", "e2e"] as const).filter((program) => before[program] !== after[program]);
+    return Object.keys(before).filter((program) => before[program] !== after[program]);
 };
 
 describe("programKeys", () => {
-    it("gives the three programs different keys for the same files", () => {
+    it("gives the four programs different keys for the same files", () => {
         const keys = programKeys(settings, tree);
 
-        expect(new Set(Object.values(keys)).size).toBe(3);
+        expect(new Set(Object.values(keys)).size).toBe(4);
     });
 
     it("keeps every key when a guide changes, is added, or is removed", () => {
@@ -53,10 +54,11 @@ describe("programKeys", () => {
 
     it("changes only the keys of the programs that read the changed file", () => {
         expect(changedKeys(withFile("src/App.svelte", "100644 a2"))).toEqual(["client", "e2e"]);
-        expect(changedKeys(withFile("server/src/main.ts", "100644 b2"))).toEqual(["client", "server"]);
-        expect(changedKeys(withFile("shared/session.ts", "100644 c2"))).toEqual(["client", "server", "e2e"]);
-        expect(changedKeys(withFile("util/playwright/stack.mjs", "100644 d2"))).toEqual(["e2e"]);
+        expect(changedKeys(withFile("server/src/listenConfig.ts", "100644 b2"))).toEqual(["client", "server", "util"]);
+        expect(changedKeys(withFile("shared/events.ts", "100644 c2"))).toEqual(["client", "server", "e2e", "util"]);
+        expect(changedKeys(withFile("util/playwright/stack.mjs", "100644 d2"))).toEqual(["e2e", "util"]);
         expect(changedKeys(withFile("e2e/fixtures.ts", "100644 e2"))).toEqual(["e2e"]);
+        expect(changedKeys(withFile("util/tsconfig.json", "100644 g2"))).toEqual(["e2e", "util"]);
     });
 
     it("changes a key when a file the program reads is added, removed, renamed, or hidden by .gitignore", () => {
@@ -72,7 +74,7 @@ describe("programKeys", () => {
     });
 
     it("changes every key with a tool version, the installed packages, or a rule script", () => {
-        const all = ["client", "server", "e2e"];
+        const all = ["client", "server", "e2e", "util"];
 
         expect(changedKeys(tree, { ...settings, tools: ["typescript@5.9.4"] })).toEqual(all);
         expect(changedKeys(tree, { ...settings, installed: "installed-2" })).toEqual(all);

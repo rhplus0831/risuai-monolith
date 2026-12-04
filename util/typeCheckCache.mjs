@@ -1,5 +1,5 @@
 // The result cache of the type check (`util/changedChecks.mjs` `types`, so `pnpm check` and
-// `pnpm check:changed`): one stored result per program (client, server, e2e) and per set of inputs.
+// `pnpm check:changed`): one stored result per program (client, server, e2e, util) and per set of inputs.
 //
 // A program's key is a hash over everything its result depends on:
 //   - every file of the working tree the program can read, as git blob ids. The tree is the working
@@ -11,6 +11,7 @@
 //   - the program's command line, the installed `typescript`, `svelte-check`, and `svelte` versions,
 //     and the installed dependency set (`node_modules/.pnpm/lock.yaml`, which pnpm writes on install:
 //     the tracked lockfile says what should be installed, this file what is);
+//   - for `tsc util`, the contents of every compiler-listed input, including installed declarations;
 //   - the scripts that decide all of the above (RULE_FILES), so changing a rule drops every entry;
 //   - what shapes the stored output (a terminal, an agent session), which the caller adds to the settings.
 // The tsconfig files and the tracked lockfile are files of the tree.
@@ -26,6 +27,7 @@
 // the same way. `--force`, or `CI` in the environment, runs every program and replaces its entry.
 // No key (not a git checkout, nothing installed) means no cache: the program runs.
 // Entries older than MAX_AGE_MS are deleted when a result is stored.
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -86,6 +88,27 @@ export function checkSettings(root) {
         const here = path.dirname(fileURLToPath(import.meta.url));
         const rules = RULE_FILES.map((name) => sha256(readFileSync(path.join(here, name))));
         return { tools, installed, rules };
+    } catch {
+        return null;
+    }
+}
+
+/** Hashes the paths and contents of the compiler's resolved inputs, or returns null if they cannot be read. */
+export function compilerInputsDigest(root, bin, args) {
+    try {
+        const listed = execFileSync(process.execPath, [bin, ...args, "--listFilesOnly"], {
+            cwd: root,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+        });
+        const inputs = listed
+            .trimEnd()
+            .split(/\r?\n/)
+            .map((file) => {
+                const absolute = path.resolve(root, file);
+                return [path.relative(root, absolute), sha256(readFileSync(absolute))];
+            });
+        return sha256(JSON.stringify(inputs));
     } catch {
         return null;
     }

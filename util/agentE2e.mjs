@@ -299,6 +299,12 @@ const SCRIPT = /\.[cm]?[jt]s$/;
  * can reach the browser but no spec names, the changed files that cannot, and for each changed file
  * that left specs out, the names its change touches (sorted) and the specs that import it in the page
  * without using one of them.
+ * @param {{
+ *     specs: { file: string, text: string, imports: ReadonlySet<string> }[],
+ *     changed: string[],
+ *     tracked: string[],
+ *     versions?: (file: string) => { before: string | null, after: string | null },
+ * }} options
  */
 export function selectSpecs({ specs, changed, tracked, versions }) {
     const nameCount = new Map();

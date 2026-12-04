@@ -34,12 +34,15 @@
 
 - `util/changedChecks.mjs` implements `format` and `types`. See its header and `resolveBase` for the changed set and
   `--base <ref>`, `isInert` and `typeCheckTargets` for whole-program selection, `ownersLine` for the ownership lookup,
-  and `typeCheckVerdict` for the final result after the parallel output blocks. `types --all` selects all three programs
-  without a changed-path lookup or owner line. It still uses Git for result-cache keys. Run `pnpm check --force` to run
-  all three without replay, as `util/ci/check.sh` does.
+  and `typeCheckVerdict` for the final result after the parallel output blocks.
+- `pnpm check` selects all four programs (`svelte-check`, `tsc server`, `tsc e2e`, and `tsc util`). It uses Git for
+  result-cache keys and omits the changed-path lookup and owner line. `pnpm check:changed` selects `tsc util` for
+  tooling, server, shared, dependency, and other non-inert changes outside `src/`, `e2e/`, and `public/`. Run
+  `pnpm check --force` to run all four without replay, as `util/ci/check.sh` does.
 - `util/typeCheckCache.mjs` owns result replay across worktrees, including failures. See its header and `programKey`,
   `checkSettings`, `workingTreeFiles` and `cachedRun` for key inputs, retention and bypass. The caller in
   `util/changedChecks.mjs` computes the complete input key again after a run, including git-ignored source inputs.
+  `tsc util` also hashes its `--listFilesOnly` inputs, so edits to installed declarations invalidate its result.
   [Type-check measurements](../reports/measurements/toolchain/type-check-time-2026-11-12.md).
 
 ### Documentation check
@@ -91,6 +94,10 @@
   - `e2e/tsconfig.json`: extends the root config and includes `**/*.ts` relative to `e2e/`, plus the existing client
     ambient declarations and Node, Playwright, and File System Access types. Type-only `/src/*`, `/shared/*`, and
     `/util/*` mappings resolve browser imports. `pnpm check` type-checks the specs and harness.
+  - `util/tsconfig.json`: checks `util/**/*.ts` with NodeNext resolution, `erasableSyntaxOnly`, and no emit. It resolves
+    imports from `.mjs` without checking JavaScript and uses the ES2023 library plus `es2024.promise` for Node's
+    `Promise.withResolvers`. `util/headlessHostConfig.mjs` brings in `server/src/listenConfig.ts` and `shared/events.ts`
+    with its transitive imports.
   - `tsconfig.node.json` checks the Vite config and its build-info imports with ESNext/bundler resolution; declarations
     and build metadata stay in `node_modules/.cache/tsc/`. It is outside `pnpm check`; run
     `pnpm exec tsc -p tsconfig.node.json --noEmit` directly.
@@ -358,8 +365,8 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
   (`resolveBase`) over temporary git repositories.
 - `util/typeCheckCache.test.ts` (node) uses temporary git repositories for inputs and a compiler stub for the
   changed-file CLI. The stub can change an ignored input mid-run to check cache admission. To exercise real compiler
-  output, run `pnpm check` twice and check that a type error in each of a `.svelte`, a `server/`, and an `e2e/` file is
-  reported.
+  output, run `pnpm check` twice and check that a type error in each of a `.svelte`, a `server/`, an `e2e/`, and a
+  `util/` file is reported.
 - `util/{docsBudget,docsRead,docsOwner,docsContracts,docsLedger,docsDue,guideReads}.test.ts` (node) run the
   documentation scripts through exported functions over temporary fixtures; `docsDue` uses temporary git repositories to
   check ownership, commit counts, and verification records. `docsContracts.test.ts` also checks CLI output and exit

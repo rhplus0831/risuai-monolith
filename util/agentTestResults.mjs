@@ -49,7 +49,7 @@ export function slowerLine(previous, exitCode, durationMs) {
  * The reporter's last line: `OK <n> passed, ...` or `FAIL <n> failed, ...`. `note` is appended inside
  * the parentheses.
  */
-export function summaryLine({ reason, files, unhandledErrors, seconds, note }) {
+export function summaryLine({ reason, files, unhandledErrors, seconds, note = undefined }) {
     const sum = (key) => files.reduce((total, file) => total + file[key], 0);
     const failed = sum("failed");
     const errors = sum("errors");

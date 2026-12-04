@@ -150,7 +150,10 @@ function patternList(file, node, source, defaults) {
     });
 }
 
-/** `test.include`/`test.exclude` of a Vitest config, defaults filled in. */
+/**
+ * `test.include`/`test.exclude` of a Vitest config, defaults filled in.
+ * @param {Pick<typeof configDefaults, "include" | "exclude">} [defaults]
+ */
 export function readVitestConfig(text, defaults = configDefaults, file = "vitest.config.ts") {
     const { source, object } = configObject(file, text);
     refuse(file, object, ["root"], source);

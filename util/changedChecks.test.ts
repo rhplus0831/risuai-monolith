@@ -41,37 +41,50 @@ describe("ownersLine", () => {
 
 describe("typeCheckTargets", () => {
     it("skips all programs when nothing changed", () => {
-        expect(typeCheckTargets([])).toEqual({ client: false, server: false, e2e: false });
+        expect(typeCheckTargets([])).toEqual({ client: false, server: false, e2e: false, util: false });
     });
 
     it("skips all programs for docs, static assets and Playwright runner configuration", () => {
         for (const file of ["STRUCTURE.md", "docs/structure/app-shell.md", "a.png", "playwright.config.ts"]) {
-            expect(typeCheckTargets([file])).toEqual({ client: false, server: false, e2e: false });
+            expect(typeCheckTargets([file])).toEqual({ client: false, server: false, e2e: false, util: false });
         }
     });
 
-    it.each(["e2e/fixtures.ts", "util/playwright/stack.mjs"])("selects only e2e for %s", (file) => {
-        expect(typeCheckTargets([file])).toEqual({ client: false, server: false, e2e: true });
+    it("selects only e2e for e2e sources and includes util for tooling changes", () => {
+        expect(typeCheckTargets(["e2e/fixtures.ts"])).toEqual({ client: false, server: false, e2e: true, util: false });
+        for (const file of ["util/playwright/stack.mjs", "util/tsconfig.json"]) {
+            expect(typeCheckTargets([file])).toEqual({ client: false, server: false, e2e: true, util: true });
+        }
     });
 
-    it("selects client and e2e for client sources and the inherited tsconfig", () => {
-        expect(typeCheckTargets(["src/App.svelte"])).toEqual({ client: true, server: false, e2e: true });
-        expect(typeCheckTargets(["tsconfig.json"])).toEqual({ client: true, server: false, e2e: true });
+    it("selects client and e2e for client sources and includes util for root config changes", () => {
+        expect(typeCheckTargets(["src/App.svelte"])).toEqual({ client: true, server: false, e2e: true, util: false });
+        expect(typeCheckTargets(["tsconfig.json"])).toEqual({ client: true, server: false, e2e: true, util: true });
     });
 
-    it("selects the app programs for server code and also e2e for shared code", () => {
-        expect(typeCheckTargets(["server/src/main.ts"])).toEqual({ client: true, server: true, e2e: false });
-        expect(typeCheckTargets(["shared/realmImport.ts"])).toEqual({ client: true, server: true, e2e: true });
+    it("includes util for server and shared sources", () => {
+        expect(typeCheckTargets(["server/src/listenConfig.ts"])).toEqual({
+            client: true,
+            server: true,
+            e2e: false,
+            util: true,
+        });
+        expect(typeCheckTargets(["shared/events.ts"])).toEqual({ client: true, server: true, e2e: true, util: true });
     });
 
     it("selects only the client for public assets", () => {
-        expect(typeCheckTargets(["public/style.css"])).toEqual({ client: true, server: false, e2e: false });
+        expect(typeCheckTargets(["public/style.css"])).toEqual({
+            client: true,
+            server: false,
+            e2e: false,
+            util: false,
+        });
     });
 
     it("selects all programs for dependency changes and unknown paths", () => {
-        expect(typeCheckTargets(["pnpm-lock.yaml"])).toEqual({ client: true, server: true, e2e: true });
-        expect(typeCheckTargets(["vitest.testNetwork.ts"])).toEqual({ client: true, server: true, e2e: true });
-        expect(typeCheckTargets(["somewhere/new.ts"])).toEqual({ client: true, server: true, e2e: true });
+        for (const file of ["package.json", "pnpm-lock.yaml", "vitest.testNetwork.ts", "somewhere/new.ts"]) {
+            expect(typeCheckTargets([file])).toEqual({ client: true, server: true, e2e: true, util: true });
+        }
     });
 });
 
@@ -81,11 +94,12 @@ describe("typeCheckVerdict", () => {
             { label: "svelte-check", code: 0 },
             { label: "tsc server", code: 0 },
             { label: "tsc e2e", code: 0 },
+            { label: "tsc util", code: 0 },
         ];
 
         expect(typeCheckVerdict("check", results, 35.44)).toEqual({
             code: 0,
-            line: "[check] passed: 3 of 3 programs in 35.4 s",
+            line: "[check] passed: 4 of 4 programs in 35.4 s",
         });
     });
 
@@ -94,11 +108,12 @@ describe("typeCheckVerdict", () => {
             { label: "svelte-check", code: 0 },
             { label: "tsc server", code: 2 },
             { label: "tsc e2e", code: 1 },
+            { label: "tsc util", code: 0 },
         ];
 
         expect(typeCheckVerdict("check", results, 35)).toEqual({
             code: 1,
-            line: "[check] FAILED: tsc server (exit 2), tsc e2e (exit 1); 3 of 3 programs in 35.0 s",
+            line: "[check] FAILED: tsc server (exit 2), tsc e2e (exit 1); 4 of 4 programs in 35.0 s",
         });
         expect(typeCheckVerdict("changed", [results[0], results[2]], 8).code).toBe(1);
     });
@@ -108,22 +123,23 @@ describe("typeCheckVerdict", () => {
             { label: "svelte-check", code: 0, replayed: true },
             { label: "tsc server", code: 2, replayed: true },
             { label: "tsc e2e", code: 0, replayed: false },
+            { label: "tsc util", code: 0, replayed: false },
         ];
 
         expect(typeCheckVerdict("check", [results[0], results[2]], 7.3).line).toBe(
-            "[check] passed: 2 of 3 programs in 7.3 s, 1 replayed from stored results (--force runs them)",
+            "[check] passed: 2 of 4 programs in 7.3 s, 1 replayed from stored results (--force runs them)",
         );
         expect(typeCheckVerdict("check", results, 7.3)).toEqual({
             code: 1,
             line:
-                "[check] FAILED: tsc server (exit 2); 3 of 3 programs in 7.3 s, " +
+                "[check] FAILED: tsc server (exit 2); 4 of 4 programs in 7.3 s, " +
                 "2 replayed from stored results (--force runs them)",
         });
     });
 
     it("counts only the programs that ran and passes when none had to", () => {
         expect(typeCheckVerdict("changed", [{ label: "tsc e2e", code: 0 }], 7.3).line).toBe(
-            "[changed] passed: 1 of 3 programs in 7.3 s",
+            "[changed] passed: 1 of 4 programs in 7.3 s",
         );
         expect(typeCheckVerdict("changed", [], 0)).toEqual({ code: 0, line: "[changed] no program to run" });
     });
