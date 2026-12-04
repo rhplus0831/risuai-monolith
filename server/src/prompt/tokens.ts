@@ -83,10 +83,11 @@ export function isTokenizerTextRefusal(error: unknown): error is Error {
 }
 
 type Encoded = ArrayLike<number>;
+type GoogleCount = { ids: Encoded; fallback?: true };
 
 type PendingGoogleCount = {
     controller: AbortController;
-    promise: Promise<Encoded>;
+    promise: Promise<GoogleCount>;
     callers: number;
 };
 
@@ -146,7 +147,7 @@ export function createTokenCounter(options: {
         scope: TokenCountScope,
         cacheKey: string,
         controller: AbortController,
-    ): Promise<Encoded> {
+    ): Promise<GoogleCount> {
         const timer = setTimeout(
             () => controller.abort(new Error("The Google token count timed out after 30 seconds")),
             GOOGLE_COUNT_TIMEOUT_MS,
@@ -170,13 +171,13 @@ export function createTokenCounter(options: {
                 }
                 const encoded = new Uint32Array(count);
                 googleCache.set(cacheKey, count);
-                return encoded;
+                return { ids: encoded };
             }
         } finally {
             clearTimeout(timer);
         }
         controller.signal.throwIfAborted();
-        return await tokenizers.encode("gemmaSentencePiece", text, controller.signal);
+        return { ids: await tokenizers.encode("gemmaSentencePiece", text, controller.signal), fallback: true };
     }
 
     function pumpGoogleQueue(): void {
@@ -194,7 +195,7 @@ export function createTokenCounter(options: {
         scope: TokenCountScope,
         cacheKey: string,
         controller: AbortController,
-    ): Promise<Encoded> {
+    ): Promise<GoogleCount> {
         return new Promise((resolve, reject) => {
             const onAbort = () => {
                 if (googleQueue.delete(start)) {
@@ -217,12 +218,12 @@ export function createTokenCounter(options: {
         });
     }
 
-    async function countWithGoogle(text: string, scope: TokenCountScope, signal?: AbortSignal): Promise<Encoded> {
+    async function countWithGoogle(text: string, scope: TokenCountScope, signal?: AbortSignal): Promise<GoogleCount> {
         signal?.throwIfAborted();
         const cacheKey = JSON.stringify([text, scope.model.internalID ?? null]);
         const cached = googleCache.get(cacheKey);
         if (cached !== undefined) {
-            return new Uint32Array(cached);
+            return { ids: new Uint32Array(cached) };
         }
         let pending = googleInFlight.get(cacheKey);
         if (!pending) {
@@ -253,7 +254,7 @@ export function createTokenCounter(options: {
             if (!signal) {
                 return await request.promise;
             }
-            return await new Promise<Encoded>((resolve, reject) => {
+            return await new Promise<GoogleCount>((resolve, reject) => {
                 onAbort = () => {
                     detach();
                     // The shared request lives until its last caller leaves.
@@ -327,7 +328,7 @@ export function createTokenCounter(options: {
         if (choice.kind === "googleCloud") {
             const result = await countWithGoogle(text, scope, signal);
             signal?.throwIfAborted();
-            return result;
+            return result.ids;
         }
 
         const idKey = encodeCacheKey(text, scope);
@@ -347,12 +348,21 @@ export function createTokenCounter(options: {
      * populate the scalar LRU. Fresh counts populate it and the persistent cache after the tokenizer succeeds
      * and the caller's signal is checked. With a persistent cache and `useTokenizerCaching` off, a miss uses
      * the tokenizer's count method. All other misses count the encoded ids.
+     * `onFallback` reports an uncached Google fallback to this caller (the count route marks its batch).
      */
-    async function count(text: string, scope: TokenCountScope, signal?: AbortSignal): Promise<number> {
+    async function count(
+        text: string,
+        scope: TokenCountScope,
+        signal?: AbortSignal,
+        onFallback?: () => void,
+    ): Promise<number> {
         signal?.throwIfAborted();
         const choice = tokenizerForScope(scope);
         if (choice.kind !== "family") {
-            return (await encode(text, scope, signal)).length;
+            const result = await countWithGoogle(text, scope, signal);
+            signal?.throwIfAborted();
+            if (result.fallback) onFallback?.();
+            return result.ids.length;
         }
         const key = tokenCountKey(choice.family, text);
         const digest = tokenCountCacheKey(key).toString("hex");

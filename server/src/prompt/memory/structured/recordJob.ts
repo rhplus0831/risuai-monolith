@@ -181,7 +181,7 @@ async function runWindows(
     const { scope } = setup;
     const { input, ceiling } = arg;
     const { characterId, chatId } = job.context;
-    const counter = jobChatTokenCounter(deps, scope, input.tokenPolicy.chatAdditionalTokens);
+    const counter = jobChatTokenCounter(deps, scope, input.tokenPolicy.chatAdditionalTokens, setup.nativeCtx.signal);
     const tokenizer: MemoryTokenizer = {
         tokenizeChat: async (chat) => {
             const tokens = await counter.tokenizeChat(chat);

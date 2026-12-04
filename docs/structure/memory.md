@@ -304,6 +304,7 @@ lookahead starts at stored coverage and does not defer summaries.
 
 ### Embedding credentials
 
+- A custom embedding URL appends `/embeddings` to its pathname only when needed, preserving its query and fragment.
 - Embedding provider credentials stay inside the server embedding layer and its `MemoryHost` boundary; module comments
   own redaction and cache-key rules. Never expose credentials in CBS or Lua values, notices, errors, logs, or cache
   rows.

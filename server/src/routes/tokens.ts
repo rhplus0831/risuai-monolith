@@ -48,7 +48,8 @@ async function readTokenBody(c: Context<AppEnv>): Promise<JsonBodyResult> {
  * A disconnect ends the caller's batch or playground encode with 400. It removes queued local work, stops a
  * running long worker, or drops a running ordinary worker's answer. A shared Google count (including its local
  * fallback) continues until its last caller leaves.
- * Count bodies { scope: TabTokenScope, texts } answer { counts }; encode bodies { tokenizer, text }
+ * Count bodies { scope: TabTokenScope, texts } answer { counts, fallback?: true }; a fallback batch must not be cached.
+ * Encode bodies { tokenizer, text }
  * answer { ids } using `shared/tokenizerChoice.ts` playgroundFamily for the tab's tokenizer family.
  * Requests hold no maintenance lease, so shutdown does not wait for remote Google counts.
  */
@@ -117,12 +118,17 @@ export function registerTokenRoutes(
             assertOpen();
             const tokenScope = tokenScopeFromTab(scope, googleAccessToken());
             const counts: (number | null)[] = [];
+            let fallback = false;
             for (const text of texts) {
                 if (signal.aborted) {
                     break;
                 }
                 try {
-                    counts.push(await counter.count(text, tokenScope, signal));
+                    counts.push(
+                        await counter.count(text, tokenScope, signal, () => {
+                            fallback = true;
+                        }),
+                    );
                 } catch (error) {
                     if (!isTokenizerTextRefusal(error) || shuttingDown() || signal.aborted) {
                         throw error;
@@ -131,7 +137,7 @@ export function registerTokenRoutes(
                 }
             }
             signal.throwIfAborted();
-            return c.json({ counts });
+            return c.json({ counts, ...(fallback ? { fallback: true } : {}) });
         } catch (error) {
             if (shuttingDown()) {
                 throw new MaintenanceError("The server is shutting down");

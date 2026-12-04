@@ -96,6 +96,10 @@ function cacheEndpoint(endpoint: string): string {
     }
 }
 
+function huggingFaceTTSUrl(model: string): string {
+    return `https://api-inference.huggingface.co/models/${model.trim().replace(/\/+$/, "")}`;
+}
+
 function synthesisCacheKey(character: SynthesisCharacter, text: string, voicevoxUrl: string): string | undefined {
     const key = (endpoint: string, ...parameters: unknown[]) =>
         JSON.stringify([character.ttsMode, text, cacheEndpoint(endpoint), ...parameters]);
@@ -135,10 +139,7 @@ function synthesisCacheKey(character: SynthesisCharacter, text: string, voicevox
                 character.naittsConfig.version,
             );
         case "huggingface":
-            return key(
-                `https://api-inference.huggingface.co/models/${character.hfTTS.model}`,
-                character.hfTTS.language,
-            );
+            return key(huggingFaceTTSUrl(character.hfTTS.model), character.hfTTS.language);
         case "gptsovits": {
             const cfg = character.gptSoVitsConfig;
             return key(
@@ -702,7 +703,7 @@ async function synthesize(
             }
             while (true) {
                 signal.throwIfAborted();
-                const url = `https://api-inference.huggingface.co/models/${character.hfTTS.model}`;
+                const url = huggingFaceTTSUrl(character.hfTTS.model);
                 const body = { inputs: text };
                 const headers = { "Content-Type": "application/json" };
                 const response = auxSecretSet("huggingfaceKey")

@@ -29,12 +29,14 @@ import { tokenScopeFromTab, type TokenCounter, type TokenCountScope } from "../p
 import type { ClaudeObserver } from "./claudeObserver.ts";
 import type { PluginProviderAnswer, RequestContext } from "./context.ts";
 import { messages } from "./messages.ts";
+import { requestChatDataOuter } from "./outer.ts";
 import { collectSecrets, createRedactor, redactHeaderText, type Redactor } from "./redact.ts";
 import { providerCodeOf } from "./providerCode.ts";
 import { requestChatDataMain, type requestDataResponse, requestModelLookup } from "./request.ts";
 import { type LoadedRequestDb, loadRequestDb, loadAuxiliarySecrets, RequestTargetGoneError } from "./settings.ts";
 import { createTransport, type ExchangeDetail, type FetchLogEntry, type TransportOptions } from "./transport.ts";
 import { hasNoRetry } from "./shared.ts";
+import { dedupeToolDescriptors } from "./toolSchemas.ts";
 import type { VertexTokenCache } from "./vertexToken.ts";
 
 /**
@@ -1202,7 +1204,12 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             : { error: "chatNotFound" };
     }
 
-    function start(body: LlmRequestBody, signal: AbortSignal): StartResult {
+    function start(
+        body: LlmRequestBody,
+        signal: AbortSignal,
+        /** OOC has no tab outer loop: apply retries and buffered response checks here. */
+        { outerLoop = false }: { outerLoop?: boolean } = {},
+    ): StartResult {
         if (!accepting) {
             return { ok: false, status: 503, error: "The server is shutting down" };
         }
@@ -1217,6 +1224,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             return { ok: false, status: 400, error: "The client went away" };
         }
 
+        body = { ...body, tools: dedupeToolDescriptors(body.tools) };
         const id = randomUUID();
         const controller = new AbortController();
         // These counters belong to admission, so recursive adapters and retries cannot reset them.
@@ -1596,7 +1604,14 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 },
             };
 
-            const response = await requestChatDataMain({ ...body.arg, tools: body.tools }, body.mode, ctx);
+            const arg = { ...body.arg, tools: body.tools };
+            const response = outerLoop
+                ? await requestChatDataOuter(arg, body.mode, {
+                      db: loaded.db,
+                      signal: controller.signal,
+                      attempt: (attempt) => requestChatDataMain(attempt, body.mode, ctx),
+                  })
+                : await requestChatDataMain(arg, body.mode, ctx);
             await deliver(response);
         };
 

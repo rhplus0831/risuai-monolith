@@ -183,13 +183,6 @@ const openAIModels: Record<string, string> = {
     openai3large: "text-embedding-3-large",
 };
 
-/** `appendLastPath` of `src/ts/util.ts`. */
-function appendLastPath(url: string, lastPath: string): string {
-    url = url.replace(/\/$/, "");
-    lastPath = lastPath.replace(/^\//, "");
-    return url + "/" + lastPath;
-}
-
 /** Raises the job's abort (before work is started, and before a result is used). */
 function checkAborted(env: EmbeddingEnv): void {
     if (env.signal.aborted) {
@@ -726,9 +719,10 @@ class VoyageContextProvider implements ContextualEmbeddingProvider {
 }
 
 function resolveCustomEmbeddingUrl(customEmbeddingUrl: string): string {
-    return customEmbeddingUrl.endsWith("/embeddings")
-        ? customEmbeddingUrl
-        : appendLastPath(customEmbeddingUrl, "embeddings");
+    const url = new URL(customEmbeddingUrl);
+    const path = url.pathname.replace(/\/+$/, "");
+    url.pathname = path.endsWith("/embeddings") ? path : `${path}/embeddings`;
+    return url.href;
 }
 
 /** Credential query names, matching shared/logRedaction.ts; URLSearchParams decodes names before comparison. */

@@ -128,7 +128,7 @@ async function requestTokenCounts(scope: TabTokenScope, texts: string[], signal?
     ) {
         throw new Error(`Malformed token counts (status ${status})`);
     }
-    return body.counts as (number | null)[];
+    return { counts: body.counts as (number | null)[], fallback: "fallback" in body && body.fallback === true };
 }
 
 /** Each request settles its own entries, including when another chunk fails. */
@@ -136,7 +136,7 @@ async function dispatchCounts(scope: TabTokenScope, entries: PendingCount[], sig
     if (!entries.length) return;
     try {
         signal?.throwIfAborted();
-        const counts = await requestTokenCounts(
+        const { counts, fallback } = await requestTokenCounts(
             scope,
             entries.map((entry) => entry.text),
             signal,
@@ -149,7 +149,7 @@ async function dispatchCounts(scope: TabTokenScope, entries: PendingCount[], sig
                 entry.waiters.forEach((waiter) => waiter.reject(error));
                 return;
             }
-            if (scope.useTokenizerCaching) {
+            if (scope.useTokenizerCaching && !fallback) {
                 countCache.set(entry.cacheKey, count);
             }
             entry.waiters.forEach((waiter) => waiter.resolve(count));
@@ -186,7 +186,7 @@ function flushCounts(key: string, batch: PendingBatch) {
 /**
  * Counts with the captured main model's scope. Signal-less calls in one macrotask share batches and
  * deduplicate identical texts before dispatch; a signal owns its request. Only the captured caching
- * flag controls cache reads and writes.
+ * flag controls cache reads and writes; batches marked `fallback: true` never fill the cache.
  *
  * A batch splits at 256 unique texts or 1 MiB of JSON-escaped UTF-8; an oversized text is sent alone.
  * The 1500-entry LRU is keyed by the text and the tokenizer identity (`tokenScopeKey`). A `null` count

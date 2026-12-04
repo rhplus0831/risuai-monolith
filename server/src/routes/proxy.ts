@@ -307,6 +307,7 @@ export function registerProxyRoutes(
             }
             // JSON escapes can hide a credential from a text match. Parse failures mean non-JSON;
             // traversal failures mean the inspection could not establish safety, so refuse.
+            // carries ignores stored values shorter than six characters in both raw and decoded data.
             const inspectText = (text: string) => {
                 let parsed: unknown;
                 let json = false;

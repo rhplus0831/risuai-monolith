@@ -32,7 +32,7 @@ export function dedupeToolDescriptors(descriptors: readonly ToolDescriptor[]): T
 }
 
 /**
- * The offered MCP schemas in the resolved adapter's tools value, for a token estimate. Formats
+ * The already-deduplicated MCP schemas in the resolved adapter's tools value, for a token estimate. Formats
  * that send no descriptors and empty lists have no charge. Responses' built-in search is separate.
  */
 export function serializeToolSchemas(
@@ -42,7 +42,6 @@ export function serializeToolSchemas(
     if (resolved.kind !== "resolved" || descriptors.length === 0) {
         return null;
     }
-    descriptors = dedupeToolDescriptors(descriptors);
     let format = resolved.modelInfo.format;
     // Native Bedrock returns before anthropic.ts assigns body.tools; its proxy does not.
     if (format === LLMFormat.AWSBedrockClaude && resolved.aiModel !== "reverse_proxy") {

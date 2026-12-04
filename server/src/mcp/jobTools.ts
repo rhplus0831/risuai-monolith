@@ -8,6 +8,7 @@ import type { ResourceStore } from "../data/resourceStore.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import type { JobScope } from "../jobs/jobScope.ts";
 import { collectSecrets, createRedactor } from "../llm/redact.ts";
+import { dedupeToolDescriptors } from "../llm/toolSchemas.ts";
 import type { HostContext } from "../scripts/workerPool.ts";
 import { MAX_TOOL_LIST_BYTES, MAX_TOOL_LIST_TOOLS, type McpIo, type McpRefresh } from "./client.ts";
 import { callDiceTool, DICE_TOOLS } from "./dice.ts";
@@ -326,7 +327,7 @@ export function createJobTools(deps: {
                 }
             }
         }
-        return { descriptors, routes };
+        return { descriptors: dedupeToolDescriptors(descriptors), routes };
     };
 
     const failure = (message: string): RPCToolCallContent[] => [

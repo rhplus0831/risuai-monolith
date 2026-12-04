@@ -640,7 +640,7 @@ describe("createJobTools", () => {
             services: fakeServices().services,
         });
         const set = await tools.list(ctxOf());
-        expect(set.descriptors.map((d) => d.name)).toEqual(["rollDice", "echo", "runLLM", "echo", "other"]);
+        expect(set.descriptors.map((d) => d.name)).toEqual(["rollDice", "echo", "runLLM", "other"]);
         expect(set.routes.get("rollDice")).toMatchObject({ kind: "local", identifier: "internal:dice" });
         expect(set.routes.get("runLLM")).toMatchObject({ kind: "local", identifier: "internal:aiaccess" });
         expect(set.routes.get("echo")).toMatchObject({
@@ -913,7 +913,6 @@ describe("createJobTools", () => {
         expect(set.descriptors).toEqual([
             { name: "fs_read", description: "d", inputSchema: {} },
             { name: "plugin_read", description: "d", inputSchema: {} },
-            { name: "fs_read", description: "d", inputSchema: {} },
         ]);
         expect(fake.log.callbacks).toEqual([
             { name: "mcpList", payload: { identifier: "internal:fs" }, timeoutMs: TAB_MCP_TIMEOUT_MS },

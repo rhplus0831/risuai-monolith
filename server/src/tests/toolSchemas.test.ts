@@ -44,7 +44,7 @@ it("deduplicates equivalent schemas regardless of object key order, preserving f
         db: {} as RequestDb,
         modelInfo: { ...resolveModelInfo("gpt4o"), format: LLMFormat.OpenAICompatible },
     };
-    expect(JSON.parse(serializeToolSchemas(resolved, descriptors)!)).toEqual(
+    expect(JSON.parse(serializeToolSchemas(resolved, deduped)!)).toEqual(
         expected.map((tool) => ({
             type: "function",
             function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },

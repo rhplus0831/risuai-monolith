@@ -87,14 +87,14 @@ describe("the redactor", () => {
         expect(createRedactor([]).carries("anything")).toBe(false);
     });
 
-    it("redacts percent escapes in either hex case across text, nested values, and key carries", () => {
+    it("redacts percent escapes in either hex case without refusing a short credential's carried forms", () => {
         const redactor = createRedactor(["Ab+/é"]);
         const forms = ["Ab%2B%2F%C3%A9", "Ab%2b%2f%c3%a9", "Ab%2b%2F%c3%A9"];
         for (const form of forms) {
             expect(redactor.text(`keep%2f ${form} keep%aB`)).toBe(`keep%2f ${REDACTED} keep%aB`);
             expect(redactor.apply({ outer: [{ value: form }] })).toEqual({ outer: [{ value: REDACTED }] });
-            expect(redactor.carries({ outer: [{ [form]: "public" }] })).toBe(true);
-            expect(redactor.carries({ outer: [{ value: form }] })).toBe(true);
+            expect(redactor.carries({ outer: [{ [form]: "public" }] })).toBe(false);
+            expect(redactor.carries({ outer: [{ value: form }] })).toBe(false);
         }
         expect(redactor.text("ab%2b%2f%c3%a9")).toBe("ab%2b%2f%c3%a9");
         expect(redactor.carries({ "ab%2b%2f%c3%a9": "public" })).toBe(false);
@@ -115,7 +115,7 @@ describe("the redactor", () => {
         const redactor = createRedactor(["Ab+/"]);
         redactor.add("Ab+/é");
         expect(redactor.text("Ab%2b%2f%c3%a9 Ab%2b%2f")).toBe(`${REDACTED} ${REDACTED}`);
-        expect(redactor.carries({ "Ab%2b%2f%c3%a9": "value" })).toBe(true);
+        expect(redactor.carries({ "Ab%2b%2f%c3%a9": "value" })).toBe(false);
     });
 
     it("collects every named credential's key, its colon-separated parts, and its client email, but not its name or project", () => {

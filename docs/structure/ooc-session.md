@@ -85,8 +85,10 @@ reserves and pins the chat. Trash cancels the flight, and permanent removal clea
    carries none.
 4. After assembly the route rechecks the epoch, maintenance and trash, and requires `ooc: true` with messages (500
    `previewFailed`). It copies the chat's stored `toolCalls` records for `<tool_call>` markers in the prompt into
-   `toolRecords`, then calls `LlmRequests.start` with the client's request signal. A refusal answers `requestFailed`
-   with its status.
+   `toolRecords`, then calls `LlmRequests.start` with the client's request signal and `outerLoop: true`. The shared
+   `requestChatDataOuter` retries non-`noRetry` failures within `requestRetrys` and checks buffered answers for banned
+   scripts and the Chat minimum, like the job path's `requestChatData`. A refusal answers `requestFailed` with its
+   status.
 5. The response is the request layer's SSE stream without fetch-log frames (`omitFetchLogs`), sent `no-store`. The
    prompt never leaves the server. The route stores nothing: the tab merges the answer (step 5 above).
 

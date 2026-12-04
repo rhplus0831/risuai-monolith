@@ -128,6 +128,10 @@ aux-model selector, and playground tools.
   supplied value.
 - Keep `sayTTS`'s hook and cancellation contract for both buffered playback paths. `stopTTS` has tab-wide scope across
   [concurrent chats](chat-pipeline.md#limitations).
+- Hugging Face TTS trims model-id whitespace and trailing slashes for both the request URL and synthesis cache key.
+- Auxiliary JSON inspection (`redact.ts` `carries`, used by `/proxy2`) checks only stored values at least six characters
+  long, including encoded forms, so short local passwords do not reject ordinary keys or numbers. Text/header masking
+  still redacts every nonempty credential, regardless of length.
 - `synthesisCacheKey` names every parameter of a buffered provider request that comes from the character or the
   endpoint, except credentials. A parameter left out replays cached audio after the setting changes. The key holds the
   untranslated text and no translator setting, so after a translator change VOICEVOX and non-English Hugging Face replay

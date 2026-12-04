@@ -113,8 +113,8 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   in `Flows`.
 - `server/src/llm/settings.ts` `loadRequestDb`, `RequestTargetGoneError`, `tokenScopeFor`: the request database.
 - `server/src/llm/toolSchemas.ts` `serializeToolSchemas`: a job send's MCP descriptors in its resolved adapter's tools
-  form (none for a format that sends no tools), counted for assembly's recheck. It mirrors each adapter's tools
-  assignment, so a change to that form changes both.
+  form, counted for assembly's recheck. `jobTools` and tab request admission deduplicate identical descriptors once;
+  estimation and adapters consume that list. Conflicting declarations remain, with first-match call routing.
 - `server/src/llm/requests.ts` `createLlmRequests`: admission, `runInJob`, the `strongBan` cache, and the tab SSE
   lifecycle. See `IDLE_COMMENT_MS` for the keepalive shared with the tab's SSE reader. Request history and observer
   details are in [diagnostics](diagnostics.md) and [server](self-host-server.md).
@@ -147,8 +147,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   including its character's `request` trigger. Jobs run WebLLM through `ctx.localGeneration` and plugin providers
   through a callback to their owning tab. Both dispatchers use `applyReverseProxyOverride` in
   `shared/llm/reverseProxy.ts`.
-- An OOC answer on a server format with no registered plugin hooks goes through `requestServerOoc`, which skips
-  `requestChatData` ([OOC question](ooc-session.md#ooc-question)).
+- An OOC answer on a server format with no registered plugin hooks goes through `requestServerOoc`, which skips the tab
+  loop and uses the server outer loop's retries and buffered checks ([OOC](ooc-session.md#ooc-question)).
 - A plugin's `runLLMModel` calls `requestChatDataMain` directly. It skips the outer retry and replacer loop, still
   checks the chat binding and requires `allowPlugins` for any descriptor resolving to the Plugin format.
 - A chat request uses the chat's binding or its active job callback's captured IDs. See `chatRequestRefusal` in

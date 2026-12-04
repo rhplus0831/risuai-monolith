@@ -6,6 +6,9 @@ import { redactUrlCredentials, REDACTED, SECRET_HEADERS } from "../../../shared/
 
 export { REDACTED, redactHeaderText } from "../../../shared/logRedaction.ts";
 
+/** Short stored values still get masked, but cannot reliably identify a carried credential in opaque data. */
+const MIN_CARRIED_SECRET_LENGTH = 6;
+
 /**
  * The secret-free projection of what a request sends back to the client: logs, notices, errors,
  * fail results, previews, callback payloads, and tool records. Never applied to the request sent
@@ -26,9 +29,9 @@ export { REDACTED, redactHeaderText } from "../../../shared/logRedaction.ts";
  * `server/src/llm/requests.ts` applies this projection to request data, leaving generated answers unchanged. Secret
  * forms include twice-JSON-escaped values and match longest first, ignoring percent-escape hex case.
  * Deep projection masks string-valued secret headers
- * by name and retains object keys; `carries` checks stored secret forms in both keys and values so callers can refuse
- * opaque callback/tool data rather than rewrite it. `trimPartial` removes a trailing secret prefix from bounded
- * captures after full-value redaction.
+ * by name and retains object keys; `carries` checks forms of stored values at least six characters long in keys and
+ * values so callers can refuse opaque callback/tool data rather than rewrite it. `trimPartial` removes a trailing
+ * secret prefix from bounded captures after full-value redaction.
  */
 
 /** Per-request secret matching and deep string-value projection; `add` extends all later matching immediately. */
@@ -39,8 +42,8 @@ export type Redactor = {
     apply<T>(value: T): T;
     text(value: string): string;
     /**
-     * Whether a stored credential (in any of its forms) occurs in `value`: in a string, or in an
-     * object's property name, at any depth. For content the tab must get unaltered (a callback
+     * Whether a stored credential of at least six characters (in any of its forms) occurs in `value`: in a string, or
+     * in an object's property name, at any depth. For content the tab must get unaltered (a callback
      * payload, a tool record, a body for an interceptor), which is refused rather than redacted.
      */
     carries(value: unknown): boolean;
@@ -94,21 +97,32 @@ function normalizePercentEscapes(text: string): string {
  */
 export function createRedactor(initial: string[]): Redactor {
     const forms = new Set<string>();
+    const carriedForms = new Set<string>();
     let pattern: RegExp | null = null;
+    let carriedPattern: RegExp | null = null;
 
     function add(secret: string | null | undefined) {
         if (typeof secret !== "string" || secret === "") {
             return;
         }
         const before = forms.size;
-        forms.add(secret);
-        forms.add(JSON.stringify(secret).slice(1, -1));
-        forms.add(JSON.stringify(JSON.stringify(secret)).slice(3, -3));
-        forms.add(encodeURIComponent(secret));
+        const carriedBefore = carriedForms.size;
+        for (const form of [
+            secret,
+            JSON.stringify(secret).slice(1, -1),
+            JSON.stringify(JSON.stringify(secret)).slice(3, -3),
+            encodeURIComponent(secret),
+        ]) {
+            forms.add(form);
+            if (secret.length >= MIN_CARRIED_SECRET_LENGTH) carriedForms.add(form);
+        }
         if (forms.size !== before) {
             // Longest first, so a secret containing another is replaced whole.
             const sorted = [...forms].filter((form) => form !== "").sort((a, b) => b.length - a.length);
             pattern = new RegExp(sorted.map(secretPattern).join("|"), "g");
+        }
+        if (carriedForms.size !== carriedBefore) {
+            carriedPattern = new RegExp([...carriedForms].map(secretPattern).join("|"));
         }
     }
 
@@ -117,11 +131,7 @@ export function createRedactor(initial: string[]): Redactor {
     }
 
     function contains(text: string): boolean {
-        if (!pattern) {
-            return false;
-        }
-        pattern.lastIndex = 0;
-        return pattern.test(text);
+        return carriedPattern?.test(text) ?? false;
     }
 
     function carries(value: unknown): boolean {

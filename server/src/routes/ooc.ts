@@ -172,7 +172,9 @@ export function registerOocRoutes(
                     );
                 }
             }
-            const started = requests.start({ ...body, arg: { ...arg, formated: messages } }, c.req.raw.signal);
+            const started = requests.start({ ...body, arg: { ...arg, formated: messages } }, c.req.raw.signal, {
+                outerLoop: true,
+            });
             if (!started.ok) {
                 if (started.status === 503) c.header("Retry-After", "5");
                 return c.json(

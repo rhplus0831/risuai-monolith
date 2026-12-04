@@ -898,11 +898,12 @@ export function jobChatTokenCounter(
     deps: Pick<GenerationRunnerDeps, "tokens">,
     scope: JobScope,
     chatAdditionalTokens = chatMessageOverhead(scope),
+    signal?: AbortSignal,
 ): ChatTokenCounter {
     const { db } = scope;
     const requestDb = scope.request.db;
     return new ChatTokenCounter(chatAdditionalTokens, db.aiModel.startsWith("gpt") ? "noName" : "name", {
-        count: (text) => deps.tokens.count(text, tokenScopeFor(requestDb)),
+        count: (text) => deps.tokens.count(text, tokenScopeFor(requestDb), signal),
         supportsInlayImage: () => mainModelTakesImages(requestDb),
         mainModel: () => mainModelOf(requestDb),
         requestModel: () => {
@@ -1730,7 +1731,7 @@ async function runSpeaker(arg: {
                             setup.check();
                         }
                     }),
-                tokenizer: jobChatTokenCounter(deps, scope, arg.chatAdditonalTokens),
+                tokenizer: jobChatTokenCounter(deps, scope, arg.chatAdditonalTokens, nativeCtx.signal),
                 ...(job.kind !== "preview" ? { toolSchemaTokens } : {}),
                 insertedMessages,
                 tokenScope: tokenizerIdentityKey(tokenScopeFor(requestDb)),
