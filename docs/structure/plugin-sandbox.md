@@ -194,9 +194,10 @@ instance's ambient context.
   - Writes resolve when queued. The record store copies plain values (`adoptPluginStorageValue`) and the save adapter
     [merges concurrent writes by key](resource-sync.md#record-merge). `onStorageDiscarded` reports each listener's own
     lost keys and legacy keys.
-  - `setItem` and `removeItem` on a key this instance has read or written expect that version and reject with
-    `MutationValidationError` if the key changed. `getItemWithVersion` returns the value, version and revision for an
-    explicit expectation (`readOwnedPluginStorageItem`).
+  - `setItem` and `removeItem` check only explicitly supplied expectation options; omitted options keep per-key
+    last-writer-wins behavior, even after a read or write. `getItemWithVersion` returns the value, version and revision
+    for an explicit expectation (`readOwnedPluginStorageItem`). Mismatches reject with `MutationValidationError`.
+    `clear(expectedRevision)` checks the shared storage revision only when supplied; plain `clear()` is unconditional.
   - `getDatabase` attaches the storage revision as non-enumerable `PLUGIN_STORAGE_REVISION`. `factory.ts` carries it
     outside the serialized value, on `getDatabase` results and the first argument of `setDatabase` and
     `setDatabaseLite`. Replacing a supplied reserved namespace requires it (`replacePluginCustomStorage`).
@@ -357,11 +358,10 @@ instance's ambient context.
 - `_setPluginStorage` JSON-normalizes input before validation, so supported RPC values can change shape, such as a `Map`
   becoming `{}`. `getLocalPluginStorage().setItem` validates before that round trip (`isJsonValue`). Both map a
   top-level `undefined` to `null`. Decision: upstream parity, Found Issues Decisions (owner, 2026-11-08).
-- A `pluginStorage` write to a key this instance has neither read nor written overwrites the tab's current value.
-  Different writes to the same key against an older base conflict at save and trigger `onStorageDiscarded` when the
-  local value is dropped; a host merge cannot see inside string values. Decision: owner, 2026-11-17: refusing stale
-  writes would fail a plugin that writes from memory on every save. The implicit check on a key the instance has read or
-  written contradicts it and is a [known issue](../backlog/known-issues.md#plugin-sandbox).
+- A `pluginStorage` write without explicit expectations overwrites the tab's current value, including after a read or
+  write by the instance. Different writes to the same key against an older base conflict at save and trigger
+  `onStorageDiscarded` when the local value is dropped; a host merge cannot see inside string values. Decision: owner,
+  2026-11-17: refusing stale writes would fail a plugin that writes from memory on every save.
 - With `mainDom` consent a plugin can query and change the whole document (`getRootDocument`) and receives the keys
   typed into every field that is not a password input or marked `data-plugin-secret`; `nativeFetch` lets a plugin choose
   its request headers. Decision: owner, 2026-11-10 (known-issues review): the consent is the boundary, and plugin

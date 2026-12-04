@@ -57,6 +57,45 @@ await Risuai.pluginStorage.clear(); // Remove this plugin's items and hide legac
 - Data is specific to a save file
 - Storing user preferences or plugin state
 
+### Explicit write expectations
+
+Without an expectation argument, `setItem(key, value)`, `removeItem(key)`, and `clear()` act on the tab's current
+storage. Earlier reads or writes do not add implicit checks. This keeps per-key last-writer-wins behavior for
+plugins saving state from memory across devices, subject to the background-save conflicts described below.
+
+`getItemWithVersion(key)` returns `{ value, version, revision }`. The value is a detached copy, or `null` if absent.
+The opaque `version` describes that key's value and whether it is missing, inherited from legacy storage, or owned
+by this plugin. The `revision` covers the shared storage record, including other plugins' keys and custom keys.
+
+Pass explicit expectations as the last argument of `setItem` or `removeItem`:
+
+```javascript
+const entry = await Risuai.pluginStorage.getItemWithVersion("user_preference");
+await Risuai.pluginStorage.setItem("user_preference", "light_mode", {
+  expectedVersion: entry.version,
+});
+
+const latest = await Risuai.pluginStorage.getItemWithVersion("user_preference");
+await Risuai.pluginStorage.removeItem("user_preference", { expectedValue: latest.value });
+```
+
+The optional `options` object accepts `expectedValue`, `expectedVersion`, and `expectedRevision`. Every supplied
+expectation must match the tab's current storage before the mutation is queued. `expectedValue` compares JSON
+representations; `expectedVersion` also distinguishes an absent key from stored `null` and legacy from owned values.
+`expectedRevision` checks the entire shared record, so even a change to an unrelated plugin's key can reject it.
+Omitting options, or passing `{}`, performs no expectation check.
+
+`clear(expectedRevision)` accepts a revision number directly. Use a `revision` from `getItemWithVersion` on a
+persisted key (the key can be absent). It checks the global shared record revision before clearing this plugin's
+values. Plain `clear()` does not reuse any revision from earlier reads, key enumeration, or writes. For an
+instance-local key, `getItemWithVersion` and write expectations use that instance's in-memory values and revision;
+that revision is **not** the shared revision accepted by `clear(expectedRevision)`.
+
+A mismatch rejects without changing storage: the host raises `MutationValidationError`, and the sandbox receives an
+`Error` whose message includes `Plugin storage changed since it was read`. Read again and reconcile before retrying.
+These checks use the tab's current view; they do not reserve a value on the server or guarantee that background
+saving succeeds. Use `onStorageDiscarded` for later save conflicts.
+
 ### When a write is saved
 
 `setItem`, `removeItem`, and `clear` (and the same calls of `getLocalPluginStorage()`, and the custom keys
@@ -179,12 +218,21 @@ passes the error message to the plugin in a JavaScript `Error`.
 After this check, `setDatabase` and `setDatabaseLite` apply keys independently.
 
 - A key whose value is not valid is refused with a console warning (`[Plugin] Refused ...` or `[Settings] Refused ...; the previous value was kept`) and keeps its old value. The other keys still apply. Invalid means, for example, data that is not plain JSON, a value of the wrong kind for a preset setting (a string for `temperature`), or `null` for a setting that cannot be cleared.
-- `characters`: characters you changed are updated, new ones are added at the end, and visible characters you left out are removed (not while one is generating a reply). Both setters preserve archived groups. A list containing a group record or a group's `chaId` is refused. The list order you hand back does not reorder the characters; use `characterOrder` for the sidebar order.
+- `characters`: existing characters are merged using their [read tokens](#write-tokens-and-conflicts), and new ones
+  are added at the end. Omitted characters stay unless the user enables legacy unsafe writes for the plugin; even
+  then, a character generating a reply is not removed. Both setters preserve archived groups. A list containing a
+  group record or a group's `chaId` is refused. The list order you hand back does not reorder the characters; use
+  `characterOrder` for the sidebar order.
 - `plugins`: `setDatabase` asks the user to confirm new or changed API 3.0 entries and saves the confirmed ones.
   Omitted plugins stay installed. `setDatabaseLite` ignores the key. Chat instances skip installing any entries.
 - Keys outside the allowed list are stored under `pluginCustomStorage`. Read them by requesting that key. Pass
   `undefined` for a custom key to remove it.
-- `pluginCustomStorage`: replaces the shared custom keys; a custom key you left out is removed. The `pluginStorage` and `getLocalPluginStorage()` values (the `_pluginStorage`, `_ownedPluginStorage`, and `_safeLocalPluginStorage` keys) are kept when your object leaves those keys out, so a fresh object does not erase them; a key your object has replaces the stored values with yours.
+- `pluginCustomStorage`: replaces the shared custom keys; a custom key you left out is removed. The `pluginStorage`
+  and `getLocalPluginStorage()` values (the `_pluginStorage`, `_ownedPluginStorage`, and `_safeLocalPluginStorage`
+  keys) are kept when your object leaves those keys out. Replacing a supplied reserved namespace requires the
+  current storage revision carried by the `getDatabase` result. Pass that result back to the setter; the sandbox
+  preserves its non-enumerable `__risuPluginStorageRevision`. A fresh object without it cannot replace reserved
+  namespaces, and a stale revision refuses the `pluginCustomStorage` key with a warning.
 - `characterOrder` and `selectedPersona` are applied after the other keys, whatever order they have in your object.
 - Prompt settings (`temperature`, `maxResponse`, `frequencyPenalty`, `PresensePenalty`, ...) belong to the selected prompt preset. Model roots use the selected model preset and its profiles (the `modelProfiles` records, shown in the app as connections under Model > Connections) as described below. Inside a hook both use the presets captured when the hook's run started (see Character Operations).
 
@@ -296,15 +344,61 @@ Indexed getters return `null` for missing entries. In the main instance outside 
 `getCurrentCharacterIndex()` returns `-1` if no visible character is selected, and
 `getCurrentChatIndex()` rejects if there is no visible character.
 
-`getCharacter` (`getChar`), `getCharacterFromIndex`, and `getChatFromIndex` retain the last read of up to 16 chats per loaded plugin instance. `setCharacter` (`setChar`), `setCharacterToIndex`, and `setChatToIndex` use a retained read once to save the differences. Chats match by `id` and messages by `chatId`. If the user edits message B after your read and you hand back a copy with only message A changed, the user's edit to B is kept. If you both change the same field, your value wins. Without a retained read, these setters compare your copy against the current chat, so stale fields can overwrite intervening edits.
+### Write tokens and conflicts
 
-`getDatabase` and `getChats` leave retained reads untouched. `setDatabase` and `setDatabaseLite` skip omitted or unchanged chat lists. When a list needs reconciliation, they compare your copy against the current chats, so stale fields can overwrite intervening edits.
+Character and chat snapshots from `getCharacter` (`getChar`), `getCharacterFromIndex`, `getChatFromIndex`,
+`getDatabase`, and `getChats` carry `__risuReadToken`. Keep this property when editing a snapshot. It identifies an
+immutable read retained by the host for this loaded plugin instance and survives ordinary object spreading and
+sandbox RPC. A character's token also tracks its chats' reads. A summaries read authorizes character field edits,
+not chat edits; read full chats before changing them.
+
+`setCharacter` (`setChar`), `setCharacterToIndex`, `setChatToIndex`, `setDatabase`, and `setDatabaseLite` use these
+tokens to merge changes against the corresponding reads. You can pass `{ readToken: snapshot.__risuReadToken }`
+as the setter's final `options` argument to override the payload's token. For database writes containing several
+characters, keep each character's own token instead of overriding them all with one token. Chats match by `id`
+and messages by `chatId`. If the user edits message B while you edit message A, both changes are kept. If both
+change the same field differently, the current value is kept and that field is reported as a conflict; independent
+changes can still apply.
+
+A token must be unused, belong to this API instance, and match the target, its owner, and the current data epoch.
+A clean apply consumes it; a refusal or conflict does not. Read again before another successful write. Tokens are
+retained under a shared byte budget: old reads can be evicted, and an oversized read may receive a token without a
+retained baseline. Unloading the instance revokes its tokens. Missing, consumed, evicted, foreign, or otherwise
+stale tokens cannot authorize existing-record writes. A read made during a permission prompt does not replace
+the token captured when the setter was called.
+
+By default, character field writes and `setChatToIndex` are blocked without a valid token. Existing chats without
+their own valid read are skipped, and characters omitted from a database write stay in place. Database setters
+skip omitted or unchanged chat lists. New characters and new chat ids can still be added. Each token block logs
+a warning; the first for a plugin in a session also shows a toast.
+
+Pass an `options` object, including `{}`, to request a `PluginWriteResult`: `{ applied: boolean, conflicts: string[] }`.
+`applied` reports whether changes applied, and `conflicts` lists blocked writes or conflicting fields; a partial
+write can have both `applied: true` and conflicts. A token-blocked `setChatToIndex` returns
+`{ applied: false, conflicts: ["chat <id>: a valid, unused read token is required"] }`, matching character setters'
+warning format. Without `options`, setters return `undefined`. Early refusals such as denied `dbWrite` permission
+or a read-only transform also return `undefined`, even with options.
+
+```javascript
+const chat = await Risuai.getChatFromIndex(0, 0);
+if (chat) {
+  chat.note = "Updated note";
+  const result = await Risuai.setChatToIndex(0, 0, chat, {});
+  if (result?.conflicts.length) console.warn(result.conflicts);
+}
+```
+
+The user can enable `allowLegacyUnsafeWrites` in Plugin Settings after a data-loss confirmation. Plugins cannot
+grant themselves this setting through `setDatabase`. It permits legacy fallback writes without valid reads,
+which can overwrite intervening edits, and permits removal of omitted characters. Valid reads still use conflict
+checks. The opt-in never permits a mismatched `chaId` or `chat.id`, and a deleted target identified by a token is
+not recreated. Prefer fresh reads and explicit conflict handling.
 
 When a character or database setter applies a `chats` list, it creates chats with a new or missing `id`, keeps the
 slots of chats you left out, and orders supplied active chats by your list. Plugins see active chats only
 and cannot delete chats by omitting them from the list. `chatPage` selects a chat from your list in the current tab only. While a reply is being generated, a change that touches the
 message being generated skips that whole chat (a warning is logged; changes to other chats still
-apply), and a character that is generating a reply is not removed and not replaced by a character with
-another `chaId` (its own fields still update); try again after the reply finishes. A `characters`
-list with two entries of the same `chaId` is refused as a whole, and `setCharacter`/
-`setCharacterToIndex` skip a character whose `chaId` another character already has.
+apply), and a character that is generating a reply is not removed even with the legacy opt-in
+(its own fields still update); try again after the reply finishes. A `characters` list with two entries of the
+same `chaId` is refused as a whole. `setCharacter`/`setCharacterToIndex` always require the captured character's
+`chaId`, and `setChatToIndex` always requires the captured chat's `id`.

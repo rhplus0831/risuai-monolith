@@ -607,7 +607,10 @@ describe("retained plugin chat reads", () => {
         expect(chatStore.findChat(refK)!.message[1].data).toBe("first user edit");
         chatStore.setMessageText(refK, "b", "second user edit");
         got.note = "second plugin edit";
-        await api.setChatToIndex(0, 0, got);
+        expect(await api.setChatToIndex(0, 0, got, {})).toEqual({
+            applied: false,
+            conflicts: ["chat k: a valid, unused read token is required"],
+        });
         expect(chatStore.findChat(refK)).toMatchObject({
             note: "first plugin edit",
             message: [{ data: "A" }, { data: "second user edit" }],

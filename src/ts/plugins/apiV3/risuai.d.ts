@@ -1092,25 +1092,37 @@ interface PluginStorage {
     getItem(key: string): Promise<any | null>;
 
     /**
+     * Gets a detached value (null if absent), an opaque per-key version, and the shared storage revision.
+     * Instance-local keys return their instance's local revision instead.
+     */
+    getItemWithVersion(key: string): Promise<{ value: any | null; version: string; revision: number }>;
+
+    /**
      * Sets an owned item, moving a visible legacy value under this key into this plugin's storage
      * @param key - Storage key
      * @param value - Value to store (any JSON-serializable value)
+     * @param options - Explicit expectations; every supplied expectation must match or the Promise rejects.
+     * Omitting options keeps last-writer-wins behavior, even after a previous read or write.
      * @returns Promise that resolves when the write is queued for background saving, not when it is saved (see `onStorageDiscarded`)
      */
-    setItem(key: string, value: any): Promise<void>;
+    setItem(key: string, value: any, options?: { expectedValue?: unknown; expectedVersion?: string; expectedRevision?: number }): Promise<void>;
 
     /**
      * Removes this plugin's item and any visible legacy value under this key
      * @param key - Storage key
+     * @param options - Explicit expectations; every supplied expectation must match or the Promise rejects.
+     * Omitting options removes the current value without checking previous reads or writes.
      * @returns Promise that resolves when the removal is queued for background saving, not when it is saved (see `onStorageDiscarded`)
      */
-    removeItem(key: string): Promise<void>;
+    removeItem(key: string, options?: { expectedValue?: unknown; expectedVersion?: string; expectedRevision?: number }): Promise<void>;
 
     /**
      * Clears only this plugin's items and stops reading legacy values; other plugins' data stays
+     * @param expectedRevision - Optional shared storage revision from a persisted key's getItemWithVersion.
+     * A mismatch rejects, including after another plugin's storage changes. Omit it for an unconditional clear.
      * @returns Promise that resolves when the clear is queued for background saving, not when it is saved (see `onStorageDiscarded`)
      */
-    clear(): Promise<void>;
+    clear(expectedRevision?: number): Promise<void>;
 
     /**
      * Gets a key by index

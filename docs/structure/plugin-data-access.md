@@ -80,7 +80,8 @@
   recreated. Each block warns in the console; the first per plugin name in a session shows a toast
   (`unsafeWriteNotices`).
 - With `options`, setters return `PluginWriteResult` after the consent and identity checks. A token block in
-  `setChatToIndex` returns nothing.
+  `setChatToIndex` returns `{ applied: false, conflicts: [warning] }`, matching character setters; without `options`, it
+  returns `undefined`. The warning is `chat <id>: a valid, unused read token is required`.
 
 ## State
 
@@ -113,8 +114,8 @@
   setter also refuses an archived payload. A group payload or id in a database setter refuses its `characters` key.
   `applyPluginCharacters` preserves archived groups.
 - `reconcileCharacterChats` creates active chats for new ids. Supplied active chats can exchange slots and omitted or
-  trashed chats keep theirs. A plugin can remove or replace a character through the character setters, so keep that
-  behavior distinct from handing back its chat list, which leaves omitted chats in place.
+  trashed chats keep theirs. Database setters can remove omitted characters only with the legacy unsafe-write opt-in;
+  character setters preserve the captured identity. Handing back a chat list leaves omitted chats in place.
 - `setDatabase({ plugins })` applies confirmed new or changed API 3.0 entries. Omitted plugins stay installed.
   `setDatabaseLite` drops the key. A chat instance uses `declinePluginInstalls` and can still apply the other keys.
 - `pluginPreservedChatKeys` keeps existing chat binding fields and `memos` through diffs and whole-chat replacement, and

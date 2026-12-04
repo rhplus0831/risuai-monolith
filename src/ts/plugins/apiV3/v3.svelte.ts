@@ -3176,19 +3176,6 @@ export const makeRisuaiAPIV3 = (
         )
             throw new MutationValidationError(key, "Plugin storage changed since it was read");
     };
-    const storageReads = new Map<string, string>();
-    let storageReadRevision: number | undefined;
-    const readStorage = (key: string) => {
-        const entry = readOwnedPluginStorageItem(identity.name, key);
-        storageReads.set(key, entry.version);
-        storageReadRevision = entry.revision;
-        return entry;
-    };
-    const storageExpectation = (
-        key: string,
-        options?: PluginStorageExpectation,
-    ): PluginStorageExpectation | undefined =>
-        options ?? (storageReads.has(key) ? { expectedVersion: storageReads.get(key)! } : undefined);
     let hintedFullDatabase = false;
     // Check synchronously at host entry, before validation, permission prompts or chat loading.
     // Refusal must not throw: a failed transform would show raw text and schedule recovery retries.
@@ -3973,8 +3960,8 @@ export const makeRisuaiAPIV3 = (
                 if (unloading || safety.epoch !== getResourceEpoch()) return;
                 const read = currentPluginRead(safety, baseline, "chat", chaId, chatId);
                 if (!read && !legacyUnsafeWrites()) {
-                    blockedUnsafeWrite(`chat ${chatId}: a valid, unused read token is required`);
-                    return;
+                    safety.blocked(`chat ${chatId}: a valid, unused read token is required`);
+                    return options ? safety.result : undefined;
                 }
                 try {
                     const result = applyChatResult(
@@ -4436,17 +4423,20 @@ export const makeRisuaiAPIV3 = (
         },
         // The mutation boundary scopes v3 storage to the loaded plugin's identity. A listed
         // instance-local key never reaches it: its value lives in this instance's memory.
+        // Only explicit expectations guard writes; callers saving from memory keep per-key LWW.
         _getPluginStorage: async (key: string) => {
             const name = String(key);
             if (instanceLocalKeys?.has(name)) {
                 const text = instanceLocalValues.get(name);
                 return text === undefined ? null : JSON.parse(text);
             }
-            return readStorage(name).value;
+            return readOwnedPluginStorageItem(identity.name, name).value;
         },
         _getPluginStorageEntry: async (key: string) => {
             const name = String(key);
-            return instanceLocalKeys?.has(name) ? localStorageEntry(name) : readStorage(name);
+            return instanceLocalKeys?.has(name)
+                ? localStorageEntry(name)
+                : readOwnedPluginStorageItem(identity.name, name);
         },
         _setPluginStorage: async (key: string, value: any, options?: PluginStorageExpectation) => {
             //JSON round trip rejects values the save file cannot hold, e.g. BigInt; the store rejects a removed plugin
@@ -4461,13 +4451,7 @@ export const makeRisuaiAPIV3 = (
                 instanceStorageRevision++;
                 return;
             }
-            setOwnedPluginStorageItem(
-                identity.name,
-                name,
-                json === undefined ? null : JSON.parse(json),
-                storageExpectation(name, options),
-            );
-            readStorage(name);
+            setOwnedPluginStorageItem(identity.name, name, json === undefined ? null : JSON.parse(json), options);
         },
         _removePluginStorage: async (key: string, options?: PluginStorageExpectation) => {
             const name = String(key);
@@ -4477,28 +4461,22 @@ export const makeRisuaiAPIV3 = (
                 instanceStorageRevision++;
                 return;
             }
-            removeOwnedPluginStorageItem(identity.name, name, storageExpectation(name, options));
-            readStorage(name);
+            removeOwnedPluginStorageItem(identity.name, name, options);
         },
         _clearPluginStorage: async (expectedRevision?: number) => {
-            clearOwnedPluginStorage(identity.name, expectedRevision ?? storageReadRevision);
+            clearOwnedPluginStorage(identity.name, expectedRevision);
             instanceLocalValues.clear();
             instanceStorageRevision++;
-            storageReads.clear();
-            storageReadRevision = pluginStorageRevision();
         },
         _keyPluginStorage: async (index: number) => {
-            storageReadRevision = pluginStorageRevision();
             if (instanceLocalKeys) return instanceVisibleKeys(instanceLocalKeys)[index] ?? null;
             return ownedPluginStorageKeyAt(identity.name, index);
         },
         _keysPluginStorage: async () => {
-            storageReadRevision = pluginStorageRevision();
             if (instanceLocalKeys) return instanceVisibleKeys(instanceLocalKeys);
             return ownedPluginStorageKeys(identity.name);
         },
         _lengthPluginStorage: async () => {
-            storageReadRevision = pluginStorageRevision();
             if (instanceLocalKeys) return instanceVisibleKeys(instanceLocalKeys).length;
             return ownedPluginStorageKeyCount(identity.name);
         },
