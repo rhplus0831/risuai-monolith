@@ -71,8 +71,8 @@ export type MemoryTaskHostDeps = {
  *
  * - `scope`: the task's fresh `loadJobScope` at its start. The caller loads it with the input's
  *   effective preset and model preset ids, the admitted persona, `presetChain` semantics only when
- *   `input.effective.fromChain`, and `speakerChaId: input.speakerId` (so the request projection names
- *   a group speaker as the job's runner does); it checks the admission binding itself. The host never
+ *   `input.effective.fromChain`, and `speakerChaId: input.speakerId` for the request projection.
+ *   It checks the admission binding itself. The host never
  *   changes the scope. `host.db` is the scope's `db` with `maxResponse` from `input.maxResponse`, the
  *   response budget the job's captured `currentTokens` includes (the task keeps it reserved).
  * - Counting: the tokenizer is the runner's `ChatTokenCounter` rebuilt from `input.tokenPolicy`

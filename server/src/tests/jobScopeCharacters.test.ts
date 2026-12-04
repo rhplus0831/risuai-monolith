@@ -12,7 +12,7 @@ import { jobMemoryBlockingReason } from "../prompt/runner.ts";
 import { loadJobScope, refreshChat, resolveScopeMemoryModel } from "../jobs/jobScope.ts";
 
 // `loadJobScope` (`server/src/jobs/jobScope.ts`) reads the chat's characters, not every one: the
-// owner, a group's members, the speaker the job names, every message's speaker, and a caller's
+// owner, the speaker the job names, every message's speaker, and a caller's
 // extras; `refreshChat` reads the speakers a chat gained since. Invalid and missing ids are skipped.
 
 function harness() {
@@ -93,12 +93,12 @@ afterEach(() => {
 const ids = (scope: ReturnType<typeof loadJobScope>) => scope.db.characters.map((entry) => entry.chaId).sort();
 
 describe("the characters of a job's scope", () => {
-    it("reads the owner, the members, the named speaker, the chat's speakers, and the extras, and no other", () => {
+    it("reads the archived owner, the named speaker, the chat's speakers, and the extras", () => {
         const h = (current = harness());
         const readKinds = vi.spyOn(h.store, "readKinds");
         const scope = loadJobScope(h.store, h.kinds, h.context, { characters: () => ["extra", "not an id!"] });
 
-        expect(ids(scope)).toEqual(["earlier", "extra", "g", "member", "named"]);
+        expect(ids(scope)).toEqual(["earlier", "extra", "g", "named"]);
         for (const [kindList] of readKinds.mock.calls) {
             expect(kindList.map((kind) => kind.name)).not.toContain("characters");
         }
@@ -107,7 +107,6 @@ describe("the characters of a job's scope", () => {
             "characters/earlier",
             "characters/extra",
             "characters/g",
-            "characters/member",
             "characters/named",
         ]);
     });
@@ -137,7 +136,7 @@ describe("the characters of a job's scope", () => {
             ],
         });
         expect(refreshChat(h.store, scope)).toBe(true);
-        expect(ids(scope)).toEqual(["earlier", "g", "late", "member", "named"]);
+        expect(ids(scope)).toEqual(["earlier", "g", "late", "named"]);
         expect(scope.db.characters.find((entry) => entry.chaId === "late")).toMatchObject({ name: "LATE", chats: [] });
     });
 });

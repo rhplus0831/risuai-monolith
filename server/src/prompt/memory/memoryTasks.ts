@@ -907,7 +907,7 @@ export function createMemoryTasks(deps: {
     });
 
     /** The chat as stored now with its owner's stored greeting (a window's source validation). */
-    const readCurrent = (input: MemoryTaskInput, ownerIsGroup: boolean): HypaV3CurrentSource | null => {
+    const readCurrent = (input: MemoryTaskInput): HypaV3CurrentSource | null => {
         const { chaId, chatId } = input.chatRef;
         const read = store.readRefs([{ kind: charactersKind, id: chaId }], {
             chats: [{ characterId: chaId, id: chatId }],
@@ -916,15 +916,11 @@ export function createMemoryTasks(deps: {
         if (!chat) {
             return null;
         }
-        let greeting: string | undefined;
-        if (!ownerIsGroup) {
-            const stored = read.items[0]?.data as character | groupChat | null | undefined;
-            if (!stored || stored.type === "group") {
-                return null;
-            }
-            greeting = greetingText(stored, chat.fmIndex);
+        const stored = read.items[0]?.data as character | groupChat | null | undefined;
+        if (!stored || stored.type === "group") {
+            return null;
         }
-        return { messages: chat.message, fmIndex: chat.fmIndex, greeting };
+        return { messages: chat.message, fmIndex: chat.fmIndex, greeting: greetingText(stored, chat.fmIndex) };
     };
 
     /** One summary save (synchronous): a `meta` write on the admitted revision, merged onto the stored value. */
@@ -1056,8 +1052,6 @@ export function createMemoryTasks(deps: {
         task.total = plan.llmCalls;
         publishRunning(task);
 
-        const ownerIsGroup =
-            scope.db.characters.find((entry) => entry?.chaId === input.chatRef.chaId)?.type === "group";
         // A mode mismatch stops admission and saves, but leaves active experimental requests to
         // return through the executor's drain. Only then may endRunning abort the task's signal.
         let modeChanged = false;
@@ -1070,7 +1064,7 @@ export function createMemoryTasks(deps: {
                 publishRunning(task);
             },
             checkpoint: checkpointOf(task, input, shouldStop),
-            validate: createHypaV3SourceValidator(input.sources, () => readCurrent(input, ownerIsGroup)),
+            validate: createHypaV3SourceValidator(input.sources, () => readCurrent(input)),
         });
         live(task);
         if (shouldStop()) {

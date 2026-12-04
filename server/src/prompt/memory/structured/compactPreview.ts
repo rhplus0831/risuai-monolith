@@ -47,7 +47,7 @@ export async function runMemoryCompactPreview(job: RunningJob, deps: GenerationR
         job,
         scope,
         sourceGeneration: scope.chatSourceGeneration!,
-        speakerId: owner?.type === "group" ? null : characterId,
+        speakerId: characterId,
         fromChain: false,
         chatAdditionalTokens: 0,
     });

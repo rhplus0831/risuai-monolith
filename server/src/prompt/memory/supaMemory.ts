@@ -1,4 +1,4 @@
-import type { Chat, character, groupChat } from "../../../../shared/database.ts";
+import type { Chat, character } from "../../../../shared/database.ts";
 import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { stringlizeChat } from "../../llm/stringlize.ts";
 import { HypaProcesser } from "../embeddings.ts";
@@ -38,7 +38,7 @@ export async function supaMemory(
     currentTokens: number,
     maxContextTokens: number,
     room: Chat,
-    char: character | groupChat,
+    char: Pick<character, "name">,
     tokenizer: MemoryTokenizer,
     arg: { asHyper?: boolean } = {},
 ): Promise<SupaResult> {
@@ -371,7 +371,7 @@ export async function supaMemory(
                 if (chunkSize + tokens > maxChunkSize) {
                     if (stringlizedChat === "") {
                         if (cont.role !== "function" && cont.role !== "system") {
-                            stringlizedChat += `${cont.role === "assistant" ? (char.type === "group" ? "" : char.name) : host.userName()}: ${cont.content}\n\n`;
+                            stringlizedChat += `${cont.role === "assistant" ? char.name : host.userName()}: ${cont.content}\n\n`;
                             spiceLen += 1;
                             currentTokens -= tokens;
                             chunkSize += tokens;
@@ -380,7 +380,7 @@ export async function supaMemory(
                     lastId = cont.memo as string;
                     break;
                 }
-                stringlizedChat += `${cont.role === "assistant" ? (char.type === "group" ? "" : char.name) : host.userName()}: ${cont.content}\n\n`;
+                stringlizedChat += `${cont.role === "assistant" ? char.name : host.userName()}: ${cont.content}\n\n`;
                 spiceLen += 1;
                 currentTokens -= tokens;
                 chunkSize += tokens;

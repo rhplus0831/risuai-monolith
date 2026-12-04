@@ -428,7 +428,7 @@ export async function runMemoryRecord(
             job,
             scope,
             sourceGeneration: scope.chatSourceGeneration!,
-            speakerId: owner?.type === "group" ? null : characterId,
+            speakerId: characterId,
             fromChain: false,
             chatAdditionalTokens: 0,
         }),

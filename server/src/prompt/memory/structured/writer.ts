@@ -76,7 +76,6 @@ import {
     storedText,
     updateHeldCandidates,
     type Warning,
-    windowSpeaker,
     withoutFrozenTargets,
 } from "./pages.ts";
 import {
@@ -296,8 +295,6 @@ type Recording = {
     /** What bounding the answer cut. */
     warnings: readonly Warning[];
     seeds: readonly AliasSeed[];
-    /** The group member who spoke the window. */
-    speaker: { name: string; nickname?: string } | undefined;
     /** The threads the draft moves. */
     named: ReadonlySet<string>;
     /** A new page's id by its name key, the same on every attempt, because the patches name it. */
@@ -414,17 +411,9 @@ function parsedInput(text: string): OpenAIChat[] | null {
     }
 }
 
-/** A message's speaker label: the persona, the group member who said it when known, else the chat's owner. */
+/** A message's speaker label: the persona or the chat's character. */
 function speakerLabels(arg: WriterArg, ownerName: string) {
-    return (message: Message): string => {
-        if (message.role === "user") {
-            return arg.host.userName();
-        }
-        const member = message.saying
-            ? arg.scope.db.characters.find((entry) => entry?.chaId === message.saying)
-            : undefined;
-        return member?.name || ownerName;
-    };
+    return (message: Message): string => (message.role === "user" ? arg.host.userName() : ownerName);
 }
 
 /** Every page `contents` lists, whole: the store has no bulk read. */
@@ -974,31 +963,12 @@ function admissionState(
     };
 }
 
-/** The alias seeds of the chat: the lore of its owner, of the chat, and of its modules, and a group's members. */
+/** The alias seeds of the chat: the lore of its owner, of the chat, and of its modules. */
 export function chatSeeds(scope: JobScope, characterId: string): AliasSeed[] {
     const { characters } = scope.db;
     const owner = characters.find((entry) => entry?.chaId === characterId);
-    const members =
-        owner?.type === "group"
-            ? owner.characters.flatMap((id) => characters.find((entry) => entry?.chaId === id) ?? [])
-            : [];
     const lore = [owner?.globalLore, scopeChat(scope)?.localLore, jobModuleLorebooks(scope)];
-    return aliasSeeds(
-        lore.flatMap((list) => (Array.isArray(list) ? list : [])),
-        members,
-    );
-}
-
-/** The group member who spoke every reply of the window; none in a solo chat. */
-function groupSpeaker({ scope, input, window }: WriterArg): Recording["speaker"] {
-    const { characters } = scope.db;
-    if (characters.find((entry) => entry?.chaId === input.chatRef.chaId)?.type !== "group") {
-        return undefined;
-    }
-    const speaker = windowSpeaker(window.messages);
-    const member = speaker === undefined ? undefined : characters.find((entry) => entry?.chaId === speaker);
-    const name = storedText(member?.name);
-    return name.trim() === "" ? undefined : { name, nickname: storedText(member?.nickname) };
+    return aliasSeeds(lore.flatMap((list) => (Array.isArray(list) ? list : [])));
 }
 
 /**
@@ -1015,7 +985,7 @@ function admitRecording(
     contents: MemoryContents,
     pages: readonly MemoryPage[],
 ): { plan: PagePlan; admission: Admission } {
-    const { analysis, warnings, seeds, speaker, named, newPageId } = recording;
+    const { analysis, warnings, seeds, named, newPageId } = recording;
     const state = admissionState(store, arg, contents, named);
     const frozen = new Set(arg.historical?.frozenPages);
     const settings = writerSettings(arg.host);
@@ -1025,7 +995,6 @@ function admitRecording(
                 pages,
                 candidates: analysis.pageCandidates,
                 seeds,
-                speaker,
                 repeated,
                 newPageId,
                 createConfidence: settings.createConfidence,
@@ -1044,7 +1013,6 @@ function admitRecording(
             ...state,
             created: plan.names,
             scene: analysis.scene,
-            speakerId: plan.speakerId,
             messages: scopeChat(arg.scope)?.message ?? [],
             currentGreeting:
                 writerGreeting(
@@ -1378,7 +1346,6 @@ export function createStructuredWriter(
             analysis,
             warnings,
             seeds: chatSeeds(arg.scope, chaId),
-            speaker: groupSpeaker(arg),
             named: new Set([
                 ...analysis.event.openThreads.close,
                 ...analysis.event.openThreads.transitions.map(({ threadId }) => threadId),

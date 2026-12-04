@@ -36,7 +36,7 @@ import type { EditStamp } from "./edits.ts";
  *
  * - Names: a name key is a name trimmed and lower-cased. A title and an alias match by whole key against
  *   a create, and at script-aware boundaries in a window's messages for the cast.
- * - Seeds: lore entries and group members tie names together, but only code reads them and they never
+ * - Seeds: aliases tie names together, but only code reads them and they never
  *   stand in for a model's confidence. A lore entry matches on its name alone: an entry named "Rivals"
  *   and keyed `Alice,Bob` says nothing about Alice and Bob being one subject.
  * - Aliases on an existing page are the user's: a create that matches a page adds none to it.
@@ -69,7 +69,7 @@ export type Warning = MemoryReceipt["warnings"][number];
 /** One section change's hashes and history id on the writer receipt. */
 export type ReceiptSection = MemoryReceipt["pages"][number]["sections"][number];
 
-/** Names lore or a group ties to one subject. */
+/** Names tied to one subject. */
 export type AliasSeed = {
     /** The name keys that find the seed. */
     names: string[];
@@ -94,8 +94,6 @@ export type PagePlan = {
     warnings?: Warning[];
     /** A page id by the name key of a create or a new page, for references that name it by title. */
     names: ReadonlyMap<string, string>;
-    /** The character page of the group member who spoke the window. */
-    speakerId?: string;
 };
 
 /** How a commit highlights the changes it writes. */
@@ -245,12 +243,12 @@ function namedBy(page: MemoryPage, names: ReadonlySet<string>): boolean {
 }
 
 /**
- * The alias seeds of a chat's lore and a group's members, both stored data of any shape: an entry that is
+ * The alias seeds of lore and named records, both stored data of any shape: an entry that is
  * no object, as a legacy array-shaped one is, gives no seed. A lore entry matches on its `comment`
  * alone and gives its comma-split keys as aliases; a regex or folder entry gives nothing, its keys
- * being no names. A member's `name` and `nickname` are one seed each way.
+ * being no names. A record's `name` and `nickname` are one seed each way.
  */
-export function aliasSeeds(lore: readonly unknown[], members: readonly unknown[]): AliasSeed[] {
+export function aliasSeeds(lore: readonly unknown[], namedRecords: readonly unknown[] = []): AliasSeed[] {
     const seeds: AliasSeed[] = [];
     for (const { comment, key, useRegex, mode } of lore.filter(isPlainObject)) {
         const name = nameKey(storedText(comment));
@@ -258,7 +256,7 @@ export function aliasSeeds(lore: readonly unknown[], members: readonly unknown[]
             seeds.push({ names: [name], aliases: storedText(key).split(",") });
         }
     }
-    for (const { name, nickname } of members.filter(isPlainObject)) {
+    for (const { name, nickname } of namedRecords.filter(isPlainObject)) {
         const names = [storedText(name), storedText(nickname)].filter((text) => nameKey(text) !== "");
         if (names.length === 2) {
             seeds.push({ names: names.map(nameKey), aliases: names });
@@ -368,8 +366,6 @@ export function newScenePage(id: string): MemoryPage {
  *   unmatched create is refused `lowConfidence` for the receipt and the holdbox. Strong creates go first.
  * - A new page starts `contextMode: "auto"` with no sections. Its identity and references survive even
  *   when `server/src/prompt/memory/structured/patches.ts` gives it no text.
- * - `speaker` gets a character page: an existing one by name, else one code makes. That name is exact,
- *   so no threshold applies, and alone it makes no target.
  * - `repeated`: a repeat makes nothing, so every candidate is refused `repeatedEvent`, though a name that
  *   finds an existing page still reads as that page.
  */
@@ -380,8 +376,6 @@ export function planPages(arg: {
     heldCandidates?: readonly MemoryHeldCandidate[];
     heldAutoPromote?: number;
     seeds: readonly AliasSeed[];
-    /** The group member who spoke the window. */
-    speaker?: { name: string; nickname?: string };
     repeated: boolean;
     newPageId(key: string): string;
 }): PagePlan {
@@ -389,7 +383,6 @@ export function planPages(arg: {
         pages,
         candidates,
         seeds,
-        speaker,
         newPageId,
         createConfidence = LIMITS.createConfidence,
         heldCandidates = [],
@@ -431,12 +424,6 @@ export function planPages(arg: {
         return page;
     };
 
-    let speakerId: string | undefined;
-    if (speaker) {
-        const name = clampText(speaker.name.trim(), LIMITS.labelChars);
-        const aliases = speaker.nickname ? [speaker.nickname] : [];
-        speakerId = (find("character", name) ?? make("character", name, aliases)).id;
-    }
     for (const { create, confidence } of candidates) {
         if (create && create.type !== "scene" && confidence >= createConfidence && !find(create.type, create.title)) {
             make(create.type, create.title, create.aliases);
@@ -489,7 +476,6 @@ export function planPages(arg: {
         refused,
         ...(warnings.length > 0 ? { warnings } : {}),
         names,
-        ...(speakerId !== undefined ? { speakerId } : {}),
     };
 }
 
@@ -593,12 +579,6 @@ export function withoutFrozenTargets(
         plan: { ...plan, targets: plan.targets.filter(({ page }) => !frozen.has(page.id)) },
         warnings: dropped.map(({ page }) => ({ kind: "frozenPage", pageId: page.id, detail: page.title })),
     };
-}
-
-/** The member who spoke every reply of `messages`, when exactly one did. */
-export function windowSpeaker(messages: readonly Pick<Message, "role" | "saying">[]): string | undefined {
-    const speakers = new Set(messages.flatMap(({ role, saying }) => (role === "char" && saying ? [saying] : [])));
-    return speakers.size === 1 ? [...speakers][0] : undefined;
 }
 
 /** The text embedded for a section: retrieval must embed exactly this, or the vector warmed here goes unused. */

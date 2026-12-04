@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Chat, character, groupChat, Message } from "../../../../shared/database.ts";
+import type { Chat, character, Message } from "../../../../shared/database.ts";
 import { eligibleHistory } from "../../../../shared/eligibleHistory.ts";
 import { replaceInlayTokens } from "../../../../shared/inlayTokens.ts";
 import { type HypaV3Budget, resolveHypaV3Budget, selectedHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
@@ -365,7 +365,7 @@ export async function hypaMemoryV3(
     currentTokens: number,
     maxContextTokens: number,
     room: Chat,
-    char: character | groupChat,
+    _char: Pick<character, "name">,
     tokenizer: MemoryTokenizer,
 ): Promise<HypaV3Result> {
     // A missing preset is thrown without the algorithm's prefix.
@@ -2412,7 +2412,7 @@ export type HypaV3EntrySource =
 export interface HypaV3CurrentSource {
     readonly messages: readonly Pick<Message, "chatId" | "data" | "disabled">[];
     readonly fmIndex: Chat["fmIndex"];
-    /** The stored text of the greeting `fmIndex` selects; `undefined` without one (a group). */
+    /** The stored text of the greeting `fmIndex` selects. */
     readonly greeting: string | undefined;
 }
 

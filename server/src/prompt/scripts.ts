@@ -4,6 +4,7 @@ import type { CbsConditions } from "../../../shared/cbs/types.ts";
 import type { character, customscript, groupChat } from "../../../shared/database.ts";
 import { greetingText } from "../../../shared/greetings.ts";
 import type { CallbackResult, SkippedHook } from "../../../shared/jobs.ts";
+import type { triggerscript } from "../../../shared/triggers.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import {
     createScriptCache,
@@ -49,7 +50,7 @@ export type ScriptProcessor = {
      * `{ data, emoChanged }`.
      */
     process(
-        char: character | groupChat,
+        char: character,
         data: string,
         mode: ServerScriptMode,
         chatID?: number,
@@ -127,22 +128,19 @@ function sharedScriptKey(data: string, chatID: number, scripts: customscript[], 
 
 /**
  * `runLuaEditTrigger(char, mode, content, meta)` on a run's setup: the Lua edit hook `mode`
- * (`editInput`, `editOutput`, `editRequest`, `editDisplay`) on every Lua trigger of the character,
- * or of the modules only for a group, without low-level access. A load failure returns the content
+ * (`editInput`, `editOutput`, `editRequest`, `editDisplay`) on the character's and modules' Lua triggers,
+ * without low-level access. A load failure returns the content
  * as it came in (the client's catch); a failure inside a handler is logged and the next trigger runs;
  * a spent budget or a pool failure is the run's (`GenerationRunnerError`).
  */
 export async function runLuaEdit<T>(
     setup: RunSetup,
-    char: character | groupChat,
+    characterTriggers: readonly triggerscript[] | undefined,
     mode: string,
     content: T,
     meta?: object,
 ): Promise<T> {
-    const triggers =
-        char.type === "group"
-            ? moduleTriggers(setup.scope)
-            : (char.triggerscript ?? []).concat(moduleTriggers(setup.scope));
+    const triggers = [...(characterTriggers ?? []), ...moduleTriggers(setup.scope)];
     let data = content;
     for (const trigger of triggers) {
         const effect = trigger?.effect?.[0];
@@ -440,7 +438,7 @@ export function createScriptProcessor(deps: {
     };
 
     return {
-        editRequest: (char, formated) => runLuaEdit(setup, char, "editRequest", formated),
+        editRequest: (char, formated) => runLuaEdit(setup, char.triggerscript, "editRequest", formated),
         // A failure anywhere in it (Lua, a plugin hook or its callback, the regex scripts and their
         // host) is a script's, unless a write or a request inside named its own stage.
         process: (char, input, mode, chatID = -1, cbsConditions = {}, target) =>
@@ -448,7 +446,7 @@ export function createScriptProcessor(deps: {
     };
 
     async function processScripts(
-        char: character | groupChat,
+        char: character,
         input: string,
         mode: ServerScriptMode,
         chatID: number,
@@ -466,7 +464,7 @@ export function createScriptProcessor(deps: {
         const capturedTarget = target ? { messageId: injectMessageId! } : undefined;
         const luaMode = luaModeOf[mode];
         if (luaMode) {
-            data = await runLuaEdit(setup, char, luaMode, data, { index: chatID });
+            data = await runLuaEdit(setup, char.triggerscript, luaMode, data, { index: chatID });
         }
         data = await pluginHook(mode, data);
 

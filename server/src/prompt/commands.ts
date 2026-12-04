@@ -126,8 +126,8 @@ export function createCommandExecutor(host: CommandHost) {
         lowLevelAccess: boolean,
     ): Promise<false | string | undefined> {
         const currentChar = host.character();
-        if (!currentChar) {
-            // Its character went away; `false` would mean "not a command" and send the line as text.
+        if (currentChar?.type !== "character") {
+            // The command still consumes the line when its character is unavailable.
             return "";
         }
         if (isRetiredMultisend(command)) return "";
@@ -144,12 +144,11 @@ export function createCommandExecutor(host: CommandHost) {
             arg = pipe;
         }
 
-        const chara = currentChar.type === "character" ? currentChar : null;
-        arg = services.parse(arg, chara);
+        arg = services.parse(arg, currentChar);
 
         const namedArgKeys = Object.keys(namedArg);
         for (const key of namedArgKeys) {
-            namedArg[key] = services.parse(namedArg[key], chara);
+            namedArg[key] = services.parse(namedArg[key], currentChar);
         }
 
         const answer = async (question: Parameters<LuaBindingServices["ask"]>[0]) => {
@@ -190,10 +189,7 @@ export function createCommandExecutor(host: CommandHost) {
                 return false;
             }
             case "speak": {
-                if (currentChar.type === "character") {
-                    services.notice({ kind: "tts", payload: { chaId: currentChar.chaId, text: arg } });
-                    return pipe;
-                }
+                services.notice({ kind: "tts", payload: { chaId: currentChar.chaId, text: arg } });
                 return pipe;
             }
             case "send": {
@@ -318,9 +314,6 @@ export function createCommandExecutor(host: CommandHost) {
                 return JSON.stringify(p);
             }
             case "trigger": {
-                if (currentChar.type === "group") {
-                    return undefined;
-                }
                 await host.runManualTrigger(arg);
                 services.fence(ctx);
                 return undefined;

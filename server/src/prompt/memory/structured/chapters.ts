@@ -324,12 +324,11 @@ export async function runMemoryChapters(job: RunningJob, deps: GenerationRunnerD
         throw markFailure(error, { stage: "setup" });
     }
     job.emit({ type: "stage", stage: "memory" });
-    const owner = scope.db.characters.find((entry) => entry?.chaId === characterId);
     const base = jobMemoryTaskBase({
         job,
         scope,
         sourceGeneration: scope.chatSourceGeneration!,
-        speakerId: owner?.type === "group" ? null : characterId,
+        speakerId: characterId,
         fromChain: false,
         chatAdditionalTokens: 0,
     });

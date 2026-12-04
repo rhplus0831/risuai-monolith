@@ -148,13 +148,12 @@ export function jobScopeKinds(kinds: ResourceKindRegistry): ResourceKind[] {
 }
 
 /**
- * The characters a job reads besides its chat's owner: a group's members, the speaker the job names
- * (`speakerChaId`), and every message's speaker (`saying`: the prompt's and lore's speaker names,
- * CBS's group speaker). No job reads another one, so the load parses none of them. The display
+ * The characters a job reads besides its chat's owner: the speaker the job names (`speakerChaId`)
+ * and the stored message speakers (`saying`). No job reads another one. The display
  * scope (`displayScope.ts`) reads the same set, so its keys and memos match a job's reads.
  */
-export function chatCharacters(chat: Chat, owner: character | groupChat, context: GenerationContext): string[] {
-    const ids = owner.type === "group" ? [...(owner.characters ?? [])] : [];
+function chatCharacters(chat: Chat, context: GenerationContext): string[] {
+    const ids: string[] = [];
     if (context.speakerChaId) {
         ids.push(context.speakerChaId);
     }
@@ -201,7 +200,7 @@ export function readCharacters(
     const owner = ownerRead.data as character | groupChat;
     // An id no record can have (a stray `saying`, say) is one no read finds.
     const ids = new Set<string>();
-    for (const id of [...chatCharacters(chat as Chat, owner, context), ...(extra?.(chat as Chat, owner) ?? [])]) {
+    for (const id of [...chatCharacters(chat as Chat, context), ...(extra?.(chat as Chat, owner) ?? [])]) {
         if (id !== context.characterId && isValidResourceId(id)) {
             ids.add(id);
         }

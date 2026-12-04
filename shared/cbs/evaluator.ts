@@ -42,8 +42,8 @@ import type { CBSRegisterArg, CbsConditions, CbsDatabase, RegisterCallback, matc
 
 /**
  * `CBSRegisterArg` (`types.ts`) without the parts the evaluator supplies itself (`registerFunction`,
- * `risuChatParser`, `makeArray`, `parseArray`, `parseDict`, `dateTimeFormat`, `spend`), plus the character lookup
- * a group chat's parse uses for its last speaker and the optional limits.
+ * `risuChatParser`, `makeArray`, `parseArray`, `parseDict`, `dateTimeFormat`, `spend`), plus optional limits
+ * and the legacy character-lookup callback.
  */
 export type CbsHost = Omit<
     CBSRegisterArg,
@@ -752,23 +752,8 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
     // The client starts it as `null`; `matcherArg.chara` is typed for the values it ends with.
     let chara = null as unknown as character | string;
 
-    if (aChara) {
-        if (typeof aChara !== "string" && aChara.type === "group") {
-            const chatRef = arg.chatRef;
-            const groupChat = chatRef
-                ? aChara.chats.find((chat) => chat.id === chatRef.chatId)
-                : aChara.chats[aChara.chatPage];
-            if ((groupChat?.message.length ?? 0) > 0) {
-                const gc = ev.host.findCharacterById(groupChat!.message.at(-1)!.saying ?? "");
-                if (gc.name !== "Unknown Character") {
-                    chara = gc;
-                }
-            } else {
-                chara = "bot";
-            }
-        } else {
-            chara = aChara;
-        }
+    if (aChara && (typeof aChara === "string" || aChara.type === "character")) {
+        chara = aChara;
     }
     if (arg.tokenizeAccurate) {
         const db = arg.db ?? ev.host.getDatabase();

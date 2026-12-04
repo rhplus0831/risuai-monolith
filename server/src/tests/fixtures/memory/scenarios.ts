@@ -23,7 +23,7 @@ export type Scenario = {
     presetsBefore?: Partial<HypaV3Settings>[];
     chats: OpenAIChat[];
     room: Record<string, unknown>;
-    char: { type: "character" | "group"; name: string };
+    char: { type: "character"; name: string };
     maxContextTokens: number;
     /** Default: the sum of `tokenizeChat` over the chats plus 40 (a prompt's share). */
     currentTokens?: number;
@@ -262,7 +262,6 @@ export function normalize<T>(value: T): T {
 // The scenarios
 
 const character = { type: "character" as const, name: "Mira" };
-const group = { type: "group" as const, name: "Group" };
 
 const hypaData = (entries: { id: string; supa: string; hypa: string[] }[]) =>
     "hypa:\n" + JSON.stringify(entries, null, 2);
@@ -358,12 +357,12 @@ export const scenarios: Scenario[] = [
         summaries: [{ fail: "the summary model is down" }],
     },
     {
-        name: "supa-group-and-punctuation",
+        name: "supa-saved-summary-punctuation",
         algorithm: "supa",
         settings: { removePunctuationHypa: true, supaMemoryPrompt: "Summarize: {{slot}}" },
         chats: makeChats(16),
         room: { supaMemoryData: "m2\nAn earlier summary, with punctuation: yes, it has (some)." },
-        char: group,
+        char: character,
         maxContextTokens: 420,
     },
     {

@@ -41,12 +41,11 @@ export async function runMemoryFlush(job: RunningJob, deps: GenerationRunnerDeps
         runCharacterId: characterId,
         engineCharacterId: characterId,
     });
-    const owner = scope.db.characters.find((entry) => entry?.chaId === characterId);
     const input = jobMemoryTaskBase({
         job,
         scope,
         sourceGeneration: scope.chatSourceGeneration!,
-        speakerId: owner?.type === "group" ? null : characterId,
+        speakerId: characterId,
         fromChain: false,
         chatAdditionalTokens: 0,
     });

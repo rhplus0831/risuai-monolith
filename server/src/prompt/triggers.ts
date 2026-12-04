@@ -219,7 +219,7 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 /**
  * Character fields no trigger effect writes, shared with the source instead of copied: a card's
  * asset lists can hold 100,000 entries, the job's chat its whole message list (a run reads the chat
- * from its argument and copies that; CBS only finds a group's chat here), and a render copies the
+ * from its argument and copies that), and a render copies the
  * character for every message.
  */
 const SHARED_CHARACTER_FIELDS: ReadonlySet<string> = new Set([
@@ -300,11 +300,10 @@ function effectRunsIn(mode: TriggerMode, type: string): boolean {
 /**
  * Whether `runTrigger(owner, "request", ...)` would run any effect: a trigger of the owner's or of
  * `modules` (the job's module triggers, `moduleTriggers(scope)`) that a request run selects and that
- * has an effect of the request allowlist. A group owner has none (the job's request trigger returns
- * before running).
+ * has an effect of the request allowlist. Without an eligible owner, no request trigger runs.
  */
 export function hasRequestTriggers(owner: character | groupChat | undefined, modules: triggerscript[]): boolean {
-    if (!owner || owner.type === "group") {
+    if (owner?.type !== "character") {
         return false;
     }
     return (owner.triggerscript ?? [])

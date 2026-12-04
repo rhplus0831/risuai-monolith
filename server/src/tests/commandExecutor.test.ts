@@ -313,7 +313,7 @@ describe("the command executor", () => {
         expect(await s.run("/trigger {{char}} thing")).toBeUndefined();
         expect(s.manualRuns).toEqual(["Cora thing"]);
         const group = setup({ type: "group" });
-        expect(await group.run("/trigger x")).toBeUndefined();
+        expect(await group.run("/trigger x")).toBe("");
         expect(group.manualRuns).toEqual([]);
     });
 

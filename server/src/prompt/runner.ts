@@ -221,14 +221,14 @@ export function trimUntilPunctuation(s: string): string {
     return result;
 }
 
-/** `findCharacterbyId`: a character by id, or a blank "Unknown Character". */
-function findCharacter(scope: JobScope, id: string | undefined): character {
+/** A non-archived character by id. */
+function findCharacter(scope: JobScope, id: string | undefined): character | undefined {
     for (const char of scope.db.characters) {
         if (char.type !== "group" && char.chaId === id) {
             return char;
         }
     }
-    return { name: "Unknown Character", chats: [], chatPage: 0 } as unknown as character;
+    return undefined;
 }
 
 /**
@@ -1638,7 +1638,7 @@ async function runSpeaker(arg: {
                 parse: (text, parseArg) => evaluator.risuChatParser(text, { chatRef, ...parseArg }),
                 chat: () => historyNow() ?? services.liveChat(),
                 durableChat: chatNow,
-                findCharacter: (id) => findCharacter(scope, id),
+                findCharacter: (id) => findCharacter(scope, id) ?? { name: "Unknown Character" },
                 userName: () => scope.effectivePersona.name,
                 personaPrompt: () => scope.effectivePersona.personaPrompt,
                 activateLore: (options) =>
@@ -2421,10 +2421,8 @@ async function runSpeaker(arg: {
                 const privateChat = scopeChat(privateScope)!;
                 const outputIndex = privateChat.message.findIndex((message) => message.chatId === replyId);
                 if (outputIndex < 0) continue;
-                const privateOwner = privateScope.db.characters.find((entry) => entry.chaId === owner.chaId)!;
-                const privateCharacter = privateScope.db.characters.find(
-                    (entry) => entry.chaId === currentChar.chaId,
-                ) as character;
+                const privateCharacter = findCharacter(privateScope, currentChar.chaId);
+                if (!privateCharacter) continue;
                 const input = (
                     alternativePrefix +
                     (streamedAlternatives && db.removeIncompleteResponse ? trimUntilPunctuation(raw) : raw)
@@ -2441,7 +2439,7 @@ async function runSpeaker(arg: {
                     skipped: isolated.state.skippedHooks,
                 });
                 const transformed = await processor.process(
-                    privateOwner,
+                    privateCharacter,
                     input,
                     "editoutput",
                     outputIndex,

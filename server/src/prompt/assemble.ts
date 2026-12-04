@@ -14,7 +14,6 @@ import type {
     Chat,
     character,
     Database,
-    groupChat,
     Message,
     MessageGenerationInfo,
     MessagePresetInfo,
@@ -146,9 +145,9 @@ Example: <img src="{{ele::{{chardisplayasset}}::0}}">
 export type AssemblyHost = {
     /** The job's database projection (the preset's fields forwarded). */
     db: Database;
-    /** The chat's owner (`nowChatroom`): the character, or the group. */
-    owner: character | groupChat;
-    /** The speaker (`currentChar`): the owner, or a group's member. */
+    /** The chat's owner (`nowChatroom`). */
+    owner: character;
+    /** The character replying (`currentChar`). */
     speaker: character;
     chatRef: { chaId: string; chatId: string };
     /** `risuChatParser` with the job's chat as its default `chatRef`. */
@@ -157,8 +156,8 @@ export type AssemblyHost = {
     chat(): Chat;
     /** Full source snapshot when the prompt view temporarily hides a reroll carrier. */
     durableChat?(): Chat | undefined;
-    /** `findCharacterbyId`: a blank "Unknown Character" when there is none. */
-    findCharacter(id: string | undefined): character;
+    /** The stored speaker's name, or "Unknown Character" when no eligible character resolves. */
+    findCharacter(id: string | undefined): Pick<character, "name">;
     /** `getUserName(chatRef)`, `getPersonaPrompt(chatRef)`. */
     userName(): string;
     personaPrompt(): string;
@@ -233,7 +232,7 @@ export type AssemblyHost = {
 export type AssemblyMemoryJob = {
     /** A `preview` or `previewPrompt` job. */
     preview: boolean;
-    /** A send, continue, reroll, or group job. */
+    /** A send, continue, or reroll job. */
     input: boolean;
     /**
      * Whether the job has a memory task service. Without one every HypaV3 step summarizes inside the
@@ -1178,18 +1177,14 @@ async function hypaV3Step(
 export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): Promise<AssembledPrompt> {
     const { db, owner: nowChatroom, speaker: currentChar, chatRef: chatTarget, tokenizer } = host;
     const parse = host.parse;
-    const findCharacterbyIdwithCache = (() => {
-        const cache: { [key: string]: character } = {};
-        return (id: string | undefined) => {
-            const key = String(id);
-            if (cache[key]) {
-                return cache[key];
-            }
-            const found = host.findCharacter(id);
-            cache[key] = found;
-            return found;
-        };
-    })();
+    const charactersById = new Map<string | undefined, Pick<character, "name">>();
+    const findCharacterbyIdwithCache = (id: string | undefined) => {
+        const cached = charactersById.get(id);
+        if (cached) return cached;
+        const found = host.findCharacter(id);
+        charactersById.set(id, found);
+        return found;
+    };
 
     let promptInfo: MessagePresetInfo = {};
     if (db.promptInfoInsideChat) {
@@ -1197,7 +1192,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         const definitions = toggleDefinitionsText(
             db.customPromptTemplateToggle,
             host.moduleToggles(),
-            nowChatroom.type !== "group" ? nowChatroom.customModuleToggle : "",
+            nowChatroom.customModuleToggle,
         );
         const chatVariables = host.chat().GLGlobalVariables;
         const initialPromptTogglesForPromptInfo = valueToggles(parseToggleSyntax(definitions)).flatMap((toggle) => {
@@ -1360,12 +1355,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         }
         baseDescriptionPrompt = { role: "system", content: description };
         unformated.description.push(baseDescriptionPrompt);
-        if (nowChatroom.type === "group") {
-            unformated.postEverything.push({
-                role: "system",
-                content: `[Write the next reply only as ${currentChar.name}]`,
-            });
-        }
     }
 
     const lorepmt = await (input.stopOverLoreBudget === true
@@ -1776,7 +1765,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let greetingSource: { fmIndex: Chat["fmIndex"]; text: string; generation: number | undefined } | null = null;
 
     let structuredGreeting: MemoryGreetingSource | null = null;
-    if (nowChatroom.type !== "group" && !msReseted) {
+    if (!msReseted) {
         structuredGreeting = writerGreeting(nowChatroom, currentChat)?.source ?? null;
         const firstMsg = greetingText(nowChatroom, currentChat.fmIndex);
         greetingSource = { fmIndex: currentChat.fmIndex, text: firstMsg ?? "", generation: currentChatGeneration };
@@ -1901,11 +1890,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         const attr: string[] = [];
         let role: "user" | "assistant" | "system" = msg.role === "user" ? "user" : "assistant";
 
-        if (
-            (nowChatroom.type === "group" && findCharacterbyIdwithCache(msg.saying).chaId !== currentChar.chaId) ||
-            (nowChatroom.type === "group" && db.groupOtherBotRole === "assistant") ||
-            (usingPromptTemplate && db.promptSettings.sendName)
-        ) {
+        if (usingPromptTemplate && db.promptSettings.sendName) {
             const form = db.groupTemplate || `<{{char}}\'s Message>\n{{slot}}\n</{{char}}\'s Message>`;
             formatedChat = parse(form, {
                 chatRef: chatTarget,

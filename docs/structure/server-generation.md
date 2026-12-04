@@ -126,7 +126,7 @@ settles them cancelled once they are no longer current.
   `lastMessageOf`, `setChatVarChanged` and the image getters (`createLuaBindings`, whose `classifiedDisplayBindings`
   list sends any other binding to `markDisplayFallback`), the Lua clock and random wrappers (`LUA_HARDENING`, reported
   as `LuaRunOutput.volatile`), CBS clock and random macros (`noteVolatile`), the native trigger `getVar` and `v2Random`,
-  and `repeatBack` in `runScriptTail`. CBS on a raw group character counts as a transcript read.
+  and `repeatBack` in `runScriptTail`.
 - `finish` builds a `ReadGuard` from the tracker and the values the load read (never the target's overlay), then the
   confirmation key `sha256(canonical([stableKey, guardDigest]))`. A variant hits only while each recorded dependency
   matches; the chat revision counts only for transcript or clock/random reads. Up to four variants share a stable key,

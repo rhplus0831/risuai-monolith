@@ -205,10 +205,10 @@
     },
     { "name": "unixtime at the fixed time", "input": "{{unixtime}}", "expected": "1790856000" },
     {
-      "name": "group chat: the last speaker is the character",
+      "name": "an archived owner keeps its name when a member spoke last",
       "input": "{{char}}",
       "arg": { "charaId": "group-council", "chatRef": { "chaId": "group-council", "chatId": "chat-council-1" } },
-      "expected": "Bram"
+      "expected": "Council"
     },
     {
       "name": "quirk: group chat with an unknown speaker answers the group name",
@@ -217,10 +217,10 @@
       "expected": "Council"
     },
     {
-      "name": "group chat without messages answers bot",
+      "name": "an empty archived chat uses its owner's name",
       "input": "{{char}}",
       "arg": { "charaId": "group-council", "chatRef": { "chaId": "group-council", "chatId": "chat-council-3" } },
-      "expected": "bot"
+      "expected": "Council"
     },
     {
       "name": "quirk: a group chara without a chatRef answers the selected character",

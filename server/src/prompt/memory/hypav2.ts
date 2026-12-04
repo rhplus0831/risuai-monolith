@@ -1,4 +1,4 @@
-import type { Chat, character, groupChat } from "../../../../shared/database.ts";
+import type { Chat, character } from "../../../../shared/database.ts";
 import type { HypaV2Data, SerializableHypaV2Data } from "../../../../shared/memory.ts";
 import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { HypaProcesser } from "../embeddings.ts";
@@ -300,7 +300,7 @@ export async function hypaMemoryV2(
     currentTokens: number,
     maxContextTokens: number,
     room: Chat,
-    char: character | groupChat,
+    _char: Pick<character, "name">,
     tokenizer: MemoryTokenizer,
 ): Promise<{
     currentTokens: number;

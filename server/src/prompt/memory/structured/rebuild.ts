@@ -842,7 +842,7 @@ export async function runMemoryRebuild(
                 job,
                 scope,
                 sourceGeneration: scope.chatSourceGeneration!,
-                speakerId: owner?.type === "group" ? null : characterId,
+                speakerId: characterId,
                 fromChain: false,
                 chatAdditionalTokens: 0,
             }),

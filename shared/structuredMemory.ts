@@ -2088,8 +2088,8 @@ export function memoryScreenReason(
  * One prompt history entry; a send lists them oldest first, from the greeting on, so no example or
  * new-chat marker is among them, and results address them by index.
  *
- * `role` is the stored message's, because assembly rewrites a prompt entry's role in a group chat and
- * under `sendName`; undefined means no stored message stands behind the entry. `messageId` is the
+ * `role` is the stored message's, because assembly can rewrite a prompt entry's role under `sendName`.
+ * Undefined means no stored message stands behind the entry. `messageId` is the
  * message's `chatId`, undefined on the greeting too. Its `greeting` marker identifies that entry even
  * when its stored text is empty and cannot be cited. `text` is the entry's processed content, so
  * evidence quotes what the prompt would have shown, with a user's scripts applied.

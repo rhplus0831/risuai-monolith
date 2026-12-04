@@ -1,4 +1,4 @@
-import type { character, groupChat } from "../database.ts";
+import type { character } from "../database.ts";
 import type { CbsParseArg } from "./evaluator.ts";
 import { defaultCBSRegisterArg, registerCBS } from "./registry.ts";
 import type { CBSRegisterArg } from "./types.ts";
@@ -10,8 +10,7 @@ import type { CBSRegisterArg } from "./types.ts";
  *
  * Transcript readers and unknown syntax stay unproven, as do all blocks, including `#if`: suppressed bodies
  * may still evaluate calls. `bkspc`/`erase` can rewrite enclosing calls; `#each`, `call::`/`#func` and decoding
- * blocks can synthesize or re-feed CBS. Nested headers can change the called function. CBS with a group
- * character and newer unloaded rows is unproven because the evaluator selects the last held speaker.
+ * blocks can synthesize or re-feed CBS. Nested headers can change the called function.
  * New registry functions remain unproven until reviewed onto the safe list; additions must read only their
  * arguments or their own row, never other transcript rows.
  */
@@ -67,7 +66,12 @@ registerCBS({
  * Every nested argument is checked, including bodies the evaluator might suppress. Callback output is not
  * scanned again by the evaluator; recursive field callbacks are the exception and are checked separately.
  */
-export function isCbsHistoryFree(text: string, host: CbsHistoryHost, arg: CbsParseArg = {}, hasNewer = false): boolean {
+export function isCbsHistoryFree(
+    text: string,
+    host: CbsHistoryHost,
+    arg: CbsParseArg = {},
+    _hasNewer = false,
+): boolean {
     if (!text.includes("{{") && !text.includes("{#") && !/<(user|char|bot)>/i.test(text)) return true;
     let remaining = 200_000;
     const visiting = new Set<string>();
@@ -97,18 +101,8 @@ export function isCbsHistoryFree(text: string, host: CbsHistoryHost, arg: CbsPar
             }
             return "";
         }
-        let chara: character | groupChat | undefined = typeof arg.chara === "object" ? arg.chara : undefined;
-        if (chara?.type === "group") {
-            if (hasNewer) return undefined;
-            const chat = arg.chatRef
-                ? chara.chats.find((chat) => chat.id === arg.chatRef!.chatId)
-                : chara.chats[chara.chatPage];
-            chara = chat?.message.length ? host.findCharacterById(chat.message.at(-1)?.saying ?? "") : undefined;
-            if (chara?.name === "Unknown Character") chara = undefined;
-        }
-        chara ??= contextChar();
-        if (!chara) return undefined;
-        if (chara.type === "group") return "";
+        const chara = typeof arg.chara === "object" && arg.chara?.type === "character" ? arg.chara : contextChar();
+        if (chara?.type !== "character") return "";
         switch (name) {
             case "personality":
                 return chara.personality;
@@ -124,12 +118,7 @@ export function isCbsHistoryFree(text: string, host: CbsHistoryHost, arg: CbsPar
         if (typeof source !== "string" || depth > 20 || (remaining -= source.length) < 0) return false;
         source = source.replace(/<(user|char|bot)>/gi, "{{$1}}");
         if (!source.includes("{{") && !source.includes("{#")) return true;
-        if (
-            source.includes("{#") ||
-            source.includes("#}") ||
-            (hasNewer && typeof arg.chara === "object" && arg.chara?.type === "group")
-        )
-            return false;
+        if (source.includes("{#") || source.includes("#}")) return false;
         const stack: { header: string; args: boolean }[] = [];
         for (let i = 0; i < source.length; i++) {
             if (source.startsWith("{{", i)) {

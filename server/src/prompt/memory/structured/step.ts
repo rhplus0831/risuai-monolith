@@ -224,8 +224,8 @@ export function readMemoryRecords(
  * One `ReadEntry` per entry of `history`, the greeting (when the send has one) and then one entry for
  * each of `messages`, which built them. The greeting has no stored message behind it; its marker
  * carries the source captured during assembly, or null for an entry whose stored text cannot be cited.
- * `role` stays the stored role: server/src/prompt/assemble.ts can rewrite prompt roles for groups and
- * `sendName`. `text` is processed content, so evidence quotes what this prompt would have shown.
+ * `role` stays the stored role because assembly can rewrite prompt roles under `sendName`.
+ * `text` is processed content, so evidence quotes what this prompt would have shown.
  */
 export function readEntries(
     history: readonly OpenAIChat[],

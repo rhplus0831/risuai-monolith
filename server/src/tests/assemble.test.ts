@@ -568,7 +568,7 @@ describe("assemblePrompt final token recheck", () => {
             customModuleToggle:
                 "owner=Owner text=textarea\nowner_mode=Owner mode=select=Owner first,Owner second\nmodule_first=Owner duplicate",
         } as AssemblyHost["owner"];
-        // A group speaker can differ from the chat owner. Its toggles must not enter this snapshot.
+        // Prompt info reads toggles from the chat owner.
         host.speaker = { ...host.speaker, customModuleToggle: "speaker=Speaker-only text=text" };
         const result = await run();
         expect(result.type).toBe("prompt");

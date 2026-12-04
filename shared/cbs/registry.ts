@@ -133,6 +133,10 @@ export function registerCBS(arg: CBSRegisterArg) {
                 : db.characters?.[getSelectedCharID()]
         ) as character | groupChat;
     };
+    const activeCharacter = (record: character | groupChat | undefined): character | undefined =>
+        record?.type === "character" ? record : undefined;
+    const fieldCharacter = (arg: matcherArg): character | undefined =>
+        activeCharacter(typeof arg.chara === "object" && arg.chara ? arg.chara : contextChar(arg));
     /** The chat a parse runs for: its `chatRef`, or the selected character's selected chat. */
     const contextChat = (matcherArg: matcherArg): Chat => {
         const character = contextChar(matcherArg);
@@ -151,9 +155,8 @@ export function registerCBS(arg: CBSRegisterArg) {
             if (matcherArg.consistantChar) {
                 return "botname";
             }
-            const db = getDatabase();
-            let currentChar = contextChar(matcherArg);
-            if (currentChar && currentChar.type !== "group") {
+            const currentChar = contextChar(matcherArg);
+            if (currentChar?.type === "character") {
                 return formatName(currentChar.nickname || currentChar.name);
             }
             if (matcherArg.chara) {
@@ -163,11 +166,11 @@ export function registerCBS(arg: CBSRegisterArg) {
                     return formatName(matcherArg.chara.name);
                 }
             }
-            return formatName(currentChar.nickname || currentChar.name);
+            return currentChar ? formatName(currentChar.nickname || currentChar.name) : null;
         },
         alias: ["bot"],
         description:
-            'Returns the name or nickname of the current character/bot. In consistent character mode, returns "botname". For group chats, returns the group name.\n\nUsage:: {{char}}',
+            'Returns the name or nickname of the current character/bot. In consistent character mode, returns "botname".\n\nUsage:: {{char}}',
     });
 
     registerFunction({
@@ -242,65 +245,45 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "personality",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const argChara = matcherArg.chara;
-            const achara = argChara && typeof argChara !== "string" ? argChara : contextChar(matcherArg);
-            if (achara.type === "group") {
-                return "";
-            }
-            return risuChatParser(achara.personality, matcherArg);
+            const chara = fieldCharacter(matcherArg);
+            return chara ? risuChatParser(chara.personality, matcherArg) : "";
         },
         alias: ["charpersona"],
         description:
-            "Returns the personality field of the current character. The text is processed through the chat parser for variable substitution. Returns empty string for group chats.\n\nUsage:: {{personality}}",
+            "Returns the personality field of the current character. The text is processed through the chat parser for variable substitution.\n\nUsage:: {{personality}}",
     });
 
     registerFunction({
         name: "description",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const argChara = matcherArg.chara;
-            const achara = argChara && typeof argChara !== "string" ? argChara : contextChar(matcherArg);
-            if (achara.type === "group") {
-                return "";
-            }
-            return risuChatParser(achara.desc, matcherArg);
+            const chara = fieldCharacter(matcherArg);
+            return chara ? risuChatParser(chara.desc, matcherArg) : "";
         },
         alias: ["chardesc"],
         description:
-            "Returns the description field of the current character. The text is processed through the chat parser for variable substitution. Returns empty string for group chats.\n\nUsage:: {{description}}",
+            "Returns the description field of the current character. The text is processed through the chat parser for variable substitution.\n\nUsage:: {{description}}",
     });
 
     registerFunction({
         name: "scenario",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const argChara = matcherArg.chara;
-            const achara = argChara && typeof argChara !== "string" ? argChara : contextChar(matcherArg);
-            if (achara.type === "group") {
-                return "";
-            }
-            return risuChatParser(achara.scenario, matcherArg);
+            const chara = fieldCharacter(matcherArg);
+            return chara ? risuChatParser(chara.scenario, matcherArg) : "";
         },
         alias: [],
         description:
-            "Returns the scenario field of the current character. The text is processed through the chat parser for variable substitution. Returns empty string for group chats.\n\nUsage:: {{scenario}}",
+            "Returns the scenario field of the current character. The text is processed through the chat parser for variable substitution.\n\nUsage:: {{scenario}}",
     });
 
     registerFunction({
         name: "exampledialogue",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const argChara = matcherArg.chara;
-            const achara = argChara && typeof argChara !== "string" ? argChara : contextChar(matcherArg);
-            if (achara.type === "group") {
-                return "";
-            }
-            return risuChatParser(achara.exampleMessage, matcherArg);
+            const chara = fieldCharacter(matcherArg);
+            return chara ? risuChatParser(chara.exampleMessage, matcherArg) : "";
         },
         alias: ["examplemessage", "example_dialogue"],
         description:
-            "Returns the example dialogue/message field of the current character. The text is processed through the chat parser for variable substitution. Returns empty string for group chats.\n\nUsage:: {{exampledialogue}}",
+            "Returns the example dialogue/message field of the current character. The text is processed through the chat parser for variable substitution.\n\nUsage:: {{exampledialogue}}",
     });
 
     // Prompt and system functions
@@ -327,20 +310,16 @@ export function registerCBS(arg: CBSRegisterArg) {
 
     // The owner's `globalLore` with the chat's `loreOverrides` applied (`shared/lore/overrides.ts`
     // `mergeOwnerLore`: an override's copy in the original's place, an off entry left out, an off folder with
-    // every entry in it, an orphan override not inserted; a group contributes none), then the chat's `localLore`,
+    // every entry in it, an orphan override not inserted), then the chat's `localLore`,
     // then the enabled modules' lore. The owner is the parse's `chara` when it is a character object, else the
     // context character; the chat is always the context chat.
     registerFunction({
         name: "lorebook",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const argChara = matcherArg.chara;
-            const achara = argChara && typeof argChara !== "string" ? argChara : contextChar(matcherArg);
-            const selchar = contextChar(matcherArg);
+            const chara = fieldCharacter(matcherArg);
             const chat = contextChat(matcherArg);
-            const characterLore =
-                achara.type === "group" ? [] : mergeOwnerLore(achara.globalLore ?? [], chat.loreOverrides ?? []).lore;
-            const chatLore = chat.localLore ?? [];
+            const characterLore = mergeOwnerLore(chara?.globalLore ?? [], chat?.loreOverrides ?? []).lore;
+            const chatLore = chat?.localLore ?? [];
             const fullLore = [...characterLore, ...chatLore, ...getModuleLorebooks(matcherArg.chatRef)];
             return makeArray(
                 fullLore.map((v) => {
@@ -1473,9 +1452,8 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "assetlist",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
-            if (!selchar || selchar.type === "group") {
+            const selchar = activeCharacter(contextChar(matcherArg));
+            if (!selchar) {
                 return "";
             }
             return makeArray(
@@ -1486,7 +1464,7 @@ export function registerCBS(arg: CBSRegisterArg) {
         },
         alias: [],
         description:
-            "Returns a JSON array of additional asset names for the current character. These are extra images/files beyond the main avatar. Returns empty string for groups or characters without assets.\n\nUsage:: {{assetlist}}",
+            "Returns a JSON array of additional asset names for the current character. These are extra images/files beyond the main avatar.\n\nUsage:: {{assetlist}}",
     });
 
     // The main model's descriptor (`getModelInfo`, which both hosts resolve through `shared/llm/models.ts`

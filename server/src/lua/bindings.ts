@@ -116,8 +116,7 @@ export type LuaBindingDeps = {
     llm: LlmRequests;
     tokens: TokenCounter;
     /**
-     * The character the run executes for (the speaking member in a group send, the chat screen's
-     * character for a button): the character getters and setters address it. Null for none.
+     * The character the run executes for. The character getters and setters address it. Null for none.
      */
     runCharacterId: string | null;
     /** The chat's owner (or the selection): CBS, lore, and the last-message fallback read it. */
@@ -404,9 +403,8 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
  * `getCharacterFirstMessage`, `getBackgroundEmbedding`, and their setters address the run's
  * character. Reads refresh it from the store unless `deps.frozen`; frozen display bindings in
  * `server/src/prompt/transform.ts` use the scope's snapshot. With access allowed, these getters
- * return `""` when no character resolves, otherwise the stored field (possibly undefined), except
- * `getDescription` throws "Character is a group" for a group target. Their setters leave a
- * missing character unwritten.
+ * return `""` when no eligible character resolves, otherwise the stored field (possibly undefined).
+ * Their setters require a non-archived character.
  */
 export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     const { job, scope, store, kinds } = deps;
@@ -502,14 +500,15 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         }
     };
     const engineCharacter = () => scope.db.characters.find((entry) => entry?.chaId === deps.engineCharacterId);
-    const runCharacter = (): character | groupChat | undefined => {
+    const runCharacter = (): character | undefined => {
         if (!deps.runCharacterId) {
             return undefined;
         }
         if (!deps.frozen && !scope.detached) {
             refreshCharacter(store, kinds, scope, deps.runCharacterId);
         }
-        return scope.db.characters.find((entry) => entry?.chaId === deps.runCharacterId);
+        const target = scope.db.characters.find((entry) => entry?.chaId === deps.runCharacterId);
+        return target?.type === "character" ? target : undefined;
     };
     const refreshCharacters = () => {
         if (scope.detached) return;
@@ -690,10 +689,6 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 throw fatalError;
             }
             try {
-                // Group resolution reads the supplied raw character's transcript before macros run.
-                if (deps.tracker && arg?.chara && typeof arg.chara !== "string" && arg.chara.type === "group") {
-                    deps.tracker.readTranscript = true;
-                }
                 // A caller-supplied database bypasses the instrumented CBS views.
                 if (arg?.db) markDisplayFallback(deps.tracker);
                 return bounded.risuChatParser(text, arg);
@@ -706,8 +701,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             }
         },
     };
-    const parse = (text: string) =>
-        evaluator.risuChatParser(text, { chara: engineCharacter() as character, chatRef: ref });
+    const parse = (text: string) => evaluator.risuChatParser(text, { chara: engineCharacter(), chatRef: ref });
 
     const embeddingEnv = (ctx: HostContext): EmbeddingEnv => {
         if (!deps.embeddings) {
@@ -744,9 +738,10 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         try {
             job.write(() => {
                 const row = store.get(charactersKind, id);
-                const globalLore =
-                    lore && row ? applyGlobalLoreChange((row.data as character).globalLore ?? [], lore) : undefined;
-                applied = !!row && globalLore !== null;
+                const target = row?.data as character | groupChat | undefined;
+                const eligible = target?.type === "character";
+                const globalLore = lore && eligible ? applyGlobalLoreChange(target.globalLore ?? [], lore) : undefined;
+                applied = eligible && globalLore !== null;
                 return applied && row
                     ? {
                           ops: [
@@ -1771,9 +1766,6 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 return undefined;
             }
             const target = runCharacter();
-            if (target?.type === "group") {
-                throw new Error("Character is a group");
-            }
             return target ? target.desc : "";
         },
         /** With access allowed, a non-string description throws "Invalid data type" without writing. */
@@ -1783,9 +1775,6 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             }
             if (typeof desc !== "string") {
                 throw new Error("Invalid data type");
-            }
-            if (runCharacter()?.type === "group") {
-                throw new Error("Character is a group");
             }
             if (patchCharacter({ desc }, ctx)) {
                 characterPatched({ desc });
@@ -1838,8 +1827,8 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
          * `server/src/prompt/triggers.ts` address the raw character lore instead.
          */
         getLoreBooksMain: ([, search]) => {
-            const selectedChar = engineCharacter() as character | groupChat;
-            if (selectedChar.type !== "character") {
+            const selectedChar = engineCharacter();
+            if (selectedChar?.type !== "character") {
                 return undefined;
             }
             const loreSources = [
@@ -1865,7 +1854,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             if (!isSafe(ctx)) {
                 return undefined;
             }
-            if (runCharacter()?.type !== "character") {
+            if (!runCharacter()) {
                 return undefined;
             }
             const options = JSON.parse(optionsJson as string) as {
@@ -1912,7 +1901,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         getCharacterLastMessage: () => {
             const found = lastMessageOf("char");
             // The client falls back to the selected character's greeting: the chat's owner here.
-            return found === null ? (engineCharacter() as character).firstMessage : found;
+            return found ?? engineCharacter()?.firstMessage ?? "";
         },
         getUserLastMessage: () => lastMessageOf("user") ?? "",
     };
@@ -1988,7 +1977,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 return `Error: Image name must be at most ${MAX_LUA_INLAY_NAME_LENGTH} characters`;
             }
             const target = runCharacter();
-            if (!target || target.type === "group" || !deps.runCharacterId) {
+            if (!target || !deps.runCharacterId) {
                 // No character to generate for: refused without asking the tab.
                 return "Error: Image generation failed";
             }
@@ -2001,7 +1990,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         getCharacterImageMain: async (_args, ctx) => {
             if (deps.tracker) deps.tracker.volatile = true;
             const character = engineCharacter();
-            if (!character || character.type === "group" || !character.image) {
+            if (character?.type !== "character" || !character.image) {
                 return "";
             }
             const key = character.image;
@@ -2054,7 +2043,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             if (!isLow(ctx)) {
                 return undefined;
             }
-            const selectedChar = engineCharacter() as character | groupChat | undefined;
+            const selectedChar = engineCharacter();
             if (selectedChar?.type !== "character") {
                 return undefined;
             }
@@ -2188,8 +2177,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         generateImageInlay,
         tokenize,
         activateLore: (ctx, options) => activateJobLore(engineCharacter() as character, ctx, options),
-        parse: (text, chara) =>
-            evaluator.risuChatParser(text, { chara: (chara ?? undefined) as character, chatRef: ref }),
+        parse: (text, chara) => evaluator.risuChatParser(text, { chara: chara ?? undefined, chatRef: ref }),
         calc: (text) => cbsHost.calcString(text),
         embeddings: embeddingEnv,
         similarity,

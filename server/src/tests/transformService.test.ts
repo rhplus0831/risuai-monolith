@@ -1362,7 +1362,7 @@ describe("the transform cache probe", () => {
         await service.close();
     });
 
-    it("keys a group's member list and member display identities, leaving other characters out", async () => {
+    it("keys an archived owner's display identity while ignoring edits to characters outside the render", async () => {
         const h = open();
         h.setHold(false);
         const characters = h.kinds.get("characters")!;
@@ -1411,12 +1411,11 @@ describe("the transform cache probe", () => {
         });
         expect((await service.transform(request, signal())).results[0]).toMatchObject({ ok: true, cached: true });
 
-        // `b` is a member but not the target's source: only the group's key names it.
+        // `b` neither supplies a target nor speaks in the transcript.
         touch(h, "b");
         const after = await service.transform(request, signal());
-        expect(after.results[0]).toMatchObject({ ok: true, cached: false });
-        expect(keyOf(after)).not.toBe(keyOf(first));
-        expect(ownerReads(loads, "g")).toBe(1);
+        expect(after.results[0]).toMatchObject({ ok: true, cached: true, key: keyOf(first) });
+        expect(ownerReads(loads, "g")).toBe(0);
 
         h.store.applyChanges({
             ops: [
@@ -1447,7 +1446,7 @@ describe("the transform load", () => {
         triggerscript: [],
     });
 
-    it("reads the owner, its members, the targets' sources, and the chat's speakers, not every character", async () => {
+    it("reads the archived owner, the targets' sources, and the chat's speakers", async () => {
         const h = open();
         h.setHold(false);
         const characters = h.kinds.get("characters")!;
@@ -1505,7 +1504,7 @@ describe("the transform load", () => {
                 refs.filter((ref) => ref.kind.name === "characters").map((ref) => ref.id),
             ),
         );
-        expect(read).toEqual(new Set(["g", "a", "b", "source", "former"]));
+        expect(read).toEqual(new Set(["g", "a", "source", "former"]));
         await service.close();
     });
 });

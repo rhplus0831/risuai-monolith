@@ -237,7 +237,7 @@ function partitionKnownResults(
  * Results are cached (`transformCache.ts`) under a stable lookup key (`targetKey`): a digest of
  * the epoch, mode, full request context, handler-set identity, scoped configuration and admission
  * inputs, and non-character revisions kept by `displayKinds.ts` except `globalChatVariables`.
- * It includes display identities of the owner, valid group members and valid stored message
+ * It includes display identities of the owner and valid stored message
  * speakers: stored JSON before runtime chats are attached, without legacy `lastInteraction`,
  * preserving property order; absence is `missing`. The canonical metadata digest keeps `note`,
  * `localLore`, `loreOverrides`, `name`, `modules`, `bindedPersona`, `promptPresetId`, `modelPresetId`
@@ -515,8 +515,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
 
     /** The loaded chat's characters, including missing ones, without sources named only by targets. */
     const scopeCharacters = (scope: JobScope, identities: ReadonlyMap<string, string>): readonly string[] => {
-        const owner = scope.db.characters.find((entry) => entry?.chaId === scope.characterId);
-        const ids = new Set<string>(owner?.type === "group" ? (owner.characters ?? []) : []);
+        const ids = new Set<string>();
         for (const message of scopeChat(scope)?.message ?? []) {
             if (message.saying) {
                 ids.add(message.saying);
@@ -749,7 +748,8 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
     const head = async (run: TargetRun, mode: TransformRequest["mode"]) => {
         if (mode === "editdisplay") {
             const { setup, source, target } = run;
-            let text = await runLuaEdit(setup, source, "editDisplay", run.text, { index: target.chatIndex });
+            const triggers = source.type === "character" ? source.triggerscript : undefined;
+            let text = await runLuaEdit(setup, triggers, "editDisplay", run.text, { index: target.chatIndex });
             setup.check();
             const owner = setup.scope.db.characters.find((entry) => entry?.chaId === setup.scope.characterId);
             const chat = scopeChat(setup.scope);

@@ -415,7 +415,7 @@
       "progress": [],
       "alerts": []
     },
-    "supa-group-and-punctuation": {
+    "supa-saved-summary-punctuation": {
       "result": {
         "currentTokens": 308,
         "chats": [
@@ -477,7 +477,7 @@
         [
           {
             "role": "user",
-            "content": "User: Message 2: whisper saffron copper willow silent harbor river meadow gravel.\n\n: Message 3: willow silent harbor river meadow gravel orchard ember lantern whisper saffron copper willow silent harbor river.\n\nUser: Message 4: river meadow gravel orchard ember lantern whisper saffron copper willow silent harbor.\n\n: Message 5: orchard ember lantern whisper saffron copper willow silent.\n\nUser: Message 6: whisper saffron copper willow silent harbor river meadow gravel orchard ember lantern whisper saffron copper.\n\n"
+            "content": "User: Message 2: whisper saffron copper willow silent harbor river meadow gravel.\n\nMira: Message 3: willow silent harbor river meadow gravel orchard ember lantern whisper saffron copper willow silent harbor river.\n\nUser: Message 4: river meadow gravel orchard ember lantern whisper saffron copper willow silent harbor.\n\nMira: Message 5: orchard ember lantern whisper saffron copper willow silent.\n\nUser: Message 6: whisper saffron copper willow silent harbor river meadow gravel orchard ember lantern whisper saffron copper.\n\n"
           },
           {
             "role": "system",

@@ -600,8 +600,8 @@ function repeatsEvent(
  *   cites the window, or the window would stay open forever, and records this admission's thread moves.
  *   The thread changes name it. It also takes the answer's valid `storyTime.date`, so an event's date
  *   stays the last date its messages state; an answer with no date leaves the stored one, and the stored
- *   story time text and ordinal stay either way. Everything else on it stays, pins included, and
- *   `speakerId` does not reach it. A window that re-records an event is never a repeat: a repair must
+ *   story time text and ordinal stay either way. Everything else on it stays, pins included.
+ *   A window that re-records an event is never a repeat: a repair must
  *   replace that event, not merge into it.
  *   Repetition requires an active event, the same participants and character-bigram Jaccard similarity
  *   at least `dedupeSimilarity`; hashed sources and any greeting citation must still match, while
@@ -621,8 +621,6 @@ export function admitAnalysis(arg: {
     created?: ReadonlyMap<string, string>;
     /** The scene as parsed. */
     scene?: MemorySceneDraft | null;
-    /** The page of the group member whose turn this was. */
-    speakerId?: string;
     /** The chat's threads the draft moves, as stored, by id. */
     threads: ReadonlyMap<string, MemoryThread>;
     /** The chat's last stored event. */
@@ -633,7 +631,7 @@ export function admitAnalysis(arg: {
     currentGreeting?: MemoryGreetingSource | null;
     newId: () => string;
 }): Admission {
-    const { draft, window, pages, threads, lastEvent, newId, speakerId } = arg;
+    const { draft, window, pages, threads, lastEvent, newId } = arg;
     const warnings = [...arg.warnings];
     const unverified: MemoryReceipt["unverified"] = [];
 
@@ -790,7 +788,6 @@ export function admitAnalysis(arg: {
               status: "active",
               writerRun: arg.runId,
               ...(grade !== undefined ? { grade } : {}),
-              ...(speakerId !== undefined ? { speakerId } : {}),
           };
     return { event, threads: writtenThreads, unverified, warnings, repeated: repeated !== null, scene };
 }

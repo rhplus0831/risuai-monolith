@@ -34,8 +34,7 @@
 - `server/src/prompt/memory/structured/analysis.ts`: answer parsing and evidence admission; `parseAnalysis`,
   `admitAnalysis`.
 - `server/src/prompt/memory/structured/pages.ts`: writer page planning and changes; `castSlice`, `planPages`,
-  `aliasSeeds`, `windowSpeaker`, `newScenePage`, `changeSection`, `rewriteScene`, `sectionVectorText`,
-  `changedSectionTexts`.
+  `aliasSeeds`, `newScenePage`, `changeSection`, `rewriteScene`, `sectionVectorText`, `changedSectionTexts`.
 - `server/src/prompt/memory/structured/writer.ts`: run lifecycle and guarded writes; `createStructuredWriter`,
   `openRun`, `replayedInput`, `commitWindow`, `writerRequestDb`, `writerHostDeps`, `writerSettings`, `writerLanguage`,
   `adoptionHold`, `chatAdoptionHold`, re-exported `writerPaused`.
@@ -196,10 +195,10 @@ releases the lease so a successor cannot publish first. `pressMemoryRecord` read
 ### The gap run
 
 An approved gap delays the send to record. The runner supplies writer input only with the task service.
-`confirmMemoryGap` can reuse approval across rounds or speakers. `JobRunState.memoryGapRecorded` allows one record.
-`recordGapInJob` uses the send's exclusive ceiling and job stop control. Its header covers repairs, window failure and
-restoring reply request settings. Assembly reselects without asking again, using the updated records and original chat
-snapshot. An edit during the run can leave the prompt stale.
+`confirmMemoryGap` can reuse approval across rounds. `JobRunState.memoryGapRecorded` allows one record. `recordGapInJob`
+uses the send's exclusive ceiling and job stop control. Its header covers repairs, window failure and restoring reply
+request settings. Assembly reselects without asking again, using the updated records and original chat snapshot. An edit
+during the run can leave the prompt stale.
 
 ### Pages and calls
 

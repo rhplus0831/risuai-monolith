@@ -250,8 +250,8 @@ export function createJobCbsHost(scope: JobScope, options: JobCbsOptions): CbsHo
     // wins, the character's before the template's.
     let defaultsOf: { character: string | undefined; template: string | undefined; map: Map<string, string> } | null =
         null;
-    const defaultVariable = (char: character | groupChat, key: string): string | undefined => {
-        const characterText = (char as character).defaultVariables;
+    const defaultVariable = (char: ScopeCharacter, key: string): string | undefined => {
+        const characterText = char.defaultVariables;
         const templateText = db.templateDefaultVariables;
         if (!defaultsOf || defaultsOf.character !== characterText || defaultsOf.template !== templateText) {
             const map = new Map<string, string>();
@@ -289,15 +289,14 @@ export function createJobCbsHost(scope: JobScope, options: JobCbsOptions): CbsHo
                 jobModules(scope, ref)
                     .map((module) => (typeof module.customModuleToggle === "string" ? module.customModuleToggle : ""))
                     .join("\n"),
-                char?.type !== "group" ? char?.customModuleToggle : "",
+                char?.type === "character" ? char.customModuleToggle : undefined,
             );
         });
     };
     const findCharacterById = (id: string): character => {
-        for (const char of db.characters) {
-            if (char.type !== "group" && char.chaId === id) {
-                return characterView(char);
-            }
+        const char = db.characters.find((entry) => entry?.chaId === id);
+        if (char?.type === "character") {
+            return characterView(char);
         }
         return { name: "Unknown Character", chats: [], chatPage: 0 } as unknown as character;
     };

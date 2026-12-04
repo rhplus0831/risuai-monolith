@@ -1241,12 +1241,12 @@ describe("structured memory tasks", () => {
         expect(runRecord(t).receipt!.refused).toEqual([{ candidate: strong, refusal: "repeatedEvent" }]);
     });
 
-    it.each(["group", "solo", "multi-speaker group"] as const)(
-        "assigns the speaking member's page only in a %s chat",
+    it.each(["solo", "multi-speaker group"] as const)(
+        "does not create a speaker page from stored attribution in a %s chat",
         async (kind) => {
             const t = structuredHarness({
                 owner:
-                    kind !== "solo"
+                    kind === "multi-speaker group"
                         ? {
                               type: "group",
                               characters: ["member", "other-member"],
@@ -1275,23 +1275,8 @@ describe("structured memory tasks", () => {
                 { op: "patchMessage", id: "m4", set: { saying: "other-member" } },
             ]);
             await recordOnly(t, analysis(), writerInput(t, kind === "multi-speaker group" ? "m5" : "m3"));
-            const members = pageRecords(t).filter(({ type }) => type === "character");
-            if (kind === "group") {
-                expect(members).toEqual([
-                    expect.objectContaining({
-                        title: "Mira",
-                        aliases: ["Captain"],
-                        sections: [],
-                        history: [
-                            expect.objectContaining({ heading: null, kind: "create", eventId: eventRecord(t).id }),
-                        ],
-                    }),
-                ]);
-                expect(eventRecord(t).speakerId).toBe(members[0].id);
-            } else {
-                expect(members).toEqual([]);
-                expect(eventRecord(t)).not.toHaveProperty("speakerId");
-            }
+            expect(pageRecords(t).filter(({ type }) => type === "character")).toEqual([]);
+            expect(eventRecord(t)).not.toHaveProperty("speakerId");
             expect(t.provider.requests).toHaveLength(1);
         },
     );

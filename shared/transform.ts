@@ -51,7 +51,7 @@ export type TransformTarget = {
     /** The request's correlation id (unique in the request; never a cache identity). */
     id: string;
     kind: TransformTargetKind;
-    /** The character whose scripts run (the chat owner, or the speaking member of a group chat). */
+    /** The record supplying the target's scripts. */
     sourceId: string;
     /** The message's absolute index in the full transcript (held-window start plus local offset), or -1. */
     chatIndex: number;
