@@ -51,6 +51,7 @@ The host logs refused writes with `console.warn` and lets the transform continue
 | `setArg("another-plugin::key", value)`                                                           | `undefined`                                                         |
 | `sendChat`                                                                                       | `false`                                                             |
 | `saveAsset`                                                                                      | `""`                                                                |
+| `createInlay`                                                                                    | `null`. The host skips the permission check and the write.          |
 | `parseRisuChat`                                                                                  | Parsed text with `runVar` forced to `false`.                        |
 
 Plugin storage remains writable, including `pluginStorage`, `getLocalPluginStorage()`, and `safeLocalStorage`.

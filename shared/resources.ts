@@ -103,6 +103,8 @@ export function isValidResourceId(id: unknown): id is string {
  */
 export type InlayResource = {
     name: string;
+    /** Creation timestamp in epoch ms; optional for legacy records, with 0 allowed. */
+    created?: number;
     /** File extension */
     ext: string;
     type: "image" | "video" | "audio" | "signature";

@@ -183,7 +183,7 @@ import { applyDisplaySettings } from "src/ts/gui/displayApply";
 import { SECTION_FIELDS } from "../../../../shared/sections.ts";
 import { get } from "svelte/store";
 import { registerMCPModule, registeredCustomPluginMCPs, unregisterMCPModule } from "src/ts/process/mcp/pluginmcp";
-import { getInlayAsset } from "src/ts/process/files/inlays";
+import { createInlayFromData, getInlayAsset } from "src/ts/process/files/inlays";
 import { getLLMCache, searchLLMCache } from "src/ts/translator/translator";
 import {
     getLastGrantTime,
@@ -3539,6 +3539,17 @@ export const makeRisuaiAPIV3 = (
                 return null;
             }
             return await getInlayAsset(id);
+        },
+        createInlay: async (data: Uint8Array | string, options?: { name?: string }): Promise<string | null> => {
+            const signal = hostCallSignal();
+            if (refuseTransformWrite("createInlay") || signal?.aborted) return null;
+            if (!(await permission("inlay", "periodically")) || unloading || signal?.aborted) return null;
+            return createInlayFromData(data, options, {
+                check: () => {
+                    signal?.throwIfAborted();
+                    if (unloading) throw new DOMException("The plugin is unloading", "AbortError");
+                },
+            });
         },
         saveAsset: async (data: Uint8Array) => {
             if (refuseTransformWrite("saveAsset")) return "";

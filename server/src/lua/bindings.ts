@@ -1020,9 +1020,15 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         fence(ctx);
         claimInlayId(id);
         try {
-            job.write(() => ({
-                ops: [{ kind: inlaysKind, id, baseRevision: store.get(inlaysKind, id)?.revision ?? null, data }],
-            }));
+            job.write(() => {
+                const existing = store.get(inlaysKind, id);
+                // A repair retains even a legacy record's absent creation timestamp.
+                const created = existing ? (existing.data as InlayResource).created : Date.now();
+                const next = created === undefined ? data : { ...data, created };
+                return {
+                    ops: [{ kind: inlaysKind, id, baseRevision: existing?.revision ?? null, data: next }],
+                };
+            });
         } catch (error) {
             throw latch(error);
         }

@@ -805,6 +805,7 @@ export const languageKorean = {
         inlaySelectAll: "모두 선택",
         inlayTotalAssets: "총 {count}개 에셋",
         inlayLoading: "불러오는 중...",
+        inlayUnknownDate: "(날짜 알 수 없음)",
     },
     confirm: "확인",
     goback: "뒤로",

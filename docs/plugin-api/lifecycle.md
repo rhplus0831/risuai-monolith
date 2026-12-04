@@ -137,7 +137,8 @@ entry, before consent. Denial logs a warning and resolves to `undefined` without
 
 Permission answers are cached until unload, reset, or revocation. When there is no cached answer, the APIs that use
 periodic reconfirmation can prompt again after three days for a non-standing grant. This includes the database read
-and write APIs, replacer and chat listener registration, provider invocation, and inlay reads.
+and write APIs, replacer and chat listener registration, provider invocation, and `readInlay` and `createInlay`.
+Both inlay APIs return `null` when the `inlay` permission is denied. See [creating an image inlay](assets-theming.md#creating-an-image-inlay).
 `requestPluginPermission(name)` checks without requesting periodic reconfirmation. An unknown name resolves to
 `false` without prompting.
 

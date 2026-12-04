@@ -238,6 +238,14 @@ export const DEFAULT_RESOURCE_KINDS: readonly ResourceKind[] = [
             requireOptionalNumber(inlay, "width", "inlay");
             requireOptionalNumber(inlay, "height", "inlay");
             requireOptionalNumber(inlay, "size", "inlay");
+            if (
+                inlay.created !== undefined &&
+                (typeof inlay.created !== "number" ||
+                    !Number.isFinite(inlay.created) ||
+                    Math.abs(inlay.created) > 8_640_000_000_000_000)
+            ) {
+                throw new ResourceValidationError("inlay.created must be a finite timestamp within the Date range");
+            }
             if (inlay.type === "signature") {
                 if (typeof inlay.text !== "string") {
                     throw new ResourceValidationError("A signature inlay needs text");

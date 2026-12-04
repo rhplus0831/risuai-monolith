@@ -36,6 +36,8 @@ import { missingAssets, readAsset, writeAsset } from "../../storage/assetClient"
 
 /** An inlay's media or signature data together with its name, extension, type, and optional dimensions. */
 export type InlayAsset = {
+    /** Creation time in milliseconds since the Unix epoch, if recorded. */
+    created?: number;
     data: string | Blob;
     /** File extension */
     ext: string;
@@ -51,11 +53,15 @@ const inlayAudioExts = ["wav", "mp3", "ogg", "flac"];
 
 const inlayVideoExts = ["webm", "mp4", "mkv"];
 
+const MAX_INLAY_INPUT_BYTES = 32 * 1024 * 1024;
+const MAX_INLAY_PIXELS = 1024 * 1024;
+const MAX_INLAY_NAME_LENGTH = 200;
 const MAX_BLOB_CACHE_BYTES = 64 * 1024 * 1024;
 /** How long an id is remembered as missing before it is asked for again (another tab may create it). */
 const MISSING_ID_TTL_MS = 30_000;
 
 type Meta = { revision: string; data: InlayResource; claimedAt?: number };
+type WriteMeta = { check?: () => void };
 
 /**
  * Metadata cache. Metadata is mutable (a same-id rewrite, a deletion), so the cache is only as fresh
@@ -512,35 +518,40 @@ function serialize<T>(id: string, task: () => Promise<T>): Promise<T> {
 
 /**
  * Writes an inlay's metadata. Same-id writes keep today's last-writer-wins semantics: a conflict
- * with another tab re-reads the record once and writes over it.
+ * with another tab re-reads the record once and writes over it, retaining its creation time.
+ * Callers hold the id's write queue (`serialize`). `check` throws to stop before each write.
  */
-/** Callers hold the id's write queue (`serialize`). `check` throws to stop before each write. */
-function putMeta(id: string, data: InlayResource, check?: () => void): Promise<void> {
-    return (async () => {
-        let previous = metaCache.get(id)?.data.asset;
-        let base = metaCache.get(id)?.revision ?? null;
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-            check?.();
-            try {
-                const saved = await putResource(RESOURCE_KIND.inlays, id, data, base);
-                markChanged(id);
-                const cachedKey = metaCache.get(id)?.data.asset;
-                metaCache.set(id, { revision: saved.revision, data, claimedAt: Date.now() });
-                if (previous !== data.asset) releaseUnusedMediaUrl(previous);
-                if (cachedKey !== previous && cachedKey !== data.asset) releaseUnusedMediaUrl(cachedKey);
-                renewCreatedInlay(id);
-                missingIds.delete(id);
-                return;
-            } catch (error) {
-                if (!(error instanceof ResourceConflictError) || attempt === 1) {
-                    throw error;
-                }
-                const current = await getResource<InlayResource>(RESOURCE_KIND.inlays, id);
-                previous ??= current?.data.asset;
-                base = current?.revision ?? null;
+async function putMeta(id: string, data: InlayResource, check?: () => void): Promise<void> {
+    const { created: suppliedCreated, ...fields } = data;
+    let current = metaCache.get(id);
+    let previous = current?.data.asset;
+    const knownCreated = current?.data.created;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        check?.();
+        const created = current
+            ? (current.data.created ?? knownCreated ?? suppliedCreated)
+            : (suppliedCreated ?? Date.now());
+        const next = created === undefined ? fields : { ...fields, created };
+        try {
+            const saved = await putResource(RESOURCE_KIND.inlays, id, next, current?.revision ?? null, {
+                beforeDispatch: check,
+            });
+            markChanged(id);
+            const cachedKey = metaCache.get(id)?.data.asset;
+            metaCache.set(id, { revision: saved.revision, data: next, claimedAt: Date.now() });
+            if (previous !== next.asset) releaseUnusedMediaUrl(previous);
+            if (cachedKey !== previous && cachedKey !== next.asset) releaseUnusedMediaUrl(cachedKey);
+            renewCreatedInlay(id);
+            missingIds.delete(id);
+            return;
+        } catch (error) {
+            if (!(error instanceof ResourceConflictError) || attempt === 1) {
+                throw error;
             }
+            current = (await getResource<InlayResource>(RESOURCE_KIND.inlays, id)) ?? undefined;
+            previous ??= current?.data.asset;
         }
-    })();
+    }
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
@@ -595,32 +606,32 @@ async function writeMedia(
  * and video are stored as given; null for any other extension.
  */
 export async function postInlayAsset(img: { name: string; data: Uint8Array }) {
-    const extention = img.name.split(".").at(-1);
-    const imgObj = new Image();
+    const extension = img.name.split(".").at(-1);
 
-    if (inlayImageExts.includes(extention)) {
+    if (inlayImageExts.includes(extension)) {
         // Only the draw reads this URL; it is released once the write is done or failed.
-        const url = URL.createObjectURL(new Blob([asBuffer(img.data)], { type: `image/${extention}` }));
-        imgObj.src = url;
+        const url = URL.createObjectURL(new Blob([asBuffer(img.data)], { type: `image/${extension}` }));
         try {
+            const imgObj = new Image();
+            imgObj.src = url;
             return await writeInlayImage(imgObj, {
                 name: img.name,
-                ext: extention,
+                ext: extension,
             });
         } finally {
             URL.revokeObjectURL(url);
         }
     }
 
-    if (inlayAudioExts.includes(extention)) {
+    if (inlayAudioExts.includes(extension)) {
         const imgid = v4();
-        await serialize(imgid, () => writeMedia(imgid, img.data, { name: img.name, ext: extention, type: "audio" }));
+        await serialize(imgid, () => writeMedia(imgid, img.data, { name: img.name, ext: extension, type: "audio" }));
         return `${imgid}`;
     }
 
-    if (inlayVideoExts.includes(extention)) {
+    if (inlayVideoExts.includes(extension)) {
         const imgid = v4();
-        await serialize(imgid, () => writeMedia(imgid, img.data, { name: img.name, ext: extention, type: "video" }));
+        await serialize(imgid, () => writeMedia(imgid, img.data, { name: img.name, ext: extension, type: "video" }));
         return `${imgid}`;
     }
 
@@ -636,52 +647,55 @@ export async function postInlayAsset(img: { name: string; data: Uint8Array }) {
  */
 export async function writeInlayImage(
     imgObj: HTMLImageElement,
-    arg: { name?: string; ext?: string; id?: string; check?: () => void } = {},
+    arg: { name?: string; ext?: string; id?: string } & WriteMeta = {},
 ) {
     const imgid = arg.id ?? v4();
     return serialize(imgid, () => drawInlayImage(imgObj, imgid, arg));
 }
 
-async function drawInlayImage(imgObj: HTMLImageElement, imgid: string, arg: { name?: string; check?: () => void }) {
+async function drawInlayImage(imgObj: HTMLImageElement, imgid: string, arg: { name?: string } & WriteMeta) {
     arg.check?.();
-    let drawHeight = 0;
-    let drawWidth = 0;
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
     await new Promise<void>((resolve, reject) => {
-        const draw = () => {
-            drawHeight = imgObj.height;
-            drawWidth = imgObj.width;
-
-            //resize image to fit inlay, if total pixels exceed 1024*1024
-            const maxPixels = 1024 * 1024;
-            const currentPixels = drawHeight * drawWidth;
-
-            if (currentPixels > maxPixels) {
-                const scaleFactor = Math.sqrt(maxPixels / currentPixels);
-                drawWidth = Math.floor(drawWidth * scaleFactor);
-                drawHeight = Math.floor(drawHeight * scaleFactor);
-            }
-
-            canvas.width = drawWidth;
-            canvas.height = drawHeight;
-            ctx.drawImage(imgObj, 0, 0, drawWidth, drawHeight);
-            resolve();
-        };
         // The write may start after the image finished loading (it waited in the id's queue).
         if (imgObj.complete) {
             if (imgObj.naturalWidth > 0) {
-                draw();
+                resolve();
             } else {
                 reject(new Error("The inlay image could not be loaded"));
             }
             return;
         }
-        imgObj.onload = draw;
         imgObj.onerror = () => reject(new Error("The inlay image could not be loaded"));
+        imgObj.onload = () => resolve();
     });
     arg.check?.();
-    const imageBlob = await new Promise<Blob>((resolve) => canvas.toBlob(resolve, "image/png"));
+
+    let drawWidth = imgObj.width;
+    let drawHeight = imgObj.height;
+    if (drawWidth <= 0 || drawHeight <= 0) {
+        throw new Error("The inlay image has no pixels");
+    }
+    const pixels = drawWidth * drawHeight;
+    if (pixels > MAX_INLAY_PIXELS) {
+        const scale = Math.sqrt(MAX_INLAY_PIXELS / pixels);
+        drawWidth = Math.floor(drawWidth * scale);
+        drawHeight = Math.floor(drawHeight * scale);
+        if (drawWidth === 0 || drawHeight === 0) {
+            throw new Error("The resized inlay image has no pixels");
+        }
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = drawWidth;
+    canvas.height = drawHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+        throw new Error("Could not create an inlay image canvas");
+    }
+    ctx.drawImage(imgObj, 0, 0, drawWidth, drawHeight);
+    const imageBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!imageBlob?.size) {
+        throw new Error("Could not encode the inlay image as PNG");
+    }
 
     await writeMedia(
         imgid,
@@ -697,6 +711,58 @@ async function drawInlayImage(imgObj: HTMLImageElement, imgid: string, arg: { na
     );
 
     return `${imgid}`;
+}
+
+function decodeInlayImageDataUrl(data: string): { bytes: Uint8Array; subtype: string } {
+    const header = /^data:image\/(jpeg|jpg|png|gif|webp|avif|bmp);base64,/i.exec(data);
+    if (!header) {
+        throw new Error("String input must be a base64 raster image data URL");
+    }
+    const encoded = data.slice(header[0].length);
+    const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
+    if ((encoded.length / 4) * 3 - padding > MAX_INLAY_INPUT_BYTES) {
+        throw new Error("Inlay image data exceeds 32 MiB");
+    }
+    const body = encoded.slice(0, encoded.length - padding);
+    if (
+        !body ||
+        encoded.length % 4 !== 0 ||
+        /[^A-Za-z0-9+/]/.test(body) ||
+        (padding === 1 && !/[AEIMQUYcgkosw048]$/.test(body)) ||
+        (padding === 2 && !/[AQgw]$/.test(body))
+    ) {
+        throw new Error("Invalid base64 in inlay image data URL");
+    }
+    const subtype = header[1].toLowerCase();
+    return { bytes: Buffer.from(encoded, "base64"), subtype: subtype === "jpg" ? "jpeg" : subtype };
+}
+
+/** Decodes plugin-supplied raster image data and writes it through the normal inlay PNG path. */
+export async function createInlayFromData(data: Uint8Array | string, options?: { name?: string }, meta?: WriteMeta) {
+    meta?.check?.();
+    const name = options?.name;
+    if (name !== undefined && (typeof name !== "string" || name.length > MAX_INLAY_NAME_LENGTH)) {
+        throw new Error("Inlay name must be a string of at most 200 UTF-16 code units");
+    }
+    if (typeof data !== "string" && !(data instanceof Uint8Array)) {
+        throw new Error("Inlay image data must be a Uint8Array or a base64 raster image data URL");
+    }
+    const { bytes, subtype } = typeof data === "string" ? decodeInlayImageDataUrl(data) : { bytes: data };
+    if (!bytes.byteLength || bytes.byteLength > MAX_INLAY_INPUT_BYTES) {
+        throw new Error("Inlay image data must contain between 1 byte and 32 MiB");
+    }
+    const imageType = getImageType(bytes);
+    if (imageType === "Unknown" || (subtype !== undefined && imageType.toLowerCase() !== subtype)) {
+        throw new Error("Inlay image data must match a supported raster image format");
+    }
+    const url = URL.createObjectURL(new Blob([asBuffer(bytes)], { type: `image/${imageType.toLowerCase()}` }));
+    try {
+        const image = new Image();
+        image.src = url;
+        return await writeInlayImage(image, { name, check: meta?.check });
+    } finally {
+        URL.revokeObjectURL(url);
+    }
 }
 
 /** Model signatures with their source format and source identifier, serialized as a metadata-only inlay. */
@@ -735,6 +801,9 @@ function blobToBase64(blob: Blob): Promise<string> {
 
 function toAsset(meta: InlayResource, data: string | Blob): InlayAsset {
     const asset: InlayAsset = { name: meta.name, ext: meta.ext, type: meta.type, data };
+    if (meta.created !== undefined) {
+        asset.created = meta.created;
+    }
     if (meta.width !== undefined) {
         asset.width = meta.width;
     }
@@ -905,6 +974,7 @@ export function setInlayAsset(id: string, img: InlayAsset): Promise<void> {
 async function storeInlayAsset(id: string, img: InlayAsset) {
     if (img.type === "signature") {
         await putMeta(id, {
+            created: img.created,
             name: img.name,
             ext: img.ext,
             type: "signature",
@@ -913,7 +983,12 @@ async function storeInlayAsset(id: string, img: InlayAsset) {
         return;
     }
     const bytes = await toBytes(img.data);
-    const meta: Omit<InlayResource, "asset" | "size"> = { name: img.name, ext: img.ext, type: img.type };
+    const meta: Omit<InlayResource, "asset" | "size"> = {
+        created: img.created,
+        name: img.name,
+        ext: img.ext,
+        type: img.type,
+    };
     if (img.width !== undefined) {
         meta.width = img.width;
     }

@@ -532,12 +532,16 @@ export async function changeCharacterTrash(
     }
 }
 
-/** Creates (`baseRevision` null) or updates one record. A stale revision throws `ResourceConflictError`. */
+/**
+ * Creates (`baseRevision` null) or updates one record. A stale revision throws `ResourceConflictError`.
+ * `beforeDispatch` can stop the write after authentication and before sending it.
+ */
 export async function putResource<T>(
     kind: string,
     id: string,
     data: T,
     baseRevision: string | null,
+    options: { beforeDispatch?: () => void } = {},
 ): Promise<{ revision: string; data: T }> {
     try {
         return await sendJson(resourcePath(kind, id), {
@@ -545,6 +549,7 @@ export async function putResource<T>(
             headers: jsonHeaders,
             body: JSON.stringify({ baseRevision, data }),
             mutation: true,
+            beforeDispatch: options.beforeDispatch,
         });
     } catch (error) {
         throw singleConflict(error, kind, id);

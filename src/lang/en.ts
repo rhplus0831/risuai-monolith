@@ -854,6 +854,7 @@ export const languageEnglish = {
         inlayDeleteMultipleConfirm: "Delete the {count} selected assets?",
         inlayTotalAssets: "Total {count} assets",
         inlayLoading: "Loading...",
+        inlayUnknownDate: "(unknown date)",
     },
     confirm: "Confirm",
     goback: "Go Back",

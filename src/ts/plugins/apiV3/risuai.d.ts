@@ -104,6 +104,8 @@
  * `data` is a base64 data-URI string (e.g. `"data:image/png;base64,iVBORw0..."`).
  */
 interface InlayAssetForPlugin {
+    /** Creation time in milliseconds since the Unix epoch, if recorded. */
+    created?: number;
     /** Base64 data-URI string (`data:<mime>;base64,...`) */
     data: string;
     /** File extension without leading dot (e.g. `"png"`, `"webp"`, `"mp3"`) */
@@ -1996,7 +1998,7 @@ interface RisuaiPluginAPI {
      * Adds a script handler for text processing.
      * Tab-side editdisplay/editprocess transform continuations are read-only: durable-data setters
      * warn and return undefined without writing or throwing; sendChat returns false, saveAsset
-     * returns "", and parseRisuChat forces runVar off. Plugin storage and this plugin's own
+     * returns "", createInlay returns null, and parseRisuChat forces runVar off. Plugin storage and this plugin's own
      * arguments remain writable. Job-callback hooks keep their normal write behavior, but an
      * overlapping transform on the same plugin instance conservatively refuses their writes too.
      * @param mode - Handler mode
@@ -2207,6 +2209,21 @@ interface RisuaiPluginAPI {
      * ```
      */
     readInlay(id: string): Promise<InlayAssetForPlugin | null>;
+
+    /**
+     * Creates an image inlay for use in chat text as `{{inlay::<id>}}`. The host
+     * decodes and stores a PNG of at most 1024 × 1024 total pixels.
+     *
+     * @param data - JPEG, PNG, GIF, WebP, AVIF, or BMP bytes or a complete base64 image data URL.
+     * The decoded input may be up to 32 MiB. The sandbox transfers and detaches a
+     * Uint8Array's buffer, so pass a copy if you still need the bytes.
+     * @param options - `name` labels the inlay in the explorer and defaults to its id.
+     * It must be a string of at most 200 UTF-16 code units when supplied.
+     * @returns The inlay id, or `null` if periodic `inlay` permission is denied or the
+     * call occurs in a read-only transform continuation.
+     * @throws If the input is invalid or the image cannot be decoded, encoded, or stored.
+     */
+    createInlay(data: Uint8Array | string, options?: { name?: string }): Promise<string | null>;
 
     /**
      * Saves an asset

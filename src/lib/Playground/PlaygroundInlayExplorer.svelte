@@ -249,6 +249,11 @@
                             <span>{asset.width}x{asset.height} • </span>
                         {/if}
                         <span>{getAssetSize(asset)}</span>
+                        <div>
+                            {typeof asset.created === "number" && Number.isFinite(asset.created)
+                                ? new Date(asset.created).toLocaleString()
+                                : language.playground.inlayUnknownDate}
+                        </div>
                     </div>
 
                     <Button onclick={() => deleteAsset(id, asset.name)} styled="danger" size="sm"
