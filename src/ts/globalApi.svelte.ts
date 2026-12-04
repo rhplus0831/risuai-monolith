@@ -166,8 +166,17 @@ let pinnedBlobBytes = 0;
 let pinnedBlobTrimTimer: ReturnType<typeof setTimeout> | undefined;
 const pendingThumbnailSources = new Map<string, Promise<string>>();
 const thumbnailSources = new Map<string, string>();
+const deferredThumbnailRevokes = new Map<ReturnType<typeof setTimeout>, string>();
 const THUMBNAIL_SOURCE_LIMIT = 256;
 let thumbnailGeneration = 0;
+
+function scheduleThumbnailRevoke(blobUrl: string): void {
+    const timer = setTimeout(() => {
+        deferredThumbnailRevokes.delete(timer);
+        URL.revokeObjectURL(blobUrl);
+    }, FILE_SOURCE_RELEASE_GRACE_MS);
+    deferredThumbnailRevokes.set(timer, blobUrl);
+}
 /** Let rows shifted by a list edit re-hold their sources before releasing their blobs. */
 const FILE_SOURCE_RELEASE_GRACE_MS = 100;
 
@@ -186,6 +195,11 @@ export function invalidateWorkerFileSources(): void {
     oversizePinnedBlobs.clear();
     thumbnailGeneration++;
     pendingThumbnailSources.clear();
+    for (const [timer, blobUrl] of deferredThumbnailRevokes) {
+        clearTimeout(timer);
+        URL.revokeObjectURL(blobUrl);
+    }
+    deferredThumbnailRevokes.clear();
     for (const blobUrl of thumbnailSources.values()) {
         URL.revokeObjectURL(blobUrl);
     }
@@ -332,7 +346,7 @@ export function getThumbSrc(loc: string, size: 256 | 512): Promise<string> {
                     for (const [oldestKey, oldestUrl] of thumbnailSources) {
                         if (thumbnailSources.size <= THUMBNAIL_SOURCE_LIMIT) break;
                         thumbnailSources.delete(oldestKey);
-                        URL.revokeObjectURL(oldestUrl);
+                        scheduleThumbnailRevoke(oldestUrl);
                     }
                     return blobUrl;
                 }

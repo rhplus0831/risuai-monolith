@@ -210,6 +210,7 @@ describe("thumbnail sources", () => {
 
         expect(await api.getThumbSrc(first, 256)).toBe(firstUrl);
         await api.getThumbSrc(path(), 256);
+        await vi.advanceTimersByTimeAsync(100);
         expect(revoke).toHaveBeenCalledExactlyOnceWith(secondUrl);
         expect(await api.getThumbSrc(first, 256)).toBe(firstUrl);
         expect(await api.getThumbSrc(second, 256)).not.toBe(secondUrl);
@@ -299,6 +300,9 @@ describe("thumbnail sources", () => {
         }
         const urls = await Promise.all(pending);
         expect(urls.every((u) => u.startsWith("blob:thumbnail-"))).toBe(true);
+        // Evicted URLs stay valid until consumers receive them, then revoke after grace.
+        expect(revoke).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(100);
         expect(revoke).toHaveBeenCalledTimes(4);
         authFetch.mockClear();
         await api.getThumbSrc(paths[259], 256);
