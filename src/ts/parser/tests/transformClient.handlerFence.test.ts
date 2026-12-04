@@ -141,6 +141,7 @@ describe("transformClient handler-change retry recovery", () => {
         const resource = await import("../../storage/resourceClient");
         resource.setResourceEpoch("epoch-1");
         const { makeRisuaiAPIV3, createPluginInstanceRecord } = await import("../../plugins/apiV3/v3.svelte");
+        const diagnostics = await import("../../diagnostics/collector");
         const loaded = plugin("A");
         state.plugins = [loaded];
         const api = makeRisuaiAPIV3(
@@ -149,7 +150,7 @@ describe("transformClient handler-change retry recovery", () => {
             { name: loaded.name, script: loaded.script },
             createPluginInstanceRecord(),
         );
-        return { client, api, loaded };
+        return { client, api, loaded, diagnostics };
     }
 
     async function warmProvisional(
@@ -283,6 +284,7 @@ describe("transformClient handler-change retry recovery", () => {
         hold = deferred<void>();
         installMissHandler();
 
+        const event = vi.spyOn(page.diagnostics, "recordClientEvent");
         const onProvisional = vi.fn();
         const captured = page.client.captureTransform(0)!;
         captured.onProvisional = onProvisional;
@@ -305,5 +307,6 @@ describe("transformClient handler-change retry recovery", () => {
 
         expect(onProvisional).not.toHaveBeenCalled();
         expect(state.toasts).toEqual([]);
+        expect(event).not.toHaveBeenCalledWith({ kind: "notice", notice: "transformFailed" });
     });
 });
