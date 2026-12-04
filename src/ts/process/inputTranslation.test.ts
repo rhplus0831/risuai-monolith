@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { resolveSendKeyMode, type SendKeyMode } from "../../../shared/database.ts";
 import {
     createInputTranslation,
     handleMainComposerKeydown,
@@ -175,10 +176,44 @@ describe("input translation", () => {
     });
 });
 
+it("resolves the device's send shortcut and falls back to the legacy setting independently", () => {
+    const ui = { sendWithEnter: false, sendKeyDesktop: "ctrlEnter", sendKeyMobile: "buttonOnly" } as const;
+    expect(resolveSendKeyMode(ui, false)).toBe("ctrlEnter");
+    expect(resolveSendKeyMode(ui, true)).toBe("buttonOnly");
+    expect(resolveSendKeyMode({ sendKeyMobile: "buttonOnly" }, false)).toBe("enter");
+    expect(resolveSendKeyMode({ sendKeyDesktop: "ctrlEnter", sendWithEnter: false }, true)).toBe("shiftEnter");
+    expect(resolveSendKeyMode({ sendWithEnter: true }, true)).toBe("enter");
+});
+
 describe.each([
     { composer: "main", handle: handleMainComposerKeydown },
     { composer: "translation", handle: handleTranslationComposerKeydown },
 ])("$composer composer keyboard shortcuts", ({ composer, handle }) => {
+    it.each([
+        ["enter", [true, true, true, false, false]],
+        ["ctrlEnter", [false, true, true, false, false]],
+        ["shiftEnter", [false, false, false, true, false]],
+        ["buttonOnly", [false, false, false, false, false]],
+    ] satisfies [SendKeyMode, boolean[]][])("handles %s outside IME composition", (sendKeyMode, expected) => {
+        const modifiers = [{}, { ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }];
+        for (const [index, modifier] of modifiers.entries()) {
+            for (const isComposing of [false, true]) {
+                const event = new KeyboardEvent("keydown", {
+                    key: "Enter",
+                    cancelable: true,
+                    isComposing,
+                    ...modifier,
+                });
+                const options = { sendKeyMode, send: vi.fn(), reroll: vi.fn() };
+                handle(event, options);
+                const sends = !isComposing && expected[index];
+                expect(options.send).toHaveBeenCalledTimes(sends ? 1 : 0);
+                expect(event.defaultPrevented).toBe(sends);
+                expect(options.reroll).not.toHaveBeenCalled();
+            }
+        }
+    });
+
     it.each([
         { signal: "isComposing", init: { isComposing: true } },
         { signal: "keyCode 229", init: { keyCode: 229 } },

@@ -19,6 +19,18 @@ const rejects = (fn: () => unknown, error: string, label = error) => {
 };
 
 describe("normalizeChatMeta", () => {
+    it("preserves boolean greeting settings and rejects other values", () => {
+        expect(normalizeChatMeta({}, "k")).not.toHaveProperty("firstMessageDisabled");
+        for (const firstMessageDisabled of [true, false]) {
+            expect(normalizeChatMeta({ firstMessageDisabled }, "k").firstMessageDisabled).toBe(firstMessageDisabled);
+        }
+        for (const firstMessageDisabled of ["true", 1, null]) {
+            expect(() => normalizeChatMeta({ firstMessageDisabled }, "k")).toThrow(
+                "chat.firstMessageDisabled must be a boolean",
+            );
+        }
+    });
+
     it.each([1, 201])("keeps a valid map of %i memos", (count) => {
         const memos = Object.fromEntries(
             Array.from({ length: count }, (_, i) => [

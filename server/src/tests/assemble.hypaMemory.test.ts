@@ -388,6 +388,35 @@ describe("the context report", () => {
         expect(blockedReport.memory!.lookaheadIn).toBeUndefined();
     });
 
+    it.each([true, false, undefined])(
+        "budgets and records the greeting source according to firstMessageDisabled=%s",
+        async (firstMessageDisabled) => {
+            const taskInput = vi.fn<AssemblyMemoryJob["taskInput"]>(() => null);
+            const { run, chat } = contextAssembly({
+                hypaV3: true,
+                memoryJob: { ...selectOnlyJob, preview: false, input: true, sourceGeneration: () => 1, taskInput },
+                template: [{ type: "memory" }, CHAT_CARD],
+                messages: [{ chatId: "u1", data: "hello" }],
+            });
+            if (firstMessageDisabled !== undefined) chat.firstMessageDisabled = firstMessageDisabled;
+
+            const { texts, report } = await run();
+            expect(texts.slice(1)).toEqual(firstMessageDisabled ? ["hello"] : ["Hi!", "hello"]);
+            expect(report.sections.find(({ kind }) => kind === "history")?.tokens).toBe(firstMessageDisabled ? 8 : 14);
+            // The memory budget starts at 50 + 10 reserved tokens, then counts the live history.
+            const greetingSource = { kind: "greeting", fmIndex: -1, textHash: hypaV3.hypaV3SourceHash("Hi!") };
+            expect(taskInput).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({
+                    currentTokens: firstMessageDisabled ? 68 : 74,
+                    sources: [
+                        ...(firstMessageDisabled ? [] : [greetingSource]),
+                        { kind: "message", id: "u1", textHash: hypaV3.hypaV3SourceHash("hello") },
+                    ],
+                }),
+            );
+        },
+    );
+
     it("HypaV3 never counts a legacy message without an id as covered by the greeting's empty memo", async () => {
         const { run, chat } = contextAssembly({
             hypaV3: true,

@@ -55,6 +55,7 @@ const countAnswer = vi.hoisted(() => (count: number) => async (_path: string, in
 });
 const mocks = vi.hoisted(() => ({
     alertConfirm: vi.fn(async () => true),
+    alertError: vi.fn(),
     authFetch: vi.fn(countAnswer(0)),
 }));
 vi.mock("src/ts/storage/serverAuth", async () =>
@@ -63,15 +64,22 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertConfirm: mocks.alertConfirm,
+        alertError: mocks.alertError,
     }),
 );
 
 import LoreBookList from "./LoreBookList.svelte";
 import { language } from "src/lang";
+import { beginLocalSend } from "src/ts/process/localSends";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
-import { findChat, selectChat } from "src/ts/storage/chatStore.svelte";
-import { replaceRecordList, setCharacterWriteListener, setRecordWriteListener } from "src/ts/storage/records.svelte";
+import { findChat, selectChat, setChatWorkListener } from "src/ts/storage/chatStore.svelte";
+import {
+    patchRawCharacter,
+    replaceRecordList,
+    setCharacterWriteListener,
+    setRecordWriteListener,
+} from "src/ts/storage/records.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import type { loreBook } from "src/ts/storage/database.svelte";
 
@@ -153,6 +161,7 @@ beforeEach(() => {
     process.on("unhandledRejection", onRejection);
     mocks.alertConfirm.mockReset();
     mocks.alertConfirm.mockImplementation(async () => true);
+    mocks.alertError.mockClear();
     setRecordWriteListener(() => {});
     setCharacterWriteListener({ character: () => {}, membership: () => {} });
     target = document.createElement("div");
@@ -168,6 +177,7 @@ beforeEach(() => {
     };
 });
 afterEach(async () => {
+    setChatWorkListener(null);
     Element.prototype.remove = originalRemove;
     process.off("unhandledRejection", onRejection);
     if (instance) await unmount(instance);
@@ -570,6 +580,215 @@ describe("LoreBookList rows keyed by entry", () => {
 
         expect(props.externalLoreBooks.map((book) => book.comment)).toEqual(["x0", "x2"]);
         expect(labels()).toEqual(["x0", "x2"]);
+    });
+});
+
+describe("LoreBookList bulk selection", () => {
+    const ref = { chaId: "alpha", chatId: "k-alpha" };
+    const button = (label: string) =>
+        [...target.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === label)!;
+    const click = (label: string) => {
+        button(label).click();
+        flushSync();
+    };
+    const boxes = () => [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    const selected = () =>
+        boxes()
+            .filter((box) => box.checked)
+            .map((box) => box.getAttribute("aria-label"));
+    const dragDisabled = () =>
+        sortables.filter((sortable) => !sortable.destroyed).map(({ options }) => options.disabled);
+    const start = (globalLore: loreBook[], localLore: loreBook[] = [], submenu = 0) => {
+        installFlatDatabaseWithChats({
+            characters: [
+                {
+                    chaId: ref.chaId,
+                    name: "Alpha",
+                    type: "character",
+                    globalLore,
+                    chats: [{ id: ref.chatId, name: "K", note: "", localLore, message: [] }],
+                },
+            ],
+        });
+        selectCharacter(ref.chaId);
+        selectChat(ref.chaId, ref.chatId);
+        render({ submenu });
+    };
+
+    it("selects visible root and nested entries, clears selection, and restores drag on Done", () => {
+        start([
+            entry("Match root"),
+            entry("Hidden root"),
+            folder("Archive", "archive"),
+            entry("Match inside", { folder: "archive" }),
+            entry("Hidden inside", { folder: "archive" }),
+        ]);
+        expect(boxes()).toHaveLength(0);
+        expect(dragDisabled()).toEqual([false]);
+        click(language.loreBulk.select);
+        expect(dragDisabled()).toEqual([true]);
+        const filter = target.querySelector<HTMLInputElement>(":scope > input")!;
+        type(filter, "match");
+        flushSync();
+        expect(dragDisabled()).toEqual([true, true]);
+        expect(boxes().map((box) => box.getAttribute("aria-label"))).toEqual(
+            ["Match root", "Hidden root", "Match inside", "Hidden inside"].map(language.loreBulk.selectEntry),
+        );
+        click(language.loreBulk.selectVisible);
+        expect(selected()).toEqual(["Match root", "Match inside"].map(language.loreBulk.selectEntry));
+        click(language.loreBulk.clear);
+        expect(selected()).toEqual([]);
+        expect(button(language.loreBulk.clear).disabled).toBe(true);
+        type(filter, "");
+        flushSync();
+        expect(dragDisabled()).toEqual([true]);
+        click(language.loreBulk.done);
+        expect(boxes()).toHaveLength(0);
+        expect(dragDisabled()).toEqual([false]);
+    });
+
+    it("writes selected active flags in one local lore update and preserves active child links", () => {
+        start(
+            [entry("Linked", { id: "link" })],
+            [
+                entry("One"),
+                entry("Two"),
+                entry("Untouched"),
+                entry("", { id: "link", mode: "child", alwaysActive: true }),
+            ],
+            1,
+        );
+        const write = vi.fn();
+        setChatWorkListener(write);
+        click(language.loreBulk.select);
+        const [one, two, , child] = boxes();
+        for (const box of [one, two, child]) box.click();
+        flushSync();
+        expect(selected()).toEqual(["One", "Two", "Linked"].map(language.loreBulk.selectEntry));
+
+        for (const [control, active] of [
+            [language.loreBulk.alwaysActiveOn, true],
+            [language.loreBulk.alwaysActiveOff, false],
+        ] as const) {
+            write.mockClear();
+            click(control);
+            expect(findChat(ref)?.localLore.map((book) => book.alwaysActive)).toEqual([active, active, false, true]);
+            expect(write).toHaveBeenCalledTimes(1);
+        }
+    });
+
+    it("moves the selected entries into a folder and back to root in one character write each", () => {
+        start([
+            entry("One"),
+            entry("Two"),
+            folder("Archive", "archive"),
+            entry("Already filed", { folder: "archive" }),
+        ]);
+        click(language.loreBulk.select);
+        click(language.loreBulk.selectVisible);
+        const write = vi.fn();
+        setCharacterWriteListener({ character: write, membership: vi.fn() });
+        const destination = target.querySelector("select")!;
+        const query = destination.querySelector.bind(destination);
+        vi.spyOn(destination, "querySelector").mockImplementation((selector: string) =>
+            selector === ":checked" ? destination.options[destination.selectedIndex] : query(selector),
+        );
+        for (const folder of ["archive", ""]) {
+            write.mockClear();
+            destination.value = folder;
+            destination.dispatchEvent(new Event("change", { bubbles: true }));
+            flushSync();
+            click(language.loreBulk.apply);
+            expect(globalLore(ref.chaId).map((book) => book.folder ?? "")).toEqual([folder, folder, "", "archive"]);
+            expect(write).toHaveBeenCalledTimes(1);
+        }
+    });
+
+    it("confirms bulk deletion, refuses a fenced link, and removes the selected entries with their child links", async () => {
+        const kept = entry("Kept", { id: "kept" });
+        const books = [entry("One", { id: "one" }), entry("Two", { id: "two" }), kept];
+        const links = books.map(({ id }) => entry("", { id, mode: "child", alwaysActive: true }));
+        start(books, links);
+        click(language.loreBulk.select);
+        for (const box of boxes().slice(0, 2)) box.click();
+        flushSync();
+        const chatWrite = vi.fn();
+        setChatWorkListener(chatWrite);
+        let committed!: () => void;
+        const committedWrite = new Promise<void>((resolve) => {
+            committed = resolve;
+        });
+        const characterWrite = vi.fn(committed);
+        setCharacterWriteListener({ character: characterWrite, membership: vi.fn() });
+        const unchanged = () => {
+            expect(globalLore(ref.chaId)).toEqual(books);
+            expect(findChat(ref)?.localLore).toEqual(links);
+            expect(chatWrite).not.toHaveBeenCalled();
+            expect(characterWrite).not.toHaveBeenCalled();
+        };
+
+        const release = beginLocalSend(ref)!;
+        try {
+            click(language.loreBulk.deleteSelected);
+            expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(language.chatGenerating);
+            expect(mocks.alertConfirm).not.toHaveBeenCalled();
+            unchanged();
+        } finally {
+            release();
+        }
+
+        mocks.alertConfirm.mockResolvedValueOnce(false);
+        click(language.loreBulk.deleteSelected);
+        expect(mocks.alertConfirm).toHaveBeenCalledExactlyOnceWith(language.loreBulk.deleteConfirm(2));
+        await tick();
+        flushSync();
+        unchanged();
+
+        expect(button(language.loreBulk.deleteSelected).disabled).toBe(false);
+        click(language.loreBulk.deleteSelected);
+        await committedWrite;
+        flushSync();
+        expect(mocks.alertConfirm).toHaveBeenCalledTimes(2);
+        expect(globalLore(ref.chaId)).toEqual([kept]);
+        expect(findChat(ref)?.localLore).toEqual([links[2]]);
+        expect(chatWrite).toHaveBeenCalledTimes(1);
+        expect(characterWrite).toHaveBeenCalledTimes(1);
+    });
+
+    it("drops selection and leaves replacements untouched when a remote replacement shifts wrapper positions", async () => {
+        const entryA = entry("Alpha", { id: "id-a" });
+        const entryB = entry("Beta", { id: "id-b" });
+        start([entryA, entryB]);
+        click(language.loreBulk.select);
+        boxes()[0].click();
+        flushSync();
+        expect(selected()).toEqual([language.loreBulk.selectEntry("Alpha")]);
+
+        // Remote replacement removes Alpha so positional wrapper [0] now wraps Beta.
+        patchRawCharacter(ref.chaId, [["globalLore", [entry("Beta", { id: "id-b" })]]]);
+        flushSync();
+        expect(selected()).toEqual([]);
+
+        // Remote replacement while delete confirmation is open also refuses to delete shifted Beta.
+        patchRawCharacter(ref.chaId, [["globalLore", [entry("Gamma", { id: "id-g" }), entry("Beta", { id: "id-b" })]]]);
+        flushSync();
+        boxes()[0].click();
+        flushSync();
+        expect(selected()).toEqual([language.loreBulk.selectEntry("Gamma")]);
+        let resolveConfirm!: (value: boolean) => void;
+        mocks.alertConfirm.mockImplementationOnce(
+            () =>
+                new Promise<boolean>((resolve) => {
+                    resolveConfirm = resolve;
+                }),
+        );
+        click(language.loreBulk.deleteSelected);
+        patchRawCharacter(ref.chaId, [["globalLore", [entry("Beta", { id: "id-b" })]]]);
+        flushSync();
+        resolveConfirm(true);
+        await tick();
+        flushSync();
+        expect(globalLore(ref.chaId).map((book) => book.comment)).toEqual(["Beta"]);
     });
 });
 

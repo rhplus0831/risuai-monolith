@@ -49,6 +49,92 @@ const promptHandles = (page: HTMLElement) => [
     ...page.querySelectorAll<HTMLElement>('[draggable="true"][style*="cursor"]'),
 ];
 
+it("expands and collapses every prompt editor and disables controls at the limits", () => {
+    vi.useFakeTimers();
+    installFlatDatabase({ characters: [], promptTemplate: [] });
+    const page = render();
+    const [expand, collapse] = [language.promptEditor.expandAll, language.promptEditor.collapseAll].map((label) =>
+        [...page.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)!,
+    );
+    const nameFields = () => promptHandles(page).map((handle) => handle.parentElement!.querySelector("input"));
+    const disabled = () => [expand.disabled, collapse.disabled];
+    expect(disabled()).toEqual([true, true]);
+
+    editedPreset.promptTemplate = [
+        { type: "plain", text: "", role: "system", type2: "normal", name: "Instructions" },
+        { type: "chat", rangeStart: -1000, rangeEnd: "end", name: "History" },
+    ];
+    flushSync();
+    expect(disabled()).toEqual([false, true]);
+    expect(nameFields()).toEqual([null, null]);
+
+    expand.click();
+    flushSync();
+    expect(nameFields().map((input) => input?.value)).toEqual(["Instructions", "History"]);
+    expect(disabled()).toEqual([true, false]);
+
+    collapse.click();
+    flushSync();
+    expect(nameFields()).toEqual([null, null]);
+    expect(disabled()).toEqual([false, true]);
+
+    expand.click();
+    flushSync();
+    for (const handle of promptHandles(page).reverse()) {
+        handle.querySelector("button")!.click();
+        flushSync();
+    }
+    expect(promptHandles(page)).toHaveLength(0);
+    expect(disabled()).toEqual([true, true]);
+
+    editedPreset.promptTemplate = [{ type: "plain", text: "", role: "system", type2: "normal", name: "Remote" }];
+    flushSync();
+    expand.click();
+    flushSync();
+    expect(disabled()).toEqual([true, false]);
+    editedPreset.promptTemplate = [];
+    flushSync();
+    expect(disabled()).toEqual([true, true]);
+});
+
+it("adds a prompt of the selected type with defaults and opens its editor", () => {
+    vi.useFakeTimers();
+    installFlatDatabase({ characters: [], promptTemplate: [] });
+    const page = render();
+    const add = page.querySelector<HTMLButtonElement>(`[aria-label="${language.promptEditor.add}"]`)!;
+    const select = [...page.querySelectorAll("label")]
+        .find((label) => label.textContent?.startsWith(language.promptEditor.addByType))!
+        .querySelector("select")!;
+    const defaults: PromptItem[] = [
+        { type: "plain", text: "", role: "system", type2: "normal" },
+        { type: "jailbreak", text: "", role: "system", type2: "normal" },
+        { type: "cot", text: "", role: "system", type2: "normal" },
+        { type: "chat", rangeStart: -1000, rangeEnd: "end" },
+        { type: "persona", role2: "system" },
+        { type: "description", role2: "system" },
+        { type: "lorebook", role2: "system" },
+        { type: "postEverything", role2: "system" },
+        { type: "memory", role2: "system" },
+        { type: "authornote", defaultText: "", role2: "system" },
+        { type: "chatML", text: "" },
+        { type: "cache", name: "", depth: 1, role: "all" },
+    ];
+    // Svelte's select binding reads :checked, which happy-dom can leave on the old option.
+    const query = select.querySelector.bind(select);
+    vi.spyOn(select, "querySelector").mockImplementation((selector: string) =>
+        selector === ":checked" ? select.options[select.selectedIndex] : query(selector),
+    );
+    for (const item of defaults) {
+        select.value = item.type;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        add.click();
+        flushSync();
+        expect(editedPreset.promptTemplate?.at(-1)).toEqual(item);
+        expect(promptHandles(page).at(-1)?.parentElement?.querySelector("input")).toBeInstanceOf(HTMLInputElement);
+    }
+    expect(editedPreset.promptTemplate).toEqual(defaults);
+});
+
 function startDrag(source: HTMLElement) {
     const dataTransfer = new DataTransfer();
     // happy-dom's DragEvent lacks mouse coordinates and data transfer.

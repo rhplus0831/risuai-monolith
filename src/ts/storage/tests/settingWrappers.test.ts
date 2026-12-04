@@ -447,6 +447,28 @@ describe("SettingTextarea", () => {
 });
 
 describe("SettingSelect", () => {
+    it("reads legacy send shortcuts without a write and saves independent device choices", () => {
+        settings.ui.sendWithEnter = false;
+        const shortcuts = interactionSettingsItems.filter(
+            (item) => item.id === "acc.sendWithEnter" || item.id === "interaction.sendKeyMobile",
+        );
+        const [desktop, mobile] = shortcuts.map((item) =>
+            render(SettingSelect, { item, ctx: ctx() }).query<HTMLSelectElement>("select"),
+        );
+        const ui = () => recordData<Record<string, unknown>>("ui");
+        expect([desktop.value, mobile.value]).toEqual(["shiftEnter", "shiftEnter"]);
+        expect(ui()).not.toHaveProperty("sendKeyDesktop");
+        expect(ui()).not.toHaveProperty("sendKeyMobile");
+
+        chooseOption(mobile, "buttonOnly");
+        flushSync();
+        expect(ui()).toMatchObject({ sendKeyMobile: "buttonOnly", sendWithEnter: false });
+        chooseOption(desktop, "enter");
+        flushSync();
+        expect(ui()).toMatchObject({ sendKeyDesktop: "enter", sendKeyMobile: "buttonOnly", sendWithEnter: true });
+        expect([desktop.value, mobile.value]).toEqual(["enter", "buttonOnly"]);
+    });
+
     it("offers Spanish in the real language page and applies its bundled locale when selected", async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         try {

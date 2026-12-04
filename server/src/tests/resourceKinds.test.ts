@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { defaultHotkeys } from "../../../shared/hotkeys.ts";
 import { parseRevisionToken, RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import { DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import { normalizeUi } from "../data/normalize/ui.ts";
 import { createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
 
 // Every registered resource kind over the resource routes: every collection has a server resource
@@ -29,6 +30,13 @@ async function server() {
     servers.push(s);
     return s;
 }
+
+it("drops invalid device send shortcuts while preserving the legacy Enter setting", () => {
+    const ui = normalizeUi({ sendKeyDesktop: "invalid", sendKeyMobile: "Ctrl+Enter", sendWithEnter: false });
+    expect(ui).not.toHaveProperty("sendKeyDesktop");
+    expect(ui).not.toHaveProperty("sendKeyMobile");
+    expect(ui.sendWithEnter).toBe(false);
+});
 
 type Stored = { epoch: string; revision: string; data: unknown };
 type Listed = { epoch: string; items: { id: string; revision: string; data: unknown }[] };
@@ -304,8 +312,21 @@ const CASES: KindCase[] = [
     {
         kind: "ui",
         fresh: expect.objectContaining({ language: "en", zoomsize: 100, sendWithEnter: true, askRemoval: true }),
-        write: { zoomsize: "big", language: "ko", bogus: true },
-        stored: expect.objectContaining({ zoomsize: 100, language: "ko" }),
+        write: {
+            zoomsize: "big",
+            language: "ko",
+            bogus: true,
+            sendKeyDesktop: "ctrlEnter",
+            sendKeyMobile: "buttonOnly",
+            sendWithEnter: false,
+        },
+        stored: expect.objectContaining({
+            zoomsize: 100,
+            language: "ko",
+            sendKeyDesktop: "ctrlEnter",
+            sendKeyMobile: "buttonOnly",
+            sendWithEnter: false,
+        }),
         absent: ["bogus"],
         update: { zoomsize: 80 },
         updated: expect.objectContaining({ zoomsize: 80, language: "en" }),

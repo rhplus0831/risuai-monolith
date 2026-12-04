@@ -547,11 +547,12 @@ describe("the Prompt page", () => {
         const page = render(PromptPresetSettings);
         [...page.querySelectorAll("button")].find((button) => button.textContent?.trim() === language.prompt)!.click();
         flushSync();
-        [...page.querySelectorAll<HTMLElement>('[draggable="true"]')]
-            .find((header) => header.textContent?.trim() === language.formating.personaPrompt)!
-            .click();
+        const header = [...page.querySelectorAll<HTMLElement>('[draggable="true"]')].find(
+            (item) => item.textContent?.trim() === language.formating.personaPrompt,
+        )!;
+        header.click();
         flushSync();
-        const typeSelect = [...page.querySelectorAll("select")].find((select) =>
+        const typeSelect = [...header.parentElement!.querySelectorAll("select")].find((select) =>
             [...select.options].some((option) => option.value === "chatML"),
         )!;
         expect(typeSelect.value).toBe("persona");

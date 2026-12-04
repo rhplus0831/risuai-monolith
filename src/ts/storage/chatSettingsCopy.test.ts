@@ -38,6 +38,7 @@ const source = {
     structuredMemoryLanguage: "ko",
     folderId: "f1",
     fmIndex: 2,
+    firstMessageDisabled: true,
     scriptstate: { $hp: 10 },
     hypaV3Data: { summaries: [] },
     lastMemory: "summary",
@@ -78,6 +79,7 @@ describe("chatSettingsCopy", () => {
             structuredMemoryLanguage: "ko",
             folderId: "f1",
             fmIndex: 2,
+            firstMessageDisabled: true,
         });
     });
 

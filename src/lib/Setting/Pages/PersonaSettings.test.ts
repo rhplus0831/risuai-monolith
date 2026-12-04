@@ -8,12 +8,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // which can resolve to the first persona when the selection names none.
 
 // happy-dom cannot drag: capture the grid and invoke a drop after moving its actual tiles.
-const sortables = vi.hoisted(() => [] as { el: HTMLElement; options: { onEnd: () => Promise<void> } }[]);
+const sortables = vi.hoisted(
+    () => [] as { el: HTMLElement; options: { onEnd: () => Promise<void> }; destroy: ReturnType<typeof vi.fn> }[],
+);
 vi.mock("sortablejs/modular/sortable.core.esm.js", () => ({
     default: {
         create: (el: HTMLElement, options: { onEnd: () => Promise<void> }) => {
-            sortables.push({ el, options });
-            return { destroy: vi.fn() };
+            const sortable = { el, options, destroy: vi.fn() };
+            sortables.push(sortable);
+            return sortable;
         },
     },
 }));
@@ -469,6 +472,56 @@ describe("PersonaSettings folders", () => {
         }
         flushSync();
     }
+
+    it("searches names and notes across folders and suspends reordering until cleared", async () => {
+        Object.assign(persona("root-a"), { name: "해적선" });
+        Object.assign(persona("folder-a"), { name: "해적왕" });
+        Object.assign(persona("other"), { note: "보물 지도" });
+        const page = renderFolders();
+        const rootSort = sortables[0];
+        const input = page.target.querySelector<HTMLInputElement>(
+            `input[placeholder="${language.personaSearch.placeholder}"]`,
+        )!;
+        const search = async (query: string) => {
+            input.value = query;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            await settleGrid();
+        };
+        const results = () =>
+            [...page.target.querySelectorAll("button[data-risu-id]")].map((button) => [
+                button.getAttribute("aria-label"),
+                [...button.querySelectorAll("span")].map((span) => span.textContent?.trim()),
+            ]);
+
+        // A queued drop on the old grid must not commit its already rearranged DOM.
+        rootSort.el.insertBefore(
+            rootSort.el.querySelector('[data-risu-id="root-b"]')!,
+            rootSort.el.querySelector('[data-risu-id="root-a"]')!,
+        );
+        await search("ㅎㅈ");
+        expect(results()).toEqual([
+            ["해적선", ["해적선"]],
+            ["해적왕", ["해적왕", "Zeta"]],
+        ]);
+        expect(rootSort.destroy).toHaveBeenCalledTimes(1);
+        expect(sortables).toHaveLength(1);
+        await rootSort.options.onEnd();
+        expect(settings.personas.map((item) => item.id)).toEqual(ids);
+
+        await search("보물");
+        expect(results()).toEqual([["other", ["other", "Alpha"]]]);
+        await search("없는 이름");
+        expect(page.shownIds()).toEqual([]);
+        expect(page.target.querySelector('[role="status"]')?.textContent).toBe(language.personaSearch.empty);
+
+        await search("");
+        expect(page.shownIds()).toEqual(["root-a", "root-b", "root-c"]);
+        expect(sortables).toHaveLength(2);
+        expect(sortables[1].el.isConnected).toBe(true);
+        expect(sortables[1].destroy).not.toHaveBeenCalled();
+        await rootSort.options.onEnd();
+        expect(settings.personas.map((item) => item.id)).toEqual(ids);
+    });
 
     it("a drop inside a folder reorders only its shown personas, keeping all outsiders in place and folders unchanged", async () => {
         const page = renderFolders();

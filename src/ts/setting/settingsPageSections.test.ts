@@ -338,6 +338,25 @@ describe("settings page sections", () => {
         expect(item?.condition).toBeUndefined();
     });
 
+    it("offers independent desktop and mobile send shortcuts in Interaction input", () => {
+        const { items } = interactionSettingsSections.find((section) => section.id === "interaction.input")!;
+        const shortcuts = items.filter(
+            (item) => item.id === "acc.sendWithEnter" || item.id === "interaction.sendKeyMobile",
+        );
+        expect(shortcuts.map(({ type, bindKey }) => [type, bindKey])).toEqual([
+            ["select", "sendKeyDesktop"],
+            ["select", "sendKeyMobile"],
+        ]);
+        for (const item of shortcuts) {
+            expect(item.options?.selectOptions?.map(({ value }) => value)).toEqual([
+                "enter",
+                "ctrlEnter",
+                "shiftEnter",
+                "buttonOnly",
+            ]);
+        }
+    });
+
     it("puts the context meter's settings in their own Interaction section, the basis settings shown only while the meter is on", () => {
         const section = interactionSettingsSections.find((entry) => entry.id === "interaction.contextMeter")!;
         expect(section.collapsible).toBeFalsy();

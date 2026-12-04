@@ -14,6 +14,7 @@ export function createComposerMocks(mock: typeof vi) {
         scrollToLatestMessage: mock.fn<ChatsControl["scrollToLatestMessage"]>(),
         readProps: null as ChatsControl["readProps"],
         setHolding: null as ChatsControl["setHolding"],
+        rows: undefined as ChatsControl["rows"],
     };
     const io = {
         server: null as FakeResourceServer | null,
@@ -80,7 +81,6 @@ export function setupComposerTests(handles: ComposerMocks["io"], transcriptContr
     transcript = transcriptControls;
 
     for (const child of [
-        "../Chat.svelte",
         "../Suggestion.svelte",
         "../CreatorQuote.svelte",
         "../ContextMeter.svelte",
@@ -113,6 +113,8 @@ export async function mountComposer({
     configureChat,
     configureCharacter,
     chatLoadInitialPages,
+    renderGreeting = false,
+    renderTranscript = false,
     characterId = "c",
 }: {
     characterId?: string;
@@ -120,6 +122,8 @@ export async function mountComposer({
     configureChat?: (chat: Chat) => void;
     configureCharacter?: (character: Record<string, unknown>) => void;
     chatLoadInitialPages?: number;
+    renderGreeting?: boolean;
+    renderTranscript?: boolean;
 } = {}) {
     // Clearing the old page's timers also resets the fake clock; retain its time across reload.
     const pageTime = reload ? Date.now() : 1_700_000_000_000;
@@ -132,6 +136,8 @@ export async function mountComposer({
     }
     // On reload, keep IndexedDB and the server but discard every client module, including the composer.
     vi.resetModules();
+    if (renderGreeting) vi.doUnmock("../Chat.svelte");
+    else vi.doMock("../Chat.svelte", () => ({ default: () => {} }));
     vi.doMock("../Chats.svelte", async () => {
         const stub = await import("./ChatsStub.svelte");
         stub.setChatsControl(transcript);
@@ -147,6 +153,7 @@ export async function mountComposer({
     transcript.scrollToLatestMessage.mockReset();
     transcript.readProps = null;
     transcript.setHolding = null;
+    transcript.rows = renderTranscript ? { clicked: () => {} } : undefined;
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     vi.setSystemTime(pageTime);
     if (!reload) {

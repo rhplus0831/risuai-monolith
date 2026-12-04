@@ -711,6 +711,11 @@ it("matches the effective solo greeting by index and normalized stored text", ()
         );
     };
     expect(memoryChatGreeting(owner, chat)).toEqual({ fmIndex: 0, text: "Welcome {{user}}." });
+    expect(memoryChatGreeting(owner, { ...chat, firstMessageDisabled: false })).toEqual({
+        fmIndex: 0,
+        text: "Welcome {{user}}.",
+    });
+    expect(memoryChatGreeting(owner, { ...chat, firstMessageDisabled: true })).toBeNull();
     expect(memoryChatGreeting(owner, { ...chat, fmIndex: 99 })).toEqual({ fmIndex: -1, text: "Hello {{user}}." });
     expect(greetingCited(source, current())).toBe(true);
     expect(

@@ -186,6 +186,7 @@ const captured = {
     hypaV3Data: { summaries: [{ text: "V3 summary", chatMemos: ["past"], isImportant: true }] },
     lastMemory: "past",
     fmIndex: 2,
+    firstMessageDisabled: true,
     bookmarks: ["past"],
     bookmarkNames: { past: "The gate" },
     toolCalls: {
@@ -952,7 +953,9 @@ describe("chat checkpoints", () => {
                 op: "meta",
                 // A kept field removed since the save stays removed.
                 unset: [
-                    ...Object.keys(captured).filter((key) => !["note", "localLore", "fmIndex", "sdData"].includes(key)),
+                    ...Object.keys(captured).filter(
+                        (key) => !["note", "localLore", "fmIndex", "firstMessageDisabled", "sdData"].includes(key),
+                    ),
                     "loreBudgetWarnOff",
                 ],
                 set: {
@@ -960,6 +963,7 @@ describe("chat checkpoints", () => {
                     note: "Changed",
                     localLore: [],
                     fmIndex: 7,
+                    firstMessageDisabled: false,
                     sdData: "new-image.png",
                     GLGlobalVariables: {
                         bonus: "999",

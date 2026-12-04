@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 
 import type { ChatGroup } from "../../../shared/chats";
+import type { Chat } from "../../../shared/database";
 import type { ResourceBatchResult } from "../../../shared/resources";
+import { get } from "svelte/store";
 import { expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import {
@@ -16,6 +18,7 @@ import {
     until,
 } from "./tests/defaultChatScreenHarness";
 
+const turnInput = vi.hoisted(() => vi.fn<typeof import("src/ts/alert").alertInput>());
 const { io, transcript, authFetch, tts } = await vi.hoisted(async () =>
     (await import("./tests/defaultChatScreenHarness")).createComposerMocks(vi),
 );
@@ -25,6 +28,7 @@ vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertConfirm: io.confirm,
         alertError: io.alertError,
+        alertInput: turnInput,
     }),
 );
 vi.mock("src/ts/storage/serverAuth", async () =>
@@ -36,6 +40,270 @@ vi.mock("src/ts/util", async (original) => ({
 }));
 
 setupComposerTests(io, transcript);
+
+type Composer = Awaited<ReturnType<typeof mountComposer>>;
+const navButton = (ui: Composer, label: string) => ui.target.querySelector(`[data-chat-nav] [aria-label="${label}"]`);
+const navRef = { chaId: "c", chatId: "a" };
+
+function navViewport(ui: Composer) {
+    const scroller = ui.target.querySelector<HTMLElement>(".default-chat-screen")!;
+    scroller.getBoundingClientRect = () => new DOMRect(0, 100, 100, 100);
+    const visible = (index: number) => {
+        const rows = [...scroller.querySelectorAll<HTMLElement>("[data-chat-index]")];
+        expect(rows.some((row) => row.dataset.chatIndex === String(index))).toBe(true);
+        for (const row of rows) {
+            row.getBoundingClientRect = () =>
+                new DOMRect(0, row.dataset.chatIndex === String(index) ? 100 : 300, 100, 20);
+        }
+    };
+    const scrolled: string[] = [];
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) {
+        scrolled.push(this.dataset.chatIndex === "-1" ? "greeting" : (this.dataset.chatId ?? ""));
+    });
+    const jump = async (label: string, id: string) => {
+        scrolled.length = 0;
+        ui.click(navButton(ui, label));
+        await until(() => scrolled.at(-1) === id && !transcript.readProps!().suspendTrim);
+    };
+    return { visible, scrolled, jump };
+}
+
+async function partialNavComposer(renderGreeting = false) {
+    const ui = await mountComposer({
+        renderGreeting,
+        renderTranscript: true,
+        chatLoadInitialPages: 2,
+        configureCharacter: (character) => {
+            character.firstMessage = "Welcome";
+        },
+        configureChat: (chat) => {
+            chat.message = Array.from({ length: 10 }, (_, i) => ({
+                role: "user",
+                chatId: `turn-${i + 1}`,
+                data: `Turn ${i + 1}`,
+            }));
+        },
+    });
+    const chat = await import("src/ts/storage/chatStore.svelte");
+    const client = await import("src/ts/storage/resourceClient");
+    const epoch = io.server!.epoch;
+    const revision = `${epoch}:1:1`;
+    const full: Chat = JSON.parse(JSON.stringify(chat.findChat(navRef)));
+    chat.seedChats([{ characterId: "c", id: "a", revision }], [{ characterId: "c", ids: ["a", "b"], revision }]);
+    const read = vi.spyOn(client, "readRefs");
+    const windowAnswer = (startIndex: number) => ({
+        epoch,
+        items: [],
+        chatWindows: [
+            {
+                characterId: "c",
+                id: "a",
+                revision,
+                data: { ...full, message: full.message.slice(startIndex, startIndex + 2) },
+                trashedAt: null,
+                totalMessages: 10,
+                startIndex,
+                hasOlder: startIndex > 0,
+                hasNewer: startIndex < 8,
+                omittedMeta: [],
+                memoCount: 0,
+                oocCount: 0,
+            },
+        ],
+    });
+    read.mockResolvedValueOnce(windowAnswer(4));
+    expect(await drive(chat.loadChatWindow(navRef, { startIndex: 4, limit: 2 }))).toBe(true);
+    read.mockClear();
+    return { ui, chat, read, windowAnswer };
+}
+
+it("toggles the first message for the open chat and renders the disabled indicator", async () => {
+    const { target, click } = await mountComposer({
+        renderGreeting: true,
+        configureCharacter: (character) => {
+            character.firstMessage = "Welcome";
+        },
+    });
+    const chat = await import("src/ts/storage/chatStore.svelte");
+    const setMeta = vi.spyOn(chat, "setChatMeta");
+    const toggle = () => target.querySelector<HTMLButtonElement>("[data-toggle-first-message]")!;
+    const disabled = language.chatFirstMessageToggle.disabled;
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    expect(target.textContent).not.toContain(disabled);
+
+    click(toggle());
+    expect(setMeta).toHaveBeenCalledExactlyOnceWith(navRef, { firstMessageDisabled: true });
+    expect(chat.findChat(navRef)?.firstMessageDisabled).toBe(true);
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    expect(target.textContent).toContain(disabled);
+
+    click(toggle());
+    expect(setMeta).toHaveBeenLastCalledWith(navRef, { firstMessageDisabled: false });
+    expect(chat.findChat(navRef)?.firstMessageDisabled).toBe(false);
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    expect(target.textContent).not.toContain(disabled);
+});
+
+it("navigates loaded messages and hides navigation during screenshot selection", async () => {
+    const ui = await mountComposer({
+        renderGreeting: true,
+        renderTranscript: true,
+        configureCharacter: (character) => {
+            character.firstMessage = "Welcome";
+        },
+    });
+    const chat = await import("src/ts/storage/chatStore.svelte");
+    const load = vi.spyOn(chat, "loadChatWindow");
+    const { jump, visible } = navViewport(ui);
+    await jump(language.chatNav.top, "greeting");
+    visible(-1);
+    await jump(language.chatNav.next, "a-user");
+    visible(1);
+    await jump(language.chatNav.prev, "a-user");
+    turnInput.mockReset().mockResolvedValueOnce("99");
+    await jump(language.chatNav.turn, "a-answer");
+    expect(turnInput).toHaveBeenCalledExactlyOnceWith(language.chatNav.prompt.replace("{total}", "2"));
+    ui.click(navButton(ui, language.chatNav.bottom));
+    await until(() => transcript.scrollToLatestMessage.mock.calls.length === 1);
+    expect(transcript.scrollToLatestMessage.mock.calls[0][0].messages.at(-1)?.chatId).toBe("a-answer");
+    expect(load).not.toHaveBeenCalled();
+
+    ui.menu();
+    ui.click(ui.menuItem(language.screenshot));
+    expect(ui.target.querySelector("[data-chat-nav]")).toBeNull();
+    const toolbar = ui.target.querySelector("[data-screenshot-selection-bar]")!;
+    ui.click([...toolbar.querySelectorAll("button")].find((button) => button.textContent?.trim() === language.cancel)!);
+    expect(ui.target.querySelector("[data-chat-nav]")).not.toBeNull();
+});
+
+it("loads the neighboring, numbered, oldest, and latest windows from chat navigation", async () => {
+    const { ui, read, windowAnswer } = await partialNavComposer(true);
+    const { jump, visible } = navViewport(ui);
+    const nav = language.chatNav;
+    const expectWindow = (startIndex?: number, limit = 2) =>
+        expect(read.mock.calls.at(-1)?.[1]?.chatWindows).toEqual([
+            expect.objectContaining({
+                characterId: "c",
+                id: "a",
+                limit,
+                ...(startIndex === undefined ? {} : { startIndex }),
+            }),
+        ]);
+
+    read.mockResolvedValueOnce(windowAnswer(2));
+    visible(0);
+    await jump(nav.prev, "turn-4");
+    expectWindow(2);
+    read.mockResolvedValueOnce(windowAnswer(3));
+    visible(1);
+    await jump(nav.next, "turn-5");
+    expectWindow(3);
+
+    turnInput.mockReset().mockResolvedValueOnce("9");
+    read.mockResolvedValueOnce(windowAnswer(7));
+    await jump(nav.turn, "turn-9");
+    expectWindow(7);
+    expect(turnInput).toHaveBeenCalledExactlyOnceWith(nav.prompt.replace("{total}", "10"));
+
+    read.mockResolvedValueOnce(windowAnswer(8));
+    ui.click(navButton(ui, nav.bottom));
+    await until(() => transcript.scrollToLatestMessage.mock.calls.length === 1);
+    expectWindow(undefined, 80);
+    expect(read.mock.calls.at(-1)?.[1]?.chatWindows?.[0]).not.toHaveProperty("startIndex");
+    expect(transcript.scrollToLatestMessage.mock.calls[0][0].messages.at(-1)?.chatId).toBe("turn-10");
+    await until(() => !transcript.readProps!().suspendTrim);
+
+    read.mockResolvedValueOnce(windowAnswer(0));
+    await jump(nav.top, "greeting");
+    expectWindow(0);
+    expect(read).toHaveBeenCalledTimes(5);
+});
+
+it("cancels a pending navigation window when the reader switches chats", async () => {
+    const { ui, chat, read, windowAnswer } = await partialNavComposer();
+    const { visible, scrolled } = navViewport(ui);
+    const load = vi.spyOn(chat, "loadChatWindow");
+    let resolve!: (answer: ReturnType<typeof windowAnswer>) => void;
+    read.mockReturnValueOnce(
+        new Promise((done) => {
+            resolve = done;
+        }),
+    );
+    visible(0);
+    ui.click(navButton(ui, language.chatNav.prev));
+    const isCurrent = load.mock.calls[0][3]!;
+    expect(isCurrent()).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    selectChat("c", "b");
+    flushSync();
+    expect(isCurrent()).toBe(false);
+    resolve(windowAnswer(2));
+    expect(await drive(load.mock.results[0].value)).toBe(false);
+    expect(chat.chatWindow(navRef)?.startIndex).toBe(4);
+    expect(transcript.readProps!().messages.map((row) => row.chatId)).toEqual(["b-user", "b-answer"]);
+    expect(scrolled).toEqual([]);
+});
+
+it("advances repeatedly on Next in a short non-scrollable partial window without geometry changes", async () => {
+    const { ui, read, windowAnswer } = await partialNavComposer();
+    const { visible, scrolled } = navViewport(ui);
+    const nav = language.chatNav;
+    visible(0);
+
+    ui.click(navButton(ui, nav.next));
+    await until(() => scrolled.at(-1) === "turn-6" && !transcript.readProps!().suspendTrim);
+    expect(read).not.toHaveBeenCalled();
+
+    read.mockResolvedValueOnce(windowAnswer(5));
+    ui.click(navButton(ui, nav.next));
+    await until(() => scrolled.at(-1) === "turn-7" && !transcript.readProps!().suspendTrim);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0][1]?.chatWindows?.[0]).toMatchObject({ startIndex: 5, limit: 2 });
+});
+
+it("keeps desktop sendKeyDesktop across viewport resizes unless the device pointer is coarse", async () => {
+    const ui = await mountComposer();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { DynamicGUI } = await import("src/ts/stores.svelte");
+    const send = vi.spyOn(await import("src/ts/process/index.svelte"), "sendChat").mockResolvedValue(true);
+    let coarse = false;
+    const matchMedia = vi.spyOn(window, "matchMedia").mockImplementation(
+        (query: string) =>
+            ({
+                matches: query === "(pointer: coarse)" && coarse,
+                media: query,
+                onchange: null,
+                addListener: () => {},
+                removeListener: () => {},
+                addEventListener: () => {},
+                removeEventListener: () => {},
+                dispatchEvent: () => false,
+            }) as MediaQueryList,
+    );
+    const prevDesktop = settings.ui.sendKeyDesktop;
+    const prevMobile = settings.ui.sendKeyMobile;
+    const prevMobileGui = get(DynamicGUI);
+    try {
+        settings.ui.sendKeyDesktop = "buttonOnly";
+        settings.ui.sendKeyMobile = "enter";
+        DynamicGUI.set(true);
+        flushSync();
+
+        ui.type("Narrow desktop");
+        ui.input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        expect(send).not.toHaveBeenCalled();
+
+        coarse = true;
+        ui.input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+        matchMedia.mockRestore();
+        settings.ui.sendKeyDesktop = prevDesktop;
+        settings.ui.sendKeyMobile = prevMobile;
+        DynamicGUI.set(prevMobileGui);
+    }
+});
 
 it("keeps plugin panel classes and attributes on the HTML wrapper inside the section", async () => {
     const { target } = await mountComposer();
