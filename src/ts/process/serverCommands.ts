@@ -42,6 +42,9 @@ import {
     savedGenerationJobIds,
 } from "../network/generationJobs";
 import { compareRevision } from "../../../shared/resources.ts";
+import { hasRunningV3Plugins } from "../plugins/apiV3/runtime";
+import { pluginHooks } from "../plugins/pluginHooks";
+import { settings } from "../storage/settingsViews.svelte";
 import { replaySkippedListeners } from "../network/jobChannel";
 import {
     ensureJobChatInstances,
@@ -86,6 +89,7 @@ function holdForReplay(jobId: string, terminal: GenerationTerminalEvent) {
 import {
     type ChatRef,
     ensureChatLoaded,
+    ensureChatWindowLoaded,
     heldChatRevision,
     isChatStale,
     loadChat,
@@ -736,6 +740,16 @@ export function refreshChatAfterPush(ref: ChatRef): void {
     readChatAgain(ref);
 }
 
+/** Plugins may ask for full history while a job holds locks that prevent later full hydration. */
+function loadJobTarget(ref: ChatRef) {
+    const needsHistory =
+        hasRunningV3Plugins() ||
+        settings.plugins?.some((plugin) => plugin.enabled) ||
+        Object.values(pluginHooks).some((hooks) => hooks.size > 0) ||
+        jobChatInstancesWanted();
+    return needsHistory ? ensureChatLoaded(ref) : ensureChatWindowLoaded(ref);
+}
+
 /**
  * The job's chat, loaded (the caller pinned it): a failed read is retried like `discover`; false when
  * it is gone or could not be loaded.
@@ -748,7 +762,7 @@ async function loadJobChat(ref: ChatRef, jobId: string): Promise<boolean> {
                 await sleep(retryDelay(read));
             }
             try {
-                return (await ensureChatLoaded(ref)) !== undefined;
+                return (await loadJobTarget(ref)) !== undefined;
             } catch (error) {
                 console.error("[Generation]", error);
             }
@@ -1196,7 +1210,7 @@ export async function prepareServerJob(ref: ChatRef, request: ServerJobRequest, 
     };
     const notices = generatingNoticeCount();
     // Saved first; then a chat this tab knows is behind the server (a job's chat patch that did not
-    // fit, a stale acknowledgement, a live notice) is read whole, so the job is not created on its
+    // fit, a stale acknowledgement, a live notice) is refreshed, so the job is not created on its
     // old revision. A change made while that read was in flight is saved and the read tried once
     // more; a chat still behind then goes as it is, and the server refuses its old revision.
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -1259,7 +1273,7 @@ export async function prepareServerJob(ref: ChatRef, request: ServerJobRequest, 
     }
     let target;
     try {
-        target = await ensureChatLoaded(ref);
+        target = await loadJobTarget(ref);
     } catch (error) {
         errorReport(withError(language.serverJob.chatLoadFailed, error));
         return refused;

@@ -321,7 +321,7 @@ it.each([
         const answer = new Promise<undefined>((resolve) => {
             finish = resolve;
         });
-        vi.spyOn(chat, "ensureChatLoaded").mockReturnValueOnce(answer);
+        vi.spyOn(chat, "ensureChatWindowLoaded").mockReturnValueOnce(answer);
         const ref = { chaId: "c", chatId: "a" };
         const following = commands.followJobToEnd(
             "loading",

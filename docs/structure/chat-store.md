@@ -151,6 +151,15 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   (also the legacy `ensureChatLoaded`) and `loadChats` give plugins, exports and whole-chat writers the complete
   history. A whole-chat write or `captureChatBaseline` without a copy throws on a windowed chat (`assertCompleteChat`,
   `sendChat`). Decoded read payloads transfer ownership to the store; unchanged rows retain their identity.
+- Ordinary consumers keep the window: `withRequestChat`, every `requestServer` target (a `cbs` parse hydrates at
+  `parseInLoadedChat`), and the send preflight and job follow (`loadJobTarget` in `serverCommands.ts`). The last two
+  hydrate in full when a tab plugin could run during the job: a plugin getter or `chatOutput` cannot complete a window
+  later, since `canRefreshChat` refuses a copy while `isChatStreamedHere`.
+- `readDetachedChatRows` reads a `chatWindows` slice without installing rows, metadata, revision or locks. Suggestions
+  (last 10 rows) and input hooks (`collectTranslatorHistory`'s rule) use held rows when the held tail suffices, else
+  page it from the server tail at one revision, restarting when it moves, and fall back to `ensureFullChatLoaded`.
+- A partial window takes a patch only when every removed row and anchor is held (`localWindowPatch`); otherwise the
+  patch misses and recovery runs.
 - Quarantine blocks the read that would complete a window, so a refused windowed chat never builds a whole-chat
   snapshot: an edit or Retry replays the retained ops (`releaseChatRefusal`), and a `gone` capture keeps op layers
   without a `createSnapshot` (`captureChatConflict`).
@@ -177,6 +186,11 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - A live update reaches `noteRemoteChat` ([chat live updates](live-updates.md#chat-live-updates)): a loaded chat takes a
   fitting body or an idle refresh, and an unloaded member takes a fitting summary (`applyRemoteSummary`) or a list
   refresh. The idle refresh does not load an unloaded member.
+- The idle and deferred refreshes read a tail window (`chatRefreshWindow`: held rows plus 80, at most 2000) as
+  `chatWindows` and install it from the first held row on (`finishIdleChatWindowRefresh`,
+  `finishDeferredChatWindowReload`) under the whole read's admission. Complete chats and detached older windows
+  (`hasNewer`) are read whole. Whole copies the feed, deferred or conflict paths install over a tail window keep it from
+  the first held row (`projectChatTail`); `loadChat` installs whole, so `ensureFullChatLoaded` completes.
 - The refresh queue in `resourceSync.svelte.ts` reads summary lists for live list updates, for characters a recovery
   inserted or refreshed (`hydrate`: what the server's list has no room for is discarded with the notice), for characters
   an acknowledgement showed another writer's chats of (`listRefresh`, keeping a queued reorder), and for idle stale or
@@ -236,6 +250,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   buffer reached its `seq` (`resolveJobChatPatch`), else the patch is a `mismatch` keeping revision and watermark. On
   `mismatch`, `requestResync` may ask for the whole chat when it is stale and the local hold is clear. The next whole
   `resource` for the job chat clears the request.
+- A whole job copy over a tail window installs from the first held row on when that row survives (`projectChatTail`),
+  keeping the held window's omitted metadata. The wire copy and the job's remembered hydration stay whole.
 - On `busy` or a whole copy refused for local work, the job socket's `resyncAfterLocalWork` coordinates a resync with
   `flushResources` and `chatHydrationHold`. See that function's contract and `MAX_RESYNC_WAIT_MS` for retry bounds.
 

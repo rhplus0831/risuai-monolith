@@ -11,6 +11,7 @@ import {
     chatOwnerToken,
     currentChatRef,
     ensureChatLoaded,
+    ensureChatWindowLoaded,
     loadChat,
     pinChat,
 } from "../../storage/chatStore.svelte";
@@ -277,7 +278,7 @@ export async function requestServer(
     try {
         await waitForResourceFlush(flushResources(), controller.signal);
         for (const ref of targets) {
-            if (!(await ensureChatLoaded(ref)) || !targetsHeld()) {
+            if (!(await ensureChatWindowLoaded(ref)) || !targetsHeld()) {
                 // A captured chat that is gone (deleted or replaced meanwhile): nothing is requested for it.
                 detach();
                 return fail("The chat this request is for no longer exists");

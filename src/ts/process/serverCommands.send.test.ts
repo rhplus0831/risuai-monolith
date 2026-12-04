@@ -62,6 +62,7 @@ vi.mock("../storage/chatStore.svelte", async () =>
         currentChatRef: stubs.current,
         findChat: stubs.chat,
         ensureChatLoaded: stubs.load,
+        ensureChatWindowLoaded: stubs.load,
         heldChatRevision: stubs.held,
         isChatStale: stubs.stale,
         loadChat: stubs.loadChat,

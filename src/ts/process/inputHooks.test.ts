@@ -371,54 +371,62 @@ describe("runInputHook", () => {
 });
 
 describe("input hook history from a window", () => {
-    async function historicalHook() {
+    beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] }));
+    afterEach(() => vi.useRealTimers());
+
+    async function historicalHook(
+        rows: Message[] = [{ chatId: "earlier", role: "user", data: "Before the door." }, ...structuredClone(messages)],
+        start = 1,
+        end = 2,
+    ) {
         const client = await import("../storage/resourceClient");
         const { settings } = await import("../storage/settingsViews.svelte");
         const epoch = "11111111-2222-4333-8444-555555555555";
-        const revision = `${epoch}:1:1`;
-        const full = {
-            ...JSON.parse(JSON.stringify(m.chat.findChat(ref))),
-            message: [{ chatId: "earlier", role: "user", data: "Before the door." }, ...structuredClone(messages)],
-        };
+        const revision = `${epoch}:1:2`;
+        const full = { ...JSON.parse(JSON.stringify(m.chat.findChat(ref))), message: rows };
         settings.memoryTranslateMedia.translatorHistoryMaxTokens = 100;
-        m.chat.seedChats([{ characterId: ref.chaId, id: ref.chatId, revision }], []);
-        const read = vi.spyOn(client, "readRefs").mockResolvedValueOnce({
+        m.chat.seedChats([{ characterId: ref.chaId, id: ref.chatId, revision: `${epoch}:1:1` }], []);
+        const page = (from: number, to: number, rev = revision, data = rows) => ({
             epoch,
             items: [],
             chatWindows: [
                 {
                     characterId: ref.chaId,
                     id: ref.chatId,
-                    revision,
-                    data: { ...full, message: [full.message[1]] },
+                    revision: rev,
+                    data: { ...full, message: data.slice(from, to) },
                     trashedAt: null,
-                    totalMessages: 3,
-                    startIndex: 1,
-                    hasOlder: true,
-                    hasNewer: true,
-                    omittedMeta: [],
+                    totalMessages: data.length,
+                    startIndex: from,
+                    hasOlder: from > 0,
+                    hasNewer: to < data.length,
+                    omittedMeta: ["memos" as const],
                     memoCount: 0,
                     oocCount: 0,
                 },
             ],
         });
-        expect(await m.chat.loadChatWindow(ref, { startIndex: 1, limit: 1 })).toBe(true);
-        const gate = deferred<void>();
-        read.mockImplementation(async () => {
-            await gate.promise;
-            return {
-                epoch,
-                items: [],
-                chats: [{ characterId: ref.chaId, id: ref.chatId, revision, data: full, trashedAt: null }],
-            };
-        });
-        return gate;
+        const read = vi.spyOn(client, "readRefs").mockResolvedValueOnce(page(start, end, `${epoch}:1:2`));
+        expect(await m.chat.loadChatWindow(ref, { startIndex: start, limit: end - start })).toBe(true);
+        read.mockReset().mockResolvedValue(page(0, rows.length));
+        const held = JSON.parse(JSON.stringify(m.chat.findChat(ref)!.message));
+        const window = JSON.parse(JSON.stringify(m.chat.chatWindow(ref)));
+        const unchanged = () => {
+            expect(m.chat.findChat(ref)!.message).toEqual(held);
+            expect(m.chat.chatWindow(ref)).toEqual(window);
+        };
+        return { read, page, full, epoch, revision, unchanged };
     }
 
     it.each(["draft", "btw"] as const)(
-        "hydrates before building %s history and holds the pin through the reply",
+        "reads detached tail rows for %s history and holds the pin through the reply",
         async (type) => {
-            const gate = await historicalHook();
+            const h = await historicalHook();
+            const gate = deferred<void>();
+            h.read.mockImplementationOnce(async () => {
+                await gate.promise;
+                return h.page(0, 3);
+            });
             const response = deferred<requestDataResponse>();
             const { pin, release } = observePin();
             const started = deferred<void>();
@@ -435,7 +443,12 @@ describe("input hook history from a window", () => {
             expect(io.count).not.toHaveBeenCalled();
             expect(io.request).not.toHaveBeenCalled();
             gate.resolve();
-            await started.promise;
+            await Promise.race([
+                started.promise,
+                run.then(() => {
+                    throw new Error("Hook ended before requesting a reply");
+                }),
+            ]);
             expect(io.request.mock.calls[0][0].formated).toEqual([
                 {
                     role: "user",
@@ -443,17 +456,134 @@ describe("input hook history from a window", () => {
                         "user: Before the door.\n\n---\n\nuser: The door opens.\n\n---\n\nchar: Someone enters.\n\n---\n\nInput: Original text",
                 },
             ]);
+            expect(h.read).toHaveBeenCalledTimes(1);
+            expect(h.read.mock.calls[0][1]?.chatWindows).toEqual([
+                expect.objectContaining({ characterId: ref.chaId, id: ref.chatId, beforeIndex: undefined }),
+            ]);
+            h.unchanged();
             expect(release).not.toHaveBeenCalled();
-            response.resolve({ type: "success", result: "Hydrated reply" });
-            expect(await run).toBe("Hydrated reply");
+            response.resolve({ type: "success", result: "History reply" });
+            expect(await run).toBe("History reply");
             expect(release).toHaveBeenCalledTimes(1);
         },
     );
 
+    it.each(["enough eligible rows", "allBefore barrier", "index zero"])(
+        "uses held history without a read at %s",
+        async (reason) => {
+            const rows: Message[] = [
+                { chatId: "old", role: "user", data: "Outside" },
+                { chatId: "barrier", role: "char", data: "Before", disabled: "allBefore" },
+                ...structuredClone(messages),
+                { chatId: "disabled", role: "char", data: "Disabled", disabled: true },
+                { chatId: "comment", role: "user", data: "Comment", isComment: true },
+            ];
+            const start = reason === "index zero" ? 0 : reason === "allBefore barrier" ? 1 : 2;
+            const h = await historicalHook(rows, start, rows.length);
+            await m.runner.runInputHook(
+                { ...hook, prompt: `{{slot::history::${reason === "enough eligible rows" ? 2 : 9}}}` },
+                input(),
+            );
+            expect(io.request.mock.calls[0][0].formated).toEqual([
+                { role: "user", content: "user: The door opens.\n\n---\n\nchar: Someone enters.\n\n---\n\n" },
+            ]);
+            expect(h.read).not.toHaveBeenCalled();
+            h.unchanged();
+        },
+    );
+
+    it("restarts paged history at a changed revision and skips comments and disabled rows up to allBefore", async () => {
+        const rows: Message[] = [
+            { chatId: "old", role: "user", data: "Must not appear" },
+            { chatId: "barrier", role: "char", data: "Barrier", disabled: "allBefore" },
+            ...structuredClone(messages),
+            { chatId: "disabled", role: "char", data: "Disabled", disabled: true },
+            { chatId: "comment", role: "user", data: "Comment", isComment: true },
+        ];
+        // Two held physical rows contribute no eligible history.
+        const h = await historicalHook(rows, 4, 6);
+        const changed = rows.map((row) => (row.chatId === "last" ? { ...row, data: "Revised ending" } : row));
+        h.read
+            .mockReset()
+            .mockResolvedValueOnce(h.page(3, 6))
+            .mockResolvedValueOnce(h.page(1, 3, `${h.epoch}:1:3`, changed))
+            .mockResolvedValueOnce(h.page(3, 6, `${h.epoch}:1:3`, changed))
+            .mockResolvedValueOnce(h.page(1, 3, `${h.epoch}:1:3`, changed));
+        await m.runner.runInputHook({ ...hook, prompt: "{{slot::history::5}}" }, input());
+        expect(io.request.mock.calls[0][0].formated).toEqual([
+            { role: "user", content: "user: The door opens.\n\n---\n\nchar: Revised ending\n\n---\n\n" },
+        ]);
+        expect(h.read.mock.calls.map(([, options]) => options?.chatWindows?.[0]?.beforeIndex)).toEqual([
+            undefined,
+            3,
+            undefined,
+            3,
+        ]);
+        expect(h.read.mock.calls.every(([, options]) => !options?.chats?.length)).toBe(true);
+        h.unchanged();
+    });
+
+    it.each(["local work", "unavailable reads", "moving revisions"])(
+        "falls back to complete history for %s",
+        async (reason) => {
+            const h = await historicalHook();
+            if (reason === "local work") m.chat.setChatMeta(ref, { note: "unsaved" });
+            let pages = 0;
+            h.read.mockImplementation(async (_refs, options) => {
+                if (options?.chats?.length)
+                    return {
+                        epoch: h.epoch,
+                        items: [],
+                        chats: [
+                            {
+                                characterId: ref.chaId,
+                                id: ref.chatId,
+                                revision: h.revision,
+                                data: h.full,
+                                trashedAt: null,
+                            },
+                        ],
+                    };
+                if (reason === "unavailable reads") throw new Error("offline");
+                pages++;
+                return h.page(
+                    options?.chatWindows?.[0]?.beforeIndex === undefined ? 2 : 1,
+                    options?.chatWindows?.[0]?.beforeIndex === undefined ? 3 : 2,
+                    `${h.epoch}:1:${pages}`,
+                );
+            });
+            const fullLoad = vi.spyOn(m.chat, "ensureFullChatLoaded");
+            const run = m.runner.runInputHook({ ...hook, prompt: "{{slot::history::3}}" }, input());
+            if (reason === "local work") {
+                await expect(run).rejects.toThrow();
+                expect(fullLoad).toHaveBeenCalledWith(ref);
+                expect(io.request).not.toHaveBeenCalled();
+                expect(h.read.mock.calls.some(([, options]) => options?.chats?.length)).toBe(true);
+                h.unchanged();
+                return;
+            }
+            await run;
+            expect(io.request.mock.calls[0][0].formated).toEqual([
+                {
+                    role: "user",
+                    content:
+                        "user: Before the door.\n\n---\n\nuser: The door opens.\n\n---\n\nchar: Someone enters.\n\n---\n\n",
+                },
+            ]);
+            expect(h.read.mock.calls.some(([, options]) => options?.chats?.length)).toBe(true);
+            expect(m.chat.chatWindow(ref)).toBeUndefined();
+        },
+    );
+
     it.each(["abort", "owner replacement"] as const)(
-        "does not build history after %s during hydration",
+        "does not build history after %s during a detached read",
         async (change) => {
-            const gate = await historicalHook();
+            const h = await historicalHook();
+            const gate = deferred<void>();
+            h.read.mockImplementationOnce(async () => {
+                await gate.promise;
+                return h.page(0, 3);
+            });
             const controller = new AbortController();
             const { release } = observePin();
             const run = m.runner.runInputHook(

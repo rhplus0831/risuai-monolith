@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StoreBackedServer } from "./storeBackedServer";
+import { boot, setupChatStoreTests, clone, ids } from "./chatStoreHarness";
 
 const { serverHolder } = vi.hoisted(() => ({
     serverHolder: { current: null as StoreBackedServer | null },
@@ -133,5 +134,131 @@ describe("windowed chat open, ownership transfer, and lazy heavy metadata", () =
         expect(full?.message).toHaveLength(120);
         expect(full?.oocLog?.ooc1?.answer).toBe("A!");
         expect(chat.chatWindow(ref)).toBeUndefined();
+    });
+});
+
+describe("recovery of held chat windows", () => {
+    setupChatStoreTests(serverHolder);
+    beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] }));
+    afterEach(() => {
+        serverHolder.current?.close();
+        serverHolder.current = null;
+    });
+
+    async function windowed(start = 100, end = 300) {
+        const server = await StoreBackedServer.create();
+        const rows = Array.from({ length: 300 }, (_, i) => ({
+            chatId: `m${i}`,
+            role: "user" as const,
+            data: `row ${i}`,
+        }));
+        server.store.applyChanges({
+            ops: [{ kind: server.kind("characters"), id: "c", baseRevision: null, data: { chaId: "c", name: "C" } }],
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: null,
+                    ops: [{ op: "create", chat: { id: "k", name: "K", note: "", localLore: [], message: rows } }],
+                },
+            ],
+        });
+        const h = await boot(server);
+        expect(await h.chat.loadChatWindow(h.ref, { startIndex: start, limit: end - start })).toBe(true);
+        return { ...h, rows };
+    }
+
+    it.each(["job resource", "idle whole read", "conflict whole read", "deferred whole read"])(
+        "keeps a surviving tail anchor after a %s and still permits explicit full hydration",
+        async (path) => {
+            const h = await windowed();
+            const { chat, ref, server, rows } = h;
+            if (path === "deferred whole read") {
+                chat.applyServerGeneration(ref, {
+                    jobId: "J",
+                    messageId: "m299",
+                    generationId: "g",
+                    text: "stream",
+                    seq: 0,
+                });
+                chat.removeMessages(ref, ["m250", "m251"]);
+            }
+            const replacement = clone(server.chat("c", "k")!.data);
+            replacement.message = [
+                ...rows.slice(2, 250),
+                ...rows.slice(251),
+                { chatId: "new", role: "char", data: "New reply" },
+            ];
+            server.chatBatch([
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: server.chat("c", "k")!.revision,
+                    ops: [{ op: "replace", chat: replacement }],
+                },
+            ]);
+            const copy = clone(server.chat("c", "k")!);
+            if (path === "job resource") expect(chat.hydrateChat(copy, { jobId: "J", streaming: [] })).toBe(true);
+            if (path === "idle whole read") {
+                chat.noteRemoteChat(ref, copy.revision);
+                expect(chat.finishIdleChatRefresh(copy, chat.chatNoticeSeq(ref))).toBe(true);
+            }
+            if (path === "conflict whole read") chat.acceptRemoteChat(copy);
+            if (path === "deferred whole read") {
+                h.recover(h.take());
+                expect(chat.isChatDeferred("c\u0000k")).toBe(true);
+                chat.endServerJob("J");
+                chat.finishDeferredReload(copy);
+                expect(chat.isChatDeferred("c\u0000k")).toBe(false);
+            }
+            expect(ids(chat.findChat(ref))).toEqual(
+                [...rows.slice(100, 250), ...rows.slice(251), { chatId: "new" }].map((row) => row.chatId),
+            );
+            expect(chat.chatWindow(ref)).toMatchObject({
+                startIndex: 98,
+                totalMessages: 298,
+                hasOlder: true,
+                hasNewer: false,
+            });
+            expect((await chat.ensureFullChatLoaded(ref))?.message).toHaveLength(298);
+            expect(chat.chatWindow(ref)).toBeUndefined();
+        },
+    );
+
+    it.each([
+        { via: "feed", change: "deletions outside the held rows" },
+        { via: "job", change: "deletions outside the held rows" },
+        { via: "feed", change: "an insertion before the held history" },
+        { via: "job", change: "an insertion before the held history" },
+    ])("recovers instead of installing $via patches with $change", async ({ via, change }) => {
+        const deletion = change === "deletions outside the held rows";
+        const { chat, ref, server, rows } = await windowed(100, deletion ? 180 : 300);
+        const before = clone(chat.findChat(ref));
+        const window = clone(chat.chatWindow(ref));
+        const baseRevision = server.chat("c", "k")!.revision;
+        const parts = baseRevision.split(":");
+        const revision = `${parts[0]}:${parts[1]}:${Number(parts[2]) + 1}`;
+        const body = deletion
+            ? {
+                  baseRevision,
+                  count: 80,
+                  messages: [],
+                  removed: [...rows.slice(0, 100), ...rows.slice(180)].map((row) => row.chatId),
+              }
+            : {
+                  baseRevision,
+                  count: 301,
+                  messages: [{ after: null, message: { chatId: "new", role: "user" as const, data: "New first row" } }],
+              };
+        if (via === "job") {
+            expect(chat.hydrateChatPatch({ characterId: "c", id: "k", revision, ...body })).toBe("mismatch");
+            expect(chat.isChatStale(ref)).toBe(true);
+        } else {
+            expect(chat.noteRemoteChat(ref, revision, body)).toBe("noticed");
+            expect(chat.idleChatRefreshes()).toContainEqual(ref);
+        }
+        expect(chat.findChat(ref)).toEqual(before);
+        expect(chat.chatWindow(ref)).toEqual(window);
+        expect(chat.heldChatRevision(ref)).toBe(baseRevision);
     });
 });

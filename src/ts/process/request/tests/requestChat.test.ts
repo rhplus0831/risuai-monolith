@@ -148,6 +148,24 @@ beforeEach(() => {
         chats: ((options as { chats?: { characterId: string; id: string }[] }).chats ?? []).map(
             ({ characterId, id }) => ({ characterId, id, revision: REVISION, data: chatOf(id) }),
         ),
+        chatWindows: ((options as { chatWindows?: { characterId: string; id: string }[] }).chatWindows ?? []).map(
+            ({ characterId, id }) => {
+                const data = chatOf(id);
+                return {
+                    characterId,
+                    id,
+                    revision: REVISION,
+                    data,
+                    totalMessages: data.message.length,
+                    startIndex: 0,
+                    hasOlder: false,
+                    hasNewer: false,
+                    omittedMeta: [],
+                    memoCount: 0,
+                    oocCount: 0,
+                };
+            },
+        ),
     }));
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});

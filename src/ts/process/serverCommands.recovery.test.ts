@@ -56,7 +56,8 @@ vi.mock("../storage/chatStore.svelte", async () =>
         /** By default no chat is open: replies land away from the open chat. */
         currentChatRef: stubs.current,
         findChat: stubs.chat,
-        ensureChatLoaded: stubs.load,
+        ensureChatLoaded: (...args) => (stubs.load as (...args: unknown[]) => Promise<any>)(...args),
+        ensureChatWindowLoaded: stubs.load,
         heldChatRevision: stubs.held,
         isChatStale: stubs.stale,
         loadChat: stubs.loadChat,
@@ -1021,6 +1022,67 @@ describe("handoff lifecycles", () => {
             else expect(body).not.toHaveProperty("handoff");
             endWith(follows().at(-1)!, done);
             expect((await run).outcome).toBe("started");
+        }
+    });
+});
+
+describe("job history admission", () => {
+    it.each([
+        "no plugin",
+        "disabled plugin",
+        "running v3",
+        "enabled plugin",
+        "chatOutput listener",
+        "provider",
+        "wanted instances",
+    ])("loads the history needed by %s before both job creation and following", async (plugin) => {
+        const chat = await import("../storage/chatStore.svelte");
+        const { settings } = await import("../storage/settingsViews.svelte");
+        const runtime = await import("../plugins/apiV3/runtime");
+        const instances = await import("../plugins/jobChatInstances");
+        const { pluginHooks } = await import("../plugins/pluginHooks");
+        for (const hooks of Object.values(pluginHooks)) hooks.clear();
+        settings.plugins =
+            plugin === "enabled plugin" || plugin === "disabled plugin"
+                ? [{ name: "test", enabled: plugin === "enabled plugin" } as never]
+                : [];
+        vi.spyOn(runtime, "hasRunningV3Plugins").mockReturnValue(plugin === "running v3");
+        vi.spyOn(instances, "jobChatInstancesWanted").mockReturnValue(plugin === "wanted instances");
+        if (plugin === "chatOutput listener") pluginHooks.chatOutput.add(() => {});
+        if (plugin === "provider") pluginHooks.providers.set("test", async () => ({ success: true, content: "reply" }));
+        const whole = vi.spyOn(chat, "ensureChatLoaded").mockResolvedValue({ id: "k", message: [] } as never);
+        const window = vi.spyOn(chat, "ensureChatWindowLoaded").mockResolvedValue({ id: "k", message: [] } as never);
+        stubs.stale.mockReturnValue(false);
+        stubs.held.mockReturnValue(`${EPOCH}:1:1`);
+        const needsFull = !["no plugin", "disabled plugin"].includes(plugin);
+        function expectLoad() {
+            expect(needsFull ? whole : window).toHaveBeenCalledWith(ref);
+            expect(needsFull ? window : whole).not.toHaveBeenCalled();
+        }
+        try {
+            const created = deferred();
+            stubs.create.mockImplementationOnce(async () => {
+                created.resolve();
+                return { outcome: "created", jobId: "window-job" };
+            });
+            const run = commands.runServerJob({ chaId: "c", type: "character" } as never, ref, {
+                kind: "send",
+                label: "send",
+            });
+            expect(await Promise.race([created.promise.then(() => "created"), run])).toBe("created");
+            expectLoad();
+            await whenAttached(1);
+            endWith(follows()[0], { type: "done", epoch: EPOCH, revision: `${EPOCH}:1:1` });
+            expect((await run).outcome).toBe("started");
+            whole.mockClear();
+            window.mockClear();
+            const follow = commands.followJobToEnd("resumed-job", ref);
+            expect(await Promise.race([whenAttached(2).then(() => "attached"), follow])).toBe("attached");
+            expectLoad();
+            endWith(follows()[1], { type: "done", epoch: EPOCH, revision: `${EPOCH}:1:1` });
+            expect(await follow).toMatchObject({ type: "done" });
+        } finally {
+            for (const hooks of Object.values(pluginHooks)) hooks.clear();
         }
     });
 });

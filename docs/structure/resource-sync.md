@@ -218,7 +218,8 @@ the reverse, to avoid a circular import.
   ones go silently. If the parent disappeared, `hydrate` checks its held revision and `chatOwnerToken` before removal.
   `hydrateCharacters` leaves an absent local character's `listRefresh` waiting for re-add or confirmed deletion.
 - A chat streamed into by this tab defers reload until its locks release (`isChatDeferred`); the deferred reload follows
-  chat-store's discard rules.
+  chat-store's discard rules. It reads a held tail window as a window
+  ([summaries and refresh](chat-store.md#summaries-and-refresh)).
 
 ### Generating refusals
 

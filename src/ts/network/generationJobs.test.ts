@@ -136,6 +136,7 @@ describe("the event dispatcher and the resume", () => {
                 transport.detachGenerationJob("j");
             } else {
                 vi.spyOn(mockedChat, "ensureChatLoaded").mockImplementation(chat.ensureChatLoaded);
+                vi.spyOn(mockedChat, "ensureChatWindowLoaded").mockImplementation(chat.ensureChatWindowLoaded);
                 vi.spyOn(mockedChat, "pinChat").mockImplementation(chat.pinChat);
                 vi.spyOn(mockedChat, "markChatStale").mockImplementation(chat.markChatStale);
                 const mockedSync = await import("../storage/resourceSync.svelte");

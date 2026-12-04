@@ -103,7 +103,8 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 ### Input hooks
 
 - `src/ts/process/inputHooks.ts`: see `runInputHook` for captured
-  [history](translation.md#translator-pipeline-and-slots), the buffered request and pin.
+  [history](translation.md#translator-pipeline-and-slots), the buffered request and pin. History for a windowed chat
+  comes from held rows or detached server pages ([selection](chat-store.md#selection)), not a full load.
 - `src/ts/process/inputHookRuns.svelte.ts`: `createInputHookRuns` tracks one Draft or BTW run per chat. `sendAborts`
   owns Stop.
 - `shared/inputHooks.ts` defines the list, limits and rows (`inputHookMessages`). Only Draft hooks carry the optional
@@ -183,8 +184,10 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   archived groups after request replay lookup and before reserving a slot
   ([generation admission](server-generation.md#generation-admission)).
 - `prepareServerJob` captures binding ids, waits for the save and refreshes the pinned chat before create. A stale
-  refresh that fails to take can trigger one more flush and refresh. Stop or the deadline ends each flush wait while the
-  shared write continues. See [remote send](network-jobs.md#remote-send) for the common preflight and timeout.
+  refresh that fails to take can trigger one more flush and refresh. A windowed chat stays windowed through the
+  preflight and the follow unless a tab plugin could run during the job ([selection](chat-store.md#selection)). Stop or
+  the deadline ends each flush wait while the shared write continues. See [remote send](network-jobs.md#remote-send) for
+  the common preflight and timeout.
 - In Host Mode, `runSend` uses `prepareHostCompletionHold` for a local non-preview send unless a caller supplied its own
   hold. A settled result starts the release wait in the background so a plugin send can return before plugin quiet.
 - A local job takes the binding ids before waiting for opted-in

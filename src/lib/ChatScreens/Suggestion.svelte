@@ -23,6 +23,9 @@
         chatEntry,
         chatOwnerToken,
         chatWindow,
+        chatHasUnackedWork,
+        isChatStreamedHere,
+        readDetachedChatRows,
         ensureFullChatLoaded,
         pinChat,
         currentChatRef,
@@ -123,13 +126,47 @@
             selectedCharacter()?.chaId === requestCharId &&
             selectedChatId(requestCharId) === requestChatId;
         try {
-            if (chatWindow(requestChatRef)) {
-                const loaded = await ensureFullChatLoaded(requestChatRef);
-                if (!loaded) return;
+            let messages = findChat(requestChatRef)?.message;
+            if (!messages) return;
+            const window = chatWindow(requestChatRef);
+            const localWork = () => chatHasUnackedWork(requestChatRef) || isChatStreamedHere(requestChatRef);
+            if (window && (window.hasNewer || (messages.length < 10 && window.startIndex > 0))) {
+                let detached: typeof messages | undefined;
+                if (!localWork()) {
+                    attempts: for (let attempt = 0; attempt < 3; attempt++) {
+                        let revision: string | undefined;
+                        let beforeIndex: number | undefined;
+                        let rows: typeof messages = [];
+                        while (true) {
+                            const page = await readDetachedChatRows(
+                                requestChatRef,
+                                { limit: 10 - rows.length, beforeIndex },
+                                requestController.signal,
+                            );
+                            if (!stillCurrentRequest() || sendingSelectedChat) return;
+                            if (page.status === "gone" || page.status === "cancelled") return;
+                            if (page.status !== "ok" || localWork()) break attempts;
+                            if (revision !== undefined && page.revision !== revision) continue attempts;
+                            revision = page.revision;
+                            rows = [...page.messages, ...rows];
+                            if (rows.length >= 10 || page.startIndex === 0) {
+                                detached = rows;
+                                break attempts;
+                            }
+                            if (!page.messages.length || (beforeIndex !== undefined && page.startIndex >= beforeIndex))
+                                break attempts;
+                            beforeIndex = page.startIndex;
+                        }
+                    }
+                }
+                if (detached) messages = detached;
+                else {
+                    const loaded = await ensureFullChatLoaded(requestChatRef);
+                    if (!stillCurrentRequest() || sendingSelectedChat || !loaded) return;
+                    messages = loaded.message;
+                }
             }
             if (!stillCurrentRequest() || sendingSelectedChat) return;
-            const messages = findChat(requestChatRef)?.message;
-            if (!messages) return;
             const lastMessages = messages.slice(Math.max(messages.length - 10, 0));
             if (lastMessages.length === 0) return;
             const prompt =

@@ -72,7 +72,9 @@ Identifiers the flows below name are not repeated here.
 
 - The adapter passes the [`ChangeSet` entry](live-update-feed.md#feed-chat-entries) to `noteRemoteChat`. See
   [summaries and refresh](chat-store.md#summaries-and-refresh) for body and summary admission. `readIdleChats` uses
-  `chatRows` for an eligible `rows` manifest, then requests the whole chat if `finishIdleChatRows` declines the answer.
+  `chatRows` for an eligible `rows` manifest, then refreshes the chat through `readChatRefreshes` if
+  `finishIdleChatRows` declines the answer: a tail window as a `chatWindows` read that keeps its held rows, a complete
+  chat or detached older window whole. An older server that refuses or omits the window answer is read whole.
 - `applyRemoteChatPatch` stages row diffs and metadata fields before `installChatPatch`. Feed deltas skip the job path's
   `mergeChatMeta`, and feed patches and successful row reads leave job hydration alone.
 - `noteRemoteChat` can install the `trashedAt` mark of a held chat before its body or summary is eligible to change.
@@ -91,7 +93,7 @@ Identifiers the flows below name are not repeated here.
   [retired generation](chat-store.md#locks-and-streaming).
 - `chatStatus.svelte.ts` uses `onRemoteStreaming` to recheck the named visible chat for a foreign job with no lock,
   including when a list empties. See [chat status](chat-pipeline.md#state).
-- The adapter stamps whole-chat reads with `issueChatReadStamp` before dispatch and carries it with
+- The adapter stamps whole-chat and refresh window reads with `issueChatReadStamp` before dispatch and carries it with
   `ChatReadRecord.streaming` to `dropFeedLocksOf`. The shared read type describes snapshot availability. See
   `dropFeedLocksOf` for issue-order precedence, the revision fallback, and deletion.
 - Lock readers (`isMessageLocked`, `assertUnlocked`, `lockedChatKeys`), trimming, sidebar status and memory/lore-draft
@@ -181,8 +183,9 @@ Identifiers the flows below name are not repeated here.
 - Two tabs editing the same record field converge through the 409 path. `canApplyRemote` holds ordinary records with an
   unsent change. `adoptRemoteSecretRecord` holds a credential record when both sibling projections differ from the saved
   text. Decision: Durable Drafts D11, D8, archive.
-- A loaded chat noticed without a body or an applicable `rows` manifest is read whole when idle: a manifest past 64 KiB,
-  a second over-cap write before the row read, or a `moved` answer. Decision: Incremental Chat Transport D6, archive.
+- A loaded chat noticed without a body or an applicable `rows` manifest is read again when idle (a tail window as a
+  window, otherwise whole): a manifest past 64 KiB, a second over-cap write before the row read, or a `moved` answer.
+  Decision: Incremental Chat Transport D6, archive.
 - A tab can still edit a generating reply before the job's first write's frame arrives (`hello` cannot list a message
   before `begin`), or, with an older server, after an adopted newer read released the locks, until the next write
   (`CHECKPOINT_INTERVAL_MS` while streaming; longer while a job waits). The edit is

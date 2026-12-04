@@ -162,6 +162,8 @@ import {
     startChatDriftCheck,
     deferredReloads,
     finishDeferredReload,
+    finishDeferredChatWindowReload,
+    chatRefreshWindow,
     idleChatRefreshes,
     hasIdleRefresh,
     idleChatRows,
@@ -175,6 +177,7 @@ import {
     summaryRefreshNotices,
     chatNoticeSeq,
     finishIdleChatRefresh,
+    finishIdleChatWindowRefresh,
     noteIdleChatRead,
     settleUnloadWork,
     takeChatWork,
@@ -4992,12 +4995,7 @@ function refreshDeferredChat(ref: ChatRef): Promise<boolean> {
 
 async function readDeferredChat(ref: ChatRef): Promise<boolean> {
     const readStamp = issueChatReadStamp();
-    const read = await deadlineRead((signal) =>
-        readRefs([], {
-            chats: [{ characterId: ref.chaId, id: ref.chatId }],
-            signal,
-        }),
-    );
+    const read = await deadlineRead((signal) => readChatRefreshes([ref], signal));
     if (halted) {
         return false;
     }
@@ -5008,8 +5006,54 @@ async function readDeferredChat(ref: ChatRef): Promise<boolean> {
             queueCharacterRefresh(refresh, "hydrate");
         }
     }
+    for (const chat of read.chatWindows ?? []) {
+        const refresh = finishDeferredChatWindowReload(chat, readStamp);
+        if (refresh) queueCharacterRefresh(refresh, "hydrate");
+    }
     refreshUnconfirmed();
     return chatDiscardSequence() > discardsBefore;
+}
+
+/** Reads tails as windows and complete or detached older chats whole, retaining old-server fallback. */
+async function readChatRefreshes(
+    refs: readonly ChatRef[],
+    signal: AbortSignal,
+    chatRows?: NonNullable<Parameters<typeof readRefs>[1]>["chatRows"],
+): Promise<ResourceReadRefsResult> {
+    const windows = refs.flatMap((ref) => {
+        const window = chatRefreshWindow(ref);
+        return window ? [window] : [];
+    });
+    const windowKeys = new Set(windows.map((ref) => `${ref.characterId}\u0000${ref.id}`));
+    const whole = (targets: readonly ChatRef[]) => targets.map((ref) => ({ characterId: ref.chaId, id: ref.chatId }));
+    let read: ResourceReadRefsResult;
+    try {
+        read = await readRefs([], {
+            chats: whole(refs.filter((ref) => !windowKeys.has(`${ref.chaId}\u0000${ref.chatId}`))),
+            ...(windows.length ? { chatWindows: windows } : {}),
+            ...(chatRows?.length ? { chatRows } : {}),
+            signal,
+        });
+    } catch (error) {
+        signal.throwIfAborted();
+        if (!windows.length || !(error instanceof ResourceRequestError) || error.status !== 400) throw error;
+        return readRefs([], { chats: whole(refs), ...(chatRows?.length ? { chatRows } : {}), signal });
+    }
+    signal.throwIfAborted();
+    const answered = new Set(
+        [...(read.chats ?? []), ...(read.chatWindows ?? [])].map((ref) => `${ref.characterId}\u0000${ref.id}`),
+    );
+    const missing = windows.filter((ref) => !answered.has(`${ref.characterId}\u0000${ref.id}`));
+    if (missing.length) {
+        const fallback = await readRefs([], {
+            chats: missing.map(({ characterId, id }) => ({ characterId, id })),
+            signal,
+        });
+        signal.throwIfAborted();
+        if (fallback.epoch !== read.epoch) throw epochMismatch(fallback.epoch);
+        read = { ...read, chats: [...(read.chats ?? []), ...(fallback.chats ?? [])] };
+    }
+    return read;
 }
 
 /**
@@ -5031,7 +5075,7 @@ export async function refreshStaleChat(ref: ChatRef): Promise<boolean> {
 /**
  * Reads eligible chats for the background queue or an explicit stale-chat refresh. Responses are
  * checked against the notice, held revision and read stamp before they enter the mirror. Eligible
- * manifests read named rows; a moved answer or apply miss awaits one whole-chat fallback under the
+ * manifests read named rows; a moved answer or apply miss refreshes the held coverage under the
  * same deadline and epoch checks.
  */
 async function readIdleChats(refs: readonly ChatRef[]) {
@@ -5052,7 +5096,7 @@ async function readIdleChats(refs: readonly ChatRef[]) {
             return request ? [[`${ref.chaId}\u0000${ref.chatId}`, { ref, request }] as const] : [];
         }),
     );
-    const finishWhole = (read: Awaited<ReturnType<typeof readRefs>>) => {
+    const finishCopies = (read: Awaited<ReturnType<typeof readRefs>>) => {
         for (const chat of read.chats ?? []) {
             const key = `${chat.characterId}\u0000${chat.id}`;
             if (
@@ -5063,42 +5107,44 @@ async function readIdleChats(refs: readonly ChatRef[]) {
                 noteRemoteCollection(chat.characterId);
             }
         }
+        for (const chat of read.chatWindows ?? []) {
+            const key = `${chat.characterId}\u0000${chat.id}`;
+            if (
+                finishIdleChatWindowRefresh(chat, readStamp, notices.get(key) ?? 0, issued.get(key)) &&
+                chat.revision === null
+            )
+                noteRemoteCollection(chat.characterId);
+        }
     };
     await deadlineRead(async (signal) => {
-        const read = await readRefs([], {
-            chats: refs
-                .filter((ref) => !rows.has(`${ref.chaId}\u0000${ref.chatId}`))
-                .map((ref) => ({ characterId: ref.chaId, id: ref.chatId })),
-            ...(rows.size > 0
-                ? {
-                      chatRows: [...rows.values()].map(({ ref, request }) => ({
-                          characterId: ref.chaId,
-                          id: ref.chatId,
-                          revision: request.revision,
-                          messageIds: request.rows.changed,
-                          meta: request.rows.meta,
-                      })),
-                  }
-                : {}),
+        const read = await readChatRefreshes(
+            refs.filter((ref) => !rows.has(`${ref.chaId}\u0000${ref.chatId}`)),
             signal,
-        });
+            [...rows.values()].map(({ ref, request }) => ({
+                characterId: ref.chaId,
+                id: ref.chatId,
+                revision: request.revision,
+                messageIds: request.rows.changed,
+                meta: request.rows.meta,
+            })),
+        );
         // A timed-out transport may still resolve: neither it nor its fallback may install late.
         signal.throwIfAborted();
         if (halted) return;
-        finishWhole(read);
+        finishCopies(read);
         const answers = new Map((read.chatRows ?? []).map((chat) => [`${chat.characterId}\u0000${chat.id}`, chat]));
         const fallback = [...rows.entries()].filter(
             ([key, { ref, request }]) => !finishIdleChatRows(ref, request, answers.get(key), readStamp),
         );
         if (fallback.length === 0) return;
-        const whole = await readRefs([], {
-            chats: fallback.map(([, { ref }]) => ({ characterId: ref.chaId, id: ref.chatId })),
+        const whole = await readChatRefreshes(
+            fallback.map(([, { ref }]) => ref),
             signal,
-        });
+        );
         signal.throwIfAborted();
         if (halted) return;
         if (whole.epoch !== read.epoch) throw epochMismatch(whole.epoch);
-        finishWhole(whole);
+        finishCopies(whole);
     });
 }
 

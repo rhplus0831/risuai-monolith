@@ -25,7 +25,7 @@ import {
     chatEntry,
     chatOwnerToken,
     currentChatRef,
-    ensureChatLoaded,
+    ensureChatWindowLoaded,
     pinChat,
 } from "../../storage/chatStore.svelte";
 import {
@@ -297,7 +297,7 @@ export async function withRequestChat(
     try {
         let loaded;
         try {
-            loaded = await ensureChatLoaded(target);
+            loaded = await ensureChatWindowLoaded(target);
         } catch (error) {
             return {
                 type: "fail",

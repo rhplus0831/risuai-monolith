@@ -57,6 +57,7 @@ vi.mock("../storage/chatStore.svelte", async () =>
             bindedPersona: "persona",
         }),
         ensureChatLoaded: async () => ({ id: target.chatId, name: "Chat", note: "", localLore: [], message: [] }),
+        ensureChatWindowLoaded: async () => ({ id: target.chatId, name: "Chat", note: "", localLore: [], message: [] }),
         heldChatRevision: () => "e:1:1",
         pinChat: stubs.pin,
     }),

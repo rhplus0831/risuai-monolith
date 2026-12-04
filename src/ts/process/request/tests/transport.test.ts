@@ -1440,3 +1440,165 @@ describe("the request's chats", () => {
         expect(postSignal?.aborted).toBe(true);
     });
 });
+
+describe("windowed request history", () => {
+    const ref = { chaId: "char-9", chatId: "chat-9" };
+    beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] }));
+    afterEach(() => vi.restoreAllMocks());
+
+    async function windowed() {
+        const chat = await import("src/ts/storage/chatStore.svelte");
+        const full = {
+            ...JSON.parse(JSON.stringify(findChat(ref))),
+            message: Array.from({ length: 40 }, (_, i) => ({ chatId: `m${i}`, role: "user", data: `row ${i}` })),
+        };
+        chat.forgetCharacter(ref.chaId);
+        chat.assembleChats(
+            [{ chaId: ref.chaId }],
+            [
+                {
+                    characterId: ref.chaId,
+                    id: ref.chatId,
+                    revision: "11111111-2222-4333-8444-555555555555:1:1",
+                    data: full,
+                    trashedAt: null,
+                },
+            ],
+            [{ characterId: ref.chaId, revision: "o1", ids: [ref.chatId] }],
+        );
+        chat.seedChats(
+            [{ characterId: ref.chaId, id: ref.chatId, revision: "11111111-2222-4333-8444-555555555555:1:1" }],
+            [],
+        );
+        stubs.readRefs.mockResolvedValueOnce({
+            epoch: "epoch-1",
+            items: [],
+            chatWindows: [
+                {
+                    characterId: ref.chaId,
+                    id: ref.chatId,
+                    revision: "11111111-2222-4333-8444-555555555555:1:1",
+                    data: { ...full, message: full.message.slice(30) },
+                    trashedAt: null,
+                    startIndex: 30,
+                    totalMessages: 40,
+                    hasOlder: true,
+                    hasNewer: false,
+                    omittedMeta: [],
+                    memoCount: 0,
+                    oocCount: 0,
+                },
+            ],
+        });
+        expect(await chat.loadChatWindow(ref, { startIndex: 30, limit: 10 })).toBe(true);
+        stubs.readRefs.mockReset().mockResolvedValue({
+            epoch: "epoch-1",
+            items: [],
+            chats: [
+                {
+                    characterId: ref.chaId,
+                    id: ref.chatId,
+                    revision: "11111111-2222-4333-8444-555555555555:1:1",
+                    data: full,
+                    trashedAt: null,
+                },
+            ],
+        });
+        const pin = chat.pinChat;
+        const releases: ReturnType<typeof vi.fn>[] = [];
+        vi.spyOn(chat, "pinChat").mockImplementation((target) => {
+            const release = vi.fn(pin(target));
+            releases.push(release);
+            return release;
+        });
+        const unchanged = () => {
+            expect(findChat(ref)?.message.map((row) => row.chatId)).toEqual([
+                "m30",
+                "m31",
+                "m32",
+                "m33",
+                "m34",
+                "m35",
+                "m36",
+                "m37",
+                "m38",
+                "m39",
+            ]);
+            expect(chat.chatWindow(ref)).toMatchObject({ startIndex: 30, totalMessages: 40, hasNewer: false });
+            expect(stubs.readRefs).not.toHaveBeenCalled();
+        };
+        return { chat, full, releases, unchanged };
+    }
+
+    it.each(["success", "owner replacement", "gone chat"])(
+        "keeps withRequestChat windowed and pinned until its answer, handling %s",
+        async (outcome) => {
+            const h = await windowed();
+            const { withRequestChat } = await import("../request");
+            const reply = deferred<Awaited<ReturnType<typeof withRequestChat>>>();
+            const started = deferred();
+            const pending = withRequestChat(ref, () => {
+                started.resolve();
+                return reply.promise;
+            });
+            await started.promise;
+            h.unchanged();
+            expect(h.releases).toHaveLength(1);
+            expect(h.releases[0]).not.toHaveBeenCalled();
+            if (outcome === "owner replacement") installCharacterChats(ref.chaId, [h.full], { firstMsgIndex: -1 });
+            if (outcome === "gone chat") {
+                createChat(ref.chaId, { ...h.full, id: "survivor", message: [] });
+                acceptRemoteChat({ characterId: ref.chaId, id: ref.chatId, revision: null, data: null });
+            }
+            reply.resolve({ type: "success", result: "reply" });
+            expect(await pending).toEqual(
+                outcome === "success"
+                    ? { type: "success", result: "reply" }
+                    : { type: "fail", result: "The chat this request is for no longer exists" },
+            );
+            expect(h.releases[0]).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it("posts with the held window and hydrates the full chat only when a cbs callback parses it", async () => {
+        const h = await windowed();
+        const controlled = controlledResponse();
+        const posted = deferred();
+        const answered = deferred();
+        stubs.fetch.mockImplementation(async (path) => {
+            if (path.endsWith("/answer")) {
+                answered.resolve();
+                return Response.json({ accepted: true });
+            }
+            posted.resolve();
+            return controlled.response;
+        });
+        const pending = requestServer({ ...baseArg(), chatRef: ref } as never, "model", null, modelInfo);
+        await posted.promise;
+        h.unchanged();
+        expect(h.releases.length).toBeGreaterThan(0);
+        expect(h.releases.every((release) => release.mock.calls.length === 0)).toBe(true);
+        let parsedRows: unknown;
+        let parsedWindow: unknown;
+        stubs.parserScoped.mockImplementation((text) => {
+            parsedRows = JSON.parse(JSON.stringify(findChat(ref)?.message));
+            parsedWindow = h.chat.chatWindow(ref);
+            return `parsed:${text}`;
+        });
+        controlled.event(accepted);
+        controlled.event({ type: "callback", id: "cb-full", name: "cbs", payload: { text: "history", chatRef: ref } });
+        await answered.promise;
+        expect(stubs.parserScoped).toHaveBeenCalledTimes(1);
+        expect(parsedRows).toEqual(h.full.message);
+        expect(parsedWindow).toBeUndefined();
+        expect(stubs.readRefs).toHaveBeenCalledTimes(1);
+        expect((stubs.readRefs.mock.calls[0][1] as { chats: unknown }).chats).toEqual([
+            { characterId: ref.chaId, id: ref.chatId },
+        ]);
+        controlled.event(success);
+        expect(await pending).toEqual({ type: "success", result: "ok" });
+        controlled.close();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.releases.every((release) => release.mock.calls.length > 0)).toBe(true);
+    });
+});

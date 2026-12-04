@@ -2001,3 +2001,166 @@ describe("reconnecting through the revision log", () => {
         }
     });
 });
+
+describe("feed refreshes of held windows", () => {
+    async function windowed(end = 300) {
+        const rows = Array.from({ length: 300 }, (_, i) => m(`m${i}`, `row ${i}`));
+        const h = await boot({
+            prepare: (fake) =>
+                fake.chatBatch([
+                    {
+                        characterId: "c",
+                        chatId: "k",
+                        baseRevision: fake.chat("c", "k")!.revision,
+                        ops: [{ op: "replace", chat: chat("k", rows) }],
+                    },
+                ]),
+        });
+        expect(await h.chat.loadChatWindow(refK, { startIndex: 100, limit: end - 100 })).toBe(true);
+        h.fake.requests.length = 0;
+        h.fake.feedEvents.length = 0;
+        const read = vi.spyOn(h.client, "readRefs");
+        return { ...h, rows, read };
+    }
+    function replace(h: Awaited<ReturnType<typeof windowed>>, rows: any[]) {
+        h.fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: h.fake.chat("c", "k")!.revision,
+                ops: [{ op: "replace", chat: chat("k", rows) }],
+            },
+        ]);
+    }
+
+    it.each(["idle refresh", "row manifest fallback", "deferred reload", "unsupported window read"])(
+        "keeps surviving held rows and new rows through a tail %s",
+        async (path) => {
+            const h = await windowed();
+            const { fake, sync, chat, rows, read } = h;
+            const baseRevision = chat.heldChatRevision(refK)!;
+            h.live.paused = true;
+            if (path === "deferred reload") {
+                chat.applyServerGeneration(refK, {
+                    jobId: "J",
+                    messageId: "m299",
+                    generationId: "g",
+                    text: "stream",
+                    seq: 0,
+                });
+                chat.removeMessages(refK, ["m250", "m251"]);
+            }
+            const replacement = [...rows.slice(2, 250), ...rows.slice(251), m("new", "new row")];
+            replace(h, replacement);
+            const remote = fake.chat("c", "k")!;
+            if (path === "deferred reload") {
+                chat.recoverChatConflicts(chat.takeChatWork(new Set()), new Set(["c\u0000k"]), new Set(), [remote]);
+                expect(chat.isChatDeferred("c\u0000k")).toBe(true);
+                chat.endServerJob("J");
+            } else if (path === "row manifest fallback") {
+                const event = fake.feedEvents.at(-1)!;
+                if (event.type !== "change") throw new Error("Expected change");
+                sync.noteRemoteChanges({
+                    ...event.changes,
+                    chats: [
+                        {
+                            characterId: "c",
+                            id: "k",
+                            revision: remote.revision,
+                            rows: { baseRevision, changed: ["m299"], removed: [], count: 298, meta: [] },
+                        },
+                    ],
+                });
+                read.mockResolvedValueOnce({ epoch: fake.store.epoch(), items: [], chatRows: [] });
+            } else {
+                if (path === "unsupported window read")
+                    read.mockResolvedValueOnce({ epoch: fake.store.epoch(), items: [] });
+                h.flushFeed();
+            }
+            await settle(fake);
+            expect(chat.findChat(refK)?.message.map((row) => row.chatId)).toEqual(
+                [...rows.slice(100, 250), ...rows.slice(251), m("new", "new row")].map((row) => row.chatId),
+            );
+            expect(chat.chatWindow(refK)).toMatchObject({ startIndex: 98, totalMessages: 298, hasNewer: false });
+            const requests = read.mock.calls.map(([, options]) => options);
+            expect(
+                requests.some((options) =>
+                    options?.chatWindows?.some((ref) => ref.characterId === "c" && ref.id === "k"),
+                ),
+            ).toBe(true);
+            expect(requests.some((options) => options?.chats?.length)).toBe(path === "unsupported window read");
+            if (path === "row manifest fallback") expect(requests[0]?.chatRows?.[0]?.messageIds).toEqual(["m299"]);
+            expect(chat.heldChatRevision(refK)).toBe(remote.revision);
+            expect(chat.idleChatRefreshes()).not.toContainEqual(refK);
+            expect(chat.isChatDeferred("c\u0000k")).toBe(false);
+            expect(fake.batchCount()).toBe(0);
+            if (path === "deferred reload") expect(chat.chatDiscardsSince(0)).toEqual(["c/k"]);
+            else noNotice();
+        },
+    );
+
+    it.each(["complete chat", "detached older window"])("keeps whole refresh reads for a %s", async (kind) => {
+        const h = await windowed(180);
+        if (kind === "complete chat") await h.chat.ensureFullChatLoaded(refK);
+        h.read.mockClear();
+        replace(h, [...h.rows, m("new", "new row")]);
+        await settle(h.fake);
+        expect(h.read.mock.calls.some(([, options]) => options?.chats?.some((ref) => ref.id === "k"))).toBe(true);
+        expect(h.read.mock.calls.some(([, options]) => options?.chatWindows?.length)).toBe(false);
+        expect(h.chat.findChat(refK)?.message).toHaveLength(301);
+        expect(h.chat.chatWindow(refK)).toBeUndefined();
+        noNotice();
+    });
+
+    it("fences tail refreshes against newer notices, feed locks, and local work, then accepts a gone chat", async () => {
+        const h = await windowed();
+        replace(h, [...h.rows, m("first", "first remote row")]);
+        h.intercept.hold = (path) => path === "/api/resources/read";
+        const first = h.sync.refreshStaleChat(refK);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.intercept.release).not.toBeNull();
+        const release = h.intercept.release!;
+        // A later feed snapshot must win over the empty streaming list on the earlier read.
+        h.chat.replaceFeedLocks([
+            {
+                characterId: "c",
+                id: "k",
+                streaming: [{ messageId: "m299", generationId: "g", seq: 0 }],
+                revision: h.fake.chat("c", "k")!.revision,
+            },
+        ]);
+        replace(h, [...h.rows, m("first", "first remote row"), m("second", "second remote row")]);
+        release();
+        await first;
+        expect(h.chat.isMessageLocked(refK, "m299")).toBe(true);
+        expect(h.chat.idleChatRefreshes()).toContainEqual(refK);
+        expect(await h.sync.refreshStaleChat(refK)).toBe(true);
+        expect(h.chat.findChat(refK)?.message.at(-1)?.chatId).toBe("second");
+        expect(h.chat.isMessageLocked(refK, "m299")).toBe(false);
+        expect(h.chat.chatWindow(refK)?.startIndex).toBe(100);
+
+        replace(h, [...h.rows, m("third", "third remote row")]);
+        h.intercept.hold = (path) => path === "/api/resources/read";
+        const pending = h.sync.refreshStaleChat(refK);
+        await vi.advanceTimersByTimeAsync(0);
+        h.chat.setChatMeta(refK, { note: "local note" });
+        h.intercept.release!();
+        expect(await pending).toBe(false);
+        expect(h.chat.findChat(refK)?.note).toBe("local note");
+        expect(h.chat.findChat(refK)?.message.at(-1)?.chatId).toBe("second");
+        // Settle the local work before admitting the deletion, just as for whole reads.
+        await h.sync.flushResources();
+        h.live.paused = true;
+        h.fake.deleteChatForever("c", "k");
+        h.read.mockClear();
+        h.sync.noteRemoteChanges({
+            resources: [],
+            chats: [{ characterId: "c", id: "k", revision: null }],
+            chatOrders: [],
+        });
+        await h.sync.refreshStaleChat(refK);
+        expect(h.read.mock.calls[0][1]?.chatWindows?.[0]?.id).toBe("k");
+        expect(h.chat.chatEntry(refK)).toBeUndefined();
+        expect(h.chat.findChat(refK)).toBeUndefined();
+    });
+});
