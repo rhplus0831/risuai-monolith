@@ -41,7 +41,8 @@ strictly checks the server and `shared/`.
   `RISU_UPSTREAM_EXPORT_HEAP_MB` for the upstream [worker heaps](server-backups.md#limitations).
 - See [restore validation](server-backups.md#validation),
   [SQLite synchronous mode](server-resources.md#store-connection), and [diagnostics settings](diagnostics.md#state) for
-  their environment options.
+  their environment options. `Dockerfile` sets `HEALTHCHECK` on `GET /health`, and `deploy/docker-compose.caddy.yml`
+  (`deploy/Caddyfile`) fronts the server with Caddy HTTPS (`TRUST_PROXY=1`).
 
 ### Services and helpers
 
@@ -91,6 +92,10 @@ precede the API routes:
    - [Server resources](server-resources.md#character-trash-store-side) also owns `server/src/routes/characterTrash.ts`
      (`CHARACTER_TRASH_PATH`) and its purge. [OOC session](ooc-session.md#answer-route-flow) owns
      `server/src/routes/ooc.ts` (`OOC_ANSWER_PATH`). Both are resource routes for [shutdown admission](#boot).
+   - `GET`/`HEAD /health` (`server/src/routes/health.ts`): unauthenticated, unthrottled readiness probe (`no-store`)
+     checking `resources.cursor()` (`503` on shutdown or closed store).
+   - `POST /api/plugins/uninstall` (`server/src/routes/pluginUninstall.ts`, `shared/pluginUninstall.ts`):
+     resource-admitted atomic plugin removal with optional owned storage purge behind JWT, limiter, and epoch checks.
 
 ### Remote-command routes
 
@@ -167,6 +172,9 @@ admission, wire keys, body caps, and response policy.
 - `POST /api/assets/{write,read,missing}` (`shared/assetBatch.ts` framing; `ASSET_MISSING_PATH`).
 - `GET /api/assets/{report,status,preview/*}`, `POST /api/assets/{scan,sweep}`: `server/src/routes/assetLifecycle.ts`,
   `registerAssetLifecycleRoutes`, `shared/assetLifecycle.ts`.
+- `POST /api/storage/health/{scan,repair}`: `server/src/routes/dataHealth.ts`, `server/src/data/dataHealth.ts`,
+  `shared/dataHealth.ts` (read-only integrity/record/asset scan and snapshot-first repair behind storage limiter, JWT,
+  and epoch checks).
 
 ## Flows
 
