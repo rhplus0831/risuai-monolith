@@ -509,6 +509,27 @@ describe("assemblePrompt final token recheck", () => {
         };
     }
 
+    it.each([
+        { role: "user", template: "[{{char}}] {{slot}}", content: "[Counter] History text" },
+        { role: "assistant", template: "[{{char}}] {{slot}}", content: "[Counter] History text" },
+        { role: "system", template: "", content: "<Counter's Message>\nHistory text\n</Counter's Message>" },
+    ] as const)(
+        "uses the legacy sendName template and $role role in solo chat history",
+        async ({ role, template, content }) => {
+            const { chat, host, run } = assembly([{ chatId: "m", data: "History text" }], "");
+            Object.assign(chat.message[0], { role: role === "user" ? "char" : "user", saying: host.speaker.chaId });
+            host.db.promptSettings.sendName = true;
+            host.db.groupTemplate = template;
+            host.db.groupOtherBotRole = role;
+            host.parse = (text, arg) =>
+                typeof arg?.chara === "string" ? text.replaceAll("{{char}}", arg.chara) : text;
+
+            const result = await run();
+            if (result.type !== "prompt") throw new Error(JSON.stringify(result));
+            expect(result.formated.find((message) => message.memo === "m")).toMatchObject({ role, content, attr: [] });
+        },
+    );
+
     it("keeps private memo text out of the assembled prompt", async () => {
         const { chat, host, run } = assembly([{ chatId: "m", data: "Visible conversation" }], "");
         const marker = "PRIVATE-MEMO-MARKER-8391";

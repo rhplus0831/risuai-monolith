@@ -86,6 +86,17 @@ describe("typeCheckTargets", () => {
             expect(typeCheckTargets([file])).toEqual({ client: true, server: true, e2e: true, util: true });
         }
     });
+
+    it("selects util when a shared source changes alongside client, e2e, and inert files", () => {
+        const files = ["src/App.svelte", "public/style.css", "e2e/fixtures.ts", "util/README.md", "server/icon.png"];
+        expect(typeCheckTargets([...files, "shared/events.ts"])).toEqual({
+            client: true,
+            server: true,
+            e2e: true,
+            util: true,
+        });
+        expect(typeCheckTargets(files)).toEqual({ client: true, server: false, e2e: true, util: false });
+    });
 });
 
 describe("typeCheckVerdict", () => {
@@ -116,6 +127,19 @@ describe("typeCheckVerdict", () => {
             line: "[check] FAILED: tsc server (exit 2), tsc e2e (exit 1); 4 of 4 programs in 35.0 s",
         });
         expect(typeCheckVerdict("changed", [results[0], results[2]], 8).code).toBe(1);
+    });
+
+    it("fails the four-program check when only the cached util result failed", () => {
+        const results = [
+            { label: "svelte-check", code: 0 },
+            { label: "tsc server", code: 0 },
+            { label: "tsc e2e", code: 0 },
+            { label: "tsc util", code: 2, replayed: true },
+        ];
+        expect(typeCheckVerdict("check", results, 8)).toEqual({
+            code: 1,
+            line: "[check] FAILED: tsc util (exit 2); 4 of 4 programs in 8.0 s, 1 replayed from stored results (--force runs them)",
+        });
     });
 
     it("counts the results replayed from the cache, in a pass and in a failure", () => {

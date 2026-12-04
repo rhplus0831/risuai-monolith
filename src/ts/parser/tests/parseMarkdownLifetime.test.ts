@@ -12,12 +12,33 @@ vi.mock("src/ts/parser/transformClient", async (importOriginal) => ({
 
 import { getFileSrc } from "src/ts/globalApi.svelte";
 import * as inlays from "src/ts/process/files/inlays";
-import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+import { characterList, selectedCharacter } from "src/ts/storage/characterStore.svelte";
+import { patchRawCharacter } from "src/ts/storage/records.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { invalidateFileSrcCache, ParseMarkdown } from "../parser.svelte";
 import { isTransient } from "../renderErrors";
 import { captureTransform, serverProcessScript, type CapturedTransform } from "../transformClient";
+
+const transform: CapturedTransform = {
+    chatRef: { chaId: "c", chatId: "chat-c" },
+    context: {
+        characterId: "c",
+        chatId: "chat-c",
+        presetId: "preset",
+        modelPresetId: "model-preset",
+        personaId: "persona",
+        selectedPersonaId: "persona",
+    },
+    pluginContext: undefined,
+    generation: 0,
+    cacheGeneration: 0,
+    noCache: false,
+    locked: false,
+    installVersion: 0,
+    hadUnackedWork: false,
+    mixedDisplay: false,
+};
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -41,6 +62,17 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("ParseMarkdown render lifetime", () => {
+    it("renders archived chat text without running its captured display transform", async () => {
+        patchRawCharacter("c", [["type", "group"]]);
+        const owner = characterList()[0];
+        if (owner?.type !== "group") throw new Error("Missing archived owner fixture");
+
+        const html = await ParseMarkdown("**Archived text**", owner, "normal", -1, {}, transform);
+
+        expect(html).toContain("<strong>Archived text</strong>");
+        expect(serverProcessScript).not.toHaveBeenCalled();
+    });
+
     it("keeps the newest 2,000 file sources after rendering 3,000 assets and clears them on invalidation", async () => {
         const char = selectedCharacter();
         if (char?.type !== "character") throw new Error("Missing character fixture");
@@ -183,25 +215,6 @@ describe("ParseMarkdown render lifetime", () => {
             controller.abort();
             return "assets/abort-first-pass.png";
         });
-        const transform: CapturedTransform = {
-            chatRef: { chaId: "c", chatId: "chat-c" },
-            context: {
-                characterId: "c",
-                chatId: "chat-c",
-                presetId: "preset",
-                modelPresetId: "model-preset",
-                personaId: "persona",
-                selectedPersonaId: "persona",
-            },
-            pluginContext: undefined,
-            generation: 0,
-            cacheGeneration: 0,
-            noCache: false,
-            locked: false,
-            installVersion: 0,
-            hadUnackedWork: false,
-            mixedDisplay: false,
-        };
         await ParseMarkdown("{{img::picture}}", char, "normal", -1, {}, transform, controller.signal).catch(
             () => undefined,
         );

@@ -63,7 +63,7 @@ import { processMultiCommand } from "./command";
 import { alertConfirm, alertMd } from "../alert";
 import * as chat from "../storage/chatStore.svelte";
 import { characterList } from "../storage/characterStore.svelte";
-import { initializeRecords, takeRecordFields } from "../storage/records.svelte";
+import { initializeRecords, patchRawCharacter, takeRecordFields } from "../storage/records.svelte";
 import { selectCharacterAt } from "../storage/selection.svelte";
 import { settings } from "../storage/settingsViews.svelte";
 
@@ -485,6 +485,21 @@ describe("the chat a line started in", () => {
         expect(chat.takeChatWork(new Set())).toEqual({ groups: [], orders: [] });
         expect(server.chat("c", refK.chatId)).toBeNull();
         expect(server.texts("c", refJ.chatId)).toEqual(["A", "B", "C", "D"]);
+    });
+
+    it("consumes the pending send without writing when its chat owner is archived during input", async () => {
+        const ref = freshChat();
+        hooks.input = async () => {
+            patchRawCharacter(ref.chaId, [["type", "group"]]);
+            return "typed";
+        };
+        try {
+            const result = await processMultiCommand("/input question | /send after the wait", ref);
+            expect({ result, messages: texts(ref) }).toEqual({ result: "", messages: ["A", "B", "C", "D"] });
+        } finally {
+            patchRawCharacter(ref.chaId, [["type", "character"]]);
+            selectCharacterAt(0);
+        }
     });
 
     it("/trigger runs the manual trigger on the server for the line's chat and writes nothing in the tab", async () => {

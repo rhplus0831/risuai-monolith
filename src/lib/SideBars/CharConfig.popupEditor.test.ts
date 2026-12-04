@@ -53,7 +53,7 @@ import {
     seedChats,
     selectChat,
 } from "src/ts/storage/chatStore.svelte";
-import { selectCharacter } from "src/ts/storage/selection.svelte";
+import { selectCharacter, selection } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 
 let instance: ReturnType<typeof mount> | null = null;
@@ -66,6 +66,27 @@ afterEach(() => {
     resetGenerationProgress();
     document.body.replaceChildren();
     vi.useRealTimers();
+});
+
+it("hides the character editor if a stale selection points to an archived group", () => {
+    installFlatDatabaseWithChats({ characters: [{ chaId: "c", type: "character", name: "C", chats: [] }] });
+    selectCharacter("c");
+    CharConfigSubMenu.set(0);
+    const target = document.createElement("div");
+    document.body.append(target);
+    instance = mount(CharConfig, { target });
+    flushSync();
+    expect(target.querySelector("textarea")).not.toBeNull();
+
+    patchRawCharacter("c", [["type", "group"]]);
+    // Present a stale selection to exercise the editor's own archive boundary.
+    selection.characterId = "c";
+    try {
+        flushSync();
+        expect(target.childElementCount).toBe(0);
+    } finally {
+        selectCharacter(null);
+    }
 });
 
 it("a field's popup writes the character it opened on; a character switch preserves its text without writing to either character", async () => {

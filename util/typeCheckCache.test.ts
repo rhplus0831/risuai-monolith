@@ -5,7 +5,7 @@ import { devNull, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { programKeys } from "./changedChecks.mjs";
-import { cachedRun, checkSettings, programKey, workingTreeFiles } from "./typeCheckCache.mjs";
+import { cachedRun, checkSettings, compilerInputsDigest, programKey, workingTreeFiles } from "./typeCheckCache.mjs";
 
 const temporary: string[] = [];
 function temporaryDirectory() {
@@ -227,6 +227,37 @@ describe("cachedRun", () => {
 
         expect(await cachedRun({ ...options(dir, run), key: "key-2" })).toMatchObject({ replayed: false });
         expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    it("reruns util after a compiler-resolved installed declaration changes", async () => {
+        const root = temporaryDirectory();
+        const declaration = "node_modules/fixture/index.d.ts";
+        const tsc = path.resolve(import.meta.dirname, "../node_modules/typescript/bin/tsc");
+        const args = ["-p", "util/tsconfig.json", "--noEmit"];
+        const dir = path.join(root, ".git/type-check-cache");
+        execFileSync("git", ["init", "--quiet"], { cwd: root });
+        write(root, ".gitignore", "node_modules/\n");
+        write(root, "util/tsconfig.json", JSON.stringify({ compilerOptions: { lib: ["ES5"], types: [] } }));
+        write(root, "util/tool.ts", 'import { value } from "fixture";\nexport const count: number = value;\n');
+        write(root, declaration, "export declare const value: number;\n");
+
+        const original = workingTreeFiles(root)!;
+        const utilKey = () => programKeys(settings, original.files, compilerInputsDigest(root, tsc, args)).util;
+        const run = async () => {
+            const result = spawnSync(process.execPath, [tsc, ...args], { cwd: root, encoding: "utf8" });
+            return { code: result.status, output: result.stdout, seconds: 0 };
+        };
+        const before = { ...options(dir, run), key: utilKey() };
+        expect(await cachedRun(before)).toMatchObject({ code: 0, replayed: false });
+        expect(await cachedRun(before)).toMatchObject({ code: 0, replayed: true });
+
+        write(root, declaration, "export declare const value: string;\n");
+        expect(workingTreeFiles(root)?.tree).toBe(original.tree);
+        expect(await cachedRun({ ...before, key: utilKey() })).toMatchObject({
+            code: 2,
+            output: expect.stringContaining("TS2322"),
+            replayed: false,
+        });
     });
 
     it("runs with force whatever is stored, and replaces the stored result", async () => {

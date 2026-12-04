@@ -25,6 +25,7 @@ import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServerContext } from "../app.ts";
 import { assetVerification } from "../http/assetVerification.ts";
+import { rateLimitKey } from "../http/rateLimit.ts";
 import { decodeFileName, decodeKeyHeader, encodeFileName, resolveStorageKey } from "../routes/storage.ts";
 import {
     buildArchive,
@@ -1101,6 +1102,22 @@ describe("auth routes", () => {
         } finally {
             clock.mockRestore();
         }
+    });
+});
+
+describe("rateLimitKey", () => {
+    it("normalizes mapped IPv4 and IPv6 subnets and handles invalid or missing IPs", () => {
+        const cases: [string | undefined, string][] = [
+            ["192.0.2.1", "192.0.2.1"],
+            ["::ffff:192.0.2.1", "192.0.2.1"],
+            ["::ffff:c000:0201", "192.0.2.1"],
+            ["2001:db8:abcd:1234::5", "2001:db8:abcd:1200::/56"],
+            ["2001:0db8:abcd:12ff:ffff::9", "2001:db8:abcd:1200::/56"],
+            ["invalid-ip", "invalid-ip"],
+            ["", "unknown"],
+            [undefined, "unknown"],
+        ];
+        expect(cases.map(([ip]) => [ip, rateLimitKey(ip)])).toEqual(cases);
     });
 });
 

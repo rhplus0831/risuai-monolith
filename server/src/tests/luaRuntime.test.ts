@@ -101,7 +101,7 @@ describe("the address classifier", () => {
         }
     });
 
-    it("judges the IPv4 embedded in mapped, compatible, 6to4, and NAT64 forms, and blocks local-use NAT64", () => {
+    it("judges the IPv4 embedded in mapped, compatible, 6to4, and well-known NAT64 forms", () => {
         for (const blocked of [
             "::ffff:7f00:1",
             "::ffff:a9fe:a9fe",
@@ -114,14 +114,22 @@ describe("the address classifier", () => {
             "64:ff9b::7f00:1",
             "64:ff9b::127.0.0.1",
             "64:ff9b::a9fe:a9fe",
-            "64:ff9b:1::7f00:1",
-            "64:ff9b:1::808:808",
         ]) {
             expect(isBlockedAddress(blocked), blocked).toBe(true);
         }
         for (const allowed of ["::ffff:808:808", "::ffff:8.8.8.8", "2002:808:808::", "64:ff9b::808:808"]) {
             expect(isBlockedAddress(allowed), allowed).toBe(false);
         }
+    });
+
+    it("blocks local-use NAT64 regardless of the embedded IPv4", () => {
+        const addresses = ["64:ff9b:1::7f00:1", "64:ff9b:1::808:808", "64:ff9b:1:ffff::1.1.1.1"];
+        expect(addresses.filter(isBlockedAddress)).toEqual(addresses);
+    });
+
+    it("blocks public IPv4-compatible addresses even when the parser treats dotted forms as mapped", () => {
+        const addresses = ["::808:808", "::8.8.8.8", "::1.1.1.1"];
+        expect(addresses.filter(isBlockedAddress)).toEqual(addresses);
     });
 
     it("rejects a non-string", () => {
