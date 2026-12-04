@@ -393,10 +393,12 @@ describe("Structured Memory bounds, rebuild staging, chapters, and Page Trash", 
         // Save an empty checkpoint first so we can verify loading it resets prior rollups.
         const emptyCheckpoint = store.checkpoints.save(characterId, chatId, "Empty", "manual")!;
 
+        // Use non-writer auxiliary runs because SML-1 writer pause protection preserves up to 5 writer runs.
         const records = memoryRecords(["r1", "r2", "r3", "r4", "r5"]);
+        const settled = records.runs.map((run) => ({ ...run, kind: "threadReview" as const }));
         const pending = { ...memoryRecords(["r-pending"]).runs[0], result: "pending" as const };
         writeMemory(store, characterId, chatId, {
-            runs: [...records.runs, pending],
+            runs: [...settled, pending],
         });
 
         const contents = store.memory.readContents(characterId, chatId)!;

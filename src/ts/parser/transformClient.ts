@@ -1,10 +1,8 @@
 import { Sha256 } from "@aws-crypto/sha256-js";
-import isEqual from "lodash/isEqual";
 import { untrack } from "svelte";
 import { get } from "svelte/store";
 import { v4 as uuidv4 } from "uuid";
 import type { CbsConditions } from "../../../shared/cbs/types.ts";
-import type { RisuPlugin } from "../../../shared/plugins.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import {
     MAX_TRANSFORM_REQUEST_TEXT_BYTES,
@@ -24,6 +22,11 @@ import { language } from "src/lang";
 import { alertToast } from "../alert";
 import { generationClientId } from "../network/generationJobs";
 import { capturePluginContext, invokeHook, type PluginCallContext } from "../plugins/apiV3/pluginContext";
+import {
+    notePluginArgumentListChange,
+    notePluginArgumentsChanged,
+    pluginArgumentGeneration,
+} from "../plugins/pluginArgumentRevision";
 import { pluginHooks, type FingerprintedHook } from "../plugins/pluginHooks";
 import { settings } from "../storage/settingsViews.svelte";
 import { chatDisplayIds } from "../storage/chatBinding.svelte";
@@ -150,21 +153,7 @@ const documentNonce = uuidv4();
 /** The last handler list of each mode and its version (a new version when the ordered list changes). */
 const handlerVersions = new Map<TransformMode, { hooks: unknown[]; version: number }>();
 let nextHandlerVersion = 0;
-let pluginArgumentGeneration = 0;
-
-export function notePluginArgumentsChanged(): void {
-    pluginArgumentGeneration++;
-}
-
-/** Whole-list replacements can also change the arguments read by a running hook. */
-export function notePluginArgumentListChange(
-    previous: readonly RisuPlugin[] | undefined,
-    next: readonly RisuPlugin[] | undefined,
-): void {
-    const argumentsOf = (plugins: readonly RisuPlugin[] | undefined) =>
-        Array.isArray(plugins) ? plugins.map((plugin) => [plugin?.name, plugin?.realArg]) : [];
-    if (!isEqual(argumentsOf(previous), argumentsOf(next))) notePluginArgumentsChanged();
-}
+export { notePluginArgumentListChange, notePluginArgumentsChanged };
 
 const argumentDigests = new Map<string, { text: string; digest: string }>();
 const MAX_ARGUMENT_DIGESTS = 256;
@@ -219,11 +208,11 @@ function handlerSet(mode: TransformMode): { hooks: ((text: string) => unknown)[]
 }
 
 function captureHandlers(mode: TransformMode) {
-    return { argumentGeneration: pluginArgumentGeneration, handlers: handlerSet(mode) };
+    return { argumentGeneration: pluginArgumentGeneration(), handlers: handlerSet(mode) };
 }
 
 function handlersAreCurrent(batch: Batch): boolean {
-    return pluginArgumentGeneration === batch.argumentGeneration && handlerSet(batch.mode)?.id === batch.handlers?.id;
+    return pluginArgumentGeneration() === batch.argumentGeneration && handlerSet(batch.mode)?.id === batch.handlers?.id;
 }
 
 /** What a call captured before its first await. */

@@ -4,7 +4,7 @@
     import { PlusIcon, TrashIcon, LinkIcon, CodeXmlIcon, PowerIcon, PowerOffIcon } from "@lucide/svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertConfirmWithCheckbox, alertError, alertSelect } from "src/ts/alert";
-    import { notePluginArgumentsChanged } from "src/ts/parser/transformClient";
+    import { notePluginArgumentsChanged } from "src/ts/plugins/pluginArgumentRevision";
 
     import { hotReloading } from "src/ts/stores.svelte";
     import {

@@ -74,7 +74,7 @@ import { assignsInherited, CHARACTER_FIXED_FIELDS } from "./mutationValidation";
 import { OWNED_PLUGIN_STORAGE_KEY, PLUGIN_STORAGE_KEY } from "./pluginStorageStore.svelte";
 import { PLUGIN_STORAGE_DICTIONARIES } from "../../../shared/pluginStorage.ts";
 import type { RisuPlugin } from "../../../shared/plugins.ts";
-import { notePluginArgumentListChange } from "../parser/transformClient";
+import { notePluginArgumentListChange } from "../plugins/pluginArgumentRevision";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import {
     applyFieldPatch,

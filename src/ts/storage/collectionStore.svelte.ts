@@ -53,7 +53,7 @@ import type { TranslatorPreset } from "../../../shared/settings.ts";
 import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { valueKindOf } from "../../../shared/valueKinds.ts";
 import { definitionNeedsProfile } from "../../../shared/llm/modelSlots.ts";
-import { notePluginArgumentListChange, notePluginArgumentsChanged } from "../parser/transformClient";
+import { notePluginArgumentListChange, notePluginArgumentsChanged } from "../plugins/pluginArgumentRevision";
 import {
     detach,
     MutationTargetGoneError,

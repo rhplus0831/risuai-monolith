@@ -312,6 +312,7 @@ it.each([false, true])(
         });
         expect(await answer(await s.request(`${base}/runs`))).toEqual({
             revision: inherited.revision,
+            logGeneration: 0,
             total: 0,
             summary: {
                 totalRuns: 0,
@@ -716,6 +717,7 @@ it("restores chat file records on another store with active whole events, an emp
     const log = await answer(await destination.request(`${importedBase}/runs`));
     expect(log).toEqual({
         revision: restored.revision,
+        logGeneration: 0,
         runs: [],
         total: 0,
         next: null,
