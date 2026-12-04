@@ -2,14 +2,12 @@
 
 ## Scope
 
-- Owns the `structuredMemory` writer: its settings and their overrides, the windows it records, its task kind in the
-  memory task service, a writer run, the analysis prompt and answer admission, record now with the `memoryRecord` job,
-  and Timeline synopses with the `memoryChapters` job. See [page updates](page-updates.md) for patch prompts, deltas,
-  compaction and flushing.
-- Enter through `structuredMemoryStep` for a send, `runMemoryRecord` for a press, `createMemoryTasks` for a background
-  writer, or `runMemoryChapters` for chapters. The [memory guide](../memory.md#selection-in-assembleprompt) owns chat
-  enablement and algorithm selection. The [area index](README.md) routes record storage, read selection, repairs and
-  rebuild.
+- Owns `structuredMemory` settings and overrides, writer windows, tasks and runs, analysis prompts and admission,
+  `memoryRecord` (record now), and `memoryChapters` (Timeline synopses). See [page updates](page-updates.md) for patch
+  prompts, deltas, compaction and flushing.
+- Enter through `structuredMemoryStep` on send, `runMemoryRecord` on press, `createMemoryTasks` in the background, or
+  `runMemoryChapters` for chapters. See [memory](../memory.md#selection-in-assembleprompt) for enablement and algorithm
+  selection, and the [area index](README.md) for storage, selection, repairs and rebuild.
 
 ## Files
 
@@ -62,253 +60,235 @@
 
 ### The writer's windows
 
-`confirmedWindows` plans from stored messages and events. A restart loses the task queue; the next send finds the same
-open windows. See the `window.ts` header for confirmation, turns, cadence, screening and manual partial windows.
+`confirmedWindows` plans from stored messages and events. The next send rediscovers open windows after a restart loses
+the queue. See `window.ts` for confirmation, turns, cadence, screening and manual partial windows.
 
-A press plans eligible repair marks before ordinary work. See `automaticRerecords` for the narrower detached selection
-and [reconciliation and repairs](lifecycle.md#reconciliation-and-repairs) for how a mark survives a checkpoint. Adopted
-event sources count as recorded, keeping [adoption](lifecycle.md#adopting-hypav3-summaries) from recording them again.
+A press plans eligible repairs first. See `automaticRerecords` for narrower detached selection and
+[reconciliation and repairs](lifecycle.md#reconciliation-and-repairs) for marks across checkpoints.
+[Adopted](lifecycle.md#adopting-hypav3-summaries) sources count as recorded, preventing duplicate recording.
 
-`omitUserMessages` changes what is shown and tokenized. Every message in the window still receives an anchor, so
-coverage, reconciliation and re-records use the same evidence. The prompt, cast slice, quote check and token cadence
-share `memoryWriterReads`. Ordinary windows include a reply. Rebuild and test runs can encounter a window containing
-only unread messages. [Rebuild planning](rebuild.md#the-plan) describes when they can still record a greeting.
+`omitUserMessages` changes shown and tokenized text. All window messages still get anchors for coverage, reconciliation
+and re-records. Prompt, cast, quote checks and token cadence share `memoryWriterReads`. Ordinary windows include a
+reply. Rebuild and tests can see windows of unread messages only and can sometimes record the greeting
+([rebuild planning](rebuild.md#the-plan)).
 
-`window.ts` owns greeting placement, token counting and repair eligibility (`writerGreeting`, `greetingRerecordCeiling`,
-`rerecordWindows`). The model reads a window's greeting even under `omitUserMessages`. The run and event cite it
-separately, and `commitWindow` rechecks it against the stored owner. A window with no assistant message leaves its
-receipt on the run alone.
+`window.ts` owns greeting placement, token counts and repair eligibility (`writerGreeting`, `greetingRerecordCeiling`,
+`rerecordWindows`). The model reads the greeting even with `omitUserMessages`. Run and event cite it separately, and
+`commitWindow` rechecks the stored owner's greeting. With no assistant message only the run gets a receipt.
 
 ### The writer task
 
-`structuredMemoryStep` follows [memory selection](../memory.md#selection-in-assembleprompt) and
-[reads](read.md#the-read-path) before returning the hand-off. `confirmedWindows` at `limit: 1` supplies `due`. Detached
-tasks and rebuilds recheck the stored algorithm with `requireStructured`, as the
-[memory guide](../memory.md#background-memory-task) describes.
+`structuredMemoryStep` [reads](read.md#the-read-path) after
+[algorithm selection](../memory.md#selection-in-assembleprompt). `confirmedWindows` at `limit: 1` supplies `due`.
+Detached tasks and rebuilds recheck the algorithm with `requireStructured`
+([task service](../memory.md#background-memory-task)).
 
-An input job with a service, a ceiling, and a source-generation-bound chat snapshot builds a hand-off even when no
-window is due. After the send's final writes, `handOffMemory` checks freshness and hands off only when due or a manual
-start is waiting. Tab-bound requests reach the detached service's start checks, which skip `pluginModel` or
-`requestTrigger`. The assembler's `structuredMemoryStep` comment owns the separate [gap question](#the-gap-run).
+A job with a service, ceiling and source-generation-bound snapshot builds a hand-off even when nothing is due. After
+final writes `handOffMemory` checks freshness and hands off for due work or a waiting manual start. Detached start
+checks skip tab-bound requests as `pluginModel` or `requestTrigger`. See `structuredMemoryStep` for the
+[gap question](#the-gap-run).
 
 A [held chat](lifecycle.md#the-adoption-choice) gets neither a gap question nor hand-off, keeping the manual start until
 after the choice. Send notices and `writerNotice` receipts are described in [read](read.md#receipts).
 
-`createMemoryTasks` owns start checks, status and continuation. `structuredWork` plans one extra window to detect work
-beyond `maxWriterWindows`, runs up to the cap, and stops at the first window that fails to record. The service comment
-defines progress and terminal reasons. When every window records, unmarked events that `unmarkedRepairGaps`
-(`reconcile.ts`) reads stale after a rewrite, reroll or removal end the task `done` with reason `repairGap`. One reason
-is published: `warmingFailed` wins over `repairGap`, which wins over `windowsLeft` and the chapter step's
-`usageLogFailed`. Those two carry `count`, which the status line renders through `language.memoryTasks.countedReasons`
-in place of the server's English `error`.
+`createMemoryTasks` documents start checks, progress, terminal reasons and continuation. `structuredWork` plans one
+extra window beyond `maxWriterWindows` to detect remaining work and stops at the cap or first failure. If every window
+records, `unmarkedRepairGaps` in `reconcile.ts` yields `done` with `repairGap` for unmarked events made stale by
+rewrite, reroll or removal. The task publishes one reason. `warmingFailed` outranks `repairGap`, which outranks
+`windowsLeft` and the chapter step's `usageLogFailed`. The latter two send `count` for
+`language.memoryTasks.countedReasons` in place of the server's English `error`.
 
-With `chapterAuto` in its captured preset, a detached task that recorded at least one window and has none left can run
-one [chapter step](#the-chapter-call) before publishing `done`. `makeTaskChapter` uses a separate host with cancellation
-from the task or its own deadline. `chapterStepMs` and `chapterStepMarginMs` in `MEMORY_TASK_LIMITS` govern the time
-required to start it. `untilAborted` bounds the wait even if the provider ignores abort, and `pendingCalls` keeps the
-abandoned work charged until it settles. The chapter guard checks the step signal, gate, epoch and source generation
-before requests and writes. Chapter failure leaves the recording's outcome intact; task cancellation still takes effect.
+With captured `chapterAuto`, a detached task that recorded at least one window and has none left can run one
+[chapter step](#the-chapter-call) before `done`. `makeTaskChapter` uses a separate host and stops on task cancellation
+or its own deadline. `MEMORY_TASK_LIMITS` sets `chapterStepMs` and `chapterStepMarginMs` for admission. `untilAborted`
+bounds even an abort-ignoring provider wait. `pendingCalls` charges abandoned work until settlement. The guard checks
+step signal, gate, epoch and source generation before requests and writes. Chapter failure leaves the recording outcome
+intact. Task cancellation still applies.
 
-The synchronous `commit(baseRevision, changes)` crosses the service, repair logic and writer in this order:
+Synchronous `commit(baseRevision, changes)` runs in this order.
 
-1. `memoryTasks` checks the live task, gate, service, epoch and source generation, then rereads the algorithm. A stale
-   input is refused `staleInput`; an algorithm mismatch ends the task before the repair or memory write.
-2. For a closing write carrying the replacement event, `retireRerecorded` refuses `windowChanged` if the old event is
-   gone, unmarked or retracted, else retracts it in the same change set, handing its marks and
-   [thread provenance](lifecycle.md#retraction-and-edits) to the replacement.
-3. `commitWindow` checks the stored chat and `windowStillConfirmed` under the window's own ceiling, `messagesLocked`,
-   then the chat's [rebuild run](rebuild.md#during-a-run), then adoption hold. These refuse `windowChanged`: locks can
-   precede a continue's changed hash, and metadata or an algorithm switch can introduce a hold after admission.
-4. The store checks the memory revision (`revisionConflict`). After a successful memory write, `commitWindow` copies any
-   receipt to the window's assistant messages. A receipt conflict leaves the memory write and the run's receipt in
-   place. The chat revision of a landed receipt moves the task fence, even for a failed run that leaves `done`
-   unchanged.
+1. `memoryTasks` checks the live task, gate, service, epoch and source generation, then rereads the algorithm. It
+   refuses stale input as `staleInput` and stops an algorithm mismatch before repair or write.
+2. With a closing replacement write, `retireRerecorded` refuses `windowChanged` if the old event is gone, unmarked or
+   retracted. Otherwise it retracts it atomically and transfers marks and
+   [thread provenance](lifecycle.md#retraction-and-edits) to its replacement.
+3. `commitWindow` checks stored chat, `windowStillConfirmed` under the original ceiling, `messagesLocked`,
+   [rebuild run](rebuild.md#during-a-run), then adoption hold. Each can refuse `windowChanged`. Locks can precede a
+   continue's changed hash. Metadata or algorithm changes can introduce a hold after admission.
+4. The store checks memory revision (`revisionConflict`). After memory commits, `commitWindow` copies receipts to window
+   replies. A receipt conflict preserves the memory and run receipt. A landed receipt's chat revision moves the task
+   fence, even if a failed run leaves `done` unchanged.
 
 `recordJob` wraps its commit with the same repair swap. A failed re-record leaves the old event and its mark until a
 replacement commits. Reconciliation holds no fence; a running writer meets `revisionConflict` or `windowChanged`.
 
 ### A writer run
 
-`createStructuredWriter` reads and writes through the `memory` it receives: live records or a
-[rebuild's staged set](rebuild.md#a-run). `writer.ts` owns replay eligibility, the run row, pause and failure behavior,
-custom prompts, dry runs and warming. A historical write [leaves current state alone](rebuild.md#backfill).
+`createStructuredWriter` uses its `memory` for live or [staged](rebuild.md#a-run) reads and writes. See `writer.ts` for
+replay, run rows, pause, failure, custom prompts, dry runs and warming, and [backfill](rebuild.md#backfill) for how
+historical writes leave current state intact.
 
-Analysis uses the connection captured by `loadJobScope`. Patch, compaction, chapter and
-[thread review](threads.md#review) pass their preset's `stageProfiles` id to `MemoryHost.request`. Both hosts use that
-id, then the chat's captured id when it is empty, then the model preset's memory slot when both are empty. HypaV3 passes
-no stage override. The [named-profile refusal](../llm-requests.md#flows) stops retries and fallback. A patch fails the
-run `patchFailed`, a compaction warns `compactionFailed`, a chapter step counts a failure and a review ends with the
-request error. The test run uses the same writer and stage routing. See [run fields](records.md#run-fields) for the
-Log's model names.
+Analysis uses `loadJobScope`'s captured connection. Patch, compaction, chapter and [thread review](threads.md#review)
+pass preset `stageProfiles` to `MemoryHost.request`. Both hosts take the first nonempty id from the stage and chat, then
+use the model preset's memory slot. HypaV3 passes no stage override. A [named-profile refusal](../llm-requests.md#flows)
+prevents retry and fallback. Patch fails the run as `patchFailed`, compaction warns `compactionFailed`, chapters count
+failure and review returns the request error. The test run shares this writer and routing. See
+[run fields](records.md#run-fields) for Log model names.
 
-The default analysis and patch prompts lead with a cacheable system block: analysis puts the preset's `instructions`
-(CBS, possibly slots) in a second system message, and patch splits its selected rules after the `(was: ...)` rule
-(`PATCH_STABLE_END`). The leading block keeps the rules before it, which vary only with the kinds of pages, locks and
-hidden sections in the call; the section-marker rules (disputed, userCorrected, maxChars, delta, takenBack), the owner's
-instructions and the language line follow in a second system message. The parts join back to the former single message
-unchanged, and the `rules` slot of a custom frame keeps the full text. The analysis call and both patch paths (the run's
-own patch and `flushPendingPatches`) mark that block `cachePoint` on the request copy only (`writerRequestMessages`),
-when the stage's resolved model is a listed built-in Anthropic model and `host.tokenize` puts the block at or above that
-model's minimum cacheable length. Stored and replayed input, usage counts, custom frames and compaction carry no marker.
+Default analysis and patch start with a cacheable system block. Analysis puts preset `instructions` (CBS and optional
+slots) in a second system message. Patch splits selected rules after `(was: ...)` (`PATCH_STABLE_END`). Its leading
+rules vary only by page kinds, locks and hidden sections. Section-marker rules (disputed, userCorrected, maxChars,
+delta, takenBack), owner instructions and the language line go in the second message. Joining the parts restores the
+former single text, and custom `rules` keeps that full text. `writerRequestMessages` marks `cachePoint` on request
+copies for analysis, in-run patch and `flushPendingPatches` when the resolved model is a listed built-in Anthropic model
+and `host.tokenize` meets its cache floor. Stored and replayed input, counts, custom frames and compaction carry no
+marker.
 
-Detached callers apply `writerHostDeps`; `recordInJob` and `recordGapInJob` apply `writerRequestDb` to the job request.
-See that function for the writer's temperature and JSON schema policy. Detached starts check the base model and
-applicable stage models before the work. `startChecks` checks patch and compaction for Structured Memory, including
-rebuilds. The same pair covers test runs via `jobMemoryBlockingReason`; the chapter step checks chapter separately and
-the chapter and review commands each check the base model and their own stage.
+Detached callers use `writerHostDeps`. `recordInJob` and `recordGapInJob` apply `writerRequestDb` for temperature and
+JSON schema policy. Detached starts check base and applicable stages up front. `startChecks` checks patch and
+compaction, including rebuilds, and tests check the same pair through `jobMemoryBlockingReason`. The chapter step checks
+chapter separately. Chapter and review commands each check base and their own stage.
 
-The `writer.ts` header's Snapshot, Replay and Dry run bullets own the `pending` row with its exact input, analysis
-reuse, resending and the opening margin. The in-memory run keeps the input and analysis so a later failure can retry
-again.
+See Snapshot, Replay and Dry run in `writer.ts` for the `pending` row's exact input, reuse, resend and opening margin.
+The in-memory run retains input and analysis for another retry after failure.
 
-Analysis admission uses fresh records and supplies the event for [page updates](page-updates.md#deferring-page-updates).
-`createStructuredWriter` owns closing retries, including stable page IDs and re-admission without another model call. A
-recorded commit warms the same event and section texts retrieval embeds for [enabled lanes](read.md#the-read-path).
-Rebuild and backfill windows warm only the event, not section texts. Warming that overlaps a retrieval or the detached
-warmer on the same texts joins their in-flight provider call ([embedding flights](../memory.md#embedding-flights)).
+Admission uses fresh records to supply the [page updates](page-updates.md#deferring-page-updates) event.
+`createStructuredWriter` retries closing with stable page IDs and readmission without a model call. A recorded commit
+warms retrieval's event and section texts for [enabled lanes](read.md#the-read-path). Rebuild and backfill warm only the
+event. Concurrent calls from the writer, retrieval or detached warmer for the same texts join one
+[provider call](../memory.md#embedding-flights).
 
-A settling write passes `pruneRunPrompts` from `commitWindow` to the store. `keptPromptRunIds` in
-`server/src/data/memoryStore.ts` retains `input` and `patchInput` on pending writer runs and the newest failed or
-skipped writer run. Auxiliary results do not affect replay selection, pending cleanup, pause/failure state, or the test
-window. Opening a new run does not prune. The same policy applies to [rebuild staging and swap](rebuild.md#the-swap),
-while the [test run](read.md#the-test-run) captures the unpruned change set without writing it.
+Only a settling write sends `pruneRunPrompts` through `commitWindow`. `keptPromptRunIds` in
+`server/src/data/memoryStore.ts` keeps `input` and `patchInput` for pending writer runs and the newest failed or skipped
+writer run. Auxiliary results leave replay, pending cleanup, pause/failure and test window unchanged.
+[Rebuild staging and swap](rebuild.md#the-swap) share the policy. A [test run](read.md#the-test-run) captures changes
+without pruning or writing.
 
 ### Run accounting
 
-`openRun` sets `startedAt` and `trigger` on the pending writer row. Ordinary starts record `auto` or `manual`, repairs
-use `rerecord`, and in-job gaps use `gap`. Staged windows use their rebuild mode.
+`openRun` sets `startedAt` and `trigger` on the pending row. Starts use `auto` or `manual`, repairs `rerecord`, gaps
+`gap`, and staged windows their rebuild mode.
 
-Analysis, patch, and compaction record calls, tokens, elapsed time, outcome, and model by stage. The resolved model
-supplies the id until the host reports one. Run tokens sum the stages, including compaction batches and single-section
-fallbacks. Reused analysis and deferred patch stages carry zero calls and tokens. Resending saved analysis input reuses
-its slot breakdown when present.
+Analysis, patch and compaction log calls, tokens, duration, outcome and model by stage. The resolved model supplies the
+id until the host reports one. Run tokens sum stages, including compaction batches and single-section fallbacks. Reused
+analysis and deferred patch cost zero calls and tokens. Saved analysis resends reuse any saved slot breakdown.
 
-`usage.ts` uses the chat's tokenizer for logical request input and response output. Local counts include each inserted
-slot occurrence. `system` holds the remaining input, including instructions. The Google remote tokenizer apportions the
-existing input count by UTF-8 bytes, marks it estimated, and makes no slot-specific calls. The Log excludes transport
-retries and detached prompt tests. Settled writer rows can snapshot up to 32 referenced page and thread titles in
-`labels`.
+`usage.ts` counts logical input and output with the chat's tokenizer. Local counts include each slot occurrence.
+`system` counts remaining input, including instructions. Google's remote tokenizer estimates slot counts from existing
+input totals by UTF-8 bytes without slot calls. Log excludes transport retries and detached prompt tests. Settled writer
+rows can save up to 32 referenced page and thread titles in `labels`.
 
 Windowless [flushes](page-updates.md#flushing-without-a-window), chapters, and [thread review](threads.md#review) use
 the same usage fields. Auxiliary runs stay outside the writer's retry and pause logic.
 
 ### Record now
 
-A press uses [the cost preview](rebuild.md#the-cost-preview) before `runServerJob` flushes settings and submits
-`memoryRecord`. `runMemoryRecord` and the `recordJob.ts` header own target confirmation, admission and lease selection.
-The [generation admission](../server-generation.md#generation-admission) gate refuses new jobs for archived groups and
-trashed chats.
+A press uses [the cost preview](rebuild.md#the-cost-preview), then `runServerJob` flushes settings and submits
+`memoryRecord`. See `runMemoryRecord` and `recordJob.ts` for target confirmation, admission and leases.
+[Generation admission](../server-generation.md#generation-admission) refuses archived groups and trashed chats.
 
-With a detached service and no tab-bound request, the job queues a fresh manual input and ends before the task starts. A
-later hand-off preserves a queued press's manual flag and target. Otherwise the job records on the writer lease. When
-the service is present, `openJobStatus` publishes that writer through the same tab fence. The job flushes metadata
-before publishing the successful task terminal and releases the lease after it, so a queued successor cannot publish
-first. `pressMemoryRecord` reads `done.result.memoryRecord`; `alertJobError` handles `memoryRecordSkipped`.
+With a detached service and no tab-bound request, the job queues fresh manual input and ends before task start. Later
+hand-off preserves the queued manual flag and target. Otherwise the job records on the writer lease. `openJobStatus`
+publishes it through the same tab fence if the service exists. The job flushes metadata, publishes success, then
+releases the lease so a successor cannot publish first. `pressMemoryRecord` reads `done.result.memoryRecord`.
+`alertJobError` handles `memoryRecordSkipped`.
 
 ### The gap run
 
-The approved gap is the recording that holds up a send. The runner only supplies its writer input when the memory task
-service exists. `confirmMemoryGap` can reuse the choice for later rounds or speakers; `JobRunState.memoryGapRecorded`
-allows only the first record. `recordGapInJob` uses the send's exclusive ceiling and the job's stop control. See its
-header for repair marks, window failure and the request settings restored for the reply. Assembly selects again from the
-resulting records without asking again, using its original chat snapshot. An edit during the gap run can leave that
-send's prompt stale.
+An approved gap delays the send to record. The runner supplies writer input only with the task service.
+`confirmMemoryGap` can reuse approval across rounds or speakers. `JobRunState.memoryGapRecorded` allows one record.
+`recordGapInJob` uses the send's exclusive ceiling and job stop control. Its header covers repairs, window failure and
+restoring reply request settings. Assembly reselects without asking again, using the updated records and original chat
+snapshot. An edit during the run can leave the prompt stale.
 
 ### Pages and calls
 
-The module comments own each call's rules: `assembleAnalysisPrompt` and `parseCustomFrame` for prompt construction and
-[fine-tuning](read.md#prompt-fine-tuning); `parseAnalysis`/`admitAnalysis` for answer admission; `castSlice`/`planPages`
-for cast and page identities. Across them, planning and admission precede target selection, and `commitPages` gathers
-page, scene and link changes by id for one store write.
+See `assembleAnalysisPrompt` and `parseCustomFrame` for prompts and [fine-tuning](read.md#prompt-fine-tuning),
+`parseAnalysis`/`admitAnalysis` for admission, and `castSlice`/`planPages` for cast and page identity. Planning and
+admission precede target selection. `commitPages` groups page, scene and link changes by id for one write.
 
-The `prompts.ts` header owns which frames carry `keyLineGuidance` and `withOwnerInstructions`. The default-prompts
-endpoint returns frames with slots; a custom frame includes those rules through `{{slot::rules}}`. Slot values are
-filled after ChatML and CBS parsing.
+`prompts.ts` lists frames with `keyLineGuidance` and `withOwnerInstructions`. The default-prompts endpoint returns
+frames with slots. Custom frames get these rules through `{{slot::rules}}`. Slot filling follows ChatML and CBS.
 
-`RULES` asks for the last date explicitly stated in the window. `readStoryTime` checks its format and calendar value;
-the date has no quote check. `RELATIVE_DAY_WORDING` and [compaction rules](page-updates.md#compaction) preserve dates. A
-replay uses its saved instructions. `admitAnalysis` preserves the standing time text when folding a repeat and replaces
-the date when the new one is valid.
+`RULES` asks for the window's last explicit date. `readStoryTime` checks format and calendar value without a quote
+check. `RELATIVE_DAY_WORDING` and [compaction rules](page-updates.md#compaction) preserve dates. Replay uses saved
+instructions. On repeat, `admitAnalysis` keeps standing time text and replaces the date if the new date is valid.
 
-See `changeSection` and `addLinks` for evidence retention and relationship links, and
-[thread visibility](threads.md#prompt-visibility-and-quiet-turns) for `promptThreads` and threads on hold. `planPages`
-can create a page whose supplied alias suggests a same-kind duplicate; the run's `aliasCollision` names both pages for
-the merge tool. On a repeat, `commitPages` still maintains the scene even though `planPages` refuses candidates. The
-analysis format and parser take the preset's `pageCandidates` limit. Below `createConfidence`, an unmatched create is
-recorded as `lowConfidence` and added to [Held Candidates](records.md#held-candidates) on commit. Matching mentions
-update that entry. At the preset's `heldAutoPromote` threshold an active entry can become a patch target in the same
-run. Repeated events skip mention updates. Every commit prunes entries already represented by live pages.
+See `changeSection` and `addLinks` for evidence and relationship links, and
+[thread visibility](threads.md#prompt-visibility-and-quiet-turns) for `promptThreads` and holds. `planPages` can create
+a page with a supplied alias suggesting a same-kind duplicate. `aliasCollision` names both pages for merge. On repeat,
+`commitPages` maintains the scene and `planPages` refuses candidates. Analysis format and parser use preset
+`pageCandidates`. An unmatched create below `createConfidence` is `lowConfidence` and joins
+[Held Candidates](records.md#held-candidates) on commit. Matching mentions update it except on repeats. At the preset's
+`heldAutoPromote` threshold an active entry can be patched in the same run. Commits prune entries live pages already
+represent.
 
 ### The scene page
 
-`commitPages` creates a missing scene even when analysis supplies none. `rewriteScene` applies analysis fields without a
-patch call. The store's `memory_pages_scene` index and snapshot walk enforce one scene page, and the read path uses its
-attendance as `stage`.
+`commitPages` creates a missing scene even without an analysis scene. `rewriteScene` applies fields without patching.
+`memory_pages_scene` and the snapshot walk enforce one scene page. Retrieval uses its attendance as `stage`.
 
-`sceneSlot` shows whole fields under a line of their `memorySceneFieldLimit`: 600 characters, or the current field's
-length up to 4,000 if it is longer. `parseAnalysis` clips oversized answers with `sceneClipped`; `rewriteScene` rechecks
-against the commit's current page. The editor and health check use the 4,000-character limit.
+`sceneSlot` shows whole fields below a `memorySceneFieldLimit` line with 600 characters or the longer current length,
+capped at 4,000. `parseAnalysis` clips oversized answers with `sceneClipped`. `rewriteScene` rechecks the current page
+at commit. Editor and health checks use 4,000.
 
 ### Quote evidence
 
-`quoteTags` supplies the [analysis messages slot](read.md#prompt-fine-tuning). It marks quoted speech with `[qN]` and
-other lines or sentences with `[sN]`. The scanner owns the quote delimiters and punctuation boundaries. Trimmed segments
-need at least 4 speech or 6 other characters, up to `keyLineChars`, present in `memorySourceText` and free of `[Image]`.
-Speech values omit the quotation marks. The two counters start at the expanded greeting and continue through the
-window's readable messages. The three context messages are untagged.
+`quoteTags` marks speech `[qN]` and other lines or sentences `[sN]` in the
+[analysis messages slot](read.md#prompt-fine-tuning). The scanner owns delimiters and punctuation boundaries. Trimmed
+segments need 4 speech or 6 other characters minimum, up to `keyLineChars`, in `memorySourceText` without `[Image]`.
+Speech values omit quote marks. Counters span the expanded greeting and readable window messages. The three context
+messages stay untagged.
 
-`parseAnalysis` resolves known `@qN` and `@sN` references to source text. A quote can use `@kN`, which indexes the
-answer's raw key-line array, including entries later dropped or past the cap. An unknown reference stays as written and
-needs a verbatim match. `admitAnalysis` checks a copy as written, then checks again with tag marks stripped. It stores
-the text that verifies, or lists `quoteNotFound` on the receipt. Blank text fails either check.
+`parseAnalysis` resolves known `@qN` and `@sN` to source text. `@kN` indexes raw answer key lines, including later drops
+and entries past the cap. Unknown references need a verbatim match as written. `admitAnalysis` checks text as written,
+then strips tag marks and tries again. It stores the matching text or reports `quoteNotFound` in the receipt. Blank text
+fails both checks.
 
-`openRun` builds the tag map once after greeting expansion for prompt construction and parsing replay answers.
-`replayedInput` compares window anchors, fingerprint, prompt mode, scene takebacks and the current tagged greeting entry
-through the next shown message's label, when present. An older untagged input can still replay; a now-tagged greeting
-whose entry differs forces a fresh prompt.
+`openRun` builds one map after greeting expansion for prompt building and replay parsing. `replayedInput` compares
+anchors, fingerprint, prompt mode, scene takebacks and the current tagged greeting through the next shown message label
+if present. Older untagged input can replay. A changed tagged greeting entry forces a fresh prompt.
 
 ### The chapter call
 
-`memoryChapters` uses record admission and the detached writer host. A Plugin memory or chapter model, a `request`
-trigger, or a queued or running memory task refuses the command. A Plugin chapter model skips a task's chapter step.
-`assembleChapterPrompt` supplies the code-owned frame; `readChapter` admits its title and synopsis. The call reads the
-captured scope's language and preset instructions.
+`memoryChapters` uses record admission and the detached writer host. Plugin memory or chapter models, `request`
+triggers, and queued or running memory tasks block the command. A Plugin chapter model skips the task's chapter step.
+`assembleChapterPrompt` supplies the code-owned frame using captured language and preset instructions. `readChapter`
+admits title and synopsis.
 
 - `chapterUnits` reads the current preset's group size and shares its [eligible units](records.md#state) with the cost
   route. It uses [the store's claims](records.md#chapter-writes), including event IDs in malformed stored chapters.
-- `makeChapters` leaves stale chapters for a remake or removal and tries each unit once per batch (`limit` 1 to 20). It
-  replans when the chat or chapter revision or the group size changes, and reports `made`, `failed` and `left`.
-  `remakeChapter` works from a named chapter's surviving placed members and reports `replaced`, `removed` or `kept`.
-  Both return results through the command's `done.result`.
-- The command takes no writer lease. The job guard and fresh check of ordered event IDs and marks run synchronously with
-  the [chapter write](records.md#chapter-writes). A thrown host failure, or any guard refusal other than the chat
-  conflict (409), ends the command and keeps earlier writes. A 409 after at least one chapter ends the batch with its
-  progress as the result. Commands use trigger `manual`. The detached follow-up uses `auto`.
-- Each attempt tries to append a settled `chapter` run with stage usage, event count, title when available, and a remake
-  mark when applicable. A failed append keeps the chapter outcome and is counted: the command's result carries
-  `usageLogFailures` and `warning`, which `memoryChaptersResultView` in `src/ts/process/structuredMemory.svelte.ts`
-  alerts once, and a detached task ends `done` with reason `usageLogFailed`.
+- `makeChapters` leaves stale chapters for remake or removal. It tries each unit once per batch (`limit` 1 to 20),
+  replans on chat revision, chapter revision or group-size changes, and reports `made`, `failed` and `left`.
+  `remakeChapter` uses a named chapter's surviving placed members and reports `replaced`, `removed` or `kept`. Both
+  return `done.result`.
+- The command uses no writer lease. The job guard and fresh checks of ordered event IDs and marks run synchronously with
+  the [chapter write](records.md#chapter-writes). Host throws and guard refusals except chat conflict (409) end the
+  command and preserve earlier writes. A 409 after at least one chapter returns batch progress. Commands use `manual`
+  and detached follow-up uses `auto`.
+- Each attempt tries to append a settled `chapter` run with stage usage, event count, available title and applicable
+  remake mark. Append failure preserves the chapter outcome. Commands return `usageLogFailures` and `warning` for a
+  single alert by `memoryChaptersResultView` in `src/ts/process/structuredMemory.svelte.ts`. Detached tasks end `done`
+  with `usageLogFailed`.
 
 ## State
 
 - The records a writer run leaves, and the tables holding them: [structured memory](records.md#memory-tables).
-- Writer settings belong to the chat's memory preset's `settings.structured`, which copies, exports, and imports with
-  the preset. `loadJobScope` applies `chatHypaV3Preset` to the scope's `db`. The cost preview and chapter eligibility
-  read the stored preset through `readWriterSettings` without a job scope.
-- Writer requests apply the chat's preset `writerTemperature` in the request database's hundredths-of-a-unit scale.
-- A chat's `structuredMemoryLanguage` wins over its owner's, and the owner's over the preset's `language`, where `""`
-  follows `db.language`. A chat's `structuredMemoryHighlight` wins over the preset's `highlightMode`.
-- `structuredMemoryInstructions` belongs to the chat owner. `structuredMemoryInstructionsOverride` supplies the bounded
-  value to the analysis, patch, and compaction calls. The Settings tab displays the whole stored value.
+- Preset copy, export and import carry `settings.structured`. `loadJobScope` applies `chatHypaV3Preset` to scoped `db`.
+  Cost preview and chapter eligibility use `readWriterSettings` on the stored preset without a job scope.
+- Requests use preset `writerTemperature` in the request database's hundredths-of-a-unit scale.
+- `structuredMemoryLanguage` takes chat, owner, then preset `language` (`""` follows `db.language`). Chat
+  `structuredMemoryHighlight` overrides preset `highlightMode`.
+- The owner stores `structuredMemoryInstructions`. `structuredMemoryInstructionsOverride` bounds it for analysis, patch
+  and compaction. Settings shows the whole stored value.
 - `eventsPerGroup` sets both the Timeline's display grouping and the chapter unit target. The detached writer reads
   `chapterAuto` from its start scope. See [threads](threads.md#state) for the preset's `threadReminderTurns` display
   setting.
-- `omitUserMessages` and `keyLineGuidance` affect future recordings. Existing events keep their sources and key lines
-  until rewritten. Turning off `omitUserMessages` does not reopen recorded windows. HypaV3 uses its own
-  `doNotSummarizeUserMessage` setting.
-- In Memory settings, the four stage connection selects list model profiles, with the chat's memory connection as the
-  empty choice. A deleted id stays selected and labelled as deleted. The normalizer accepts a string within `idChars`
-  for each `stageProfiles` field and defaults invalid ids to `""` independently.
+- `omitUserMessages` and `keyLineGuidance` affect future recordings. Sources and key lines persist until rewritten.
+  Recorded windows stay closed when `omitUserMessages` turns off. HypaV3 uses `doNotSummarizeUserMessage`.
+- Four stage selects list model profiles, with the chat's memory connection as the empty choice. Deleted ids stay
+  selected and labelled deleted. Each `stageProfiles` value accepts a string within `idChars` and independently defaults
+  invalid ids to `""`.
 - The advanced writer settings expose `patchBatchEvents` (integer 1–10, default 3) and `patchFlushImportant` (boolean,
   default true). See [deferring page updates](page-updates.md#deferring-page-updates) for their effects.
 - See `normalizeStructuredMemorySettings` for defaults, `confirmedWindows` for the `cadenceTokens` and `cadenceRatio`

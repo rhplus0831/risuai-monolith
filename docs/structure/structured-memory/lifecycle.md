@@ -296,13 +296,11 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 
 ### Limitations
 
-- A batch history entry that also brought in a surviving event's provenance is not rewound by a confirmed tail deletion
-  or a branch (`historyIntroducesEvents`). The deleted or behind event's change to that section stays until a rebuild. A
-  branch flags the section `unsupported`; a deletion does not, because a surviving event still backs it. Decision:
-  Structured Memory Writer Cost D29.
-- On flush, a target whose page no longer exists, removed by rebuild or omitted from a copy, is dropped. A refused or
-  trashed target stays queued ([settling a batch](page-updates.md#settling-a-batch)). Decision: Structured Memory Writer
-  Cost D30.
+- A confirmed tail deletion or branch leaves batch history that also introduced surviving provenance
+  (`historyIntroducesEvents`). The excluded event's section change lasts until rebuild. A branch flags it `unsupported`.
+  Surviving evidence keeps a deletion from flagging it. Decision: Structured Memory Writer Cost D29.
+- Flush drops gone targets, including pages removed by rebuild or omitted from a copy. Refused or trashed targets stay
+  queued ([settling a batch](page-updates.md#settling-a-batch)). Decision: Structured Memory Writer Cost D30.
 - A pending event that is stale or marked for re-record waits for eligibility or replacement. A keep only clears a mark
   when it writes a repair. Decision: Structured Memory Writer Cost D28.
 - `removeRetractedEvents` keeps historical references, including receipts and runs. Chapters can read out of date and
@@ -311,10 +309,9 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 - `staleReasonOf` detects relative changes in source order and spacing. A repeat appended after an earlier deletion can
   read as `inserted`, which a keep answers. The stored `index` holds no capture boundary. Decision: Structured Memory
   D4, archive.
-- A confirmed delete lands after the coverage read and the question, so a send can start in that gap. Only a lock taken
-  meanwhile refuses it; otherwise the reply can be built on the deleted message and the event retracted during the job.
-  The read has no deadline of its own, so a hung read holds the delete with no question shown. Decision: Structured
-  Memory slice 5b, archive.
+- A send can start between the coverage read, confirmation and deletion. Only a lock taken meanwhile refuses deletion.
+  Otherwise the reply may use the deleted message and the job can outlast its event's retraction. A hung coverage read
+  blocks deletion and the question indefinitely. Decision: Structured Memory slice 5b, archive.
 - Among retractions, only a confirmed delete can rewind. `withDeletedTailRewound` uses contents order: a later-stored
   standing event from a backfill or historical re-record can block the newest turn's rewind. A middle delete, panel
   retraction or re-record can flag unsupported text while preserving it. Decision: owner, 2026-11-10.
@@ -325,23 +322,23 @@ import with adoptable summaries and no records asks for a choice. The restore ro
   `applyEventRepair` treats keep as a no-op. Retrying a live save refusal can send a whole `replace`, which loses by-ID
   `retract` and `rewritten` notices and leaves hash-detectable changes for panel repair. Decision: Structured Memory
   slice 5b, archive.
-- Checkpoint save reads and hashes every record in one synchronous step, so its hold grows with the chat's memory
-  ([measured](../../reports/measurements/server/structured-memory-2026-11-03.md#checkpoint-save)). Load also parses
-  every record. Old runs keep prompts until a [settling commit prunes them](writer.md#a-writer-run), including after
-  restoring an old checkpoint. Decision: Structured Memory slice 5d, archive; the prune, owner, 2026-11-08.
+- Checkpoint save synchronously reads and hashes every record, so the hold grows with memory
+  ([measured](../../reports/measurements/server/structured-memory-2026-11-03.md#checkpoint-save)). Load parses every
+  record. Old runs, including restored ones, keep prompts until a [settling commit prunes them](writer.md#a-writer-run).
+  Decision: Structured Memory slice 5d, archive; the prune, owner, 2026-11-08.
 - [Chapters stay local](records.md#limitations). A checkpoint load deletes chapters that name no restored event and
   keeps the rest (`replace` in `memoryStore.ts`). `memoryChapterOutOfDate` and `memoryChapterLayout` read the kept ones
   against restored events, so a chapter made later can still be current. `remakeChapter` touches only its target.
   Decision: Timeline Chapter Synopses C9 (2026-11-18).
-- A tab closed despite the unload warning before [the inherit](#copies-and-branches) posts leaves the new chat with no
-  records and no notice: nothing retries it. Decision: Structured Memory slice 5c, archive.
+- Closing the tab despite the unload warning before [inheritance](#copies-and-branches) posts leaves the new chat
+  without records, notice or retry. Decision: Structured Memory slice 5c, archive.
 - A send that reaches the new chat first can fence inheritance or leave target rows, so the copy can keep a coverage
   gap. Decision: Structured Memory slice 5c, archive.
 - A branch keeps changes whose history aged out, including a page whose `create` entry aged out. Bounded provenance can
   also lose the evidence needed to flag them. `shownSections` can send text flagged `unsupported`. A person's edit after
   the branch point crosses unless its heading is rewound past it. Decision: Structured Memory slice 5c, archive.
-- A chat's records over [the restore](#chat-files)'s body cap cannot be restored, and the export does not warn: the file
-  holds them and the import shows the size notice. Decision: Structured Memory slice 5f, archive.
+- Export silently includes records over [the restore body cap](#chat-files). Import shows the size notice and cannot
+  restore them. Decision: Structured Memory slice 5f, archive.
 - HTML and jsonl chat files carry no records, so a chat imported from either starts with a coverage gap. TXT export also
   carries no records, and `importChat` has no TXT import branch. Only HTML-file export notes the omission. Decision:
   Structured Memory slice 5f, archive.
