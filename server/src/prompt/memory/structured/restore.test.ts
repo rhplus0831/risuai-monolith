@@ -3,6 +3,24 @@ import { expect, it } from "vitest";
 import { memoryRecords } from "../../../tests/memoryFixtures.ts";
 import { parseRestoredRecords } from "./restore.ts";
 
+it.each([
+    { problem: "an unknown heading", headings: ["identity", "Biography"] },
+    { problem: "a duplicate heading", headings: ["identity", "identity"] },
+])("refuses $problem on a character page and accepts it on a location page", ({ headings }) => {
+    const { pages, events, threads } = memoryRecords(["saved"]);
+    const sections = headings.map((heading) => ({ ...pages[0].sections[0], heading }));
+    const location = { pages: [{ ...pages[0], sections }], events, threads };
+    const character = { ...location, pages: [{ ...location.pages[0], type: "character" }] };
+    expect(parseRestoredRecords(location)).toStrictEqual(location);
+    expect(parseRestoredRecords(character)).toBeNull();
+
+    const valid = {
+        ...character,
+        pages: [{ ...character.pages[0], sections: [sections[0], { ...sections[1], heading: "knowledge" }] }],
+    };
+    expect(parseRestoredRecords(valid)).toStrictEqual(valid);
+});
+
 it("restores events with or without pending page patches and refuses malformed targets", () => {
     const { pages, events, threads } = memoryRecords(["saved"]);
     const legacy = { pages, events, threads };

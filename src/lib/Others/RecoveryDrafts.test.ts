@@ -1429,6 +1429,47 @@ describe("recovery drafts", () => {
         ).toEqual(["another-chat", "reply"]);
     });
 
+    it.each(["refused", "failed", "absent"] as const)(
+        "keeps a displaced send and its attachment references when the server row read is %s",
+        async (outcome) => {
+            const key = "c\0k";
+            const sent = { input: "Draft input", translate: "", files: ["draft-inlay"], state: "sending" as const };
+            expect(await journal.putComposerSend(key, { ...sent, userMessageId: "unconfirmed" })).toBe("written");
+            expect(await journal.putComposerSend(key, { ...sent, userMessageId: "replacement", files: [] })).toBe(
+                "written",
+            );
+            await journal.settleComposerSend(key, "replacement");
+            await drafts.recoveryDrafts.refresh();
+            const [draft] = await journal.listDrafts();
+
+            const reply = deferred<void>();
+            const readRows = vi.fn(async () => {
+                await reply.promise;
+                if (outcome === "failed") throw new TypeError("Offline");
+                if (outcome === "refused") return new Response(null, { status: 403 });
+                return Response.json({ epoch: epoch(), items: [], chats: [], chatRows: [] });
+            });
+            const fetch = h.fake.fetch;
+            vi.spyOn(h.fake, "fetch").mockImplementation((path, init) =>
+                path === "/api/resources/read" && JSON.parse(String(init?.body)).chatRows
+                    ? readRows()
+                    : fetch(path, init),
+            );
+            const mirror = plain(h.chat.findChat(refK)!);
+            mirror.message.push(m("unconfirmed", sent.input));
+            h.chat.acceptRemoteChat({ characterId: "c", id: "k", revision: `${epoch()}:1:99`, data: mirror });
+            await settle();
+
+            expect(drafts.recoveryDrafts.entries).toMatchObject([{ id: draft.id }]);
+            expect(await journal.listComposerValues()).toMatchObject([{ files: ["draft-inlay"] }]);
+            expect(readRows).toHaveBeenCalledOnce();
+            reply.resolve();
+            await settle();
+            expect(await journal.listDrafts()).toMatchObject([{ id: draft.id }]);
+            expect(await journal.listComposerValues()).toMatchObject([{ files: ["draft-inlay"] }]);
+        },
+    );
+
     it("shows the record name, creation time and remaining lifetime, then removes expired drafts", async () => {
         const createdAt = Date.now() - (47 * 60 + 58) * 60_000;
         const input = recordInput();

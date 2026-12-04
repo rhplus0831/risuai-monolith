@@ -7,7 +7,7 @@ import { resolveRequestModel, type ResolvedRequestModel } from "../llm/request.t
 import type { RequestDb } from "../llm/settings.ts";
 import { dedupeToolDescriptors, serializeToolSchemas } from "../llm/toolSchemas.ts";
 import { chat, createAdapterRuns, prompt, ROLL_DICE } from "./llmProviderAdaptersHarness.ts";
-import { jobSpec, makeRecords } from "./llmRequestsHarness.ts";
+import { body, chat as upstreamChat, harness, jobSpec, makeRecords, run, terminal } from "./llmRequestsHarness.ts";
 
 it("deduplicates equivalent schemas regardless of object key order, preserving first declarations and conflicts", () => {
     const first: ToolDescriptor = {
@@ -104,6 +104,33 @@ it("serializes the offered schemas in the resolved adapter's tools form and char
         ).toBe(JSON.stringify(expected));
     }
     expect(descriptors).toEqual(before);
+});
+
+it("sends the same deduplicated schemas on standalone requests as the prompt estimate", async () => {
+    const records = makeRecords();
+    const { spec } = jobSpec(records);
+    const resolved = resolveRequestModel({ db: spec.loaded.db, getModelInfo: resolveModelInfo }, "model", spec.arg);
+    const lookup: ToolDescriptor = {
+        name: "lookup",
+        description: "Find a term",
+        inputSchema: { type: "object", properties: { term: { type: "string" } }, required: ["term"] },
+    };
+    const duplicate: ToolDescriptor = {
+        ...lookup,
+        inputSchema: { required: ["term"], properties: { term: { type: "string" } }, type: "object" },
+    };
+    const conflict = { ...lookup, description: "Find a title" };
+    const estimate = serializeToolSchemas(resolved, [lookup, conflict]);
+    const { calls, registry } = harness(records, () => upstreamChat("done"));
+    try {
+        const { events } = await run(registry, body({}, { tools: [lookup, duplicate, conflict] }));
+        expect(terminal(events)).toEqual([{ type: "result", response: { type: "success", result: "done" } }]);
+        expect(calls).toHaveLength(1);
+        expect(estimate).not.toBeNull();
+        expect(JSON.parse(calls[0].body).tools).toEqual(JSON.parse(estimate!));
+    } finally {
+        await registry.dispose();
+    }
 });
 
 it("reserves and sends tools for a Mistral model reached through an OpenAI-compatible route", async () => {

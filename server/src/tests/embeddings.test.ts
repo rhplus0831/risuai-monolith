@@ -320,6 +320,19 @@ describe("HypaProcesser over the providers", () => {
         );
     });
 
+    it.each(["/v1/", "/v1/embeddings"])(
+        "keeps the query and fragment on a custom embedding URL at %s",
+        async (path) => {
+            const calls: Call[] = [];
+            const e = env({
+                fetch: fakeFetch({ calls }),
+                db: { hypaCustomSettings: { url: `http://embed.test${path}?model=A%2FB#section`, key: "", model: "" } },
+            });
+            await new HypaProcesser(e).addText(["test"]);
+            expect(calls.map(({ url }) => url)).toEqual(["http://embed.test/v1/embeddings?model=A%2FB#section"]);
+        },
+    );
+
     it("sends OpenAI requests with the stored memory key, or the processor's own key, in batches of 50", async () => {
         const calls: Call[] = [];
         const e = env({ fetch: fakeFetch({ calls }) });
@@ -479,8 +492,7 @@ describe("custom embedding spaces and cache admission", () => {
         expect(await read(`${endpoint}?model=B`)).toEqual({ queries: [[0, 1]], documents: [[0, 1]] });
         expect(calls).toHaveLength(4);
 
-        // Credential names match case-insensitively. They come before `model` because the configured URL gets
-        // `/embeddings` appended to its raw text, which would otherwise land in the last query value.
+        // Credential names match case-insensitively.
         const credentials = ["KEY", "Api_Key", "Token", "SESSION_ID"].map((name, index) => [
             name,
             `query-secret-${index}`,

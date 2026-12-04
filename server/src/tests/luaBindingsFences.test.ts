@@ -11,7 +11,7 @@ import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import { createGenerationLock, type MessageGuard } from "../jobs/generationLock.ts";
-import { loadJobScope, refreshChat, scopeChat } from "../jobs/jobScope.ts";
+import { flushChatMetadata, loadJobScope, refreshChat, scopeChat } from "../jobs/jobScope.ts";
 import { createJobRunState, createRunSetup } from "../jobs/runSetup.ts";
 import { createLuaBindings, LuaJobFatalError, type OptionalQuestionResult } from "../lua/bindings.ts";
 import { createScriptWorkerPool, type HostContext } from "../scripts/workerPool.ts";
@@ -222,6 +222,51 @@ function setup(
     };
 }
 
+describe("a live Lua chat read view", () => {
+    const setters = {
+        setChatVar: (h: ReturnType<typeof setup>) => {
+            h.bindings.host.sync!.setChatVar(["c", "chapter", "one"], h.ctx);
+            return { scriptstate: { $chapter: "one" } };
+        },
+        note: (h: ReturnType<typeof setup>) => {
+            h.bindings.services.writeChat(() => [{ op: "meta", set: { note: "At the harbor" } }], h.ctx);
+            return { note: "At the harbor" };
+        },
+        "CBS setvar": (h: ReturnType<typeof setup>) => {
+            h.bindings.evaluator.risuChatParser("{{setvar::chapter::two}}", {
+                chara: h.scope.db.characters[0] as character,
+                chatRef: { chaId: "c", chatId: "k" },
+                runVar: true,
+            });
+            return { scriptstate: { $chapter: "two" } };
+        },
+    };
+
+    describe.each(["queued", "flushed"])("with %s metadata", (phase) => {
+        it.each(Object.entries(setters))("accepts setFullChat after %s", async (_name, set) => {
+            const h = setup();
+            const sync = h.bindings.host.sync!;
+            const revision = h.store.chatRevision("c", "k");
+            await h.bindings.withChatReadView(async () => {
+                const messages = JSON.parse(sync.getFullChatMain(["c"], h.ctx) as string);
+                const metadata = set(h);
+                if (phase === "flushed") {
+                    flushChatMetadata(h.job);
+                    expect(h.store.chatRevision("c", "k")).not.toBe(revision);
+                } else {
+                    expect(h.store.chatRevision("c", "k")).toBe(revision);
+                }
+                messages[0].data = "Edited text";
+                sync.setFullChatMain(["c", JSON.stringify(messages)], h.ctx);
+                expect(h.chat()).toMatchObject({
+                    ...metadata,
+                    message: [{ chatId: "m1", role: "user", data: "Edited text" }],
+                });
+            });
+        });
+    });
+});
+
 describe("Lua and command history during a reroll", () => {
     const messages: Chat["message"] = [
         { chatId: "u", role: "user", data: "Question." },
@@ -378,19 +423,23 @@ describe("Lua and command history during a reroll", () => {
         expect((await run).error).toBeUndefined();
     }
 
-    it("refuses a stale full-chat replacement after an alert while keeping an external append", async () => {
+    it("refuses a stale full-chat replacement after an external append even when Lua writes its own metadata", async () => {
         const h = history(false);
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         try {
-            await pausedInvocation(h, 'before[1].data = "stale"; setFullChat(id, before)', () =>
-                writeStored(h, [
-                    {
-                        op: "append",
-                        anchor: { end: true },
-                        messages: [{ chatId: "new", role: "user", data: "external" }],
-                    },
-                ]),
+            await pausedInvocation(
+                h,
+                'setChatVar(id, "chapter", "three")\nbefore[1].data = "stale"\nsetFullChat(id, before)',
+                () =>
+                    writeStored(h, [
+                        {
+                            op: "append",
+                            anchor: { end: true },
+                            messages: [{ chatId: "new", role: "user", data: "external" }],
+                        },
+                    ]),
             );
+            expect(h.chat().scriptstate).toMatchObject({ $chapter: "three" });
             expect(h.chat().message).toEqual([...messages, { chatId: "new", role: "user", data: "external" }]);
             expect(warn).toHaveBeenCalledWith(expect.stringContaining("full chat replacement was refused"));
         } finally {

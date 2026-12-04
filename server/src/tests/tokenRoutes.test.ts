@@ -382,6 +382,26 @@ describe("token routes", () => {
         });
     });
 
+    it("marks a mixed count batch with a local Google fallback and retries that text on the next call", async () => {
+        fetchImpl
+            .mockResolvedValueOnce(Response.json({ totalTokens: 19 }))
+            .mockResolvedValueOnce(new Response("quota", { status: 429 }))
+            .mockResolvedValueOnce(Response.json({ totalTokens: 23 }));
+        const countBatch = () =>
+            context.app.request(TOKEN_COUNT_PATH, json({ scope: googleScope, texts: ["remote", mixed] }, headers));
+
+        const first = await countBatch();
+        expect(first.status).toBe(200);
+        expect.soft(await first.json()).toEqual({
+            counts: [19, browserIds("gemmaSentencePiece", "mixed").length],
+            fallback: true,
+        });
+        const second = await countBatch();
+        expect(second.status).toBe(200);
+        expect(await second.json()).toEqual({ counts: [19, 23] });
+        expect(fetchImpl).toHaveBeenCalledTimes(3);
+    });
+
     it("count does not turn a Google transport failure into a null text count", async () => {
         fetchImpl.mockRejectedValueOnce(new TypeError("countTokens transport failed"));
         const response = await context.app.request(

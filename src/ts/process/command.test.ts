@@ -429,6 +429,23 @@ describe("messages and variables", () => {
         expect(load).toHaveBeenCalledTimes(1);
         expect(vi.mocked(risuChatParser).mock.calls.map(([text]) => text)).toEqual(["before"]);
     });
+
+    it("leaves an older transcript window intact for an unknown slash line and hydrates for a known command", async () => {
+        const ref = freshChat();
+        const auth = await import("../storage/serverAuth");
+        const fetch = vi.spyOn(auth, "authFetch").mockImplementation(server.fetch);
+        expect(await chat.loadChatWindow(ref, { startIndex: 0, limit: 2 })).toBe(true);
+        expect(chat.chatWindow(ref)?.hasNewer).toBe(true);
+        fetch.mockClear();
+
+        expect(await processMultiCommand("/notes/today", ref)).toBe(false);
+        expect(texts(ref)).toEqual(["A", "B"]);
+        expect(fetch).not.toHaveBeenCalled();
+
+        expect(await processMultiCommand("/pass {{chat}}", ref)).toBe(ref.chatId);
+        expect(texts(ref)).toEqual(["A", "B", "C", "D"]);
+        expect(fetch).toHaveBeenCalledOnce();
+    });
 });
 
 describe("the chat a line started in", () => {

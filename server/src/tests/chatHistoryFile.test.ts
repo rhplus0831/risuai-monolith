@@ -222,6 +222,24 @@ it("exports a consistent compact file across a capture write and imports readabl
     expect(history.chatKeys()).toMatchObject({ chats: [{ lineage: "same" }, { lineage: "same" }] });
 });
 
+it("omits both optional retention indexes from the export while keeping them on the live history file", async () => {
+    const client = await start();
+    await seed(client);
+    const live = join(client.savePath, "data", "chat-history.sqlite");
+    const retentionIndexes = (file: string) =>
+        withDb(file, (db) =>
+            db
+                .prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'historyCaptures_retention_%' ORDER BY name")
+                .all(),
+        );
+    const copy = await exported(client);
+    expect(retentionIndexes(live)).toEqual([
+        { name: "historyCaptures_retention_beforeLoss" },
+        { name: "historyCaptures_retention_ordinary" },
+    ]);
+    expect(retentionIndexes(copy)).toEqual([]);
+});
+
 it.each([
     { name: "both retention indexes", drop: [] },
     { name: "neither retention index", drop: ["ordinary", "beforeLoss"] },
@@ -232,9 +250,6 @@ it.each([
     const file = await exported(client);
     withDb(file, (db) => {
         expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
-        expect(
-            db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'historyCaptures_retention_%'").all(),
-        ).toEqual([]);
         // Recreate the indexes to exercise imports of files from servers that exported them.
         db.exec(HISTORY_RETENTION_INDEXES_SQL);
         for (const suffix of drop) db.exec(`DROP INDEX historyCaptures_retention_${suffix}`);

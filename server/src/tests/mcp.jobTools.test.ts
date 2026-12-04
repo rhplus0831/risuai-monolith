@@ -668,6 +668,33 @@ describe("createJobTools", () => {
         registry.dispose();
     });
 
+    it("lists equivalent tool schemas once across job MCPs and retains a distinct same-name descriptor", async () => {
+        const first = tool("echo");
+        const duplicate = { ...first, inputSchema: { properties: {}, type: "object" } };
+        const conflict = { ...first, description: "Echo a number" };
+        const primary = "http://mcp.test/mcp";
+        const secondary = "http://second.test/mcp";
+        const { registry, store } = registryOver((call, index) =>
+            streamable({ pages: [call.url === primary ? [first] : [duplicate, conflict]] })(call, index),
+        );
+        try {
+            const tools = createJobTools({
+                job: fakeJob(),
+                scope: fakeScope([primary, secondary]),
+                state: createJobToolState(),
+                registry,
+                store,
+                kinds,
+                services: fakeServices().services,
+            });
+            const { descriptors, routes } = await tools.list(ctxOf());
+            expect(descriptors).toEqual([first, conflict]);
+            expect(routes.get(first.name)).toMatchObject({ identifier: primary });
+        } finally {
+            registry.dispose();
+        }
+    });
+
     it("skips a server whose handshake fails with a warning that names only the origin, while a tool list that fails after the handshake fails the build, which is not kept", async () => {
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         let listing: "ok" | "repeat" = "repeat";

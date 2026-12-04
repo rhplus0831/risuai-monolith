@@ -201,6 +201,37 @@ describe("POST /api/backups/export-upstream/prepare and GET /download", () => {
         expect((await Promise.all(requests)).map((response) => response.status)).toEqual([200, 200, 200, 200]);
     });
 
+    it("returns the preparation-busy code when another prepare exhausts the budget and slots are available", async () => {
+        vi.stubEnv("RISU_UPSTREAM_EXPORT_HEAP_MB", "16");
+        try {
+            const s = await server();
+            const entered = defer();
+            const release = defer();
+            vi.mocked(runUpstreamExportWorker).mockImplementationOnce(async (input) => {
+                entered.resolve();
+                await release.promise;
+                return stageUpstreamExport(input);
+            });
+            const first = prepareRequest(s);
+            try {
+                expect(await Promise.race([entered.promise.then(() => "started"), first])).toBe("started");
+                const busy = await prepareRequest(s);
+                expect(busy.status).toBe(409);
+                expect(await busy.json()).toEqual({
+                    code: "UPSTREAM_EXPORT_PREPARATION_BUSY",
+                    error: expect.any(String),
+                });
+            } finally {
+                release.resolve();
+                await first;
+            }
+            expect((await first).status).toBe(200);
+            await prepare(s);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("reserves one archive record for the database within the export record cap", async () => {
         exportRecordCap = 2;
         try {

@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "../../../storage/tests/installFlatDatabase";
 import { FakeResourceServer } from "../../../storage/tests/fakeResourceServer";
+import { StoreBackedServer } from "../../../storage/tests/storeBackedServer";
 import type { InlayResource } from "../../../../../shared/resources.ts";
 import { downloadFile } from "src/ts/globalApi.svelte";
 import { sendChat } from "src/ts/process/index.svelte";
@@ -11,7 +12,7 @@ import { language } from "src/lang";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import * as assetClient from "src/ts/storage/assetClient";
 import * as serverAuth from "src/ts/storage/serverAuth";
-import { setResourceEpoch } from "src/ts/storage/resourceClient";
+import { getResourceEpoch, setResourceEpoch } from "src/ts/storage/resourceClient";
 import * as util from "src/ts/util";
 import { postInlayAsset } from "../inlays";
 import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
@@ -349,6 +350,69 @@ describe("postChatFile with a PO file", () => {
         expect(texts()).toEqual(["hello", "world"]);
         expect(downloadFile).toHaveBeenCalledTimes(1);
         expect(vi.mocked(downloadFile).mock.calls[0][0]).toBe("translated.po");
+    });
+
+    it("translates from the latest chat window when an older window is open", async () => {
+        const { postChatFile } = await import("../multisend");
+        const windowRef = { chaId: "c", chatId: "translation-window" };
+        const chatStore = await import("src/ts/storage/chatStore.svelte");
+        const server = await StoreBackedServer.create();
+        const previousEpoch = getResourceEpoch();
+        onTestFinished(() => {
+            setResourceEpoch(previousEpoch);
+            server.close();
+        });
+        setResourceEpoch(server.store.epoch());
+        const fetch = vi.spyOn(serverAuth, "authFetch").mockImplementation(server.fetch);
+        const characters = server.kind("characters");
+        server.store.applyChanges({
+            ops: [{ kind: characters, id: "c", baseRevision: null, data: { chaId: "c", name: "C" } }],
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: windowRef.chatId,
+                    baseRevision: null,
+                    ops: [
+                        {
+                            op: "create",
+                            chat: {
+                                ...findChat(ref)!,
+                                id: windowRef.chatId,
+                                message: Array.from({ length: 85 }, (_, i) => ({
+                                    chatId: `history-${i}`,
+                                    role: "char" as const,
+                                    data: `History ${i}`,
+                                })),
+                            },
+                        },
+                    ],
+                },
+            ],
+        });
+        const read = server.store.readKinds([characters], { chats: true });
+        chatStore.seedChats(read.chats!, read.chatOrders!);
+        chatStore.assembleChats([{ chaId: "c" }], read.chats!, read.chatOrders!);
+        selectChat("c", windowRef.chatId);
+        expect(await chatStore.loadChatWindow(windowRef, { startIndex: 0, limit: 2 })).toBe(true);
+        expect(chatStore.chatWindow(windowRef)?.hasNewer).toBe(true);
+        fetch.mockClear();
+        vi.mocked(sendChat).mockImplementationOnce(async () => {
+            appendMessage(windowRef, { chatId: "translation", role: "char", data: "bonjour" });
+            return true;
+        });
+        const data = new TextEncoder().encode('msgid "hello"\nmsgstr ""\n\n');
+
+        await postChatFile({ name: "lines.po", data });
+
+        expect(sendChat).toHaveBeenCalledExactlyOnceWith(-1, { target: windowRef });
+        const windowTexts = findChat(windowRef)!.message.map(({ data }) => data);
+        expect(windowTexts.slice(-3)).toEqual(["History 84", "hello", "bonjour"]);
+        expect(windowTexts).not.toContain("History 0");
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
+            chatWindows: [{ characterId: "c", id: windowRef.chatId }],
+        });
+        expect(downloadFile).toHaveBeenCalledExactlyOnceWith("translated.po", expect.stringContaining('"bonjour"'));
     });
 
     it("sends the singular PO note as plain context for its entry", async () => {

@@ -5,6 +5,7 @@ import type { AuxSecretPath } from "../storage/auxSecrets";
 const deps = vi.hoisted(() => ({
     auxFetch: vi.fn(),
     auxFetchJson: vi.fn(),
+    authFetch: vi.fn<typeof import("../storage/serverAuth").authFetch>(),
     globalFetch: vi.fn(),
     auxSecretSet: vi.fn(),
 }));
@@ -17,6 +18,9 @@ vi.mock("../storage/auxSecrets", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../storage/auxSecrets")>()),
     auxSecretSet: deps.auxSecretSet,
 }));
+vi.mock("../storage/serverAuth", async () =>
+    (await import("../storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: deps.authFetch }),
+);
 vi.mock("../globalApi.svelte", async () =>
     (await import("../tests/globalApiMock")).createGlobalApiMock({ globalFetch: deps.globalFetch }),
 );
@@ -124,6 +128,32 @@ afterEach(() => {
 });
 
 describe("auxiliary TTS credentials", () => {
+    it("sends a normalized Hugging Face model URL through /proxy2", async () => {
+        const { auxFetch } = await vi.importActual<typeof import("../network/auxFetch")>("../network/auxFetch");
+        deps.auxFetch.mockImplementationOnce(auxFetch);
+        deps.auxSecretSet.mockReturnValue(true);
+        deps.authFetch.mockResolvedValueOnce(new Response("provider refused", { status: 401 }));
+        const speaker = {
+            chaId: "voice-character",
+            ttsMode: "huggingface",
+            hfTTS: { model: "  test/voice/// \n", language: "en" },
+        } as ClientCharacter;
+
+        await sayTTS(speaker, "Hello world");
+
+        expect(deps.authFetch).toHaveBeenCalledOnce();
+        const [path, request] = deps.authFetch.mock.calls[0];
+        expect(path).toBe("/proxy2");
+        expect(request).toMatchObject({
+            method: "POST",
+            headers: {
+                "risu-aux-op": "huggingface-tts",
+                "risu-url": encodeURIComponent("https://api-inference.huggingface.co/models/test/voice"),
+            },
+            body: JSON.stringify({ inputs: "Hello world" }),
+        });
+    });
+
     it.each(rows)("$name uses the keyed operation without a key and preserves keyless globalFetch", async (row) => {
         const invoke = () =>
             row.character

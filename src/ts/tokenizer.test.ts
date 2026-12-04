@@ -258,6 +258,22 @@ describe("server token counts", () => {
         expect(countBodies().slice(1)).toEqual(Array(2).fill({ scope: uncached, texts: texts.slice(0, 2) }));
     });
 
+    it("recounts fallback results on recovery and caches the accurate answers", async () => {
+        const scope = { ...tabTokenScope(), useTokenizerCaching: true };
+        const { signal } = new AbortController();
+        const texts = ["fallback-alpha", "fallback-beta"];
+        mocks.authFetch.mockResolvedValueOnce(Response.json({ counts: [2, 3], fallback: true }));
+        expect(await countTokensBatchInScope(texts, scope, signal)).toEqual([2, 3]);
+
+        mocks.authFetch.mockResolvedValueOnce(Response.json({ counts: [7, 11], fallback: false }));
+        expect(await countTokensBatchInScope(texts, scope, signal)).toEqual([7, 11]);
+        expect(await countTokensInScope(texts[1], scope, signal)).toBe(11);
+        expect(countBodies()).toEqual([
+            { scope, texts },
+            { scope, texts },
+        ]);
+    });
+
     it("rejects a refused text without caching it and reuses the other counts from the batch", async () => {
         const scope = { ...tabTokenScope(), useTokenizerCaching: true };
         const { signal } = new AbortController();

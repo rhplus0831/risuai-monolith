@@ -144,17 +144,29 @@ it("recounts both displayed totals after changing the main model with the prompt
     expect(activePreset.promptTemplate).toEqual(template);
 });
 
-it("hides the stored group fields and lets an enabled preset turn off group formatting", () => {
+it("hides the stored group role and template in prompt settings", () => {
+    vi.useFakeTimers();
+    installFlatDatabase({
+        groupOtherBotRole: "assistant",
+        groupTemplate: "Archived speaker: {{slot}}",
+        characters: [],
+    });
+    const page = render({ subMenu: 1 });
+    expect(page.querySelector("[data-preset-ooc-toggles]")).not.toBeNull();
+    const rolePickers = [...page.querySelectorAll("select")].filter((field) => field.value === "assistant");
+    editedPreset.groupOtherBotRole = "system";
+    flushSync();
+    expect.soft(rolePickers.filter((field) => field.value === "system")).toHaveLength(0);
+    expect([...page.querySelectorAll("textarea")].map((field) => field.value)).not.toContain(
+        "Archived speaker: {{slot}}",
+    );
+});
+
+it("shows Format Group in Single only for an enabled preset and removes it when unchecked", () => {
     vi.useFakeTimers();
     installFlatDatabase({
         botPresets: [
-            {
-                id: "default",
-                name: "Default",
-                groupOtherBotRole: "assistant",
-                groupTemplate: "Archived speaker: {{slot}}",
-                promptSettings: { ...PRESET_DEFAULTS.promptSettings },
-            },
+            { id: "default", name: "Default" },
             {
                 id: "legacy",
                 name: "Legacy",
@@ -165,25 +177,16 @@ it("hides the stored group fields and lets an enabled preset turn off group form
     });
     selectPreset("default");
     const page = render({ subMenu: 1 });
-    expect(page.querySelector("[data-preset-ooc-toggles]")).not.toBeNull();
-    const rolePickers = [...page.querySelectorAll("select")].filter((field) => field.value === "assistant");
-    editedPreset.groupOtherBotRole = "system";
-    flushSync();
-    expect.soft(rolePickers.filter((field) => field.value === "system")).toHaveLength(0);
-    expect([...page.querySelectorAll("textarea")].map((field) => field.value)).not.toContain(
-        "Archived speaker: {{slot}}",
-    );
-
     const groupFormatCheckbox = () =>
         [...page.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
             (field) => field.alt === language.formatGroupInSingle,
         );
-    expect(groupFormatCheckbox()).toBeUndefined();
+    expect.soft(groupFormatCheckbox()).toBeUndefined();
     selectPreset("legacy");
     flushSync();
-    const checkbox = groupFormatCheckbox()!;
-    expect(checkbox.checked).toBe(true);
-    checkbox.click();
+    const checkbox = groupFormatCheckbox();
+    expect(checkbox).toHaveProperty("checked", true);
+    checkbox!.click();
     flushSync();
     expect(editedPreset.promptSettings.sendName).toBe(false);
     expect(groupFormatCheckbox()).toBeUndefined();

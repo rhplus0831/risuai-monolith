@@ -653,6 +653,25 @@ describe("pinned fallback blobs", () => {
         expect(revoke).toHaveBeenCalledExactlyOnceWith(oldest);
     });
 
+    it("pins two oversize fallback blobs beyond the release grace and evicts the least recently used", async () => {
+        vi.spyOn(Blob.prototype, "size", "get").mockReturnValue(64 * 1024 * 1024 + 1);
+        const first = path();
+        const second = path();
+        const firstUrl = await api.getFileSrc(first);
+        const secondUrl = await api.getFileSrc(second);
+        await vi.advanceTimersByTimeAsync(GRACE + 1);
+        expect(revoke).not.toHaveBeenCalled();
+
+        expect(await api.getFileSrc(first)).toBe(firstUrl);
+        const third = path();
+        const thirdUrl = await api.getFileSrc(third);
+        expect(revoke).toHaveBeenCalledExactlyOnceWith(secondUrl);
+        await vi.advanceTimersByTimeAsync(GRACE + 1);
+        expect(await api.getFileSrc(first)).toBe(firstUrl);
+        expect(await api.getFileSrc(third)).toBe(thirdUrl);
+        expect(revoke).toHaveBeenCalledTimes(1);
+    });
+
     it("protects held pins from eviction until their last holder releases", async () => {
         vi.spyOn(Blob.prototype, "size", "get").mockReturnValue(64 * 1024 * 1024);
         const loc = path();

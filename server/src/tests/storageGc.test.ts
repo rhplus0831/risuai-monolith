@@ -26,6 +26,7 @@ import {
     type TransformersWorkerLike,
 } from "../prompt/transformers.ts";
 import { resolveStorageKey } from "../routes/storage.ts";
+import { seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import { createResourceTestClient, hex } from "./testSupport.ts";
 
@@ -233,7 +234,7 @@ describe("automatic media asset reclamation", () => {
         await expect(fs.stat(orphanInlayFile)).resolves.toBeDefined();
     });
 
-    it("ignores legacy failed import entries during a complete inventory scan", async () => {
+    it("opens a legacy asset ledger and sweeps unreferenced import files through the ordinary inventory", async () => {
         const dir = await tempDir("risu-failed-imports-");
         const savePath = path.join(dir, "save");
         await fs.mkdir(path.join(savePath, "data"), { recursive: true });
@@ -247,10 +248,19 @@ describe("automatic media asset reclamation", () => {
         const store = createResourceStore({ file: path.join(savePath, "data", "resources.sqlite"), kinds });
         cleanups.push(() => store.close());
         const snapshots = createSnapshotManager({ dir: path.join(savePath, "backups"), store });
-        const lifecycle = createAssetLifecycle({ savePath, store, snapshots, autoSweep: false });
+        const clock = sweepClock();
+        const lifecycle = createAssetLifecycle({ savePath, store, snapshots, autoSweep: false, ...clock.options });
         cleanups.push(() => lifecycle.close());
+        const keys = ["assets/aborted.png", "assets/untracked.png"];
+        const files = keys.map((key) => seedSweepAsset({ savePath }, key));
 
         expect((await lifecycle.scan()).complete).toBe(true);
+        clock.advanceWall();
+        expect((await lifecycle.scan()).complete).toBe(true);
+        const swept = await lifecycle.sweep({ dryRun: false, keys });
+        expect(swept.deleted).toEqual(keys);
+        for (const file of files) await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+        expect.soft(lifecycle).not.toHaveProperty("trackUncommittedAssets");
         expect(ledger.prepare("SELECT key FROM failedImports").all()).toEqual([{ key: "assets/aborted.png" }]);
     });
 });

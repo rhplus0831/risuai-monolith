@@ -9,6 +9,7 @@ import {
     type LoreActivation,
     type LoreActivationInput,
     type LoreHost,
+    type LoreMatch,
 } from "../../../shared/lore/activation.ts";
 import { findOrphanedOverrides, mergeOwnerLore, offOverrideIds } from "../../../shared/lore/overrides.ts";
 import type { RegexOpResult } from "../scripts/worker.ts";
@@ -98,6 +99,23 @@ afterEach(() => {
 });
 
 describe("chat lore overrides", () => {
+    it.each(["//", "comment:"])(
+        "hides multiline {{%s}} comments from plain lore matching and its match log",
+        (prefix) => {
+            const matchLog: LoreMatch[] = [];
+            const comment = `{{${prefix} Hidden\nBlue Bird }}`;
+            const scope = { host: makeHost(), userName: "User", charName: "Bot", recursivePrompt: [], matchLog };
+            const options = { searchDepth: 1, fullWordMatching: false, dontSearchWhenRecursive: true };
+            expect.soft(searchMatch([char(comment)], { ...options, keys: ["Blue Bird"] }, scope)).toBe(false);
+            expect(searchMatch([char(`${comment} The gate opened.`)], { ...options, keys: ["gate"] }, scope)).toBe(
+                true,
+            );
+            expect(matchLog).toEqual([
+                { source: "message 0 by char", prompt: "\x01{{bot}}: the gate opened.\x01", activated: "gate" },
+            ]);
+        },
+    );
+
     it("exposes the same recent-message matching rules used by lore activation", async () => {
         const cases = [
             { text: "The BLUEBIRD arrives", key: "Blue Bird", depth: 1, matched: true },

@@ -565,6 +565,27 @@ describe("credentialed auxiliary proxy boundaries", () => {
         }
     });
 
+    it("preserves five-character coincidences in proxy2 JSON and refuses six-character credential echoes", async () => {
+        const { client, fetching, setKey } = await fixture();
+        const json = { data: [{ id: "model-abcde" }] };
+        await setKey("abcde");
+        fetching.mockImplementation(async () => Response.json(json));
+        const short = await request(client, "/proxy2");
+        expect.soft(short.status).toBe(200);
+        expect.soft(await short.json()).toEqual(json);
+
+        await setKey("abcdef");
+        fetching.mockImplementation(
+            async () =>
+                new Response('{"data":[{"id":"model-abcde\\u0066"}]}', {
+                    headers: { "content-type": "application/json" },
+                }),
+        );
+        const long = await request(client, "/proxy2");
+        expect(long.status).toBe(502);
+        expect(await long.json()).toEqual({ error: expect.stringContaining("openai-models") });
+    });
+
     it("preserves clean inspected response bytes and bodyless statuses", async () => {
         const { client, fetching } = await fixture();
         for (const route of routes) {

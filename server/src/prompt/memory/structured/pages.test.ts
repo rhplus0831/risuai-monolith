@@ -90,6 +90,13 @@ it("matches page titles and aliases at script-aware boundaries", () => {
     }
 });
 
+it.each(["//", "comment:"])("ignores page names inside multiline {{%s}} comments", (prefix) => {
+    const page = { title: "Red Tower", aliases: ["Keep"] };
+    const comment = `{{${prefix} Red Tower\nKeep }}`;
+    expect(pageNamedInTexts(page, [`They left. ${comment}`])).toBe(false);
+    expect(pageNamedInTexts(page, [`${comment} They reached the Keep.`])).toBe(true);
+});
+
 it("agrees on named pages in the writer cast and retrieval when ordinary words contain short names", async () => {
     const pages = [
         page("eve", { title: "Eve" }),

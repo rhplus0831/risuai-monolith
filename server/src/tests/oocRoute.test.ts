@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, onTestFinished, vi } from "vitest";
-import type { Chat } from "../../../shared/database.ts";
+import type { Chat, Database } from "../../../shared/database.ts";
 import type { LlmRequestEvent } from "../../../shared/llm/request.ts";
 import { NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import type { GenerationRunner } from "../jobs/generationJobs.ts";
@@ -23,7 +23,11 @@ const question = "Why was the brass door locked?";
 const atAnchor = "Private story at the anchor.";
 const providerUrl = "https://ooc-provider.example.test/v1/chat/completions";
 
-async function setup(oocLog: Chat["oocLog"], options?: TestServerOptions) {
+async function setup(
+    oocLog: Chat["oocLog"],
+    options?: TestServerOptions,
+    providerSettings?: Partial<Pick<Database, "useStreaming" | "requestRetrys" | "minResponseLengthModel">>,
+) {
     const client = await createResourceTestClient(options);
     onTestFinished(() => client.close());
     const read = async <T>(kind: string) =>
@@ -63,7 +67,7 @@ async function setup(oocLog: Chat["oocLog"], options?: TestServerOptions) {
                 kind: "providers",
                 id: "main",
                 baseRevision: providers.revision,
-                data: { ...providers.data, useStreaming: true, requestRetrys: 0 },
+                data: { ...providers.data, useStreaming: true, requestRetrys: 0, ...providerSettings },
             },
             {
                 kind: "characters",
@@ -169,6 +173,40 @@ it("assembles the stored exchange on the server and streams only the answer to t
     expect(sse.includes(question) || sse.includes(atAnchor), "SSE disclosed the stored prompt").toBe(false);
     expect(events.map(({ type }) => type)).toEqual(["accepted", "streaming", "chunk", "end"]);
     expect(sse).toContain("It was jammed.");
+});
+
+it.each([
+    { first: "HTTP error", reply: () => Response.json({ error: { message: "Try again" } }, { status: 429 }) },
+    { first: "short answer", reply: () => Response.json({ choices: [{ message: { content: "Yes." } }] }) },
+])("retries a buffered OOC $first within the configured budget", async ({ reply }) => {
+    const accepted = "The brass door was locked to protect the archive.";
+    const upstream = vi
+        .fn<typeof fetch>()
+        .mockImplementationOnce(async () => reply())
+        .mockImplementation(async () => Response.json({ choices: [{ message: { content: accepted } }] }));
+    const realFetch = globalThis.fetch;
+    const fetching = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation((input, init) =>
+            String(input) === providerUrl ? upstream(input, init) : realFetch(input, init),
+        );
+    onTestFinished(() => {
+        fetching.mockRestore();
+    });
+    const { post } = await setup(log(), undefined, {
+        useStreaming: false,
+        requestRetrys: 1,
+        minResponseLengthModel: 20,
+    });
+    const response = await post();
+    expect(response.status).toBe(200);
+    const results = (await response.text())
+        .split("\n\n")
+        .filter((frame) => frame.startsWith("data: "))
+        .map((frame): LlmRequestEvent => JSON.parse(frame.slice("data: ".length)))
+        .filter(({ type }) => type === "result");
+    expect(results).toEqual([{ type: "result", response: { type: "success", result: accepted } }]);
+    expect(upstream).toHaveBeenCalledTimes(2);
 });
 
 it.each([

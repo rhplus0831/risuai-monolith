@@ -296,7 +296,7 @@ describe("structured memory tasks", () => {
         });
 
         it.each(["manual", "auto"] as const)(
-            "%s flush retains refused and trashed targets for a successful retry",
+            "%s patch omits held events, settles deleted targets, and retries the held targets",
             async (mode) => {
                 const t = batched({ patchBatchEvents: 2 });
                 const [shown, budget, locked, trash] = memoryRecords(["shown", "budget", "locked", "trash"]).pages;
@@ -311,18 +311,23 @@ describe("structured memory tasks", () => {
                     locked: true,
                 }));
                 const earlier = pending(t, "arrival", [0, 1], [shown.id, budget.id, locked.id, trash.id, "deleted"]);
+                const held = [budget, locked, trash].map(({ id }) => pending(t, `held-${id}`, [0, 1], [id]));
+                const gone = pending(t, "deleted-only", [0, 1], ["deleted"]);
                 writeMemory(t.store, "c", "k1", {
                     pages: [shown, budget, locked, { ...trash, trashedAt: 1 }],
-                    events: [earlier],
+                    events: [earlier, ...held, gone],
                 });
                 const run = async (retry: boolean) => {
                     const patches = retry
                         ? [budget, locked, trash].map(({ id }) => patchGate(id, "Applied on retry"))
                         : [];
+                    let prompt: string;
                     if (mode === "manual") {
                         const index = t.provider.requests.length;
                         const finished = flush(t);
-                        (await flushRequest(t, finished, index)).answer(JSON.stringify({ patches }));
+                        const patch = await flushRequest(t, finished, index);
+                        prompt = t.provider.asked(patch);
+                        patch.answer(JSON.stringify({ patches }));
                         expect(await finished).toMatchObject({ outcome: "flushed" });
                     } else {
                         const { terminal, patch } = await startPatch(
@@ -333,11 +338,19 @@ describe("structured memory tasks", () => {
                             },
                             retry ? "m7" : "m5",
                         );
+                        prompt = t.provider.asked(patch);
                         patch.answer(JSON.stringify({ patches }));
                         await finishRecording(t, terminal);
                     }
+                    return prompt;
                 };
-                await run(false);
+                const prompt = await run(false);
+                expect(prompt).toContain(earlier.summary);
+                for (const { summary } of [...held, gone]) {
+                    expect.soft(prompt).not.toContain(summary);
+                }
+                for (const { id, pendingPatch } of held) expect(readEvent(t, id).pendingPatch).toEqual(pendingPatch);
+                expect(readEvent(t, gone.id)).not.toHaveProperty("pendingPatch");
                 expect(
                     runRecord(t).receipt!.refused.map(({ candidate, refusal }) => [candidate.targetId, refusal]),
                 ).toEqual([
@@ -356,6 +369,7 @@ describe("structured memory tasks", () => {
                 });
                 await run(true);
                 expect(readEvent(t, earlier.id)).not.toHaveProperty("pendingPatch");
+                for (const { id } of held) expect(readEvent(t, id)).not.toHaveProperty("pendingPatch");
                 for (const { id } of [budget, locked, trash]) {
                     const page = t.store.memory.readRecord("c", "k1", "pages", id)!.data;
                     expect(page).not.toHaveProperty("trashedAt");

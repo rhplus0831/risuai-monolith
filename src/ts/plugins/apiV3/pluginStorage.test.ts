@@ -78,7 +78,39 @@ async function makeApi(): Promise<CapturedApi> {
 }
 
 describe("v3 pluginStorage without cold storage", () => {
-    it("rejects stale explicit expectations and keeps implicit key writes last-writer-wins", async () => {
+    it.each(["setItem", "removeItem", "clear"] as const)(
+        "keeps implicit %s last-writer-wins after a remote storage update",
+        async (operation) => {
+            const api = await makeApi();
+            await api._setPluginStorage("key", "before");
+            const observed = await api._getPluginStorageEntry("key");
+            settings.pluginStorage = {
+                _ownedPluginStorage: { [ownKey("key")]: "remote", [ownKey("new-key")]: "remote addition" },
+            };
+            const write = (guarded: boolean) => {
+                switch (operation) {
+                    case "setItem":
+                        return guarded
+                            ? api._setPluginStorage("key", "mine", { expectedVersion: observed.version })
+                            : api._setPluginStorage("key", "mine");
+                    case "removeItem":
+                        return guarded
+                            ? api._removePluginStorage("key", { expectedValue: observed.value })
+                            : api._removePluginStorage("key");
+                    case "clear":
+                        return guarded ? api._clearPluginStorage(observed.revision) : api._clearPluginStorage();
+                }
+            };
+
+            await expect(write(true)).rejects.toBeInstanceOf(MutationValidationError);
+            expect(stored()!._ownedPluginStorage[ownKey("key")]).toBe("remote");
+            expect(await write(false).catch((error: unknown) => error)).toBeUndefined();
+            expect(await api._getPluginStorage("key")).toBe(operation === "setItem" ? "mine" : null);
+            expect(await api._getPluginStorage("new-key")).toBe(operation === "clear" ? null : "remote addition");
+        },
+    );
+
+    it("exposes versioned storage reads and guards key writes with an explicit revision", async () => {
         const api = await makeApi();
         await api._setPluginStorage("key", "before");
         expect((await api._getAliases()).pluginStorage.getItemWithVersion).toBe("_getPluginStorageEntry");
@@ -86,17 +118,12 @@ describe("v3 pluginStorage without cold storage", () => {
         expect(observed).toEqual({ value: "before", version: expect.any(String), revision: expect.any(Number) });
         pluginStorageStore.setOwnedPluginStorageItem(pluginName, "key", "concurrent");
         await expect(
-            api._setPluginStorage("key", "stale", { expectedVersion: observed.version }),
+            api._setPluginStorage("key", "stale", { expectedRevision: observed.revision }),
         ).rejects.toBeInstanceOf(MutationValidationError);
-        await expect(api._removePluginStorage("key", { expectedValue: observed.value })).rejects.toBeInstanceOf(
-            MutationValidationError,
-        );
-        expect(stored()!._ownedPluginStorage[ownKey("key")]).toBe("concurrent");
-        await api._setPluginStorage("key", "fresh");
+        expect(await api._getPluginStorage("key")).toBe("concurrent");
+        const current = await api._getPluginStorageEntry("key");
+        await api._setPluginStorage("key", "fresh", { expectedRevision: current.revision });
         expect(await api._getPluginStorage("key")).toBe("fresh");
-        pluginStorageStore.setOwnedPluginStorageItem(pluginName, "key", "concurrent removal");
-        await api._removePluginStorage("key");
-        expect(await api._getPluginStorage("key")).toBeNull();
     });
 
     it("keeps reserved namespaces on a blind database replacement and refuses a stale observed revision", async () => {

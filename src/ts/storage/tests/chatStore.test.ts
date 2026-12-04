@@ -82,6 +82,17 @@ describe("loading chat summaries", () => {
             expect(chat.chatWindow(ref)).toMatchObject({ hasNewer: true, totalMessages: 120 });
             expect(chat.findChat(ref)!.message.at(-1)!.time).toBe(15);
 
+            const { collectHomeRecentCharacters } = await import("src/lib/UI/mainMenuProjection");
+            const { characterList } = await import("../characterStore.svelte");
+            const current = characterList()[0]!;
+            const recent = collectHomeRecentCharacters(
+                [
+                    { ...current, chaId: "other", lastInteraction: 500 },
+                    { ...current, lastInteraction: 777 },
+                ],
+                { agoFormatter: new Intl.RelativeTimeFormat("en"), unknownText: "", now: 1000 },
+            );
+            expect(recent.map(({ chaId }) => chaId)).toEqual(["c", "other"]);
             const expected = { id: "k", name: "K", ...(time === undefined ? {} : { lastMessageAt: time }) };
             expect(chat.characterLastChattedAt("c", 777)).toBe(time ?? 777);
             expect(chat.chatSummaryList("c")).toEqual([expected]);

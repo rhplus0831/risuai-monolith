@@ -182,6 +182,40 @@ describe("thumbnail sources", () => {
         expect(assets.readAsset).toHaveBeenCalledExactlyOnceWith(loc);
     });
 
+    it("requests a fresh variant when the original fallback blob has been revoked", async () => {
+        worker.controller = null;
+        const loc = path();
+        const original = await api.getThumbSrc(loc, 256);
+        expect(original).toMatch(/^blob:/);
+        for (let i = 0; i < 256; i++) await api.getFileSrc(path());
+        await vi.advanceTimersByTimeAsync(100);
+        expect(revoke).toHaveBeenCalledWith(original);
+
+        authFetch.mockResolvedValueOnce(new Response(new Blob(["webp"], { type: "image/webp" })));
+        const recovered = await api.getThumbSrc(loc, 256);
+        expect(recovered).toMatch(/^blob:/);
+        expect(recovered).not.toBe(original);
+        expect(authFetch.mock.calls.map(([url]) => url)).toEqual([variantUrl(loc, 256), variantUrl(loc, 256)]);
+    });
+
+    it("revokes the least recently used variant when the 257th thumbnail is loaded", async () => {
+        worker.controller = null;
+        authFetch.mockImplementation(async () => new Response(new Blob(["webp"], { type: "image/webp" })));
+        const first = path();
+        const second = path();
+        const firstUrl = await api.getThumbSrc(first, 256);
+        const secondUrl = await api.getThumbSrc(second, 256);
+        for (let i = 2; i < 256; i++) await api.getThumbSrc(path(), 256);
+        expect(revoke).not.toHaveBeenCalled();
+
+        expect(await api.getThumbSrc(first, 256)).toBe(firstUrl);
+        await api.getThumbSrc(path(), 256);
+        expect(revoke).toHaveBeenCalledExactlyOnceWith(secondUrl);
+        expect(await api.getThumbSrc(first, 256)).toBe(firstUrl);
+        expect(await api.getThumbSrc(second, 256)).not.toBe(secondUrl);
+        expect(assets.readAsset).not.toHaveBeenCalled();
+    });
+
     it("resolves direct variants and empty paths immediately without I/O, allocation, or a retained pin", async () => {
         const loc = "assets/한글 image.png";
         const resolved = vi.fn();
@@ -238,10 +272,10 @@ describe("thumbnail sources", () => {
             const held = api.holdFileSrc(pinnedPath);
             const pinned = api.getThumbSrc(pinnedPath, 256);
             expect(pinned).toBe(held.src);
-            await pinned;
+            const pinnedUrl = await pinned;
             held.release();
             await vi.advanceTimersByTimeAsync(100);
-            expect(revoke).not.toHaveBeenCalled();
+            expect(revoke).not.toHaveBeenCalledWith(pinnedUrl);
             expect(api.getFileSrc(pinnedPath)).toBe(pinned);
             expect(assets.readAsset).toHaveBeenCalledTimes(2);
             expect(create).toHaveBeenCalledTimes(2);

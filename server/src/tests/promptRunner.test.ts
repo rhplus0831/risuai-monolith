@@ -9,11 +9,12 @@ import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { storedTranslation } from "../../../shared/translation/messageTranslation.ts";
 import { parseContextReport } from "../../../shared/contextReport.ts";
 import { AIACCESS_TOOLS } from "../../../shared/mcp/aiaccess.ts";
-import { LLMFormat } from "../../../shared/llm.ts";
+import { LLMFormat, LLMTokenizer } from "../../../shared/llm.ts";
 import type { MemoryEvent } from "../../../shared/structuredMemory.ts";
 import { DICE_TOOLS } from "../mcp/dice.ts";
 import * as jobTools from "../mcp/jobTools.ts";
 import { createTokenizers } from "../prompt/tokenizers/index.ts";
+import { createTokenCounter, GOOGLE_COUNT_MAX_CONCURRENT, type TokenCountScope } from "../prompt/tokens.ts";
 import * as localModels from "../prompt/transformers.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import { sleep } from "./testSupport.ts";
@@ -175,6 +176,122 @@ it("previews a prompt with a null stored memory source and preserves the event",
         null,
         { messageId: "opening" },
     ]);
+});
+
+it.each(["preview", "memoryRecord"] as const)("%s abort removes the job's queued chat token count", async (kind) => {
+    const text = "The harbor has a narrow entrance.";
+    const record = kind === "memoryRecord";
+    if (record) {
+        const { data } = await single("hypaV3Presets");
+        await patchSection("hypaV3Presets", {
+            items: data.items.map((preset: { id: string; settings: object }) =>
+                preset.id === data.selectedId
+                    ? { ...preset, settings: { ...preset.settings, structured: { cadence: "tokens" } } }
+                    : preset,
+            ),
+        });
+        onTestFinished(() => patchSection("hypaV3Presets", data));
+    }
+    const characterId = await seedCharacter(
+        {
+            name: "Ann",
+            extra: { firstMessage: "" },
+            chat: { memoryEnabled: record, memoryMode: "structuredMemory" },
+            messages: [
+                { role: "user", chatId: "question", data: text },
+                { role: "char", chatId: "reply", data: "We can pass." },
+            ],
+            // A request trigger keeps Record now inside the live job.
+            triggerscript: record
+                ? [
+                      {
+                          comment: "Writer request",
+                          type: "request",
+                          conditions: [],
+                          effect: [
+                              {
+                                  type: "v2SetRequestState",
+                                  indent: 0,
+                                  index: "0",
+                                  indexType: "value",
+                                  value: "The writer's prompt",
+                                  valueType: "value",
+                              },
+                          ],
+                      },
+                  ]
+                : [],
+        },
+        inProcessBatch,
+    );
+    const scope: TokenCountScope = {
+        aiModel: "gemini-3-flash-preview",
+        currentPluginProvider: "",
+        model: { tokenizer: LLMTokenizer.GoogleCloud, internalID: "gemini-3-flash-preview" },
+        pluginTokenizer: "none",
+        customTokenizer: "",
+        googleClaudeTokenizing: true,
+        googleAccessToken: "test-google-key",
+        useTokenizerCaching: false,
+    };
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+        await release.promise;
+        return Response.json({ totalTokens: 7 });
+    });
+    const tokenizers = createTokenizers({ rootDir: REPO_ROOT });
+    const remote = createTokenCounter({ tokenizers, fetchImpl });
+    const jobs = server.context.generationJobs;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const busy = Array.from({ length: GOOGLE_COUNT_MAX_CONCURRENT }, (_, i) => remote.count(`Busy ${i}`, scope));
+    const count = vi.spyOn(runnerTokens, "count").mockImplementation(async (input, _scope, signal) => {
+        if (input !== text) return input.length;
+        const queued = remote.count(input, scope, signal);
+        entered.resolve();
+        return queued;
+    });
+    try {
+        const admission = jobs.create(
+            {
+                ...(record ? { kind: "command", command: { type: "memoryRecord", messageId: "reply" } } : { kind }),
+                clientId: "tab",
+                context: {
+                    characterId,
+                    chatId: "k",
+                    presetId,
+                    modelPresetId,
+                    personaId,
+                    mode: record ? "manual" : "normal",
+                    input: "",
+                    chatRevision: runnerStore.chatRevision(characterId, "k")!,
+                },
+            },
+            runnerStore.epoch(),
+        );
+        if (!admission.ok) throw new Error(JSON.stringify(admission));
+        await vi.advanceTimersByTimeAsync(1);
+        const done = jobs.drain();
+        expect(
+            await Promise.race([
+                entered.promise.then(() => "counting"),
+                done.then(() => jobs.status(admission.jobId, "tab")),
+            ]),
+        ).toBe("counting");
+        expect(fetchImpl).toHaveBeenCalledTimes(GOOGLE_COUNT_MAX_CONCURRENT);
+        expect(jobs.abort(admission.jobId, "tab")).toBe(true);
+        release.resolve();
+        await done;
+        expect(jobs.status(admission.jobId, "tab")?.terminal).toMatchObject({ type: "error", reason: "aborted" });
+        expect(fetchImpl).toHaveBeenCalledTimes(GOOGLE_COUNT_MAX_CONCURRENT);
+    } finally {
+        release.resolve();
+        await Promise.allSettled(busy);
+        await jobs.drain();
+        count.mockRestore();
+        await tokenizers.dispose();
+        vi.useRealTimers();
+    }
 });
 
 describe("a send", () => {

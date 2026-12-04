@@ -618,12 +618,24 @@ describe("retained plugin chat reads", () => {
         // A fresh instance cannot borrow another instance's token.
         const unread = await makeApi();
         chatStore.setMessageText(refK, "b", "third user edit");
-        await unread.setChatToIndex(0, 0, got);
+        expect(await unread.setChatToIndex(0, 0, got)).toBeUndefined();
         expect(chatStore.findChat(refK)!.message[1].data).toBe("third user edit");
         expect(warnings()).toEqual([
             expect.stringMatching(/unused read token/),
             expect.stringMatching(/unused read token/),
         ]);
+    });
+
+    it("reports a missing indexed chat read token only when the caller supplies options", async () => {
+        const api = await makeApi();
+        const incoming = { ...chat("k", "Unread"), note: "Untrusted edit" };
+
+        expect(await api.setChatToIndex(0, 0, incoming, {})).toEqual({
+            applied: false,
+            conflicts: ["chat k: a valid, unused read token is required"],
+        });
+        expect(await api.setChatToIndex(0, 0, incoming)).toBeUndefined();
+        expect(chatStore.findChat(refK)).toMatchObject({ name: "K", note: "" });
     });
 
     it("keeps repeated reads detached and reconciles each object against its own token", async () => {

@@ -489,12 +489,19 @@ describe("buildSettingsReport", () => {
         );
     });
 
-    it("is the root snapshot without the component's removal list, the secret section fields, and every key named like a credential, plus meta", () => {
+    it("omits approved CSS import hosts from the serialized settings report", () => {
         const allowedCssImportHosts = ["private-css.example"];
         installFlatDatabaseWithChats({ ...fixture(), allowedCssImportHosts });
+        expect(rootSnapshot().allowedCssImportHosts).toEqual(allowedCssImportHosts);
+        const report = buildSettingsReport();
+        expect(report).not.toHaveProperty("allowedCssImportHosts");
+        expect(JSON.stringify(report)).not.toContain(allowedCssImportHosts[0]);
+    });
+
+    it("is the root snapshot without the component's removal list, the secret section fields, and every key named like a credential, plus meta", () => {
+        boot();
         const root = rootSnapshot();
         const report = buildSettingsReport();
-        expect(root.allowedCssImportHosts).toEqual(allowedCssImportHosts);
         const expected = Object.keys(root).filter((key) => !componentDropped(key));
         expect(
             Object.keys(report)
