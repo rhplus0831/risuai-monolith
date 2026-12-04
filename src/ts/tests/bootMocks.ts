@@ -54,6 +54,7 @@ export function createBootMock<K extends keyof BootModules>(
             readAsset: vi.fn<BootModules["assetClient"]["readAsset"]>(async () => Buffer.from([137, 80, 78, 71])),
         }),
         resourceSync: {
+            uninstallPluginWithStorage: vi.fn<BootModules["resourceSync"]["uninstallPluginWithStorage"]>(),
             captureCharacterTrash: vi.fn<BootModules["resourceSync"]["captureCharacterTrash"]>(),
             deleteCharacterForever: vi.fn<BootModules["resourceSync"]["deleteCharacterForever"]>(),
             trashCharacter: vi.fn<BootModules["resourceSync"]["trashCharacter"]>(),

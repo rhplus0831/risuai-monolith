@@ -1,0 +1,168 @@
+import { flushSync, mount, unmount } from "svelte";
+import { expect, it, vi } from "vitest";
+import { language } from "src/lang";
+import { alertConfirmWithCheckbox, alertError } from "src/ts/alert";
+import { installBootRecords } from "src/ts/bootstrap";
+import { loadPlugins, type RisuPlugin } from "src/ts/plugins/plugins.svelte";
+import { resetPluginPermissions } from "src/ts/plugins/apiV3/runtime";
+import { readKinds, setResourceEpoch } from "src/ts/storage/resourceClient";
+import * as resourceSync from "src/ts/storage/resourceSync.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
+import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
+import type { PluginUninstallResult } from "../../../../shared/pluginUninstall.ts";
+import { RESOURCE_KIND } from "../../../../shared/resources.ts";
+import PluginSettings from "./PluginSettings.svelte";
+
+const { fetch } = vi.hoisted(() => ({ fetch: vi.fn<(path: string, init?: RequestInit) => Promise<Response>>() }));
+vi.mock("src/ts/storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({
+        authFetch: (path, init, options) => {
+            options?.beforeDispatch?.();
+            return fetch(path, init);
+        },
+    }),
+);
+vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("src/ts/plugins/plugins.svelte", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/plugins/plugins.svelte")>()),
+    loadPlugins: vi.fn<typeof loadPlugins>().mockResolvedValue(undefined),
+}));
+vi.mock("src/ts/plugins/apiV3/runtime", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/plugins/apiV3/runtime")>()),
+    resetPluginPermissions: vi.fn<typeof resetPluginPermissions>().mockResolvedValue(undefined),
+}));
+
+it("keeps local plugins after an atomic uninstall conflict and adopts the server list on retry", async ({
+    onTestFinished,
+}) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+        resourceSync.stopResourceSync();
+        vi.restoreAllMocks();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+    });
+    const fake = await StoreBackedServer.create();
+    onTestFinished(() => fake.close());
+    setResourceEpoch("");
+    const makePlugin = (name: string): RisuPlugin => ({
+        name,
+        script: "",
+        version: "3.0",
+        enabled: false,
+        arguments: {},
+        realArg: {},
+        customLink: [],
+        argMeta: {},
+    });
+    const targetPlugin = makePlugin("Remove me");
+    const otherPlugin = makePlugin("Keep me");
+    fake.set("plugins", "main", [targetPlugin, otherPlugin]);
+    fetch.mockImplementation(fake.fetch);
+    const snapshot = await readKinds(Object.values(RESOURCE_KIND));
+    resourceSync.seedResources(snapshot);
+    installBootRecords(snapshot);
+    resourceSync.startResourceSync();
+    const uninstall = vi.spyOn(resourceSync, "uninstallPluginWithStorage");
+    const revision = fake.record("plugins", "main")!.revision;
+    const atomicRequest = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ error: "Revision conflict" }, { status: 409 }))
+        .mockImplementationOnce(async () => {
+            fake.set("plugins", "main", [otherPlugin]);
+            const next = fake.record("plugins", "main")!;
+            const answer: PluginUninstallResult = {
+                epoch: snapshot.epoch,
+                plugins: { revision: next.revision, data: [otherPlugin] },
+                pluginStorage: null,
+                removedPluginCount: 1,
+                removedOwnedCount: 0,
+            };
+            return Response.json(answer);
+        });
+    fetch.mockImplementation((path, init) =>
+        path === "/api/plugins/uninstall" ? atomicRequest(path, init) : fake.fetch(path, init),
+    );
+    vi.mocked(alertConfirmWithCheckbox).mockResolvedValue({ confirmed: true, checked: true });
+
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(PluginSettings, { target });
+    onTestFinished(async () => {
+        await unmount(instance);
+        target.remove();
+    });
+    const removeButtons = () =>
+        target.querySelectorAll<HTMLButtonElement>(`button[aria-label="${language.pluginRemove}"]`);
+    const removeFirst = async () => {
+        removeButtons()[0].click();
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+    };
+
+    await removeFirst();
+    expect(uninstall).toHaveBeenCalledExactlyOnceWith(targetPlugin.name, {
+        deleteOwnedStorage: true,
+        expectedRow: expect.any(Symbol),
+    });
+    expect(atomicRequest).toHaveBeenCalledExactlyOnceWith(
+        "/api/plugins/uninstall",
+        expect.objectContaining({
+            method: "POST",
+            body: JSON.stringify({ name: targetPlugin.name, baseRevision: revision, deleteOwnedStorage: true }),
+        }),
+    );
+    expect(alertError).toHaveBeenCalledWith(expect.stringContaining("Revision conflict"));
+    expect(settings.plugins.map(({ name }) => name)).toEqual([targetPlugin.name, otherPlugin.name]);
+    expect(loadPlugins).not.toHaveBeenCalled();
+
+    await removeFirst();
+    expect(atomicRequest).toHaveBeenCalledTimes(2);
+    expect(settings.plugins).toEqual([otherPlugin]);
+    expect(removeButtons()).toHaveLength(1);
+    expect(loadPlugins).toHaveBeenCalledOnce();
+
+    // Concurrent replacement of the remaining plugin during save flush is rejected before dispatch.
+    vi.mocked(alertError).mockClear();
+    let replaceDuringBatch = true;
+    fetch.mockImplementation(async (path, init) => {
+        if (path === "/api/plugins/uninstall") return atomicRequest(path, init);
+        const res = await fake.fetch(path, init);
+        if (replaceDuringBatch && path === "/api/resources/batch") {
+            replaceDuringBatch = false;
+            const replacement = makePlugin(otherPlugin.name);
+            const legacyBlank = makePlugin("");
+            const legacyNul = makePlugin("bad\u0000name");
+            const nextList = [replacement, legacyBlank, legacyNul];
+            fake.set("plugins", "main", nextList);
+            const updated = fake.record("plugins", "main")!;
+            resourceSync.noteRemoteChanges({
+                resources: [{ kind: RESOURCE_KIND.plugins, id: "main", revision: updated.revision }],
+                chats: [],
+                chatOrders: [],
+            });
+        }
+        return res;
+    });
+    const legacyBlankPlugin = makePlugin("");
+    const legacyNulPlugin = makePlugin("bad\u0000name");
+    settings.plugins = [{ ...otherPlugin, enabled: true }, legacyBlankPlugin, legacyNulPlugin];
+    flushSync();
+    removeButtons()[0].click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(atomicRequest).toHaveBeenCalledTimes(2);
+    expect(alertError).toHaveBeenCalledWith(expect.stringContaining(language.pluginRemovalChanged));
+    expect(settings.plugins).toHaveLength(3);
+
+    // Legacy empty-name and NUL-containing plugin entries bypass the atomic endpoint and remove cleanly via fallback.
+    removeButtons()[2].click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    removeButtons()[1].click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(atomicRequest).toHaveBeenCalledTimes(2);
+    expect(settings.plugins.map(({ name }) => name)).toEqual([otherPlugin.name]);
+});

@@ -593,6 +593,7 @@ describe("StorageSettings", () => {
             ),
         ).toEqual([
             "storage.overview",
+            "storage.health",
             "storage.cleanup",
             "storage.chatTrash",
             "storage.chatHistory",

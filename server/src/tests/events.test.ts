@@ -985,6 +985,7 @@ describe("createEventSockets", () => {
         digest?: () => string,
         cursor?: () => number,
         generations?: () => GenerationProgressEntry[],
+        build?: () => string | null,
     ) {
         const feed = createChangeFeed();
         const sockets = createEventSockets({
@@ -996,6 +997,7 @@ describe("createEventSockets", () => {
             digest,
             cursor,
             generations,
+            build,
         });
         const node = http.createServer((_req, res) => res.end());
         node.on("upgrade", (req, socket, head) => {
@@ -1758,6 +1760,33 @@ describe("createEventSockets", () => {
             client.ws.terminate();
             sockets.close();
             logged.mockRestore();
+        }
+    });
+
+    it.each([
+        { name: "the build ID is known", build: () => "server-build", expected: "server-build" },
+        { name: "the build is null", build: () => null, expected: undefined },
+        { name: "the build is empty", build: () => "", expected: undefined },
+        {
+            name: "reading the build throws",
+            build: () => {
+                throw new Error("build unavailable");
+            },
+            expected: undefined,
+        },
+    ])("sets hello's build and keeps the socket usable when $name", async ({ build, expected }) => {
+        const { feed, sockets, url } = await host(async () => true, undefined, undefined, undefined, undefined, build);
+        const client = connect(url);
+        try {
+            const hello = await frameAt(client, 0);
+            expect(hello.type).toBe("hello");
+            if (expected === undefined) expect(hello).not.toHaveProperty("build");
+            else expect(hello).toHaveProperty("build", expected);
+            feed.publish({ type: "epoch", epoch: "F" });
+            expect(await frameAt(client, 1)).toEqual({ type: "epoch", epoch: "F" });
+        } finally {
+            client.ws.terminate();
+            sockets.close();
         }
     });
 

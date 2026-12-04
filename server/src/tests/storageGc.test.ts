@@ -867,6 +867,57 @@ describe("immediate enforcement of lowered checkpoint and request-history caps",
 });
 
 describe("orphaned plugin storage namespace cleanup", () => {
+    function refuseCommit(run: () => unknown) {
+        const exec = DatabaseSync.prototype.exec;
+        const failure = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql) {
+            if (sql === "COMMIT") throw new Error("test refused commit");
+            return exec.call(this, sql);
+        });
+        try {
+            expect(run).toThrow("test refused commit");
+        } finally {
+            failure.mockRestore();
+        }
+    }
+
+    it("skips all deletion-queue SQL on ordinary commits, including after rolled-back consent", () => {
+        const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+        const store = createResourceStore({ file: ":memory:", kinds });
+        cleanups.push(() => store.close());
+        const storageKind = kinds.get(RESOURCE_KIND.pluginStorage)!;
+        store.put(kinds.get(RESOURCE_KIND.plugins)!, "main", [{ name: "installed" }], null);
+        const data = { _ownedPluginStorage: { "installed\u0000key": "keep" } };
+        const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+        const queueQueries = () => prepare.mock.calls.filter(([sql]) => sql.includes("pendingPluginStorageDeletion"));
+        const first = store.put(storageKind, "main", data, null);
+        expect(queueQueries()).toEqual([]);
+
+        refuseCommit(() => store.requestPluginStorageDeletion("installed"));
+        prepare.mockClear();
+        const updated = { ...data, shared: "updated" };
+        store.put(storageKind, "main", updated, first.revision);
+        expect(queueQueries()).toEqual([]);
+        expect(store.get(storageKind, "main")?.data).toEqual(updated);
+    });
+
+    it("restores queued consent and owned data when a transaction aborts after reconciliation", () => {
+        const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+        const store = createResourceStore({ file: ":memory:", kinds });
+        cleanups.push(() => store.close());
+        const pluginsKind = kinds.get(RESOURCE_KIND.plugins)!;
+        const storageKind = kinds.get(RESOURCE_KIND.pluginStorage)!;
+        const plugins = store.put(pluginsKind, "main", [{ name: "target" }], null);
+        const storage = store.put(storageKind, "main", { _ownedPluginStorage: { "target\u0000key": "value" } }, null);
+        store.requestPluginStorageDeletion("target");
+
+        refuseCommit(() => store.deletePluginAndOwnedStorage("target"));
+        expect(store.get(pluginsKind, "main")).toEqual(plugins);
+        expect(store.get(storageKind, "main")).toEqual(storage);
+
+        store.put(pluginsKind, "main", [], plugins.revision);
+        expect(store.get(storageKind, "main")?.data).toEqual({ _ownedPluginStorage: {} });
+    });
+
     it("completes durable deletion intent across restart while preserving installed plugins, keep-data uninstalls, and shared keys", async () => {
         const dir = await tempDir("risu-plugin-gc-");
         const file = path.join(dir, "resources.sqlite");

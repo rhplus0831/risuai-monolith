@@ -72,6 +72,7 @@ export async function createResourceClientMock(
         })) as unknown as ResourceClientModule["putResource"],
         deleteResource: vi.fn(async () => {}),
         changeCharacterTrash: vi.fn<ResourceClientModule["changeCharacterTrash"]>(),
+        uninstallPluginAtomic: vi.fn<ResourceClientModule["uninstallPluginAtomic"]>(),
         sendSecretRequest: vi.fn(async () => ({ revision: "", data: null })),
         applyBatchText: vi.fn(async () => ({ epoch: "", results: [] })),
         prepareUnloadAuth: vi.fn(),

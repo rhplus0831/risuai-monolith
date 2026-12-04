@@ -3,6 +3,7 @@ import { get } from "svelte/store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { alertReloadNotice, dismissReloadNotice, reloadNotice } from "src/ts/alert";
+import { noteServerBuild, resetServerUpdateNotice } from "src/ts/network/serverUpdateNotice";
 import { recoveryDrafts } from "src/ts/storage/recoveryDrafts.svelte";
 import type { DraftEntry } from "src/ts/storage/draftJournal";
 import ReloadNotice from "./ReloadNotice.svelte";
@@ -44,9 +45,29 @@ afterEach(async () => {
     target.remove();
     recoveryDrafts.replace([], "current-epoch");
     dismissReloadNotice();
+    resetServerUpdateNotice();
     vi.clearAllTimers();
     vi.restoreAllMocks();
     vi.useRealTimers();
+});
+
+it("shows Reload and Dismiss controls for a server build update", () => {
+    noteServerBuild("server-build", "client-build");
+    flushSync();
+
+    const banner = target.querySelector("[data-server-update-notice]")!;
+    expect(banner).not.toBeNull();
+    expect(banner.textContent).toContain(language.serverUpdateNotice.replace("{build}", "server-build"));
+    const [reload, dismiss] = [...banner.querySelectorAll("button")];
+    expect(reload.textContent?.trim()).toBe(language.serverUpdateReload);
+    expect(dismiss.textContent?.trim()).toBe(language.resourceNoticeDismiss);
+
+    const reloadPage = vi.spyOn(window.location, "reload").mockImplementation(() => {});
+    reload.click();
+    expect(reloadPage).toHaveBeenCalledOnce();
+    dismiss.click();
+    flushSync();
+    expect(target.querySelector("[data-server-update-notice]")).toBeNull();
 });
 
 it("reactively links to the recovery dialog without a conflict and keeps drafts through review and independent dismissals", () => {
