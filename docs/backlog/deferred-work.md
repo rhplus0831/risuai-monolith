@@ -22,7 +22,7 @@ Work that finished plans named and left: features put off, a plan's Later list, 
 
 ## Large Asset Import and Export
 
-- Eager icon lists left: the `selectChar` alert in `AlertComp.svelte` and `CharConfig.svelte`'s group member list.
+- Eager icon lists left: the `selectChar` alert in `AlertComp.svelte`.
 - Deferred out of the plan: the Safari/WebKit streamSaver fallback that keeps whole exports, "Export All Chats" building a whole history, and unbounded persona and preset decoders.
 
 ## Sidebar Chat Status
@@ -63,8 +63,7 @@ Work that finished plans named and left: features put off, a plan's Later list, 
 ## RisuNest Small Wins
 
 - P1: a hash failure that recovers reports the plugin once more.
-- E1: `util/` stays outside `pnpm check`, so `testInventory.mjs` and its test are not type-checked.
-- A1, found outside the slice: `alertClear` clears another job's status; `makeGroupImage` leaves its wait.
+- A1, found outside the slice: `alertClear` clears another job's status.
 - S1: `bootstrap.safeBoot.test.ts` duplicates the service-worker test's mock preamble.
 
 ## Upstream `.bin` Compatibility
@@ -132,7 +131,6 @@ Work that finished plans named and left: features put off, a plan's Later list, 
 
 ## Guide Budgets
 
-- The slices ran no test suite and no `pnpm check`, at the owner's request; only `util/docsBudget.test.ts` ran. `util/testInventory.test.ts` had its fixture keys changed and was not run.
 - Not planned (the plan's Later list): a per-plan docs budget compared through `--report`; a second reader pass over the smallest guides for the prose rules.
 
 ## Guides To Source
@@ -235,16 +233,11 @@ Work that finished plans named and left: features put off, a plan's Later list, 
 
 Not a plan: the upgrade rounds of 2026-10-30 left these behind on purpose. Versions were read from `package.json` on 2026-11-11.
 
-- `ipaddr.js` 2 (now `^1.9.1`): it classes `64:ff9b:1::/48` (local-use NAT64) as `rfc6052`, so `isBlockedAddress` in `server/src/lua/egress.ts` follows the embedded IPv4 address instead of blocking the prefix; `luaRuntime.test.ts` fails on the bump. It needs a match on that prefix before the embedded-IPv4 branch, which is a change to a security filter.
 - `pdfjs-dist` 6 (now `^4.10.38`): `RenderParameters` requires `canvas`, and the worker computes every document's fingerprint with `Uint8Array.prototype.toHex`, which `core-js/actual` covers on the main thread only, so PDF import would need Chrome 140, Firefox 133, or Safari 18.2. A Node smoke test of 6 imports `pdfjs-dist/legacy/build/pdf.mjs`.
 - `three` (now `^0.154.0`): r172 removed `examples/jsm/loaders/MMDLoader` and `MMDAnimationHelper`, which `src/lib/UI/3DLoader.svelte` and `src/ts/3d/threeload.ts` use, so 0.171 is the last version a plain bump reaches.
 - `typescript` 7 (now `^5.9.3`): `svelte-check` 4.7 refused it and asked for `typescript@~6` plus `@typescript/native@npm:typescript@7` and `--tsgo`; the server's `tsc` alone passed on 7.
 - `@types/node` stays on the major that `engines`, the Dockerfile, and CI run.
-- Not looked at: `@smithy/*` 3 to 5; `deepmerge` (through `vite-plugin-svelte`), which had no fixed release; `@types/libsodium-wrappers-sumo`, a deprecated stub nothing imports.
-
-## Retire /multisend and Group Chats
-
-- Delete dormant group branches while preserving stored group data and the active archive checks. Before the plan, at `549dd2374`, production code had about 138 direct `type === / !== "group"` checks in 58 files (`src` 74, `server` 45, `shared` 19), plus the runner's speaker selection and the `groupTemplate` and `groupOtherBotRole` settings. Roughly fifty test files exercised groups.
+- Not looked at: `@smithy/*` 3 to 5; `deepmerge` (through `vite-plugin-svelte`), which had no fixed release.
 
 ## Memory Thread Reminders
 
