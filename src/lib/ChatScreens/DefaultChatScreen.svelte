@@ -24,9 +24,14 @@
         XIcon,
         BrainIcon,
         ArrowDown,
+        ArrowUp,
+        ArrowUpToLine,
+        ArrowDownToLine,
+        Hash,
     } from "@lucide/svelte";
     import {
         PlaygroundStore,
+        DynamicGUI as MobileGUI,
         createSimpleCharacter,
         hypaV3ModalOpen,
         memoPanelOpen,
@@ -48,6 +53,7 @@
         nextGreetingIndex,
         previousGreetingIndex,
     } from "../../../shared/greetings.ts";
+    import { resolveSendKeyMode } from "../../../shared/database.ts";
     import { GENERATION_STAGES } from "../../../shared/jobs.ts";
     import { chatMemoryAlgorithm } from "../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
@@ -95,9 +101,18 @@
     import { foreignGeneration } from "src/ts/process/generationProgress.svelte";
     import { abortGenerationJob, generationClientId } from "src/ts/network/generationJobs";
     import { sleep } from "../../ts/util";
+    import { isMobile as isPlatformMobile } from "../../ts/platform";
     import { language } from "../../lang";
     import { isExpTranslator, translate } from "../../ts/translator/translator";
-    import { alertClear, type alertData, alertError, alertNormal, alertWait, showHypaV2Alert } from "../../ts/alert";
+    import {
+        alertInput,
+        alertClear,
+        type alertData,
+        alertError,
+        alertNormal,
+        alertWait,
+        showHypaV2Alert,
+    } from "../../ts/alert";
     import sendSound from "../../etc/send.mp3";
     import CreatorQuote from "./CreatorQuote.svelte";
     import { stopTTS } from "src/ts/process/tts";
@@ -150,7 +165,8 @@
         messageJumpStopped,
         pendingMessageJump,
     } from "src/ts/messageSearch.svelte";
-    import { runMessageJump } from "./messageJump";
+    import { runMessageJump, type MessageJumpTarget } from "./messageJump";
+    import { clampTurnNumber, computeStepTarget, findVisibleMessageIndex } from "./chatNav";
     import { prepareScreenshotCapture } from "./screenshotCapture";
     import { composeScreenshot, measureScreenshotRow, planScreenshotPages, untilAborted } from "./screenshotExport";
     import {
@@ -178,6 +194,18 @@
      * the class too.
      */
 
+    const isMobileDevice = () =>
+        isPlatformMobile ||
+        (typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: coarse)")?.matches));
+    let navAnchor: {
+        chatKey: string;
+        owner: ReturnType<typeof chatOwnerToken>;
+        startIndex: number;
+        loadedCount: number;
+        localIndex: number;
+        scrollTop: number;
+        visibleIndex: number | null;
+    } | null = null;
     const subModel = $derived(getModelInfoForMode("submodel").id);
     /**
      * Which memory view the menu row opens. Structured memory and HypaV3 always get the row; HypaV2's alert
@@ -312,6 +340,7 @@
         return ref !== null && chatBinding(ref)?.ok === false;
     });
     let messages = $derived(currentChat?.message ?? []);
+    const totalMessages = $derived(chatWindow(currentChatRef())?.totalMessages ?? messages.length);
     // The open chat's identity: only a switch to another chat resets `loadPages`.
     let chatKey = $derived.by(() => {
         const ref = currentChatRef();
@@ -427,13 +456,7 @@
 
     async function scrollToBottom() {
         const ref = currentChatRef();
-        const owner = chatKey;
-        if (ref && chatWindow(ref)?.hasNewer) await loadChatWindow(ref);
-        if (owner !== chatKey) return;
-        windowEnd = null;
-        loadPages = getInitialChatLoadPages(settings.ui);
-        await tick();
-        chatsInstance?.scrollToLatestMessage();
+        if (ref) await scrollToChatTarget(ref, { bottom: true });
     }
     // A notification's chat, open already or not: its newest message from the start, wherever the
     // reader left it. A chat that opens anew is aligned by its opening too.
@@ -584,22 +607,39 @@
      * finds messages by id and the greeting at -1. While it runs, trimming is suspended and the scroll anchor is released.
      */
     async function scrollToMessageId(jump: MessageJump) {
-        const { token, ref, messageId } = jump;
+        await scrollToChatTarget(jump.ref, jump.messageId, jump.token);
+    }
+
+    async function scrollToChatTarget(
+        ref: ChatRef,
+        target: MessageJumpTarget | { absoluteIndex: number } | { bottom: true },
+        token?: number,
+    ) {
         stopOwnedJump();
         const chats = chatsInstance;
         const scroller = chatScroller;
         if (!chats || !scroller) {
-            cancelMessageJump(token);
+            if (token !== undefined) cancelMessageJump(token);
             return;
         }
+        let stop!: () => void;
+        const stopped = new Promise<void>((resolve) => {
+            stop = resolve;
+        });
+        if (token !== undefined) void messageJumpStopped(token).then(stop);
+        const chatOwner = chatOwnerToken(ref.chaId);
         const owner = {
-            stop: () => cancelMessageJump(token),
+            stop: () => {
+                stop();
+                if (token !== undefined) cancelMessageJump(token);
+            },
             isCurrent: () => {
                 const now = untrack(() => currentChatRef());
                 return (
                     !destroyed &&
                     ownedJump === owner &&
-                    isMessageJumpCurrent(token) &&
+                    (token === undefined || isMessageJumpCurrent(token)) &&
+                    chatOwnerToken(ref.chaId) === chatOwner &&
                     now?.chaId === ref.chaId &&
                     now.chatId === ref.chatId &&
                     untrack(() => chatShown && chatsInstance === chats && chatScroller === scroller) &&
@@ -609,9 +649,54 @@
         };
         ownedJump = owner;
         scrollingToMessage += 1;
-        const stopped = messageJumpStopped(token);
         const isCurrent = owner.isCurrent;
+        const pageSize = Math.min(200, getInitialChatLoadPages(settings.ui));
+        const settle = async (wait: Promise<unknown>) => {
+            const finished = await Promise.race([wait.then(() => true), stopped.then(() => false)]);
+            return finished && isCurrent();
+        };
         try {
+            if (!isCurrent()) return;
+            if (typeof target !== "string" && "bottom" in target) {
+                navAnchor = null;
+                if (chatWindow(ref)?.hasNewer && !(await settle(loadChatWindow(ref, {}, false, isCurrent)))) return;
+                if (chatWindow(ref)?.hasNewer) return;
+                chatFoldedState.data = null;
+                windowEnd = null;
+                loadPages = getInitialChatLoadPages(settings.ui);
+                if (!(await settle(tick())) || !(await settle(chats.whenRendered()))) return;
+                chats.scrollToLatestMessage();
+                return;
+            }
+            let messageId: MessageJumpTarget;
+            if (typeof target !== "string" && "absoluteIndex" in target) {
+                const absoluteIndex = target.absoluteIndex;
+                const start = chatWindow(ref)?.startIndex ?? 0;
+                const count = selectedChat()?.message.length ?? 0;
+                if (absoluteIndex < start || absoluteIndex >= start + count) {
+                    const limit = pageSize;
+                    if (
+                        !(await settle(
+                            loadChatWindow(
+                                ref,
+                                {
+                                    startIndex: Math.max(0, absoluteIndex - Math.floor(limit / 2)),
+                                    limit,
+                                },
+                                false,
+                                isCurrent,
+                            ),
+                        ))
+                    )
+                        return;
+                }
+                const index = absoluteIndex - (chatWindow(ref)?.startIndex ?? 0);
+                const id = selectedChat()?.message[index]?.chatId;
+                if (!id) return;
+                messageId = id;
+            } else {
+                messageId = target;
+            }
             const outcome = await runMessageJump(messageId, {
                 isCurrent,
                 stopped,
@@ -632,8 +717,8 @@
                         await loadChatWindow(
                             ref,
                             typeof target === "string"
-                                ? { messageId: target, limit: getInitialChatLoadPages(settings.ui) }
-                                : { startIndex: 0, limit: getInitialChatLoadPages(settings.ui) },
+                                ? { messageId: target, limit: pageSize }
+                                : { startIndex: 0, limit: pageSize },
                             false,
                             isCurrent,
                         );
@@ -668,16 +753,35 @@
                     }, 2000);
                 },
             });
-            if (outcome === "stopped" || !isCurrent()) {
-                cancelMessageJump(token);
-            } else {
-                completeMessageJump(token);
-                if (outcome === "gone") {
-                    alertNormal(language.messageSearch.messageGone);
+            if (outcome === "gone" && isCurrent()) alertNormal(language.messageSearch.messageGone);
+            if (outcome === "done" && isCurrent()) {
+                const greeting = typeof messageId !== "string";
+                const reachedLocalIndex = greeting
+                    ? -1
+                    : (untrack(() => selectedChat()?.message.findIndex((row) => row.chatId === messageId)) ?? -1);
+                if (greeting || reachedLocalIndex !== -1) {
+                    navAnchor = {
+                        chatKey: chatKeyOf(ref),
+                        owner: chatOwner,
+                        startIndex: untrack(() => chatWindow(ref)?.startIndex ?? 0),
+                        loadedCount: untrack(() => selectedChat()?.message.length ?? 0),
+                        localIndex: reachedLocalIndex,
+                        scrollTop: scroller.scrollTop,
+                        visibleIndex: findVisibleMessageIndex(scroller),
+                    };
+                } else {
+                    navAnchor = null;
                 }
+            } else {
+                navAnchor = null;
+            }
+            if (token !== undefined) {
+                if (outcome === "stopped" || !isCurrent()) cancelMessageJump(token);
+                else completeMessageJump(token);
             }
         } catch (error) {
-            cancelMessageJump(token);
+            navAnchor = null;
+            if (token !== undefined) cancelMessageJump(token);
             console.error("The jump to the message failed", error);
         } finally {
             owner.stop();
@@ -686,6 +790,61 @@
             }
             scrollingToMessage -= 1;
         }
+    }
+
+    function stepMessage(direction: "prev" | "next") {
+        const ref = currentChatRef();
+        if (!ref || !chatScroller) return;
+        const startIndex = chatWindow(ref)?.startIndex ?? 0;
+        const visibleIndex = findVisibleMessageIndex(chatScroller);
+        const currentIndex =
+            navAnchor &&
+            navAnchor.chatKey === chatKeyOf(ref) &&
+            navAnchor.owner === chatOwnerToken(ref.chaId) &&
+            navAnchor.startIndex === startIndex &&
+            navAnchor.loadedCount === messages.length &&
+            Math.abs(chatScroller.scrollTop - navAnchor.scrollTop) < 2 &&
+            visibleIndex === navAnchor.visibleIndex
+                ? navAnchor.localIndex
+                : ((navAnchor = null), visibleIndex);
+        const target = computeStepTarget(currentIndex, direction, {
+            startIndex,
+            loadedCount: messages.length,
+            totalMessages,
+            hasGreeting: currentCharacter !== undefined,
+        });
+        if (!target) return;
+        return scrollToChatTarget(
+            ref,
+            target.kind === "greeting"
+                ? { greeting: true }
+                : {
+                      absoluteIndex: target.kind === "local" ? startIndex + target.localIndex : target.absoluteIndex,
+                  },
+        );
+    }
+
+    function jumpToTop() {
+        const ref = currentChatRef();
+        if (ref) return scrollToChatTarget(ref, { greeting: true });
+    }
+
+    async function jumpToTurn() {
+        const ref = currentChatRef();
+        if (!ref || totalMessages < 1) return;
+        const owner = chatOwnerToken(ref.chaId);
+        const display = displayGeneration;
+        const raw = await alertInput(language.chatNav.prompt.replace("{total}", String(totalMessages)));
+        if (!raw || destroyed || !chatShown || display !== displayGeneration || chatOwnerToken(ref.chaId) !== owner)
+            return;
+        const now = currentChatRef();
+        if (now?.chaId !== ref.chaId || now.chatId !== ref.chatId) return;
+        const turn = clampTurnNumber(raw, totalMessages);
+        if (turn === null) {
+            alertNormal(language.chatNav.invalid.replace("{total}", String(totalMessages)));
+            return;
+        }
+        await scrollToChatTarget(ref, { absoluteIndex: turn - 1 });
     }
 
     async function send() {
@@ -1768,6 +1927,50 @@
         openMenu = false;
     }}
 >
+    {#if chatShown && currentChat && !screenshotSelecting}
+        <nav
+            data-chat-nav
+            aria-label={language.chatNav.label}
+            class="absolute right-3 top-3 z-30 flex items-center gap-0.5 rounded-full border border-darkborderc bg-bgcolor/95 p-1 text-textcolor shadow-md"
+        >
+            <button
+                type="button"
+                class="rounded-full p-2 hover:bg-darkbutton"
+                aria-label={language.chatNav.top}
+                title={language.chatNav.top}
+                onclick={jumpToTop}><ArrowUpToLine size={18} /></button
+            >
+            <button
+                type="button"
+                class="rounded-full p-2 hover:bg-darkbutton"
+                aria-label={language.chatNav.prev}
+                title={language.chatNav.prev}
+                onclick={() => stepMessage("prev")}><ArrowUp size={18} /></button
+            >
+            <button
+                type="button"
+                class="rounded-full p-2 enabled:hover:bg-darkbutton disabled:opacity-50"
+                aria-label={language.chatNav.turn}
+                title={language.chatNav.turn}
+                disabled={totalMessages === 0}
+                onclick={jumpToTurn}><Hash size={18} /></button
+            >
+            <button
+                type="button"
+                class="rounded-full p-2 hover:bg-darkbutton"
+                aria-label={language.chatNav.next}
+                title={language.chatNav.next}
+                onclick={() => stepMessage("next")}><ArrowDown size={18} /></button
+            >
+            <button
+                type="button"
+                class="rounded-full p-2 hover:bg-darkbutton"
+                aria-label={language.chatNav.bottom}
+                title={language.chatNav.bottom}
+                onclick={scrollToBottom}><ArrowDownToLine size={18} /></button
+            >
+        </nav>
+    {/if}
     {#if chatShown && (showNewMessageButton || windowEnd !== null || chatWindow(currentChatRef())?.hasNewer)}
         {#if settings.ui.newMessageButtonStyle === "bottom-center" || !settings.ui.newMessageButtonStyle}
             <button
@@ -1909,6 +2112,9 @@
                 const scrolled = e.target.scrollHeight - e.target.clientHeight + e.target.scrollTop;
                 if (scrolled < 100 && !rowsHeld && !paging && !isScrollingToMessage) void pageHistory("older");
                 const chatTarget = e.target as HTMLElement;
+                if (!isScrollingToMessage && navAnchor && Math.abs(chatTarget.scrollTop - navAnchor.scrollTop) >= 2) {
+                    navAnchor = null;
+                }
                 if (windowEnd !== null && chatTarget.scrollTop > -100 && !paging && !isScrollingToMessage)
                     void pageHistory("newer");
                 if (!showNewMessageButton) return;
@@ -2018,7 +2224,12 @@
                         oncompositionstart={() => inputTranslation.compositionStart("main")}
                         oncompositionend={() => inputTranslation.compositionEnd("main")}
                         onkeydown={(e) =>
-                            handleMainComposerKeydown(e, { sendWithEnter: settings.ui.sendWithEnter, send, reroll })}
+                            handleMainComposerKeydown(e, {
+                                sendWithEnter: settings.ui.sendWithEnter,
+                                sendKeyMode: resolveSendKeyMode(settings.ui, isMobileDevice()),
+                                send,
+                                reroll,
+                            })}
                         onpaste={(e) => {
                             const ref = currentChatRef();
                             if (!ref || bindingIncomplete) return;
@@ -2409,6 +2620,7 @@
                             onkeydown={(event) =>
                                 handleTranslationComposerKeydown(event, {
                                     sendWithEnter: settings.ui.sendWithEnter,
+                                    sendKeyMode: resolveSendKeyMode(settings.ui, isMobileDevice()),
                                     send: () => {
                                         if (!draftSendDisabled) void sendDraftMessage();
                                     },
@@ -2442,6 +2654,7 @@
                         onkeydown={(e) =>
                             handleTranslationComposerKeydown(e, {
                                 sendWithEnter: settings.ui.sendWithEnter,
+                                sendKeyMode: resolveSendKeyMode(settings.ui, isMobileDevice()),
                                 send,
                                 reroll,
                             })}
@@ -2601,6 +2814,16 @@
                         rerollBusy={screenBusy}
                         largePortrait={currentCharacter.largePortrait}
                         firstMessage={true}
+                        firstMessageDisabled={currentChat?.firstMessageDisabled === true}
+                        {screenBusy}
+                        onToggleFirstMessageDisabled={() => {
+                            const ref = greetingChatRef;
+                            const cha = characterList().find((entry) => entry.chaId === ref?.chaId);
+                            const chat = ref ? findChat(ref) : undefined;
+                            if (!screenBusy && ref && chat && cha && cha.type !== "group" && !isScreenBusy(ref)) {
+                                setChatMeta(ref, { firstMessageDisabled: !chat.firstMessageDisabled });
+                            }
+                        }}
                         onReroll={() => {
                             const ref = greetingChatRef;
                             const cha = characterList().find((entry) => entry.chaId === ref?.chaId);

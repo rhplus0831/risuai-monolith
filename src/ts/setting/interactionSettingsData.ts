@@ -7,10 +7,18 @@
  * `adv.` items), keeping their ids.
  */
 
+import { language } from "src/lang";
 import type { SettingItem, SettingSection } from "./types";
 import { itemsById } from "./sections";
 import { DEFAULT_NEW_CHAT_BINDING } from "../../../shared/chatBinding.ts";
-import { CONTEXT_METER_FIXED_WARN } from "../../../shared/database.ts";
+import { CONTEXT_METER_FIXED_WARN, resolveSendKeyMode, SEND_KEY_MODES } from "../../../shared/database.ts";
+
+const sendKeyOptions = SEND_KEY_MODES.map((value) => ({
+    value,
+    get label() {
+        return language.sendKey[value];
+    },
+}));
 
 export const interactionSettingsItems: SettingItem[] = [
     {
@@ -21,10 +29,29 @@ export const interactionSettingsItems: SettingItem[] = [
     },
     {
         id: "acc.sendWithEnter",
-        type: "check",
-        labelKey: "sendWithEnter",
-        bindKey: "sendWithEnter",
-        keywords: ["send", "enter", "keyboard", "submit"],
+        type: "select",
+        labelKey: "sendKey.desktop",
+        bindKey: "sendKeyDesktop",
+        getValue: (ctx) => resolveSendKeyMode(ctx.settings.ui, false),
+        setValue: (value, ctx) => {
+            if (!SEND_KEY_MODES.includes(value)) return;
+            ctx.settings.ui.sendKeyDesktop = value;
+            ctx.settings.ui.sendWithEnter = value === "enter";
+        },
+        options: { selectOptions: sendKeyOptions },
+        keywords: ["send", "enter", "keyboard", "submit", "desktop"],
+    },
+    {
+        id: "interaction.sendKeyMobile",
+        type: "select",
+        labelKey: "sendKey.mobile",
+        bindKey: "sendKeyMobile",
+        getValue: (ctx) => resolveSendKeyMode(ctx.settings.ui, true),
+        setValue: (value, ctx) => {
+            if (SEND_KEY_MODES.includes(value)) ctx.settings.ui.sendKeyMobile = value;
+        },
+        options: { selectOptions: sendKeyOptions },
+        keywords: ["send", "enter", "keyboard", "submit", "mobile", "touch"],
     },
     {
         id: "interaction.loreBudgetStop",
@@ -223,6 +250,7 @@ export const interactionSettingsSections: SettingSection[] = [
         labelKey: "settingsSectionInput",
         items: itemsById(interactionSettingsItems, [
             "acc.sendWithEnter",
+            "interaction.sendKeyMobile",
             "interaction.loreBudgetStop",
             "interaction.generationProgressWindow",
         ]),

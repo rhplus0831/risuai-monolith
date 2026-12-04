@@ -14,6 +14,14 @@
     }
     const LORE_FILTER = Symbol("loreFilter");
 
+    export interface LoreSelection {
+        active: () => boolean;
+        has: (book: loreBook) => boolean;
+        toggle: (book: loreBook, checked: boolean) => void;
+        visibleLists: Set<() => loreBook[]>;
+    }
+    export const LORE_SELECTION = Symbol("loreSelection");
+
     /**
      * The entries a query shows: an entry on its `comment`, `key` and `secondkey` (a
      * chat's `child` link also on the entry it links, whose name it shows), a folder on its name.
@@ -63,14 +71,25 @@
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import LoreBookData from "./LoreBookData.svelte";
     import Sortable from "sortablejs/modular/sortable.core.esm.js";
-    import { DetachedWrapperError, replaceRecordList } from "src/ts/storage/records.svelte";
+    import { DetachedWrapperError, recordValueIdentity, replaceRecordList } from "src/ts/storage/records.svelte";
     import { getContext, onDestroy, onMount, setContext, tick, untrack } from "svelte";
     import { sleep, sortableOptions } from "src/ts/util";
     import { v4 } from "uuid";
-    import { alertError } from "src/ts/alert";
+    import { alertConfirm, alertError } from "src/ts/alert";
+    import { loreWriteFenced } from "src/ts/storage/chatFieldDraft.svelte";
+    import {
+        chatOwnerToken,
+        currentChatRef,
+        ensureChatLoaded,
+        pinChat,
+        selectedChat,
+        setChatMeta,
+    } from "src/ts/storage/chatStore.svelte";
     import { useLocalLoreDraft } from "src/ts/storage/localLoreDraft.svelte";
     import { language } from "src/lang";
     import { prepareQuery } from "src/ts/util/koreanSearch";
+    import Button from "src/lib/UI/GUI/Button.svelte";
+    import SelectInput from "src/lib/UI/GUI/SelectInput.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
 
     /**
@@ -93,6 +112,9 @@
      * mounted across query changes. Every SortableJS instance is disabled while the query is non-empty, and a drop
      * that ends while filtering writes nothing.
      *
+     * The outermost list owns bulk selection by entry identity. Its expanded folder lists contribute visible entries,
+     * and drag stays disabled while selection mode is active.
+     *
      * `locked` (a chat's lore while a send or job runs in the chat, passed down to folder lists) disables drag the same
      * way, and its rows disable their write controls.
      */
@@ -106,6 +128,7 @@
         lorePlus?: boolean;
         externalLoreBooks?: loreBook[];
         showFolder?: string;
+        ancestorHidden?: boolean;
         onMemberOpen?: () => void;
         /** The list is read-only: no drag, and every row's write controls are disabled. */
         locked?: boolean;
@@ -116,12 +139,13 @@
         lorePlus = false,
         externalLoreBooks = null,
         showFolder = "",
+        ancestorHidden = false,
         onMemberOpen,
         locked = false,
     }: Props = $props();
     let stb: Sortable = null;
     let destroyed = false;
-    // The `disabled` option `stb` has now (set while the filter is non-empty or the list is locked).
+    // The `disabled` option `stb` has now.
     let stbDisabled = false;
     let ele: HTMLDivElement = $state();
     let sorted = $state(0);
@@ -204,8 +228,28 @@
               },
     );
     const filtering = () => (parentFilter ? parentFilter.query : preparedQuery) !== null;
-    /** No drag reorders a filtered view or a locked list. */
-    const dragOff = () => filtering() || locked;
+    let selectionSession = $state.raw<{ owner: string } | null>(null);
+    let selectedRefs = $state(new Map<loreBook, symbol>());
+    let moveDestination = $state("");
+    let deletingSelection = $state(false);
+    const isSelected = (book: loreBook) => selectedRefs.get(book) === recordValueIdentity(book);
+    const parentSelection = getContext<LoreSelection | undefined>(LORE_SELECTION);
+    const selection =
+        parentSelection ??
+        setContext<LoreSelection>(LORE_SELECTION, {
+            active: () => selectionSession?.owner === filterOwner && !locked,
+            has: isSelected,
+            toggle: (book, checked) => {
+                if (!selecting() || !listHolding(book) || book.mode === "folder") return;
+                const next = new Map(selectedRefs);
+                if (checked) next.set(book, recordValueIdentity(book));
+                else next.delete(book);
+                selectedRefs = next;
+            },
+            visibleLists: new Set(),
+        });
+    const selecting = () => selection.active();
+    const dragOff = () => filtering() || selecting() || locked;
     const matches = $derived(parentFilter ? parentFilter.matches : rootMatches);
     /** Whether the filter hides `book` (a row the shown list holds). */
     const filteredOut = (book: loreBook) => !!matches && !matches.has(book);
@@ -313,7 +357,7 @@
 
     const createStb = () => {
         if (stb || destroyed || !ele || openedDetails > 0) return;
-        // Every instance starts disabled while filtering or locked.
+        // Every instance starts with the current drag state.
         const disabled = untrack(dragOff);
         stbDisabled = disabled;
         stb = Sortable.create(ele, {
@@ -340,7 +384,7 @@
                     return;
                 }
 
-                // Cancel movement; a drag that ends after the filter started or the list locked writes nothing either
+                // Cancel movement when a drop leaves the row in place or drag was disabled during the gesture.
                 if ((evt.oldIndex === evt.newIndex && evt.from === evt.to) || untrack(dragOff)) {
                     // The re-render below rebuilds this list only: take the row back from another one.
                     if (evt.item.parentNode !== evt.from) {
@@ -481,15 +525,7 @@
                       'Final Sorted Array:\n' + JSON.stringify(newArray, null, 2));*/
 
                 // 4-4. Apply final changed array to appropriate data store
-                if (externalLoreBooks) {
-                    // Arrays passed as props must be modified internally to reflect in parent
-                    // One write when it is a record's list (a module's lorebook).
-                    replaceRecordList(externalLoreBooks, newArray);
-                } else if (submenu === 1) {
-                    localLore.value = newArray;
-                } else {
-                    currentCharacter.globalLore = newArray;
-                }
+                commitList(newArray);
 
                 // ===== Stage 5: Force UI synchronization and SortableJS reinitialization =====
                 // Remove existing SortableJS instance (prevent DOM inconsistency due to data change)
@@ -499,9 +535,19 @@
     };
 
     onMount(createStb);
+    onMount(() => {
+        // A folder list is mounted only while its folder is expanded, including filter-forced expansion.
+        const visibleEntries = () =>
+            ancestorHidden
+                ? []
+                : readBooks().filter(
+                      (book) => book.mode !== "folder" && (book.folder || "") === showFolder && !filteredOut(book),
+                  );
+        selection.visibleLists.add(visibleEntries);
+        return () => selection.visibleLists.delete(visibleEntries);
+    });
 
-    // Turn drag off while filtering or locked and back on after both clear (an instance created
-    // meanwhile already has the current state).
+    // Keep the existing instance in sync when drag is disabled or enabled.
     $effect(() => {
         const disabled = dragOff();
         untrack(() => {
@@ -521,6 +567,163 @@
         if (submenu === 1) return localLore.value;
         return selectedCharacter()?.globalLore;
     };
+    function readBooks(): loreBook[] {
+        try {
+            return [...(shownList() ?? [])];
+        } catch (error) {
+            if (error instanceof DetachedWrapperError) return [];
+            throw error;
+        }
+    }
+
+    function commitList(books: loreBook[]) {
+        if (externalLoreBooks) {
+            // Update the passed list in place, with one record write when it belongs to a module.
+            replaceRecordList(externalLoreBooks, books);
+        } else if (submenu === 1) {
+            localLore.value = books;
+        } else {
+            currentCharacter.globalLore = books;
+        }
+    }
+
+    function clearSelection() {
+        selectedRefs = new Map();
+    }
+
+    function exitSelection() {
+        selectionSession = null;
+        moveDestination = "";
+        clearSelection();
+    }
+
+    function toggleSelection() {
+        if (locked) return;
+        if (selecting()) exitSelection();
+        else selectionSession = { owner: filterOwner };
+    }
+
+    $effect.pre(() => {
+        if (isRootList && selectionSession && !selecting()) untrack(exitSelection);
+    });
+
+    const moveFolders = $derived(
+        isRootList && selecting() ? readBooks().filter((book) => book.mode === "folder" && book.key) : [],
+    );
+    const canMove = $derived(moveDestination === "" || moveFolders.some((folder) => folder.key === moveDestination));
+
+    function editableBooks(session = selectionSession): loreBook[] | null {
+        if (destroyed || !selecting() || session !== selectionSession) return null;
+        if (!externalLoreBooks && submenu === 1) {
+            const ref = currentChatRef();
+            if (!ref || localLore.key !== `${ref.chaId}\u0000${ref.chatId}` || loreWriteFenced(ref)) return null;
+        }
+        return readBooks();
+    }
+
+    function selectVisible() {
+        if (!selecting()) return;
+        const next = new Map(selectedRefs);
+        for (const getVisible of selection.visibleLists) {
+            for (const book of getVisible()) next.set(book, recordValueIdentity(book));
+        }
+        selectedRefs = next;
+    }
+
+    function updateSelected(update: (book: loreBook) => loreBook) {
+        const books = editableBooks();
+        if (!books) return;
+
+        const selectedIndices = new Set<number>();
+        const next = books.map((book, index) => {
+            if (!isSelected(book) || book.mode === "folder") return book;
+            selectedIndices.add(index);
+            return update(book);
+        });
+        if (!next.some((book, index) => book !== books[index])) return;
+
+        commitList(next);
+        // Only this write's replacements inherit selection. External replacements are pruned by identity.
+        selectedRefs = new Map(
+            readBooks().flatMap((book, index) =>
+                selectedIndices.has(index) ? [[book, recordValueIdentity(book)]] : [],
+            ),
+        );
+    }
+
+    function setSelectedActive(active: boolean) {
+        updateSelected((book) =>
+            book.mode === "child" || book.alwaysActive === active ? book : { ...book, alwaysActive: active },
+        );
+    }
+
+    function moveSelected() {
+        if (!canMove) return;
+        updateSelected((book) =>
+            (book.folder || "") === moveDestination ? book : { ...book, folder: moveDestination || undefined },
+        );
+    }
+
+    async function deleteSelected() {
+        const session = selectionSession;
+        const books = editableBooks(session);
+        if (!books || deletingSelection) return;
+        const targets = new Map<symbol, loreBook>(
+            books
+                .filter((book) => isSelected(book) && book.mode !== "folder")
+                .map((book) => [recordValueIdentity(book), book]),
+        );
+        if (targets.size === 0) return;
+
+        const chatTarget = !externalLoreBooks && submenu === 0 ? currentChatRef() : null;
+        const chatOwner = chatTarget ? chatOwnerToken(chatTarget.chaId) : null;
+        const linkedTo = (entries: Iterable<loreBook>) => {
+            const ids = new Set([...entries].map((book) => book.id).filter(Boolean));
+            return (entry: Pick<loreBook, "id" | "mode">) => entry.mode === "child" && !!entry.id && ids.has(entry.id);
+        };
+        if (
+            chatTarget &&
+            loreWriteFenced(chatTarget) &&
+            (selectedChat()?.localLore ?? []).some(linkedTo(targets.values()))
+        ) {
+            alertError(language.chatGenerating);
+            return;
+        }
+
+        deletingSelection = true;
+        const releaseChat = chatTarget ? pinChat(chatTarget) : undefined;
+        try {
+            if (!(await alertConfirm(language.loreBulk.deleteConfirm(targets.size)))) return;
+            const confirmed = editableBooks(session);
+            if (!confirmed) return;
+            const needsLinks = confirmed.some((book) => targets.has(recordValueIdentity(book)) && book.id);
+            const chat = chatTarget && needsLinks ? await ensureChatLoaded(chatTarget) : undefined;
+            const live = editableBooks(session);
+            if (!live) return;
+
+            const removed = live.filter((book) => book.mode !== "folder" && targets.has(recordValueIdentity(book)));
+            if (removed.length === 0) return;
+            if (chatTarget && chat && chatOwnerToken(chatTarget.chaId) === chatOwner) {
+                const local = chat.localLore ?? [];
+                const isRemovedChild = linkedTo(removed);
+                if (local.some(isRemovedChild)) {
+                    if (loreWriteFenced(chatTarget)) {
+                        alertError(language.chatGenerating);
+                        return;
+                    }
+                    setChatMeta(chatTarget, { localLore: local.filter((entry) => !isRemovedChild(entry)) });
+                }
+            }
+            const removedRefs = new Set(removed);
+            commitList(live.filter((book) => !removedRefs.has(book)));
+        } catch (error) {
+            alertError(error);
+        } finally {
+            releaseChat?.();
+            deletingSelection = false;
+        }
+    }
+
     const listHolding = (book: loreBook, index = -1): loreBook[] | null => {
         try {
             const list = shownList();
@@ -583,19 +786,20 @@
 
     // Track list membership, never filter visibility: hidden rows keep their open details.
     $effect(() => {
-        let held: Set<loreBook>;
-        try {
-            held = new Set(shownList() ?? []);
-        } catch (error) {
-            if (!(error instanceof DetachedWrapperError)) throw error;
-            held = new Set();
-        }
+        const held = new Set(readBooks());
         untrack(() => {
             const refs = new Set([...openedRefs].filter((book) => held.has(book)));
             const hadDetails = openedDetails > 0;
             openedDetails = [...refs].filter((book) => book.mode !== "folder").length;
             if (refs.size !== openedRefs.size) openedRefs = refs;
             if (hadDetails && openedDetails === 0) createStb();
+            if (isRootList && selectedRefs.size > 0) {
+                const retained = new Map<loreBook, symbol>();
+                for (const [book, identity] of selectedRefs) {
+                    if (held.has(book) && recordValueIdentity(book) === identity) retained.set(book, identity);
+                }
+                if (retained.size !== selectedRefs.size) selectedRefs = retained;
+            }
         });
     });
 
@@ -649,11 +853,70 @@
 {#if isRootList}
     <TextInput
         size="sm"
-        fullwidth
-        className="mb-2"
+        className={locked ? "block h-7 w-full mb-2" : "block h-7 w-[calc(100%-5.5rem)]"}
         placeholder={language.search}
         bind:value={() => query, (next) => (query = next)}
     />
+    {#if !locked}
+        <Button size="sm" styled="outlined" className="block -mt-7 mb-2 ml-auto h-7 w-20" onclick={toggleSelection}>
+            {selecting() ? language.loreBulk.done : language.loreBulk.select}
+        </Button>
+    {/if}
+    {#if selecting()}
+        <div class="mb-2 flex flex-col gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm text-textcolor2" role="status">
+                    {language.loreBulk.selectedCount(selectedRefs.size)}
+                </span>
+                <Button size="sm" styled="outlined" onclick={selectVisible}>{language.loreBulk.selectVisible}</Button>
+                <Button size="sm" styled="outlined" disabled={selectedRefs.size === 0} onclick={clearSelection}
+                    >{language.loreBulk.clear}</Button
+                >
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={selectedRefs.size === 0}
+                    onclick={() => setSelectedActive(true)}>{language.loreBulk.alwaysActiveOn}</Button
+                >
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={selectedRefs.size === 0}
+                    onclick={() => setSelectedActive(false)}>{language.loreBulk.alwaysActiveOff}</Button
+                >
+                <Button
+                    size="sm"
+                    styled="danger"
+                    disabled={selectedRefs.size === 0 || deletingSelection}
+                    onclick={deleteSelected}>{language.loreBulk.deleteSelected}</Button
+                >
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <label class="flex min-w-0 items-center gap-2 text-sm text-textcolor2">
+                    {language.loreBulk.moveToFolder}
+                    <SelectInput
+                        size="sm"
+                        className="min-w-0"
+                        bind:value={moveDestination}
+                        disabled={selectedRefs.size === 0}
+                    >
+                        <option value="">{language.loreBulk.noFolder}</option>
+                        {#each moveFolders as folder (folder)}
+                            <option value={folder.key}>{folder.comment || language.loreBulk.unnamedFolder}</option>
+                        {/each}
+                    </SelectInput>
+                </label>
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={selectedRefs.size === 0 || !canMove}
+                    onclick={moveSelected}>{language.loreBulk.apply}</Button
+                >
+            </div>
+        </div>
+    {/if}
 {/if}
 {#key sorted}
     <div
@@ -681,6 +944,7 @@
                             isOpen={!!listHolding(book, i) && openedRefs.has(book)}
                             forceOpen={filterOpens(book, i)}
                             hidden={filteredOut(book)}
+                            {ancestorHidden}
                             openFolders={openFolders()}
                             isLastInContainer={book === lastVisibleItem}
                             onRemove={() => removeEntry(book)}
@@ -716,6 +980,7 @@
                             isOpen={!!listHolding(book, i) && openedRefs.has(book)}
                             forceOpen={filterOpens(book, i)}
                             hidden={filteredOut(book)}
+                            {ancestorHidden}
                             openFolders={openFolders()}
                             isLastInContainer={book === lastVisibleItem}
                             onRemove={() => removeEntry(book)}
@@ -752,6 +1017,7 @@
                             isOpen={!!listHolding(book, i) && openedRefs.has(book)}
                             forceOpen={filterOpens(book, i)}
                             hidden={filteredOut(book)}
+                            {ancestorHidden}
                             openFolders={openFolders()}
                             isLastInContainer={book === lastVisibleItem}
                             onRemove={() => removeEntry(book)}

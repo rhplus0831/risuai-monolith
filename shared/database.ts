@@ -156,6 +156,16 @@ export interface RisuPersona {
     modules?: string[];
 }
 
+export const SEND_KEY_MODES = ["enter", "ctrlEnter", "shiftEnter", "buttonOnly"] as const;
+export type SendKeyMode = (typeof SEND_KEY_MODES)[number];
+
+export function resolveSendKeyMode(
+    ui: { sendWithEnter?: boolean; sendKeyDesktop?: SendKeyMode; sendKeyMobile?: SendKeyMode },
+    isMobile: boolean,
+): SendKeyMode {
+    return (isMobile ? ui.sendKeyMobile : ui.sendKeyDesktop) ?? (ui.sendWithEnter === false ? "shiftEnter" : "enter");
+}
+
 /**
  * The legacy flat view assembled from settings, content records, and chat state for plugins and
  * server jobs. `shared/sections.ts` defines field ownership and forwarding; tab snapshots built by
@@ -276,6 +286,8 @@ export interface Database {
     };
     globalscript: customscript[];
     sendWithEnter: boolean;
+    sendKeyDesktop?: SendKeyMode;
+    sendKeyMobile?: SendKeyMode;
     fixedChatTextarea: boolean;
     clickToEdit: boolean;
     enableBlockPartialEdit: boolean;
@@ -1481,6 +1493,7 @@ export interface Chat {
     /** 0 or unset pairs by line; 1–10 pairs every N sentences. */
     bilingualSentences?: number;
     fmIndex?: number;
+    firstMessageDisabled?: boolean;
     hypaV3Data?: SerializableHypaV3Data;
     folderId?: string;
     lastDate?: number;

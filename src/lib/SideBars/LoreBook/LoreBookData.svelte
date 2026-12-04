@@ -2,6 +2,7 @@
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { useLocalLoreDraft } from "src/ts/storage/localLoreDraft.svelte";
+    import { getContext } from "svelte";
     import { XIcon, LinkIcon, SunIcon, BookCopyIcon, FolderIcon, FolderOpen, PlusIcon } from "@lucide/svelte";
     import { v4 } from "uuid";
     import { language } from "../../../lang";
@@ -19,7 +20,7 @@
     import TextInput from "../../UI/GUI/TextInput.svelte";
     import { offOverrideIds } from "../../../../shared/lore/overrides.ts";
     import LoreEntryFields from "./LoreEntryFields.svelte";
-    import LoreBookList from "./LoreBookList.svelte";
+    import LoreBookList, { LORE_SELECTION, type LoreSelection } from "./LoreBookList.svelte";
 
     /**
      * One lorebook row (an entry, a folder with its nested list, or a chat's `child` link) and its open body.
@@ -58,6 +59,7 @@
         forceOpen?: boolean;
         /** The list's filter hides this row (it stays mounted, keeping its state). */
         hidden?: boolean;
+        ancestorHidden?: boolean;
         openFolders?: number;
         isLastInContainer?: boolean;
         /** The row belongs to a chat's lore while a send or job runs in it: its write controls are disabled. */
@@ -77,11 +79,13 @@
         isOpen = false,
         forceOpen = false,
         hidden = false,
+        ancestorHidden = false,
         openFolders = 0,
         isLastInContainer = false,
         locked = false,
     }: Props = $props();
 
+    const selection = getContext<LoreSelection | undefined>(LORE_SELECTION);
     let open = $derived(isOpen);
     const shownOpen = $derived(open || forceOpen);
 
@@ -157,6 +161,18 @@
     data-risu-idgroup={idgroup}
 >
     <div class="flex items-center transition-colors w-full p-1">
+        {#if selection?.active() && value.mode !== "folder"}
+            <input
+                type="checkbox"
+                class="mr-2 shrink-0 accent-selected"
+                aria-label={language.loreBulk.selectEntry(
+                    getParentLoreName(value) || value.comment || value.key || language.loreBulk.unnamedEntry,
+                )}
+                checked={selection.has(value)}
+                onclick={(event) => event.stopPropagation()}
+                onchange={(event) => selection.toggle(value, event.currentTarget.checked)}
+            />
+        {/if}
         {#if value.mode !== "child"}
             <button
                 class="endflex valuer border-darkborderc flex items-center"
@@ -308,6 +324,7 @@
                     <LoreBookList
                         {externalLoreBooks}
                         {locked}
+                        ancestorHidden={ancestorHidden || hidden}
                         showFolder={value.key}
                         onMemberOpen={() => {
                             if (open) return;

@@ -9,7 +9,9 @@
     import { templateCheck } from "src/ts/process/templates/templateCheck";
 
     import Alert from "src/lib/UI/GUI/Alert.svelte";
+    import Button from "src/lib/UI/GUI/Button.svelte";
     import Check from "src/lib/UI/GUI/CheckInput.svelte";
+    import SelectInput from "src/lib/UI/GUI/SelectInput.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
     import NumberInput from "src/lib/UI/GUI/NumberInput.svelte";
     import Help from "src/lib/Others/Help.svelte";
@@ -29,11 +31,60 @@
     let draggedPresetId = $state<string>();
     const dragMatchesPreset = $derived(draggedPresetId !== undefined && draggedPresetId === editedPreset.id);
     let openedItemIndices = $state(new Set<number>());
+    let newItemType = $state<PromptItem["type"]>("plain");
+    const itemDefaults = {
+        plain: { type: "plain", text: "", role: "system", type2: "normal" },
+        jailbreak: { type: "jailbreak", text: "", role: "system", type2: "normal" },
+        cot: { type: "cot", text: "", role: "system", type2: "normal" },
+        chat: { type: "chat", rangeStart: -1000, rangeEnd: "end" },
+        persona: { type: "persona", role2: "system" },
+        description: { type: "description", role2: "system" },
+        lorebook: { type: "lorebook", role2: "system" },
+        postEverything: { type: "postEverything", role2: "system" },
+        memory: { type: "memory", role2: "system" },
+        authornote: { type: "authornote", defaultText: "", role2: "system" },
+        chatML: { type: "chatML", text: "" },
+        cache: { type: "cache", name: "", depth: 1, role: "all" },
+    } satisfies { [Type in PromptItem["type"]]: PromptItem & { type: Type } };
+    const itemTypes = Object.keys(itemDefaults) as PromptItem["type"][];
     /** Shown beside the collapsed OOC toggle section's name; stale keys count, as they are still sent. */
     const oocForcedCount = $derived(Object.keys(oocToggleMap(editedPreset.oocToggles)).length);
     /** The selected preset's template for reading: `[]` while it has none (writes go to the preset). */
     function templateItems(): PromptItem[] {
         return editedPreset.promptTemplate ?? [];
+    }
+    const allItemsOpen = $derived(templateItems().every((_, index) => openedItemIndices.has(index)));
+    const anyItemOpen = $derived(templateItems().some((_, index) => openedItemIndices.has(index)));
+    let lastPresetId = editedPreset.id;
+
+    $effect.pre(() => {
+        const presetId = editedPreset.id;
+        const length = templateItems().length;
+        if (presetId !== lastPresetId) {
+            lastPresetId = presetId;
+            if (openedItemIndices.size > 0) openedItemIndices = new Set();
+            return;
+        }
+        for (const index of openedItemIndices) {
+            if (index < 0 || index >= length) {
+                openedItemIndices = new Set([...openedItemIndices].filter((entry) => entry >= 0 && entry < length));
+                break;
+            }
+        }
+    });
+
+    function expandAll() {
+        openedItemIndices = new Set(templateItems().map((_, i) => i));
+    }
+
+    function collapseAll() {
+        openedItemIndices = new Set();
+    }
+
+    function addItem() {
+        const value = [...templateItems(), { ...itemDefaults[newItemType] }];
+        editedPreset.promptTemplate = value;
+        openedItemIndices = new Set([...openedItemIndices, value.length - 1]);
     }
 
     function clearDrag() {
@@ -155,10 +206,10 @@
 
     const handleKeyDown = (e: KeyboardEvent) => {
         if (e.ctrlKey && e.altKey && e.key === "o") {
-            if (openedItemIndices.size === templateItems().length) {
-                openedItemIndices = new Set<number>();
+            if (allItemsOpen) {
+                collapseAll();
             } else {
-                openedItemIndices = new Set(templateItems().map((_, i) => i));
+                expandAll();
             }
         }
     };
@@ -212,7 +263,30 @@
 {/if}
 
 {#if subMenu === 0}
-    <div class="contain w-full max-w-full mt-4 flex flex-col p-3 rounded-md">
+    <div class="mt-4 flex flex-wrap items-center gap-2">
+        <Button size="sm" styled="outlined" disabled={allItemsOpen} onclick={expandAll}
+            >{language.promptEditor.expandAll}</Button
+        >
+        <Button size="sm" styled="outlined" disabled={!anyItemOpen} onclick={collapseAll}
+            >{language.promptEditor.collapseAll}</Button
+        >
+        <label class="flex items-center gap-2 text-sm text-textcolor2">
+            {language.promptEditor.addByType}
+            <SelectInput size="sm" bind:value={newItemType}>
+                {#each itemTypes as type (type)}
+                    <option value={type}>{language.promptEditor.types[type]}</option>
+                {/each}
+            </SelectInput>
+        </label>
+        <button
+            type="button"
+            class="cursor-pointer text-textcolor2 hover:text-textcolor"
+            aria-label={language.promptEditor.add}
+            title={language.promptEditor.add}
+            onclick={addItem}><PlusIcon size={20} /></button
+        >
+    </div>
+    <div class="contain w-full max-w-full mt-2 flex flex-col p-3 rounded-md">
         {#if templateItems().length === 0}
             <div class="text-textcolor2">No Format</div>
         {/if}
@@ -298,20 +372,6 @@
             {/each}
         {/key}
     </div>
-
-    <button
-        class="font-medium cursor-pointer hover:text-green-500"
-        onclick={() => {
-            let value = editedPreset.promptTemplate ?? [];
-            value.push({
-                type: "plain",
-                text: "",
-                role: "system",
-                type2: "normal",
-            });
-            editedPreset.promptTemplate = value;
-        }}><PlusIcon /></button
-    >
 
     <span class="text-textcolor2 text-sm mt-2">{tokens} {language.fixedTokens}</span>
     <span class="text-textcolor2 mb-6 text-sm mt-2">{extokens} {language.exactTokens}</span>

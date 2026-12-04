@@ -220,6 +220,8 @@ export const SECTION_FIELDS = {
         "textScreenRounded",
         "textScreenBorder",
         "sendWithEnter",
+        "sendKeyDesktop",
+        "sendKeyMobile",
         "fixedChatTextarea",
         "clickToEdit",
         "enableBlockPartialEdit",

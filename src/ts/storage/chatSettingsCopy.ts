@@ -43,6 +43,7 @@ export const SETTINGS_COPY_CHAT_FIELDS: Record<keyof ChatMeta, "copy" | "drop" |
     structuredMemoryHighlight: "copy",
     folderId: "copy",
     fmIndex: "copy",
+    firstMessageDisabled: "copy",
     id: "drop",
     name: "drop",
     pinned: "drop",

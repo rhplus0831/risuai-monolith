@@ -13,6 +13,8 @@ import {
     CHAT_TRASH_DAYS,
     COMPLETION_WAIT_MAX_SECONDS,
     CONTEXT_METER_FIXED_WARN,
+    SEND_KEY_MODES,
+    type SendKeyMode,
     normalizeChatHistoryDays,
     normalizeChatHistoryMaxMb,
     normalizeChatHistoryMinutes,
@@ -57,6 +59,8 @@ const spec: SectionSpec<"ui"> = {
     textScreenRounded: ["boolean"],
     textScreenBorder: ["string"],
     sendWithEnter: ["boolean", true],
+    sendKeyDesktop: ["string"],
+    sendKeyMobile: ["string"],
     fixedChatTextarea: ["boolean"],
     clickToEdit: ["boolean"],
     enableBlockPartialEdit: ["boolean", false],
@@ -160,6 +164,9 @@ const spec: SectionSpec<"ui"> = {
 
 export function normalizeUi(input: unknown): SectionResource<"ui"> {
     const record = normalizeSection("ui", spec, input);
+    for (const field of ["sendKeyDesktop", "sendKeyMobile"] as const) {
+        if (!SEND_KEY_MODES.includes(record[field] as SendKeyMode)) delete record[field];
+    }
     record.allowedCssImportHosts = normalizeAllowedCssImportHosts(record.allowedCssImportHosts);
     const creatorIds = new Set<string>();
     record.blockedRealmCreators = (record.blockedRealmCreators as unknown[]).flatMap((creator) => {

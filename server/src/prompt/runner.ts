@@ -1581,7 +1581,11 @@ async function runSpeaker(arg: {
                 if (!stored || stored.type === "group") {
                     return null;
                 }
-                return { messages: chat.message, fmIndex: chat.fmIndex, greeting: greetingText(stored, chat.fmIndex) };
+                return {
+                    messages: chat.message,
+                    fmIndex: chat.fmIndex,
+                    greeting: chat.firstMessageDisabled ? undefined : greetingText(stored, chat.fmIndex),
+                };
             },
             // After a stop the job's later steps select only, whatever would block them now.
             blockingReason: () => (state.memoryGap === "stopped" ? null : jobMemoryBlockingReason(scope)),

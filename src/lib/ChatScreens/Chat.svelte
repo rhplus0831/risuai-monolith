@@ -46,6 +46,8 @@
         BookmarkIcon,
         BotIcon,
         CopyIcon,
+        Eye,
+        EyeOff,
         PowerOff,
         GitBranch,
         HamburgerIcon,
@@ -283,6 +285,9 @@
         onEditing?: () => void;
         character?: simpleCharacterArgument | null;
         firstMessage?: boolean;
+        firstMessageDisabled?: boolean;
+        onToggleFirstMessageDisabled?: () => void;
+        screenBusy?: boolean;
         altGreeting?: boolean;
         currentPage?: number;
         totalPages?: number;
@@ -322,6 +327,9 @@
         onEditing,
         character = null,
         firstMessage = false,
+        firstMessageDisabled = false,
+        onToggleFirstMessageDisabled,
+        screenBusy = false,
         altGreeting = false,
         currentPage = 1,
         totalPages = 1,
@@ -1938,6 +1946,7 @@
         <span
             class="text chat-width chattext prose minw-0"
             data-memo-source={displayedChat && messageId ? messageSelectionSource(displayedChat, messageId) : undefined}
+            class:opacity-50={firstMessage && firstMessageDisabled}
             class:hidden={editTranslationMode}
             class:prose-invert={$ColorSchemeTypeStore !== "light"}
             bind:this={bodyRoot}
@@ -2848,6 +2857,7 @@
 {/if}
 <div
     class="flex max-w-full justify-center risu-chat"
+    class:flex-col={firstMessage && !!onToggleFirstMessageDisabled}
     class:chat-row-pending={pendingReveal}
     data-chat-index={idx}
     data-chat-id={currentChat?.message?.[idx]?.chatId ?? ""}
@@ -2965,6 +2975,31 @@
             </span>
         {/if}
     </div>
+    {#if firstMessage && onToggleFirstMessageDisabled}
+        <div class="flex items-center justify-end gap-2 mx-4 mb-1 text-textcolor2">
+            {#if firstMessageDisabled}
+                <span class="rounded-full bg-darkbutton px-2 py-0.5 text-xs">
+                    {language.chatFirstMessageToggle.disabled}
+                </span>
+            {/if}
+            <button
+                type="button"
+                data-toggle-first-message
+                class="rounded p-1 enabled:hover:bg-darkbutton disabled:opacity-50 disabled:cursor-not-allowed"
+                aria-label={firstMessageDisabled
+                    ? language.chatFirstMessageToggle.enable
+                    : language.chatFirstMessageToggle.disable}
+                title={firstMessageDisabled
+                    ? language.chatFirstMessageToggle.enable
+                    : language.chatFirstMessageToggle.disable}
+                aria-pressed={firstMessageDisabled}
+                disabled={rerollsDisabled || screenBusy}
+                onclick={onToggleFirstMessageDisabled}
+            >
+                {#if firstMessageDisabled}<EyeOff size={18} />{:else}<Eye size={18} />{/if}
+            </button>
+        </div>
+    {/if}
 </div>
 
 {#if disabled}

@@ -1,3 +1,4 @@
+import type { SendKeyMode } from "../../../shared/database.ts";
 import { isImeComposing } from "../ime";
 import { sleep } from "../util";
 
@@ -81,28 +82,38 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
 }
 
 type ComposerKeydownOptions = {
-    sendWithEnter: boolean;
+    sendWithEnter?: boolean;
+    sendKeyMode?: SendKeyMode;
     send: () => unknown;
     reroll: () => unknown;
 };
 
+function sendsOnEnter(event: KeyboardEvent, mode: SendKeyMode): boolean {
+    switch (mode) {
+        case "enter":
+            return !event.shiftKey && !event.altKey;
+        case "ctrlEnter":
+            return (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+        case "shiftEnter":
+            return event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+        case "buttonOnly":
+            return false;
+    }
+}
+
 /**
- * The main composer's keys: Enter sends with `sendWithEnter` (Shift+Enter is a new line), Shift+Enter
- * sends without it, and Ctrl+M rerolls. Skipped while an IME composes (`isImeComposing`), with no
+ * The main composer uses `sendKeyMode`, falling back to Enter with `sendWithEnter` and Shift+Enter
+ * without it. Ctrl+M rerolls. Skipped while an IME composes (`isImeComposing`), with no
  * `preventDefault`, so the IME keeps the key.
  */
 export function handleMainComposerKeydown(event: KeyboardEvent, options: ComposerKeydownOptions) {
     if (isImeComposing(event)) {
         return;
     }
-    if (event.key.toLocaleLowerCase() === "enter") {
-        if (options.sendWithEnter && !event.shiftKey) {
-            options.send();
-            event.preventDefault();
-        } else if (!options.sendWithEnter && event.shiftKey) {
-            options.send();
-            event.preventDefault();
-        }
+    const mode = options.sendKeyMode ?? (options.sendWithEnter === false ? "shiftEnter" : "enter");
+    if (event.key.toLocaleLowerCase() === "enter" && sendsOnEnter(event, mode)) {
+        options.send();
+        event.preventDefault();
     }
     if (event.key.toLocaleLowerCase() === "m" && event.ctrlKey) {
         options.reroll();
@@ -111,14 +122,18 @@ export function handleMainComposerKeydown(event: KeyboardEvent, options: Compose
 }
 
 /**
- * The translation composer's keys: Enter without Shift sends only with `sendWithEnter` (no Shift+Enter
- * send without it), and Ctrl+M rerolls. Skipped while an IME composes, as `handleMainComposerKeydown` is.
+ * The translation composer uses the same explicit modes as the main composer. Without `sendKeyMode`,
+ * Enter without Shift sends only with `sendWithEnter` (no Shift+Enter send without it). Ctrl+M rerolls. Skipped while an IME composes, as `handleMainComposerKeydown` is.
  */
 export function handleTranslationComposerKeydown(event: KeyboardEvent, options: ComposerKeydownOptions) {
     if (isImeComposing(event)) {
         return;
     }
-    if (event.key.toLocaleLowerCase() === "enter" && !event.shiftKey && options.sendWithEnter) {
+    const sends =
+        options.sendKeyMode === undefined
+            ? options.sendWithEnter && !event.shiftKey
+            : sendsOnEnter(event, options.sendKeyMode);
+    if (event.key.toLocaleLowerCase() === "enter" && sends) {
         options.send();
         event.preventDefault();
     }

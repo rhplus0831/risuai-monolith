@@ -1765,7 +1765,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     let greetingSource: { fmIndex: Chat["fmIndex"]; text: string; generation: number | undefined } | null = null;
 
     let structuredGreeting: MemoryGreetingSource | null = null;
-    if (!msReseted) {
+    if (!msReseted && !currentChat.firstMessageDisabled) {
         structuredGreeting = writerGreeting(nowChatroom, currentChat)?.source ?? null;
         const firstMsg = greetingText(nowChatroom, currentChat.fmIndex);
         greetingSource = { fmIndex: currentChat.fmIndex, text: firstMsg ?? "", generation: currentChatGeneration };

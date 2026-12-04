@@ -69,6 +69,9 @@ export function normalizeChatMeta(
     if (typeof meta.fmIndex !== "number") {
         throw new ResourceValidationError("chat.fmIndex must be a number");
     }
+    if (meta.firstMessageDisabled !== undefined && typeof meta.firstMessageDisabled !== "boolean") {
+        throw new ResourceValidationError("chat.firstMessageDisabled must be a boolean");
+    }
     if (meta.toolCalls !== undefined) {
         assertToolCalls(meta.toolCalls);
     }

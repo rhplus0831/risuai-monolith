@@ -418,9 +418,18 @@ export function memoryChatGreeting(
         | { type?: "character" | "group"; firstMessage: string; alternateGreetings?: readonly string[] | null }
         | null
         | undefined,
-    chat: { fmIndex?: number; message: readonly Pick<Message, "disabled">[] } | null | undefined,
+    chat:
+        | { fmIndex?: number; firstMessageDisabled?: boolean; message: readonly Pick<Message, "disabled">[] }
+        | null
+        | undefined,
 ): { fmIndex: number; text: string } | null {
-    if (!owner || owner.type === "group" || !chat || eligibleHistory(chat.message).reset) {
+    if (
+        !owner ||
+        owner.type === "group" ||
+        !chat ||
+        chat.firstMessageDisabled === true ||
+        eligibleHistory(chat.message).reset
+    ) {
         return null;
     }
     const text = greetingText(owner, chat.fmIndex);

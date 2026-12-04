@@ -24,6 +24,7 @@ export const CHECKPOINT_CHAT_FIELDS: Record<keyof ChatMeta, "capture" | "keep" |
     hypaV3Data: "capture",
     lastMemory: "capture",
     fmIndex: "capture",
+    firstMessageDisabled: "capture",
     bookmarks: "capture",
     bookmarkNames: "capture",
     toolCalls: "capture",

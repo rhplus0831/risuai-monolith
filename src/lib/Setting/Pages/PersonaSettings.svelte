@@ -42,6 +42,7 @@
      * in list order and with the add tile last. Membership follows the read rules of `shared/itemFolders.ts`. A drag
      * reorders the shown personas among the list positions they held (`reorderShown`) and never changes a folder; the
      * editor's select files the shown persona. A persona created or imported while a folder is open is filed into it.
+     * Search shows matching personas from every folder and disables reordering until cleared.
      */
 
     let stb: Sortable = null;
@@ -60,6 +61,15 @@
         openFolderId === null ? null : (groups.folders.find((group) => group.folder.id === openFolderId) ?? null),
     );
     const shownPersonas = $derived(openGroup ? openGroup.items : groups.root);
+    let personaSearch = $state("");
+    const preparedPersonaQuery = $derived(prepareQuery(personaSearch));
+    const filteringPersonas = $derived(preparedPersonaQuery !== null);
+    const visiblePersonas = $derived.by(() => {
+        const query = preparedPersonaQuery;
+        return query
+            ? (settings.personas ?? []).filter((persona) => matchesAny([persona.name, persona.note], query))
+            : shownPersonas;
+    });
     const foldersByName = $derived([...personaFolders].sort(compareByName));
     // The select's value: the shown persona's folder id, or "" for no folder.
     const editedFolderId = $derived(
@@ -181,16 +191,19 @@
 
     const createStb = () => {
         destroyStb();
-        if (destroyed || !ele) {
+        if (destroyed || !ele || filteringPersonas) {
             return;
         }
-        stb = Sortable.create(ele, {
+        const grid = ele;
+        const generation = gridGeneration;
+        stb = Sortable.create(grid, {
             ...sortableOptions,
             // A filtered tile (a folder, the back tile, the add tile) keeps its click on every input kind.
             preventOnFilter: false,
             // The selection is by id, so a reorder leaves it on the same persona.
             onEnd: async () => {
-                const ids = Array.from(ele.children)
+                if (destroyed || filteringPersonas || generation !== gridGeneration || ele !== grid) return;
+                const ids = Array.from(grid.children)
                     .map((tile) => tile.getAttribute("data-risu-id"))
                     .filter((id): id is string => id !== null);
                 settings.personas = reorderShown(settings.personas, ids);
@@ -201,13 +214,19 @@
 
     // Replaces the grid's tiles (`{#key sorted}`) and makes Sortable again for them.
     async function rebuildGrid() {
-        destroyStb();
         const generation = ++gridGeneration;
+        destroyStb();
         sorted += 1;
         await sleep(1);
         if (generation === gridGeneration) {
             createStb();
         }
+    }
+
+    function updatePersonaSearch(next: string) {
+        const wasFiltering = filteringPersonas;
+        personaSearch = next;
+        if (filteringPersonas !== wasFiltering) void rebuildGrid();
     }
 
     onMount(createStb);
@@ -221,12 +240,24 @@
 
 <h2 class="text-2xl font-bold mb-2 mt-2">{language.persona}</h2>
 
+<TextInput
+    size="sm"
+    fullwidth
+    className="mb-2"
+    placeholder={language.personaSearch.placeholder}
+    bind:value={() => personaSearch, updatePersonaSearch}
+/>
+
 {#key sorted}
     <div
         class="p-4 rounded-md border-darkborderc border mb-2 flex-wrap flex gap-2 w-full max-w-full min-w-0"
         bind:this={ele}
     >
-        {#if openGroup}
+        {#if filteringPersonas}
+            {#if visiblePersonas.length === 0}
+                <p class="text-sm text-textcolor2" role="status">{language.personaSearch.empty}</p>
+            {/if}
+        {:else if openGroup}
             <button
                 type="button"
                 class="no-sort"
@@ -260,9 +291,13 @@
                 </button>
             {/each}
         {/if}
-        {#each shownPersonas as persona}
+        {#each visiblePersonas as persona}
+            {@const folder = filteringPersonas ? folderOfItem(personaFolders, persona.id) : null}
             <button
                 data-risu-id={persona.id}
+                aria-label={persona.name}
+                title={persona.name}
+                class:self-start={filteringPersonas}
                 onclick={() => {
                     changeUserPersona(persona.id, null);
                 }}
@@ -290,41 +325,51 @@
                         {/snippet}
                     </LazyCharImage>
                 {/if}
+                {#if filteringPersonas}
+                    <span class="block w-20 truncate text-xs text-textcolor">{persona.name}</span>
+                    {#if folder}
+                        <span class="block w-20 truncate text-xs text-textcolor2">
+                            {folderDisplayName(folder.name, language.itemFolders.unnamed)}
+                        </span>
+                    {/if}
+                {/if}
             </button>
         {/each}
-        <div class="no-sort flex justify-center items-center ml-2 mr-2">
-            <BaseRoundedButton
-                onClick={async () => {
-                    // The folder open at the click receives the new persona.
-                    const folderId = openFolderId;
-                    const sel = parseInt(await alertSelect([language.createfromScratch, language.importCharacter]));
-                    if (sel === 0) {
-                        const id = newPersonaId();
-                        settings.personas.push({
-                            id,
-                            name: "New Persona",
-                            icon: "",
-                            personaPrompt: "",
-                            note: "",
-                        });
-                        fileNewPersona(id, folderId);
-                        changeUserPersona(id, null);
-                    } else if (sel === 1) {
-                        fileNewPersona(await importUserPersona(), folderId);
-                    }
-                }}
-                ><svg viewBox="0 0 24 24" width="1.2em" height="1.2em"
-                    ><path
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        d="M12 6v6m0 0v6m0-6h6m-6 0H6"
-                    /></svg
-                >
-            </BaseRoundedButton>
-        </div>
+        {#if !filteringPersonas}
+            <div class="no-sort flex justify-center items-center ml-2 mr-2">
+                <BaseRoundedButton
+                    onClick={async () => {
+                        // The folder open at the click receives the new persona.
+                        const folderId = openFolderId;
+                        const sel = parseInt(await alertSelect([language.createfromScratch, language.importCharacter]));
+                        if (sel === 0) {
+                            const id = newPersonaId();
+                            settings.personas.push({
+                                id,
+                                name: "New Persona",
+                                icon: "",
+                                personaPrompt: "",
+                                note: "",
+                            });
+                            fileNewPersona(id, folderId);
+                            changeUserPersona(id, null);
+                        } else if (sel === 1) {
+                            fileNewPersona(await importUserPersona(), folderId);
+                        }
+                    }}
+                    ><svg viewBox="0 0 24 24" width="1.2em" height="1.2em"
+                        ><path
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            stroke-width="2"
+                            d="M12 6v6m0 0v6m0-6h6m-6 0H6"
+                        /></svg
+                    >
+                </BaseRoundedButton>
+            </div>
+        {/if}
     </div>
 {/key}
 

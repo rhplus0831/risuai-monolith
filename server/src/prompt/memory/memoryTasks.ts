@@ -920,7 +920,11 @@ export function createMemoryTasks(deps: {
         if (!stored || stored.type === "group") {
             return null;
         }
-        return { messages: chat.message, fmIndex: chat.fmIndex, greeting: greetingText(stored, chat.fmIndex) };
+        return {
+            messages: chat.message,
+            fmIndex: chat.fmIndex,
+            greeting: chat.firstMessageDisabled ? undefined : greetingText(stored, chat.fmIndex),
+        };
     };
 
     /** One summary save (synchronous): a `meta` write on the admitted revision, merged onto the stored value. */
