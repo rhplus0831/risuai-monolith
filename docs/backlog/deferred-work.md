@@ -323,8 +323,6 @@ Not planned (the plan's Outside this plan list).
 - Change the `events` and `evidence` retrieval thresholds, or show near-miss candidate score lists.
 - Overlap the query embedding with record misses in `retrieveLanes`. It pays only on sends with record misses, and the shared query promise needs a rejection handler from creation, because an unobserved rejection ends the server (`server/src/main.ts`).
 - Feed display-only Timeline chapters into prompts; promote `pinned` into the `required` lane; split batched patch history per event for rewind; loosen Markdown package line-count validation; expire Page Trash automatically; manual section deletion, page type changes, link editing, and thread merging.
-- Investigate the pre-memory `preparing` stage latency (`+3.1s` in the owner's 50-turn log, outside Structured Memory) and further SQLite page-history projection work (`readMemoryRecords` already uses `promptOnly: true`).
-- Measure the gain of concurrent card counting (slice 4 made it concurrent without a measurement; the local tokenizer worker still counts one at a time).
 
 ## Transform Cache Stability and Compression
 

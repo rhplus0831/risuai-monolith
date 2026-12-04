@@ -16,4 +16,10 @@ when the owner keeps the behavior. When a fix closes part of an entry, rewrite t
 
 ## Contents
 
-No open entries.
+- [chat-transcript](#chat-transcript) (1)
+
+## chat-transcript
+
+Guide: [Chat transcript](../structure/chat-transcript.md#known-hazards).
+
+- A warm `A → B → A` chat switch over 101 cached rows still triggers one ~247 ms median (274.95 ms p95; worst sampled task 274.948 ms) main-thread Long Task on Vite dev even when every row hits `finishedRows` in `src/lib/ChatScreens/ChatBody.svelte` and style/layout is under 1% (2.075 ms total). 100 µs CDP CPU sampling (`ea831437b`, [measurement](../reports/measurements/client/warm-chat-switch-profile-2026-12-04.md)) attributes 44.61% (122.664 ms) to synchronous Svelte component/effect execution (`Chat.svelte` 142.805 ms incl., `ChatBody.svelte` 25.562 ms incl., `@lucide/svelte` icon nodes 45.288 ms incl.) and 9.33% (25.639 ms) to CBS display prepass, while the pre-cache `ParseMarkdown` entry/hashing path accounts for only 23.072 ms (8.39%, `ParseMarkdown` 2.68%). Fixing it requires chunking deferred mounts in `Chats.svelte` (`armDeferredRows`) or slimming per-row component work rather than cache relocation.
