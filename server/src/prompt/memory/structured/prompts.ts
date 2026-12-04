@@ -129,7 +129,7 @@ export type PatchInput = {
     rows: readonly PatchRow[];
     /** The event as admitted, so nothing unverified reaches a page. */
     event: MemoryEventWrite;
-    /** Pending events in storage order, before `event`. */
+    /** Pending events with at least one target in `rows`, in storage order before `event`. */
     earlier?: readonly MemoryEventWrite[];
 };
 

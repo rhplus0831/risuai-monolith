@@ -1,5 +1,6 @@
 import { isValidResourceId } from "../../../../../shared/resources.ts";
 import {
+    CHARACTER_SECTION_SLOTS,
     isStoryDate,
     MEMORY_CONTEXT_MODES,
     storedMemoryGreeting,
@@ -39,6 +40,8 @@ import type { MemoryChanges, MemoryEventWrite } from "../../../data/memoryStore.
  *   of what stayed behind. Sources are not compared with the chat's messages: reconciliation answers for
  *   that.
  * - Fields the types do not name stay, unread, so a newer file loses nothing.
+ * - Character section headings must be distinct keys from `CHARACTER_SECTION_SLOTS`; other page types
+ *   keep free headings. Unknown or duplicate character headings refuse the whole restore.
  * - Two fields of an event stay behind: `createdRevision`, which the store stamps, and `rerecord`, a
  *   request about the source chat that would spend a call nobody asked for, as on a copy. `keptState` stays.
  */
@@ -133,7 +136,7 @@ const isHistoryEntry = shaped<MemoryPageHistoryEntry>({
     at: isNumber,
 });
 
-const isPage = shaped<MemoryPage>({
+const isPageShape = shaped<MemoryPage>({
     id: isText,
     type: oneOf(MEMORY_PAGE_TYPES),
     title: isText,
@@ -150,6 +153,14 @@ const isPage = shaped<MemoryPage>({
     reshaped: optional((value) => value === true),
     namedByUser: optional((value) => value === true),
 });
+
+const isPage: Check = (value) => {
+    if (!isPageShape(value)) return false;
+    const page = value as MemoryPage;
+    if (page.type !== "character") return true;
+    const headings = page.sections.map(({ heading }) => heading);
+    return headings.every(oneOf(CHARACTER_SECTION_SLOTS)) && new Set(headings).size === headings.length;
+};
 
 const isKnowledge = shaped<MemoryKnowledge>({
     pageId: isText,

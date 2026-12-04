@@ -158,8 +158,9 @@ export type LoreSearchScope = {
 
 /**
  * Whether `arg.keys` match the last `searchDepth` of `messages` and, unless `dontSearchWhenRecursive`,
- * `recursivePrompt`. A plain key matches lower-cased text without `{{//...}}` and `{{comment:...}}`, as a
- * whole word under `fullWordMatching`, else as a substring with spaces removed from both sides.
+ * `recursivePrompt`. A plain key matches lower-cased text without `{{//...}}` and `{{comment:...}}`,
+ * including multiline comments, as a whole word under `fullWordMatching`, else as a substring with
+ * spaces removed from both sides.
  *
  * Not `async`: the answer is a promise only when a regex test gives one, so a caller that awaits just
  * that case does not yield on any other search. A `searchDepth` at or over the list's length searches
@@ -268,12 +269,12 @@ export function searchMatch(
             source: m.source,
             prompt: m.prompt
                 .toLocaleLowerCase()
-                .replace(/\{\{\/\/(.+?)\}\}/g, "")
-                .replace(/\{\{comment:(.+?)\}\}/g, ""),
+                .replace(/\{\{\/\/([\s\S]+?)\}\}/g, "")
+                .replace(/\{\{comment:([\s\S]+?)\}\}/g, ""),
             data: m.data
                 .toLocaleLowerCase()
-                .replace(/\{\{\/\/(.+?)\}\}/g, "")
-                .replace(/\{\{comment:(.+?)\}\}/g, ""),
+                .replace(/\{\{\/\/([\s\S]+?)\}\}/g, "")
+                .replace(/\{\{comment:([\s\S]+?)\}\}/g, ""),
         };
     });
 

@@ -203,9 +203,10 @@ snapshot. An edit during the run can leave the prompt stale.
 
 ### Pages and calls
 
-See `assembleAnalysisPrompt` and `parseCustomFrame` for prompts and [fine-tuning](read.md#prompt-fine-tuning),
-`parseAnalysis`/`admitAnalysis` for admission, and `castSlice`/`planPages` for cast and page identity. Planning and
-admission precede target selection. `commitPages` groups page, scene and link changes by id for one write.
+See `assembleAnalysisPrompt`/`parseCustomFrame` for prompts and [fine-tuning](read.md#prompt-fine-tuning),
+`parseAnalysis`/`admitAnalysis` for admission, and `castSlice`/`planPages` for cast and page identity. Both precede
+target selection. `commitPages` groups page, scene and link changes by id. Writer cast and retrieval share
+`pageNamedInTexts`, which strips single-line and multiline CBS comments before matching titles or aliases.
 
 `prompts.ts` lists frames with `keyLineGuidance` and `withOwnerInstructions`. The default-prompts endpoint returns
 frames with slots. Custom frames get these rules through `{{slot::rules}}`. Slot filling follows ChatML and CBS.

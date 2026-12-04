@@ -36,9 +36,9 @@ The window flushes when the count of actionable pending events plus itself reach
 `patchFlushImportant` is on and this event reaches `importantEventGrade` or creates a page, or when their actionable
 targets and its own name more than `pendingPatchPages` distinct pages. A target is actionable when `actionablePatchPage`
 (`patches.ts`) accepts its page: live, not a scene, and with an editable section or room for a legal addition
-(`writablePage`). Events held only on trashed or `allLocked` pages neither count nor force a flush; a flush still takes
-every eligible event, so gone targets settle. With a threshold of 1, every eligible window flushes, including when the
-setting is restored to 1 with work waiting.
+(`writablePage`). Events held only on trashed or `allLocked` pages neither count nor force a flush; settlement still
+considers every eligible event, so gone targets settle. With a threshold of 1, every eligible window flushes, including
+when the setting is restored to 1 with work waiting.
 
 A window without targets leaves pending events alone. Historical windows and dry runs patch only their own targets. Dry
 runs skip compaction. A repeat keeps its event's pending field. See [writer settings](writer.md#state) for the controls.
@@ -55,10 +55,12 @@ only from live non-scene pages and keeps one row per page in first-seen order, j
 and `overBudget` refusals.
 
 `patchSlots` puts the event in `previous`, preserving every key line and its speaker. A batch uses an `events` list in
-storage order, with the window's event last. `patchRulesFor` keeps the applicable rules in `PATCH_RULES` order, plus a
-later-event override for a batch. The source owns the predicates for locked or omitted sections, candidate reasons, page
-types, editable or empty character slots, disputes, corrections, takebacks, size guidance and deltas. Default prompt
-previews use the full rules. [Fine-tuning](read.md#prompt-fine-tuning) uses the same runtime slot values.
+storage order, with the window's event last. Its `earlier` includes only pending events with at least one shown target;
+events held entirely on trashed, locked or over-budget pages, or naming only deleted pages, spend no prompt tokens.
+`patchRulesFor` keeps the applicable rules in `PATCH_RULES` order, plus a later-event override for a batch. The source
+owns the predicates for locked or omitted sections, candidate reasons, page types, editable or empty character slots,
+disputes, corrections, takebacks, size guidance and deltas. Default prompt previews use the full rules.
+[Fine-tuning](read.md#prompt-fine-tuning) uses the same runtime slot values.
 
 A window's custom or batched patch prompt must fit the run record margin before the call. Oversize fails `inputTooLarge`
 and clears `patchInput`. No rows means no patch call. A failed request or unreadable patch answer records `patchFailed`,
@@ -108,12 +110,12 @@ page, only a settled auxiliary `compact` run, and answers the body with the memo
 
 ### Settling a batch
 
-Each closing attempt checks that the participating events still qualify and equal the records used for the patch prompt.
-A mismatch, or a batch window that has become a repeat, refuses `windowChanged`. The closing write settles each
-participant's targets that the call showed or whose page is gone for good (`settlePendingTargets` in `writer.ts`). A
-target `showTargets` refused, or one naming a trashed page, stays in `pendingPatch` for a later flush; a purge settles
-it. The receipt lists the shown-target refusals. A page refused during patch application warns, its shown target still
-settles, and other pages can commit.
+Each closing attempt checks that all events considered for settlement still qualify and equal their initial records,
+including pending events omitted from the prompt. A mismatch, or a batch window that has become a repeat, refuses
+`windowChanged`. The closing write settles each participant's targets that the call showed or whose page is gone for
+good (`settlePendingTargets` in `writer.ts`). A target `showTargets` refused, or one naming a trashed page, stays in
+`pendingPatch` for a later flush; a purge settles it. The receipt lists the shown-target refusals. A page refused during
+patch application warns, its shown target still settles, and other pages can commit.
 
 For patch and compaction changes, `patchEvidence` supplies evidence from the events that named each page. The newest of
 those events in batch order owns the history entry, and their highest grade feeds highlighting. `changeSection` keeps
@@ -123,13 +125,13 @@ from the current event.
 
 ### Flushing without a window
 
-`flushPendingPatches` shares batch eligibility, patch and compaction, and fresh-event checks. It commits a `flush` run
-with the changed pages and settled events. The row includes patch usage, compaction usage if called, a page receipt,
-event and page counts, and up to eight event titles. Its `done.result`, a `StructuredMemoryFlushResult`, lists every
-attempted event. A batch whose targets are all refused, trashed or gone makes no call and commits a run that settles
-only the gone targets. When nothing is shown and nothing settles, checked on the first read and on each closing attempt,
-it writes nothing: the result lists no event and keeps the refusals. With no eligible event the command returns an empty
-result without a run.
+`flushPendingPatches` shares batch eligibility, patch and compaction, and fresh-event checks. Its prompt contains only
+events with shown targets, with the newest of those as the final event. It commits a `flush` run with the changed pages
+and settled events. The row includes patch usage, compaction usage if called, a page receipt, event and page counts, and
+up to eight event titles. Its `done.result`, a `StructuredMemoryFlushResult`, lists every attempted event. A batch whose
+targets are all refused, trashed or gone makes no call and commits a run that settles only the gone targets. When
+nothing is shown and nothing settles, checked on the first read and on each closing attempt, it writes nothing: the
+result lists no event and keeps the refusals. With no eligible event the command returns an empty result without a run.
 
 `runMemoryFlush` uses the live writer lease and records trigger `manual`. A failed patch request or unreadable answer
 keeps the events pending and attempts a log-only append through `appendAuxiliaryRun` in `usage.ts`, which only warns if

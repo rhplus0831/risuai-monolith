@@ -214,7 +214,7 @@ export function namesKey(text: string, key: string): boolean {
 }
 
 /**
- * Whether a title or alias occurs at script-aware boundaries after removing CBS comments from the texts.
+ * Whether a title or alias occurs at script-aware boundaries after removing even multiline CBS comments.
  * Whitespace is collapsed and multi-word names can also appear without spaces.
  */
 export function pageNamedInTexts(
@@ -231,8 +231,8 @@ export function pageNamedInTexts(
     return texts.some((text) => {
         const normalized = text
             .toLocaleLowerCase()
-            .replace(/\{\{\/\/(.+?)\}\}/g, "")
-            .replace(/\{\{comment:(.+?)\}\}/g, "")
+            .replace(/\{\{\/\/([\s\S]+?)\}\}/g, "")
+            .replace(/\{\{comment:([\s\S]+?)\}\}/g, "")
             .replace(/\s+/g, " ")
             .trim();
         return names.some((key) => namesKey(normalized, key));

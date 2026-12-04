@@ -326,9 +326,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 ### Lore matching
 
 `shared/lore/activation.ts` defines matching and flag writes at `searchMatch`, `activateLore`, and `LoreBudget`.
-Activation drops orphaned overrides, while [admission](#invariants) refuses them. Child entries and keep or
-don't-activate decorators use matched-entry identities. Key search reads `eligibleHistory`, so disabled messages and
-those before an `allBefore` cut never match.
+Activation drops orphaned overrides; [admission](#invariants) refuses them. Child entries and keep or don't-activate
+decorators use matched-entry identities. Key search uses `eligibleHistory`, excluding disabled messages and those before
+an `allBefore` cut. Plain keys ignore CBS comments, including multiline `{{//...}}` and `{{comment:...}}` blocks.
 
 Server `preview` and `previewPrompt` jobs keep lore activation flags in a detached bindings-local overlay; repeated
 activations read those flags without writing chat metadata. The tab's `loadLoreBookV3Prompt` uses a fresh overlay per

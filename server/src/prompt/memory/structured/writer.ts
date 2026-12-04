@@ -475,6 +475,11 @@ export function pendingBatch(
     return candidates.filter((_, index) => reconciled[index].status === "active");
 }
 
+/** Only pending events with a shown target belong in the prompt; all pending events still settle. */
+function shownPendingEvents(events: readonly PendingEvent[], seen: ReadonlyMap<string, unknown>): PendingEvent[] {
+    return events.filter((event) => event.pendingPatch.targets.some(({ pageId }) => seen.has(pageId)));
+}
+
 /** Only shown targets and permanently deleted pages settle; refused and trashed targets wait. */
 function settlePendingTargets(
     events: readonly PendingEvent[],
@@ -1212,7 +1217,8 @@ function historicalAnalysis(analysis: MemoryAnalysisResult): MemoryAnalysisResul
  *
  * Live windows with targets defer page patches until the actionable pending count, importance or
  * distinct writable live non-scene target limit calls for a flush. One patch call then covers all
- * eligible pending events oldest first and this window last. Patches and compactions carry the evidence of the events that named each page; the
+ * pending events with shown targets oldest first and this window last, while all eligible events settle.
+ * Patches and compactions carry the evidence of the events that named each page; the
  * scene and page creation keep this window's stamp. Historical windows and dry runs never join a batch.
  * A deferred closing attempt stores its own plan's targets and `patchDeferred`; a repeat keeps its
  * existing pending field. A flush rechecks included events against stored messages and records on
@@ -1418,9 +1424,10 @@ export function createStructuredWriter(
         );
         let patchWarnings: Warning[] = [];
         if (shown.rows.length > 0) {
+            const promptEarlier = shownPendingEvents(earlier, shown.seen);
             const prompt = buildPatchPrompt(
                 arg,
-                { rows: shown.rows, event: first.admission.event, earlier },
+                { rows: shown.rows, event: first.admission.event, earlier: promptEarlier },
                 (...args) => {
                     try {
                         return parseCustomFrame(...args);
@@ -1436,7 +1443,7 @@ export function createStructuredWriter(
             run = { ...run, patchInput: JSON.stringify(formated) };
             // The margin covers one event in a default frame, not a custom frame or a pending batch.
             const bytes =
-                settings.fineTuning || earlier.length > 0 ? Buffer.byteLength(JSON.stringify(run), "utf8") : 0;
+                settings.fineTuning || promptEarlier.length > 0 ? Buffer.byteLength(JSON.stringify(run), "utf8") : 0;
             if (bytes > MAX_READ_RESPONSE_BYTES - RUN_RECORD_MARGIN_BYTES) {
                 run = { ...run, patchInput: undefined };
                 return fail(
@@ -1700,7 +1707,12 @@ export async function flushPendingPatches(
     if (shown.rows.length > 0) {
         let answer: Awaited<ReturnType<typeof call>>;
         try {
-            const prompt = buildPatchPrompt(arg, { rows: shown.rows, event: newest, earlier: events.slice(0, -1) });
+            const promptEvents = shownPendingEvents(events, shown.seen);
+            const prompt = buildPatchPrompt(arg, {
+                rows: shown.rows,
+                event: promptEvents.at(-1)!,
+                earlier: promptEvents.slice(0, -1),
+            });
             answer =
                 "error" in prompt
                     ? { reason: "customPromptInvalid", error: prompt.error }

@@ -188,10 +188,11 @@ Import crosses the file adapter, chat creation, save loop and restore route:
    [the store](records.md#a-memory-write) for row validation after shape admission.
 
 Chat files and [Markdown packages](records.md#the-markdown-package) carry `pendingPatch` and share
-`parseRestoredRecords` checks for optional greeting citations, story dates and pending targets. `isEvent` accepts a
-missing field or a well-shaped target list. Its checks leave the writer's target cap to the writer. Native checkpoints
-preserve the field as part of event JSON. Earlier builds that preserve event JSON carry the key without applying the
-updates.
+`parseRestoredRecords` checks for optional greeting citations, story dates and pending targets. Character sections
+require distinct `CHARACTER_SECTION_SLOTS` headings: an unknown or duplicate heading refuses the whole payload. Other
+page types keep free headings. `isEvent` accepts a missing field or a well-shaped target list. Its checks leave the
+writer's target cap to the writer. Native checkpoints preserve the field as part of event JSON. Earlier builds that
+preserve event JSON carry the key without applying the updates.
 
 The body cap is `RouteLimits.memoryRestoreBodyBytes`, default `MEMORY_RESTORE_BODY_BYTES` (32 MiB). `restoreMemory`
 treats `restored: false` as failure and leaves an `epoch` refusal to the tab's epoch handler. `restoreRefusalOf` maps
