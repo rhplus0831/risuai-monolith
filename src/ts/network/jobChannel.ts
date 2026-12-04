@@ -982,6 +982,7 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
         case "generateImage": {
             // Lua `generateImage` on the server: generated here with the tab's image settings and keys,
             // written as an inlay, answered with its id.
+            const { characters, use_coords } = event.payload as CallbackPayloads["generateImage"];
             const characterId = String(payload.characterId);
             const target = characterList().find((entry) => entry?.chaId === characterId);
             if (!target || target.type === "group") {
@@ -1000,6 +1001,8 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
                     ...(payload.orientation === "landscape" || payload.orientation === "portrait"
                         ? { orientation: payload.orientation }
                         : {}),
+                    ...(Array.isArray(characters) ? { characters } : {}),
+                    ...(typeof use_coords === "boolean" ? { use_coords } : {}),
                 },
             );
             stillWanted();

@@ -10,11 +10,10 @@ import type {
     CallbackPayloads,
     CallbackResult,
     GenerationQuestion,
-    ImageOrientation,
     QuestionResult,
     SkippedHook,
 } from "../../../shared/jobs.ts";
-import { MAX_LUA_INLAY_NAME_LENGTH } from "../../../shared/jobs.ts";
+import { parseLuaImageOptions, type LuaImageOptions } from "../../../shared/naiImageOptions.ts";
 import type {
     InlaySignature,
     ModelModeExtended,
@@ -253,7 +252,7 @@ export type LuaBindingServices = {
         negative: string,
         characterId: string,
         ctx: HostContext,
-        options?: { timeoutMs?: number; skipDisconnected?: boolean; orientation?: ImageOrientation; name?: string },
+        options?: LuaImageOptions & { timeoutMs?: number; skipDisconnected?: boolean },
     ): Promise<string | null>;
     /** Scripts pass their grant (false counts locally); non-script jobs keep the configured counter. */
     tokenize(text: string, lowLevelAccess?: boolean): Promise<number>;
@@ -1072,15 +1071,21 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         negative: string,
         characterId: string,
         ctx: HostContext,
-        options: { timeoutMs?: number; skipDisconnected?: boolean; orientation?: ImageOrientation; name?: string } = {},
+        options: LuaImageOptions & { timeoutMs?: number; skipDisconnected?: boolean } = {},
     ): Promise<string | null> => {
-        const { orientation, name, ...callbackOptions } = options;
+        const { orientation, name, characters, use_coords, ...callbackOptions } = options;
         const payload: CallbackPayloads["generateImage"] = { prompt, negative, characterId };
         if (orientation !== undefined) {
             payload.orientation = orientation;
         }
         if (name !== undefined) {
             payload.name = name;
+        }
+        if (characters !== undefined) {
+            payload.characters = characters;
+        }
+        if (use_coords !== undefined) {
+            payload.use_coords = use_coords;
         }
         const answer = await callback("generateImage", payload, ctx, callbackOptions);
         return answer === null ? null : await answeredInlayId(answer, null, ctx);
@@ -1970,27 +1975,22 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             if (!isLow(ctx)) {
                 return undefined;
             }
-            const { orientation, name: rawName } = parseLuaOptions(optionsStr) as {
-                orientation?: unknown;
-                name?: unknown;
-            };
-            if (orientation !== undefined && orientation !== "landscape" && orientation !== "portrait") {
-                return "Error: Image orientation must be landscape or portrait, received " + String(orientation);
-            }
-            // A non-empty string labels the inlay; an empty or non-string name means none.
-            const name = typeof rawName === "string" && rawName !== "" ? rawName : undefined;
-            if (name !== undefined && name.length > MAX_LUA_INLAY_NAME_LENGTH) {
-                return `Error: Image name must be at most ${MAX_LUA_INLAY_NAME_LENGTH} characters`;
+            const parsed = parseLuaImageOptions(optionsStr);
+            if (!parsed.ok) {
+                return parsed.error;
             }
             const target = runCharacter();
             if (!target || !deps.runCharacterId) {
                 // No character to generate for: refused without asking the tab.
                 return "Error: Image generation failed";
             }
-            const id = await generateImageInlay(String(value ?? ""), String(negValue ?? ""), deps.runCharacterId, ctx, {
-                orientation,
-                ...(name !== undefined ? { name } : {}),
-            });
+            const id = await generateImageInlay(
+                String(value ?? ""),
+                String(negValue ?? ""),
+                deps.runCharacterId,
+                ctx,
+                parsed.options,
+            );
             return id === null ? "Error: Image generation failed" : `{{inlay::${id}}}`;
         },
         getCharacterImageMain: async (_args, ctx) => {

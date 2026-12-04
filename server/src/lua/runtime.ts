@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { LuaFactory, type LuaEngine } from "wasmoon";
+import { MAX_IMAGE_OPTIONS_JSON_BYTES } from "../../../shared/naiImageOptions.ts";
 
 /**
  * The Lua engine lifecycle inside one script worker. The worker owns one wasm module and runs
@@ -292,7 +293,25 @@ function generateImage(id, value, negValue, options)
         if type(options.name) == "string" then
             name = options.name
         end
-        optionsStr = json.encode({ orientation = options.orientation, name = name })
+        local ok, encoded = pcall(function()
+            return json.encode({
+                orientation = options.orientation,
+                name = name,
+                characters = options.characters,
+                use_coords = options.use_coords
+            })
+        end)
+        if not ok then
+            -- Report encoding failures through the same promise as generation failures.
+            optionsStr = '{"__luaEncodeError":true}'
+        elseif #encoded > ${MAX_IMAGE_OPTIONS_JSON_BYTES} then
+            optionsStr = '{"__luaOptionsTooLarge":true}'
+        elseif encoded == "[]" then
+            -- The JSON encoder represents an empty Lua table as an array.
+            optionsStr = "{}"
+        else
+            optionsStr = encoded
+        end
     end
     return generateImageMain(id, value, negValue, optionsStr)
 end

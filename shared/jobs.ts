@@ -2,6 +2,7 @@ import type { CandidateNoticeCode } from "./rerollCandidates.ts";
 import type { LoreBudgetStop } from "./contextReport.ts";
 import type { Chat, MessageGenerationInfo } from "./database.ts";
 import type { LLMModel } from "./llm.ts";
+import type { NAICharacterPrompt } from "./naiImageOptions.ts";
 import type { OpenAIChat } from "./openai.ts";
 import type { ChatMetaFields, ChatPatchBody } from "./resources.ts";
 import type { StructuredMemoryRebuildMode } from "./structuredMemory.ts";
@@ -806,6 +807,8 @@ export type CallbackPayloads = {
         characterId: string;
         orientation?: ImageOrientation;
         name?: string;
+        characters?: NAICharacterPrompt[];
+        use_coords?: boolean;
     };
     /**
      * An image inlay drawn by the client's canvas (`writeInlayImage`: PNG, at most 1024² pixels),

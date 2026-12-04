@@ -4,6 +4,8 @@ import { debugLog } from "../diagnostics/debugLog";
 import { settings } from "../storage/settingsViews.svelte";
 import { type character } from "../storage/database.svelte";
 import type { ImageOrientation } from "../../../shared/jobs.ts";
+import type { NAIImageGenOptions } from "../../../shared/naiImageOptions.ts";
+import { buildNAICharacterPrompts, naiEmphasis } from "./naiCharacterPrompts";
 import { requestChatData } from "./request/request";
 import type { PluginCallContext } from "../plugins/apiV3/pluginContext";
 import type { ChatRef } from "../storage/chatStore.svelte";
@@ -156,10 +158,15 @@ function pollingDelay(ms: number, signal?: AbortSignal): Promise<void> {
     });
 }
 
+export interface ImageGenerationOptions extends NAIImageGenOptions {
+    signal?: AbortSignal;
+    orientation?: ImageOrientation;
+}
+
 /**
  * Generates an image with optional request/polling cancellation (`options.signal`).
  * `options.orientation` accepts landscape/portrait and affects only NovelAI's txt2img
- * and img2img dimensions; every other provider ignores it.
+ * and img2img dimensions. NovelAI v4 and v4.5 also accept per-character prompts.
  *
  * `returnSdData === "inlay"` returns the image URI; callers that need an inlay record
  * must persist it via `src/ts/process/files/inlays.ts` `writeInlayImage`. Emotion mode
@@ -172,12 +179,12 @@ export async function generateAIImage(
     currentChar: character,
     neg: string,
     returnSdData: string,
-    options: { signal?: AbortSignal; orientation?: ImageOrientation } = {},
+    options: ImageGenerationOptions = {},
 ): Promise<string | false> {
-    const { signal, orientation } = options;
+    const { signal } = options;
     signal?.throwIfAborted();
     try {
-        const result = await generateAIImageForProvider(genPrompt, currentChar, neg, returnSdData, signal, orientation);
+        const result = await generateAIImageForProvider(genPrompt, currentChar, neg, returnSdData, options);
         signal?.throwIfAborted();
         return result;
     } catch (error) {
@@ -201,9 +208,9 @@ async function generateAIImageForProvider(
     currentChar: character,
     neg: string,
     returnSdData: string,
-    signal?: AbortSignal,
-    orientation?: ImageOrientation,
+    options: ImageGenerationOptions,
 ): Promise<string | false> {
+    const { signal, orientation } = options;
     if (settings.memoryTranslateMedia.sdProvider === "webui") {
         const uri = new URL(settings.memoryTranslateMedia.webUiUrl);
         uri.pathname = "/sdapi/v1/txt2img";
@@ -253,20 +260,16 @@ async function generateAIImageForProvider(
             orientation,
         );
 
-        genPrompt = genPrompt
-            .replaceAll("\\(", "♧")
-            .replaceAll("\\)", "♤")
-            .replaceAll("(", "{")
-            .replaceAll(")", "}")
-            .replaceAll("♧", "(")
-            .replaceAll("♤", ")");
+        genPrompt = naiEmphasis(genPrompt);
+        const model = settings.memoryTranslateMedia.NAIImgModel;
+        const { useCoords, posCharCaptions, negCharCaptions, characterPrompts } = buildNAICharacterPrompts(options);
 
         let reqlist: any = {};
 
         const commonReq = {
             body: {
                 input: genPrompt,
-                model: settings.memoryTranslateMedia.NAIImgModel,
+                model,
                 parameters: {
                     params_version: 3,
                     add_original_image: true,
@@ -305,20 +308,21 @@ async function generateAIImageForProvider(
                     legacy: false,
                     //add v4
                     autoSmea: false,
-                    use_coords: false,
+                    use_coords: useCoords,
+                    ...(characterPrompts ? { characterPrompts } : {}),
                     legacy_uc: settings.memoryTranslateMedia.NAIImgConfig.legacy_uc,
                     v4_prompt: {
                         caption: {
                             base_caption: genPrompt,
-                            char_captions: [],
+                            char_captions: posCharCaptions,
                         },
-                        use_coords: false,
+                        use_coords: useCoords,
                         use_order: true,
                     },
                     v4_negative_prompt: {
                         caption: {
                             base_caption: neg,
-                            char_captions: [],
+                            char_captions: negCharCaptions,
                         },
                         legacy_uc: settings.memoryTranslateMedia.NAIImgConfig.legacy_uc,
                     },
