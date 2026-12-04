@@ -37,8 +37,8 @@ export class EgressAbortError extends Error {
     }
 }
 
-/** Unicast ranges that are still not public targets: benchmarking, site-local, local-use NAT64,
- * IPv4-compatible, discard-only, documentation, IETF protocol assignments, ORCHIDv2, and SRv6. */
+/** Explicit blocks for benchmarking, site-local, local-use NAT64, IPv4-compatible, discard-only,
+ * documentation, IETF protocol assignments, and SRv6. */
 const BLOCKED_UNICAST = [
     "198.18.0.0/15",
     "fec0::/10",
@@ -50,21 +50,34 @@ const BLOCKED_UNICAST = [
     "5f00::/16",
 ].map((cidr) => ipaddr.parseCIDR(cidr));
 
+function matchesBlockedUnicast(parsed: ipaddr.IPv4 | ipaddr.IPv6): boolean {
+    const kind = parsed.kind();
+    return BLOCKED_UNICAST.some(([network, bits]) => network.kind() === kind && parsed.match(network, bits));
+}
+
 /**
- * True for an address the server must not connect to: anything `ipaddr.js` does not class as
- * unicast (private, loopback, link-local, CGNAT, multicast, reserved and documentation, broadcast,
- * unspecified, ULA, Teredo), the unicast ranges above, and the IPv4-mapped, NAT64, and 6to4 forms
- * whose embedded IPv4 address is blocked. An address that does not parse is blocked.
+ * Blocks addresses that fail parsing or match `BLOCKED_UNICAST`. Prefix matching comes before
+ * IPv4 extraction so local-use NAT64 (`64:ff9b:1::/48`, classified as `rfc6052` by `ipaddr.js` 2)
+ * is blocked directly. IPv4-mapped, NAT64, and 6to4 addresses then use the embedded IPv4 verdict.
+ * All other addresses must be `unicast`.
  */
 export function isBlockedAddress(addr: string): boolean {
     if (typeof addr !== "string") {
         return true;
     }
     const zone = addr.indexOf("%");
+    const address = (zone === -1 ? addr : addr.slice(0, zone)).trim();
+    // The parser rewrites dotted IPv4-compatible addresses in ::/96 to IPv4-mapped addresses.
+    if (address.startsWith("::") && !address.includes(":", 2) && address.includes(".")) {
+        return true;
+    }
     let parsed: ipaddr.IPv4 | ipaddr.IPv6;
     try {
-        parsed = ipaddr.parse((zone === -1 ? addr : addr.slice(0, zone)).trim());
+        parsed = ipaddr.parse(address);
     } catch {
+        return true;
+    }
+    if (matchesBlockedUnicast(parsed)) {
         return true;
     }
     if (parsed.kind() === "ipv6") {
@@ -79,14 +92,7 @@ export function isBlockedAddress(addr: string): boolean {
             return isBlockedAddress(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
         }
     }
-    if (parsed.range() !== "unicast") {
-        return true;
-    }
-    return BLOCKED_UNICAST.some(([network, bits]) =>
-        parsed.kind() === "ipv4"
-            ? network.kind() === "ipv4" && (parsed as ipaddr.IPv4).match(network as ipaddr.IPv4, bits)
-            : network.kind() === "ipv6" && (parsed as ipaddr.IPv6).match(network as ipaddr.IPv6, bits),
-    );
+    return parsed.range() !== "unicast";
 }
 
 /** A historical prefix, or the same hosts after URL parsing (case, user info). */
