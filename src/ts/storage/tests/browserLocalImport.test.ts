@@ -222,6 +222,7 @@ describe("inlays", () => {
             ext: "json",
             type: "signature",
             text: '{"s":1}',
+            created: expect.any(Number),
         });
         expect(assets.size).toBe(2);
         expect([...table(INLAY).keys()]).toEqual(["junk"]);
