@@ -642,6 +642,41 @@ type PendingChatMeta = { scriptstate?: Record<string, string>; note?: string };
 const pendingMeta = new WeakMap<JobScope, PendingChatMeta>();
 const jobMetadata = new WeakMap<RunningJob, ReturnType<typeof createChatMetadata>>();
 const detachedMetadata = new WeakMap<JobScope, ReturnType<typeof detachedChatMetadataFor>>();
+type ChatMetadataListener = (ops: ChatOp[], before: Chat, revision: string, nextRevision: string | null) => void;
+const metadataListeners = new WeakMap<JobScope, Set<ChatMetadataListener>>();
+
+/** Observe own queued metadata and its committed revision, never an external scope refresh. */
+export function observeChatMetadata(scope: JobScope, listener: ChatMetadataListener): () => void {
+    let listeners = metadataListeners.get(scope);
+    if (!listeners) {
+        listeners = new Set();
+        metadataListeners.set(scope, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+        if (!listeners.size) metadataListeners.delete(scope);
+    };
+}
+
+function chatMetadataOp(patch: PendingChatMeta): ChatOp & { op: "meta" } {
+    const op: ChatOp & { op: "meta" } = { op: "meta" };
+    if (patch.note !== undefined) op.set = { note: patch.note };
+    if (patch.scriptstate) op.merge = { scriptstate: patch.scriptstate };
+    return op;
+}
+
+function applyQueuedChatMetadata(scope: JobScope, chat: Chat, patch: PendingChatMeta): void {
+    const listeners = metadataListeners.get(scope);
+    // Setters replace the map, so the shallow snapshot retains the pre-queue metadata.
+    const before = listeners ? { ...chat } : undefined;
+    if (patch.scriptstate) chat.scriptstate = { ...chat.scriptstate, ...patch.scriptstate };
+    if (patch.note !== undefined) chat.note = patch.note;
+    if (before && listeners) {
+        const ops = [chatMetadataOp(patch)];
+        for (const listener of listeners) listener(ops, before, scope.chatRevision, scope.chatRevision);
+    }
+}
 
 /** Private setters for a detached evaluation: no live job binding, pending flush, or store writes. */
 export function detachedChatMetadataFor(
@@ -656,8 +691,7 @@ export function detachedChatMetadataFor(
         queue(patch: PendingChatMeta) {
             const chat = scopeChat(scope);
             if (!chat) return;
-            if (patch.scriptstate) chat.scriptstate = { ...chat.scriptstate, ...patch.scriptstate };
-            if (patch.note !== undefined) chat.note = patch.note;
+            applyQueuedChatMetadata(scope, chat, patch);
         },
     };
     detachedMetadata.set(scope, metadata);
@@ -719,20 +753,19 @@ function createChatMetadata(job: RunningJob, store: ResourceStore, initialScope:
             if (!exists || !current) {
                 return;
             }
-            const op: ChatOp & { op: "meta" } = { op: "meta" };
-            if (pending.note !== undefined) {
-                op.set = { note: pending.note };
-            }
-            if (pending.scriptstate) {
-                op.merge = { scriptstate: pending.scriptstate };
-            }
-            const ops: ChatOp[] = [op];
+            const before = { ...current };
+            const revision = scope.chatRevision;
+            const ops: ChatOp[] = [chatMetadataOp(pending)];
             const applied = job.write(() => ({
-                chats: [
-                    { characterId: scope.characterId, chatId: scope.chatId, baseRevision: scope.chatRevision, ops },
-                ],
+                chats: [{ characterId: scope.characterId, chatId: scope.chatId, baseRevision: revision, ops }],
             }));
             refreshChatAfterWrite(store, scope, applied.chats[0], applied.written?.chats[0]);
+            // Queueing already applied the fields to each read view. Advance only to this write's
+            // revision: a stale merge or a publication listener's later edit is not our baseline.
+            const result = applied.chats[0];
+            for (const listener of metadataListeners.get(scope) ?? []) {
+                listener([], before, revision, result?.stale ? null : (result?.revision ?? null));
+            }
             job.emitRecords({ chats: [{ characterId: scope.characterId, id: scope.chatId }] });
         } catch (error) {
             clear();
@@ -761,12 +794,11 @@ function createChatMetadata(job: RunningJob, store: ResourceStore, initialScope:
             const pending = pendingMeta.get(scope) ?? {};
             if (patch.scriptstate) {
                 pending.scriptstate = { ...pending.scriptstate, ...patch.scriptstate };
-                chat.scriptstate = { ...chat.scriptstate, ...patch.scriptstate };
             }
             if (patch.note !== undefined) {
                 pending.note = patch.note;
-                chat.note = patch.note;
             }
+            applyQueuedChatMetadata(scope, chat, patch);
             if (scope.detached) {
                 return;
             }

@@ -48,6 +48,7 @@ import {
     detachedChatMetadataFor,
     flushChatMetadata,
     type JobScope,
+    observeChatMetadata,
     refreshCharacter,
     refreshChat,
     replaceScopeChat,
@@ -472,7 +473,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     const engineChat = (): Chat =>
         working?.chat ?? (chatReadView ? { ...liveChat(), message: chatReadView.chat.message } : liveChat());
     // Only accepted operations advance the read view; external refreshes never rebind its indexes.
-    const acceptReadView = (ops: ChatOp[], before: Chat, revision: string) => {
+    const acceptReadView = (ops: ChatOp[], before: Chat, revision: string, nextRevision: string | null) => {
         if (!chatReadView || working) return;
         const fresh = chatReadView.revision === revision && isDeepStrictEqual(chatReadView.stored, before);
         const visibleOps = ops.map((op): ChatOp => {
@@ -489,7 +490,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         });
         chatReadView.chat = reduceChatOps(chatReadView.chat, visibleOps);
         chatReadView.stored = reduceChatOps(chatReadView.stored, ops);
-        if (fresh) chatReadView.revision = scope.chatRevision;
+        if (fresh && nextRevision !== null) chatReadView.revision = nextRevision;
     };
     const characterListeners = new Set<CharacterPatchListener>();
     /** After a Lua setter wrote the run's character: the active triggers merge the fields into their copies. */
@@ -563,7 +564,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         }
         if (scope.detached) {
             replaceScopeChat(scope, reduceChatOps(current, ops));
-            acceptReadView(ops, current, scope.chatRevision);
+            acceptReadView(ops, current, scope.chatRevision, scope.chatRevision);
             lastChat = scopeChat(scope);
             return;
         }
@@ -619,7 +620,13 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         if (refreshChatAfterWrite(store, scope, applied.chats[0], applied.written?.chats[0])) {
             lastChat = scopeChat(scope);
         }
-        acceptReadView(accepted.ops, accepted.before, accepted.revision);
+        const result = applied.chats[0];
+        acceptReadView(
+            accepted.ops,
+            accepted.before,
+            accepted.revision,
+            result?.stale ? null : (result?.revision ?? null),
+        );
         refreshCharacters();
         job.emitRecords({ chats: [{ characterId: scope.characterId, id: scope.chatId }] });
     };
@@ -2228,9 +2235,14 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                       revision: scope.chatRevision,
                   }
                 : null;
+            const view = chatReadView;
+            const stopObserving = observeChatMetadata(scope, (ops, before, revision, nextRevision) => {
+                if (chatReadView === view) acceptReadView(ops, before, revision, nextRevision);
+            });
             try {
                 return await run();
             } finally {
+                stopObserving();
                 chatReadView = previous;
             }
         },

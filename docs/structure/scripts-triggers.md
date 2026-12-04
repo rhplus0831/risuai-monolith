@@ -175,7 +175,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - Each live Lua run reads the chat through one view captured at its start (`withChatReadView`, entered by `runLua`).
   Indexes resolve against that view plus the run's own accepted writes. Indexed setters refuse with a warning when the
   target field changed since the read, insertions refuse when their anchor is gone, and live `setFullChat` refuses when
-  the stored chat differs from the view.
+  the stored chat differs from the view. Queued variable and note setters update the view immediately; their flush
+  advances its revision only across the job's own write, never an external edit.
 - A trigger effect or Lua function that changes a character writes one field of the run's character; never the selected
   index or the whole working copy.
 - A lore effect writes one `globalLore` entry through `applyGlobalLoreChange` inside each revision-checked write, so
