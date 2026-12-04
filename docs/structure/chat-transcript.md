@@ -5,8 +5,8 @@
 - Owns the transcript below `DefaultChatScreen.svelte`: the keyed rows and their mount hold, the reader lock, scroll
   anchors, the message row and its body, and the message editors.
 - For the chat screen, composers, message jumps, screenshots, popups, and the sidebar, see
-  [UI and theming](ui-theming.md#chat-screen). See [CBS rendering](cbs-rendering.md#display) for parsing and styles,
-  [chat store](chat-store.md#chat-writes) for writes, and [chat pipeline](chat-pipeline.md#flows) for sends.
+  [UI and theming](ui-theming.md#chat-screen). See [CBS rendering](cbs-rendering/display.md#display) for parsing and
+  styles, [chat store](chat-store.md#chat-writes) for writes, and [chat pipeline](chat-pipeline.md#flows) for sends.
 
 ## Files
 
@@ -29,7 +29,7 @@
   Start at `updateRow` for in-place row changes and `minorIconButtonsBody` for the memo action.
 - `src/lib/ChatScreens/ChatBody.svelte`: sanitized body rendering. Read its component contract for abort, retry, pending
   and held bodies, and `whenRendered` for render settlement. A streaming row reuses settled blocks through
-  `StreamingRenderCache` ([CBS display](cbs-rendering.md#display)).
+  `StreamingRenderCache` ([CBS display](cbs-rendering/display.md#display)).
 - `src/lib/ChatScreens/TransitionImage.svelte`: cross-fades images. See `processSrc` for stale source handling.
 - `src/lib/ChatScreens/messageSelection.ts`: `trackMessageSelection` and `takeMessageSelection` retain selected body
   text through the message actions popup.
@@ -97,8 +97,8 @@
 
 - [UI chat screen](ui-theming.md#chat-screen): `DefaultChatScreen` supplies the row window and uses the transcript for
   jumps and screenshot capture.
-- [CBS rendering](cbs-rendering.md#display-transform): a locked whole reply keeps its rendered body. This generation
-  hold is separate from the layout hold for rows mounting above the view.
+- [CBS rendering](cbs-rendering/transforms.md#display-transform): a locked whole reply keeps its rendered body. This
+  generation hold is separate from the layout hold for rows mounting above the view.
 - [Chat writes](chat-store.md#chat-writes) and [translation editing](translation.md#flows): row saves use the captured
   chat and message or the captured translation target.
 

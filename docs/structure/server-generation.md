@@ -10,9 +10,8 @@ script, translation and memory services.
   owns adapter behavior and request interception. [Memory](memory.md) and [translation](translation.md) own their jobs.
 - [Network jobs](network-jobs.md) owns the tab's job socket and remote host. The separate
   [live-update feed](live-update-feed.md) broadcasts progress to every connected tab.
-- For display transform batching and retries see [the transform client](cbs-rendering.md#script-transform-client).
-  [Self-host server](self-host-server.md) owns auth and limiters, and [server resources](server-resources.md) owns the
-  store.
+- [Transform client](cbs-rendering/transforms.md#script-transform-client) covers display batching and retries.
+  [Self-host server](self-host-server.md) owns auth and limiters. [Server resources](server-resources.md) owns storage.
 
 ## Files
 
@@ -43,7 +42,7 @@ script, translation and memory services.
   `server/src/prompt/transformCache.ts` for result caching, `server/src/prompt/displayScope.ts`
   `createDisplayScopeLoader` for cached reads and the scoped key inputs (`cachedKeyInputs`), and
   `server/src/prompt/displayKinds.ts` `DISPLAY_KIND_CLASSIFICATION` for cache-key dependencies (`keep`, `drop`,
-  `identity`, `scoped`, `dynamic`; [result key](cbs-rendering.md#caches)). Wire shapes are in `shared/transform.ts`.
+  `identity`, `scoped`, `dynamic`; [keys](cbs-rendering/transforms.md#caches)). Wire shapes: `shared/transform.ts`.
 - `server/src/data/generationReceipts.ts` `createGenerationReceipts`: the [job receipts](#job-receipts).
 - `server/src/jobs/jobTiming.ts` `createJobTiming`, `meteredDeps`: a job's timed stages
   ([diagnostics](diagnostics.md#flows)).
@@ -104,11 +103,11 @@ JWT, authenticated limiter.
 
 ### Transform confirmations
 
-A tab's `knownKey` (from [the transform client](cbs-rendering.md#script-transform-client)) turns an exact successful
-cache hit into a `same` confirmation on the first call only; `partitionKnownResults` holds the rule and what still
-answers in full. The tab's IndexedDB mirror keeps `knownKey` across reloads. The tab's lookup leaves out viewport and
-browser language, so after a resize it still sends `knownKey` with the new `client`: a variant that did not read them
-answers `same`, one that did answers in full. The result LRU keeps its defaults (512 entries, 16 MiB).
+The [tab client](cbs-rendering/transforms.md#script-transform-client) sends `knownKey` to turn an exact successful cache
+hit into a `same` confirmation on the first call only; `partitionKnownResults` holds the rule and what still answers in
+full. The tab's IndexedDB mirror keeps `knownKey` across reloads. The tab's lookup leaves out viewport and browser
+language, so after a resize it still sends `knownKey` with the new `client`: a variant that did not read them answers
+`same`, one that did answers in full. The result LRU keeps its defaults (512 entries, 16 MiB).
 
 A `message` target with `knownKey` sends `sourceDigest` (SHA-256 hex of the prepared source's UTF-8 bytes) in place of
 `source`; `targetKey` uses it as the source hash, so both forms share entries. A hit answers `same` or in full; a miss
@@ -370,7 +369,7 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
   pending two-call snapshots and pins, plus `createDisplayScopeLoader` (raw configuration and transcript caches, shared
   read-only, with a fresh projection per request, bounded memos of scoped key inputs and record digests, and the current
   global-variable values). Maintenance aborts renders and empties these caches; shutdown aborts renders and clears the
-  loader ([CBS rendering](cbs-rendering.md), [chat pipeline](chat-pipeline.md)).
+  loader ([CBS rendering](cbs-rendering/README.md), [chat pipeline](chat-pipeline.md)).
 - See [Memory state](memory.md#state) for the process-local memory task registry and writer leases.
 
 ## Coupling
@@ -428,7 +427,7 @@ measurement and streaming timing checks see the [slow-test table](test-harness.m
 
 Other subsystems' runtime limits live with their owners: [chat-pipeline](chat-pipeline.md),
 [LLM requests](llm-requests.md), [memory](memory.md) (the vector cache included),
-[scripts and triggers](scripts-triggers.md), [plugins](plugin-sandbox.md), and [CBS/rendering](cbs-rendering.md).
+[scripts and triggers](scripts-triggers.md), [plugins](plugin-sandbox.md), and [CBS/rendering](cbs-rendering/README.md).
 
 ### Issues
 

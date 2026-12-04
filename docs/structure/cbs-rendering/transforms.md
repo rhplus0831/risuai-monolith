@@ -1,0 +1,228 @@
+# Display Transforms, Retries, and Result Caches
+
+## Scope
+
+Owns the client of the server’s display transform, plugin continuations, retry and refresh behavior, and result caches.
+
+## Files
+
+### Script transform client
+
+- `src/ts/parser/transformClient.ts`: the tab client of `POST /api/transform` (module header; `captureTransform`,
+  `CapturedTransform`, `serverProcessScript`, `rerenderMessage`, `resetTransformEffects`).
+- `src/ts/parser/transformResults.ts`: the tab's bounded transform cache and its IndexedDB mirror (module header;
+  `getTransformResult`, `replaceTransformResult`, `confirmTransformResult`, `clearTransformResults`,
+  `setTransformResultsEpoch`, `stopTransformResultsPersistence`). See [Caches](#caches).
+- `src/ts/parser/displayTransformRecovery.svelte.ts`: failed display transforms and their retry rounds (module header;
+  `markDisplayTransformFailed`, `markDisplayTransformSucceeded`, `showDisplayTransformSource`,
+  `displayTransformRetryRound`). See [Display transform failures](#display-transform-failures).
+- `src/lib/ChatScreens/settledRender.svelte.ts`: [the mixed render refresh](#mixed-render-refresh).
+
+## Flows
+
+### Display transform
+
+- On a cache miss, the server's first call runs Lua `editDisplay` and the `display` trigger. If tab `editdisplay`
+  handlers apply, the tab runs them between calls under the read-only transform context. The server then runs CBS, regex
+  scripts and dynamic assets (`server/src/prompt/transform.ts` `runScriptTail`). The translator's browser `edittrans`
+  pass is described under [Rendered translation](../translation.md#rendered-translation).
+- `captureTransform` uses the chat's [display ids](../persistence.md#chat-binding). It skips the server stage while the
+  chat has no server revision. `Chat.svelte` uses `chatSaveVersion` from `src/ts/storage/chatStore.svelte.ts` to restart
+  the render after the first save.
+- See the `src/ts/parser/transformClient.ts` header for batching, subscriber cancellation, permit lifetime and the
+  failure toast. See [server confirmations](../server-generation.md#transform-confirmations) for the first-call answer.
+- Two-call transform chunks share the transcript charge and must fit the snapshot and retained-scope budgets; consult
+  the [capacity measurement](../../reports/measurements/server/transform-snapshot-2026-11-09.md) before changing those
+  budgets.
+- `ChatBody` opts into provisional text on stored and plain display paths. `serverProcessScript` requires an exact
+  cached `editdisplay` message result and a current capture with no unacknowledged work at capture time. Translation
+  inputs and auto-translate probes wait for the answer.
+- `Chat.svelte` holds a nonempty locked row until release if `isMessageStreamed` is false. `Chats.svelte` sends
+  text-only changes and release to the same mounted `Chat`, so a continue keeps its existing body. See
+  `ChatBody.svelte`'s `held` contract for abort, loading and `whenRendered` behavior.
+
+### Display transform failures
+
+- A failed `editdisplay` answer records a `transformFailed` diagnostics notice. A current capture with a message id
+  registers a retryable failure with `displayTransformRecovery.svelte.ts`. See `sendChunk`, `ownChangeSaved` and the
+  `transformClient.ts` header for splitting, permanent failures and the binding retry after a local save.
+- When a continuation receives a splittable refusal, `sendChunk` releases its original snapshot and permit before
+  sending both halves through the first call again, within the same deadline.
+- `Chat.svelte` reports display text and the bilingual source through `showDisplayTransformSource` and retries on
+  `displayTransformRetryRound`. See the recovery module for source matching and backoff.
+- Recovery registration requires `editdisplay` and a captured message id. Greetings have no captured id. Bookmark
+  previews can capture one from the message index, while `Chat.svelte` only subscribes a row with the `messageId` prop
+  to retry rounds. `BookmarkList.svelte` supplies `bookmarkMessageId` for editing.
+
+### Mixed render refresh
+
+- An `editdisplay` answer for a captured message marks its render mixed if it began with unacknowledged work or its
+  chat's install version moved before the answer, including across the plugin continuation.
+- A handed-off answer carries its originating capture's install version: the correction also marks itself mixed if it
+  began with unacknowledged work, its install version moved during its asset wait, or the originating and correction
+  captures have different install versions. A validated handoff still returns its text without another request; the
+  mixed report schedules the settled refresh.
+- `ChatBody` reports the newest live render once, after any provisional confirmation/replacement decision; `Chat.svelte`
+  registers it with `settledRender.svelte.ts`.
+- `Chat.svelte` disposes its `waitForSettledRender` registration on unmount or chat/message change and bumps
+  `chatBodyRevision` when it drains. The [chat store](../chat-store.md#coupling) supplies the settle inputs.
+  Quarantined, deferred and job-blocked writes keep the chat unsettled (`chatHasUnackedWork`).
+- This refresh covers the server transform; the browser CBS pre-pass keeps its own reactivity, and rows rendered before
+  this window receive no refresh (they update on remount).
+
+## State
+
+### Caches
+
+- The server result LRU stores text and emotions (`server/src/prompt/transformCache.ts` `createTransformCache`) under a
+  stable key without the chat revision, viewport, browser language, chat variables or global variables. Each entry
+  carries a read guard of what its server stages read ([read guards](../server-generation.md#transform-read-guards)), so
+  a remount after a save, a resize or a new message misses only the rows that read the changed input. See `baseKey`,
+  `targetKey` and `cachedResults` in `server/src/prompt/transform.ts`.
+  - A message target's `chatIndex` is its absolute transcript index (the held window's `startIndex` plus the local
+    offset), so loading an older page or the full hydration before a send keeps every row's key, unless the row's
+    browser pre-pass source changes: that pre-pass still runs with the held-array offset (`chatID: idx` in
+    `Chat.svelte`), and the key hashes the source.
+  - Settings enter the key by `DISPLAY_KIND_CLASSIFICATION` (`server/src/prompt/displayKinds.ts`): `keep` kinds by whole
+    revision; `ui` as `language`, `jailbreakToggle` and `dynamicAssetsEditDisplay`; `secrets`, `llmSecrets` and
+    `memoryTranslateMedia` only while that flag is on.
+  - Modules, presets, personas, model presets and model profiles enter as digests of the records the chat uses (the
+    `jobModules` sequence in order, the sent preset and model preset, the main and sub profile, the effective persona)
+    plus whether each bound and sent id exists, so editing a record the chat does not use keeps the key.
+  - `createDisplayScopeLoader` keeps those inputs in a bounded memo keyed by the scoped revisions and the chat's
+    selection fields (`cachedKeyInputs`). A changed scoped revision costs one load, whose own probe then hits under the
+    unchanged key; record digests and the chat's `localLore` / `loreOverrides` use stored property order, since CBS
+    serializes lore with `JSON.stringify`.
+  - The tab's `handlers` value is a fingerprint of its owned display or process hooks
+    ([plugin hook entry points](../plugin-sandbox.md#hook-entry-points)), so it repeats across reloads.
+- Tab transform (`parser/transformResults.ts`): its header has the bounds and eviction, the `transformClient.ts` header
+  `knownKey`, `same`, the emotions, and the generation fences.
+  - `serverProcessScript` builds the tab identity and the separate batch and operation keys. See `getTransformResult`
+    for the exact-source check after hashing.
+  - The identity holds the captured message id and absolute transcript index, never the held-array offset.
+    `Chats.svelte` captures both per row (`absoluteChatIndex`) and hands them through `Chat.svelte` and
+    `ChatBody.svelte` to `captureTransform`; other callers derive the index from `chatWindow` when they capture.
+  - Viewport and browser language stay out of the identity but in the batch key and the request, so after a resize the
+    entry still matches and sends its `knownKey` when it is eligible (a simple character, or emotions already applied),
+    and the server's read guard decides. Provisional text shows only in the tab environment its entry version was last
+    confirmed in (`entryEnvironments`, memory only); a hydrated entry adopts the environment of its first observation,
+    and a handed-off correction (`provisionalOutcome`) applies only in its request's environment.
+  - `resourceClient.ts` clears the entries on a changed epoch (`setResourceEpoch`) and at once on `epochMismatch`;
+    [Script transform client](#script-transform-client) has the other resets (`rerenderMessage`,
+    `resetTransformEffects`).
+  - Message `editdisplay` results with a reload-stable `handlers` value are mirrored in the origin's
+    `risu-transform-results` IndexedDB database (no emotions, the same 2,048-entry / 8 MiB bounds in one LRU across tabs
+    and epochs). Rows are keyed by `[epoch, identity]`; hydration, Re-render deletions and clears touch only the tab's
+    epoch, at most four epochs are kept, and eviction is a clean miss.
+  - `setResourceEpoch` starts persistence (`setTransformResultsEpoch`): rows of the same epoch survive a reload, another
+    format clears them, and hydration never delays a render or replaces an entry live work has touched. `epochMismatch`,
+    an empty epoch or an IndexedDB failure stops persistence and leaves the memory LRU.
+  - After a reload the hydrated text shows provisionally and, for `simple` callers, sends `knownKey`; `same` still needs
+    a retained [server cache](../server-generation.md#transform-confirmations) hit, an unchanged source and absolute
+    transcript index.
+
+## Coupling
+
+- `stores.svelte.ts` imports `resetTransformEffects` from `transformClient.ts`, which imports the stores back. The
+  `ReloadGUIPointer` subscriber in `stores.svelte.ts` skips its first, synchronous call so that loading either module
+  first never calls into the other before its bindings exist (`stores.importOrder.test.ts`); keep the module-level reads
+  lazy.
+
+- [Scripts and triggers](../scripts-triggers.md) owns script execution.
+  [Server generation](../server-generation.md#transform-confirmations) owns the transform routes, snapshot budget and
+  confirmations. [Message rendering](display.md#display) owns the surrounding display, translation and sanitizing steps.
+
+## Invariants
+
+- Plugin continuations run with `PluginCallContext.purpose: "transform"`; the host's write boundary and API results are
+  owned by [plugin-sandbox](../plugin-sandbox.md#invariants) and the
+  [plugin author contract](../../plugin-api/hooks.md#read-only-transform-continuations).
+- Transform batches key the captured plugin context as well as the server context so purposes, owner lifetimes and job
+  parents cannot be borrowed from another call. Job-channel callbacks keep their normal write contract.
+
+## Recipes
+
+- For batching, retries or locking changes, follow [the transform client](#script-transform-client) and the
+  [display transform flow](#display-transform) from context capture through the row update.
+
+## Tests
+
+Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md).
+
+- Server transform:
+  `pnpm --silent test:agent server/src/tests/{transform,transformService,transformService.identity,transformBudget,dynamicAssets}.test.ts`.
+- `src/ts/parser/tests/transformClient.test.ts` fakes requests and time. It controls binding retry by changing the
+  chat's unacknowledged-work state and render locking through `transformReactive.svelte.ts`.
+- `src/lib/ChatScreens/Chat.settledRender.svelte.test.ts` holds transform replies to drive cache confirmation, chat
+  acknowledgement and whole-reply lock transitions.
+- `e2e`: `pnpm --silent test:agent --e2e e2e/serverTransform.spec.ts e2e/transformGolden.spec.ts`. The golden spec
+  compares final browser HTML against `server/src/tests/fixtures/baseline/markdown.json`.
+- Not tested: direct cache-key variation for per-chat `GLGlobalVariables`, context preset/persona ids, greeting index
+  and background target kind. Binding refusals and the greeting's retry after a save have separate coverage.
+
+See [message rendering](display.md#tests) for the tab parser command and media coverage.
+
+## Known Hazards
+
+### Issues
+
+- Unconfirmed: Re-render can visibly replace a row body twice. `e2e/serverTransform.spec.ts` allows up to two targets in
+  one request, with a cache bypass only on the first. A browser measurement on 2026-11-14 observed one body replacement
+  per click with plain, randomized and interactive content.
+
+### Limitations
+
+- Plugin-private writes and allowed indirect host effects can change opaque handler output without invalidating its
+  transform cache entry. See the [host write boundary](../plugin-sandbox.md#invariants). Decision: the
+  [plugin author contract](../../plugin-api/hooks.md#read-only-transform-continuations); a plugin-side "re-render me"
+  call is to be part of the plugin API design (owner, 2026-11-10).
+- On a chat switch, already-dispatched chunks can finish before row unmount cancels their last subscribers. See the
+  permit rules in `transformClient.ts`. Decision: Found Issues Decisions (owner, 2026-11-08),
+  [measurement](../../reports/measurements/client/render-work-budget-2026-11-05.md#acceptance-after-slices-14).
+- A chat write the render does not read still moves the chat revision, which rows that read the transcript or a clock or
+  random value are guarded on: with `useAutoSuggestions` on, a suggestion save (`Suggestion.svelte`, `setChatMeta`)
+  re-renders those rows on the next visit, and a `{{random}}` row can change. Decision: Found Issues Decisions (owner,
+  2026-11-08).
+- When whole-chunk cancellation aborts a chunk's first `/api/transform` call (`postOnce`, `transformClient.ts`) before
+  its headers arrive, `snapshotGone` stays `true` and the chunk releases its permit at once, though the server may have
+  stored the snapshot: it lives until its 30 s TTL and counts toward `MAX_TRANSFORM_SNAPSHOTS_PER_CLIENT`, so the next
+  chunk can evict a live one (`SnapshotExpired`, a raw row, one retry round). Decision: Implementation Audit Fixes R4
+  (2026-11-06), to avoid holding a permit 30 s on every scroll-away abort.
+- A Re-render's cache bypass (`noCacheNext`) is consumed when its operation is created. A `cancelled` settlement
+  restores it, including departures in a surviving chunk (`transformClient.ts` `restoreBypass`, `departed`, `settle`).
+  Before that settlement a same-input replacement can send `noCache: false` and read the old server cache. Decision:
+  excluded as an edge (2026-11-05),
+  [RW3](../../reports/audits/finished-plans/render-work-budget-2026-11-05.md#rw3--a-departed-forced-refresh-can-leave-its-replacement-using-the-old-server-cache).
+- A permanent display failure is not remembered: when another target of the same row fails transiently (a legacy
+  rendered translation's paragraph beside an oversized original), that row's retry round rerenders it whole, so the
+  permanent target is requested and its toast shown again every round. A fix would remember terminal outcomes per
+  target. Decision: owner, 2026-11-10 (known-issues review): per-target terminal outcomes are not worth their lifecycle
+  state.
+- A request of the old source still in flight when its message is edited can fail after the edited source renders. The
+  failure is recorded against the source shown then, so its retry round rerenders the edited row once (typed form input
+  included). The capture carries no shown source to fence it. Decision: owner, 2026-11-10 (known-issues review): one
+  extra rerender is accepted.
+- The transform's invalidation guarantee does not cover inlay records or file existence read by Lua
+  `getCharacterImage`/`getPersonaImage`; those inputs are not keyed. Decision: owner, 2026-11-10 (known-issues review):
+  a media revision in the key waits for a card that needs it.
+- A `{{random}}` or clock row may change when it remounts after its chat changed. After eviction or Re-render elsewhere,
+  a random/clock/plugin row can be refilled with different text under the same key, and `same` can still confirm the
+  tab's older text: the key names inputs, not output. Decision: owner, 2026-11-10 (known-issues review): upstream
+  re-evaluates these on every render too.
+- The transform result mirror in IndexedDB keeps a deleted message's text until the budget evicts it or the epoch
+  changes; only a Re-render deletes a message's rows. A full answer another tab received before this tab's Re-render can
+  still be written after it and return on a later reload (the Re-render generation is per tab); another Re-render
+  recovers. Decision: Transform Cache Stability plan, slice 5 (2026-12-03): a cross-tab generation would need a shared
+  clock or tombstones for a rare stale display.
+- Resize and rotation do not re-render rows; the new viewport takes effect on the next remount. Decision: owner,
+  2026-11-10 (known-issues review): the next remount is enough.
+- A transform entry hydrated from IndexedDB does not record the viewport or language it was rendered in: after a reload
+  in another window size or language, a row whose server stages read them shows its stored text provisionally until the
+  answer replaces it. Decision: runtime seam remediation plan, slice 4 (2026-12-03): the first observation adopts the
+  tab's environment so reload provisional display keeps working; an in-tab change withholds it.
+- A [permanent display failure](#display-transform-failures) is not retried when only the stored data shrinks: a
+  transcript or character trimmed under the limit renders the row on its next mount or a Re-render, not on its own.
+  Decision: owner, 2026-11-10 (known-issues review): a fix needs its own invalidation of the remembered failure when
+  stored data shrinks (the per-target outcomes of the toast entry above would not clear it).
+- A script whose output size varies (`{{random}}`, a clock) can fail the head limit once and fit on the next run; it is
+  still marked permanent. Decision: owner, 2026-11-10 (known-issues review).

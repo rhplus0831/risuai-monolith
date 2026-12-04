@@ -91,7 +91,7 @@ Pages live in `src/lib/Setting/Pages/`.
 - Display's Custom CSS section includes `Display/CssImportHosts.svelte`. It validates exact domains or HTTPS URLs
   through `shared/cssImportPolicy.ts`, then writes `ui.allowedCssImportHosts` through the CSS trust actions so chat
   styles update immediately. The approval policy and session banner belong to
-  [CSS rendering](cbs-rendering.md#shared-styles).
+  [CSS rendering](cbs-rendering/display.md#shared-styles).
 - `ModelSettings` and `PromptPresetSettings` combine handwritten preset controls with registry items. See
   [Model settings pages](llm-requests.md#settings-pages) and [aux selectors](media-aux.md#settings).
 - `ModelSettings` shows `saveSignatures` for a `geminiThinking` model regardless of streaming. See

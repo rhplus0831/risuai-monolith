@@ -14,7 +14,7 @@
   - Aux-model request routing → [model preset slots](llm-requests.md#model-preset-slots) (`requestChatDataMain`).
   - The settings registry behind the Translation page, and the UI language → [settings-i18n](settings-i18n.md).
   - Input translation in the composer → [chat-pipeline](chat-pipeline.md) (`inputTranslation.svelte.ts`).
-  - Markdown parsing and the sentence breaks the translator calls → [cbs-rendering](cbs-rendering.md).
+  - Markdown parsing and the sentence breaks the translator calls → [message rendering](cbs-rendering/display.md).
 
 ## Files
 
@@ -211,7 +211,8 @@ translation yields `ignored`, preserving a hand edit saved during the run. The r
    grouping via `src/ts/parser/sentenceBreaks.ts`), then renders through the display path. Display scripts see the pair
    wrappers between the lines.
 3. `ChatBody` prunes through `pruneEmptyBilingualPairs` after string sanitization, or through
-   `pruneEmptyBilingualPairsIn` during [style sharing](cbs-rendering.md#shared-styles), before the styles are taken out.
+   `pruneEmptyBilingualPairsIn` during [style sharing](cbs-rendering/display.md#shared-styles), before the styles are
+   taken out.
 
 ### Input translation
 
@@ -291,7 +292,7 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
   `pnpm --silent test:agent src/lib/ChatScreens/Chat.test.ts src/lib/ChatScreens/PartialEditController.test.ts src/lib/SideBars/ChatTranslationPanel.test.ts`.
 - Rendered-row lifetime: `pnpm --silent test:agent src/lib/ChatScreens/ChatBody.svelte.test.ts`. Preset/step UI
   (`TranslatorPresetSettings.test.ts`): [settings tests](settings-i18n.md#tests); sentence grouping and style pruning:
-  [rendering tests](cbs-rendering.md#tests).
+  [rendering tests](cbs-rendering/display.md#tests).
 - `server/src/tests/translate.test.ts` documents its real-app `Echo` harness. `server/src/tests/translateHarness.ts`
   `createTranslationRunnerHarness` drives the runner with fake LLM requests, token counts and maintenance gate for
   `translate.runner.test.ts` and `translate.pipeline.test.ts`.

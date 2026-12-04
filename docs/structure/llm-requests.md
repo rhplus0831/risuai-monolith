@@ -220,7 +220,7 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   keeps it (`allowConfiguredTools`).
 - The server's `requestChatDataMain` sets `saveSignatures` only in `model` mode when the provider setting is on. The
   Gemini adapter stores signatures in inlays and marks them in reply text. The marker renders as nothing
-  ([rendering](cbs-rendering.md#inlays)). Assembly passes the raw JSON inlay back as a `signature` multimodal.
+  ([rendering](cbs-rendering/display.md#inlays)). Assembly passes the raw JSON inlay back as a `signature` multimodal.
   `requestGoogleCloudVertex` replays it only for a matching model with the provider setting on. See `wrapToolStream` for
   tool follow-up handling.
 

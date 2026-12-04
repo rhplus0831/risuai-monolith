@@ -8,7 +8,7 @@ topic in **Files**.
 
 Follow [server generation](server-generation.md#prompt-job-execution) for assembly, trimming, scripts and the reply,
 [LLM requests](llm-requests.md) for provider requests, [tokenizers](tokenizers.md) for token counts, and
-[memory](memory.md) for memory algorithms. Rendering belongs to [CBS](cbs-rendering.md), regex and Lua to
+[memory](memory.md) for memory algorithms. Rendering belongs to [CBS](cbs-rendering/README.md), regex and Lua to
 [scripts and triggers](scripts-triggers.md), TTS and image generation to [media](media-aux.md). For message search use
 [UI](ui-theming.md) for the panel and [server resources](server-resources.md#message-search-route) for the endpoint. For
 PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer route belong to
@@ -124,7 +124,8 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   `listInlayAssets`, `removeInlayAsset`, `getInlayMedia`, `getInlayObjectUrl`, `verifyInlay`, `repairInlayMedia`).
   - `src/ts/bootstrap.ts`: boot wiring (`watchRemoteRecords`, `loadData`); remote changes connect through
     `setRemoteChatListener` to `invalidateInlayCaches`.
-  - Rendering and MIME types: [CBS rendering](cbs-rendering.md#inlays) `parseInlayAssets`.
+  - Rendering and MIME types: [CBS rendering](cbs-rendering/display.md#inlays) `parseInlayAssets`.
+  - Attachment leases follow the [inlay claim ownership rule](assets.md#inlay-claims).
 
 ## Flows
 

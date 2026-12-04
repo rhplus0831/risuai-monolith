@@ -91,11 +91,17 @@ fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pins and holds. S
   `FILE_SOURCE_RELEASE_GRACE_MS` unless a preview holds it.
 - The parser's `fileSrcCache` stores no `blob:` URL, so a render asks `getFileSrc` again instead of reusing an evicted
   one.
-- Inlay claims keep an unsent attachment out of the [asset sweep](self-host-server.md#asset-mark). The tab renews a
-  claim every half lease only while an owner needs it (`holdInlayClaims`, `src/ts/process/files/inlays.ts`): a
-  composer's files and inlay markers in its text, a send until a server read of its user message settles it, with one
-  more lease when a failed send's message is missing (`src/ts/process/sendDraft.ts`), and the draft journal's unexpired
-  composer rows. A write alone renews for one lease.
+
+### Inlay claims
+
+Claims protect unsent attachments from the [asset sweep](self-host-server.md#asset-mark). A write renews for one lease.
+The tab renews every half lease while a composer, send, or journal row owns a claim.
+
+- `src/ts/process/files/inlays.ts` provides `holdInlayClaims` and `releaseInlayClaims` for live owners and
+  `setInlayClaimSource` for polled owners. `inlayClaimIds` collects composer files and inlay markers in its text.
+- `src/ts/process/sendDraft.ts` owns sends until a server read settles the user message. A failed send whose message is
+  missing gets one more lease.
+- `DraftJournal.listComposerValues` supplies unexpired composer rows for renewal.
 
 ## Coupling
 

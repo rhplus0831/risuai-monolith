@@ -248,7 +248,7 @@ instance's ambient context.
   active context of the calling instance before any await. An overlapping job callback in the same instance inherits the
   refusal even if it supplies the innermost target. See the
   [author API results and exclusions](../plugin-api/hooks.md#read-only-transform-continuations) and
-  [rendering limitations](cbs-rendering.md#limitations).
+  [rendering limitations](cbs-rendering/transforms.md#limitations).
 - A new selection-dependent host function reads `targetContext` synchronously after any transform-write refusal.
   `currentContext` is for the live hook stack. `targetContext` also handles the fixed chat of a
   [chat instance](plugin-chat-instances.md#what-a-chat-instance-sees).

@@ -20,7 +20,7 @@
   - [Transcript rows, scrolling, the message row and its editors](chat-transcript.md#scope).
   - Screen selection in `App.svelte` → `app-shell.md`.
   - Settings pages → `settings-i18n.md`.
-  - Markdown/HTML rendering internals → `cbs-rendering.md`.
+  - Markdown/HTML rendering internals → [message rendering](cbs-rendering/display.md).
   - The send path → `chat-pipeline.md`.
 
 ## Files
@@ -320,7 +320,7 @@ Look for component contracts in their `<script>` headers and module contracts in
 - The sidebar shares binding, memory, and translation controls with their owning areas. See
   [Chat binding](persistence.md#chat-binding), [Memory](memory.md), and [Translation](translation.md).
 - Sidebar lists and pins follow the [archived group filters](characters-modules.md#archived-groups).
-- [CBS rendering](cbs-rendering.md#display) owns the parser and sanitization path for chat UI. Follow
+- [CBS rendering](cbs-rendering/display.md#display) owns the parser and sanitization path for chat UI. Follow
   [Plugin permissions](plugin-sandbox.md#permission-list) when changing how plugin panels are mounted.
 
 ## Invariants

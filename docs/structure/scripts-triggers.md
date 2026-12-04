@@ -4,7 +4,7 @@
 
 This guide owns the shared regex engine, trigger and Lua semantics, their editors and the jobs that chat buttons, forms
 and manual triggers start. For prompt orchestration and job admission, follow [server generation](server-generation.md).
-[CBS rendering](cbs-rendering.md#display-transform) owns the tab side of display transforms.
+[CBS rendering](cbs-rendering/transforms.md#display-transform) owns the tab side of display transforms.
 [Translation](translation.md#translator) owns the browser’s `applyEdittransRegex`, and
 [characters and modules](characters-modules.md#modules) owns module selection. The author examples are in
 `src/etc/docs/regex.cbs`.
@@ -45,7 +45,7 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - Editor bindings: `src/lib/SideBars/CharConfig.svelte` for character regex and triggers,
   `src/lib/Setting/Pages/PromptPresetSettings.svelte` for preset regex, and
   `src/lib/Setting/Pages/Module/ModuleMenu.svelte` for module regex and triggers.
-- See [CBS and Markdown playgrounds](cbs-rendering.md#client-host-and-renderer) for the rendering paths.
+- See [CBS and Markdown playgrounds](cbs-rendering/display.md#client-host-and-renderer) for the rendering paths.
 
 ## Flows
 
@@ -59,7 +59,7 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   supplies the native `request` trigger, and `server/src/llm/outer.ts` runs it after the plugin before-request
   replacers. A nonfatal trigger error keeps the messages entering the trigger, while aborts and latched failures end the
   request. Standalone tab LLM calls have no job `request` trigger.
-- [`editdisplay`](cbs-rendering.md#display-transform) goes through `/api/transform` from `ParseMarkdown` and
+- [`editdisplay`](cbs-rendering/transforms.md#display-transform) goes through `/api/transform` from `ParseMarkdown` and
   `transformClient.ts`. [Translation](translation.md#invariants) runs `edittrans` in the tab.
 - The server script worker runs the regex engine and calls the main-thread host for CBS, repeat-back and effects where
   they match. Compare `REGEX_SCRIPTS_MODE` in `server/src/scripts/worker.ts` with `runScriptTail`: a worker failure ends
@@ -139,7 +139,7 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   [callback hydration](chat-store.md#callback-hydration) and [resource flushing](resource-sync.md#flushresources).
 - Changes to request trigger timing reach [LLM request interception](llm-requests.md#request-interception).
 - Changes to the tab's provisional display or plugin display hooks reach
-  [display transforms](cbs-rendering.md#display-transform).
+  [display transforms](cbs-rendering/transforms.md#display-transform).
 
 ## Invariants
 

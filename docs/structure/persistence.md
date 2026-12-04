@@ -213,7 +213,7 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
   `resumeServerJobs`), `risu-generation-client-claim` (a copied session gets a new id).
 - `risu-transform-results` (IndexedDB): confirmed message display transform text by tab identity, tagged with the
   database epoch, shared by the origin's tabs and bounded to 2,048 rows / 8 MiB. `src/ts/parser/transformResults.ts`
-  owns it ([caches](cbs-rendering.md#caches)); an epoch change clears it, and it never holds emotions.
+  owns it ([caches](cbs-rendering/transforms.md#caches)); an epoch change clears it, and it never holds emotions.
 - `DPoPDB` (IndexedDB): this browser's non-extractable auth key pair, written and read by `src/ts/storage/serverAuth.ts`
   through the `src/ts/util.ts` keypair store ([global-api](global-api.md#utilts)) and read by `public/sw.js`.
 

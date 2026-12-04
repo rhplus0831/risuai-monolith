@@ -96,11 +96,12 @@ server.
 - S1. Sanitize untrusted HTML before `{@html}`. `ParseMarkdown` sanitizes normal output. After `notrim` or later HTML
   transforms, apply `trimMarkdown` or `trimMarkdownSharingStyles` to the final chat HTML. Scope message CSS selectors to
   `.chattext` and prefix custom classes with `x-risu-`. Respect safe boot's `css` switch for custom CSS and GUI HTML.
-  See [sanitizing](docs/structure/cbs-rendering.md#invariants) and [safe boot](docs/structure/app-shell.md#safe-boot).
+  See [sanitizing](docs/structure/cbs-rendering/display.md#invariants) and
+  [safe boot](docs/structure/app-shell.md#safe-boot).
 - S2. Preserve character, module, and trigger `lowLevelAccess` checks on server Lua network/LLM calls and low-level
   trigger effects. See [scripts and triggers](docs/structure/scripts-triggers.md#invariants).
 - S3. `scopeCss` drops unapproved CSS `@import` hosts. A component that renders chat CSS re-renders when
-  `cssImportPolicyVersion` changes. See [CSS imports](docs/structure/cbs-rendering.md#shared-styles).
+  `cssImportPolicyVersion` changes. See [CSS imports](docs/structure/cbs-rendering/display.md#shared-styles).
 
 ### UI
 
@@ -133,7 +134,7 @@ server.
 | Token counts, tokenizer choice, token-count cache and workers, tokenizer playground                                                                                                           | [tokenizers](docs/structure/tokenizers.md)                      |
 | Per-chat memory, trim confirmation, SupaMemory, HypaV2/V3, Hanurai, embeddings and background jobs                                                                                            | [memory](docs/structure/memory.md)                              |
 | Structured Memory records, projection, writer, Timeline chapters, Threads and quiet-turn reminders, prompt lanes, receipts and health, panel, lifecycle, rebuild, page tools and page updates | [structured-memory](docs/structure/structured-memory/README.md) |
-| CBS, Markdown, sanitizing, variables, partial edit, code-fence highlighting and display transforms                                                                                            | [cbs-rendering](docs/structure/cbs-rendering.md)                |
+| CBS, Markdown, sanitizing, variables, partial edit, code-fence highlighting and display transforms                                                                                            | [cbs-rendering](docs/structure/cbs-rendering/README.md)         |
 | Translation providers, translator presets, stored translations and bilingual display                                                                                                          | [translation](docs/structure/translation.md)                    |
 | TTS, image generation, media compression, auxiliary model selector and media playgrounds                                                                                                      | [media-aux](docs/structure/media-aux.md)                        |
 

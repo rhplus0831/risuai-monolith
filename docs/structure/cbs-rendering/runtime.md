@@ -1,0 +1,125 @@
+# CBS Runtime, Variables, and ChatML
+
+## Scope
+
+Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS editor and Playground docs.
+
+## Files
+
+### CBS runtime
+
+- `shared/cbs/registry.ts`: the CBS function catalogue, re-exported by `src/ts/cbs.ts` (`registerCBS`,
+  `defaultCBSRegisterArg`). A function's rule is the comment at its registration (`lorebook`, `prefillsupported`).
+- `shared/cbs/types.ts`: the host boundary (`CBSRegisterArg`, `RegisterCallback`, `CbsDatabase`, `CbsConditions`,
+  `matcherArg`).
+- `shared/cbs/evaluator.ts`: the parse loop, block statements, and matcher (module header; `createCbsEvaluator`,
+  `CbsHost`, `CbsParseArg` `callStack`, `risuEscape`/`risuUnescape`, `isCbsPlainText`).
+- `shared/cbs/historyProof.ts`: `isCbsHistoryFree`.
+- `shared/cbs/limits.ts`: cooperative evaluation limits (module header; `CbsLimits`, `CbsLimitError`, `CbsLimitReason`,
+  `DEFAULT_CBS_MAX_WORK`, `enterCbsParse`/`leaveCbsParse`, `spendCbsWork`, `replaceAllBound`).
+- `shared/cbs/calc.ts`: the `{{? ...}}` and trigger calculator (`calcString`, `CalcVariables`);
+  `src/ts/process/infunctions.ts` adapts it to the tab, and `server/src/jobs/cbsHost.ts` to the server.
+
+### Variables
+
+- `src/ts/parser/chatVar.svelte.ts`: the variable accessors (`getChatVar`/`setChatVar`, `getChatVarOf`/`setChatVarOf`,
+  `getGlobalChatVar`/`getGlobalChatVarOf`, `globalToggleDefinitions`).
+- `shared/prompt/toggles.ts`: toggle definitions and the global-value resolution (`parseToggleSyntax`, `valueToggles`,
+  `toggleDefault`, `resolveGlobalChatVar`).
+
+### Other parsers and editors
+
+- `src/ts/parser/chatML.ts`: the client ChatML splitter (`parseChatML`), used by `src/ts/process/memory/hypav3.ts`;
+  prompt-card ChatML uses `server/src/prompt/triggers.ts` `parseChatML` from `server/src/prompt/assemble.ts`.
+- `src/ts/gui/codearea/cbsMonaco.ts`: `registerCBSMonaco`, empty, so `src/lib/Others/MonacoEditor.svelte` has no CBS
+  language support.
+
+## Flows
+
+### Evaluation
+
+- The tab's `CLIENT_CBS_LIMITS` and the server's `serverCbsLimits` share `DEFAULT_CBS_MAX_WORK`. The tab allows 2 s per
+  top-level parse. Server defaults are 5 s per template and 60 s cumulative per send, command run or transform request.
+  See `shared/cbs/limits.ts` for the cooperative checks.
+- `risuChatParserForDisplay` localizes `CbsLimitError` for the row and its streaming copy,
+  `src/lib/ChatScreens/BackgroundDom.svelte` and `src/lib/Others/PopupEditor.svelte`. The standalone server LLM
+  request's `cbs` callback uses `risuChatParserScoped` and reports a parse failure through
+  `src/ts/process/request/transport.ts` (`parseInLoadedChat`).
+
+## State
+
+### Variable storage
+
+- Chat variables live in `Chat.scriptstate`; `setChatVarOf` and `setChatVar` use `mergeChatMeta` for
+  [single-entry writes](../chat-store.md#map-merges). The accessors use the supplied `chatRef` through the host, or the
+  selected chat without one. See `shared/cbs/evaluator.ts` for temporary variables and `#func` scope.
+- `GLGlobalVariables` holds per-chat overrides. `globalToggleDefinitions` supplies `chatToggleDefinitions` for the
+  sidebar and preset operations. Those callers and CBS use `resolveGlobalChatVar` for defaults and lookup order. See
+  [Chat toggles](../persistence.md#chat-toggles) for stored values and preset writes.
+
+## Coupling
+
+- The [tab renderer](display.md#client-host-and-renderer) hosts CBS for Markdown and GUI templates.
+- The tab calculator uses the selected chat's variables even with a supplied `chatRef`. `risuChatParserScoped` keeps
+  that selection and uses the scope's preset defaults. The server calculator reads the job's chat.
+- Group-only CBS paths can remain for preserved records. See [Archived groups](../characters-modules.md#archived-groups)
+  for the tab and generation boundaries and [server limitations](../server-generation.md#limitations) for direct display
+  transforms.
+- `src/lib/Playground/PlaygroundDocs.svelte` uses `registerCBS` for live function descriptions.
+
+## Invariants
+
+- Mutating functions must respect `rmVar` and `runVar`. For example, `setvar` clears the call under `rmVar`, writes only
+  with `runVar`, and otherwise leaves the call literal.
+- Keep aliases and name normalization compatible. Shared cards use historical spellings.
+- CBS dates use the evaluating host's time zone. `dateTimeFormat` formats month and weekday names in English.
+  `metadata::browserlang` and its aliases read the tab language separately.
+
+## Recipes
+
+### Add a CBS function
+
+1. Add an entry in `shared/cbs/registry.ts:registerCBS`: name, callback, aliases, precise `description`. Use only
+   injected helpers (a new host read is a new `CBSRegisterArg` field in `shared/cbs/types.ts`, wired in
+   `parser.svelte.ts` and `server/src/jobs/cbsHost.ts`). The file is strict-checked by the server `tsc`.
+2. Add a test under `src/ts/parser/tests/cbs/` using the `cbs` helper from `lib.ts`.
+3. Confirm it appears in Playground → CBS docs.
+
+### Change variable semantics
+
+`chatVar.svelte.ts` plus the `getvar`/`setvar`/`tempvar`/`getglobalvar` callbacks.
+
+## Tests
+
+Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md).
+
+- Server host and limits: `pnpm --silent test:agent server/src/tests/cbs*.test.ts`.
+- Shared toggles: `pnpm --silent test:agent shared/prompt/toggles.test.ts`.
+- `src/ts/parser/tests/cbs/lib.ts`: the `cbs` helper writes a `{{op::args}}` string; `holdMockedChats` installs fixture
+  characters and chats the way boot does.
+- Host parity: `server/src/tests/fixtures/cbs-parity.json` holds hand-derived cases pinning the legacy quirks, run
+  through the client host (`src/ts/parser/tests/cbs/hostParity.test.ts`) and a Node host
+  (`server/src/tests/cbs.test.ts`).
+- `server/src/tests/cbsLimitsJobs.test.ts` drives the job channel against a fake provider to check that a CBS budget
+  error stops the job at the failing stage.
+- `slow`: the fresh-process cases of `server/src/tests/cbsLimits.test.ts`.
+- `src/ts/parser/tests/chatML.test.ts` has skipped and FIXME cases.
+
+See [message rendering](display.md#tests) for the parser suite and editor tests. Many registry functions have no direct
+tests.
+
+## Known Hazards
+
+### Limitations
+
+- `{{// ...}}` stays literal everywhere in rendered and prompt text: `shared/cbs/registry.ts` registers it `doc_only`,
+  so the evaluator leaves it. Only lore key matching strips it (`shared/lore/activation.ts`). Decision: client/server
+  and upstream parity (`server/src/tests/fixtures/cbs-parity.json`).
+- The evaluator has quadratic paths in nesting, `#each` and `filter`. The cooperative budget bounds total work across
+  branches of a `call::` fan-out, while the call stack limit bounds nesting. A budget error terminates server jobs that
+  hit it. Decision: the limits are policy (`server/src/jobs/cbsHost.ts`); the `call::` trade-off is pinned in
+  `server/src/tests/cbsCallDepth.test.ts`.
+
+### Gotchas
+
+- See the `date`, `time`, and `lastmessage` registrations in `shared/cbs/registry.ts` for legacy output formats.
