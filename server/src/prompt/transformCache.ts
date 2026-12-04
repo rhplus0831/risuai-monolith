@@ -167,15 +167,28 @@ export type TransformCacheEntry = { key: string; guard: ReadGuard; text: string;
 const MAX_GENERATIONS = 4096;
 const MAX_VARIANTS = 4;
 
-const sizeOf = (entry: TransformCacheEntry) =>
-    Buffer.byteLength(entry.text) +
-    Buffer.byteLength(entry.key) +
-    Buffer.byteLength(JSON.stringify(entry.guard)) +
-    // Guard arrays, pairs, properties and their storage, beyond their serialized data.
-    512 +
-    (Array.isArray(entry.guard.scriptstate) ? entry.guard.scriptstate.length * 96 : 0) +
-    (Array.isArray(entry.guard.globals) ? entry.guard.globals.length * 96 : 0) +
-    entry.emotions.reduce((sum, emotion) => sum + emotion.name.length + emotion.image.length, 0);
+const align8 = (n: number) => Math.ceil(n / 8) * 8;
+const utf16Bytes = (value: string | undefined): number => (!value ? 0 : align8(16 + 2 * value.length));
+const arrayBytes = (length: number): number => (length > 0 ? 48 + 8 * length : 32);
+const guardKeyBytes = (keys: KeyGuard): number =>
+    typeof keys === "string"
+        ? utf16Bytes(keys)
+        : arrayBytes(keys.length) +
+          keys.reduce((sum, [key, digest]) => sum + 64 + utf16Bytes(key) + utf16Bytes(digest), 0);
+
+const sizeOf = (stableKey: string, variantKey: string, entry: TransformCacheEntry): number =>
+    416 +
+    utf16Bytes(stableKey) +
+    utf16Bytes(variantKey) +
+    utf16Bytes(entry.key) +
+    utf16Bytes(entry.text) +
+    utf16Bytes(entry.guard.chatRevision) +
+    utf16Bytes(entry.guard.viewport) +
+    utf16Bytes(entry.guard.browserLanguage) +
+    guardKeyBytes(entry.guard.scriptstate) +
+    guardKeyBytes(entry.guard.globals) +
+    arrayBytes(entry.emotions.length) +
+    entry.emotions.reduce((sum, emotion) => sum + 72 + utf16Bytes(emotion.name) + utf16Bytes(emotion.image), 0);
 
 /**
  * The script transform's result cache: an LRU of variants bounded by count and retained bytes, a result
@@ -189,9 +202,9 @@ const sizeOf = (entry: TransformCacheEntry) =>
  */
 export function createTransformCache(
     limits: { entries: number; bytes: number; entryBytes: number } = {
-        entries: 512,
-        bytes: 16 * 1024 * 1024,
-        entryBytes: 512 * 1024,
+        entries: 2048,
+        bytes: 40 * 1024 * 1024,
+        entryBytes: 1024 * 1024,
     },
 ) {
     const entries = new Map<string, { stableKey: string; entry: TransformCacheEntry; size: number }>();
@@ -248,8 +261,8 @@ export function createTransformCache(
             if (generationOf(key) !== generation) {
                 return false;
             }
-            const size = sizeOf(entry);
             const variantKey = JSON.stringify([key, readGuardDigest(entry.guard)]);
+            const size = sizeOf(key, variantKey, entry);
             remove(variantKey);
             if (size > limits.entryBytes) {
                 return false;
@@ -273,6 +286,9 @@ export function createTransformCache(
         },
         get size() {
             return entries.size;
+        },
+        get bytes() {
+            return bytes;
         },
     };
 }
