@@ -9491,7 +9491,17 @@ export async function loadChatWindow(
             ({ characterId, id }) => characterId === ref.chaId && id === ref.chatId,
         );
         // Continuation reads can cross revisions; never attach another revision's activity to this window.
-        if (hasNewer && (!summary || summary.revision !== answer.revision)) return false;
+        if (hasNewer && read.chatSummaries !== undefined && (!summary || summary.revision !== answer.revision)) {
+            return false;
+        }
+        const lastMessageAt =
+            summary && "lastMessageAt" in summary
+                ? summary.lastMessageAt
+                : read.chatSummaries === undefined && answer.revision === issued
+                  ? state?.hasNewer
+                      ? state.lastMessageAt
+                      : lastMessageTime(chat, state)
+                  : undefined;
         // Keep the chat identity so open panels and jump ownership survive page changes.
         chat.message = messages;
         if (answer.revision !== issued) {
@@ -9508,7 +9518,7 @@ export async function loadChatWindow(
             totalMessages: answer.totalMessages,
             hasOlder: startIndex > 0,
             hasNewer,
-            lastMessageAt: summary && "lastMessageAt" in summary ? summary.lastMessageAt : undefined,
+            lastMessageAt,
             omittedMeta: answer.revision === issued ? [...(state?.omittedMeta ?? [])] : answer.omittedMeta,
             memoCount: answer.memoCount,
             oocCount: answer.oocCount,
