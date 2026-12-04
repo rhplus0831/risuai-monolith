@@ -158,11 +158,14 @@ type FileSource = {
  */
 const fileSources = new Map<string, FileSource>();
 const pinnedBlobs = new Map<string, FileSource>();
+const oversizePinnedBlobs = new Map<string, FileSource>();
 const PINNED_BLOB_LIMIT = 256;
 const PINNED_BLOB_BYTE_LIMIT = 64 * 1024 * 1024;
+const OVERSIZE_PINNED_BLOB_LIMIT = 2;
 let pinnedBlobBytes = 0;
 let pinnedBlobTrimTimer: ReturnType<typeof setTimeout> | undefined;
 const thumbnailSources = new Map<string, { src: Promise<string>; blobUrl?: string }>();
+const THUMBNAIL_SOURCE_LIMIT = 256;
 /** Let rows shifted by a list edit re-hold their sources before releasing their blobs. */
 const FILE_SOURCE_RELEASE_GRACE_MS = 100;
 
@@ -175,6 +178,10 @@ export function invalidateWorkerFileSources(): void {
     for (const [loc, source] of fileSources) {
         if (source.url?.startsWith("/sw/img/")) fileSources.delete(loc);
     }
+    for (const [loc, source] of oversizePinnedBlobs) {
+        if (source.holders === 0) dropFileSource(loc, source);
+    }
+    oversizePinnedBlobs.clear();
     for (const { blobUrl } of thumbnailSources.values()) {
         if (blobUrl) URL.revokeObjectURL(blobUrl);
     }
@@ -297,7 +304,11 @@ export function getThumbSrc(loc: string, size: 256 | 512): Promise<string> {
 
     const key = `${loc}\0w${size}\0v${THUMBNAIL_VERSION}`;
     const cached = thumbnailSources.get(key);
-    if (cached) return cached.src;
+    if (cached) {
+        thumbnailSources.delete(key);
+        thumbnailSources.set(key, cached);
+        return cached.src;
+    }
     const source = {
         blobUrl: undefined as string | undefined,
         src: (async () => {
@@ -314,14 +325,17 @@ export function getThumbSrc(loc: string, size: 256 | 512): Promise<string> {
                 // The original file is still usable if the variant request failed.
             }
             if (thumbnailSources.get(key) !== source) return "";
-            const fallback = await getFileSrc(loc);
-            if (fallback === "" && thumbnailSources.get(key) === source) {
-                thumbnailSources.delete(key);
-            }
-            return fallback;
+            // Original blobs belong to fileSources and can be evicted independently of thumbnails.
+            thumbnailSources.delete(key);
+            return getFileSrc(loc);
         })(),
     };
     thumbnailSources.set(key, source);
+    for (const [oldestKey, oldest] of thumbnailSources) {
+        if (thumbnailSources.size <= THUMBNAIL_SOURCE_LIMIT) break;
+        thumbnailSources.delete(oldestKey);
+        if (oldest.blobUrl) URL.revokeObjectURL(oldest.blobUrl);
+    }
     return source.src;
 }
 
@@ -456,6 +470,7 @@ function getFileSource(loc: string): FileSource {
     clearTimeout(source.revokeTimer);
     source.revokeTimer = undefined;
     if (pinnedBlobs.delete(loc)) pinnedBlobs.set(loc, source);
+    if (oversizePinnedBlobs.delete(loc)) oversizePinnedBlobs.set(loc, source);
     return source;
 }
 
@@ -466,6 +481,7 @@ function dropFileSource(loc: string, source: FileSource): void {
         pinnedBlobs.delete(loc);
         pinnedBlobBytes -= source.bytes;
     }
+    if (oversizePinnedBlobs.get(loc) === source) oversizePinnedBlobs.delete(loc);
     if (source.url?.startsWith("blob:")) URL.revokeObjectURL(source.url);
 }
 
@@ -477,12 +493,17 @@ function trimPinnedBlobs(justRead?: FileSource): void {
 }
 
 function retainPinnedBlob(loc: string, source: FileSource): void {
-    if (
-        !source.pinned ||
-        source.bytes > PINNED_BLOB_BYTE_LIMIT ||
-        !source.url?.startsWith("blob:") ||
-        pinnedBlobs.has(loc)
-    ) {
+    if (!source.pinned || !source.url?.startsWith("blob:") || pinnedBlobs.has(loc) || oversizePinnedBlobs.has(loc)) {
+        return;
+    }
+    if (source.bytes > PINNED_BLOB_BYTE_LIMIT) {
+        oversizePinnedBlobs.set(loc, source);
+        for (const [oldestLoc, oldest] of oversizePinnedBlobs) {
+            if (oversizePinnedBlobs.size <= OVERSIZE_PINNED_BLOB_LIMIT) break;
+            oversizePinnedBlobs.delete(oldestLoc);
+            // Eviction releases only the cache's ownership; a preview keeps its original hold.
+            if (oldest.holders === 0) dropFileSource(oldestLoc, oldest);
+        }
         return;
     }
     pinnedBlobs.set(loc, source);
@@ -503,6 +524,7 @@ function retainPinnedBlob(loc: string, source: FileSource): void {
 function scheduleFileSourceRelease(loc: string, source: FileSource): void {
     if (
         pinnedBlobs.has(loc) ||
+        oversizePinnedBlobs.has(loc) ||
         source.holders > 0 ||
         !source.url?.startsWith("blob:") ||
         source.revokeTimer !== undefined
@@ -511,7 +533,12 @@ function scheduleFileSourceRelease(loc: string, source: FileSource): void {
     }
     source.revokeTimer = setTimeout(() => {
         source.revokeTimer = undefined;
-        if (!pinnedBlobs.has(loc) && source.holders === 0 && fileSources.get(loc) === source) {
+        if (
+            !pinnedBlobs.has(loc) &&
+            !oversizePinnedBlobs.has(loc) &&
+            source.holders === 0 &&
+            fileSources.get(loc) === source
+        ) {
             dropFileSource(loc, source);
         }
     }, FILE_SOURCE_RELEASE_GRACE_MS);

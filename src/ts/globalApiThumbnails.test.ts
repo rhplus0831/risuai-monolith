@@ -163,7 +163,10 @@ describe("thumbnail sources", () => {
         expect(thumb).toMatch(/^blob:thumbnail-/);
         expect(await api.getFileSrc(loc)).toBe(thumb);
         expect(await api.getThumbSrc(loc, 512)).toBe(thumb);
-        expect(authFetch).toHaveBeenCalledExactlyOnceWith(variantUrl(loc, 512), { mode: "same-origin" });
+        expect(authFetch.mock.calls).toEqual([
+            [variantUrl(loc, 512), { mode: "same-origin" }],
+            [variantUrl(loc, 512), { mode: "same-origin" }],
+        ]);
         expect(assets.readAsset).toHaveBeenCalledExactlyOnceWith(loc);
     });
 

@@ -1381,7 +1381,7 @@ describe("recovery drafts", () => {
         expect(target.querySelector('[role="status"]')).toBeNull();
     });
 
-    it("retires only the displaced send confirmed as a user message in its chat", async () => {
+    it("retires only the displaced send confirmed as a user message on the server", async () => {
         const send = { translate: "", files: [], state: "sending" as const };
         const displaced = [
             { chatId: "k", id: "confirmed", input: "Confirmed input" },
@@ -1409,7 +1409,19 @@ describe("recovery drafts", () => {
             m("confirmed", "Confirmed input"),
         );
         h.chat.acceptRemoteChat({ characterId: "c", id: "k", revision: `${epoch()}:1:99`, data: chat });
-        svelte.flushSync();
+        await settle();
+        expect(previews()).toEqual(displaced.map(({ input }) => input).sort());
+
+        h.fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: h.fake.chat("c", "k")!.revision,
+                ops: [{ op: "append", anchor: { after: "c" }, messages: [m("confirmed", "Confirmed input")] }],
+            },
+        ]);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await settle();
         expect(previews()).toEqual(["Input from another chat", "Input that matches a reply ID"]);
         const durable = await journal.listDrafts();
         expect(

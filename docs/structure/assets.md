@@ -18,8 +18,9 @@ storage and its media object URLs belong to [chat pipeline](chat-pipeline.md#inl
   fallback errors, chat render retries (`rejectFailedReads`), worker timeouts and source lifetime.
 - `getThumbSrc` asks for `?w=<size>&v=` plus `THUMBNAIL_VERSION` (`shared/assetThumbnails.ts`). Direct mode returns that
   URL. Otherwise, a page with no controlling worker signs its own fetch for an `assets/` key (`authFetch`), keeps the
-  blob in `thumbnailSources`, and falls back to `getFileSrc` on failure. Other keys, and any controlled page without
-  direct capability, get the full image.
+  blob in `thumbnailSources`, and falls back to `getFileSrc` on failure or an empty response. Its 256-entry LRU revokes
+  evicted variants. It never caches the original fallback URL, whose lifetime belongs to `fileSources`; a later
+  thumbnail read retries the variant. Other keys, and any controlled page without direct capability, get the full image.
 - `fetchFileSrc` (rich copy) and `withFileSrcFetch` (screenshots) sign programmatic asset fetches of displayed URLs.
   Keep `SCREENSHOT_CAPTURE_OPTIONS` in `src/lib/ChatScreens/screenshotCapture.ts` when embedding assets so
   `html-to-image` caches each thumbnail size and the original separately. The outermost `withFileSrcFetch` run clears
@@ -90,8 +91,10 @@ fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pins and holds. S
 - Plain fallback reads keep their `blob:` URLs in `pinnedBlobs`, ordered by last read and capped at `PINNED_BLOB_LIMIT`
   (256) entries and `PINNED_BLOB_BYTE_LIMIT` (64 MiB). Trimming revokes the oldest URL no preview holds. The trim at a
   read spares the URL just read; while held sources keep the cache over budget, a second trim
-  `FILE_SOURCE_RELEASE_GRACE_MS` later can revoke it. A blob larger than 64 MiB is not kept: it is revoked after
-  `FILE_SOURCE_RELEASE_GRACE_MS` unless a preview holds it.
+  `FILE_SOURCE_RELEASE_GRACE_MS` later can revoke it.
+- Blobs larger than 64 MiB use a separate two-entry `oversizePinnedBlobs` LRU. Reads refresh their position and no
+  release timer starts while cached. Eviction and `invalidateWorkerFileSources` drop unheld blobs; held originals remain
+  usable until their last preview releases, then receive the normal release grace unless read again.
 - The parser's `fileSrcCache` stores no `blob:` URL, so a render asks `getFileSrc` again instead of reusing an evicted
   one.
 
@@ -105,6 +108,8 @@ The tab renews every half lease while a composer, send, or journal row owns a cl
 - `src/ts/process/sendDraft.ts` owns sends until a server read settles the user message. A failed send whose message is
   missing gets one more lease.
 - `DraftJournal.listComposerValues` supplies unexpired composer rows for renewal.
+- Displaced recovery sends remain in the journal until a server `chatRows` read confirms their user message. A client
+  mirror match alone never retires that draft or ends its claim renewal.
 
 ## Coupling
 

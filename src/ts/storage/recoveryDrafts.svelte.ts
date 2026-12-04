@@ -1,18 +1,18 @@
 import { downloadFile } from "../globalApi.svelte";
 import { language } from "src/lang";
 import { alertConfirm, alertError } from "../alert";
-import { heldMessageById } from "./chatStore.svelte";
+import { chatReadRevision, heldMessageById } from "./chatStore.svelte";
 import { JOURNAL_ENTRY_TTL_MS, pageDraftJournal, type ComposerRecovery, type DraftEntry } from "./draftJournal";
 import { isJournalEligible } from "./journalEligibility";
 import type { RecoveryApplyAttempt } from "./journalRecovery";
-import { getResourceEpoch } from "./resourceClient";
+import { getResourceEpoch, readRefs } from "./resourceClient";
 
 /**
  * Reactive view of src/ts/storage/draftJournal.ts listDrafts; the journal remains durable authority.
  * Record drafts are filtered through src/ts/storage/journalEligibility.ts, and entries omit expired
  * rows and tag other epochs. While drafts remain, a 60 s timer removes expired rows from the view,
- * notice and Settings without reloading. A displaced send is retired when its user message appears
- * in the loaded target chat.
+ * notice and Settings without reloading. A displaced send seen in the loaded target chat is retired
+ * only after a server row read confirms its user message, keeping its inlay claims until then.
  */
 
 let drafts = $state.raw<DraftEntry[]>([]);
@@ -36,18 +36,68 @@ export function composerDraftLanded(entry: ComposerRecovery): boolean {
     return heldMessageById({ chaId, chatId }, entry.value.userMessageId)?.role === "user";
 }
 
-const landed = $derived(new Set(drafts.filter((entry) => entry.scope === "composer" && composerDraftLanded(entry))));
 const entries = $derived(
     drafts
-        .filter((entry) => entry.createdAt + JOURNAL_ENTRY_TTL_MS > now && !landed.has(entry))
+        .filter((entry) => entry.createdAt + JOURNAL_ENTRY_TTL_MS > now)
         .map((entry) => ({ ...entry, otherEpoch: entry.scope !== "composer" && entry.epoch !== epoch })),
 );
 
+/** Mirror evidence starts a detached read; it cannot retire durable intent or its attachment claims. */
+async function retireConfirmedComposerDraft(entry: ComposerRecovery, signal: AbortSignal): Promise<void> {
+    const [chaId, chatId] = entry.chatKey.split("\u0000");
+    const expectedEpoch = getResourceEpoch();
+    let revision = chatReadRevision({ chaId, chatId });
+    if (!revision) return;
+    try {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const read = await readRefs([], {
+                chatRows: [
+                    { characterId: chaId, id: chatId, revision, messageIds: [entry.value.userMessageId], meta: [] },
+                ],
+                signal,
+            });
+            if (
+                signal.aborted ||
+                read.epoch !== expectedEpoch ||
+                getResourceEpoch() !== expectedEpoch ||
+                !drafts.includes(entry)
+            )
+                return;
+            const answer = read.chatRows?.find((row) => row.characterId === chaId && row.id === chatId);
+            if (!answer) return;
+            if ("moved" in answer) {
+                if (answer.revision === null) return;
+                revision = answer.revision;
+                continue;
+            }
+            if (
+                answer.revision === revision &&
+                answer.rows.some((row) => row.id === entry.value.userMessageId && row.message.role === "user")
+            )
+                await recoveryDrafts.remove(entry.id);
+            return;
+        }
+    } catch {
+        // Offline, aborted and failed reads/deletes keep the draft and its claim for a later tick.
+    }
+}
+
 $effect.root(() => {
     $effect(() => {
-        if (!landed.size) return;
-        for (const entry of landed) void pageDraftJournal().removeDraft(entry.id);
-        drafts = drafts.filter((entry) => !landed.has(entry));
+        const candidates = drafts.filter(
+            (entry): entry is ComposerRecovery =>
+                entry.scope === "composer" &&
+                entry.createdAt + JOURNAL_ENTRY_TTL_MS > now &&
+                composerDraftLanded(entry),
+        );
+        if (!candidates.length) return;
+        const abort = new AbortController();
+        const timeout = setTimeout(() => abort.abort(), 15_000);
+        for (const entry of candidates) void retireConfirmedComposerDraft(entry, abort.signal);
+        return () => {
+            abort.abort();
+            clearTimeout(timeout);
+        };
     });
 });
 

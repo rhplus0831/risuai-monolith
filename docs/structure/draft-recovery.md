@@ -57,8 +57,12 @@
   transaction, to a recovery draft keyed by its chat and message id, with its original expiry (`draftJournal.ts`).
   Recovered changes offers it: Apply restores it into the original chat's empty composer without an attachment that was
   deleted meanwhile, and Discard removes it. With storage unavailable it is kept for the page only.
-- `recoveryDrafts` retires a displaced snapshot when its user message appears in the loaded target chat. An applied
-  snapshot without a message id clears the chat's earlier retry, so its next send gets fresh ids.
+- `recoveryDrafts` uses a user message in the loaded target chat only to start a detached server `chatRows` read.
+  Retirement requires the matching user row at the requested revision in the current epoch, with one retry if the
+  revision moved. A missing row, abort, offline/error read or failed journal delete keeps the snapshot and its inlay
+  claim renewal. Unconfirmed snapshots stay visible and retry on mirror changes or the minute expiry tick; each read has
+  a 15 s deadline. An applied snapshot without a message id clears the chat's earlier retry, so its next send gets fresh
+  ids.
 - The composer's module-level `onChatRemoved` listener clears browser rows even without a mounted screen. It receives
   permanent deletions, including a retained last-chat placeholder, and character removal (`chatId: null`). Moving to
   [Chat Trash](chat-store.md#chat-trash) keeps the chat and its drafts. Unloading also keeps them.
