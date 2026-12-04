@@ -233,10 +233,16 @@ describe("automatic media asset reclamation", () => {
         await expect(fs.stat(orphanInlayFile)).resolves.toBeDefined();
     });
 
-    it("tracks uncommitted import keys and clears them after a complete inventory scan", async () => {
+    it("ignores legacy failed import entries during a complete inventory scan", async () => {
         const dir = await tempDir("risu-failed-imports-");
         const savePath = path.join(dir, "save");
         await fs.mkdir(path.join(savePath, "data"), { recursive: true });
+        const ledger = new DatabaseSync(path.join(savePath, "data", "asset-lifecycle.sqlite"));
+        cleanups.push(() => ledger.close());
+        ledger.exec(`
+            CREATE TABLE failedImports (key TEXT PRIMARY KEY);
+            INSERT INTO failedImports (key) VALUES ('assets/aborted.png');
+        `);
         const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
         const store = createResourceStore({ file: path.join(savePath, "data", "resources.sqlite"), kinds });
         cleanups.push(() => store.close());
@@ -244,13 +250,8 @@ describe("automatic media asset reclamation", () => {
         const lifecycle = createAssetLifecycle({ savePath, store, snapshots, autoSweep: false });
         cleanups.push(() => lifecycle.close());
 
-        lifecycle.trackUncommittedAssets(["assets/aborted.png", "not-an-asset/ignored.txt"]);
-        const ledger = new DatabaseSync(path.join(savePath, "data", "asset-lifecycle.sqlite"), { readOnly: true });
-        cleanups.push(() => ledger.close());
-        expect(ledger.prepare("SELECT key FROM failedImports").all()).toEqual([{ key: "assets/aborted.png" }]);
-
         expect((await lifecycle.scan()).complete).toBe(true);
-        expect(ledger.prepare("SELECT key FROM failedImports").all()).toEqual([]);
+        expect(ledger.prepare("SELECT key FROM failedImports").all()).toEqual([{ key: "assets/aborted.png" }]);
     });
 });
 

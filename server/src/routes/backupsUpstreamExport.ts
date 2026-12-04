@@ -9,6 +9,7 @@ import {
     UPSTREAM_EXPORT_CANCEL_PATH,
     UPSTREAM_EXPORT_DOWNLOAD_PATH,
     UPSTREAM_EXPORT_EXPIRED,
+    UPSTREAM_EXPORT_PREPARATION_BUSY,
     UPSTREAM_EXPORT_PREPARE_PATH,
     UPSTREAM_EXPORT_STAGED_TTL_MS,
     UPSTREAM_EXPORT_TOO_MANY_STAGED,
@@ -255,7 +256,9 @@ function parseExportRequest(body: unknown): UpstreamExportRequest | null {
  * the version-2 export does.
  *
  * `POST /api/backups/export-upstream/prepare` `UpstreamExportRequest`: auth; 400 for an invalid body;
- * 409 `UPSTREAM_EXPORT_TOO_MANY_STAGED` while that many prepared exports wait or are being prepared;
+ * 409 with the `UPSTREAM_EXPORT_TOO_MANY_STAGED` error text when waiting exports and running
+ * prepares fill all export slots, or with code `UPSTREAM_EXPORT_PREPARATION_BUSY` when another prepare
+ * leaves too little preparation budget for this one.
  * 503 once shutdown began. Tracked by `snapshots.track` up to the token's hand-over, so shutdown
  * waits for it. One consistent copy of the store
  * (`snapshots.exclusive(() => store.backupTo(...))` into `save/.tmp/export-upstream-<uuid>/`), the
@@ -428,12 +431,18 @@ export function registerUpstreamExportRoutes(
         }
         const charge = Math.max(16 * 1024 * 1024, 6 * (await liveDatabaseBytes(savePath)));
         // Recheck after the asynchronous size read so simultaneous admissions cannot oversubscribe.
-        if (
-            staging.closed ||
-            staging.size + preparing >= MAX_UPSTREAM_EXPORTS_STAGED ||
-            (preparing > 0 && preparingBytes + charge > preparationBudget)
-        )
+        if (staging.closed || staging.size + preparing >= MAX_UPSTREAM_EXPORTS_STAGED) {
             return refuseStaging(c);
+        }
+        if (preparing > 0 && preparingBytes + charge > preparationBudget) {
+            return c.json(
+                {
+                    code: UPSTREAM_EXPORT_PREPARATION_BUSY,
+                    error: "Another RisuAI-compatible backup is being prepared. Try again when it finishes.",
+                },
+                409,
+            );
+        }
         const signal = c.req.raw.signal;
         let outcome: { token: string; report: UpstreamExportReport } | "aborted" | "refused";
         preparing += 1;

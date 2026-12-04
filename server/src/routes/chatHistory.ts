@@ -143,8 +143,9 @@ function parseDeleteScope(body: Record<string, unknown>): ChatHistoryDeleteScope
  *   `ChatHistoryRanAnswer`; 409 `running` or `maintenance`, 503 `closed` (with `Retry-After: 5`) or
  *   `unavailable`.
  * - `POST /export` with an empty or `{}` body: the history file, `application/octet-stream` with its
- *   `Content-Length`. It is a compact copy (`VACUUM INTO` in the history file worker) staged under
- *   `save/.tmp` after a free-space check for the live file and its WAL (507 `insufficientStorage`).
+ *   `Content-Length`. The worker stages a compact copy under `save/.tmp` after a free-space check
+ *   for the live file and its WAL (507 `insufficientStorage`) and removes the optional retention
+ *   indexes from the copy for compatibility with older servers.
  *   A second export answers 409 `running` until the first one's staged copy is cleaned up.
  * - `POST /import[?replace=1&generation=…]` with a history file as the raw body, which the app's 100 MiB limit skips:
  *   `ChatHistoryImportAnswer`. 413 `tooLarge` past `maxImportBytes`, declared or counted; 409

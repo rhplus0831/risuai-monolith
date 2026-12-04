@@ -106,7 +106,6 @@ export function registerBackupRoutes(
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
         maxImportBytes: number;
-        trackUncommittedAssets?: (keys: Iterable<string>) => void;
         /** Shared roots for exports from their database copy through stream finalization. */
         exportHolds?: ExportHolds;
         /** The diagnostics journal: a `lifecycle` event after a restore or an import replaced the data. */
@@ -571,7 +570,6 @@ export function registerBackupRoutes(
                 // is the guarantee; this one avoids the side effects).
                 store.assertEpoch(expectedEpoch);
                 return restoreValidated({
-                    trackUncommittedAssets: arg.trackUncommittedAssets,
                     store,
                     assetsPath,
                     expectedEpoch,
@@ -640,10 +638,10 @@ async function assetCopyDecision(target: string): Promise<{
  * a content-named file (`assets/<sha256 hex>.<ext>`) that does not hold its bytes replaced by rename
  * when the staged copy does (any other existing path is kept), one assets directory sync, `signal`
  * and the epoch checked again, then `replaceAll`, which completes once it started. Shared by the
- * snapshot restore, the version-2 import, and the upstream commit.
+ * snapshot restore, the version-2 import, and the upstream commit. If an install fails after
+ * publishing assets, the asset scan can find the unreferenced files in its ordinary inventory.
  */
 export async function restoreValidated(arg: {
-    trackUncommittedAssets?: (keys: Iterable<string>) => void;
     store: ResourceStore;
     assetsPath: string;
     expectedEpoch: string | undefined;
@@ -660,69 +658,60 @@ export async function restoreValidated(arg: {
     await mkdirDurable(arg.assetsPath);
     let written = 0;
     let skipped = 0;
-    const published = new Set<string>();
-    let committed = false;
-    try {
-        for (const asset of arg.assets) {
-            const { action, expectedHex } = await assetCopyDecision(asset.target);
-            if (action === "keep") {
+    for (const asset of arg.assets) {
+        const { action, expectedHex } = await assetCopyDecision(asset.target);
+        if (action === "keep") {
+            skipped += 1;
+            continue;
+        }
+        const staged = await asset.stage();
+        try {
+            const verification = expectedHex === null ? null : await hashAssetFile(staged);
+            if (action === "repair" && verification?.hashHex !== expectedHex) {
+                // The archive's copy is no better than the file in place.
                 skipped += 1;
                 continue;
             }
-            const staged = await asset.stage();
-            try {
-                const verification = expectedHex === null ? null : await hashAssetFile(staged);
-                if (action === "repair" && verification?.hashHex !== expectedHex) {
-                    // The archive's copy is no better than the file in place.
+            await syncFile(staged);
+            if (action === "repair") {
+                await fs.rename(staged, asset.target);
+            } else {
+                // A hard link never replaces an existing file, unlike a rename.
+                try {
+                    await fs.link(staged, asset.target);
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+                        throw error;
+                    }
                     skipped += 1;
                     continue;
                 }
-                await syncFile(staged);
-                if (action === "repair") {
-                    await fs.rename(staged, asset.target);
-                } else {
-                    // A hard link never replaces an existing file, unlike a rename.
-                    try {
-                        await fs.link(staged, asset.target);
-                    } catch (error) {
-                        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-                            throw error;
-                        }
-                        skipped += 1;
-                        continue;
-                    }
-                }
-                const name = decodeFileName(path.basename(asset.target));
-                if (name !== null) published.add(`assets/${name}`);
-                if (verification) {
-                    assetVerification.recordVerification(
-                        asset.target,
-                        verification.stat,
-                        verification.hashHex === expectedHex,
-                    );
-                }
-                written += 1;
-            } finally {
-                await cleanupStaging(staged);
             }
+            if (verification) {
+                assetVerification.recordVerification(
+                    asset.target,
+                    verification.stat,
+                    verification.hashHex === expectedHex,
+                );
+            }
+            written += 1;
+        } finally {
+            await cleanupStaging(staged);
         }
-        if (written > 0) {
-            await syncDir(arg.assetsPath);
-        }
-        arg.signal?.throwIfAborted();
-        store.assertEpoch(expectedEpoch);
-        const omitted = arg.omittedRebuilds;
-        const epoch = store.replaceAll(arg.stagedFile, arg.stagedReport);
-        committed = true;
-        return {
-            epoch,
-            assetsWritten: written,
-            assetsSkipped: skipped,
-            ...(omitted > 0 ? { omittedStagedRebuilds: omitted } : {}),
-        };
-    } finally {
-        if (!committed && published.size > 0) arg.trackUncommittedAssets?.(published);
     }
+    if (written > 0) {
+        await syncDir(arg.assetsPath);
+    }
+    arg.signal?.throwIfAborted();
+    store.assertEpoch(expectedEpoch);
+    const omitted = arg.omittedRebuilds;
+    const epoch = store.replaceAll(arg.stagedFile, arg.stagedReport);
+    return {
+        epoch,
+        assetsWritten: written,
+        assetsSkipped: skipped,
+        ...(omitted > 0 ? { omittedStagedRebuilds: omitted } : {}),
+    };
 }
 
 /** Every logical key of the `assets` namespace, sorted (also the upstream export's inventory). */

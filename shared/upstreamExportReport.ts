@@ -122,12 +122,14 @@ export const UPSTREAM_EXPORT_CANCEL_PATH = "/api/backups/export-upstream/cancel"
 
 /** How long a prepared export waits for its download or cancel (from the prepare's answer). */
 export const UPSTREAM_EXPORT_STAGED_TTL_MS = 10 * 60 * 1000;
-/** How many prepared exports may wait at once; a prepare past it is a 409 `UPSTREAM_EXPORT_TOO_MANY_STAGED`. */
+/** Combined limit for exports being prepared and exports waiting for download. */
 export const MAX_UPSTREAM_EXPORTS_STAGED = 4;
 /** The 404 `error` text of a download whose prepared export is gone (expired, cancelled, or downloaded). */
 export const UPSTREAM_EXPORT_EXPIRED = "Export expired";
-/** The 409 `error` text of a prepare while `MAX_UPSTREAM_EXPORTS_STAGED` prepared exports wait. */
+/** The 409 `error` text when all `MAX_UPSTREAM_EXPORTS_STAGED` slots are taken. */
 export const UPSTREAM_EXPORT_TOO_MANY_STAGED = "Other RisuAI-compatible backups are waiting for their download";
+/** The 409 `code` when another prepare uses too much of the shared preparation budget to admit this one. */
+export const UPSTREAM_EXPORT_PREPARATION_BUSY = "UPSTREAM_EXPORT_PREPARATION_BUSY";
 
 /** The prepare's body: the tab's selection, whether to export the API keys, and its open chat. */
 export type UpstreamExportRequest = {

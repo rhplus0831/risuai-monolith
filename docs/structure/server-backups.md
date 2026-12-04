@@ -114,6 +114,9 @@ for cancellation checks and staging cleanup.
 
 - Follow `createUpstreamImportStaging` and `createUpstreamExportStaging` for token lifetimes and limits.
   `RISU_MAX_UPSTREAM_DB_BYTES` in `importRunner.ts` caps the decoded database.
+- Export prepare returns 409 with `UPSTREAM_EXPORT_TOO_MANY_STAGED` as its error text when waiting exports and running
+  prepares fill all four slots. If another prepare leaves too little of the shared worker heap budget, the 409 has code
+  `UPSTREAM_EXPORT_PREPARATION_BUSY` and asks the user to retry when the other backup finishes preparing.
 - Import prepare checks the disk reserve before spooling declared uploads and before worker extraction of indexed assets
   (507 on shortage); commit rechecks installation space.
 - Import prepare's worker uses `stageValidatedSnapshot` on its build store (`importStage.ts`). For archived group
@@ -134,11 +137,11 @@ for cancellation checks and staging cleanup.
 ### File imports
 
 `serveFileImport` spools module, CharX and Realm input and prepares the plan before NDJSON starts. The CharX upload
-decodes entries as it publishes assets, so a later failure can leave files for sweep. `charxLines` and, for the
-version-2 import, `restoreValidated` pass the keys of such a failed publication to `trackUncommittedAssets`
-([asset mark](self-host-server.md#asset-mark)); the upstream commit passes none. Realm prepares its card before
-publishing any assets. File imports publish assets under storage admission, and the tab writes the records separately.
-Follow `registerCharxImportRoutes` and `charxLines` for the distinct upload and decoded-asset disk checks.
+decodes entries as it publishes assets, so a later failure can leave files for the
+[asset mark](self-host-server.md#asset-mark). The same scan finds assets left unreferenced by a failed archive install.
+Realm prepares its card before publishing any assets. File imports publish assets under storage admission, and the tab
+writes the records separately. Follow `registerCharxImportRoutes` and `charxLines` for the distinct upload and
+decoded-asset disk checks.
 
 Follow `registerModuleImportRoutes` for the final asset claims. They renew the leases before the tab writes the module
 record.
@@ -245,10 +248,8 @@ the gate.
 - Upstream import and export use only default kinds. Decision: `data/upstream/importStage.ts` and `exportStage.ts`
   headers.
 - Upstream export holds its records and projected database in memory and streams the encoded save to its staging file
-  (`writeUpstreamDatabase`). Preparing and waiting exports share a cap of four (`shared/upstreamExportReport.ts`), and
-  concurrent prepares share the worker heap budget (`preparationBudget`); either refusal is the same 409. An asset of 4
-  GiB or more cannot fit an archive record (`server/src/data/archive.ts`) and is reported as missing. Decision: Upstream
-  .bin Compatibility S7, archive.
+  (`writeUpstreamDatabase`). An asset of 4 GiB or more cannot fit an archive record (`server/src/data/archive.ts`) and
+  is reported as missing. Decision: Upstream .bin Compatibility S7, archive.
 - A version-2 export (`server/src/routes/backups.ts`) opens a custom-key asset while it streams without
   `claimAssetKey`'s lock, so a custom-key write (`server/src/routes/storage.ts`) during the export can pair the
   archive's database copy with later bytes; content-hash keys cannot change. Decision: Found Issues Clearance Q5 (owner,

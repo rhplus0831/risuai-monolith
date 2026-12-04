@@ -6,9 +6,9 @@ import { BUSY_TIMEOUT_MS } from "../resourceStore.ts";
  * Writes a compact copy of the history file `source` to `output`, a path that does not exist yet, with
  * `VACUUM INTO` on a read-only connection of its own, run in the history file worker. The statement reads
  * one snapshot of the file, so a capture the store commits meanwhile on its own connection is wholly in
- * the copy or wholly out of it, and the copy holds only live rows. It keeps the file's `user_version` and
- * auto-vacuum mode; its journal is set to a rollback journal, so it is one self-contained file. Both
- * connections are closed before it answers the copy's size.
+ * the copy or wholly out of it. The copy keeps the file's `user_version` and auto-vacuum mode and
+ * uses a rollback journal so it is self-contained. Remove the optional retention indexes from the
+ * copy so older servers can import it. Both connections close before the worker returns its size.
  */
 export function copyChatHistoryFile(source: string, output: string): { size: number } {
     const live = new DatabaseSync(source, { readOnly: true });
@@ -20,7 +20,14 @@ export function copyChatHistoryFile(source: string, output: string): { size: num
     }
     const copy = new DatabaseSync(output);
     try {
-        copy.exec("PRAGMA journal_mode = DELETE");
+        copy.exec(`
+            PRAGMA journal_mode = DELETE;
+            BEGIN;
+            DROP INDEX IF EXISTS historyCaptures_retention_ordinary;
+            DROP INDEX IF EXISTS historyCaptures_retention_beforeLoss;
+            PRAGMA incremental_vacuum;
+            COMMIT;
+        `);
     } finally {
         copy.close();
     }

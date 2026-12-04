@@ -102,9 +102,9 @@ export type CharxFilePlan = { entries: CharxPlanEntry[]; total: number };
  * with `{ done, total }` lines (the asset entries to read, exact; at most every 200 ms and for the
  * last), then `{ card, moduleData, assets, excluded }` (`moduleData` is base64 or null; `assets`
  * maps entry names to stored keys); or one `{ error }` line at the first failure
- * (`Invalid character file` for a corrupt deflate stream, `Maintenance in progress`, `Disk is full`, `Import failed`),
- * after which nothing more is written. An entry excluded by a declared size is never read; one that
- * decodes past `MAX_CHARX_ENTRY_BYTES` is dropped. Memory holds the central directory's entries and
+ * (`Invalid character file` for a corrupt deflate stream, `Maintenance in progress`, `Disk is full`, `Import failed`).
+ * Files published before a failure remain in the ordinary asset inventory. Declared sizes can exclude entries before
+ * reading, and entries that decode past `MAX_CHARX_ENTRY_BYTES` are dropped. Memory holds the central directory's entries and
  * one entry's bytes at a time.
  */
 export function registerCharxImportRoutes(
@@ -120,7 +120,6 @@ export function registerCharxImportRoutes(
         /** The import slot shared with the module import (`createServerContext`); a slot of its own without one. */
         slot?: ImportSlot;
         /** Most decoded bytes of one entry, and the declared-size rules made from it (default `MAX_CHARX_ENTRY_BYTES`; tests lower it). */
-        trackUncommittedAssets?: (keys: Iterable<string>) => void;
         maxEntryBytes?: number;
     },
 ) {
@@ -141,20 +140,13 @@ export function registerCharxImportRoutes(
             },
             prepare: (handle) => planCharxFile(handle, maxEntryBytes),
             refusal,
-            lines: (plan, stream) =>
-                charxLines(
-                    { savePath, snapshots, diagnostics, trackUncommittedAssets: arg.trackUncommittedAssets },
-                    plan,
-                    stream,
-                    { maxEntryBytes },
-                ),
+            lines: (plan, stream) => charxLines({ savePath, snapshots, diagnostics }, plan, stream, { maxEntryBytes }),
         }),
     );
 }
 
 /** What a CharX read needs beyond its file: the storage, its maintenance gate, and the journal. */
 export type CharxLinesDeps = {
-    trackUncommittedAssets?: (keys: Iterable<string>) => void;
     savePath: string;
     snapshots: SnapshotManager;
     diagnostics?: DiagnosticsRecorder;
@@ -169,13 +161,11 @@ export type CharxLinesDeps = {
  * as the module import does. `maxEntryBytes` is the decoded cap (default `MAX_CHARX_ENTRY_BYTES`).
  */
 export async function* charxLines(
-    { savePath, snapshots, diagnostics, trackUncommittedAssets }: CharxLinesDeps,
+    { savePath, snapshots, diagnostics }: CharxLinesDeps,
     { entries, total }: CharxFilePlan,
     { handle, signal, finalize }: FileImportStream,
     options: { realm?: boolean; maxEntryBytes?: number } = {},
 ): AsyncGenerator<Uint8Array> {
-    const published = new Set<string>();
-    let committed = false;
     try {
         let card: string | null = null;
         let moduleData: string | null = null;
@@ -228,7 +218,6 @@ export async function* charxLines(
                 }
                 writtenSinceCheck += Math.ceil(Math.max(1, bytes.byteLength) / allocationUnit) * allocationUnit;
                 assets[entry.name] = key;
-                published.add(key);
             }
             if (entry.kind === "asset") {
                 done += 1;
@@ -247,7 +236,6 @@ export async function* charxLines(
         recordSafely(diagnostics, { kind: "lifecycle", phase: options.realm ? "realmImport" : "charxImport" });
         await finalize();
         if (signal.aborted) return;
-        committed = true;
         yield result;
     } catch (error) {
         const known =
@@ -268,11 +256,7 @@ export async function* charxLines(
                     : "Import failed";
         yield ndjsonLine({ error: message } satisfies CharxImportFailure);
     } finally {
-        try {
-            if (!committed && published.size > 0) trackUncommittedAssets?.(published);
-        } finally {
-            await finalize();
-        }
+        await finalize();
     }
 }
 

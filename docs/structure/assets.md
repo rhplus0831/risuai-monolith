@@ -69,6 +69,9 @@ state admission, batching, settlement, and failure.
   `verifyFiles` in `server/src/http/assetVerification.ts` still counts the file when its identity is unchanged and the
   newer recorded verification succeeded. A write, removal or mismatch in the meantime still makes it missing.
 - The Storage controller polls `readStorageStatus` and reads the report when the scan ends or the version changes.
+- A failed backup or card import can leave published files. The [asset mark](self-host-server.md#asset-mark) finds them
+  through the normal inventory scan and uses the usual references, leases, file age and sweep grace. The asset ledger
+  ignores any legacy `failedImports` table.
 - At the `loadAssetPreview` deadline, the next queued preview can start. `StorageAssetPreview.svelte` shows the fallback
   icon and can retry the same key on a newer report.
 - Fallback render reads use `AssetReadError.status` to decide whether to retry.

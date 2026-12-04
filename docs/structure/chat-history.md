@@ -228,14 +228,13 @@
 ### History file
 
 - `POST export` checks free space for the live file and its WAL, then the worker writes a one-snapshot copy under
-  `save/.tmp` (`copyChatHistoryFile`). The answer is that file with its `Content-Length`. A second export returns 409
-  `running` until the first export's cleanup completes.
+  `save/.tmp` (`copyChatHistoryFile`). It drops the copy's optional retention indexes so older servers can import it.
+  The answer is that file with its `Content-Length`. A second export returns 409 `running` until cleanup completes.
 - The export's tracked lifetime, its one finalizer, and why a cut download never looks whole: see the header of
   `server/src/routes/chatHistory.ts` and `stagedCopyStream`.
 - The import's walk takes a file with exactly the store's layout, plus none, either, or both retention indexes when each
-  one's stored SQL text equals `HISTORY_RETENTION_INDEXES_SQL`'s; so files written before and after those indexes both
-  import, at the same `SCHEMA_VERSION`. An export carries the live file's indexes, which a server from before them
-  refuses.
+  one's stored SQL text matches `HISTORY_RETENTION_INDEXES_SQL`. The destination store creates its own retention indexes
+  on open. The `SCHEMA_VERSION` stays the same.
 - `POST import[?replace=1&generation=…]` takes the file as the raw body under `maxImportBytes`, one import at a time.
   Before reading the body it answers 409 `replaceRequired` with the capture count and the current `generation` token
   when the history holds captures and `replace=1` is absent, or when `replace=1` comes without that exact token. It then

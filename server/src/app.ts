@@ -1396,7 +1396,6 @@ export function createServerContext(options: {
         thumbnails,
     });
     registerBackupRoutes(app, {
-        trackUncommittedAssets: assetLifecycle.trackUncommittedAssets,
         statfs: options.assetLifecycle?.statfs,
         exportHolds: upstreamExportStaging,
         savePath,
@@ -1460,7 +1459,6 @@ export function createServerContext(options: {
         slot: importSlot,
     });
     registerCharxImportRoutes(app, {
-        trackUncommittedAssets: assetLifecycle.trackUncommittedAssets,
         savePath,
         snapshots,
         auth,

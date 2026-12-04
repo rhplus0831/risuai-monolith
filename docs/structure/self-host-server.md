@@ -64,8 +64,8 @@ strictly checks the server and `shared/`.
   `verifyFiles`, `holdsVerifiedAsset`. `server/src/http/assetThumbnails.ts` the thumbnail service and cache:
   `createThumbnailService`, `ThumbnailRequest`, `ENTRY_NAME`. It re-exports `THUMBNAIL_VERSION` from
   `shared/assetThumbnails.ts`.
-- `server/src/data/assetLifecycle.ts` the [asset mark](#asset-mark) and sweep: `recognize`, `sweep`,
-  `trackUncommittedAssets`; `server/src/http/diskSpace.ts` `freeBytes`.
+- `server/src/data/assetLifecycle.ts` the [asset mark](#asset-mark) and sweep: `recognize`, `sweep`.
+  `server/src/http/diskSpace.ts` `freeBytes`.
 - `server/src/data/sqliteMaintenance.ts` the [storage maintenance](#storage-maintenance) helpers for SQLite stores:
   `initializeAutoVacuum`, `incrementalVacuum`, `checkpointWal`, `storageMetrics`.
 - [Diagnostics](diagnostics.md#files) owns request history, the journal, reports, and support shares.
@@ -205,8 +205,6 @@ admission, wire keys, body caps, and response policy.
 - After a complete scan, a scheduled tick passes the candidates and orphan inlays past grace to `sweep`, so automatic
   deletion makes the same deletion-time checks as `POST /api/assets/sweep`. Its grace is the scan grace
   (`RISU_ASSET_GRACE_DAYS`, default seven days); the `autoSweep` and `autoReclaimGraceMs` options are test injections.
-- Backup and CharX imports pass the keys of a failed publication to `trackUncommittedAssets`. Its `failedImports` ledger
-  rows last only until the next complete scan, which treats those files as ordinary candidates.
 - The mark reads live and [snapshot](server-backups.md#snapshots-and-archives) chat rows, including trash, and links
   snapshots with `snapshots.stageCopy`. Both the mark and `sweep` consult `createExportHolds` from
   `server/src/routes/backupsUpstreamExport.ts`. A pending export key set can make a mark incomplete or stall a batch

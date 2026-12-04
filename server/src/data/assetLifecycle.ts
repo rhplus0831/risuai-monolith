@@ -432,6 +432,7 @@ export function createAssetLifecycle(
     const dbPath = path.join(savePath, "data", "resources.sqlite");
     mkdirDurableSync(path.dirname(dbPath));
     const ledger = new DatabaseSync(path.join(savePath, "data", "asset-lifecycle.sqlite"));
+    // Older ledgers can still contain the unused failedImports table.
     ledger.exec(`PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS unreferenced (key TEXT PRIMARY KEY, since REAL NOT NULL, bytes INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS orphanInlays (id TEXT PRIMARY KEY, since REAL NOT NULL, revision TEXT);
@@ -439,7 +440,6 @@ export function createAssetLifecycle(
         CREATE TABLE IF NOT EXISTS snapshotRefs (snapshotId TEXT NOT NULL, tail TEXT NOT NULL, PRIMARY KEY (snapshotId, tail));
         CREATE TABLE IF NOT EXISTS snapshotInlays (snapshotId TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (snapshotId, id));
         CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS failedImports (key TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS runs (startedAt REAL NOT NULL, complete INTEGER NOT NULL, reasons TEXT NOT NULL, counts TEXT NOT NULL);`);
     transaction(() => {
         const version = ledger.prepare("SELECT value FROM metadata WHERE key = 'snapshotRecognizerVersion'").get();
@@ -1077,8 +1077,6 @@ export function createAssetLifecycle(
         startedAt: number,
     ): Promise<AssetLifecycleReport> {
         const start = monoNow();
-        // Intents arriving after this scan starts belong to the next complete inventory.
-        const failedImportsThrough = ledger.prepare("SELECT MAX(rowid) AS last FROM failedImports").get()!.last;
         const reasons: string[] = [];
         const stats: AssetScanMetrics = {
             tables: {},
@@ -1258,9 +1256,6 @@ export function createAssetLifecycle(
                         }
                     }
                     latest = classify(root, listed, inventory.files, held, wallNow(), reasons, usage, disk);
-                    if (latest.complete && failedImportsThrough !== null) {
-                        ledger.prepare("DELETE FROM failedImports WHERE rowid <= ?").run(failedImportsThrough);
-                    }
                     reportVersion++;
                     stats.totalMs = monoNow() - start;
                     record(latest);
@@ -1738,14 +1733,6 @@ export function createAssetLifecycle(
         controller?.abort();
     }
     return {
-        /** Failed publication is only an intent; a complete scan starts its ordinary grace. */
-        trackUncommittedAssets(keys: Iterable<string>) {
-            if (closed) return;
-            const insert = ledger.prepare("INSERT OR IGNORE INTO failedImports (key) VALUES (?)");
-            transaction(() => {
-                for (const key of keys) if (key.startsWith("assets/")) insert.run(key);
-            });
-        },
         get lastAutoSweep() {
             return lastAutoSweep;
         },

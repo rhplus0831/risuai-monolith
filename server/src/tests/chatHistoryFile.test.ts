@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatHistoryImportAnswer } from "../../../shared/chatHistory.ts";
 import * as worker from "../data/chatHistoryFile/runner.ts";
 import { validateChatHistoryFile } from "../data/chatHistoryFile/validate.ts";
+import { HISTORY_RETENTION_INDEXES_SQL } from "../data/chatHistoryStore.ts";
 import { diskWithFree, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import { memoryRecords } from "./memoryFixtures.ts";
 import { createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
@@ -232,10 +233,10 @@ it.each([
     withDb(file, (db) => {
         expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
         expect(
-            db
-                .prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'historyCaptures_retention_%' ORDER BY name")
-                .all(),
-        ).toEqual([{ name: "historyCaptures_retention_beforeLoss" }, { name: "historyCaptures_retention_ordinary" }]);
+            db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'historyCaptures_retention_%'").all(),
+        ).toEqual([]);
+        // Recreate the indexes to exercise imports of files from servers that exported them.
+        db.exec(HISTORY_RETENTION_INDEXES_SQL);
         for (const suffix of drop) db.exec(`DROP INDEX historyCaptures_retention_${suffix}`);
     });
     const before = snapshot(client);
@@ -398,7 +399,6 @@ const corruptions: { name: string; tamper: (db: DatabaseSync) => void; memory?: 
         name: "a retention index with an altered predicate",
         tamper: (db) =>
             db.exec(`
-            DROP INDEX historyCaptures_retention_ordinary;
             CREATE INDEX historyCaptures_retention_ordinary ON historyCaptures (createdAt, seq)
                 WHERE pinned = 1 AND reason != 'beforeLoss';
         `),
