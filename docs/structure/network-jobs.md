@@ -141,7 +141,7 @@ browser to start the send and provide those callbacks.
   frame when that revision equals the stored one and the job has no generated rows beyond it (`attachChat`); otherwise
   it sends a patch or the whole chat. The `shared/jobs.ts` header lists the socket's capability flags. The follow loads
   the chat as a window unless a tab plugin could run during the job (`loadJobTarget`); a whole copy installed over a
-  tail window keeps the window ([job hydration](chat-store.md#job-hydration)).
+  tail window keeps the window when its first held row survives ([job hydration](chat-store.md#job-hydration)).
 - See `resyncAfterLocalWork` in `generationJobs.ts` for recovery after local work blocks job hydration.
 - `readChatGeneration` treats a 200 `null` or a legacy 404 as an idle slot. Handoff uses the current slot's `owned` bit
   if an offer beats the create acknowledgement. Stop of another tab's generation uses `stopChatGeneration` to fence

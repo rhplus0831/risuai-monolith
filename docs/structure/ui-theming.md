@@ -303,8 +303,10 @@ Look for component contracts in their `<script>` headers and module contracts in
   row variants. `colorScheme` and the text, sizing and animation settings are applied to CSS variables, the scheme type
   store, and the sizing stores by their [appliers](#theme).
 - The context meter reads the newest valid `generationInfo.context` (`shared/contextReport.ts`), with a fallback to
-  legacy counts. The occupied share includes the report's separate `toolSchemas` and `interceptions` costs.
-  `estimateBasis` does not track edits to Request Rules, so the meter shows their cost once a new report arrives.
+  legacy counts; a window that cannot prove the newest report shows it as not loaded
+  ([chat pipeline](chat-pipeline.md#gotchas)). The occupied share includes the report's separate `toolSchemas` and
+  `interceptions` costs. `estimateBasis` does not track edits to Request Rules, so the meter shows their cost once a new
+  report arrives.
 - The context meter reads the current algorithm and switch from the chat's list entry and settings (`memoryNow`).
   `reportedNow` uses the last report's coverage only while the same algorithm is enabled. `memoryTaskStatus` is live and
   separate from that report. See `reportMemory` and `chipLine` for how a Structured Memory retry takes over the failure

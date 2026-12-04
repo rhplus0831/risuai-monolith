@@ -93,8 +93,9 @@ fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pins and holds. S
   one.
 - Inlay claims keep an unsent attachment out of the [asset sweep](self-host-server.md#asset-mark). The tab renews a
   claim every half lease only while an owner needs it (`holdInlayClaims`, `src/ts/process/files/inlays.ts`): a
-  composer's files and inlay markers in its text, a send until a server read of its user message confirms the commit
-  (`src/ts/process/sendDraft.ts`), and the draft journal's unexpired composer rows. A write alone renews for one lease.
+  composer's files and inlay markers in its text, a send until a server read of its user message settles it, with one
+  more lease when a failed send's message is missing (`src/ts/process/sendDraft.ts`), and the draft journal's unexpired
+  composer rows. A write alone renews for one lease.
 
 ## Coupling
 

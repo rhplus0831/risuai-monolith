@@ -104,7 +104,8 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 - `src/ts/process/inputHooks.ts`: see `runInputHook` for captured
   [history](translation.md#translator-pipeline-and-slots), the buffered request and pin. History for a windowed chat
-  comes from held rows or detached server pages ([selection](chat-store.md#selection)), not a full load.
+  comes from held rows or detached server pages ([selection](chat-store.md#selection)); a full load only when paging
+  cannot supply it.
 - `src/ts/process/inputHookRuns.svelte.ts`: `createInputHookRuns` tracks one Draft or BTW run per chat. `sendAborts`
   owns Stop.
 - `shared/inputHooks.ts` defines the list, limits and rows (`inputHookMessages`). Only Draft hooks carry the optional
@@ -184,10 +185,10 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   archived groups after request replay lookup and before reserving a slot
   ([generation admission](server-generation.md#generation-admission)).
 - `prepareServerJob` captures binding ids, waits for the save and refreshes the pinned chat before create. A stale
-  refresh that fails to take can trigger one more flush and refresh. A windowed chat stays windowed through the
-  preflight and the follow unless a tab plugin could run during the job ([selection](chat-store.md#selection)). Stop or
-  the deadline ends each flush wait while the shared write continues. See [remote send](network-jobs.md#remote-send) for
-  the common preflight and timeout.
+  refresh that fails to take can trigger one more flush and refresh. A tail window stays windowed through the preflight
+  (a detached older window is refreshed whole) and the follow unless a tab plugin could run during the job
+  ([selection](chat-store.md#selection)). Stop or the deadline ends each flush wait while the shared write continues.
+  See [remote send](network-jobs.md#remote-send) for the common preflight and timeout.
 - In Host Mode, `runSend` uses `prepareHostCompletionHold` for a local non-preview send unless a caller supplied its own
   hold. A settled result starts the release wait in the background so a plugin send can return before plugin quiet.
 - A local job takes the binding ids before waiting for opted-in
@@ -445,8 +446,8 @@ lore.
 - While `hasNewer` holds, `Chats.svelte` hides the tail-only reroll controls and the screen disables Continue;
   `sendMain` and `sendChatMain` load the authoritative tail before reading its role (`useSayNothing`) or capturing the
   send anchor, and stop without consuming the composer when it cannot load. `Remove subsequent` (`Chat.svelte`),
-  Draft/BTW history (`runInputHook`) and suggestions hydrate a windowed chat before reading it; a complete chat keeps
-  the synchronous path.
+  Draft/BTW history (`runInputHook`) and suggestions read held rows or detached server pages and hydrate only when
+  paging cannot supply them; a complete chat keeps the synchronous path.
 - `ContextMeter.svelte` takes the newest structured report from the held rows only when they prove it newest: with
   `hasNewer`, or with `hasOlder` and no structured report held (a legacy count included), it shows that the report is
   not loaded instead of a figure or "No reply yet". `DevTool.svelte` labels its chat token count "Loaded Messages" while

@@ -141,7 +141,7 @@ Work that finished plans named and left: features put off, a plan's Later list, 
 
 ## Render Work Budget
 
-- Not planned (the plan's Later list): F3 and F6 (the mount profile did not settle between single runs); reversing Q4 (let dispatched transform requests finish) or Q2 (selected-range export); the `measureChats.mjs` settling delay.
+- Not planned (the plan's Later list): F3 (the mount profile did not settle between single runs); reversing Q4 (let dispatched transform requests finish) or Q2 (selected-range export); the `measureChats.mjs` settling delay.
 
 ## Plugin Storage and Data API
 
@@ -335,9 +335,18 @@ Not planned (the plan's Outside this plan list).
 
 ## Transform Cache Stability and Compression
 
-- Two-step `knownKey` upload elision: omit `targets[].source` on `POST /api/transform` when the server can verify by `messageId` and `knownKey`.
 - Persist the server transform cache across server restarts (SQLite); revisit only if cold-start latency after a restart stays noticeable.
 - Narrow "is last message" checks (`chatIndex === totalMessages - 1`) apart from a full transcript read, if measurements show last-message bots still recompute every message on each turn.
 - A plugin API contract for display handler cacheability or read reporting, so a handler whose output depends on plugin storage, the clock, or tab-side reads stops reusing a result made before that input changed (the plan's first Limitation).
 - A display-script URL contract so messages carrying a fallback `blob:` asset URL can hit the cache after a reload.
 - Moving server CBS evaluation off the main thread stays with the [server generation](../structure/server-generation.md#limitations) Limitations.
+
+## Runtime Seam & Cache Remediation — Phase 2
+
+Left by the run: the plan's Limitations; the owner kept the job socket and recovery items on 2026-12-04.
+
+- A Send or Continue from a detached older window (`hasNewer`, after jumping back to an earlier message) still loads the whole chat once through `resolveSendTail` (`src/lib/ChatScreens/DefaultChatScreen.svelte`); sends from the live tail stay windowed. Bounding it means a tail window read through `loadChatWindow` in place of the full read.
+- Job attach, resync, and the callback barrier still send the whole chat over the job WebSocket; the tab installs only a tail window from the first held row. Per-socket window delivery needs per-socket baselines, streaming rows, ownership handoff, and compatibility with older tabs.
+- Feed recovery for a detached older window still reads the whole chat (`chatRefreshWindow` in `src/ts/storage/chatStore.svelte.ts` gives it no window), because a `messageId` window centers on its message instead of starting there.
+- A tail refresh reads the held rows plus 80 (`chatRefreshWindow`), so when another tab appends more than 80 rows at once the oldest held rows leave the window until the reader scrolls back.
+- Client CBS outside the `Chat.svelte` display pre-pass and async `ParseMarkdown` still reads only the held rows: synchronous editor token estimates (`expandTokenCountText` in `src/ts/tokenizer.ts`, for `CharConfig` and `PromptPresetSettings`), `edittrans` with its `cbs` flag (`src/ts/translator/translator.ts`), GUI HTML, and `BackgroundDom`.

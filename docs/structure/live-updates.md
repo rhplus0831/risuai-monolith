@@ -73,8 +73,9 @@ Identifiers the flows below name are not repeated here.
 - The adapter passes the [`ChangeSet` entry](live-update-feed.md#feed-chat-entries) to `noteRemoteChat`. See
   [summaries and refresh](chat-store.md#summaries-and-refresh) for body and summary admission. `readIdleChats` uses
   `chatRows` for an eligible `rows` manifest, then refreshes the chat through `readChatRefreshes` if
-  `finishIdleChatRows` declines the answer: a tail window as a `chatWindows` read that keeps its held rows, a complete
-  chat or detached older window whole. An older server that refuses or omits the window answer is read whole.
+  `finishIdleChatRows` declines the answer: a tail window as a `chatWindows` read that keeps its held rows when the
+  answer holds the first one, a chat without a window state or a detached older window whole. An older server that
+  refuses or omits the window answer is read whole.
 - `applyRemoteChatPatch` stages row diffs and metadata fields before `installChatPatch`. Feed deltas skip the job path's
   `mergeChatMeta`, and feed patches and successful row reads leave job hydration alone.
 - `noteRemoteChat` can install the `trashedAt` mark of a held chat before its body or summary is eligible to change.
@@ -182,16 +183,17 @@ Identifiers the flows below name are not repeated here.
 
 - Two tabs editing the same record field converge through the 409 path. `canApplyRemote` holds ordinary records with an
   unsent change. `adoptRemoteSecretRecord` holds a credential record when both sibling projections differ from the saved
-  text. Decision: Durable Drafts D11, D8, archive.
+  text, unless its kind merges by field (`secretSpec`) and the top-level fields do not conflict. Decision: Durable
+  Drafts D11, D8, archive.
 - A loaded chat noticed without a body or an applicable `rows` manifest is read again when idle (a tail window as a
   window, otherwise whole): a manifest past 64 KiB, a second over-cap write before the row read, or a `moved` answer.
   Decision: Incremental Chat Transport D6, archive.
 - A tab can still edit a generating reply before the job's first write's frame arrives (`hello` cannot list a message
   before `begin`), or, with an older server, after an adopted newer read released the locks, until the next write
   (`CHECKPOINT_INTERVAL_MS` while streaming; longer while a job waits). The edit is
-  [dropped](resource-sync.md#generating-refusals), the mirror shows it until the whole read, and with no retry block a
-  later edit can land over the finished reply. Decision: owner, 2026-11-10 (known-issues review): a feed reservation is
-  not worth the protocol work for this window.
+  [dropped](resource-sync.md#generating-refusals), the mirror shows it until the next refresh read, and with no retry
+  block a later edit can land over the finished reply. Decision: owner, 2026-11-10 (known-issues review): a feed
+  reservation is not worth the protocol work for this window.
 - The same window decides when an observer refuses a permanent character delete or different-id replace
   (`isCharacterGenerating`). A fix would announce the job's chat reservation in the feed and read lock lists, locking
   the chat's tail. Decision: owner, 2026-11-10 (known-issues review), with the entry above.

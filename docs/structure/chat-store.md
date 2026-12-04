@@ -160,8 +160,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - `readDetachedChatRows` reads a `chatWindows` slice without installing rows, metadata, revision or locks. Suggestions
   (last 10 rows) and input hooks (`collectTranslatorHistory`'s rule) use held rows when the held tail suffices, else
   page it from the server tail at one revision, restarting when it moves, and fall back to `ensureFullChatLoaded`.
-- A partial window takes a patch only when every removed row and anchor is held (`localWindowPatch`); otherwise the
-  patch misses and recovery runs.
+- A partial window takes a patch only when every removed row is held and each anchor is held or inserted earlier in the
+  patch (`localWindowPatch`); otherwise the patch misses and recovery runs.
 - Quarantine blocks the read that would complete a window, so a refused windowed chat never builds a whole-chat
   snapshot: an edit or Retry replays the retained ops (`releaseChatRefusal`), and a `gone` capture keeps op layers
   without a `createSnapshot` (`captureChatConflict`).
@@ -189,10 +189,11 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   fitting body or an idle refresh, and an unloaded member takes a fitting summary (`applyRemoteSummary`) or a list
   refresh. The idle refresh does not load an unloaded member.
 - The idle and deferred refreshes read a tail window (`chatRefreshWindow`: held rows plus 80, at most 2000) as
-  `chatWindows` and install it from the first held row on (`finishIdleChatWindowRefresh`,
-  `finishDeferredChatWindowReload`) under the whole read's admission. Complete chats and detached older windows
-  (`hasNewer`) are read whole. Whole copies the feed, deferred or conflict paths install over a tail window keep it from
-  the first held row (`projectChatTail`); `loadChat` installs whole, so `ensureFullChatLoaded` completes.
+  `chatWindows` and install it from the first held row on if returned (`windowRefreshCopy` in
+  `finishIdleChatWindowRefresh`, `finishDeferredChatWindowReload`) under the whole read's admission. Chats without a
+  window state and detached older windows (`hasNewer`) are read whole. Whole copies the feed, deferred or conflict paths
+  install over a tail window keep it from a surviving first held row (`projectChatTail`); `loadChat` installs whole, so
+  `ensureFullChatLoaded` completes.
 - The refresh queue in `resourceSync.svelte.ts` reads summary lists for live list updates, for characters a recovery
   inserted or refreshed (`hydrate`: what the server's list has no room for is discarded with the notice), for characters
   an acknowledgement showed another writer's chats of (`listRefresh`, keeping a queued reorder), and for idle stale or

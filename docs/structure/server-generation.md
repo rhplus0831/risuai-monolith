@@ -306,9 +306,9 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
 - Another tracked record goes as a receipt only when every open socket advertised `records=receipt` and took that
   revision (`sentRecords`); otherwise `hydrateAll` sends it fresh.
 - The tab flushes local work and retries remembered hydration. If the tab still lacks the job chat's receipt revision,
-  the [callback barrier](chat-store.md#callback-hydration) permits one fenced whole read even while it streams (a tab
-  holding a tail window installs it as a window), with the job's held `streaming` list. The hook waits until the tab
-  holds every receipt or a newer revision.
+  the [callback barrier](chat-store.md#callback-hydration) permits one fenced whole read even while it streams (a held
+  tail window stays if its first row survives), with the job's held `streaming` list. The hook waits until the tab holds
+  every receipt or a newer revision.
 
 ### Job handoff
 
