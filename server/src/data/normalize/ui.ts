@@ -1,4 +1,5 @@
 import { DEFAULT_NEW_CHAT_BINDING, isNewChatBinding } from "../../../../shared/chatBinding.ts";
+import { normalizeIdList } from "../../../../shared/ids.ts";
 import { normalizeAllowedCssImportHosts } from "../../../../shared/cssImportPolicy.ts";
 import { defaultColorScheme } from "../../../../shared/colorScheme.ts";
 import {
@@ -103,6 +104,7 @@ const spec: SectionSpec<"ui"> = {
     enableDevTools: ["boolean"],
     customCSS: ["string", ""],
     allowedCssImportHosts: ["array", []],
+    characterFavorites: ["array", []],
     customQuotes: ["boolean", false],
     customQuotesData: ["array", ["“", "”", "‘", "’"]],
     guiHTML: ["string"],
@@ -167,6 +169,7 @@ export function normalizeUi(input: unknown): SectionResource<"ui"> {
     for (const field of ["sendKeyDesktop", "sendKeyMobile"] as const) {
         if (!SEND_KEY_MODES.includes(record[field] as SendKeyMode)) delete record[field];
     }
+    record.characterFavorites = normalizeIdList(record.characterFavorites);
     record.allowedCssImportHosts = normalizeAllowedCssImportHosts(record.allowedCssImportHosts);
     const creatorIds = new Set<string>();
     record.blockedRealmCreators = (record.blockedRealmCreators as unknown[]).flatMap((creator) => {

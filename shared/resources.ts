@@ -68,6 +68,9 @@ export const RESOURCE_KIND = {
     modelProfiles: "modelProfiles",
     moduleFolders: "moduleFolders",
     personaFolders: "personaFolders",
+    presetFolders: "presetFolders",
+    modelPresetFolders: "modelPresetFolders",
+    pluginFolders: "pluginFolders",
 } as const satisfies { readonly [K in SectionKind | CollectionKind]: K } & Record<string, string>;
 
 /** A resource kind registered in the shared resource-name table. */
@@ -392,6 +395,9 @@ export const BOOT_CACHE_ELIGIBILITY = {
     modelPresets: { decision: "eligible", reason: "Profile slot references and options; measured payload under 3 KB." },
     moduleFolders: { decision: "eligible", reason: "Folder names and module ids; no credential field." },
     personaFolders: { decision: "eligible", reason: "Folder names and persona ids; no credential field." },
+    presetFolders: { decision: "eligible", reason: "Folder names and prompt preset ids; no credential field." },
+    modelPresetFolders: { decision: "eligible", reason: "Folder names and model preset ids; no credential field." },
+    pluginFolders: { decision: "eligible", reason: "Folder names and plugin names; no credential field." },
 } as const satisfies {
     readonly [K in ResourceKindName]: { decision: "cached" | "eligible" | "never"; reason: string };
 };

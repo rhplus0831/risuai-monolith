@@ -403,6 +403,9 @@ export interface Database {
      * A folder only organizes: it never decides which modules run, and no field of a module names its folder.
      */
     moduleFolders: ItemFolder[];
+    presetFolders: ItemFolder[];
+    modelPresetFolders: ItemFolder[];
+    pluginFolders: ItemFolder[];
     sideMenuRerollButton?: boolean;
     requestInfoInsideChat?: boolean;
     additionalParams: [string, string][];
@@ -485,6 +488,7 @@ export interface Database {
     moduleIntergration: string;
     customCSS: string;
     allowedCssImportHosts: string[];
+    characterFavorites: string[];
     jsonSchemaEnabled: boolean;
     jsonSchema: string;
     strictJsonSchema: boolean;

@@ -1,7 +1,7 @@
 import type { ItemFolderKind } from "../storage/collectionStore.svelte";
 
 /**
- * Which module or persona folders are folded on this device: one `localStorage` list of folder ids per folder kind.
+ * Which folders are folded on this device: one `localStorage` list of folder ids per folder kind.
  * A folder is open by default. Folding writes nothing to the server, so it never conflicts and another device keeps
  * its own state. A write that `localStorage` refuses keeps the list in memory for this tab; a write re-renders the
  * mounted lists of this tab.
@@ -10,6 +10,9 @@ import type { ItemFolderKind } from "../storage/collectionStore.svelte";
 const STORAGE_KEYS: Record<ItemFolderKind, string> = {
     moduleFolders: "risu-module-folders-folded",
     personaFolders: "risu-persona-folders-folded",
+    presetFolders: "risu-preset-folders-folded",
+    modelPresetFolders: "risu-model-preset-folders-folded",
+    pluginFolders: "risu-plugin-folders-folded",
 };
 const unsaved: Partial<Record<ItemFolderKind, string[]>> = {};
 let foldRevision = $state(0);

@@ -2,7 +2,7 @@
     import versionData from "../../../version.json";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { characterList } from "src/ts/storage/characterStore.svelte";
-    import { activeChatList } from "src/ts/storage/chatStore.svelte";
+    import { activeChatList, chatSummaryList } from "src/ts/storage/chatStore.svelte";
     import {
         chatStatusKey,
         generatingBadgeKeys,
@@ -33,6 +33,8 @@
     import { hostMode } from "src/ts/network/remoteHost";
     import Title from "./Title.svelte";
     import { collectHomeRecentCharacters } from "./mainMenuProjection";
+    import { collectRecentChats, HOME_RECENT_CHATS_COLLAPSED_LIMIT } from "./recentChatsProjection";
+    import RecentChatsList from "./RecentChatsList.svelte";
     import { collectPinnedChats, HOME_PINNED_CHAT_COLLAPSED_LIMIT } from "../SideBars/pinnedChats";
     import ChatStatusBadge from "../SideBars/ChatStatusBadge.svelte";
     import { chatStatusLabel, refusedChatKeys, resolveChatStatus, type ChatStatus } from "../SideBars/chatStatus";
@@ -89,6 +91,22 @@
             if (status) {
                 statuses.set(key, status);
             }
+        }
+        return statuses;
+    });
+    const recentChats = $derived(
+        collectRecentChats(characterList(), chatSummaryList, {
+            agoFormatter,
+            unknownText: language.unknownInteractionTime,
+            now: relativeTimeNow,
+        }),
+    );
+    const recentStatuses = $derived.by(() => {
+        const statuses = new Map<string, ChatStatus>();
+        for (const item of recentChats) {
+            const key = chatStatusKey(item);
+            const status = resolveChatStatus(statusSets, key);
+            if (status) statuses.set(key, status);
         }
         return statuses;
     });
@@ -230,6 +248,18 @@
                         {language.homePinnedChatsEmpty}
                     </div>
                 {/if}
+            </section>
+
+            <section class="mt-7" aria-labelledby="home-recent-chats-title" data-risu-home-section="recent-chats">
+                <h2 id="home-recent-chats-title" class="mb-3 text-lg font-bold">{language.recentChats.tab}</h2>
+                <RecentChatsList
+                    items={recentChats}
+                    statuses={recentStatuses}
+                    memoryCounts={summarizing}
+                    {healthStates}
+                    showSearch={true}
+                    collapsedLimit={HOME_RECENT_CHATS_COLLAPSED_LIMIT}
+                />
             </section>
 
             <section

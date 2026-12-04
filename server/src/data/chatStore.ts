@@ -21,7 +21,7 @@ import type {
     TranslationOutcome,
     TextEditExpectation,
 } from "../../../shared/chats.ts";
-import { CHAT_META_MERGE_KEYS } from "../../../shared/chats.ts";
+import { CHAT_META_MERGE_KEYS, formatChatMessagePreview } from "../../../shared/chats.ts";
 import { oocExchangeError } from "../../../shared/ooc.ts";
 import type { Chat, Message, MessageTranslation } from "../../../shared/database.ts";
 import {
@@ -708,13 +708,13 @@ function sameJson(a: unknown, b: unknown): boolean {
 }
 
 type SummaryFields = Omit<ChatSummary, "characterId" | "id" | "revision">;
-type SummaryProjection = Omit<SummaryFields, "lastMessageAt" | "trashedAt">;
+type SummaryProjection = Omit<SummaryFields, "lastMessageAt" | "lastMessagePreview" | "trashedAt">;
 
 /**
  * The shape of the stored projection (`summaryText`). Bump it whenever the projection's shape changes:
  * an open that finds another value in the `meta` table's `summaryProjectionVersion` rebuilds every row.
  */
-export const SUMMARY_PROJECTION_VERSION = 3;
+export const SUMMARY_PROJECTION_VERSION = 4;
 
 /**
  * A chat summary's listed fields: the projection of its stored metadata (the JSON copy, never a
@@ -758,12 +758,15 @@ function summaryText(meta: Record<string, unknown>): string {
 }
 
 /** A stored projection's fields with the time of the chat's last message, in the summary's key order. */
-function summaryWithTime(text: string, lastMessageAt: number | undefined, trashedAt: number | null): SummaryFields {
+type LastMessageHead = { time?: number; preview?: string };
+
+function summaryWithHead(text: string, head: LastMessageHead, trashedAt: number | null): SummaryFields {
     const { name, fmIndex, ...rest } = JSON.parse(text) as SummaryProjection;
     return {
         name,
         fmIndex,
-        ...(lastMessageAt === undefined ? {} : { lastMessageAt }),
+        ...(head.time === undefined ? {} : { lastMessageAt: head.time }),
+        ...(head.preview === undefined ? {} : { lastMessagePreview: head.preview }),
         ...(trashedAt === null ? {} : { trashedAt }),
         ...rest,
     };
@@ -1835,15 +1838,15 @@ export function createChatTables(
     );
     const selectLastMessage = db.prepare("SELECT data FROM messages WHERE chatSeq = ? ORDER BY position DESC LIMIT 1");
     /**
-     * Keyed by the chat incarnation. `undefined` is cached too (empty or undated last message).
-     * The value is the finite numeric time of the last message by position, never MAX(time) or an
+     * Keyed by the chat incarnation, including empty or undated last messages.
+     * The value is the preview and finite numeric time of the last message by position, never MAX(time) or an
      * earlier dated message; a miss reads one row through messages_position. Metadata-only changes
      * keep it. Creation/replacement, append/insert, setMessage, setText, patchMessage, removal and
      * translation writes invalidate it, as do chat/character deletion. `data/resourceStore.ts`
-     * replaceAll clears it only after commit. While db.isTransaction, lastMessageAt bypasses both
+     * replaceAll clears it only after commit. While db.isTransaction, lastMessageHead bypasses both
      * reading and filling this memo, so a rollback cannot leave uncommitted activity cached.
      */
-    const lastMessageTimes = new Map<number, number | undefined>();
+    const lastMessageHeads = new Map<number, LastMessageHead>();
     /**
      * Counts keyed by chat incarnation. Creation/replacement seed zero, inserts/removals adjust
      * known counts, and chat/character deletion evicts them. Hooked transactions stage reads and
@@ -2089,17 +2092,21 @@ export function createChatTables(
     }
 
     /** One indexed row read on a miss; metadata-only changes keep the memo. */
-    function lastMessageAt(chatSeq: number): number | undefined {
+    function lastMessageHead(chatSeq: number): LastMessageHead {
         // An in-transaction reader may be followed by a rollback. Never read or fill the memo
         // there: a later metadata-only commit can reuse the rolled-back chat revision.
-        if (!db.isTransaction && lastMessageTimes.has(chatSeq)) {
-            return lastMessageTimes.get(chatSeq);
+        if (!db.isTransaction && lastMessageHeads.has(chatSeq)) {
+            return lastMessageHeads.get(chatSeq)!;
         }
         const row = selectLastMessage.get(chatSeq) as { data: string } | undefined;
-        const time: unknown = row ? JSON.parse(row.data).time : undefined;
-        const value = typeof time === "number" && Number.isFinite(time) ? time : undefined;
+        const message = row ? JSON.parse(row.data) : undefined;
+        const time: unknown = message?.time;
+        const value: LastMessageHead = {
+            time: typeof time === "number" && Number.isFinite(time) ? time : undefined,
+            preview: formatChatMessagePreview(message?.data),
+        };
         if (!db.isTransaction) {
-            lastMessageTimes.set(chatSeq, value);
+            lastMessageHeads.set(chatSeq, value);
         }
         return value;
     }
@@ -2200,7 +2207,7 @@ export function createChatTables(
     /**
      * A chat's summary: its stored projection and the memoized time of its last message by position.
      * Shared by full listings, collection summaries and single-chat binding reads. Feed entries use
-     * the same summary fields (summaryWithTime) with the write's projection. Fresh projection reads
+     * the same summary fields (summaryWithHead) with the write's projection. Fresh projection reads
      * never select or parse meta; a stale/missing projection falls back to freshSummaryText, which
      * parses meta once and repairs the row best-effort outside a transaction.
      */
@@ -2209,9 +2216,9 @@ export function createChatTables(
             characterId: row.characterId,
             id: row.id,
             revision: tokens.token(row.seq, row.revision),
-            ...summaryWithTime(
+            ...summaryWithHead(
                 freshSummaryText(row.seq, row.revision, { revision: row.summaryRevision, text: row.summaryText }),
-                lastMessageAt(row.seq),
+                lastMessageHead(row.seq),
                 row.trashedAt,
             ),
         };
@@ -2240,7 +2247,7 @@ export function createChatTables(
     }
 
     function insertAt(chatSeq: number, after: number, messages: readonly PreparedMessage[]) {
-        lastMessageTimes.delete(chatSeq);
+        lastMessageHeads.delete(chatSeq);
         shiftAfter.run(messages.length, chatSeq, after);
         messages.forEach((message, index) => {
             insertMessage.run(chatSeq, message.id, after + 1 + index, message.text);
@@ -2798,7 +2805,7 @@ export function createChatTables(
         /** The projection the group's last `meta` op wrote. */
         let summaryAfter: string | undefined;
         /** Taken right before the group's first op that can change its messages, even when absent. */
-        let timeBefore: { time: number | undefined } | undefined;
+        let headBefore: LastMessageHead | undefined;
         const touched = new Set<string>();
         const removedIds = new Set<string>();
         /** The messages a `remove` with `retract` deleted. */
@@ -2832,10 +2839,10 @@ export function createChatTables(
             applyingOp = opIndex;
             const chatSeq = row?.seq ?? -1;
             if (op.op !== "meta" && op.op !== "begin") {
-                if (patchBase && !timeBefore) {
-                    timeBefore = { time: lastMessageAt(chatSeq) };
+                if (patchBase && !headBefore) {
+                    headBefore = lastMessageHead(chatSeq);
                 }
-                lastMessageTimes.delete(chatSeq);
+                lastMessageHeads.delete(chatSeq);
             }
             switch (op.op) {
                 case "create": {
@@ -3653,9 +3660,10 @@ export function createChatTables(
             // The summary without its revision: the stored projection (equal texts are equal
             // projections) and the last message's time, which a message op can change without a
             // metadata change (a removal of the last row) or make absent.
-            const time = timeBefore ? lastMessageAt(row!.seq) : undefined;
+            const head = headBefore ? lastMessageHead(row!.seq) : undefined;
             const summaryChanged =
-                (timeBefore !== undefined && time !== timeBefore.time) ||
+                (headBefore !== undefined &&
+                    (head!.time !== headBefore.time || head!.preview !== headBefore.preview)) ||
                 (metaChanged && summaryBefore !== summaryAfter);
             if (summaryChanged) {
                 feed.summary = {
@@ -3663,7 +3671,7 @@ export function createChatTables(
                     id: chatId,
                     // The group's revision: `row` still holds the one before it (`bumpChat` writes only the table).
                     revision: revision!,
-                    ...summaryWithTime(
+                    ...summaryWithHead(
                         // Checked against the group's revision: a row left stale must not publish old text at it.
                         summaryAfter ??
                             freshSummaryText(
@@ -3671,7 +3679,7 @@ export function createChatTables(
                                 next,
                                 (selectSummary.get(row!.seq) as StoredSummary | undefined) ?? { meta: row!.meta },
                             ),
-                        timeBefore ? time : lastMessageAt(row!.seq),
+                        head ?? lastMessageHead(row!.seq),
                         row!.trashedAt,
                     ),
                 };
@@ -3869,7 +3877,7 @@ export function createChatTables(
         deleteChat(characterId: string, id: string, seq: number): string | null {
             hooks?.beforeChatLoss?.(characterId, id);
             (stagedAttempts ?? attempts).delete(attemptKey(characterId, id));
-            lastMessageTimes.delete(seq);
+            lastMessageHeads.delete(seq);
             deleteChat.run(seq);
             setMessageCount(seq, undefined);
             const order = readOrder(characterId);
@@ -4031,7 +4039,7 @@ export function createChatTables(
             const chatIds = rows.map((row) => row.id);
             for (const row of rows) {
                 hooks?.beforeChatLoss?.(characterId, row.id);
-                lastMessageTimes.delete(row.seq);
+                lastMessageHeads.delete(row.seq);
                 setMessageCount(row.seq, undefined);
             }
             const order = readOrder(characterId) !== null;
@@ -4314,7 +4322,7 @@ export function createChatTables(
 
         /** Drops the chat memos: an install's commit gave every chat a new seq. */
         forgetChatMemos() {
-            lastMessageTimes.clear();
+            lastMessageHeads.clear();
             messageCounts.clear();
         },
     };

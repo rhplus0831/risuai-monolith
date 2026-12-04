@@ -2,15 +2,15 @@ import { isRecordId, newId, normalizeIdList } from "./ids.ts";
 import { isPlainObject } from "./valueKinds.ts";
 
 /**
- * The one-level folders of the module list and the persona list (the `moduleFolders` and
- * `personaFolders` collections). A folder only names its members: the item list decides what is
- * listed and in what order, and the folders are read over it by three rules. An item no folder
- * names is at the root; an item several folders name belongs to the first of them in list order;
+ * One-level folders for modules, personas, prompt presets, model presets, and plugins (`moduleFolders`,
+ * `personaFolders`, `presetFolders`, `modelPresetFolders`, and `pluginFolders`). A folder only names its members:
+ * the item list decides what is listed and in what order. An item no folder names is at the root;
+ * an item several folders name belongs to the first of them in list order;
  * an id that names no item is ignored and left as stored. No pass repairs a folder list, so every
  * reader goes through `folderOfItem` or `groupByFolder`.
  */
 
-/** A named folder; `data` holds the member ids (module ids or persona ids), and its order means nothing. */
+/** A named folder; `data` holds the member ids (plugin names for plugins), and its order means nothing. */
 export type ItemFolder = {
     id: string;
     name: string;
@@ -18,7 +18,7 @@ export type ItemFolder = {
 };
 
 /**
- * Normalizes plain data without mutating it, applied by the server to both folder collections:
+ * Normalizes plain data without mutating it, applied by the server to the folder collections:
  * anything that is not a list becomes `[]`, entries that are not objects are dropped (the server
  * rejects them first), and each entry keeps only `id`, `name`, and `data`, in that key order. An
  * invalid id, or one an earlier entry has, gets a fresh one; a `name` that is not a string becomes

@@ -1,6 +1,6 @@
 <script lang="ts">
     import { settings, editedPreset, editedModelPreset } from "src/ts/storage/settingsViews.svelte";
-    import { alertConfirm, alertError } from "../../ts/alert";
+    import { alertConfirm, alertError, alertInput, alertSelect } from "../../ts/alert";
     import { language } from "src/lang";
     import {
         copyModelPreset,
@@ -9,11 +9,20 @@
         importPreset,
         removeModelPreset,
     } from "../../ts/storage/presets.svelte";
-    import { addModelPreset } from "../../ts/storage/collectionStore.svelte";
+    import {
+        addItemFolder,
+        addModelPreset,
+        dropItemFromFolders,
+        moveItemToFolder,
+        removeItemFolder,
+        renameItemFolder,
+    } from "../../ts/storage/collectionStore.svelte";
     import {
         ArchiveIcon,
         ArchiveRestoreIcon,
         CopyIcon,
+        FolderInputIcon,
+        FolderPlusIcon,
         Share2Icon,
         PencilIcon,
         HardDriveUploadIcon,
@@ -32,6 +41,10 @@
     import { chatsBoundTo, pickedId } from "src/ts/storage/chatBinding.svelte";
     import { pickBinding } from "src/ts/storage/chatBindingPick";
     import { selectPreset, selection } from "src/ts/storage/selection.svelte";
+    import { isFolderFolded, setFolderFolded } from "src/ts/gui/itemFolderFold.svelte";
+    import ModuleFolderRow from "./Pages/Module/ModuleFolderRow.svelte";
+    import { choiceForAnswer } from "./Pages/Module/moduleCatalog";
+    import { presetFolderCatalog, type ListedPreset, type PresetEntry } from "./presetFolders";
 
     /**
      * Prompt/model preset picker. A supplied `chatRef` binds that chat and closes the list if that
@@ -48,15 +61,13 @@
 
     let editMode = $state(false);
     let isDragging = $state(false);
-    /** The drop slot under the pointer, as a position in the shown rows (`visibleEntries`). */
-    let dragOverIndex = $state(-1);
+    /** The slot before a shown row or after the final row in a section. */
+    type DropSlot = { index: number; after: boolean };
+    let dragOverSlot = $state<DropSlot | null>(null);
     /** The prompt list's archived view: only archived presets (the default view hides them). */
     let showArchived = $state(false);
     let viewToggle = $state<HTMLButtonElement>();
     let renaming = $state<string | null>(null);
-
-    /** A listed record: name and id for both kinds; `image` and `archived` only on a prompt preset. */
-    type ListedPreset = { id: string; name?: string; image?: string; archived?: boolean };
 
     interface Props {
         close?: any;
@@ -71,15 +82,26 @@
     const field = $derived<"promptPresetId" | "modelPresetId">(isPrompt ? "promptPresetId" : "modelPresetId");
     /** The records of this kind, in list order. */
     const presets = $derived<ListedPreset[]>(isPrompt ? settings.presets : settings.modelPresets);
-    /**
-     * The shown rows, each with its position in `presets` (`index`): on the prompt list the active
-     * or the archived presets by the view, on the model list every preset.
-     */
-    const visibleEntries = $derived.by(() =>
-        presets.flatMap((preset, index) =>
-            !isPrompt || (preset.archived === true) === showArchived ? [{ preset, index }] : [],
-        ),
+    const folderKind = $derived(isPrompt ? "presetFolders" : "modelPresetFolders");
+    const folders = $derived(settings[folderKind] ?? []);
+    const catalog = $derived(
+        presetFolderCatalog(presets, folders, isPrompt ? showArchived : null, language.itemFolders),
     );
+    const layout = $derived.by(() => {
+        const entries: (PresetEntry & { folderId: string | null })[] = [];
+        const sections = catalog.folders.map((group) => {
+            const open = !isFolderFolded(folderKind, group.folder.id);
+            const start = entries.length;
+            if (open) {
+                for (const entry of group.items) entries.push({ ...entry, folderId: group.folder.id });
+            }
+            return { ...group, open, start };
+        });
+        const rootStart = entries.length;
+        for (const entry of catalog.root) entries.push({ ...entry, folderId: null });
+        return { sections, rootStart, entries };
+    });
+    const visibleEntries = $derived(layout.entries);
     const shownChatName = $derived(chatRef ? chatEntry(chatRef)?.name : undefined);
     // Read once per render, not once per row (the selected index searched the list for every row).
     const selectedPresetId = $derived(
@@ -124,8 +146,54 @@
 
     function toggleArchiveView() {
         isDragging = false;
-        dragOverIndex = -1;
+        dragOverSlot = null;
         showArchived = !showArchived;
+    }
+
+    function toggleFolder(folderId: string) {
+        setFolderFolded(
+            folderKind,
+            folderId,
+            !isFolderFolded(folderKind, folderId),
+            folders.map((folder) => folder.id),
+        );
+    }
+
+    async function newFolder() {
+        const targetKind = folderKind;
+        const name = (await alertInput(language.itemFolders.folderName)).trim();
+        if (name) addItemFolder(targetKind, name);
+    }
+
+    async function renameFolder(folderId: string, currentName: string) {
+        const targetKind = folderKind;
+        const name = (await alertInput(language.itemFolders.rename, [], currentName)).trim();
+        if (name) renameItemFolder(targetKind, folderId, name);
+    }
+
+    async function deleteFolder(folderId: string) {
+        const targetKind = folderKind;
+        if (await alertConfirm(language.itemFolders.deleteConfirm)) {
+            removeItemFolder(targetKind, folderId);
+            setFolderFolded(
+                targetKind,
+                folderId,
+                false,
+                (settings[targetKind] ?? []).map((folder) => folder.id),
+            );
+        }
+    }
+
+    async function moveListedToFolder(id: string) {
+        const targetKind = folderKind;
+        const choices = catalog.choices;
+        const answer = await alertSelect(
+            choices.map((choice) => choice.label),
+            language.itemFolders.moveToWhich,
+        );
+        const choice = choiceForAnswer(choices, answer);
+        const current = targetKind === "presetFolders" ? settings.presets : settings.modelPresets;
+        if (choice && current.some((preset) => preset.id === id)) moveItemToFolder(targetKind, id, choice.id);
     }
 
     /**
@@ -178,6 +246,7 @@
             selectPreset(next.id);
         }
         botPresets.splice(index, 1);
+        dropItemFromFolders("presetFolders", id);
     }
 
     // The comparison picks by preset id (a reorder, deletion, or the view toggle in between leaves
@@ -209,39 +278,40 @@
         e.dataTransfer.setData(RISU_PRESET_DRAG_TYPE, id);
     }
 
-    /**
-     * The position in `presets` a drop on shown slot `slot` inserts at: before that shown row, or,
-     * past the last one, just after it (the hidden rows keep their places). -1 for no slot.
-     */
-    function dropIndexOfSlot(slot: number): number {
-        if (!Number.isInteger(slot) || slot < 0) {
-            return -1;
-        }
-        if (slot < visibleEntries.length) {
-            return visibleEntries[slot].index;
-        }
-        const last = visibleEntries.at(-1);
-        return last ? last.index + 1 : presets.length;
+    function rowDropSlot(e: DragEvent & { currentTarget: HTMLButtonElement }, index: number, last: boolean): DropSlot {
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (e.clientY < rect.top + rect.height / 2) return { index, after: false };
+        return last ? { index, after: true } : { index: index + 1, after: false };
     }
 
-    function handlePresetDrop(slot: number, e: DragEvent) {
+    function markDropSlot(e: DragEvent, slot: DropSlot) {
+        if (!isPresetDrag(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = "move";
+        dragOverSlot = slot;
+    }
+
+    function handlePresetDrop(slot: DropSlot, e: DragEvent) {
         if (!isPresetDrag(e)) {
             return;
         }
         e.preventDefault();
         e.stopPropagation();
+        dragOverSlot = null;
         const sourceId = e.dataTransfer?.getData(RISU_PRESET_DRAG_TYPE) ?? "";
-        // A vanished source or unchanged shown order must not move hidden rows or queue a write.
-        const sourceSlot = visibleEntries.findIndex((entry) => entry.preset.id === sourceId);
-        if (sourceSlot === -1 || slot === sourceSlot || slot === sourceSlot + 1) {
+        const sourceSlot = visibleEntries.findIndex((entry) => entry.id === sourceId);
+        const source = visibleEntries[sourceSlot];
+        const target = visibleEntries[slot.index];
+        if (!source || !target || sourceSlot === slot.index) return;
+        // An unchanged position within a section must not move hidden rows or queue a write.
+        if (source.folderId === target.folderId && sourceSlot === slot.index + (slot.after ? 1 : -1)) {
             return;
         }
-        const sourceIndex = presets.findIndex((preset) => preset.id === sourceId);
-        const targetIndex = dropIndexOfSlot(slot);
-        if (sourceIndex === -1 || targetIndex === -1) {
-            return;
+        if (!showArchived && source.folderId !== target.folderId) {
+            moveItemToFolder(folderKind, source.id, target.folderId);
         }
-        movePreset(sourceIndex, targetIndex);
+        movePreset(source.index, target.index + (slot.after ? 1 : 0));
     }
 
     function handleDiffMode(id: string) {
@@ -313,131 +383,146 @@
         {#if chatRef}
             <span class="text-textcolor2 text-sm mb-2">{language.chatBinding.forChat(shownChatName ?? "")}</span>
         {/if}
-        {#if isPrompt && visibleEntries.length === 0}
+        {#if isPrompt && catalog.count === 0}
             <span class="text-textcolor2 text-sm" data-preset-empty-state>
                 {showArchived ? language.noArchivedPromptPresets : language.noActivePromptPresets}
             </span>
         {/if}
-        <!-- `v` is the row's shown position (the drop slots and the numbers); actions go by the preset's id. -->
-        {#each visibleEntries as entry, v}
-            {@const preset = entry.preset}
+        {#snippet dropSlot(index: number, after: boolean)}
+            {@const highlighted = isDragging && dragOverSlot?.index === index && dragOverSlot.after === after}
             <div
                 class="w-full transition-all duration-200"
-                class:h-0.5={!isDragging || dragOverIndex !== v}
-                class:h-1={isDragging && dragOverIndex === v}
-                class:bg-blue-500={isDragging && dragOverIndex === v}
-                class:shadow-lg={isDragging && dragOverIndex === v}
+                class:h-0.5={!highlighted}
+                class:h-1={highlighted}
+                class:bg-blue-500={highlighted}
+                class:shadow-lg={highlighted}
                 class:hover:bg-gray-600={!isDragging}
                 role="listitem"
-                ondragover={(e) => {
-                    if (!isPresetDrag(e)) {
-                        return;
-                    }
-                    e.preventDefault();
-                    e.stopPropagation();
-                    e.dataTransfer.dropEffect = "move";
-                    dragOverIndex = v;
-                }}
-                ondragleave={(e) => {
-                    dragOverIndex = -1;
-                }}
-                ondrop={(e) => {
-                    handlePresetDrop(v, e);
-                    dragOverIndex = -1;
-                }}
+                ondragover={(e) => markDropSlot(e, { index, after })}
+                ondragleave={() => (dragOverSlot = null)}
+                ondrop={(e) => handlePresetDrop({ index, after }, e)}
             ></div>
+        {/snippet}
 
-            <button
-                onclick={() => {
-                    if (!editMode && selectListed(preset.id)) {
-                        close();
-                    }
-                }}
-                class="flex items-center text-textcolor border-t-1 border-solid border-0 border-darkborderc p-2 cursor-pointer"
-                class:bg-selected={preset.id === selectedPresetId}
-                class:draggable-preset={!editMode}
-                draggable={!editMode ? "true" : "false"}
-                onfocusin={() => (renaming = preset.id)}
-                onfocusout={() => (renaming = null)}
-                ondragstart={(e) => {
-                    if (editMode) {
-                        e.preventDefault();
-                        return;
-                    }
-                    isDragging = true;
-                    markPresetDrag(e, preset.id);
+        {#snippet presetSection(items: PresetEntry[], start: number)}
+            {#each items as { preset, visibleIndex }, position}
+                {@const slot = start + position}
+                {@const lastInSection = position === items.length - 1}
+                {@render dropSlot(slot, false)}
 
-                    const dragElement = document.createElement("div");
-                    dragElement.textContent = preset?.name || "Unnamed Preset";
-                    dragElement.className =
-                        "absolute -top-96 -left-96 px-4 py-2 bg-darkbg text-textcolor2 rounded-sm text-sm whitespace-nowrap shadow-lg pointer-events-none z-50";
-                    document.body.appendChild(dragElement);
-                    e.dataTransfer?.setDragImage(dragElement, 10, 10);
+                <button
+                    onclick={() => {
+                        if (!editMode && selectListed(preset.id)) {
+                            close();
+                        }
+                    }}
+                    class="flex items-center text-textcolor border-t-1 border-solid border-0 border-darkborderc p-2 cursor-pointer"
+                    class:bg-selected={preset.id === selectedPresetId}
+                    class:draggable-preset={!editMode}
+                    draggable={!editMode ? "true" : "false"}
+                    onfocusin={() => (renaming = preset.id)}
+                    onfocusout={() => (renaming = null)}
+                    ondragstart={(e) => {
+                        if (editMode) {
+                            e.preventDefault();
+                            return;
+                        }
+                        isDragging = true;
+                        markPresetDrag(e, preset.id);
 
-                    setTimeout(() => {
-                        document.body.removeChild(dragElement);
-                    }, 0);
-                }}
-                ondragend={(e) => {
-                    isDragging = false;
-                    dragOverIndex = -1;
-                }}
-                ondragover={(e) => {
-                    if (!isPresetDrag(e)) {
-                        return;
-                    }
-                    e.preventDefault();
-                    e.stopPropagation();
-                    e.dataTransfer.dropEffect = "move";
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const mouseY = e.clientY;
-                    const elementCenter = rect.top + rect.height / 2;
+                        const dragElement = document.createElement("div");
+                        dragElement.textContent = preset?.name || "Unnamed Preset";
+                        dragElement.className =
+                            "absolute -top-96 -left-96 px-4 py-2 bg-darkbg text-textcolor2 rounded-sm text-sm whitespace-nowrap shadow-lg pointer-events-none z-50";
+                        document.body.appendChild(dragElement);
+                        e.dataTransfer?.setDragImage(dragElement, 10, 10);
 
-                    if (mouseY < elementCenter) {
-                        dragOverIndex = v;
-                    } else {
-                        dragOverIndex = v + 1;
-                    }
-                }}
-                ondrop={(e) => {
-                    handlePresetDrop(dragOverIndex, e);
-                    dragOverIndex = -1;
-                }}
-            >
-                {#if editMode}
-                    {#key preset.id}
-                        <TextInput
-                            bind:value={() => preset.name, (value) => (preset.name = value)}
-                            placeholder="string"
-                            padding={false}
-                        />
-                    {/key}
-                {:else}
-                    <!-- The Ctrl+1..9 numbers count the active presets (`hotkey.ts`), so the archived view has none. -->
-                    {#if isPrompt && !showArchived && v < 9}
-                        <span class="w-2 text-center mr-2 text-textcolor2">{v + 1}</span>
+                        setTimeout(() => {
+                            dragElement.remove();
+                        }, 0);
+                    }}
+                    ondragend={(e) => {
+                        isDragging = false;
+                        dragOverSlot = null;
+                    }}
+                    ondragover={(e) => {
+                        if (isPresetDrag(e)) markDropSlot(e, rowDropSlot(e, slot, lastInSection));
+                    }}
+                    ondrop={(e) => handlePresetDrop(rowDropSlot(e, slot, lastInSection), e)}
+                >
+                    {#if editMode}
+                        {#key preset.id}
+                            <TextInput
+                                bind:value={() => preset.name, (value) => (preset.name = value)}
+                                placeholder="string"
+                                padding={false}
+                            />
+                        {/key}
+                    {:else}
+                        <!-- The Ctrl+1..9 numbers count the active presets (`hotkey.ts`), so the archived view has none. -->
+                        {#if isPrompt && !showArchived && visibleIndex < 9}
+                            <span class="w-2 text-center mr-2 text-textcolor2">{visibleIndex + 1}</span>
+                        {/if}
+                        {#if isPrompt && preset.image}
+                            <img
+                                src={preset.image}
+                                alt="icon"
+                                class="mr-2 min-w-6 min-h-6 w-6 h-6 rounded-md"
+                                decoding="async"
+                            />
+                        {/if}
+                        <span>{preset.name}</span>
                     {/if}
-                    {#if isPrompt && preset.image}
-                        <img
-                            src={preset.image}
-                            alt="icon"
-                            class="mr-2 min-w-6 min-h-6 w-6 h-6 rounded-md"
-                            decoding="async"
-                        />
-                    {/if}
-                    <span>{preset.name}</span>
-                {/if}
-                <div class="grow flex justify-end">
-                    {#if isPrompt && settings.ui.showPromptComparison}
+                    <div class="grow flex justify-end">
+                        {#if !showArchived}
+                            <div
+                                class="text-textcolor2 hover:text-green-500 cursor-pointer mr-2"
+                                role="button"
+                                tabindex="0"
+                                aria-label={language.itemFolders.moveToFolder}
+                                title={language.itemFolders.moveToFolder}
+                                onclick={(e) => {
+                                    e.stopPropagation();
+                                    void moveListedToFolder(preset.id);
+                                }}
+                                onkeydown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        e.currentTarget.click();
+                                    }
+                                }}
+                            >
+                                <FolderInputIcon size={18} />
+                            </div>
+                        {/if}
+                        {#if isPrompt && settings.ui.showPromptComparison}
+                            <div
+                                class="{selectedDiffPreset === preset.id
+                                    ? 'text-green-500'
+                                    : 'text-textcolor2 hover:text-green-500'} cursor-pointer mr-2"
+                                role="button"
+                                tabindex="0"
+                                onclick={(e) => {
+                                    e.stopPropagation();
+                                    handleDiffMode(preset.id);
+                                }}
+                                onkeydown={(e) => {
+                                    if (e.key === "Enter" && e.currentTarget instanceof HTMLElement) {
+                                        e.currentTarget.click();
+                                    }
+                                }}
+                            >
+                                <GitCompare size={18} />
+                            </div>
+                        {/if}
                         <div
-                            class="{selectedDiffPreset === preset.id
-                                ? 'text-green-500'
-                                : 'text-textcolor2 hover:text-green-500'} cursor-pointer mr-2"
+                            class="text-textcolor2 hover:text-green-500 cursor-pointer mr-2"
                             role="button"
                             tabindex="0"
                             onclick={(e) => {
                                 e.stopPropagation();
-                                handleDiffMode(preset.id);
+                                copyListed(preset.id);
                             }}
                             onkeydown={(e) => {
                                 if (e.key === "Enter" && e.currentTarget instanceof HTMLElement) {
@@ -445,60 +530,63 @@
                                 }
                             }}
                         >
-                            <GitCompare size={18} />
+                            <CopyIcon size={18} />
                         </div>
-                    {/if}
-                    <div
-                        class="text-textcolor2 hover:text-green-500 cursor-pointer mr-2"
-                        role="button"
-                        tabindex="0"
-                        onclick={(e) => {
-                            e.stopPropagation();
-                            copyListed(preset.id);
-                        }}
-                        onkeydown={(e) => {
-                            if (e.key === "Enter" && e.currentTarget instanceof HTMLElement) {
-                                e.currentTarget.click();
-                            }
-                        }}
-                    >
-                        <CopyIcon size={18} />
-                    </div>
-                    {#if isPrompt}
-                        {@const archiveLabel =
-                            preset.archived === true ? language.restorePromptPreset : language.archivePromptPreset}
-                        <div
-                            class="text-textcolor2 hover:text-green-500 cursor-pointer mr-2"
-                            role="button"
-                            tabindex="0"
-                            data-preset-archive-action
-                            aria-label={`${archiveLabel}: ${preset.name ?? ""}`}
-                            title={archiveLabel}
-                            onclick={(e) => {
-                                e.stopPropagation();
-                                setArchived(preset.id, preset.archived !== true);
-                            }}
-                            onkeydown={(e) => {
-                                if ((e.key === "Enter" || e.key === " ") && e.currentTarget instanceof HTMLElement) {
-                                    e.preventDefault();
+                        {#if isPrompt}
+                            {@const archiveLabel =
+                                preset.archived === true ? language.restorePromptPreset : language.archivePromptPreset}
+                            <div
+                                class="text-textcolor2 hover:text-green-500 cursor-pointer mr-2"
+                                role="button"
+                                tabindex="0"
+                                data-preset-archive-action
+                                aria-label={`${archiveLabel}: ${preset.name ?? ""}`}
+                                title={archiveLabel}
+                                onclick={(e) => {
                                     e.stopPropagation();
-                                    e.currentTarget.click();
-                                }
-                            }}
-                        >
-                            {#if preset.archived === true}
-                                <ArchiveRestoreIcon size={18} />
-                            {:else}
-                                <ArchiveIcon size={18} />
-                            {/if}
-                        </div>
+                                    setArchived(preset.id, preset.archived !== true);
+                                }}
+                                onkeydown={(e) => {
+                                    if (
+                                        (e.key === "Enter" || e.key === " ") &&
+                                        e.currentTarget instanceof HTMLElement
+                                    ) {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        e.currentTarget.click();
+                                    }
+                                }}
+                            >
+                                {#if preset.archived === true}
+                                    <ArchiveRestoreIcon size={18} />
+                                {:else}
+                                    <ArchiveIcon size={18} />
+                                {/if}
+                            </div>
+                            <div
+                                class="text-textcolor2 hover:text-green-500 cursor-pointer mr-2"
+                                role="button"
+                                tabindex="0"
+                                onclick={async (e) => {
+                                    e.stopPropagation();
+                                    downloadPreset(preset.id, "risupreset");
+                                }}
+                                onkeydown={(e) => {
+                                    if (e.key === "Enter" && e.currentTarget instanceof HTMLElement) {
+                                        e.currentTarget.click();
+                                    }
+                                }}
+                            >
+                                <Share2Icon size={18} />
+                            </div>
+                        {/if}
                         <div
-                            class="text-textcolor2 hover:text-green-500 cursor-pointer mr-2"
+                            class="text-textcolor2 hover:text-green-500 cursor-pointer"
                             role="button"
                             tabindex="0"
                             onclick={async (e) => {
                                 e.stopPropagation();
-                                downloadPreset(preset.id, "risupreset");
+                                await removeListed(preset.id, preset.name);
                             }}
                             onkeydown={(e) => {
                                 if (e.key === "Enter" && e.currentTarget instanceof HTMLElement) {
@@ -506,54 +594,46 @@
                                 }
                             }}
                         >
-                            <Share2Icon size={18} />
+                            <TrashIcon size={18} />
                         </div>
-                    {/if}
-                    <div
-                        class="text-textcolor2 hover:text-green-500 cursor-pointer"
-                        role="button"
-                        tabindex="0"
-                        onclick={async (e) => {
-                            e.stopPropagation();
-                            await removeListed(preset.id, preset.name);
-                        }}
-                        onkeydown={(e) => {
-                            if (e.key === "Enter" && e.currentTarget instanceof HTMLElement) {
-                                e.currentTarget.click();
-                            }
-                        }}
+                    </div>
+                </button>
+            {/each}
+            {#if items.length > 0 || layout.sections.length === 0}
+                {@render dropSlot(start + items.length - 1, true)}
+            {/if}
+        {/snippet}
+
+        {#each layout.sections as { folder, items, name, open, start } (folder.id)}
+            <ModuleFolderRow name={folder.name} count={items.length} {open} ontoggle={() => toggleFolder(folder.id)}>
+                {#snippet buttons()}
+                    <button
+                        type="button"
+                        class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer"
+                        aria-label={`${language.itemFolders.rename}: ${name}`}
+                        title={language.itemFolders.rename}
+                        onclick={() => renameFolder(folder.id, folder.name)}
+                    >
+                        <PencilIcon size={18} />
+                    </button>
+                    <button
+                        type="button"
+                        class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer"
+                        aria-label={`${language.itemFolders.remove}: ${name}`}
+                        title={language.itemFolders.remove}
+                        onclick={() => deleteFolder(folder.id)}
                     >
                         <TrashIcon size={18} />
-                    </div>
+                    </button>
+                {/snippet}
+            </ModuleFolderRow>
+            {#if open && items.length > 0}
+                <div class="ml-6 flex flex-col">
+                    {@render presetSection(items, start)}
                 </div>
-            </button>
+            {/if}
         {/each}
-
-        <div
-            class="w-full transition-all duration-200"
-            class:h-0.5={!isDragging || dragOverIndex !== visibleEntries.length}
-            class:h-1={isDragging && dragOverIndex === visibleEntries.length}
-            class:bg-blue-500={isDragging && dragOverIndex === visibleEntries.length}
-            class:shadow-lg={isDragging && dragOverIndex === visibleEntries.length}
-            class:hover:bg-gray-600={!isDragging}
-            role="listitem"
-            ondragover={(e) => {
-                if (!isPresetDrag(e)) {
-                    return;
-                }
-                e.preventDefault();
-                e.stopPropagation();
-                e.dataTransfer.dropEffect = "move";
-                dragOverIndex = visibleEntries.length;
-            }}
-            ondragleave={(e) => {
-                dragOverIndex = -1;
-            }}
-            ondrop={(e) => {
-                handlePresetDrop(visibleEntries.length, e);
-                dragOverIndex = -1;
-            }}
-        ></div>
+        {@render presetSection(catalog.root, layout.rootStart)}
 
         <div class="flex mt-2 items-center">
             <!-- The archived view only lists: a new or imported preset starts active. -->
@@ -565,6 +645,15 @@
                     }}
                 >
                     <PlusIcon />
+                </button>
+                <button
+                    type="button"
+                    class="text-textcolor2 hover:text-green-500 cursor-pointer mr-2"
+                    aria-label={language.itemFolders.newFolder}
+                    title={language.itemFolders.newFolder}
+                    onclick={newFolder}
+                >
+                    <FolderPlusIcon size={18} />
                 </button>
                 {#if isPrompt}
                     <button

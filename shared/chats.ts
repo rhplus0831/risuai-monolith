@@ -255,7 +255,15 @@ export type ChatRecord = { characterId: string; id: string; revision: string; tr
 export type ChatOrderRecord = { characterId: string; revision: string; ids: string[] };
 
 /** Bump when the server's chat summary projection changes, including derived fields. */
-export const CHAT_SUMMARY_FORMAT = 3;
+export const CHAT_SUMMARY_FORMAT = 4;
+
+/** Compact plain text for chat lists; non-text and blank messages have no preview. */
+export function formatChatMessagePreview(data: unknown, maxLength = 120): string | undefined {
+    if (typeof data !== "string") return undefined;
+    const text = data.replace(/\s+/g, " ").trim();
+    if (!text) return undefined;
+    return text.length > maxLength ? text.slice(0, maxLength - 1).trimEnd() + "…" : text;
+}
 
 /**
  * A chat's summary: what a chat list shows, projected from the stored metadata and the memoized
@@ -269,6 +277,8 @@ export type ChatSummary = {
     revision: string;
     /** The last message by position has this finite numeric `time`; absent otherwise. */
     lastMessageAt?: number;
+    /** Whitespace-collapsed text of the last message by position. */
+    lastMessagePreview?: string;
     /** Server time in milliseconds when this chat entered the trash. */
     trashedAt?: number;
     name: string;

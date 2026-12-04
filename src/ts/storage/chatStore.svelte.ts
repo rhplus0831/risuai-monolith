@@ -29,7 +29,7 @@ import type {
     ChatSummary,
     MessageAnchor,
 } from "../../../shared/chats.ts";
-import { CHAT_META_FORBIDDEN_KEYS, CHAT_META_MERGE_KEYS } from "../../../shared/chats.ts";
+import { CHAT_META_FORBIDDEN_KEYS, CHAT_META_MERGE_KEYS, formatChatMessagePreview } from "../../../shared/chats.ts";
 import { chatMemosError } from "../../../shared/chatMemos.ts";
 import type { ChatStreaming, ChatStreamingSnapshot } from "../../../shared/events.ts";
 import type { GenerationChatPatchEvent, GenerationChunkEvent, StreamingMessage } from "../../../shared/jobs.ts";
@@ -141,6 +141,7 @@ type WindowState = {
     hasNewer: boolean;
     /** The server summary's true tail time when the held rows end before the transcript does. */
     lastMessageAt?: number;
+    lastMessagePreview?: string;
     omittedMeta: ("memos" | "oocLog")[];
     memoCount: number;
     oocCount: number;
@@ -646,6 +647,7 @@ type ChatEntryMeta = {
      * from a pending summary over a loaded chat.
      */
     lastMessageAt?: number;
+    lastMessagePreview?: string;
     name: string;
     pinned?: boolean;
     folderId?: string;
@@ -1440,14 +1442,27 @@ function lastMessageTime(
     return typeof time === "number" && Number.isFinite(time) ? time : undefined;
 }
 
+/** Detached older windows retain the server summary's actual tail preview. */
+function lastMessagePreview(
+    chat: { message: readonly { data?: unknown }[] },
+    window = windowStates.get(chat),
+): string | undefined {
+    return window?.hasNewer
+        ? window.totalMessages > 0
+            ? window.lastMessagePreview
+            : undefined
+        : formatChatMessagePreview(chat.message.at(-1)?.data);
+}
+
 /**
  * Summary fields from a chat or summary (`name` "", `fmIndex` -1, `pinned` only when true).
  * Lists omit activity so reading their metadata never subscribes to messages.
  */
 function metaOf(
     source: {
-        message?: readonly { time?: unknown }[];
+        message?: readonly { time?: unknown; data?: unknown }[];
         lastMessageAt?: unknown;
+        lastMessagePreview?: unknown;
         name?: unknown;
         pinned?: unknown;
         folderId?: unknown;
@@ -1471,6 +1486,11 @@ function metaOf(
         if (typeof time === "number" && Number.isFinite(time)) {
             meta.lastMessageAt = time;
         }
+        const preview =
+            source.message !== undefined
+                ? lastMessagePreview(source as { message: readonly { data?: unknown }[] })
+                : source.lastMessagePreview;
+        if (typeof preview === "string") meta.lastMessagePreview = preview;
     }
     if (typeof source.folderId === "string") {
         meta.folderId = source.folderId;
@@ -1801,23 +1821,31 @@ export function characterLastChattedAt(chaId: string, fallback?: unknown): numbe
  * Unknown times are omitted. Synchronous
  * and read-only: never loads, pins, flushes, or changes a chat; returns no message counts.
  */
-export function chatSummaryList(chaId: string): { id: string; name: string; lastMessageAt?: number }[] {
+export function chatSummaryList(
+    chaId: string,
+): { id: string; name: string; lastMessageAt?: number; lastMessagePreview?: string }[] {
     const holding = holdingAt(chaId);
     return activeIds(chaId).map((id) => {
         const chat = holding!.chats[slot(id)];
         const summary = holding!.summaries[slot(id)];
         const name = (chat ?? summary)?.name;
-        const time = chat ? lastMessageTime(chat, chatWindow({ chaId, chatId: id })) : summary?.lastMessageAt;
+        const window = chatWindow({ chaId, chatId: id });
+        const time = chat ? lastMessageTime(chat, window) : summary?.lastMessageAt;
+        const preview = chat ? lastMessagePreview(chat, window) : summary?.lastMessagePreview;
         return {
             id,
             name: typeof name === "string" ? name : "",
             ...(typeof time === "number" && Number.isFinite(time) ? { lastMessageAt: time } : {}),
+            ...(preview !== undefined ? { lastMessagePreview: preview } : {}),
         };
     });
 }
 
 /** One entry of a character's chat list (`chatList`): what a chat list shows, never a whole chat. */
-export type ChatListEntry = { id: string; trashedAt?: number } & Omit<ChatEntryMeta, "lastMessageAt">;
+export type ChatListEntry = { id: string; trashedAt?: number } & Omit<
+    ChatEntryMeta,
+    "lastMessageAt" | "lastMessagePreview"
+>;
 
 /**
  * A character's chats as list entries, in order (reactive over the listed fields and the
@@ -9502,6 +9530,12 @@ export async function loadChatWindow(
                       ? state.lastMessageAt
                       : lastMessageTime(chat, state)
                   : undefined;
+        const preview =
+            summary && "lastMessagePreview" in summary
+                ? summary.lastMessagePreview
+                : read.chatSummaries === undefined && answer.revision === issued
+                  ? lastMessagePreview(chat, state)
+                  : undefined;
         // Keep the chat identity so open panels and jump ownership survive page changes.
         chat.message = messages;
         if (answer.revision !== issued) {
@@ -9519,6 +9553,7 @@ export async function loadChatWindow(
             hasOlder: startIndex > 0,
             hasNewer,
             lastMessageAt,
+            lastMessagePreview: preview,
             omittedMeta: answer.revision === issued ? [...(state?.omittedMeta ?? [])] : answer.omittedMeta,
             memoCount: answer.memoCount,
             oocCount: answer.oocCount,

@@ -3,9 +3,13 @@ import { isArchivedGroup } from "./storage/archivedGroup";
 import { settings } from "./storage/settingsViews.svelte";
 import { writable } from "svelte/store";
 import { saveImage, type character, type Chat, type ChatFolder, defaultSdDataFunc } from "./storage/database.svelte";
+import { plainClone } from "../../shared/presets.ts";
+import { normalizeIdList } from "../../shared/ids.ts";
+import { withoutCandidateCheckpoints } from "../../shared/rerollCandidates.ts";
 import { normalizeLegacyChatMemos } from "../../shared/chatMemos.ts";
 import { greetingText } from "../../shared/greetings.ts";
 import type { StructuredMemoryFileEntry, StructuredMemoryFileRecords } from "../../shared/structuredMemory.ts";
+import { isSealedHypaV3Data } from "../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../shared/valueKinds.ts";
 import { alertAddCharacter, alertConfirm, alertError, alertNormal, alertSelect, alertWait } from "./alert";
 import { language } from "../lang";
@@ -19,6 +23,9 @@ import {
     selectedCharacter,
     updateCharacter,
     characterList,
+    characterSnapshot,
+    prepareNewCharacter,
+    addPreparedCharacter,
 } from "./storage/characterStore.svelte";
 import { AppendableBuffer, changeChatTo, downloadFile, getFileSrc, getThumbSrc } from "./globalApi.svelte";
 import { parseMarkdownSafe } from "./parser/parser.svelte";
@@ -26,6 +33,10 @@ import { escapeHtml, sanitizeExportHtml } from "./parser/safeHtml";
 import { translateHTML } from "./translator/translator";
 import { captureTransform } from "./parser/transformClient";
 import {
+    activeChatList,
+    chatWindow,
+    ensureFullChatLoaded,
+    isActiveChat,
     createChat,
     ensureChat,
     ensureChatLoaded,
@@ -839,6 +850,163 @@ export function createBlankChar(): character {
     };
 }
 
+export function isCharacterFavorite(chaId: string): boolean {
+    return (settings.ui.characterFavorites ?? []).includes(chaId);
+}
+
+export function toggleCharacterFavorite(chaId: string): boolean {
+    const favorites = normalizeIdList(settings.ui.characterFavorites);
+    const favorite = !favorites.includes(chaId);
+    settings.ui.characterFavorites = favorite ? [...favorites, chaId] : favorites.filter((id) => id !== chaId);
+    return favorite;
+}
+
+const duplicatingCharacters = new Set<string>();
+
+/** Snapshot all active conversations before admitting any part of the new character. */
+export async function duplicateCharacter(chaId: string): Promise<string | null> {
+    if (duplicatingCharacters.has(chaId)) return null;
+    const source = characterSnapshot(chaId);
+    if (!source || source.trashTime || isArchivedGroup(source)) return null;
+    duplicatingCharacters.add(chaId);
+    const refs = activeChatList(chaId).map((entry) => ({ chaId, chatId: entry.id }));
+    const releases = refs.map((ref) => pinChat(ref));
+    try {
+        // Snapshot each chat the instant its full load settles so a later loadChatWindow on another view cannot shrink it.
+        const snapshots = await Promise.all(
+            refs.map(async (ref) => {
+                const loaded = await ensureFullChatLoaded(ref);
+                const state = chatWindow(ref);
+                if (!loaded || state?.hasOlder || state?.hasNewer || (state?.omittedMeta.length ?? 0) > 0) {
+                    return null;
+                }
+                return plainClone(loaded) as Chat;
+            }),
+        );
+        const owner = findCharacter(chaId);
+        if (
+            !owner ||
+            owner.trashTime ||
+            isArchivedGroup(owner) ||
+            snapshots.some((chat) => !chat) ||
+            refs.some((ref) => !isActiveChat(ref))
+        ) {
+            alertError(language.characterCatalog.duplicateFailed);
+            return null;
+        }
+        const copiedChats = snapshots.map((chat) => {
+            const copyChat = chat!;
+            copyChat.id = uuidv4();
+            delete copyChat.pinned;
+            delete copyChat.folderId;
+            delete copyChat.isStreaming;
+            delete copyChat.activeStreamingDisplayOptimizationMode;
+            const messageIdMap = new Map<string, string>();
+            copyChat.message = copyChat.message.map((message) => {
+                // Checkpoints and revision counters belong to the old server rows. Generation
+                // information, candidates, translations and ordinary message content remain data.
+                const copy = withoutCandidateCheckpoints(message);
+                delete copy.candidatesRevision;
+                const oldId = copy.chatId;
+                const nextId = uuidv4();
+                copy.chatId = nextId;
+                if (typeof oldId === "string" && oldId !== "") {
+                    messageIdMap.set(oldId, nextId);
+                }
+                return copy;
+            });
+            const remapId = (id: string) => messageIdMap.get(id) ?? id;
+            if (Array.isArray(copyChat.bookmarks)) {
+                copyChat.bookmarks = [...new Set(copyChat.bookmarks.map(remapId))];
+            }
+            if (isPlainObject(copyChat.bookmarkNames)) {
+                const nextNames: Record<string, string> = {};
+                for (const [id, label] of Object.entries(copyChat.bookmarkNames)) {
+                    if (typeof label === "string") nextNames[remapId(id)] = label;
+                }
+                copyChat.bookmarkNames = nextNames;
+            }
+            if (isPlainObject(copyChat.memos)) {
+                for (const memo of Object.values(copyChat.memos)) {
+                    if (isPlainObject(memo) && Array.isArray(memo.messageIds)) {
+                        memo.messageIds = [...new Set(memo.messageIds.map(remapId))];
+                    }
+                }
+            }
+            if (isPlainObject(copyChat.oocSegment) && typeof copyChat.oocSegment.anchorMessageId === "string") {
+                copyChat.oocSegment.anchorMessageId = remapId(copyChat.oocSegment.anchorMessageId);
+            }
+            if (isPlainObject(copyChat.oocLog)) {
+                for (const exchange of Object.values(copyChat.oocLog)) {
+                    if (isPlainObject(exchange) && typeof exchange.anchorMessageId === "string") {
+                        exchange.anchorMessageId = remapId(exchange.anchorMessageId);
+                    }
+                }
+            }
+            if (typeof copyChat.lastMemory === "string" && copyChat.lastMemory !== "") {
+                copyChat.lastMemory = remapId(copyChat.lastMemory);
+            }
+            if (typeof copyChat.supaMemoryData === "string" && copyChat.supaMemoryData.length > 4) {
+                const newline = copyChat.supaMemoryData.indexOf("\n");
+                if (newline !== -1) {
+                    const head = copyChat.supaMemoryData.slice(0, newline);
+                    const body = copyChat.supaMemoryData.slice(newline + 1);
+                    if (head.startsWith("hypa:")) {
+                        try {
+                            const parsed = JSON.parse(body.trim()) as unknown;
+                            if (Array.isArray(parsed)) {
+                                const remapped = parsed.map((entry) =>
+                                    isPlainObject(entry) && typeof entry.id === "string"
+                                        ? { ...entry, id: remapId(entry.id) }
+                                        : entry,
+                                );
+                                copyChat.supaMemoryData = `${head}\n${JSON.stringify(remapped)}`;
+                            }
+                        } catch {
+                            // Leave malformed legacy hypa JSON untouched.
+                        }
+                    } else {
+                        copyChat.supaMemoryData = `${remapId(head)}\n${body}`;
+                    }
+                }
+            }
+            if (isPlainObject(copyChat.hypaV2Data) && Array.isArray(copyChat.hypaV2Data.mainChunks)) {
+                for (const chunk of copyChat.hypaV2Data.mainChunks) {
+                    if (Array.isArray(chunk.chatMemos)) {
+                        chunk.chatMemos = chunk.chatMemos.map(remapId);
+                    }
+                    if (typeof chunk.lastChatMemo === "string" && chunk.lastChatMemo !== "") {
+                        chunk.lastChatMemo = remapId(chunk.lastChatMemo);
+                    }
+                }
+            }
+            if (isSealedHypaV3Data(copyChat.hypaV3Data)) {
+                delete copyChat.hypaV3Data;
+            } else if (isPlainObject(copyChat.hypaV3Data) && Array.isArray(copyChat.hypaV3Data.summaries)) {
+                for (const summary of copyChat.hypaV3Data.summaries) {
+                    if (Array.isArray(summary.chatMemos)) {
+                        summary.chatMemos = summary.chatMemos.map((memo) => (memo === null ? null : remapId(memo)));
+                    }
+                }
+            }
+            return copyChat;
+        });
+        const cloned = plainClone(source);
+        cloned.chaId = uuidv4();
+        cloned.name = `${source.name || "Unnamed"} Copy`;
+        delete cloned.trashTime;
+        delete cloned.lastInteraction;
+        if ("creation_date" in cloned) delete cloned.creation_date;
+        return addPreparedCharacter(prepareNewCharacter({ ...cloned, chats: copiedChats, chatPage: 0 }));
+    } catch {
+        alertError(language.characterCatalog.duplicateFailed);
+        return null;
+    } finally {
+        for (const release of releases) release();
+        duplicatingCharacters.delete(chaId);
+    }
+}
+
 export async function restoreChar(chaId: string) {
     await restoreCharacter(chaId);
 }
@@ -866,7 +1034,14 @@ export async function removeChar(
         if (!(await alertConfirm(language.removeConfirm2 + name))) return;
     }
     const changed = captured ? await deleteCharacterForever(captured) : await trashCharacter(chaId);
-    if (changed) selectCharacter(null);
+    if (changed) {
+        if (permanent) {
+            settings.ui.characterFavorites = normalizeIdList(settings.ui.characterFavorites).filter(
+                (id) => id !== chaId,
+            );
+        }
+        selectCharacter(null);
+    }
 }
 
 /**

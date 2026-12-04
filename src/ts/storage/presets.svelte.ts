@@ -20,7 +20,7 @@ import {
 } from "../../../shared/presets.ts";
 import type { botPreset } from "../../../shared/database.ts";
 import { safeStructuredClone } from "../polyfill";
-import { addPreset } from "./collectionStore.svelte";
+import { addPreset, dropItemFromFolders } from "./collectionStore.svelte";
 import { selectModelPreset, selectPreset, selection } from "./selection.svelte";
 import { editedMainProfile, editedPresetRecord, settings } from "./settingsViews.svelte";
 import { maxContextOverrideOf } from "../../../shared/sections.ts";
@@ -83,6 +83,7 @@ export function removeModelPreset(id: string): boolean {
         return false;
     }
     presets.splice(index, 1);
+    dropItemFromFolders("modelPresetFolders", id);
     const next = presets[0];
     if (next && !presets.some((preset) => preset.id === selection.modelPresetId)) {
         selectModelPreset(next.id);

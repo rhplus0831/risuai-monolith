@@ -264,6 +264,7 @@ export const SECTION_FIELDS = {
         "enableDevTools",
         "customCSS",
         "allowedCssImportHosts",
+        "characterFavorites",
         "customQuotes",
         "customQuotesData",
         "guiHTML",
@@ -345,6 +346,9 @@ export const COLLECTION_KIND = {
     modelProfiles: "modelProfiles",
     moduleFolders: "moduleFolders",
     personaFolders: "personaFolders",
+    presetFolders: "presetFolders",
+    modelPresetFolders: "modelPresetFolders",
+    pluginFolders: "pluginFolders",
 } as const;
 
 /** A collection resource kind. */
@@ -371,6 +375,9 @@ export const COLLECTION_FIELDS = {
     modelProfiles: "modelProfiles",
     moduleFolders: "moduleFolders",
     personaFolders: "personaFolders",
+    presetFolders: "presetFolders",
+    modelPresetFolders: "modelPresetFolders",
+    pluginFolders: "pluginFolders",
 } as const satisfies Record<CollectionKind, keyof Database>;
 
 /**

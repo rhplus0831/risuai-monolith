@@ -53,6 +53,10 @@ export const DISPLAY_KIND_CLASSIFICATION = {
     moduleFolders: "drop",
     // The persona page's grouping; display resolves the bound persona by id.
     personaFolders: "drop",
+    // Settings list grouping only.
+    presetFolders: "drop",
+    modelPresetFolders: "drop",
+    pluginFolders: "drop",
     // Admission plus CBS prompt roots, regex and default/toggle variables: never drop.
     presets: "scoped",
     // Display scripts, lore, assets and toggle definitions.

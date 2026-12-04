@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { isArchivedGroup } from "src/ts/storage/archivedGroup";
     import { characterList, selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { changeChar, removeChar, restoreChar } from "../../ts/characters";
     import BarIcon from "../SideBars/BarIcon.svelte";
@@ -8,10 +7,34 @@
     import Button from "../UI/GUI/Button.svelte";
     import { language } from "src/lang";
     import { parseMultilangString } from "src/ts/util";
-    import { matchesAny, prepareQuery, type PreparedQuery } from "src/ts/util/koreanSearch";
+    import { matchesAny, prepareQuery } from "src/ts/util/koreanSearch";
     import MobileCharacters from "../Mobile/MobileCharacters.svelte";
     import LazyCharImage from "../UI/GUI/LazyCharImage.svelte";
     import { openMessageSearch } from "src/ts/messageSearch.svelte";
+    import { onMount } from "svelte";
+    import { settings } from "src/ts/storage/settingsViews.svelte";
+    import { chatSummaryList } from "src/ts/storage/chatStore.svelte";
+    import {
+        CHARACTER_SORT_MODES,
+        readCharacterSortMode,
+        writeCharacterSortMode,
+        sortAndFilterCharacters,
+        type CharacterSortMode,
+    } from "./characterCatalog";
+    import CharacterActions from "./CharacterActions.svelte";
+    import CharacterContextMenu from "./CharacterContextMenu.svelte";
+    import RecentChatsList from "../UI/RecentChatsList.svelte";
+    import { collectRecentChats } from "../UI/recentChatsProjection";
+    import {
+        chatStatusKey,
+        generatingBadgeKeys,
+        memoryHealthStates,
+        recoveryChatKeys,
+        unseenChatKeys,
+    } from "src/ts/process/chatStatus.svelte";
+    import { summarizingChats } from "src/ts/process/memoryTasks.svelte";
+    import { refusedItems } from "src/ts/storage/resourceSync.svelte";
+    import { refusedChatKeys, resolveChatStatus, type ChatStatus } from "../SideBars/chatStatus";
 
     /**
      * The character catalog: the simple (mobile) list, the grid, the list, and the trash, searched by name. Trashed
@@ -28,38 +51,76 @@
     const query = $derived(prepareQuery(search));
     let selected = $state(3);
 
-    function formatChars(query: PreparedQuery | null, trash = false) {
-        let charas: {
-            image: string;
-            index: number;
-            type: string;
-            name: string;
-            desc: string;
-            chaId: string;
-        }[] = [];
-
-        const characters = characterList();
-        for (let i = 0; i < characters.length; i++) {
-            const c = characters[i];
-            if (!trash && (c.trashTime || isArchivedGroup(c))) {
-                continue;
-            }
-            if (!c.trashTime && trash) {
-                continue;
-            }
-            if (!query || matchesAny([c.name], query)) {
-                charas.push({
-                    image: c.image,
-                    index: i,
-                    type: c.type,
-                    name: c.name,
-                    desc: c.creatorNotes ?? "No description",
-                    chaId: c.chaId,
-                });
-            }
-        }
-        return charas;
+    let sortMode = $state(readCharacterSortMode());
+    let favoritesOnly = $state(false);
+    const favoriteIds = $derived(new Set(settings.ui.characterFavorites ?? []));
+    const characters = $derived(
+        sortAndFilterCharacters(characterList(), {
+            sortMode,
+            favoritesOnly,
+            favoriteIds,
+            query,
+            order: settings.characterOrder,
+        }),
+    );
+    // Archived groups remain restorable in Trash, outside the active catalog projection.
+    const trashedCharacters = $derived(
+        characterList().filter((c) => c.trashTime && (!query || matchesAny([c.name], query))),
+    );
+    let menu = $state<{ chaId: string; name: string; x: number; y: number; opener: HTMLElement | null } | null>(null);
+    function openMenu(chaId: string, name: string, event: MouseEvent) {
+        event.preventDefault();
+        const target = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+        const opener = target?.querySelector<HTMLElement>("[data-character-menu-trigger]") ?? target;
+        const bounds = opener?.getBoundingClientRect();
+        menu = {
+            chaId,
+            name,
+            x: event.detail === 0 && event.type === "click" ? (bounds?.left ?? 0) : event.clientX,
+            y: event.detail === 0 && event.type === "click" ? (bounds?.bottom ?? 0) : event.clientY,
+            opener,
+        };
     }
+    function closeMenu(restoreFocus = false) {
+        const opener = menu?.opener;
+        menu = null;
+        if (restoreFocus && opener?.isConnected) opener.focus();
+    }
+    let relativeTimeNow = $state(Date.now());
+    const agoFormatter = new Intl.RelativeTimeFormat(navigator.languages, { style: "short" });
+    const recentChats = $derived(
+        selected === 4
+            ? collectRecentChats(characterList(), chatSummaryList, {
+                  query,
+                  agoFormatter,
+                  unknownText: language.unknownInteractionTime,
+                  now: relativeTimeNow,
+              })
+            : [],
+    );
+    const summarizing = $derived(summarizingChats());
+    const healthStates = $derived(memoryHealthStates());
+    const statusSets = $derived({
+        recovery: $recoveryChatKeys,
+        refused: refusedChatKeys(refusedItems()),
+        generating: generatingBadgeKeys(),
+        memory: summarizing,
+        unseen: $unseenChatKeys,
+        health: healthStates,
+    });
+    const recentStatuses = $derived.by(() => {
+        const statuses = new Map<string, ChatStatus>();
+        if (selected !== 4) return statuses;
+        for (const item of recentChats) {
+            const status = resolveChatStatus(statusSets, chatStatusKey(item));
+            if (status) statuses.set(chatStatusKey(item), status);
+        }
+        return statuses;
+    });
+    onMount(() => {
+        const timer = window.setInterval(() => (relativeTimeNow = Date.now()), 60_000);
+        return () => window.clearInterval(timer);
+    });
 </script>
 
 <div class="h-full w-full flex justify-center">
@@ -123,18 +184,57 @@
                 >
                     {language.trash}
                 </Button>
+                <button
+                    type="button"
+                    data-catalog-tab="recent-chats"
+                    class="rounded-md border border-darkborderc px-3 py-1 text-sm hover:bg-selected"
+                    class:bg-selected={selected === 4}
+                    aria-pressed={selected === 4}
+                    onclick={() => (selected = 4)}>{language.recentChats.tab}</button
+                >
                 <div class="grow"></div>
                 <span class="text-textcolor2 text-sm">
-                    {formatChars(query).length}
+                    {characters.length}
                     {language.character}
                 </span>
             </div>
+            {#if selected !== 2 && selected !== 4}
+                <div class="mt-3 flex flex-wrap items-center gap-2">
+                    <select
+                        data-character-sort
+                        aria-label={language.characterCatalog.sort}
+                        value={sortMode}
+                        onchange={(event) =>
+                            (sortMode = writeCharacterSortMode(event.currentTarget.value as CharacterSortMode))}
+                        class="rounded-md border border-darkborderc bg-darkbg p-2 text-textcolor"
+                    >
+                        {#each CHARACTER_SORT_MODES as mode}<option value={mode}
+                                >{language.characterCatalog[mode]}</option
+                            >{/each}
+                    </select>
+                    <button
+                        type="button"
+                        data-character-favorites-filter
+                        aria-pressed={favoritesOnly}
+                        class="rounded-md border border-darkborderc p-2 text-sm text-textcolor hover:bg-selected"
+                        class:bg-selected={favoritesOnly}
+                        onclick={() => (favoritesOnly = !favoritesOnly)}
+                    >
+                        {language.characterCatalog.favoritesOnly}
+                    </button>
+                </div>
+            {/if}
         </div>
         {#if selected === 0}
             <div class="w-full flex justify-center">
                 <div class="flex flex-wrap gap-2 w-full justify-center">
-                    {#each formatChars(query) as char}
-                        <div class="flex items-center text-textcolor">
+                    {#each characters as char (char.chaId)}
+                        <div
+                            role="group"
+                            aria-label={char.name}
+                            class="flex flex-col items-center text-textcolor"
+                            oncontextmenu={(event) => openMenu(char.chaId, char.name, event)}
+                        >
                             {#if char.image}
                                 <LazyCharImage path={char.image} type="css" thumb={256}>
                                     {#snippet children(image)}
@@ -162,13 +262,25 @@
                                     {/if}
                                 </BarIcon>
                             {/if}
+                            <span class="max-w-28 truncate text-sm">{char.name}</span>
+                            <CharacterActions
+                                chaId={char.chaId}
+                                name={char.name}
+                                favorite={favoriteIds.has(char.chaId)}
+                                onMenu={openMenu}
+                            />
                         </div>
                     {/each}
                 </div>
             </div>
         {:else if selected === 1}
-            {#each formatChars(query) as char}
-                <div class="flex p-2 border border-darkborderc rounded-md mb-2">
+            {#each characters as char (char.chaId)}
+                <div
+                    role="group"
+                    aria-label={char.name}
+                    class="flex p-2 border border-darkborderc rounded-md mb-2"
+                    oncontextmenu={(event) => openMenu(char.chaId, char.name, event)}
+                >
                     <LazyCharImage path={char.image} type="css" thumb={256} class="shrink-0">
                         {#snippet children(image)}
                             <BarIcon
@@ -182,11 +294,17 @@
                     <div class="flex-1 flex flex-col ml-2">
                         <h4 class="text-textcolor font-bold text-lg mb-1">{char.name || "Unnamed"}</h4>
                         <span class="text-textcolor2"
-                            >{parseMultilangString(char.desc)["en"] ||
-                                parseMultilangString(char.desc)["xx"] ||
+                            >{parseMultilangString(char.creatorNotes ?? "")["en"] ||
+                                parseMultilangString(char.creatorNotes ?? "")["xx"] ||
                                 "No description"}</span
                         >
                         <div class="flex gap-2 justify-end">
+                            <CharacterActions
+                                chaId={char.chaId}
+                                name={char.name}
+                                favorite={favoriteIds.has(char.chaId)}
+                                onMenu={openMenu}
+                            />
                             <button
                                 class="hover:text-textcolor text-textcolor2"
                                 onclick={() => {
@@ -209,7 +327,7 @@
             {/each}
         {:else if selected === 2}
             <span class="text-textcolor2 text-sm mb-2">{language.trashDesc}</span>
-            {#each formatChars(query, true) as char}
+            {#each trashedCharacters as char (char.chaId)}
                 <div class="flex p-2 border border-darkborderc rounded-md mb-2">
                     <LazyCharImage path={char.image} type="css" thumb={256} class="shrink-0">
                         {#snippet children(image)}
@@ -224,8 +342,8 @@
                     <div class="flex-1 flex flex-col ml-2">
                         <h4 class="text-textcolor font-bold text-lg mb-1">{char.name || "Unnamed"}</h4>
                         <span class="text-textcolor2"
-                            >{parseMultilangString(char.desc)["en"] ||
-                                parseMultilangString(char.desc)["xx"] ||
+                            >{parseMultilangString(char.creatorNotes ?? "")["en"] ||
+                                parseMultilangString(char.creatorNotes ?? "")["xx"] ||
                                 "No description"}</span
                         >
                         <div class="flex gap-2 justify-end">
@@ -250,7 +368,37 @@
                 </div>
             {/each}
         {:else if selected === 3}
-            <MobileCharacters {endGrid} {search} hideTrash={true} />
+            <MobileCharacters
+                {endGrid}
+                {search}
+                hideTrash={true}
+                {sortMode}
+                {favoriteIds}
+                {favoritesOnly}
+                onMenu={openMenu}
+            />
+        {:else if selected === 4}
+            <RecentChatsList
+                items={recentChats}
+                statuses={recentStatuses}
+                memoryCounts={summarizing}
+                {healthStates}
+                searchQuery={search}
+                onAfterOpen={endGrid}
+            />
         {/if}
     </div>
 </div>
+
+{#if menu}
+    {#key menu}
+        <CharacterContextMenu
+            chaId={menu.chaId}
+            name={menu.name}
+            x={menu.x}
+            y={menu.y}
+            favorite={favoriteIds.has(menu.chaId)}
+            onClose={closeMenu}
+        />
+    {/key}
+{/if}

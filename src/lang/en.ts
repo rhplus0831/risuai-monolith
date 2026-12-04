@@ -22,6 +22,29 @@ function importComplete(captures: number, lineages: number): string {
 
 /** Complete UI string catalog and source type; other `src/lang/` locales supply `DeepPartial` overrides. */
 export const languageEnglish = {
+    characterCatalog: {
+        sort: "Sort characters",
+        default: "Sidebar order",
+        name: "Name",
+        recent: "Recently chatted",
+        favorite: "Favorites first",
+        favoritesOnly: "Favorites only",
+        addFavorite: "Favorite",
+        removeFavorite: "Unfavorite",
+        menu: "Character actions",
+        duplicate: "Duplicate Character",
+        delete: "Move to Trash",
+        duplicateFailed: "Could not duplicate this character. Reload and try again.",
+    },
+    recentChats: {
+        tab: "Recent Chats",
+        search: "Search recent chats",
+        empty: "No recent chats to show.",
+        noResults: "No chats match your search.",
+        unnamed: "Unnamed chat",
+        showAll: "Show All",
+        showFewer: "Show Fewer",
+    },
     unsavedEditorDrafts: {
         title: "Unsaved editor drafts",
         leaveQuestion: "Keep your unsaved changes before leaving?",
@@ -1695,9 +1718,12 @@ export const languageEnglish = {
         remove: "Delete folder",
         removeModuleFolderConfirm: "Delete this folder? Its modules stay.",
         removePersonaFolderConfirm: "Delete this folder? Its personas stay.",
+        deleteConfirm: "Delete this folder? Its items will stay in the list.",
         folder: "Folder",
         back: "Back",
         enableAllGlobally: "Enable all globally",
+        enableAll: "Enable all",
+        disableAll: "Disable all",
         switchAllForChat: "Switch all for this chat",
     },
     createModule: "Create Module",

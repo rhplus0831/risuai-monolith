@@ -15,7 +15,7 @@ import { isPlainObject, plainClone, requireArrayOfObjects, requireObject } from 
  * materialized) and returns the fresh-boot value; otherwise it rejects a value of the wrong shape
  * (a `ResourceValidationError`, a 400 on write) and returns a copy. `loreBook` and `inputHooks`
  * default only when absent; `hotkeys` and the two `{ items, selectedId }` records also add default
- * items to existing lists. `togglePresets`, `moduleFolders`, and `personaFolders` repair ids and
+ * items to existing lists. `togglePresets` and the folder collections repair ids and
  * fields without adding items.
  */
 
@@ -42,6 +42,18 @@ export function normalizeModuleFolders(input: unknown): Database["moduleFolders"
 /** `personaFolders`: the same folder list (`normalizeItemFolders`) over persona ids. */
 export function normalizePersonaFolders(input: unknown): Database["personaFolders"] {
     return input === undefined ? [] : normalizeItemFolders(requireArrayOfObjects(input, "personaFolders"));
+}
+
+export function normalizePresetFolders(input: unknown): Database["presetFolders"] {
+    return input === undefined ? [] : normalizeItemFolders(requireArrayOfObjects(input, "presetFolders"));
+}
+
+export function normalizeModelPresetFolders(input: unknown): Database["modelPresetFolders"] {
+    return input === undefined ? [] : normalizeItemFolders(requireArrayOfObjects(input, "modelPresetFolders"));
+}
+
+export function normalizePluginFolders(input: unknown): Database["pluginFolders"] {
+    return input === undefined ? [] : normalizeItemFolders(requireArrayOfObjects(input, "pluginFolders"));
 }
 
 /** `inputHooks`: an absent list gets the default; a saved list drops malformed entries and may stay empty. */

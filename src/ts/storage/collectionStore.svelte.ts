@@ -383,8 +383,9 @@ export function removeModule(id: string, identity?: symbol): boolean {
     return true;
 }
 
-/** The two folder collections (`shared/itemFolders.ts`): folders of module ids and folders of persona ids. */
-export type ItemFolderKind = "moduleFolders" | "personaFolders";
+/** The settings collections that hold named folders of item ids. */
+export type ItemFolderKind =
+    "moduleFolders" | "personaFolders" | "presetFolders" | "modelPresetFolders" | "pluginFolders";
 
 /** A detached copy of a folder list: the pure helpers compare its folders by identity, and the result is installed whole. */
 function itemFolders(kind: ItemFolderKind): ItemFolder[] {
@@ -398,7 +399,7 @@ function requireFolderName(name: unknown): asserts name is string {
 }
 
 /** Removes a deleted item's id from the folders of `kind`; the list is written only when a folder listed it. */
-function dropItemFromFolders(kind: ItemFolderKind, itemId: string) {
+export function dropItemFromFolders(kind: ItemFolderKind, itemId: string) {
     const folders = itemFolders(kind);
     const next = withoutItem(folders, itemId);
     if (itemFoldersChanged(folders, next)) {

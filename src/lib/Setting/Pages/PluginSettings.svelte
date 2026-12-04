@@ -1,9 +1,19 @@
 <script lang="ts">
     // This page shows what the open chat runs with, so it reads the active family on purpose.
     import { activeMainProfile, settings, activePreset } from "src/ts/storage/settingsViews.svelte";
-    import { PlusIcon, TrashIcon, LinkIcon, CodeXmlIcon, PowerIcon, PowerOffIcon } from "@lucide/svelte";
+    import {
+        PlusIcon,
+        TrashIcon,
+        LinkIcon,
+        CodeXmlIcon,
+        PowerIcon,
+        PowerOffIcon,
+        FolderPlusIcon,
+        FolderInputIcon,
+        PencilIcon,
+    } from "@lucide/svelte";
     import { language } from "src/lang";
-    import { alertConfirm, alertConfirmWithCheckbox, alertError, alertSelect } from "src/ts/alert";
+    import { alertConfirm, alertConfirmWithCheckbox, alertError, alertInput, alertSelect } from "src/ts/alert";
     import { notePluginArgumentsChanged } from "src/ts/plugins/pluginArgumentRevision";
 
     import { hotReloading } from "src/ts/stores.svelte";
@@ -42,6 +52,17 @@
     import { SvelteMap, SvelteSet } from "svelte/reactivity";
     import { onDestroy, untrack } from "svelte";
     import { useEditorDraftScope } from "src/ts/gui/editorDrafts.svelte";
+    import { isFolderFolded, setFolderFolded } from "src/ts/gui/itemFolderFold.svelte";
+    import {
+        addItemFolder,
+        dropItemFromFolders,
+        moveItemToFolder,
+        removeItemFolder,
+        renameItemFolder,
+    } from "src/ts/storage/collectionStore.svelte";
+    import ModuleFolderRow from "./Module/ModuleFolderRow.svelte";
+    import { choiceForAnswer, folderChoices, folderDisplayName } from "./Module/moduleCatalog";
+    import { folderEnableAction, pluginCatalog, type PluginCatalogRow } from "./pluginCatalog";
 
     /**
      * Edits the persisted plugin list and arguments. Legacy entries stay visible with the
@@ -50,11 +71,68 @@
      * sandbox. Custom links accept only HTTP/HTTPS and open without access to the opener.
      */
 
-    let showParams = $state<number[]>([]);
+    const showParams = new SvelteSet<symbol>();
     let showPluginData = $state(false);
     let changingPermissions = $state(false);
     const selfId = generationClientId();
     const hosts = $derived(hostTargets($connectedClients, selfId));
+    const folders = $derived(settings.pluginFolders ?? []);
+    const plugins = $derived(
+        (settings.plugins ?? []).map((plugin) => ({ plugin, identity: recordValueIdentity(plugin) })),
+    );
+    const catalog = $derived(pluginCatalog(plugins, folders));
+
+    function toggleParams(row: symbol) {
+        if (!showParams.delete(row)) showParams.add(row);
+    }
+
+    function toggleFolder(folderId: string) {
+        setFolderFolded(
+            "pluginFolders",
+            folderId,
+            !isFolderFolded("pluginFolders", folderId),
+            folders.map((folder) => folder.id),
+        );
+    }
+
+    async function newFolder() {
+        const name = (await alertInput(language.itemFolders.folderName)).trim();
+        if (name) addItemFolder("pluginFolders", name);
+    }
+
+    async function renameFolder(folderId: string, currentName: string) {
+        const name = (await alertInput(language.itemFolders.rename, [], currentName)).trim();
+        if (name) renameItemFolder("pluginFolders", folderId, name);
+    }
+
+    async function deleteFolder(folderId: string) {
+        if (await alertConfirm(language.itemFolders.deleteConfirm)) {
+            removeItemFolder("pluginFolders", folderId);
+            setFolderFolded(
+                "pluginFolders",
+                folderId,
+                false,
+                folders.map((folder) => folder.id),
+            );
+        }
+    }
+
+    async function movePluginToFolder(target: PluginRowTarget) {
+        const choices = folderChoices(folders, language.itemFolders.unnamed, language.itemFolders.noFolder);
+        const answer = await alertSelect(
+            choices.map((choice) => choice.label),
+            language.itemFolders.moveToWhich,
+        );
+        const choice = choiceForAnswer(choices, answer);
+        if (choice && resolvePlugin(target)) moveItemToFolder("pluginFolders", target.name, choice.id);
+    }
+
+    function switchFolderPlugins(items: readonly PluginCatalogRow[], enable: boolean) {
+        for (const { plugin } of items) {
+            if (Boolean(plugin.enabled) !== enable) plugin.enabled = enable;
+        }
+        void loadPlugins();
+    }
 
     /** Restarts the plugins at their next idle moment so a changed option applies; its outcome is not shown. */
     function requestPluginReload() {
@@ -132,10 +210,13 @@
         instanceKeyDrafts.delete(target.row);
     }
     $effect.pre(() => {
-        const rows = settings.plugins.map((plugin) => ({ name: plugin.name, row: recordValueIdentity(plugin) }));
+        const rows = new Map(plugins.map(({ plugin, identity }) => [identity, plugin.name]));
         untrack(() => {
+            for (const row of showParams) {
+                if (!rows.has(row)) showParams.delete(row);
+            }
             for (const { target, slot } of keyDraftSlots.values()) {
-                if (!rows.some((row) => row.name === target.name && row.row === target.row)) slot.preserve(true);
+                if (rows.get(target.row) !== target.name) slot.preserve(true);
             }
         });
     });
@@ -229,29 +310,26 @@
         <span class="text-textcolor2 text-xs mb-4">{language.safeBootPluginsOff}</span>
     {/if}
 
-    <div class="border-solid border-darkborderc p-2 flex flex-col border-1">
-        {#if !settings.plugins || settings.plugins?.length === 0}
-            <span class="text-textcolor2">{language.noPlugins}</span>
-        {/if}
-        {#each settings.plugins as plugin, i (recordValueIdentity(plugin))}
+    {#snippet pluginList(items: readonly PluginCatalogRow[])}
+        {#each items as { plugin, identity }, i (identity)}
             <!-- Capture once for this keyed lifetime; teardown must never reread a detached record wrapper. -->
             {@const target = untrack(() =>
-                pluginFieldContext({ name: plugin.name, row: recordValueIdentity(plugin) }, "instanceLocalKeys"),
+                pluginFieldContext({ name: plugin.name, row: identity }, "instanceLocalKeys"),
             )}
             {#if i !== 0}
                 <div class="border-darkborderc mt-2 mb-2 w-full border-solid border-b-1 seperator"></div>
             {/if}
-            <!-- svelte-ignore a11y_click_events_have_key_events -->
             <div
                 class="flex gap-2"
                 aria-labelledby="show-params"
+                aria-expanded={showParams.has(identity)}
                 role="button"
                 tabindex="0"
-                onclick={() => {
-                    if (showParams.includes(i)) {
-                        showParams.splice(showParams.indexOf(i), 1);
-                    } else {
-                        showParams.push(i);
+                onclick={() => toggleParams(identity)}
+                onkeydown={(event) => {
+                    if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                        event.preventDefault();
+                        toggleParams(identity);
                     }
                 }}
             >
@@ -322,6 +400,20 @@
                     {:else}
                         <PowerOffIcon />
                     {/if}
+                </button>
+
+                <button
+                    type="button"
+                    class="text-textcolor2 hover:text-textcolor cursor-pointer disabled:opacity-50"
+                    aria-label={language.itemFolders.moveToFolder}
+                    title={language.itemFolders.moveToFolder}
+                    disabled={!plugin.name.trim()}
+                    onclick={(event) => {
+                        event.stopPropagation();
+                        void movePluginToFolder(target);
+                    }}
+                >
+                    <FolderInputIcon />
                 </button>
 
                 <button
@@ -428,7 +520,9 @@
                                 );
                                 if (currentIndex === -1) return;
                                 currentPlugins.splice(currentIndex, 1);
-                                settings.plugins = currentPlugins;
+                            }
+                            if (!settings.plugins?.some((entry) => entry.name === name)) {
+                                dropItemFromFolders("pluginFolders", name);
                             }
                             if (activeMainProfile.currentPluginProvider === name) {
                                 activeMainProfile.currentPluginProvider = "";
@@ -476,9 +570,9 @@
                         }
                     />
                     {#if pluginCompletionQuietMs(resolvePlugin(target)) !== null}
-                        <label for={`plugin-completion-quiet-${i}`}>{language.pluginCompletionQuietSeconds}</label>
+                        <label for={`${target.id}-completion-quiet`}>{language.pluginCompletionQuietSeconds}</label>
                         <NumberInput
-                            id={`plugin-completion-quiet-${i}`}
+                            id={`${target.id}-completion-quiet`}
                             min={PLUGIN_COMPLETION_QUIET_SECONDS.min}
                             max={PLUGIN_COMPLETION_QUIET_SECONDS.max}
                             bind:value={
@@ -558,7 +652,7 @@
                 </div>
             {/if}
             <!--List up args-->
-            {#if Object.keys(plugin.arguments).filter((i) => !i.startsWith("hidden_")).length > 0 && showParams.includes(i)}
+            {#if Object.keys(plugin.arguments).filter((i) => !i.startsWith("hidden_")).length > 0 && showParams.has(identity)}
                 <div class="flex flex-col mt-2 bg-dark-900/50 p-3">
                     {#each Object.keys(plugin.arguments) as arg}
                         {#if !arg.startsWith("hidden_")}
@@ -671,6 +765,62 @@
                 </div>
             {/if}
         {/each}
+    {/snippet}
+
+    <div class="border-solid border-darkborderc p-2 flex flex-col border-1">
+        {#if !settings.plugins || settings.plugins?.length === 0}
+            <span class="text-textcolor2">{language.noPlugins}</span>
+        {/if}
+
+        {#each catalog.folders as { folder, items } (folder.id)}
+            {@const open = !isFolderFolded("pluginFolders", folder.id)}
+            {@const name = folderDisplayName(folder.name, language.itemFolders.unnamed)}
+            {@const { enabledCount, totalCount, enable } = folderEnableAction(items)}
+            {@const enableLabel = enable ? language.itemFolders.enableAll : language.itemFolders.disableAll}
+            <ModuleFolderRow
+                name={folder.name}
+                count={`${enabledCount} / ${totalCount}`}
+                {open}
+                ontoggle={() => toggleFolder(folder.id)}
+            >
+                {#snippet buttons()}
+                    <button
+                        type="button"
+                        class="text-textcolor2 hover:text-textcolor mr-2 cursor-pointer disabled:opacity-50"
+                        aria-label={`${enableLabel}: ${name}`}
+                        title={enableLabel}
+                        disabled={totalCount === 0}
+                        onclick={() => switchFolderPlugins(items, enable)}
+                    >
+                        {#if enable}<PowerIcon size={18} />{:else}<PowerOffIcon size={18} />{/if}
+                    </button>
+                    <button
+                        type="button"
+                        class="text-textcolor2 hover:text-textcolor mr-2 cursor-pointer"
+                        aria-label={`${language.itemFolders.rename}: ${name}`}
+                        title={language.itemFolders.rename}
+                        onclick={() => renameFolder(folder.id, folder.name)}
+                    >
+                        <PencilIcon size={18} />
+                    </button>
+                    <button
+                        type="button"
+                        class="text-textcolor2 hover:text-textcolor mr-2 cursor-pointer"
+                        aria-label={`${language.itemFolders.remove}: ${name}`}
+                        title={language.itemFolders.remove}
+                        onclick={() => deleteFolder(folder.id)}
+                    >
+                        <TrashIcon size={18} />
+                    </button>
+                {/snippet}
+            </ModuleFolderRow>
+            {#if open && items.length > 0}
+                <div class="ml-6 flex flex-col">
+                    {@render pluginList(items)}
+                </div>
+            {/if}
+        {/each}
+        {@render pluginList(catalog.root)}
     </div>
     <div class="text-textcolor2 mt-2 flex gap-2">
         <button
@@ -680,6 +830,16 @@
             class="hover:text-textcolor cursor-pointer"
         >
             <PlusIcon />
+        </button>
+
+        <button
+            type="button"
+            class="hover:text-textcolor cursor-pointer"
+            aria-label={language.itemFolders.newFolder}
+            title={language.itemFolders.newFolder}
+            onclick={newFolder}
+        >
+            <FolderPlusIcon />
         </button>
 
         <button

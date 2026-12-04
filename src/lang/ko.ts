@@ -4,6 +4,29 @@ const memoryCostText = (calls: number, tokens: number) =>
 
 /** Korean `DeepPartial` overrides of `src/lang/en.ts`; missing strings inherit English. */
 export const languageKorean = {
+    characterCatalog: {
+        sort: "캐릭터 정렬",
+        default: "사이드바 순서",
+        name: "이름순",
+        recent: "최근 대화순",
+        favorite: "즐겨찾기 우선",
+        favoritesOnly: "즐겨찾기만 보기",
+        addFavorite: "즐겨찾기 추가",
+        removeFavorite: "즐겨찾기 해제",
+        menu: "캐릭터 메뉴",
+        duplicate: "캐릭터 복제",
+        delete: "휴지통으로 이동",
+        duplicateFailed: "캐릭터를 복제하지 못했습니다. 새로고침 후 다시 시도해 주세요.",
+    },
+    recentChats: {
+        tab: "최근 채팅",
+        search: "최근 채팅 검색",
+        empty: "표시할 최근 채팅이 없습니다.",
+        noResults: "검색 조건에 맞는 채팅이 없습니다.",
+        unnamed: "이름 없는 채팅",
+        showAll: "모두 보기",
+        showFewer: "접기",
+    },
     cssImportTrust: {
         title: "CSS 가져오기를 허용한 도메인",
         blockedTitle: "외부 스타일시트를 차단했습니다",
@@ -2135,9 +2158,12 @@ export const languageKorean = {
         remove: "폴더 삭제",
         removeModuleFolderConfirm: "이 폴더를 삭제할까요? 안에 있던 모듈은 삭제되지 않습니다.",
         removePersonaFolderConfirm: "이 폴더를 삭제할까요? 안에 있던 페르소나는 삭제되지 않습니다.",
+        deleteConfirm: "이 폴더를 삭제할까요? 안에 있던 항목은 목록에 남습니다.",
         folder: "폴더",
         back: "뒤로",
         enableAllGlobally: "모두 전역 활성화",
+        enableAll: "모두 활성화",
+        disableAll: "모두 비활성화",
         switchAllForChat: "이 채팅에서 모두 켜기/끄기",
     },
     createModule: "모듈 생성",
