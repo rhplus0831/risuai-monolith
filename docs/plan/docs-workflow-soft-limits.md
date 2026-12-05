@@ -4,7 +4,7 @@ Status: drafted 2026-12-05 at `3d4c80032` from the owner's review of a cross-are
 (`/home/codex/metatron-stage/claude`) and the discussion of 2026-12-05 on relaxing the 40 KB guide file cap and the
 `docs:read` protocol, committed at `b7fd71a0b`, then audited against the code at that commit
 ([report](../reports/audits/plan-runner/docs-workflow-soft-limits-2026-12-05.md)) and corrected in the same commit as
-the report; no P1 is open, and two P2s on Slice 4's table (A7, A8) are open. Landed: 1 (`84fb56972`), 2 (`d6dbb04c8`). D1, D3, D4, D5, D6, D7, D8, D9, D10 and D12 are the owner's
+the report; no P1 is open, and two P2s on Slice 4's table (A7, A8) are open. Landed: 1 (`84fb56972`), 2 (`d6dbb04c8`), 3 (`134dbbedf`). D1, D3, D4, D5, D6, D7, D8, D9, D10 and D12 are the owner's
 choices of 2026-12-05; D2 and D11 are this plan's own and open to the owner's change.
 
 Sources: `GUIDE_BYTES_BUDGET`, `GUIDE_BYTES_TARGET`, `LEAF_BYTES_BUDGET`, `LEAF_BYTES_TARGET`, `INDEX_SECTION`,
