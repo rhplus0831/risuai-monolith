@@ -7,27 +7,29 @@ Between the two audits 167 commits landed, 81 of them source changes. Five plans
 stage 3 to 5 commits did not: stage 5a touched one guide, and stages 5b and 5c, which added nine features, touched
 none. One session per guide, or per group of small guides, read the guide against the source and the commits
 since the last audit, and edited it. A second reader then checked each edit against the source, and the session fixed
-what the reader found. The owner then chose four of the sessions' split proposals, which the same sessions carried out.
+what the reader found. The owner then approved ten of the sessions' split proposals, four on 2026-12-05 and the other
+six on 2026-12-06, which the same sessions carried out.
 
 ## Results
 
 | Measure                                                  |    Before |     After |
 | -------------------------------------------------------- | --------: | --------: |
-| Index and guide Markdown, bytes                          | 1,237,670 | 1,277,573 |
-| Guides                                                   |        50 |        52 |
-| Repository-wide invariants, bytes including subsections  |     7,885 |     7,991 |
-| Files above the 36,000-byte target                       |         9 |         9 |
+| Index and guide Markdown, bytes                          | 1,237,670 | 1,291,602 |
+| Guides                                                   |        50 |        58 |
+| Repository-wide invariants, bytes including subsections  |     7,885 |     7,993 |
+| Files above the 36,000-byte target                       |         9 |         3 |
 | Files above the 40,000-byte soft limit                   |         1 |         0 |
 | Headings above the 7,000-byte target for their own text  |         1 |         1 |
 | Stale identifiers reported by `pnpm docs:ledger --stale` |         2 |         0 |
-| Ownership rules                                          |       415 |       428 |
+| Ownership rules                                          |       415 |       438 |
 
 The guide sessions made 370 changes. They corrected 74 claims the source contradicted, removed 5 references to things
 that no longer exist, added 189 facts, moved 9 within a guide, and made 93 trims. The table further down has the count
 for each guide.
 
-The tree grew by 3.2%. Half of the changes are added facts, most of them for the stage 5 features; the trims replaced
-text a source comment already states with a pointer.
+The tree grew by 4.4%. The audit accounts for 2.6%: half of its changes are added facts, most of them for the stage 5
+features, and its trims replaced text a source comment already states with a pointer. The ten moves account for the
+rest (21,414 bytes): each new guide brings an outline, a `Scope` with routes, and pointers in the guide it left.
 
 ## What changed in the map
 
@@ -47,17 +49,29 @@ text a source comment already states with a pointer.
   [Splits and size warnings](#splits-and-size-warnings). [Chat screen](../../../structure/chat-screen.md) ·
   [LLM credentials](../../../structure/llm-credentials.md) ·
   [transforms](../../../structure/cbs-rendering/transforms.md) · [assets](../../../structure/assets.md)
+- **Six more guides.** Checkpoints, the trash requests and the restore floor left the chat store guide; the stored chat
+  fields, chat binding, chat toggles and message fields left persistence; the lorebook editor left the characters
+  guide; the embedding processors, the vector cache and the local models left the memory guide; plugin storage left
+  the plugin sandbox guide; and the Structured Memory tables, writes and chapters left the records guide for a store
+  guide in the same folder. [Chat checkpoints](../../../structure/chat-checkpoints.md) ·
+  [chat metadata](../../../structure/chat-metadata.md) · [lorebook editor](../../../structure/lorebook-editor.md) ·
+  [embeddings](../../../structure/embeddings.md) · [plugin storage](../../../structure/plugin-storage.md) ·
+  [Structured Memory store](../../../structure/structured-memory/store.md)
+- **Agent Read Protocol.** Step 3 no longer repeats the reading rules of the root `AGENTS.md` and `CLAUDE.md`, which
+  every session loads before the index. It names the two commands and points there for when a whole read is allowed
+  (owner, 2026-12-06). The `pnpm docs:reads` report points there too.
+  [Agent Read Protocol](../../../../STRUCTURE.md#agent-read-protocol)
 - **Index invariants.** D1 says a held chat can be a window and names `ensureFullChatLoaded`; five fix commits of the
   period repaired code outside the chat store that had assumed a whole chat. D6 says groups exist only as archived
   records, in place of the dormant branches that were removed. S4 is new: client traces of prompts, replies and
   request bodies go through `debugLog`, and no credential is printed. D4 names the merge groups an added field must
   join. Details an owning guide or the source states were shortened in V1, V2, S1, U2 and R1, and U4 links the flow
   instead of a file list. [Invariants](../../../../STRUCTURE.md#repository-wide-invariants)
-- **Task index.** Fourteen rows were reworded in the audit; the moves added two rows and reworded six. A routing test over 40 commit subjects of the period picked the owning
+- **Task index.** Fourteen rows were reworded in the audit; the ten moves added seven rows and reworded twelve. A routing test over 40 commit subjects of the period picked the owning
   guide for 34 before the rewording; three of the six misses have a row that names them now (chat loading and
   windows, the docs scripts, the server's asset sweep). The glossary separates a generation receipt from a Structured
   Memory receipt. [Task index](../../../../STRUCTURE.md#choose-by-task)
-- **Ownership.** 105 tracked paths changed owner in the audit, and 74 more followed the four moves. Seventy-five of them are the CBS rendering folder, whose paths lead
+- **Ownership.** 105 tracked paths changed owner in the audit, and 133 more followed the ten moves. Seventy-five of them are the CBS rendering folder, whose paths lead
   to the focused guide that describes them, as the Structured Memory folder's do. The Caddy deployment files and
   `pnpm-lock.yaml` have an owner. The NovelAI prompt builder leads to the media guide, the store
   migration to server resources, and the data health and plugin uninstall wire shapes to the server guide.
@@ -137,7 +151,7 @@ text a source comment already states with a pointer.
 | translation                    |     2 |    0 |     4 |     0 |       0 |       24,713 |      25,875 |
 | ui-theming                     |     2 |    0 |     7 |     1 |       1 |       34,998 |      39,010 |
 
-The byte columns stand before the four moves. The folder guides of CBS rendering were split from one guide on 2026-12-04 and had not been verified; both sessions
+The byte columns stand before the ten moves. The folder guides of CBS rendering were split from one guide on 2026-12-04 and had not been verified; both sessions
 compared them with the guide before the split and found no fact lost.
 
 ## Verification
@@ -155,49 +169,59 @@ compared them with the guide before the split and found no fact lost.
 - `pnpm docs:ledger` over each guide reports three identifiers that left: `summaryWithTime` and `lastMessageTimes`,
   renamed in the source, and `lastDate`, whose bullet the server backups guide replaced with a link to the backup
   guide.
-- Each of the four moves was read by a second reader that compared both guides before and after, block by block. No
+- Each of the first four moves was read by a second reader that compared both guides before and after, block by block. No
   fact was lost or changed and every decision reference moved word for word. The 15 objections were on inbound links
   the mover had not listed (5), ownership rules (4), two test labels, two outline points, one link and one new sentence
   that the source did not support; all were fixed.
-- The 50 audited guides record `43c64555c` as their verified revision, and the two new guides the audit's commit.
+- The six later moves were read the same way, after the movers had been given the first round's objections as a list.
+  No fact was lost or invented and every decision reference moved word for word; one moved test bullet named the wrong
+  fixture and was corrected. One move had no objection. The 16 objections on the other five were seven outline points
+  (a title, a `Scope` route, a test command, two e2e notes, an invariant and a `Files` bullet on the wrong side of the
+  split), five inbound links without an anchor that the mover had not listed, two ownership rules, one link and the
+  fixture; all were fixed.
+- The 50 audited guides record `43c64555c` as their verified revision, the first two new guides the audit's commit,
+  and the six later ones `dafa28b6a`, the commit that added this report. No source file changed between the three.
   [Verification record](../../../structure/verified.json)
 
 ## Splits and size warnings
 
 The file limit is a soft warning that the owner decides ([Doc Maintenance](../../../structure/README.md#size-limits)),
-so the sessions proposed seams and the owner chose. Four were carried out, each by the session that had audited the
-source guide, with the anchors of the moved headings kept:
+so the sessions proposed seams and the owner chose. Ten were carried out, the first four on 2026-12-05 and the other
+six on 2026-12-06, each by the session that had audited the source guide, with the anchors of the moved headings kept.
+Sizes are those at the end of each round:
 
-| Source guide      | Before |  After | Destination                | Before |  After |
-| ----------------- | -----: | -----: | -------------------------- | -----: | -----: |
-| ui-theming        | 39,010 | 26,793 | `chat-screen` (new)        |        | 14,639 |
-| llm-requests      | 39,055 | 33,385 | `llm-credentials` (new)    |        |  8,411 |
-| server-generation | 40,195 | 35,430 | `cbs-rendering/transforms` | 19,017 | 24,028 |
-| self-host-server  | 36,592 | 30,149 | `assets`                   | 12,448 | 20,149 |
+| Source guide              | Before |  After | Destination                     | Before |  After |
+| ------------------------- | -----: | -----: | ------------------------------- | -----: | -----: |
+| ui-theming                | 39,010 | 26,793 | `chat-screen` (new)             |        | 14,639 |
+| llm-requests              | 39,055 | 33,385 | `llm-credentials` (new)         |        |  8,411 |
+| server-generation         | 40,195 | 35,430 | `cbs-rendering/transforms`      | 19,017 | 24,028 |
+| self-host-server          | 36,592 | 30,149 | `assets`                        | 12,448 | 20,149 |
+| chat-store                | 39,481 | 34,468 | `chat-checkpoints` (new)        |        |  7,162 |
+| persistence               | 38,063 | 31,343 | `chat-metadata` (new)           |        |  9,766 |
+| characters-modules        | 37,677 | 31,815 | `lorebook-editor` (new)         |        |  7,318 |
+| memory                    | 37,595 | 29,894 | `embeddings` (new)              |        | 10,115 |
+| plugin-sandbox            | 36,702 | 33,512 | `plugin-storage` (new)          |        |  4,905 |
+| structured-memory/records | 36,575 | 25,151 | `structured-memory/store` (new) |        | 12,958 |
 
-Inbound links in 15 guides, four measurement reports and the plan archive follow the moved text. The server
-generation guide's "Transform, translation, and memory routes" heading is "Translation and memory routes".
+Inbound links follow the moved text: in 15 guides, four measurement reports and the plan archive for the first round,
+and in 28 guides, the index and the plan archive for the second. Five headings or titles changed with their content.
+The server generation guide's "Transform, translation, and memory routes" heading is "Translation and memory routes".
+The chat store title drops "Checkpoints", the memory title "and Embeddings", the plugins title "Storage", and the
+records title names shapes, routes, client and package.
 
-The other proposals are open. A row with no proposal had no clean seam.
+Three files stay above the target. None has a proposal with a clean seam.
 
-| Guide                     | Before audit |    Now | To the soft limit | Proposal of the guide's session                                           |
-| ------------------------- | -----------: | -----: | ----------------: | ------------------------------------------------------------------------- |
-| chat-store                |       39,038 | 39,481 |               519 | New `chat-checkpoints`: checkpoints, trash client, restore floor (6,800). |
-| persistence               |       34,254 | 38,063 |             1,937 | New `chat-metadata`: chat fields, binding, toggles, messages (7,800).     |
-| characters-modules        |       36,246 | 37,677 |             2,323 | New `lorebook-editor` (7,500).                                            |
-| memory                    |       38,353 | 37,595 |             2,405 | New `embeddings`: processors, vector cache, local models (9,500).         |
-| plugin-sandbox            |       35,229 | 36,702 |             3,298 | New `plugin-storage` (4,300).                                             |
-| structured-memory/records |       37,843 | 36,575 |             3,425 | New `structured-memory/store`: tables, writes, chapters (12,900).         |
-| chat-pipeline             |       36,301 | 36,516 |             3,484 | Leave. A lore guide is the seam if one is wanted.                         |
-| structured-memory/writer  |       36,374 | 36,184 |             3,816 |                                                                           |
-| structured-memory/read    |       35,679 | 36,150 |             3,850 |                                                                           |
+| Guide                    | Before audit |    Now | To the soft limit | Proposal of the guide's session                   |
+| ------------------------ | -----------: | -----: | ----------------: | ------------------------------------------------- |
+| chat-pipeline            |       36,301 | 36,531 |             3,469 | Leave. A lore guide is the seam if one is wanted. |
+| structured-memory/read   |       35,679 | 36,201 |             3,799 |                                                   |
+| structured-memory/writer |       36,374 | 36,182 |             3,818 |                                                   |
 
-Three of these warnings are new: persistence, plugin-sandbox and structured-memory/read. The chat history guide went
-from 38,590 to 34,716 bytes by pointing to source headers, and its warning is gone, as is the one on the `Limitations`
-heading of the memory guide. The `Pages` heading of the settings guide (7,176 bytes) is new above the heading target
-and has an inbox entry.
+The warning on structured-memory/read is new. The chat history guide went from 38,590 to 34,716 bytes by pointing to
+source headers, and its warning is gone, as is the one on the `Limitations` heading of the memory guide. The `Pages`
+heading of the settings guide (7,176 bytes) is new above the heading target and has an inbox entry.
 
-One move between guides was asked and declined because both guides are above the target: the assembly cache-point
+One move between guides was asked and declined because both guides were above the target: the assembly cache-point
 invariants from chat pipeline to server generation. It can be asked again now that server generation is under it.
 
 ## Findings outside the guides
@@ -221,10 +245,8 @@ not publish a feed summary per chunk: the reply is saved at most every 3 s). [Fo
 
 ## Not done
 
-- The six other split proposals are open (above), and no guide was trimmed for size.
+- No guide was trimmed for size.
 - No source file was edited, so the stale comments stand, and guides that point to a comment rely on it.
-- Step 3 of the Agent Read Protocol repeats the reading rules of the root `AGENTS.md`. The index session proposed a
-  shorter step; it was not applied because that wording is an owner decision of 2026-12-05.
 - `pluginCatalog.ts` and its test stay with the settings guide although their only user is the plugin settings page,
   which the plugin sandbox guide owns. The bullet that documents them would have to move with the rule.
 - `Limitations` bullets that never had a decision reference of their own remain in chat-history (14 of 15),
@@ -251,10 +273,13 @@ not publish a feed summary per chunk: the reply is saved at most every 3 s). [Fo
 7. For each move the owner chose, the source guide's session moved the text and wrote an anchor map and the ownership
    rules; the destination guide's session, where one existed, made the guide read whole; a second reader compared
    before and after; the orchestrating session retargeted the inbound links from the maps, and the index session
-   applied the rules and rows.
+   applied the rules and rows. The ten moves ran in two rounds of four and six.
 
 ## For the next audit
 
+- Give a mover the earlier movers' objections as a list. In the second round of moves no sentence was invented and no
+  test label reworded. Links to the guide's file with no anchor stayed the most missed item, so search for the file
+  name itself, in the plan archive too.
 - Resuming the session that edited a guide worked better than a separate fix pass: it had read the source, a second
   turn took under a minute, and no objection was rejected or misread. Give each session its objections and the
   requests that name its guide in one message.
