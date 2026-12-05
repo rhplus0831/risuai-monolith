@@ -50,9 +50,9 @@ JWT + epoch, authenticated limiter; each route's contract is its registration's 
   handlers apply, the tab runs them between calls under the read-only transform context. The server then runs CBS, regex
   scripts and dynamic assets (`server/src/prompt/transform.ts` `runScriptTail`). The translator's browser `edittrans`
   pass is described under [Rendered translation](../translation.md#rendered-translation).
-- `captureTransform` uses the chat's [display ids](../persistence.md#chat-binding). It skips the server stage while the
-  chat has no server revision. `Chat.svelte` uses `chatSaveVersion` from `src/ts/storage/chatStore.svelte.ts` to restart
-  the render after the first save.
+- `captureTransform` uses the chat's [display ids](../chat-metadata.md#chat-binding). It skips the server stage while
+  the chat has no server revision. `Chat.svelte` uses `chatSaveVersion` from `src/ts/storage/chatStore.svelte.ts` to
+  restart the render after the first save.
 - See the `src/ts/parser/transformClient.ts` header for batching, subscriber cancellation, permit lifetime and the
   failure toast. See [server confirmations](#transform-confirmations) for the first-call answer.
 - Two-call transform chunks share the transcript charge and must fit the snapshot and retained-scope budgets; consult

@@ -170,8 +170,8 @@ and keeps what spans files.
   omitted memos as `chat-fields` and omitted translations and reroll candidates as `message-translations` and
   `message-candidates`. See the exporter's field lists for the rest of the projection.
 - See `upstreamPluginStorage` for the device-local and cold storage omissions. Upstream import writes legacy
-  `_pluginStorage`, which [owned plugin storage](plugin-sandbox.md#state) can read through. The compatible export walks
-  assets referenced by retained custom values through `collectUpstreamAssetReferences`.
+  `_pluginStorage`, which [owned plugin storage](plugin-storage.md#plugin-storage) can read through. The compatible
+  export walks assets referenced by retained custom values through `collectUpstreamAssetReferences`.
 - Browser drafts have no server backup source ([draft recovery](draft-recovery.md)). The Storage snapshot section says
   so in `storage.draftsBackupNote`.
 

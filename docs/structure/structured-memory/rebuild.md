@@ -18,7 +18,7 @@
   `rebuildWork`, `rebuildOpen`, `commitOfRebuild`, `commitRebuildFlush`, `swapRebuild`, `noteRebuildStop`.
 - `server/src/data/memoryStore.ts`: `MEMORY_STAGED_TABLES`, the shared `createRecordSet` write path, and the
   `createMemoryTables` rebuild contract; `chapters.planRemap` for the swap's chapter members. Other surfaces:
-  [records](records.md).
+  [store](store.md).
 - `server/src/data/chatStore.ts`: rebuild schema; `MEMORY_REBUILD_TABLES_SQL`, `CHAT_OPEN_SCHEMA_SQL`.
 - `server/src/data/resourceStore.ts`: rebuild transaction boundary and staged writer access; `store.memory.rebuild`,
   `staged`, `rebuilding`. Owner: [server resources](../server-resources.md).

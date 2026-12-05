@@ -264,9 +264,9 @@ for its independent directory override. `assets/` is the only storage namespace.
 - `data/resources.sqlite`: [the resource store](server-resources.md#store-tables).
 - `backups/`: [resource snapshots](server-backups.md#state).
 - `data/generation-jobs.sqlite`: [the job receipts](server-generation.md#job-receipts).
-- `data/` also holds [request history](diagnostics.md#state), the [vector cache](memory.md#embedding-processors), the
-  [token count cache](tokenizers.md#state), and the [chat history](chat-history.md#state) (`data/chat-history.sqlite`).
-  `data/asset-lifecycle.sqlite` is the ledger for the [asset mark](assets.md#asset-mark).
+- `data/` also holds [request history](diagnostics.md#state), the [vector cache](embeddings.md#embedding-processors),
+  the [token count cache](tokenizers.md#state), and the [chat history](chat-history.md#state)
+  (`data/chat-history.sqlite`). `data/asset-lifecycle.sqlite` is the ledger for the [asset mark](assets.md#asset-mark).
 - `models/transformers/`: the server's local model files, used by `createTransformers` in
   `server/src/prompt/transformers.ts`. Their LRU budget is 2 GiB (`RISU_TRANSFORMERS_MAX_CACHE_BYTES`); loaded and
   in-flight models are never evicted.

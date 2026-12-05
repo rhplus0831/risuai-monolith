@@ -4,9 +4,9 @@
 
 - Owns the v3 host API's database, character and chat getters and setters, detached chat reads, and reconciliation of
   the chats a plugin hands back.
-- For RPC, permissions, storage, hooks and `sendChat`, see [plugin sandbox](plugin-sandbox.md). For applying saved
-  changes, see [chat store](chat-store.md#whole-chat-writers). Plugin authors use the
-  [data API guide](../plugin-api/data.md#database-access).
+- For RPC, permissions, hooks and `sendChat`, see [plugin sandbox](plugin-sandbox.md). For `pluginStorage`, see
+  [plugin storage](plugin-storage.md). For applying saved changes, see [chat store](chat-store.md#whole-chat-writers).
+  Plugin authors use the [data API guide](../plugin-api/data.md#database-access).
 
 ## Files
 
@@ -26,7 +26,7 @@
 - The API uses the active chat view (`activeChatList`, `activeChatCount`, `isActiveChat`; see
   [chat store invariants](chat-store.md#invariants)) for pages and totals, indexes, database snapshots and job
   callbacks. `getChats` refreshes its page on a `chatMembershipVersion` change. The detached read installs an accepted
-  server [trash mark](chat-store.md#chat-trash) before assembly or cache insertion. See `readSharedDetachedChats`.
+  server [trash mark](chat-checkpoints.md#chat-trash) before assembly or cache insertion. See `readSharedDetachedChats`.
 
 ## Flows
 
@@ -105,7 +105,7 @@
   [chat instances](plugin-chat-instances.md#what-a-chat-instance-sees) for fixed targets and silent consent. Its
   [State](plugin-sandbox.md#state) says how `allowLegacyUnsafeWrites` is set and kept out of `setDatabase` input.
 - [Chat store](chat-store.md#whole-chat-writers) turns handed-back chats into changes. The
-  [binding contract](persistence.md#chat-binding) identifies the persisted fields plugins preserve.
+  [binding contract](chat-metadata.md#chat-binding) identifies the persisted fields plugins preserve.
 - [Compatibility model-root writes](llm-requests.md#compatibility-model-root-writes) apply to database setters through
   `applyPluginKey` and `updateSettings`.
 - [MCP](mcp.md#invariants) and the plugin API both route writes through mutation modules.

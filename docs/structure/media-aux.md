@@ -5,8 +5,8 @@
 Use this guide for speech synthesis and its plugin hooks, image generation, image detection and compression, the
 aux-model selector, and playground tools.
 
-- Playground shell and routing belong to [UI](ui-theming.md#scope) and [app shell](app-shell.md#entry-and-screens).
-  Follow [tokenizers](tokenizers.md#tab-token-counting) for `PlaygroundTokenizer`, [memory](memory.md) for
+- Playground shell and routing belong to [UI](ui-theming.md#scope) and [app shell](app-shell.md#router). Follow
+  [tokenizers](tokenizers.md#tab-token-counting) for `PlaygroundTokenizer`, [embeddings](embeddings.md#ui) for
   `PlaygroundEmbedding`, [MCP](mcp.md) for `PlaygroundMCP`, and [scripts and triggers](scripts-triggers.md) for
   `PlaygroundSyntax` and `PlaygroundParser`.
 - Follow [translation](translation.md) for translator settings, presets, stored translations and bilingual display,

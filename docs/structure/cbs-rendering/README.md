@@ -24,4 +24,5 @@ cache.
 
 See [scripts and triggers](../scripts-triggers.md) for script execution,
 [chat transcript](../chat-transcript.md#message-row) for row lifetimes, [translation](../translation.md) for bilingual
-sentence grouping and translated HTML, and [chat toggles](../persistence.md#chat-toggles) for saved values and presets.
+sentence grouping and translated HTML, and [chat toggles](../chat-metadata.md#chat-toggles) for saved values and
+presets.

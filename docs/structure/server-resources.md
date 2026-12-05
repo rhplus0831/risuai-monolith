@@ -267,7 +267,7 @@ The store lives under `save/` ([Disk layout](self-host-server.md#disk-layout)). 
   cursor sequence. Snapshot copies include the log, and restore ignores it.
 - `chatGroups` keeps idempotency receipts for a chat incarnation. The local checkpoint barrier in `chatRestoreFloors`
   also belongs to that incarnation. Both survive restart and are cleared by whole-store replacement. The
-  [checkpoint](#checkpoint-tables) and [memory](structured-memory/records.md#memory-tables) groups are optional snapshot
+  [checkpoint](#checkpoint-tables) and [memory](structured-memory/store.md#memory-tables) groups are optional snapshot
   data.
 - `chatMemoryWrites` keeps per-incarnation, per-field job write revisions for stale whole-field memory edits. It
   survives restart and starts empty after whole-store replacement.
@@ -356,7 +356,7 @@ receipts, the vector cache and the [token count cache](tokenizers.md#state) keep
 
 - Mutations carry the current resource epoch; stale epochs fail without writing. Resource revisions, chat groups,
   restore floors, generation write fences, and optimistic recovery are detailed in
-  [chat store](chat-store.md#restore-floor). The resource store publishes a change only after commit
+  [chat store](chat-checkpoints.md#restore-floor). The resource store publishes a change only after commit
   ([Publication budget](live-update-feed.md#publication-budget)).
 - Write live chat metadata and its matching projection through `chatStore.ts` `writeChatMeta`. Its comment identifies
   the restore writers.

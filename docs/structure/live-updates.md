@@ -137,7 +137,7 @@ Identifiers the flows below name are not repeated here.
   connection's clock offset for elapsed time. `generationBadgeChatKeys` keeps non-preview jobs' chat keys apart from
   output samples, so [badge](chat-pipeline.md#state) membership does not change with token telemetry.
 - Translator and HypaV3 preset collections share their `selectedId` across tabs. Prompt preset, model preset and persona
-  selections are local to each tab. See [chat binding](persistence.md#chat-binding).
+  selections are local to each tab. See [chat binding](chat-metadata.md#chat-binding).
 
 ## Coupling
 

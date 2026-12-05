@@ -59,7 +59,7 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
   selected chat without one. See `shared/cbs/evaluator.ts` for temporary variables and `#func` scope.
 - `GLGlobalVariables` holds per-chat overrides. `globalToggleDefinitions` supplies `chatToggleDefinitions` for the
   sidebar and preset operations. Those callers and CBS use `resolveGlobalChatVar` for defaults and lookup order. See
-  [Chat toggles](../persistence.md#chat-toggles) for stored values and preset writes.
+  [Chat toggles](../chat-metadata.md#chat-toggles) for stored values and preset writes.
 
 ## Coupling
 

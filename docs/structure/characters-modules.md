@@ -5,12 +5,13 @@
 - Owns character CRUD (duplicate and favorites included), the group archive boundary, card import and export (PNG, JSON,
   CharX, V2/V3, off-spec Tavern), PNG tEXt chunks, CharX zip read and write, modules (the `.risum` codec, activation,
   the effective-set getters), module/character/persona conversion, personas, the shared item folder reader, and the
-  character and lorebook editor UI.
+  character editor UI.
 - Follow [Lore matching](chat-pipeline.md#lore-matching) for activation at prompt time,
   [asset sources](assets.md#asset-sources) for `saveAsset`, [Preset lists](settings-i18n.md#preset-lists) for
   `downloadPreset` and `importPreset`, and [Realm access](backup-sync-hub.md#realm-access) for the hub. The
   [catalog's sort, menu and recent chats](ui-theming.md#character-catalog-and-recent-chats) and the
-  [preset and plugin folders](settings-i18n.md#preset-lists) are other guides'.
+  [preset and plugin folders](settings-i18n.md#preset-lists) are other guides'. The lorebook tabs, lists, bulk actions
+  and chat lore overrides are the [lorebook editor](lorebook-editor.md#scope)'s.
 
 ## Files
 
@@ -67,22 +68,6 @@ Read the module header or the named entrypoint with its code.
 - `src/lib/Others/GridCatalog.svelte`: the character catalog (simple, grid, list, recent chats and trash views). It
   sorts and applies the favorites-only filter through `sortAndFilterCharacters` and opens `CharacterContextMenu.svelte`
   ([ui-theming](ui-theming.md#character-catalog-and-recent-chats)).
-
-### Lorebook editor
-
-- `src/lib/SideBars/LoreBook/LoreBookSetting.svelte` (the lore tabs), `src/lib/SideBars/LoreBook/LoreBookList.svelte`
-  (`removeEntry`, open details, `LORE_FILTER`, `filterMatches`, bulk selection through `LORE_SELECTION` and
-  `deleteSelected`), `src/lib/SideBars/LoreBook/LoreBookData.svelte` (`activateLocally`, the delete cascade),
-  `src/lib/SideBars/LoreBook/LoreEntryFields.svelte` (fields and token counter).
-- `src/ts/process/lorebook.svelte.ts`: `importLoreBook` and `exportLoreBook` handle character and chat lore.
-
-### Chat lore overrides
-
-- `src/lib/SideBars/LoreBook/LoreOverrideList.svelte` / `src/lib/SideBars/LoreBook/LoreOverrideRow.svelte`: the chat
-  owner's `globalLore` with an Original/Override/Off state per entry (`stateFor`) and On/Off per folder, matched by
-  `mergeOwnerLore` (`shared/lore/overrides.ts`) and written through `useLoreOverridesDraft`
-  (`src/ts/storage/loreOverridesDraft.svelte.ts`) after the loaded-chat and [send-fence](#lorebook-rows-and-writers)
-  checks. Their component contracts hold the state rules and orphans.
 
 ### Module settings
 
@@ -159,7 +144,7 @@ Follow [Realm download](backup-sync-hub.md#realm-download) for staging, the card
 
 - `importLoreBook("global")` writes through `updateCharacter` using the character id captured before the dialog. The
   `"local"` path reloads the captured chat, checks its owner token, and applies the shared `loreWriteFenced` guard at
-  the write, including running jobs from the feed.
+  the write, including running jobs from the feed ([lorebook writers](lorebook-editor.md#lorebook-rows-and-writers)).
 - A chat's JSON file carries its structured memory beside `data`, which `importChat` restores behind the action:
   [Chat files](structured-memory/lifecycle.md#chat-files).
 - `importChat` repairs legacy `memos` with `normalizeLegacyChatMemos` (`shared/chatMemos.ts`), dropping the field only
@@ -180,7 +165,7 @@ compatible with existing readers ([card formats](#card-formats)).
 ### Chat exports
 
 - `exportAllChats` uses `readChatsDetached` to settle queued saves before reading server copies. It excludes chats in
-  the [Trash](chat-store.md#chat-trash) before reading structured memory or deciding whether to ask about memos.
+  the [Trash](chat-checkpoints.md#chat-trash) before reading structured memory or deciding whether to ask about memos.
 - `exportChat` in JSON mode and `exportAllChats` use `confirmExportChatMemos` when any exported chat has a memo. The
   first choice is “Leave memos out,” and the answer applies to the whole file. The capture dialog reuses that prompt. An
   HTML file always omits `memos` from `.idat`, and its success notice says it carries no Structured Memory records when
@@ -225,8 +210,6 @@ files. Both document the dispatch to the card, preset and module importers.
   ([catalog sorts](ui-theming.md#character-catalog-and-recent-chats)). See [Last chatted](chat-store.md#last-chatted)
   and that function's comment in `src/ts/storage/chatStore.svelte.ts` for active chat timestamps, the legacy
   `lastInteraction` fallback, and the detached plugin value.
-- Character and chat lore are editing targets. Settings-level global lore pages (`Database.loreBook`) remain stored for
-  snapshots and upstream backups, with no editor or file action.
 
 ## Coupling
 
@@ -318,34 +301,6 @@ files. Both document the dispatch to the card, preset and module importers.
 - Keep `character.modules`, `chat.modules`, `enabledModules`, and `moduleIntergration` distinct. Membership revisions
   invalidate the `getModules` memo synchronously; `getModuleAssets` returns detached tuples and must not be mutated.
 
-### Lorebook rows and writers
-
-- `LoreBookList` rows are keyed by entry and guard reads and writes against live-list membership, dropping a stale write
-  when another update replaces or removes the entry.
-- `LoreBookList` rebuilds its Svelte arrays after SortableJS DOM moves. Avoid `bind:list[i]` in any other unkeyed list
-  that can change while a focused input is removed.
-- Old lorebook entries (below `bookVersion` 2) are converted only as they enter: a character's creation
-  (`prepareNewCharacter`), a lorebook file imported into a character (`importLoreBook`), and the module import paths
-  (`upgradeLorebook`, `shared/modules.ts`); later updates keep their content.
-- V2/V3 card writers carry each lore entry's `bookVersion` in `extensions.risu_bookVersion`; `convertCharbook` restores
-  numeric versions before creation's legacy text migration. Missing or nonnumeric versions retain that migration.
-- Whole-list writes of `localLore` or `loreOverrides` must honor the [lore fence](chat-store.md#whole-chat-writers).
-  Keep the write-time check after a dialog or picker. `loreWriteFenced` observes local sends, followed jobs, generation
-  locks, and running jobs from the feed, including previews. Fenced writes report `chatGenerating`.
-- See `exportLoreBook` for the unloaded-chat check (`localLoreExportNotLoaded`).
-- The `LoreBookSetting`, `LoreBookData` and `LoreOverrideList` contracts name the controls the fence locks (export stays
-  available) and the `offOverrideIds` precedence.
-- A fenced entry's prompt stays one mounted `TextAreaInput` with `readonly={disabled}`: an open popup keeps its text,
-  turns read-only during the fence and editable after it, and a close after the fence saves through the lore writer.
-  Every `LoreEntryFields` use passes [`onPopupUnsaved`](ui-theming.md#gui-primitives) (`lorePopupUnsaved`) for text it
-  could not save ([Limitations](#limitations)).
-- Preserve `LoreBookData`'s delete cascade (its component contract). Bulk delete (`deleteSelected` in `LoreBookList`)
-  repeats it for the selected entries: it refuses when the fenced chat links one, rechecks the chat and owner after
-  confirmation, and removes the linked `child` entries with one `setChatMeta`.
-- Bulk selection belongs to the root `LoreBookList` and holds entries by `recordValueIdentity`, so an entry replaced by
-  another writer drops out. Selection turns drag off. Bulk active, move and delete each write the whole list once and
-  recheck the chat draft and fence for chat lore. Folders cannot be selected.
-
 ### Character creation
 
 - `oaiTTSConfig.credentialId` names a write-only key; characters never hold `oaiTTSConfig.apiKey`. `normalizeCharacter`
@@ -360,7 +315,7 @@ files. Both document the dispatch to the card, preset and module importers.
 
 - `PersonaSettings.svelte` edits the tab's selected persona, including with a chat open. The binding panel's
   `listedPersona` closes when its explicit chat disappears or goes to the Trash. `changeUserPersona` delegates write
-  admission to `pickBinding`; see [Chat binding](persistence.md#chat-binding).
+  admission to `pickBinding`; see [Chat binding](chat-metadata.md#chat-binding).
 - Delete through `removePersona` in `src/ts/storage/collectionStore.svelte.ts`. Its comment defines the last-persona
   guard, selection order, and folder membership removal. The folder and item records save apart, so a deletion that
   saves alone leaves a stale member id that readers ignore.
@@ -381,8 +336,6 @@ files. Both document the dispatch to the card, preset and module importers.
   `exportModuleLegacy`/`readModule`, `importModuleFile`, and the [server reader](server-backups.md#file-import-routes).
   Update the `getModule*` getter and its consumers. See [Effective modules](#effective-modules) for parity and
   revisions.
-- Change the lorebook editor: `LoreBookSetting`/`LoreBookList`/`LoreBookData`, `LoreEntryFields`,
-  `LoreOverrideList`/`LoreOverrideRow`. Keep `mode`, `id`, `folder`, and `bookVersion`.
 - Change module or persona folders: update the shared folder reader for membership rules and the collection store for
   writes. For display or ordering, change `moduleCatalog` (catalog and chat menu) or `PersonaSettings` and
   `reorderShown` (grid). Verify deletion, a filtered or folder-only view, and a stale member id.
@@ -394,7 +347,7 @@ files. Both document the dispatch to the card, preset and module importers.
 ## Tests
 
 - Focused tab tests:
-  `pnpm --silent test:agent src/ts/characterCards src/ts/characters src/ts/exportBatches src/ts/assetList src/ts/personaImport src/ts/process/modulesImport src/ts/process/lorebook src/lib/SideBars/LoreBook src/lib/SideBars/CharConfig src/lib/Setting/Pages/Module src/lib/Setting/Pages/PersonaSettings src/lib/Setting/Pages/personaGrid src/ts/storage/tests/{moduleCache,personaModuleLinks,moduleImportClient,charxImportClient,serverImportWait}`.
+  `pnpm --silent test:agent src/ts/characterCards src/ts/characters src/ts/exportBatches src/ts/assetList src/ts/personaImport src/ts/process/modulesImport src/ts/process/lorebook src/lib/SideBars/CharConfig src/lib/Setting/Pages/Module src/lib/Setting/Pages/PersonaSettings src/lib/Setting/Pages/personaGrid src/ts/storage/tests/{moduleCache,personaModuleLinks,moduleImportClient,charxImportClient,serverImportWait}`.
 - Persona picker and catalog UI tests:
   `pnpm --silent test:agent src/lib/Setting/listedPersona.test.ts src/lib/Others/GridCatalog.test.ts src/ts/storage/tests/chatBindingPick.test.ts`.
 - Folder readers, mutations, and device-local fold state:
@@ -403,19 +356,16 @@ files. Both document the dispatch to the card, preset and module importers.
   `pnpm --silent test:agent server/src/tests/{importCharx,importModule,importRealm,jobModules}.test.ts shared/tests/{rpack,personaModules}.test.ts`.
   Character trash server tests are in [server resources](server-resources.md#tests).
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/{importPngCaps,importCharx}.test.ts`; `e2e`:
-  `e2e/chatLoreOverrides.spec.ts`, `e2e/readersCharacters.spec.ts`, `e2e/recordsCharacters.spec.ts`,
-  `e2e/personaBinding.spec.ts`, `e2e/chatBinding.spec.ts`, and `e2e/welcomeAndChatSettings.spec.ts`.
+  `e2e/readersCharacters.spec.ts`, `e2e/recordsCharacters.spec.ts`, `e2e/personaBinding.spec.ts`,
+  `e2e/chatBinding.spec.ts`, and `e2e/welcomeAndChatSettings.spec.ts`.
 - `createCharacterCatalogMock` (`src/ts/tests/characterCatalogMock.ts`) stubs the `characters.ts` catalog actions for
   the catalog component tests.
 - `StoreBackedServer` connects the client save adapter to the real server store.
 - `createResourceTestClient` exercises the real import routes and lets tests lower limits.
 - `importFixtures.ts` supplies PNG, CharX, and V2/V3 cards. Codec tests use real RPack.
 - `importRealm.test.ts` uses a local Realm stand-in to control download responses.
-- Lore editor tests use real records and chat drafts. The SortableJS fake in `LoreBookList.test.ts` records options and
-  lifecycle, including re-enabling drag after the filter clears.
-- Not tested: the `charxJpeg` export variant, real ZIP64 or CharX imports larger than 4 GiB through
-  `server/src/routes/importCharx.ts` `planCharxFile`, the performance cost of lorebook drag sorting, and a completed
-  reorder through `onEnd` after the lorebook filter clears.
+- Not tested: the `charxJpeg` export variant, and real ZIP64 or CharX imports larger than 4 GiB through
+  `server/src/routes/importCharx.ts` `planCharxFile`.
 
 ## Known Hazards
 
@@ -449,17 +399,6 @@ files. Both document the dispatch to the card, preset and module importers.
 - A card reference (`embeded://` or `__asset:`) to an excluded CharX entry makes `importCharacterCardSpec` throw
   `asset … not found`. See `excludedBeforeReading` in `shared/charxImport.ts` for additional server-side exclusions.
   Decision: Large Asset Import and Export, [archive](../archived-plan/README.md).
-- Pinning a duplicate-id original assigns it a fresh id. This can detach another chat's `child` link or make another
-  chat's override match a different entry; the previously ambiguous link is not migrated. Decision: Chat Lore Override
-  States, duplicate owner ids out of scope, [archive](../archived-plan/README.md).
-- A lore prompt popup closed while the chat's [fence](#lorebook-rows-and-writers) is up does not save: its text is shown
-  for copying and is pasted again after the reply. A job that replaces the lore list under an open popup closes it the
-  same way. Popup text lives only in the popup, so a reload or a closed tab loses it, fenced or not. Decision: Lore
-  Popup Through a Fence, Limitations, [archive](../archived-plan/README.md).
-- The chat lore drafts write the whole `localLore` or `loreOverrides` list, and the server takes it from a stale base: a
-  popup close or inline edit made after the fence falls but before the tab installed a job's lore change, or after a
-  feed retirement hid that job, drops the job's entries. Decision: Lore Popup Through a Fence, Limitations (no
-  conditional chat writes), [archive](../archived-plan/README.md).
 - With two modules of one id (an upstream database import or a plugin's whole-list write can store such a pair), the
   catalog's edit, export and conversion actions and the Apply module picker find the module by id and act on the first;
   the trash button removes the row its dialog named. Decision: owner, 2026-11-21 (found-issues review): a duplicated id
@@ -478,12 +417,6 @@ files. Both document the dispatch to the card, preset and module importers.
 
 ### Gotchas
 
-- `LoreEntryFields.svelte` calls `tokenCountInput` inside its content effect, so CBS expansion runs synchronously on
-  each content edit before `createTokenCountField` debounces the server count; expensive CBS still occupies the tab
-  while typing.
-- `LoreOverrideList.svelte` keys orphan rows by override object, and `resolveOrphan` targets the selected object. A
-  write of `loreOverrides` can collapse the remaining rows that share an id: both `setChatMeta` and the server's
-  `normalizeChatMeta` use `firstOverridePerId`.
 - In `src/ts/exportBatches.test.ts`, `afterEach` resets timers and mocks but does not cancel a timed-out async body;
   that body can resume against the next case's fakes, so later failures can be secondary.
 - `characterStore.svelte.ts` imports `./selection.svelte` before anything that loads `../stores.svelte`; the other order

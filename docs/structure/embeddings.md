@@ -1,0 +1,151 @@
+# Embeddings: Embedding Processors, Vector Cache, Local Transformers.js Models
+
+## Scope
+
+- Owns: the tab's and the server's embedding processors, the contextual providers, the server vector cache and its
+  in-flight sharing, local Transformers.js models on both sides, embedding credentials, and the embedding playground.
+- Start at `server/src/prompt/embeddings.ts` for the server's port, `src/ts/process/memory/hypamemory.ts` for the tab's
+  engine, and `server/src/prompt/transformers.ts` for server-side local models.
+  [Embedding processors](#embedding-processors) lists both runtimes and their caches.
+- Not here:
+  - The memory algorithms, tasks and settings that call embeddings → [memory](memory.md).
+  - Keyed auxiliary requests and the write-only credential records →
+    [auxiliary credentials](network-jobs.md#auxiliary-credentials) and [LLM credentials](llm-credentials.md).
+  - Playground shell and routing → [UI](ui-theming.md#scope) and [app shell](app-shell.md#router).
+
+## Files
+
+Each module's header or the JSDoc of the identifiers named holds its rules; read it with the code.
+
+### Embedding processors
+
+- `src/ts/process/memory/hypamemory.ts`: the tab's V1 embedding engine, used beyond memory ([Coupling](#coupling)):
+  `HypaProcesser` (`addText`, `similaritySearchScored`, `getEmbeds`), `localModels`, `voyageEmbeds`, `similarity`,
+  `cosineSimilarity`, `contextHash`. It re-exports `HypaModel` from `shared/memory.ts`.
+- `src/ts/process/memory/contextualEmbedding.ts`: `ContextualEmbeddingProvider`, `isContextModel`, `getContextProvider`.
+- `shared/memory.ts` `VOYAGE_CONTEXT_MODELS` and `VOYAGE_EMBEDDING_MODELS` (by `hypaModel` value), with
+  `isVoyageContextModel`, `isVoyageEmbeddingModel`, and `voyageKeyMissing`: both copies and the settings options read
+  them.
+- `src/ts/process/transformers.ts`: the tab's Transformers.js wrappers (`runEmbedding`, `runSummarizer`,
+  `runImageEmbedding`, `runVITS`, `runTransformers`).
+- `server/src/prompt/embeddings.ts`: the server's embedding port on a per-run `EmbeddingEnv`; its header owns cache,
+  provider, and redaction differences from the tab, and the in-flight registry (`shareEmbeddingElements`) that every env
+  of one `createEmbeddings` service shares ([Embedding flights](#embedding-flights)).
+- `server/src/data/vectorCache.ts`: the server's shared, rebuildable SQLite vector cache (`createVectorCache`).
+- `server/src/prompt/{transformers,transformersWorker}.ts`: server-side local models in one child process; their headers
+  define queue, loading, and memory limits. The worker's `none` network mode preserves cache reads and restricts fetches
+  to loopback without redirects for the send probe.
+- `createTransformers` `evictModelCache` keeps model weights under `RISU_TRANSFORMERS_MAX_CACHE_BYTES` (2 GiB) by
+  removing the least recently used model directories. It runs after each task and in storage maintenance
+  (`server/src/app.ts`) and skips loaded, running and queued models.
+
+### UI
+
+- `src/lib/Playground/PlaygroundEmbedding.svelte`: ranks the playground draft with the tab's `HypaProcesser`. Its
+  component contract covers credential navigation and draft retention.
+
+## Flows
+
+- The callers' flows stay with their owners: the memory algorithms and tasks in [memory](memory.md#server), the other
+  callers under [Coupling](#coupling).
+
+## State
+
+- The tab's vectors (`hypaVector`) and model files (`tfCache`) are [device caches](persistence.md#device-caches). The
+  server's vectors are in the vector cache ([Embedding processors](#embedding-processors)).
+
+## Coupling
+
+- The memory algorithms and the detached task reach server embeddings through `MemoryHost`
+  ([memory server flow](memory.md#server)); the task warms saved vectors
+  ([background memory task](memory.md#background-memory-task)).
+- The tab's `HypaProcesser` also serves file retrieval in `src/ts/process/files/multisend.ts` and graph memory in
+  `src/ts/process/mcp/graphmem.ts`. Internal MCP uses server embeddings.
+- The embedding keys (`voyageApiKey`, `hypaCustomSettings.key`) are write-only like `supaMemoryKey`. The tab's keyed
+  Voyage and custom embedding requests use the `voyage-embeddings`, `voyage-contextual-embeddings` and
+  `custom-embeddings` [auxiliary operations](network-jobs.md#auxiliary-credentials); a custom endpoint with no key keeps
+  `globalFetch`.
+- Server embeddings also reach `additionalInformations` in `assemblePrompt`, dynamic assets in
+  `server/src/prompt/scripts.ts`, Lua similarity and similarity effects. An uncached unknown asset marker can start
+  embeddings even without regex scripts. `applyDynamicAssets` owns its output and display stage gates.
+
+## Invariants
+
+### Embedding credentials
+
+- A custom embedding URL appends `/embeddings` to its pathname only when needed, preserving its query and fragment.
+- Embedding provider credentials stay inside the server embedding layer and its `MemoryHost` boundary; module comments
+  own redaction and cache-key rules. Never expose credentials in CBS or Lua values, notices, errors, logs, or cache
+  rows.
+- A custom endpoint's vector space is `embeddingSpaceKey` in `server/src/prompt/embeddings.ts`: a digest of the routing
+  URL without credentials, so endpoints that differ only in a query value such as `?model=` never share vectors.
+
+### Embedding flights
+
+- Concurrent cold embedding work shares upstream calls across jobs, warmers and the writer through one registry per
+  `createEmbeddings` service (`shareEmbeddingElements`). The `server/src/prompt/embeddings.ts` header owns flight
+  identity, per-batch abort, timeouts, the stale-generation bypass and per-waiter cache writes. Query and document
+  flights never share, even where the request body is the same.
+- Each waiter gets its own vector copies and its own error copy (`copyEmbeddingError`: class kept, redacted with the
+  request's credentials and the waiter's keys). Local models share below each job's env wrappers, so a job's own
+  `runEmbedding` wrapper (local-model refusals, timing) still sees its call.
+
+## Recipes
+
+- Add an embedding model: `HypaModel` in `shared/memory.ts`, `hypamemory.ts` (`localModels`, `getEmbeds`), the server's
+  `embeddings.ts` (`localModels`), `EmbeddingModel` in `src/ts/process/transformers.ts`, and the UI options. A Voyage
+  model is one entry in `VOYAGE_EMBEDDING_MODELS` or `VOYAGE_CONTEXT_MODELS` plus its `HypaModel` value; the settings
+  list both tables.
+- Add a contextual provider in `contextualEmbedding.ts` and the server's `embeddings.ts`, including the server's grouped
+  paths in `HypaProcessorV2` and `HypaProcesserEx.addSummaryChunksContextual`.
+- For embedding-model and contextual-provider changes, also follow the server/tab contract in
+  `server/src/prompt/embeddings.ts` and the tab's `localModels` comment in `src/ts/process/memory/hypamemory.ts`; update
+  the server's corresponding registries, providers, and processor dispatches.
+
+## Tests
+
+- Focused:
+  - `pnpm --silent test:agent server/src/tests/{embeddings,vectorCache,transformers}.test.ts` for the server.
+  - `pnpm --silent test:agent src/ts/process/memory/embeddingAuxCredentials.test.ts` for the tab's keyed embedding
+    requests.
+- `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/transformers.test.ts`
+  ([slow-test table](test-harness.md#slow-test-table)).
+- `e2e`: `e2e/welcomeAndChatSettings.spec.ts` (custom embedding controls).
+- Not tested in a real browser: local Transformers.js inference.
+
+## Known Hazards
+
+### Issues
+
+- Unconfirmed: `gpt2-large-conversational` is listed in `shared/llm/models.ts`, but its model files were not checked on
+  the browser mirror or the server's default Transformers host. If absent, selecting it fails during model loading.
+- Unconfirmed: both `HypaProcesser` copies use a comparator that returns only `-1` or `0`. The 2026-11-14 measurement
+  matched a stable descending sort for 10,000 generated inputs on Node 24, and three sends retrieved the expected top
+  three.
+
+### Limitations
+
+- The catalogued Transformers.js generation models use Node's `fp32` weights and do not load in the browser because they
+  publish no `model_quantized.onnx`. Decision: `server/src/prompt/transformersWorker.ts` header.
+- The server and the tab do not share vectors or model files, and their local models can differ in weights revision and
+  kernels: a ranking near a tie can differ between the two paths. Decision: `server/src/prompt/embeddings.ts` header.
+- The Transformers.js child process has no memory limit of its own; queue caps do not bound running model allocations.
+  Decision: `server/src/prompt/transformers.ts` header.
+- [Embedding flights](#embedding-flights) share per text, which assumes a text's vector does not depend on the other
+  texts of its request (the per-text vector cache assumes the same). Overlapping but unequal concurrent requests are not
+  merged into one call: each sends the texts no live flight holds. A job that joins another job's HTTP call waits
+  without its own timing wrapper measuring an embedding fetch. Decision: owner, 2026-12-03 (runtime seam remediation
+  plan, Q3).
+- No API embedding batch (`HypaProcesser.getEmbeds`, `HypaProcessorV2`) counts tokens before sending, so long inputs can
+  exceed provider limits; contextual batches likewise count inputs and chunks, not tokens. Decision: owner, 2026-11-10
+  (known-issues review): the provider reports the overflow.
+- The custom embedding URL is fetched directly by the server with no local-target restriction. Only an authenticated tab
+  writes `hypaCustomSettings`, no card or module supplies the URL, and a local embedding server is a supported setup.
+  Decision: owner, 2026-11-10 (known-issues review): the same trust as `/proxy`.
+
+### Gotchas
+
+- `src/ts/process/transformers.ts` `registerOnnxModel` reads members lazily, but `zipFile.ts` `readZipEntry` calls
+  `inflateSync` on the tab's main thread; a large deflated ONNX member can block settings interaction during inflation.
+- Vector eviction runs on the server thread. See the `server/src/data/vectorCache.ts` header for the byte and
+  transaction bounds.

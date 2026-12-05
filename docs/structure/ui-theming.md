@@ -77,7 +77,7 @@ Look for component contracts in their `<script>` headers and module contracts in
   by `App`.
 - `src/lib/Others/RecoveryDrafts.svelte`: recovery review dialog. See `apply` for confirmation on a fresh record or chat
   write and [Apply](draft-recovery.md#apply) for settling an earlier answer and preserving unapplied work.
-- `src/lib/Others/ChatCheckpointsDialog.svelte` ([chat store](chat-store.md#chat-checkpoints)) and
+- `src/lib/Others/ChatCheckpointsDialog.svelte` ([chat store](chat-checkpoints.md#chat-checkpoints)) and
   `src/lib/Others/MessageSearch.svelte` ([search state](chat-pipeline.md#slash-commands-and-search)).
 - `src/lib/Others/ChatHistoryDialog.svelte` opens above checkpoints and below the preset pickers in the binding stack.
   See its [entry points](chat-history.md#files).
@@ -210,11 +210,11 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 - Row buttons stop click propagation to the row's open handler. `chatOptions` selects a copied chat without opening it.
   It uses `createInheritingChat` for a full copy and `createChat` for a settings-only copy
-  ([copied fields](persistence.md#chat-fields)).
+  ([copied fields](chat-metadata.md#chat-fields)).
 - Chat history opens for the captured row only if it is still active after the options dialog.
 - Restore acts without confirmation. Delete forever and Empty trash ask once. `emptyTrash` captures refs and
-  [trash tokens](chat-store.md#chat-trash) before asking, for the entire character's trash regardless of filter. It
-  reports a combined failure list. Both confirmations warn that earlier history captures can remain. Folder deletion
+  [trash tokens](chat-checkpoints.md#chat-trash) before asking, for the entire character's trash regardless of filter.
+  It reports a combined failure list. Both confirmations warn that earlier history captures can remain. Folder deletion
   clears `folderId` only on active chats still in that folder (`setChatMeta`'s `expectFolderId`).
 - `ChatCheckpointsDialog.svelte` closes with a notice when its chat is trashed. Its Save, Load, Rename and Delete
   actions recheck the captured chat after their prompt (`stillHere`).
@@ -248,7 +248,7 @@ Look for component contracts in their `<script>` headers and module contracts in
 - The [chat screen](chat-screen.md#coupling) mounts beside the sidebar and uses this guide's dialogs, layers and
   primitives.
 - The sidebar shares binding, memory, and translation controls with their owning areas. See
-  [Chat binding](persistence.md#chat-binding), [Memory](memory.md), and [Translation](translation.md).
+  [Chat binding](chat-metadata.md#chat-binding), [Memory](memory.md), and [Translation](translation.md).
 - Sidebar lists and pins follow the [archived group filters](characters-modules.md#archived-groups).
 - [CBS rendering](cbs-rendering/display.md#display) owns the parser and sanitization path for chat UI. Follow
   [Plugin permissions](plugin-sandbox.md#permission-list) when changing how plugin panels are mounted.
@@ -287,7 +287,7 @@ Look for component contracts in their `<script>` headers and module contracts in
   never bind `list[i]` in an unkeyed `#each`. Chrome fires `change` on a focused, edited control while removing it, and
   an index binding then resolves the new row at that index. Existing `CharConfig` and `ModuleMenu` index-addressed name
   rows release focus on owner or outside row replacement; `LoreBookList` guards keyed rows by live-list membership. See
-  [characters and modules](characters-modules.md#lorebook-rows-and-writers).
+  [characters and modules](lorebook-editor.md#lorebook-rows-and-writers).
 - Runes and legacy stores are mixed: `$state`/`$derived`/`$props`/`$bindable`/snippets alongside `writable` stores,
   `.subscribe`, `createEventDispatcher`, and `on:save`. Match the local component.
 - Primitive prop convention: an `interface Props`, destructured with `$props()`, `$bindable()` for mutable values,

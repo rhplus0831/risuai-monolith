@@ -154,7 +154,7 @@ reserves and pins the chat. Trash cancels the flight, and permanent removal clea
   `oocRoute.test.ts` and `oocSession.test.ts`.
 - Change what disables the direct path: the hook checks in `answerQuestion`. Keep the job path for Plugin and WebLLM.
 - Change the stored exchange: `shared/ooc.ts` (validators for both runtimes and `oocTail`), then
-  [persistence](persistence.md).
+  [chat metadata](chat-metadata.md#recipes).
 
 ## Tests
 

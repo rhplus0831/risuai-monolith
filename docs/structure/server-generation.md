@@ -46,7 +46,7 @@ translation and memory services.
 - Runtimes other guides own: `server/src/lua/` and `server/src/scripts/`, the worker-backed script runtime
   ([scripts and triggers](scripts-triggers.md)); `server/src/llm/` ([LLM requests](llm-requests.md));
   `server/src/translation/runner.ts` ([translation](translation.md)); `server/src/data/vectorCache.ts`
-  ([memory](memory.md)). The job wire contract is `shared/jobs.ts`.
+  ([embeddings](embeddings.md#embedding-processors)). The job wire contract is `shared/jobs.ts`.
 
 ### Generation routes
 
@@ -105,7 +105,7 @@ memory step recovered from or outlived replaces no later error.
   kind.
 - Fresh generation admission refuses a trashed chat with 409 `chatTrashed`. Stored-message translation and manual memory
   start also refuse it. The trash route's `chatHeld` check includes the registry slot before any message lock exists.
-  See [chat trash](chat-store.md#chat-trash).
+  See [chat trash](chat-checkpoints.md#chat-trash).
 - The store invalidates the chat's source when trashing it. `app.ts` sends that notice to `createMemoryTasks`'s
   `invalidate`, which cancels older detached work and discards its retained input.
 - After an unanswered create, the tab accepts a decoded success/replay or a refusal recognized by `registryRefusal` in
@@ -384,7 +384,7 @@ measurement and streaming timing checks see the [slow-test table](test-harness.m
 ## Known Hazards
 
 Other subsystems' runtime limits live with their owners: [chat-pipeline](chat-pipeline.md),
-[LLM requests](llm-requests.md), [memory](memory.md) (the vector cache included),
+[LLM requests](llm-requests.md), [memory](memory.md), [embeddings](embeddings.md) (the vector cache),
 [scripts and triggers](scripts-triggers.md), [plugins](plugin-sandbox.md), and [CBS/rendering](cbs-rendering/README.md).
 
 ### Issues

@@ -4,8 +4,9 @@
 
 - Owns reconciliation against the transcript, repairs after message edits and deletes, checkpoint restore, copy and
   branch inheritance, chat-file records, and adoption of HypaV3 summaries.
-- See [records](records.md) for storage and the edit route, [writer](writer.md) for re-recording, [rebuild](rebuild.md)
-  for staged replacement, and [server resources](../server-resources.md) for checkpoint tables and transactions.
+- See [store](store.md) for storage, [records](records.md#the-edit-route) for the edit route, [writer](writer.md) for
+  re-recording, [rebuild](rebuild.md) for staged replacement, and [server resources](../server-resources.md) for
+  checkpoint tables and transactions.
 
 ## Files
 
@@ -27,7 +28,7 @@
   `readMemory`, `walkCheckpointSnapshot`, `checkMemoryChunk`. Owner: [server resources](../server-resources.md).
 - `server/src/data/resourceStore.ts`: checkpoint transaction access and message notices;
   `CheckpointTransaction.restoreMemory`, `onMessagesChanged`.
-- `server/src/data/memoryStore.ts`: record storage and replacement; `rows`, `replace`. Owner: [records](records.md).
+- `server/src/data/memoryStore.ts`: record storage and replacement; `rows`, `replace`. Owner: [store](store.md).
 - `server/src/data/checkpointService.ts`: checkpoint save/load orchestration; `createCheckpointService`, `load`.
 - `server/src/data/chatStore.ts`: message-change classification; `applyGroup`, `ChatMessageChanges`.
 - `server/src/app.ts`: message-notice subscription; `onMessagesChanged`, `reconcileMessageChanges`.
@@ -141,10 +142,10 @@ builder owns evidence mapping, greeting carry and page-history rewind. Crossing 
 Thread state replays from unretracted crossing events. Retracted events neither replay nor trigger a rewind. The panel's
 `memoryGreetingChanged` can label a carried citation "changed" against the target's greeting.
 
-[Chapters](records.md#chapter-writes) cross in [the record write's transaction](records.md#a-memory-write): the route
-passes `copyChaptersFromChatId`, and `memoryStore.ts`'s chapter `copy` runs after the records are written. It checks
-membership and claims, including claims from malformed target chapters. A branch that cuts through a chapter leaves it
-behind. Creation's newest-ten rule does not apply to copying.
+[Chapters](store.md#chapter-writes) cross in [the record write's transaction](store.md#a-memory-write): the route passes
+`copyChaptersFromChatId`, and `memoryStore.ts`'s chapter `copy` runs after the records are written. It checks membership
+and claims, including claims from malformed target chapters. A branch that cuts through a chapter leaves it behind.
+Creation's newest-ten rule does not apply to copying.
 
 ### Chat files
 
@@ -190,7 +191,7 @@ Import crosses the file adapter, chat creation, save loop and restore route:
 3. `POST .../restore` takes `{ pages, events, threads }` through `parseRestoredRecords`, whose header owns nested-shape
    checks, field preservation and exclusions. The epoch, fence, maintenance and empty-target checks share the
    synchronous write step at the read revision. See the route header for `restored: false` and
-   [the store](records.md#a-memory-write) for row validation after shape admission.
+   [the store](store.md#a-memory-write) for row validation after shape admission.
 
 Chat files and [Markdown packages](records.md#the-markdown-package) carry `pendingPatch` and share
 `parseRestoredRecords` checks for optional greeting citations, story dates, pending targets and character headings (the
@@ -253,7 +254,7 @@ import with adoptable summaries and no records asks for a choice. The restore ro
   trashed chats.
 - Chat-file `hypaV3Data` handling follows the [projection seal](projection.md#the-hypav3-projection); lifecycle owns
   which records the file carries and how restore admits them.
-- Copy, restore, and adoption all write through [the memory store](records.md#a-memory-write); their source records come
+- Copy, restore, and adoption all write through [the memory store](store.md#a-memory-write); their source records come
   from `inherit`, `restore`, or `adopt`, respectively.
 
 ## Invariants

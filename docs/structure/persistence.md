@@ -4,14 +4,15 @@
 
 - Owns the persisted `Database` model and field-to-resource map; the settings, preset, and character records; the
   mutation modules, settings views and selection, browser-local import, and device stores.
-- Paths: `src/ts/storage/` except the files the guides below own, `src/ts/toggles/`, `src/ts/chatLoadPages.ts`, and the
-  persisted shapes in `shared/` (a shape's meaning stays with its original module's guide, such as `shared/llm.ts` →
+- Paths: `src/ts/storage/` except the files the guides below own, `src/ts/chatLoadPages.ts`, and the persisted shapes in
+  `shared/` (a shape's meaning stays with its original module's guide, such as `shared/llm.ts` →
   [LLM requests](llm-requests.md)).
-- Not here: [save loop, boot](resource-sync.md), [live updates](live-updates.md),
-  [chat module, checkpoints](chat-store.md), [journal, recovery](draft-recovery.md),
+- Not here: [save loop, boot](resource-sync.md), [live updates](live-updates.md), [chat module](chat-store.md),
+  [checkpoints](chat-checkpoints.md), [journal, recovery](draft-recovery.md),
   [server store, routes](server-resources.md), [snapshots, archives](server-backups.md),
   [backup UI, upstream converters](backup-sync-hub.md), [asset client and queues](assets.md#asset-client),
   [import transports](characters-modules.md#import-transports).
+- Stored chat fields, chat bindings, chat toggles and message fields: [chat metadata](chat-metadata.md).
 - A `Decision:` plan name resolves through [the archive](../archived-plan/README.md).
 
 ## Files
@@ -31,8 +32,9 @@
   [chat pipeline](chat-pipeline.md) owns both features at execution time.
 - `shared/itemFolders.ts` defines `ItemFolder`, `normalizeItemFolders` and membership readers for the five folder
   collections. Their [display and membership rules](characters-modules.md#state) apply even after concurrent moves.
-- `shared/chatCheckpoints.ts`, `shared/jobs.ts`, `shared/chatBinding.ts`, `shared/chatLoadPages.ts`, `shared/ids.ts`:
-  checkpoint, job, binding, chat load-count, and id helpers; their domain guides own semantics.
+- `shared/chatCheckpoints.ts`, `shared/jobs.ts`, `shared/chatLoadPages.ts`, `shared/ids.ts`: checkpoint, job, chat
+  load-count, and id helpers; their domain guides own semantics. `shared/chatBinding.ts` belongs to
+  [chat metadata](chat-metadata.md#files).
 - Route wire shapes with no stored record: `shared/dataHealth.ts` (scan and repair paths, `DATA_HEALTH_REPAIR_ACTIONS`,
   `DataHealthReport`) and `shared/pluginUninstall.ts` (`PluginUninstallRequest`, `PluginUninstallResult`). The
   [storage and plugin routes](self-host-server.md#routes) own their behavior.
@@ -49,7 +51,7 @@ Client entry modules re-export `shared/` modules: `src/ts/storage/database.svelt
   [archived groups](characters-modules.md#archived-groups).
 - `src/ts/storage/settingsViews.svelte.ts`: record views and lookup/write helpers (`settings`, `activePreset`,
   `activeModelPreset`, `activePersona`, `profileForSlot`, `PresetScope`, `writeModelRoot`). The open-chat binding and
-  fallback rules are in [Chat binding](#chat-binding).
+  fallback rules are in [Chat binding](chat-metadata.md#chat-binding).
 - `src/ts/storage/presets.svelte.ts`: the preset list operations (`changeToPreset`, `copyPreset`, `importPreset`,
   `downloadPreset`, `applyPresetTemplate`, `copyModelPreset`, `removeModelPreset`).
 - `src/ts/storage/llmSecrets.svelte.ts`: masked state per write-only kind and the one credential write queue
@@ -85,7 +87,7 @@ module. Server RisuAccess uses `server/src/mcp/internal.ts` and shared validatio
     bulk setters `setModules` and `setPersonas` leave folder memberships alone.
   - Plugin installs and arguments: `upsertPlugin` and `setPluginArgument`. The `upsertPlugin` comment defines which host
     options carry over on replacement. See [plugin state](plugin-sandbox.md#state).
-- `src/ts/storage/pluginStorageStore.svelte.ts`: `pluginCustomStorage` ([plugins](plugin-sandbox.md)).
+- `src/ts/storage/pluginStorageStore.svelte.ts`: `pluginCustomStorage` ([plugin storage](plugin-storage.md)).
 
 ### Record wrappers
 
@@ -134,7 +136,7 @@ Kinds (`shared/resources.ts`):
 - Per record: `characters` (id = `chaId`, without `chats`, `chatPage`, `reloadKeys`), `inlays`
   ([chat pipeline](chat-pipeline.md)).
 - Chats use their own tables and wire ops. See [server chat summaries](server-resources.md#chat-summaries) and
-  [Chat Trash](chat-store.md#chat-trash) for the separate `trashedAt` mark.
+  [Chat Trash](chat-checkpoints.md#chat-trash) for the separate `trashedAt` mark.
 - `ChatSummary` in `shared/chats.ts` carries `lastMessageAt` and `lastMessagePreview` of the last message by position.
   The server adds both from the last message head (`summaryWithHead`), outside the stored projection.
   `formatChatMessagePreview` collapses whitespace and cuts at 120 characters. Bump `CHAT_SUMMARY_FORMAT` with any
@@ -215,7 +217,7 @@ answer repairs the order through `repairCharacterOrder`, the `characterStore.sve
   change to the held mark. Trash, restore, permanent delete and the purge are their own
   [requests](resource-sync.md#character-trash) and [server routes](server-resources.md#character-trash-store-side).
 - `pluginCustomStorage` (custom `setDatabase` keys, reserved plugin storage dictionaries): the
-  `src/ts/storage/pluginStorageStore.svelte.ts` module header, [plugins State](plugin-sandbox.md#state).
+  `src/ts/storage/pluginStorageStore.svelte.ts` module header, [plugin storage](plugin-storage.md#plugin-storage).
 
 ### Device caches
 
@@ -242,84 +244,6 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
   never holds emotions.
 - `DPoPDB` (IndexedDB): this browser's non-extractable auth key pair, written and read by `src/ts/storage/serverAuth.ts`
   through the `src/ts/util.ts` keypair store ([global-api](global-api.md#utilts)) and read by `public/sw.js`.
-
-### Chat fields
-
-- `ChatMeta` in `shared/chats.ts` derives from `Chat` in `shared/database.ts`. Read `normalizeChatMeta` in
-  `server/src/data/chats.ts` for write defaults. See [translation state](translation.md#state) for translation fields.
-- Tables classify every metadata field: `CHECKPOINT_CHAT_FIELDS` (capture, keep the current value on a checkpoint load,
-  or split), `SETTINGS_COPY_CHAT_FIELDS` in `src/ts/storage/chatSettingsCopy.ts` (the chat row's settings-only copy),
-  and `METATRON_CHAT_FIELDS` in `server/src/data/upstream/exportDatabase.ts` (stripped on upstream export). Summaries
-  carry only what `summaryFields` in `server/src/data/chatStore.ts` projects.
-- Memory preferences and `memoryTrimAck` appear in [chat summaries](chat-store.md#summaries-and-refresh).
-  [Memory state](memory.md#state) covers inheritance and upstream export.
-- Readers default absent `loreOverrides` to an empty list. `normalizeChatMeta` validates with `assertLoreOverrides` and
-  keeps the first override per entry id, matching the merge. Upstream import drops a refused value and keeps the chat.
-  The transform cache key includes the list.
-- `draftHookId` uses `draftHookOf` in `shared/inputHooks.ts`, so deleting a hook sweeps no chat. A fresh chat has no
-  hook. Copies, branches, and chat imports carry the id.
-- `Chat.loreBudgetWarnOff` is an optional boolean. The meter and send stop honor `true`, and the UI unsets it to restore
-  warnings. Copies and chat imports carry it.
-- `Chat.firstMessageDisabled` is an optional boolean that `normalizeChatMeta` type-checks. Checkpoints capture it and
-  the settings-only copy carries it. When it is `true`, prompt assembly, memory tasks, and Structured Memory leave out
-  the greeting ([assembly](server-generation.md#prompt-job-execution), [memory](memory.md#memory-writes),
-  [citations](structured-memory/records.md#invariants)).
-- For `oocLog` merge and first-answer rules see [Map merges](chat-store.md#map-merges). `shared/ooc.ts` defines the
-  limits and validators shared by imports and server writes. A branch drops the log and segment.
-- `Chat.memos` is an optional map of `ChatMemo` records kept outside summaries. A full copy or branch carries the map.
-  See [memo writes](chat-store.md#map-merges), [checkpoints](chat-store.md#chat-checkpoints), and
-  [chat exports](characters-modules.md#chat-exports).
-- `chatMemosError` in `shared/chatMemos.ts` owns entry validation. The panel and add action cap new cards at
-  `MAX_CHAT_MEMOS`. The shared validator has no map-size cap, so concurrent additions and imports can retain more. Chat
-  imports and snapshot reads recover legacy cards one by one through `normalizeLegacyChatMemos`.
-- An interactive chat window omits `memos` and `oocLog` until a panel loads them. See
-  [Selection](chat-store.md#selection).
-- `isStreaming`/`activeStreamingDisplayOptimizationMode` remain in the type for old data, never stored; a chat's
-  streaming message is its `streamingEntry`.
-- For the settings-only copy, `SideChatList.svelte` supplies the owner's opening messages and uses `createChat`, so the
-  copy inherits no memory records.
-
-### Chat binding
-
-- `bindedPersona`, `promptPresetId`, `modelPresetId`, and `bindingReview` travel in chat summaries. Use `chatBinding`
-  for sends, `chatDisplayIds` for rendering, and `chatBindingPatch` for writes. The first calls `resolveChatBinding` in
-  `shared/chatBinding.ts`. The others document display fallback and metadata patching.
-- The binding panel's pickers name a chat. Settings, their lists, and Ctrl+1..9 select for the tab. Use the explicit
-  `target` in `pickBinding` (`src/ts/storage/chatBindingPick.ts`), which refuses a stale picker when the chat is in the
-  [Trash](chat-store.md#chat-trash) or gone.
-- Chat-side readers use the active family of `settingsViews.svelte.ts`. The chat store registers the binding source with
-  `setOpenChatBindingSource`, using summary fields while the chat loads. The settings screen uses the edited family over
-  the tab's selection. Its writes have no first-record fallback.
-- Read `initialChatBinding` and `importedChatBinding` in `src/ts/storage/chatBinding.svelte.ts` for fresh and imported
-  chats. A full copy or branch keeps its source's binding. Plugin writes preserve the four fields through
-  `pluginPreservedChatKeys` ([plugin write rules](plugin-data-access.md#gotchas)).
-
-### Chat toggles
-
-- `GLGlobalVariables`: the chat's variable overrides, prompt toggles included (`toggle_<key>` → string), not a summary
-  field. `setChatToggle` merges one entry (`mergeChatMeta`), only while loaded and only when the stored value changes. A
-  plugin chat result can merge any key, and `resolveGlobalChatVar` takes overrides without the toggle prefix too.
-- `initialChatToggles` in `src/ts/toggles/chatToggles.svelte.ts` documents what a new chat inherits. Opening a chat or
-  mounting the panel writes no defaults.
-- Checkpoint loads use the `GLGlobalVariables` split defined in `shared/chatCheckpoints.ts`.
-- `Chat.togglePresetId` is outside the summary, metadata merge keys, and the transform key's metadata digest. A saved
-  change still moves the chat revision, so transform results that read the transcript or a clock miss. See
-  `importedChatTogglePreset` for link validation on import. Imported toggle values stay as sent.
-- `togglePresets.svelte.ts`: chat operations require `findChat(ref)`; overwrite replaces both maps to drop stale keys.
-  Apply projects only defined keys (`toggleValuesForChat`), defaults missing or incompatible values, merges only entries
-  whose raw values differ, then links; the two unsent writes coalesce. Never replace the whole map.
-
-### Messages
-
-- `Message` is defined in `shared/database.ts`; `chatId` is its stable per-chat id, assigned by the module.
-- `generationInfo.context` (`ContextReport`) travels with the stored message in checkpoints, exports, and backups. A
-  full generation write can set it. A `setText` or `patchText` write, including a text-only generation patch, keeps the
-  stored report.
-- `parseContextReport` defines which stored reports a reader accepts. For report fields and budgeting see the
-  [chat pipeline](chat-pipeline.md#context-report) and [Structured Memory](structured-memory/README.md).
-- `candidates`, `selected`, `candidatesRevision`, `scriptstateCheckpoint` (`shared/rerollCandidates.ts`): a reply's
-  alternatives, its own fields the selected one's. Op writes refuse a bad field; imports and reads drop it. The store
-  owns `candidatesRevision`; an append clears other checkpoints.
 
 ## Coupling
 
@@ -390,9 +314,7 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
   5. Verify: a fresh server shows the default, the value survives a reload, and an idle reload writes nothing.
 - Add a collection with its own resource: see [Invariants](#invariants) and steps 4 and 5 above. Verify a save, a
   reload, a two-tab conflict, and a backup round trip.
-- Add chat metadata: start with `Chat` and `ChatMeta`. Classify the field in `CHECKPOINT_CHAT_FIELDS` and
-  `SETTINGS_COPY_CHAT_FIELDS`. Check server summary projection, plugin writes, and
-  [upstream interchange](backup-sync-hub.md#recipes).
+- Add chat metadata: see [chat metadata](chat-metadata.md#recipes).
 - Move more browser-local user data to the server: add a step to `importBrowserLocalData` and follow the
   [verification order](#browser-local-import).
 - Change the asset backend: see the [asset client](assets.md#asset-client) and
@@ -401,9 +323,7 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
 ## Tests
 
 - Focused: `pnpm --silent test:agent records settingsViews presetViews characterStore collectionStore bootSnapshot`.
-- Chat bindings and toggles: `pnpm --silent test:agent chatBinding chatToggles togglePresets togglePresetValues`.
-- Browser-local import, sign-in, and copied chat settings:
-  `pnpm --silent test:agent browserLocalImport serverAuth chatSettingsCopy`.
+- Browser-local import and sign-in: `pnpm --silent test:agent browserLocalImport serverAuth`.
 - Credential queue and summary preview: `pnpm --silent test:agent src/ts/storage/tests/llmSecrets shared/chats.test`.
 - `src/ts/storage/tests/mutationStoresHarness.ts` boots mutation tests through `installBootRecords` against
   [`StoreBackedServer`](resource-sync.md#tests).
@@ -417,7 +337,7 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
   `src/ts/storage/tests/settingsViews.test.ts` checks projections against the shared partition.
 - `slow`: two timed comparisons in `src/ts/storage/tests/projectionBindings.test.ts`.
 - `e2e`: `e2e/0-idleReload.spec.ts`, `e2e/settingsPages.spec.ts`, `e2e/recordsCharacters.spec.ts`,
-  `e2e/presetSelection.spec.ts`, `e2e/personaBinding.spec.ts`, and `e2e/chatBinding.spec.ts`.
+  `e2e/presetSelection.spec.ts`, and `e2e/personaBinding.spec.ts`.
 - For order repair across boots and delayed reads, run
   `pnpm --silent test:agent bootstrap.journalRecovery characterOrderRepair`. For report redaction, run
   `pnpm --silent test:agent snapshots`.

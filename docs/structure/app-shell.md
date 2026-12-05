@@ -64,7 +64,7 @@
 
 - `src/ts/hotkey.ts`: `initHotkey` dispatches keys, `hotkeyMatches` matches stored bindings, and `enabledHotkeys` and
   `activeHotkeys` drive dispatch and `HotkeySettings.svelte` respectively. `changeToPreset` routes Ctrl+1..9 to the tab
-  selection even with a chat open. See [chat bindings](persistence.md#chat-binding).
+  selection even with a chat open. See [chat bindings](chat-metadata.md#chat-binding).
 - `shared/hotkeys.ts` `defaultHotkeys`, re-exported by `src/ts/defaulthotkeys.ts` with the `Hotkey` type of
   `shared/settings.ts`.
 - `src/ts/observer.svelte.ts` `startObserveDom`: the BGM markers (`risu-ctrl`, `BGM_STOP_GRACE_MS`) and the `x-hl-lang`
@@ -195,7 +195,7 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
   `sideBarStore` and `DynamicGUI` for sidebar layout, and `ReloadGUIPointer` and `ReloadChatPointer` for remount and
   redraw signals. A chat row reads its counter through `chatRowReload`, so one row's bump does not redraw the others.
 - Overlay stores include alerts/notices, popups, picker lists, bookmarks, HypaV3, and chat binding. Their mount and key
-  order belongs to [UI](ui-theming.md); checkpoint state belongs to [chat store](chat-store.md#chat-checkpoints).
+  order belongs to [UI](ui-theming.md); checkpoint state belongs to [chat store](chat-checkpoints.md#chat-checkpoints).
 - Plugin extension stores are `additionalSettingsMenu`, `additionalFloatingActionButtons`, `additionalHamburgerMenu`,
   `additionalChatMenu`, `chatPanelStore`, and `bodyIntercepterStore`.
 - `SafeModeStore` is tab-local and never persisted. See its contract and `CustomCSSStore` for their effect on the theme.

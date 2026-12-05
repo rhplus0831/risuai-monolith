@@ -157,7 +157,7 @@ The in-memory run retains input and analysis for another retry after failure.
 Admission uses fresh records to supply the [page updates](page-updates.md#deferring-page-updates) event. A recorded
 commit warms retrieval's event and section texts for [enabled lanes](read.md#the-read-path). Rebuild and backfill warm
 only the event. Concurrent calls from the writer, retrieval or detached warmer for the same texts join one
-[provider call](../memory.md#embedding-flights).
+[provider call](../embeddings.md#embedding-flights).
 
 See `commitWindow` and `keptPromptRunIds` in `server/src/data/memoryStore.ts` for which runs keep `input` and
 `patchInput`. [Rebuild staging and swap](rebuild.md#the-swap) share the policy. A [test run](read.md#the-test-run)
@@ -261,13 +261,13 @@ triggers, and queued or running memory tasks block the command. A Plugin chapter
 admits title and synopsis.
 
 - `chapterUnits` reads the current preset's group size and shares its [eligible units](records.md#state) with the cost
-  route. It uses [the store's claims](records.md#chapter-writes), including event IDs in malformed stored chapters.
+  route. It uses [the store's claims](store.md#chapter-writes), including event IDs in malformed stored chapters.
 - `makeChapters` leaves stale chapters for remake or removal. It tries each unit once per batch (`limit` 1 to 20),
   replans on chat revision, chapter revision or group-size changes, and reports `made`, `failed` and `left`.
   `remakeChapter` uses a named chapter's surviving placed members and reports `replaced`, `removed` or `kept`. Both
   return `done.result`.
 - The command uses no writer lease. The job guard and fresh checks of ordered event IDs and marks run synchronously with
-  the [chapter write](records.md#chapter-writes). Host throws and guard refusals except chat conflict (409) end the
+  the [chapter write](store.md#chapter-writes). Host throws and guard refusals except chat conflict (409) end the
   command and preserve earlier writes. A 409 after at least one chapter returns batch progress. Commands use `manual`
   and detached follow-up uses `auto`.
 - Each attempt tries to append a settled `chapter` run with stage usage, event count, available title and applicable
@@ -277,7 +277,7 @@ admits title and synopsis.
 
 ## State
 
-- The records a writer run leaves, and the tables holding them: [structured memory](records.md#memory-tables).
+- The records a writer run leaves, and the tables holding them: [structured memory](store.md#memory-tables).
 - Writer settings live in the chat's memory preset's `settings.structured`, which preset copy, export and import carry.
   `loadJobScope` applies `chatHypaV3Preset` to scoped `db`. Cost preview and chapter eligibility use
   `readWriterSettings` on the stored preset without a job scope.

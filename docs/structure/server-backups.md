@@ -103,7 +103,7 @@ Snapshots and v2 archives carry the chat trash mark. `assertSnapshotHeader` and 
 layout as active chats. `copyStagedChats` restores a character's most recently trashed chat if all were trashed and
 restamps remaining trash at one install time. Character trash marks restart at the restore time too
 ([character trash store side](server-resources.md#character-trash-store-side)). Chapter rows are checked as their own
-optional group and installed by `copyStagedMemory` ([memory tables](structured-memory/records.md#memory-tables)).
+optional group and installed by `copyStagedMemory` ([memory tables](structured-memory/store.md#memory-tables)).
 
 ### Shutdown during a restore
 

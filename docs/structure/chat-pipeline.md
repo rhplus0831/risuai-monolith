@@ -297,7 +297,7 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 - A send captures its target chat before any await and passes it to the job; the job's prompt and model presets and
   persona are the chat's binding, fixed at its creation (a plugin's `sendChat` inside a hook passes `pluginContext`, so
   the job acts on the hook's chat and preset). Nothing falls back to the tab's selection: a chat whose binding is
-  incomplete is not sent, and the server refuses it independently ([chat bindings](persistence.md)).
+  incomplete is not sent, and the server refuses it independently ([chat bindings](chat-metadata.md#chat-binding)).
 - Requests, transforms, and plugin contexts derive ids from their captured chat, never current views. A request without
   a chat is a settings-view request, not a send ([LLM requests](llm-requests.md)).
 - The reply being generated is locked by its server job: the tab's writes to it are refused by the server and skipped by

@@ -162,7 +162,7 @@
 5. The runner rechecks the committed source, trash state and epoch around each history count and provider attempt. A
    changed source found there ends the run as `ignored` with no further provider call; a newer-source request ends the
    old run at once and then enters admission. A chat trashed during the run ends it with 409 `chatTrashed`, and the chat
-   store refuses a `setTranslation` op for a trashed chat. See [chat trash](chat-store.md#chat-trash).
+   store refuses a `setTranslation` op for a trashed chat. See [chat trash](chat-checkpoints.md#chat-trash).
 6. A successful `setTranslation` publishes a `chats` resource event. The tab shows the held record as it refreshes;
    `isTranslateMessageAnswer` validates the HTTP answer for `heldCatchesUp`, which bounds the refresh wait.
 

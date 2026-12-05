@@ -252,9 +252,9 @@
   capture in flight skips its keys and inlays (`chat history capture pending`); they stay candidates.
 - [Server resources](server-resources.md#checkpoint-tables): a change to the page-cutting rule in `contentPages.ts`
   changes checkpoint pages too; the checkpoint tests guard their stored format.
-- [Structured memory](structured-memory/records.md): a new record kind, or a renamed table, reaches the capture reader
-  through `MEMORY_RECORD_TABLES`; a kind a chat file does not carry stays out of captures but counts toward
-  `memoryRows`.
+- [Structured memory](structured-memory/store.md#memory-tables): a new record kind, or a renamed table, reaches the
+  capture reader through `MEMORY_RECORD_TABLES`; a kind a chat file does not carry stays out of captures but counts
+  toward `memoryRows`.
 - [Characters](characters-modules.md#import-results): the downloaded envelope must stay one `importChatEnvelope`
   accepts. Server restoration mirrors its import sanitization and publishes the created chat through the resource feed.
 - [Server backups](server-backups.md): maintenance pauses the pass, and the maintenance gate and the resource store's

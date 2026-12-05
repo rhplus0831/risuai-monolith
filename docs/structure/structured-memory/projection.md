@@ -6,8 +6,8 @@
   expects, the seal a tab's read carries, how the tab's mirror holds the value for plugins, the routes a plugin read
   refreshes it through, the upstream export's unsealed copy, and the reset that hands an adopted chat's field back to
   the records.
-- See [records](records.md) for storage and other routes, [memory](../memory.md) for HypaV3's own field, and
-  [lifecycle](lifecycle.md#adopting-hypav3-summaries) for adoption.
+- See [store](store.md) for storage, [records](records.md) for other routes, [memory](../memory.md) for HypaV3's own
+  field, and [lifecycle](lifecycle.md#adopting-hypav3-summaries) for adoption.
 
 ## Files
 
@@ -90,7 +90,7 @@ or chat instance's target when present and otherwise the selected chat. See
 1. `refreshChatProjections` calls the tab client's `readStructuredMemoryRevisions`, then the revisions route calls
    `store.memory.readProjectionRevisions`. One request checks due chats within `MEMORY_REVISION_CHATS_MAX`, without
    reading messages. Unchanged tokens need no projection fetch. A log-only auxiliary append leaves an existing memory
-   revision intact, so it does not invalidate a held projection. [Run storage](records.md#run-fields)
+   revision intact, so it does not invalidate a held projection. [Run storage](store.md#state)
 2. For chats whose token changed, `readStructuredMemoryProjection` calls the projection route, which delegates to
    `store.memory.readProjection` and `sealedMemoryProjection` using stored messages. Both routes authenticate,
    rate-limit, and check the epoch.

@@ -106,7 +106,8 @@
 
 ## Coupling
 
-- [Plugin sandbox](plugin-sandbox.md#state) owns grants, reload triggers and the shared storage layer.
+- [Plugin sandbox](plugin-sandbox.md#state) owns grants and reload triggers,
+  [plugin storage](plugin-storage.md#plugin-storage) the shared storage layer.
 - [Network jobs](network-jobs.md#job-callbacks) owns callback dispatch and replay in `jobChannel.ts`. A change to create
   outcomes or follow cleanup reaches the binding code in `serverCommands.ts`.
 - [Headless host startup](build-test-platforms.md#headless-host-startup) explains where to grant unattended plugins

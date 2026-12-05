@@ -150,8 +150,8 @@ the reverse, to avoid a circular import.
   `listRefresh`, also after a confirmed-absent delete; failed refresh keeps the hold.
 - `noteInDoubt`, `resendInDoubt` and `adoptInDoubt` bridge a lost write to feed and job adoption. See the contract on
   `inDoubt` for the replay order and readback that can advance the saved base while keeping the local mirror.
-- A record delete is collected again while the record is still persisted, locally absent and eligible. A same-id re-add
-  stops that retry.
+- A record delete is collected again while the record is persisted, locally absent and eligible. A same-id re-add stops
+  that retry.
 
 ### Refusals and quarantine
 
@@ -204,12 +204,12 @@ the reverse, to avoid a circular import.
 ### Chat and order conflicts
 
 - A chat conflict can read the whole chat through `readRefs` in the write cycle. `recoverChatConflicts` handles
-  [per-group recovery](chat-store.md#by-id-ops) and the [restore floor](chat-store.md#restore-floor). An order conflict
-  queues a summary-list read in the refresh queue.
+  [per-group recovery](chat-store.md#by-id-ops) and the [restore floor](chat-checkpoints.md#restore-floor). An order
+  conflict queues a summary-list read in the refresh queue.
 - `useTrash` and `chatTrashed` take the standard conflict path through readback, recovery of eligible work, and a reload
   notice. They skip missing-anchor repair and the shortcut for a create whose answer was lost. A `useTrash` refusal also
   reads the character's list again, which returns the chat the server kept to its server position. User trash actions
-  use the [direct client](chat-store.md#chat-trash).
+  use the [direct client](chat-checkpoints.md#chat-trash).
 - A conflicted reorder keeps its sent vector until the `hydrate` list read. A failed or deferred read settles nothing.
   See [By-id ops](chat-store.md#by-id-ops) for how a matching older attempt preserves a newer reorder and when that read
   also holds membership writes. Discard reports use `chats/<chaId>` with the reload notice.

@@ -132,7 +132,7 @@ entries. A failed spec has no isolated rerun because specs share one server stor
   on a `presets` record, whose normalizer drops them without an error. Use `util/playwright/modelProfiles.mjs`
   (`modelFixtureOps` for the batch, `promptFixture` for the prompt half) or, in the page, `modelProfiles.browser.mjs`
   (`applyModelFixtureSettings`).
-- Send from a check: bind its chat ([chat bindings](persistence.md#chat-binding): a chat without a complete binding is
+- Send from a check: bind its chat ([chat bindings](chat-metadata.md#chat-binding): a chat without a complete binding is
   not sent). Spread `chatBindingFixture` (`util/playwright/modelProfiles.mjs`) into the seeded chat's `create` op.
 
 ## Tests

@@ -201,7 +201,7 @@ Pages live in `src/lib/Setting/Pages/`.
 - `finishJump` clears the pending destination while preserving its page key. A new jump or an unmount invalidates a
   pending scroll. Available page and tab hits only navigate.
 - Pickers pass their explicit target to `pickBinding` in `src/ts/storage/chatBindingPick.ts`. Follow
-  [Chat binding](persistence.md#chat-binding) for the tab and chat targets.
+  [Chat binding](chat-metadata.md#chat-binding) for the tab and chat targets.
 - When the named chat disappears or enters the Trash, `botpreset.svelte` and `listedPersona.svelte` close. If a pick
   reaches `pickBinding` first, it refuses an inactive target and leaves both the binding and tab selection alone.
 - The share receiver in `src/ts/characterCards.ts` consumes a cached preset only after `importPreset` returns its new
@@ -219,7 +219,7 @@ Pages live in `src/lib/Setting/Pages/`.
 
 - `src/ts/storage/settingsViews.svelte.ts` exposes resource records through `settings` and the active and edited preset
   families. See its module header for default objects and writes across awaits, and
-  [Chat binding](persistence.md#chat-binding) for selection and fallback.
+  [Chat binding](chat-metadata.md#chat-binding) for selection and fallback.
 - Registry context and bindings use `settingContext`, `readEditedRoot`, and `writeEditedRoot`. The Model and Prompt
   pages use `editedScope()` for `getModelInfoForMode`. Memory, module and plugin pages, token counts, and popup previews
   use active views for the open chat's runtime state.
