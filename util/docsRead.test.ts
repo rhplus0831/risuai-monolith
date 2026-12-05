@@ -3,7 +3,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { guideNames, outline, resolveGuide, sectionReport, sectionText, sectionTexts } from "./docsRead.mjs";
+import {
+    guideNames,
+    outline,
+    readCommand,
+    resolveGuide,
+    sectionReport,
+    sectionText,
+    sectionTexts,
+} from "./docsRead.mjs";
 
 const TEXT = [
     "# Guide",
@@ -163,5 +171,71 @@ describe("docs:read", () => {
         }
         expect(resolveGuide(root, "missing")).toBeNull();
         expect(guideNames(root)).toEqual(["README", "area", "area/read", "chat-store"]);
+    });
+
+    it("prints the whole guide and offers the outline hint through 20,000 bytes", () => {
+        const start = "# Guide\n## Scope\né\n";
+        const small = `${start}${"x".repeat(20_000 - Buffer.byteLength(start) - 1)}\n`;
+        const root = tree({
+            "docs/structure/small.md": small,
+            "docs/structure/large.md": `${small}x`,
+        });
+
+        expect(readCommand(root, ["small", "--all"])).toEqual({
+            out: `docs/structure/small.md:1\n${small}`,
+            err: "",
+            code: 0,
+        });
+
+        const smallOutline = readCommand(root, ["small"]);
+        expect(smallOutline.code).toBe(0);
+        expect(smallOutline.out.trimEnd().split("\n").at(-1)).toContain("pnpm docs:read small --all");
+
+        const largeOutline = readCommand(root, ["large"]);
+        expect(largeOutline.code).toBe(0);
+        expect(largeOutline.out).not.toContain("--all");
+    });
+
+    it("prints distinct multi-guide sections in argument order and warns about bad tokens", () => {
+        const root = tree({
+            "docs/structure/memory.md": "# Memory\n## Scope\nMemory scope.\n",
+            "docs/structure/dispatch.md": "# Dispatch\n## Routes\nDispatch routes.\n## Routes again\nOther routes.\n",
+        });
+        const specs = ["memory:Scope", "dispatch:Routes", "memory:scope"];
+        const sections = [
+            "docs/structure/memory.md:2",
+            "## Scope",
+            "Memory scope.",
+            "docs/structure/dispatch.md:2",
+            "## Routes",
+            "Dispatch routes.",
+        ];
+        const good = readCommand(root, specs);
+        expect(good.out.split("\n").filter(Boolean)).toEqual(sections);
+        expect({ err: good.err, code: good.code }).toEqual({ err: "", code: 0 });
+
+        for (const [args, invalid] of [
+            [["missing:Scope", ...specs], "missing"],
+            [[...specs, "missing:Scope"], "missing"],
+            [[...specs, "dispatch:"], "dispatch:"],
+            [[...specs, "dispatch:Rout"], "Rout"],
+        ] as const) {
+            const { out, err, code } = readCommand(root, [...args]);
+            expect(out.split("\n").filter(Boolean), args.join(" ")).toEqual(sections);
+            expect(code).toBe(2);
+            expect(err).toMatch(/warning/i);
+            expect(err).toContain(invalid);
+        }
+    });
+
+    it("reads a colon inside a single-guide heading as part of the heading", () => {
+        const rel = "docs/structure/plugin-sandbox.md";
+        const root = tree({ [rel]: "# Plugin sandbox\n## Plugins: v3\nSandbox details.\n## Scope\nOther text.\n" });
+
+        expect(readCommand(root, ["plugin-sandbox", "Plugins: v3"])).toEqual({
+            out: `${rel}:2\n## Plugins: v3\nSandbox details.\n`,
+            err: "",
+            code: 0,
+        });
     });
 });

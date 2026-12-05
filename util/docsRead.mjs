@@ -1,6 +1,6 @@
 // `pnpm docs:read <guide> [heading...]`: the guide reader of the Agent Read Protocol. With a guide alone it prints the
-// guide's headings with their bytes, so the next read can be sections instead of the file; with a heading it prints
-// that section through its subsections. The guide is a name (`chat-store`, `structured-memory/read`), an area folder
+// headings with their bytes and adds a whole-guide hint for small guides. With a heading it prints that section
+// through its subsections. The guide is a name (`chat-store`, `structured-memory/read`), an area folder
 // (`structured-memory`, its `README.md`), `STRUCTURE`, or a path. `README` and `README.md` (also with `./`) name Doc
 // Maintenance. Headings and queries ignore backticks and case, matching whole text, then prefix, then substring;
 // several matches list themselves instead of printing one.
@@ -8,10 +8,15 @@
 // matches no heading and there are several arguments, each argument is a heading of its own (quote one of several
 // words): the sections found print in document order, and an argument naming no single heading gets a warning on
 // stderr, before the sections, with exit code 2.
+// `pnpm docs:read <guide> --all` prints the whole guide. `pnpm docs:read <guide>:<heading> [<guide>:<heading>...]`
+// reads each token as its own section query, prints sections in argument order, and warns separately about misses.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { GUIDE_DIR, INDEX_DOC, parseGuide } from "./docsBudget.mjs";
+
+/** The largest guide whose outline includes the whole-guide hint. */
+export const SMALL_GUIDE_BYTES = 20_000;
 
 /** The repository path `name` names, or null: README aliases name Doc Maintenance; otherwise paths come first. */
 export function resolveGuide(root, name) {
@@ -157,28 +162,96 @@ export function sectionReport(rel, text, queries) {
     return { out, err: `${lines.join("\n")}\n` };
 }
 
+/** The guide and heading in a multi-guide token, split at its first colon, or null when either part is absent. */
+export function splitMultiSpec(argument) {
+    const colon = argument.indexOf(":");
+    return colon > 0 && colon < argument.length - 1 ? [argument.slice(0, colon), argument.slice(colon + 1)] : null;
+}
+
+/** Parses each multi-guide token in order into its argument, resolved path, heading, and any problem. */
+export function parseMultiSpecs(root, args) {
+    return args.map((argument) => {
+        const parts = splitMultiSpec(argument);
+        if (!parts) return { argument, rel: null, heading: null, problem: "expected <guide>:<heading>" };
+        const [name, heading] = parts;
+        const rel = resolveGuide(root, name);
+        if (!rel) return { argument, rel, heading, problem: `no guide named ${name}` };
+        return { argument, rel, heading };
+    });
+}
+
+/**
+ * The sections selected by multi-guide tokens in argument order, with duplicate sections printed once
+ * and one warning per token that fails to select a section.
+ */
+export function multiSectionReport(root, args) {
+    const printed = new Set();
+    const out = [];
+    const err = [];
+    for (const { argument, rel, heading, problem } of parseMultiSpecs(root, args)) {
+        if (problem) {
+            err.push(`warning: "${argument}": ${problem}\n`);
+            continue;
+        }
+        const text = readFileSync(path.join(root, rel), "utf8");
+        const { sections } = parseGuide(text);
+        const matches = headingMatches(sections, heading);
+        if (matches.length !== 1) {
+            err.push(`warning: ${rel}: ${missMessage(heading, matches, sections)}\n`);
+            continue;
+        }
+        const section = matches[0];
+        const location = `${rel}:${section.line}`;
+        if (printed.has(location)) continue;
+        printed.add(location);
+        out.push(`${location}\n${sectionBody(text, sections, section)}\n`);
+    }
+    return { out: out.join("\n"), err: err.join("") };
+}
+
+/** The reader's stdout, stderr, and exit code for a guide outline, section queries, or a whole-guide read. */
+export function readCommand(root, args) {
+    const all = args.includes("--all");
+    const [name, ...rest] = all ? args.filter((argument) => argument !== "--all") : args;
+    if (all && (args.length !== 2 || !name)) {
+        return { out: "", err: "usage: pnpm docs:read <guide> --all\n", code: 2 };
+    }
+    if (!name) {
+        return {
+            out: "",
+            err: `usage: pnpm docs:read <guide> [heading...]\nguides:\n${guideNames(root).join("\n")}\n`,
+            code: 2,
+        };
+    }
+    const rel = resolveGuide(root, name);
+    if (!all && !rel && splitMultiSpec(name)) {
+        const { out, err } = multiSectionReport(root, args);
+        return { out, err, code: err ? 2 : 0 };
+    }
+    if (!rel) {
+        return { out: "", err: `no guide named ${name}; one of:\n${guideNames(root).join("\n")}\n`, code: 2 };
+    }
+    const text = readFileSync(path.join(root, rel), "utf8");
+    if (all) return { out: `${rel}:1\n${text}${text.endsWith("\n") ? "" : "\n"}`, err: "", code: 0 };
+    if (rest.length === 0) {
+        const bytes = Buffer.byteLength(text);
+        let out = `${rel} (${bytes} bytes)\n${outline(text).join("\n")}\n`;
+        if (bytes <= SMALL_GUIDE_BYTES) {
+            out += `Small guide (at most 20,000 bytes): pnpm docs:read ${name} --all prints it whole; use Read only where the reading rules allow it.\n`;
+        }
+        return { out, err: "", code: 0 };
+    }
+    const { out, err } = sectionReport(rel, text, rest);
+    return { out, err, code: err ? 2 : 0 };
+}
+
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
     process.stdout.on("error", (error) => {
         if (error.code !== "EPIPE") throw error;
     });
-    const [name, ...rest] = process.argv.slice(2);
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-    if (!name) {
-        process.stderr.write(`usage: pnpm docs:read <guide> [heading...]\nguides:\n${guideNames(root).join("\n")}\n`);
-        process.exit(2);
-    }
-    const rel = resolveGuide(root, name);
-    if (!rel) {
-        process.stderr.write(`no guide named ${name}; one of:\n${guideNames(root).join("\n")}\n`);
-        process.exit(2);
-    }
-    const text = readFileSync(path.join(root, rel), "utf8");
-    if (rest.length === 0) {
-        process.stdout.write(`${rel} (${Buffer.byteLength(text)} bytes)\n${outline(text).join("\n")}\n`);
-    } else {
-        const { out, err } = sectionReport(rel, text, rest);
-        process.stderr.write(err);
-        process.stdout.write(out);
-        if (err) process.exitCode = 2;
-    }
+    const { out, err, code } = readCommand(root, process.argv.slice(2));
+    process.stderr.write(err);
+    process.stdout.write(out);
+    process.exitCode = code;
 }

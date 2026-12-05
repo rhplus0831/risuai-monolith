@@ -134,6 +134,76 @@ describe("docs:reads", () => {
         });
     });
 
+    it("reports search scopes and counts a separate Bash read of the scoped guide", async () => {
+        const rel = "docs/structure/memory.md";
+        const root = tree({
+            "session.jsonl": transcript(
+                tool("tree", "Bash", { command: "pnpm docs:find needle" }),
+                tool("literal-option", "Bash", { command: "pnpm docs:find -- --guide memory" }),
+                tool("known", "Bash", { command: "pnpm docs:find --guide memory needle" }),
+                tool("unknown", "Bash", { command: "pnpm docs:find --guide missing needle" }),
+                tool("missing-value", "Bash", { command: "pnpm docs:find --guide" }),
+                tool("path", "Bash", { command: `pnpm docs:find --guide ${rel} needle` }),
+                tool("equals-path", "Bash", { command: `pnpm docs:find --guide=${rel} needle` }),
+                tool("search-and-read", "Bash", { command: `pnpm docs:find --guide=${rel} needle && cat ${rel}` }),
+            ),
+        });
+        const current = (guide: string) => (guide === "memory" ? GUIDE_TEXT : null);
+        const { tally, files } = await scanTranscripts(
+            [root],
+            (_timestamp: string, guide: string) => current(guide),
+            (guide: string) => current(guide) !== null,
+        );
+
+        expect(tally.docsFind).toEqual({ calls: 8, wholeTree: 2, scoped: 4, unresolvedScope: 2 });
+        expect([...tally.guides.keys()]).toEqual(["memory"]);
+        expect(tally.guides.get("memory")).toMatchObject({ docsFind: 4, bash: 1 });
+
+        const report = formatReport(tally, { date: "2026-01-03", files, dirs: 1 }, current);
+        const summary = report.split("\n").find((line: string) => line.startsWith("`docs:find`"));
+        expect(summary).toMatch(/\b8 total\b/);
+        expect(summary).toMatch(/\b2 whole-tree\b/);
+        expect(summary).toMatch(/\b4 scoped to a known guide\b/);
+        expect(summary).toMatch(/\b2 scoped to no known guide\b/);
+    });
+
+    it("counts whole-guide reads separately and credits each guide and resolved heading once per multi-guide call", async () => {
+        const root = tree({
+            "session.jsonl": transcript(
+                tool("all", "Bash", { command: "pnpm docs:read memory --all" }),
+                tool("outline", "Bash", { command: "pnpm docs:read memory" }),
+                tool("sections", "Bash", {
+                    command: "pnpm docs:read missing:Scope memory:Scope plugins:Routes memory:scope memory:Readers",
+                }),
+            ),
+        });
+        const guides = new Map([
+            ["memory", GUIDE_TEXT],
+            ["plugins", "# Plugins\n## Routes\nPlugin routes.\n"],
+        ]);
+        const current = (guide: string) => guides.get(guide) ?? null;
+        const { tally, files } = await scanTranscripts(
+            [root],
+            (_timestamp: string, guide: string) => current(guide),
+            (guide: string) => guides.has(guide),
+        );
+
+        expect(tally.unresolvedGuide).toBe(1);
+        expect([...tally.guides.keys()].sort()).toEqual(["memory", "plugins"]);
+        const memory = tally.guides.get("memory");
+        expect(memory).toMatchObject({ docsRead: 3, docsReadAll: 1, outline: 1 });
+        expect(Object.fromEntries(memory.headings)).toEqual({
+            Scope: { ranges: 0, docsRead: 1 },
+            "Files > Readers": { ranges: 0, docsRead: 1 },
+        });
+        const plugins = tally.guides.get("plugins");
+        expect(plugins).toMatchObject({ docsRead: 1, docsReadAll: 0, outline: 0 });
+        expect(Object.fromEntries(plugins.headings)).toEqual({ Routes: { ranges: 0, docsRead: 1 } });
+
+        const report = formatReport(tally, { date: "2026-01-03", files, dirs: 1 }, current);
+        expect(report).toMatch(/^`docs:read --all`[^\n]*\b1\b/m);
+    });
+
     it("attributes both folder README spellings in docs:read calls to the folder guide", async () => {
         const root = tree({
             "session.jsonl": transcript(

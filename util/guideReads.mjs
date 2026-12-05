@@ -1,23 +1,26 @@
 // `pnpm docs:reads [--out <file>] [<dir>...]`: a one-off measurement of how agents read the guides, from local
 // Claude Code session transcripts. It streams every `*.jsonl` under each directory (default
 // `~/.claude/projects/-home-codex-risuai-metatron/`; sub-agent transcripts sit in `<session>/subagents/`), parses only
-// lines that mention a guide or the reader, and counts each assistant `tool_use` once by its id (a forked session
+// lines that mention a guide or a guide command, and counts each assistant `tool_use` once by its id (a forked session
 // copies its parent's history into a new file). The Markdown report goes to `--out` or stdout and holds only counts,
 // guide names, and the guides' own headings: no session ids or paths, commands, prompts, or other transcript text.
 //   - A guide is `docs/structure/<name>.md` (`<area>/README.md` is the area `<area>`) or `STRUCTURE.md`, under any
 //     checkout path. For `docs:read`, `README` and `README.md` (also with `./`) name Doc Maintenance.
 //   - Per guide: `Read` calls without `offset` and `limit` (whole), `Read` calls with either (ranged), Bash commands
 //     naming the guide's path (heredoc bodies stripped first, so a file written through `cat <<EOF` is not counted;
-//     a command counted as a `docs:read` of that guide is not counted again as Bash), of which `sed -n`: the Bash
-//     commands holding at least one `sed -n` range read of the guide (always a subset), and `docs:read` invocations
-//     (`pnpm [--silent] docs:read <guide> [heading...]`, `node util/docsRead.mjs ...`).
+//     guide paths passed to `docs:find` are skipped, and a guide read through `docs:read` is not counted again as
+//     Bash). Bash includes the `sed -n` subset for line ranges. Each `docs:read` invocation counts once per guide,
+//     with separate totals for outlines and `--all`. `docs:find` invocations count as whole-tree, scoped to a guide,
+//     or scoped to an unresolved guide. A resolved scope also counts for that guide.
 //   - Per heading: a ranged Read covers lines [offset, offset + limit) (no offset: from line 1; no limit: to the end),
 //     a Bash `sed -n 'A,Bp' <guide>` covers [A, B] (one command's ranges of a guide count together, once per
 //     heading), and each range counts once for every leaf heading whose own lines
 //     (heading line to the next heading of any level) it intersects; lines before the first heading count as
-//     `(before the first heading)`. A `docs:read <guide> <heading>...` counts for each heading `sectionTexts`
-//     resolves, by the reader's current rule also for a command older than the rule; a query matching no heading or
-//     several is counted as unresolved and its text dropped. Whole-file Reads are not spread over headings.
+//     `(before the first heading)`. Each distinct heading resolved by `sectionTexts` counts once per guide per reader
+//     call, using the current reader's rules even for older commands. Multi-guide tokens are independent queries.
+//     Single-guide heading arguments try the joined query first.
+//     A query matching no heading or several is counted as unresolved and its text dropped. Whole-file reads and
+//     searches do not add heading counts.
 //   - Line numbers map against the guide as it was then: the text at `git rev-list -1 --before=<timestamp>
 //     refs/heads/dev` (emulated over one `git log` listing), cached per revision and path. A guide missing there
 //     counts under its name with the heading unmapped.
@@ -32,12 +35,13 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { GUIDE_DIR, INDEX_DOC, parseGuide } from "./docsBudget.mjs";
-import { sectionTexts } from "./docsRead.mjs";
+import { parseFindArgs } from "./docsFind.mjs";
+import { sectionTexts, splitMultiSpec } from "./docsRead.mjs";
 
 /** The transcript directory read when none is given. */
 export const DEFAULT_DIRS = [path.join(os.homedir(), ".claude/projects/-home-codex-risuai-metatron")];
 /** A transcript line can matter only when it holds one of these. */
-export const LINE_MARKERS = ["docs/structure", "STRUCTURE", "docs:read", "docsRead"];
+export const LINE_MARKERS = ["docs/structure", "STRUCTURE", "docs:read", "docsRead", "docs:find", "docsFind"];
 /** The name `STRUCTURE.md` is counted under. */
 export const INDEX_NAME = "STRUCTURE";
 /** The heading label of lines before a guide's first heading. */
@@ -79,24 +83,25 @@ export function stripHeredocs(command) {
     return out.join("\n");
 }
 
-/** The words of a shell fragment up to its first unquoted operator (`|`, `;`, `&`, `<`, `>`, newline), unquoted. */
-export function shellWords(text) {
+/** Unquotes the words of a shell fragment and gives the offset of its first unquoted operator or newline. */
+function shellArguments(text) {
     const words = [];
     let word = null;
     let quote = null;
-    for (let i = 0; i < text.length; i++) {
-        const char = text[i];
+    let end = 0;
+    for (; end < text.length; end++) {
+        const char = text[end];
         if (quote) {
             if (char === quote) quote = null;
-            else if (char === "\\" && quote === '"' && i + 1 < text.length) word += text[++i];
+            else if (char === "\\" && quote === '"' && end + 1 < text.length) word += text[++end];
             else word += char;
             continue;
         }
         if (char === "'" || char === '"') {
             quote = char;
             word ??= "";
-        } else if (char === "\\" && i + 1 < text.length) {
-            word = (word ?? "") + text[++i];
+        } else if (char === "\\" && end + 1 < text.length) {
+            word = (word ?? "") + text[++end];
         } else if (/\s/.test(char)) {
             if (char === "\n") break;
             if (word !== null) words.push(word);
@@ -111,17 +116,22 @@ export function shellWords(text) {
         }
     }
     if (word !== null) words.push(word);
-    return words;
+    return { words, end };
+}
+
+/** The unquoted words of a shell fragment up to its first unquoted operator (`|`, `;`, `&`, `<`, `>`, newline). */
+export function shellWords(text) {
+    return shellArguments(text).words;
 }
 
 /**
- * The guide name a `docs:read` argument names (a name, an area or its README, `STRUCTURE`, or a path), or null.
- * `README` and `README.md` (also with `./`) name the Doc Maintenance guide, counted as `README`.
+ * The guide name a guide command argument could name (a name, an area or its README, `STRUCTURE`, or a path), or null.
+ * Guide names cannot contain colons. `README` and `README.md` (also with `./`) name Doc Maintenance, counted as `README`.
  */
 export function guideOfArgument(argument) {
     const stripped = argument.replace(/^\.\//, "").replace(/\/$/, "");
     const fromPath = guideOfPath(stripped);
-    if (fromPath) return fromPath;
+    if (fromPath) return fromPath.includes(":") ? null : fromPath;
     const name = stripped.replace(/\.md$/, "");
     if (name === INDEX_NAME || name === "README") return name;
     const guide = name.replace(/^([^/]+)\/README$/, "$1");
@@ -130,19 +140,71 @@ export function guideOfArgument(argument) {
 
 const DOCS_READ =
     /(?:\bpnpm(?:\s+(?:--silent|-s|--dir\s+\S+|-C\s+\S+))*\s+(?:run\s+)?docs:read|\bnode\s+(?:\S*\/)?util\/docsRead\.mjs)(?=\s|$)/g;
+/** Capture search invocations while consuming quoted or escaped shell text that could mention the command. */
+const DOCS_FIND =
+    /(?<invocation>(?:\bpnpm(?:\s+(?:--silent|-s|--dir\s+\S+|-C\s+\S+))*\s+(?:run\s+)?docs:find|\bnode\s+(?:\S*\/)?util\/docsFind\.mjs)(?=\s|$))|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]/g;
 
 /**
- * The `docs:read` invocations in a Bash command: `{ guide, headings }` each, `headings` the heading arguments (none
- * for an outline), `guide` null when the argument names no guide (a placeholder or a variable).
+ * Reader calls as `{ guide, headings, all?, each? }`. Multi-guide invocations group independent queries per guide
+ * in first-appearance order. Invalid tokens and invalid `--all` invocations give a call with a null guide.
  */
 export function docsReadCalls(command) {
     const calls = [];
     for (const match of command.matchAll(DOCS_READ)) {
-        const [guide, ...rest] = shellWords(command.slice(match.index + match[0].length));
-        if (guide === undefined) continue;
-        calls.push({ guide: guideOfArgument(guide), headings: rest });
+        const words = shellWords(command.slice(match.index + match[0].length));
+        const [first, ...rest] = words;
+        if (first === undefined) continue;
+        if (words.includes("--all")) {
+            const names = words.filter((word) => word !== "--all");
+            calls.push(
+                words.length === 2 && names.length === 1
+                    ? { guide: guideOfArgument(names[0]), headings: [], all: true }
+                    : { guide: null, headings: [] },
+            );
+            continue;
+        }
+        const guide = guideOfArgument(first);
+        if (guide || !splitMultiSpec(first)) {
+            calls.push({ guide, headings: rest });
+            continue;
+        }
+        const byGuide = new Map();
+        for (const word of words) {
+            const parts = splitMultiSpec(word);
+            const name = parts ? guideOfArgument(parts[0]) : null;
+            if (!name) {
+                calls.push({ guide: null, headings: [] });
+                continue;
+            }
+            if (!byGuide.has(name)) {
+                const headings = [];
+                byGuide.set(name, headings);
+                calls.push({ guide: name, headings, each: true });
+            }
+            byGuide.get(name).push(parts[1]);
+        }
     }
     return calls;
+}
+
+/** Search calls paired with their shell spans so guide paths in their arguments can be excluded from Bash counts. */
+function findInvocations(command) {
+    const invocations = [];
+    let end = 0;
+    for (const match of command.matchAll(DOCS_FIND)) {
+        if (!match.groups.invocation || match.index < end) continue;
+        const argsStart = match.index + match[0].length;
+        const args = shellArguments(command.slice(argsStart));
+        const { scoped, guide } = parseFindArgs(args.words);
+        end = argsStart + args.end;
+        invocations.push({ start: match.index, end, call: { scoped, guide: guide ? guideOfArgument(guide) : null } });
+    }
+    return invocations;
+}
+
+/** Search calls in a Bash command as `{ scoped, guide }`, with a null guide for whole-tree or unresolved scopes. */
+export function docsFindCalls(command) {
+    return findInvocations(command).map(({ call }) => call);
 }
 
 /** The guides a Bash command names by path, each once. */
@@ -179,10 +241,9 @@ export function sedRanges(command) {
 }
 
 /**
- * What one assistant `tool_use` block does to the guides, as events: `{ kind, guide, ranges?, headings? }`, `kind`
- * one of `whole`, `ranged`, `bash`, `docsRead`; `ranges` (lines, inclusive) on a ranged Read or a `sed` read;
- * `headings` the heading arguments of a `docs:read` (none for an outline). A `docs:read` naming no guide is
- * `{ kind: "docsRead", guide: null }`.
+ * The guide events of one assistant `tool_use` block. Ranged Reads and `sed` reads have inclusive ranges.
+ * Reader and search events carry their call fields. A guide read by the reader has no Bash or `sed` event from
+ * the same tool call, and guide paths among search arguments are excluded from the remaining Bash command.
  */
 export function guideEvents(block) {
     const input = block.input ?? {};
@@ -196,20 +257,29 @@ export function guideEvents(block) {
     }
     if (block.name !== "Bash" || typeof input.command !== "string") return [];
     const command = stripHeredocs(input.command);
+    const finds = findInvocations(command);
+    let bashCommand = "";
+    let start = 0;
+    for (const find of finds) {
+        bashCommand += command.slice(start, find.start);
+        start = find.end;
+    }
+    bashCommand += command.slice(start);
     const events = [];
     const viaReader = new Set();
-    for (const call of docsReadCalls(command)) {
-        events.push({ kind: "docsRead", guide: call.guide, headings: call.headings });
+    for (const call of docsReadCalls(bashCommand)) {
+        events.push({ kind: "docsRead", ...call });
         if (call.guide) viaReader.add(call.guide);
     }
+    for (const { call } of finds) events.push({ kind: "docsFind", ...call });
     // One `sed` event per guide per command, holding all its ranges, so `sed -n` stays a subset of Bash and each
     // heading counts once per command; a guide the command reads through the reader changes neither count.
     const sedByGuide = new Map();
-    for (const { guide, ranges } of sedRanges(command)) {
+    for (const { guide, ranges } of sedRanges(bashCommand)) {
         if (viaReader.has(guide)) continue;
         sedByGuide.set(guide, [...(sedByGuide.get(guide) ?? []), ...ranges]);
     }
-    for (const guide of new Set([...bashGuides(command), ...sedByGuide.keys()])) {
+    for (const guide of new Set([...bashGuides(bashCommand), ...sedByGuide.keys()])) {
         if (viaReader.has(guide)) continue;
         events.push({ kind: "bash", guide });
     }
@@ -252,11 +322,18 @@ export function headingsTouched(headings, [first, last]) {
 /** Labels at or under `label` (a heading chain) among `headings`. */
 const under = (headings, label) => headings.filter((h) => h.label === label || h.label.startsWith(`${label} > `));
 
-/** An empty tally, filled by `countEvent`. */
+/** An empty tally of guide reads, search scopes, unresolved reader calls, and the covered time span. */
 export function emptyTally() {
-    return { guides: new Map(), unresolvedGuide: 0, first: null, last: null };
+    return {
+        guides: new Map(),
+        unresolvedGuide: 0,
+        docsFind: { calls: 0, wholeTree: 0, scoped: 0, unresolvedScope: 0 },
+        first: null,
+        last: null,
+    };
 }
 
+/** The counts and heading coverage for one guide, initialized when it first has an event. */
 function guideStats(tally, guide) {
     if (!tally.guides.has(guide)) {
         tally.guides.set(guide, {
@@ -265,6 +342,8 @@ function guideStats(tally, guide) {
             bash: 0,
             sed: 0,
             docsRead: 0,
+            docsReadAll: 0,
+            docsFind: 0,
             outline: 0,
             unmapped: 0,
             unresolved: 0,
@@ -281,20 +360,35 @@ function bump(stats, label, field) {
 }
 
 /**
- * Adds one event to `tally`. `guideText` is the guide's text at the event's time, or null when the guide did not
- * exist then (its ranges and headings count as unmapped). `timestamp` widens the covered span.
+ * Adds one event to `tally`. Resolved reads, resolved searches, and whole-tree searches widen the covered span.
+ * `guideText` is the guide's text at the event's time, or null when its heading queries and ranges cannot be
+ * mapped. Whole-guide reads add no heading counts; section reads count each resolved heading once per event.
  */
 export function countEvent(tally, event, guideText, timestamp) {
     if (event.kind === "docsRead" && (!event.guide || event.unknown)) {
         tally.unresolvedGuide++;
         return;
     }
+    if (event.kind === "docsFind") {
+        tally.docsFind.calls++;
+        if (!event.scoped) tally.docsFind.wholeTree++;
+        else if (event.guide && !event.unknown) tally.docsFind.scoped++;
+        else {
+            tally.docsFind.unresolvedScope++;
+            return;
+        }
+    }
     if (timestamp) {
         if (!tally.first || timestamp < tally.first) tally.first = timestamp;
         if (!tally.last || timestamp > tally.last) tally.last = timestamp;
     }
+    if (event.kind === "docsFind" && !event.scoped) return;
     const stats = guideStats(tally, event.guide);
     stats[event.kind]++;
+    if (event.kind === "docsRead" && event.all) {
+        stats.docsReadAll++;
+        return;
+    }
     const mappable = event.kind === "ranged" || event.kind === "sed" || event.headings?.length > 0;
     if (!mappable) {
         if (event.kind === "docsRead") stats.outline++;
@@ -306,10 +400,15 @@ export function countEvent(tally, event, guideText, timestamp) {
     }
     const headings = headingLines(guideText);
     if (event.kind === "docsRead") {
-        const { found, missed } = sectionTexts(guideText, event.headings);
-        stats.unresolved += missed.length;
-        for (const { section } of found) {
-            const label = headings.find((h) => h.line === section.line).label;
+        const queries = event.each ? event.headings.map((heading) => [heading]) : [event.headings];
+        const lines = new Set();
+        for (const query of queries) {
+            const { found, missed } = sectionTexts(guideText, query);
+            stats.unresolved += missed.length;
+            for (const { section } of found) lines.add(section.line);
+        }
+        for (const line of lines) {
+            const label = headings.find((h) => h.line === line).label;
             bump(stats, label, "docsRead");
             // The reader prints the section through its subsections; the headings above it are its context.
             for (const h of under(headings, label)) stats.covered.add(h.label);
@@ -329,21 +428,25 @@ const pct = (part, whole) => (whole === 0 ? "n/a" : `${((100 * part) / whole).to
 const cell = (text) => String(text).replace(/\|/g, "\\|");
 
 /**
- * The Markdown report of a tally. `meta` is `{ date, files, dirs }`: the report date, the transcript files scanned,
- * and how many directories held them. `current(guide)` is the guide's text now, or null when it is gone.
+ * The Markdown report with guide and heading counts, whole-guide reader totals, and search scopes.
+ * `meta` gives the date and counts of transcript files and directories. `current(guide)` gives the current guide
+ * text or null when it is gone.
  */
 export function formatReport(tally, { date, files, dirs }, current) {
     const names = [...tally.guides.keys()].sort((a, b) =>
         a === INDEX_NAME ? -1 : b === INDEX_NAME ? 1 : a.localeCompare(b),
     );
-    const total = { whole: 0, ranged: 0, bash: 0, sed: 0, docsRead: 0 };
+    const total = { whole: 0, ranged: 0, bash: 0, sed: 0, docsRead: 0, docsReadAll: 0 };
     for (const stats of tally.guides.values()) for (const key of Object.keys(total)) total[key] += stats[key];
-    const span = tally.first ? `${tally.first.slice(0, 10)} to ${tally.last.slice(0, 10)}` : "no guide reads found";
+    const { calls, wholeTree, scoped, unresolvedScope } = tally.docsFind;
+    const span = tally.first
+        ? `Guide activity spans ${tally.first.slice(0, 10)} to ${tally.last.slice(0, 10)}.`
+        : "No guide reads or searches found.";
     const out = [
         `# Guide Reads ${date}`,
         "",
         `Scanned ${files} transcript files in ${dirs} ${dirs === 1 ? "directory" : "directories"} of local Claude Code`,
-        `sessions (sub-agent transcripts included); the counted guide reads span ${span}. Each tool call counts once by its`,
+        `sessions (sub-agent transcripts included). ${span} Each tool call counts once by its`,
         "id, so a forked session's copied history is not counted twice. Method and contract: the header comment of",
         "`util/guideReads.mjs`. Undercount: reads by Codex and Luna workers are not in these transcripts, and `rg` or",
         "`grep` output from a guide, like any Bash read but a `sed -n` range, counts per guide but not per heading.",
@@ -358,12 +461,17 @@ export function formatReport(tally, { date, files, dirs }, current) {
         }),
         `| **all** | ${total.whole} | ${total.ranged} | ${total.bash} | ${total.sed} | ${total.docsRead} |`,
         "",
-        "Bash counts every command naming the guide's path, writes and `git` commands included; `sed -n` is the",
-        "part that prints a line range.",
+        "Bash counts guide paths in commands, including writes and `git` commands. Paths passed to `docs:find` and",
+        "guides read through `docs:read` are excluded. The `sed -n` subset prints line ranges.",
         "",
         `Whole-file share of guide Reads: ${pct(total.whole, total.whole + total.ranged)} (${total.whole} of ${
             total.whole + total.ranged
-        }); the Agent Read Protocol asks for section reads instead.`,
+        }). This is the share of Read calls without \`offset\` or \`limit\` among all guide Read calls. ` +
+            "See the Agent Read Protocol in `STRUCTURE.md` for when a whole read is fitting.",
+        "",
+        `\`docs:read --all\` calls: ${total.docsReadAll}.`,
+        "",
+        `\`docs:find\` calls: ${calls} total, ${wholeTree} whole-tree, ${scoped} scoped to a known guide, ${unresolvedScope} scoped to no known guide.`,
     ];
     if (tally.unresolvedGuide > 0) {
         out.push(
@@ -377,6 +485,8 @@ export function formatReport(tally, { date, files, dirs }, current) {
         out.push("", `### ${name}`, "");
         const notes = [];
         if (s.outline > 0) notes.push(`${s.outline} outline \`docs:read\` calls`);
+        if (s.docsReadAll > 0) notes.push(`${s.docsReadAll} \`docs:read --all\` calls`);
+        if (s.docsFind > 0) notes.push(`${s.docsFind} scoped \`docs:find\` calls`);
         if (s.unresolved > 0) notes.push(`${s.unresolved} \`docs:read\` queries matching no heading or several`);
         if (s.unmapped > 0) notes.push(`${s.unmapped} reads of a revision without the guide (unmapped)`);
         if (notes.length > 0) out.push(`${notes.join("; ")}.`, "");
@@ -467,8 +577,8 @@ export function devReader(root, ref = "refs/heads/dev") {
 }
 
 /**
- * Streams the transcripts and counts their guide reads: `{ tally, files }`. `textAt(timestamp, guide)` reads a guide
- * as it was (see `devReader`); `known(guide)` says whether a guide of that name exists now.
+ * Streams transcripts and counts guide reads and searches as `{ tally, files }`. A guide named by a guide command
+ * is known when `textAt(timestamp, guide)` finds it at the event's time or `known(guide)` finds it now.
  * @param {(guide: string) => boolean} [known]
  */
 export async function scanTranscripts(dirs, textAt, known = () => true) {
@@ -490,11 +600,9 @@ export async function scanTranscripts(dirs, textAt, known = () => true) {
                 if (block?.type !== "tool_use" || !block.id || seen.has(block.id)) continue;
                 seen.add(block.id);
                 for (const event of guideEvents(block)) {
-                    const reader = event.kind === "docsRead" && event.guide;
-                    const mappable = event.guide && (event.ranges || (reader && event.headings.length > 0));
-                    const text = mappable || reader ? textAt(record.timestamp, event.guide) : null;
-                    // A `docs:read` argument is a guide only when such a guide existed then or exists now.
-                    if (reader && text === null && !known(event.guide)) event.unknown = true;
+                    const viaCli = event.guide && (event.kind === "docsRead" || event.kind === "docsFind");
+                    const text = viaCli || event.ranges ? textAt(record.timestamp, event.guide) : null;
+                    if (viaCli && text === null && !known(event.guide)) event.unknown = true;
                     countEvent(tally, event, text, record.timestamp);
                 }
             }

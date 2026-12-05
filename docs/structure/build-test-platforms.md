@@ -59,6 +59,14 @@
   link check covers relative `.md` links and local heading anchors.
 - Guide tools and their source contracts:
   - `pnpm docs:read <guide> [heading...]` uses `util/docsRead.mjs` for heading selection and section output.
+    `<guide> --all` prints the whole guide, and the outline of a guide of at most `SMALL_GUIDE_BYTES` ends with that
+    hint. `<guide>:<heading>...` reads sections of several guides in argument order when the first argument has text on
+    both sides of `:` and names no guide; a token that selects no section warns on stderr and sets exit status 2 while
+    the others print. See `readCommand` and `multiSectionReport`.
+  - `pnpm docs:find [--guide <name>] [--] <term>...` uses `util/docsFind.mjs` to list the sections whose own text holds
+    every literal term, ignoring case, backticks, and line wrapping, ranked by hits. Each result shows a snippet and the
+    `pnpm docs:read` command that opens it, never a line number. `--guide` takes a guide or an area folder. It exits 1
+    when nothing matches and 2 on invalid arguments. See `findCommand` and `searchFiles`.
   - `pnpm docs:owner <path>...` uses `util/docsOwner.mjs` to resolve single and shared owners from
     `docs/structure/ownership.json`.
   - `pnpm docs:contracts <file-or-dir>...` uses `util/docsContracts.mjs` to show module headers, documented and
@@ -70,8 +78,9 @@
   - `pnpm docs:due [<guide>...]` uses `util/docsDue.mjs` to count commits on owned paths.
     `pnpm docs:due --verified <guide>...` records `HEAD` in `docs/structure/verified.json` after a verification pass.
   - `pnpm docs:reads [--out <file>] [<dir>...]` uses `util/guideReads.mjs` to measure local Claude Code transcript
-    reads. It resolves historical headings against dev snapshots using the current reader's matching rules. Save a
-    measurement under `docs/reports/measurements/toolchain/`.
+    reads, `docs:read --all` and multi-guide calls included, and `docs:find` calls by scope. It resolves historical
+    headings against dev snapshots using the current reader's matching rules. Save a measurement under
+    `docs/reports/measurements/toolchain/`.
 
 ### Config files
 
@@ -370,15 +379,19 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
   changed-file CLI. The stub can change an ignored input mid-run to check cache admission. To exercise real compiler
   output, run `pnpm check` twice and check that a type error in each of a `.svelte`, a `server/`, an `e2e/`, and a
   `util/` file is reported.
-- `util/{docsBudget,docsRead,docsOwner,docsContracts,docsLedger,docsDue,guideReads}.test.ts` (node) run the
+- `util/{docsBudget,docsFind,docsRead,docsOwner,docsContracts,docsLedger,docsDue,guideReads}.test.ts` (node) run the
   documentation scripts through exported functions over temporary fixtures; `docsDue` uses temporary git repositories to
   check ownership, commit counts, and verification records. `docsContracts.test.ts` also checks CLI output and exit
   status when malformed and valid scripts share a directory.
+- `docsFind.test.ts` and `docsRead.test.ts` check the output, stderr, and exit status of `findCommand` and
+  `readCommand`, which the CLIs only print: search matching and scope, a printed `docs:read` command opening its
+  section, `--all`, the small-guide hint, and multi-guide reads. `guideReads.test.ts` covers the counts for those forms.
 - See the [assets guide](assets.md#tests) for the focused command for `e2e/storedFileSrc.spec.ts` and the related
   browser probes.
 - Not tested: the worker's `/sw/check` response, the `fetch` handler's default `/sw/*` and `/tf` responses, default push
   title and body, and the userscript. Verify those manually.
-- Not tested: CLI exit codes and output streams for the other documentation scripts.
+- Not tested: CLI exit codes and output streams of the documentation scripts other than `docs:contracts`, `docs:find`,
+  and `docs:read`.
 - Not tested: the dev runner's process handling (process groups, the lock, the readiness wait); verify it manually when
   changing that code.
 - Not tested: `util/heap/snapshot.mjs` `loadSnapshot`/`parseSnapshot` and `dominators` in isolation; heap measurements
@@ -410,8 +423,8 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
   [browser observation](../reports/measurements/client/direct-assets-browser-control-2026-10-24.md).
 - `RISU_HEADLESS_HOST_CONSOLE=all` can carry app content despite redaction. See `consoleLocationText` and
   `redactCredentials` for URL handling and `redactStackFrame` for page error positions.
-- `pnpm docs:reads` filters unknown guide names for `docs:read` events. Other Bash events count recognized guide paths.
-  A read of the title counts under the title in `countEvent`.
+- `pnpm docs:reads` filters unknown guide names for `docs:read` and scoped `docs:find` events. Other Bash events count
+  recognized guide paths. A read of the title counts under the title in `countEvent`.
 - The compression step in `pnpm build` costs build time and image size. Quality 9 above 16 MiB exists because quality 11
   on the ONNX Runtime `.wasm` took too long
   ([numbers](../reports/measurements/toolchain/build-compression-2026-10-29.md)).
