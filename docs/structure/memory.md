@@ -160,9 +160,8 @@ write-skipped and retry outcomes. Decision: HypaV3 Background Memory D15 and D16
 `server/src/prompt/memory/memoryTasks.ts` `createMemoryTasks` runs detached on `memoryTaskHost.ts`. After the send's
 final writes and before `done`, `handOffMemory` submits fresh input for due work or a pending manual start. The task
 persists through the [chat store](chat-store.md#server-memory-writes) and warms saved vectors. See
-[task routes](server-generation.md#transform-translation-and-memory-routes) and the
-[live-update feed](live-update-feed.md). The other task kind is the
-[Structured Memory writer](structured-memory/writer.md#the-writer-task), which also runs
+[task routes](server-generation.md#translation-and-memory-routes) and the [live-update feed](live-update-feed.md). The
+other task kind is the [Structured Memory writer](structured-memory/writer.md#the-writer-task), which also runs
 [chat rebuilds](structured-memory/rebuild.md#a-run).
 
 A manual Start on an archived group's chat returns 409 `groupArchived`. The tab restores the previous fence and shows

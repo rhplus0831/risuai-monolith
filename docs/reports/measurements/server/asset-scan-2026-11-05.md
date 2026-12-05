@@ -4,7 +4,7 @@ Observed 2026-11-05 on `plan-asset-lifecycle-1` (base `9bf28c429` plus the asset
 24-core host, the save directory on tmpfs. The machine was busy with other sessions' test runs (load average 15 to 19
 during the runs below), so each figure is the spread over four attempts on the final code, not one number. What the
 mark reads is `server/src/data/assetLifecycle.ts`'s header; the guide entry is
-[self-host server, Asset mark](../../../structure/self-host-server.md#asset-mark).
+[assets, Asset mark](../../../structure/assets.md#asset-mark).
 
 ## Seed
 

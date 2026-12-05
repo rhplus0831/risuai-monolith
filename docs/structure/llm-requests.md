@@ -2,10 +2,11 @@
 
 ## Scope
 
-- Resolve a catalogue or discovery model, a preset slot, a named profile, or the credential that model sends. Add or
-  change a write-only credential leaf or an auxiliary `/proxy2` operation. See
-  [catalogue and model resolution](#catalogue-and-model-resolution), [model preset slots](#model-preset-slots), and
-  [credentials](#credentials). The model selectors and API Keys tab are in [settings pages](#settings-pages).
+- Resolve a catalogue or discovery model, a preset slot, or a named profile. See
+  [catalogue and model resolution](#catalogue-and-model-resolution) and [model preset slots](#model-preset-slots). The
+  model selectors are in [settings pages](#settings-pages).
+- The credential a model sends, named API keys, write-only credential leaves, the auxiliary `/proxy2` operations, the
+  API Keys tab and the secret projection of request output belong to [LLM credentials](llm-credentials.md).
 - Change a provider request, wire format, streaming, retries, tool-call loop, or model parameter. For mode-specific
   prompt insertion follow [request interception](#request-interception), for the banned-script and minimum-length checks
   of an answer [response checks](#response-checks). For tab plugin callbacks see
@@ -39,40 +40,17 @@ and what to look up.
   (with a `profileId`, as the profile editor's `ModelList.svelte` passes on open, it discovers that profile's provider
   with the profile's credential), `getModelInfo`, `getModelInfoForMode`, `getModelList`. The server's lookup is
   `server/src/llm/request.ts` `requestModelLookup`.
+- `src/ts/model/openrouter.ts`, `src/ts/model/nanogpt.ts`, `src/ts/model/ollama.ts`: provider model discovery and
+  account fetches for the profile editor; their credentials are in [LLM credentials](llm-credentials.md#credentials).
 
 ### Model preset slots
 
 A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlots`); a credential slot, under
-`Credentials`, is the kind of key a model accepts.
+[credentials](llm-credentials.md#credentials), is the kind of key a model accepts.
 
 - `shared/llm/modelSlots.ts`: the slot routing both runtimes call: `resolveSlotProfile` (the answer kinds, the refusal
   reasons, the routing order) and `definitionNeedsProfile` (the definitions a bare slot cannot run). The tab calls it
   through `src/ts/storage/settingsViews.svelte.ts` `resolveModelSlot` ([persistence](persistence.md) owns that file).
-
-### Credentials
-
-- `shared/llm/credentialSlots.ts` `credentialSlotOf`: the named-key type a model accepts, and the provider and model
-  exceptions (`CREDENTIAL_TYPES` in `shared/database.ts`).
-- `CHARACTER_TTS_CREDENTIAL_TYPES` in `shared/llm/credentialSlots.ts` admits OpenAI/custom keys for character speech.
-  `credentialsUsing` includes every character binding, even with speech disabled, in the key deletion confirmation.
-  Values stay in `llmSecrets.credentials.<id>.key`; only the server's `openai-tts-character` row reads them.
-- `shared/llm/credentialBinding.ts` `resolveCredentialBinding`: the one binding decision the tab and the server share,
-  with its refusal reasons in order.
-- `src/ts/model/credentials.ts`: the tab's readers: `credentialFor`, `credentialsAccepted` (the select options),
-  `credentialsUsing` (the delete confirmation), and `credentialStatusFor` (the discovery key gate `keySet` and the
-  refresh identity `keyVersion`).
-- `src/ts/model/openrouter.ts`, `src/ts/model/nanogpt.ts`, `src/ts/model/ollama.ts`: discovery and account fetches with
-  the edited profile through [auxiliary credentials](network-jobs.md#auxiliary-credentials). See the module headers for
-  the keyless NanoGPT and local Ollama paths.
-- `server/src/llm/credentials.ts` `resolveCredential`, `defaultCredentialKey`: the server's resolver over the plaintext
-  keys; refusal messages are `server/src/llm/messages.ts` `errors.credential*`.
-- `shared/llmSecrets.ts` `WRITE_ONLY_KINDS`: the credential leaves, route and merge rules of the write-only `llmSecrets`
-  and auxiliary `secrets` records, with the path codec, `writeSecret`, `maskSecrets` and `secretValues`.
-- `server/src/llm/auxOps.ts` `AUX_OPS`, `planAuxOp`: the `/proxy2` auxiliary operations and their plan; the `planAuxOp`
-  comment owns the profile and character rules. `server/src/app.ts` `auxCredential` (over `resolveCredential`) and
-  `auxRecords` supply its stored inputs.
-- `shared/auxTargets.ts`: the endpoint resolvers of the stored-target rows, shared by the server rows and the tab
-  callers ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
 
 ### Tab request layer
 
@@ -104,16 +82,14 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
 - `server/src/llm/openAI/shared.ts`: `getOpenAIRequestKey` and `getLocalNetworkRequestOptions`.
 - `server/src/llm/shared.ts` `applyParameters`, `applyAdditionalParameters`: server parameter application and the
   trusted custom-parameter syntax, mirrored in `src/ts/process/request/shared.ts`.
-- `server/src/llm/redact.ts`: `collectSecrets`, `createRedactor`, and re-exported `REDACTED`/`redactHeaderText` from
-  `shared/logRedaction.ts`. The secret projection shares credential-header, query-value and URL userinfo masking with
-  the [tab log](network-jobs.md#state).
 - `server/src/llm/jsonSchema.ts`: `convertInterfaceToSchema` names empty and invalid JSON schemas in its failures.
   `server/src/llm/messages.ts` supplies those messages and Gemini's buffered empty or non-JSON body failures.
 - `server/src/llm/sseLines.ts` `SseLines`, and the stream parsers in `server/src/llm/openAI/requests.ts`,
   `server/src/llm/google.ts`, and `server/src/llm/anthropic.ts` (comments on each parser), under the snapshot contract
   in `Flows`.
 - `server/src/llm/settings.ts` `loadRequestDb`, `RequestTargetGoneError`, `tokenScopeFor`: the request database.
-  `loadAuxiliarySecrets` and `loadStoredSecrets` read redaction inputs that stay out of it.
+  `loadAuxiliarySecrets` and `loadStoredSecrets` read redaction inputs that stay out of it
+  ([redaction](llm-credentials.md#redaction)).
 - `server/src/llm/toolSchemas.ts` `serializeToolSchemas`: a job send's MCP descriptors in its resolved adapter's tools
   form, counted for assembly's recheck. `jobTools` and tab request admission deduplicate identical descriptors once;
   estimation and adapters consume that list. Conflicting declarations remain, with first-match call routing.
@@ -129,12 +105,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   hold no key.
 - `src/lib/Setting/Pages/ModelProfilesSettings.svelte` (`MODEL_PROFILES_SETTINGS_MENU`, Connections): profile selection
   and deletion. `src/lib/Setting/Pages/Model/ModelProfileEditor.svelte` edits the selected profile by id.
-- `src/lib/Setting/Pages/ApiKeysSettings.svelte` (`API_KEYS_SETTINGS_MENU`): named keys and bindings. It hosts
-  `src/lib/Setting/Pages/Model/ProviderDefaultKeys.svelte`, the editor for default keys shared with media and TTS. See
-  its header for when those rows appear.
 - `src/lib/Setting/Pages/ModelSettings.svelte` and `Model/ModelProfileEditor.svelte`: Response Streaming and Half
   Streaming controls for the shared provider settings.
-- `src/lib/UI/GUI/CredentialSelect.svelte`: the per-profile key select.
 - `src/lib/UI/ModelList.svelte`, `src/lib/UI/ModelGrid.svelte`, `src/lib/UI/OpenrouterProviderList.svelte`,
   `src/lib/UI/NanoGPTProviderPicker.svelte`: pickers that write only their bindable `value`; slot writes are
   `src/lib/Setting/Pages/Model/ProfileSlotSelect.svelte`'s (see `Coupling`).
@@ -235,11 +207,6 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
     `localNetworkTimeoutSec`; at root, the main profile's values.
   - Custom model definitions live in `customModels`. Additional parameters live in `providers.additionalParams` or the
     custom model's `params`. See `getAdditionalParameters` for which source an adapter reads.
-  - Keys per provider: the flat defaults (`llmSecrets` flat fields, `OaiCompAPIKeys`); a custom model and the reverse
-    proxy have none. Auxiliary service keys live in the `secrets` record. `WRITE_ONLY_KINDS` lists both records'
-    credential leaves; their other fields are readable.
-  - Named API keys: `credentials` (records), `llmSecrets.credentials.<id>.key` (values), and the profiles'
-    `credentialId`.
   - Provider settings include the `dynamicModelRegistry` toggle. `registerModelDynamic` adds discovered descriptors to
     the tab's in-memory `LLMModels` list.
   - Prompt insertion and response thresholds are global `providers` fields edited on the
@@ -254,12 +221,6 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   ([Global API](global-api.md) owns `appendFetchLog` and discovery's `globalFetch`), `stringlize.ts`,
   `templates/chatTemplate.ts`, `tokenizer.ts`, `mcp.ts` ([MCP](mcp.md)), `pluginHooks.ts` `pluginHooks`,
   `src/ts/plugins/apiV3/providerMeta.ts` `customV3ProviderMetaStore`, and inlays.
-- `WRITE_ONLY_KINDS` drives the credential routes ([server resources](server-resources.md#credential-routes)), the
-  masked resource kinds (`server/src/data/kinds.ts`), the tab's masked state ([persistence](persistence.md#resources)),
-  the archive scrub ([server backups](server-backups.md#archive-export-and-import)) and `collectSecrets`. A leaf added
-  there is masked, write-only and redacted on all of these paths.
-- A `shared/auxTargets.ts` resolver change moves the tab caller's URL and the server's admitted endpoint together; they
-  must stay equal or the row refuses ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
 - See [plugin hooks](plugin-sandbox.md#where-plugin-hooks-apply) for which request paths run them and
   [server generation](server-generation.md#generation-channels) for a job's requests and its owner callbacks.
 - `Model/ProfileSlotSelect.svelte` writes the slots through the store actions (`setMainModelSlot`, `setSubModelSlot`,
@@ -292,15 +253,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - A provider change belongs in the server adapters; they read request settings from `arg.ctx` and their arguments
   (`server/src/llm/request.ts`).
 - Keep slot and named-key refusals identical across runtimes. See `resolveSlotProfile` and `resolveCredentialBinding`
-  for their fail-closed decisions.
+  ([credentials](llm-credentials.md#credentials)) for their fail-closed decisions.
 - Adapters use the resolved key. `getOpenAIRequestKey` owns the OpenAI key precedence and never crosses provider
   defaults.
-- `redact.ts` owns the secret projection of logs, errors, notices, callbacks, and tool records; model answer text
-  remains unredacted. A new credential field joins `WRITE_ONLY_KINDS`, which `collectSecrets` reads.
-- Auxiliary `secrets` values never enter a request's `db`. The redactors built over a request's `db` add them
-  separately: `loadAuxiliarySecrets` in `createLlmRequests`, `secretValues(scope.db, "secrets")` in the job's tool,
-  memory and translation services. The `/proxy2` and embedding redactors hold only the credentials their own requests
-  use.
 - For fire-and-forget adapter work, follow the rejection handling in the `server/src/llm/transport.ts` header.
 - Tool-call and overload retries stay bounded and abortable; the adapter and `outer.ts` comments own the retry limits. A
   job's own request reports each re-send right before it (`reportRetry` on `OuterRequestDeps` and `RequestContext`,
@@ -353,11 +308,7 @@ The `writeModelRoot` comment owns the no-op, refusal and partial-application rul
 - Add a provider that reuses an existing wire format: add a provider name, the model records, and the endpoint/key
   selection, then route through the existing handler. For named keys, give it a `credentialSlotOf` row (a
   `CREDENTIAL_TYPES` entry if it needs its own type, with `language.sharedApiKeys.types`/`defaults` strings), make its
-  adapter prefer `arg.key`, and cover it in `credentialSlots.test.ts`.
-- Add a credential leaf: list it in `shared/llmSecrets.ts` (`FLAT_SECRET_FIELDS` and the other lists, or their `AUX_`
-  forms for the `secrets` record), in the record's `SECTION_FIELDS` (`shared/sections.ts`) and in its normalizer
-  ([persistence](persistence.md#resources)). A keyed auxiliary call also needs an `AUX_OPS` row and an `auxFetch` caller
-  ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
+  adapter prefer `arg.key`, and cover it in `credentialSlots.test.ts` ([credentials](llm-credentials.md#credentials)).
 - Add a provider parameter:
   1. Add to `LLMParameter` (`shared/llm.ts`) and a model's `parameters` or a `shared/llm/types.ts` preset.
   2. Add its `Database`/`botPreset` fields (`shared/database.ts`) and `PRESET_DEFAULTS` (`shared/presets.ts`).
@@ -378,11 +329,10 @@ The `writeModelRoot` comment owns the no-op, refusal and partial-application rul
 
 ## Tests
 
-- Focused:
-  `pnpm --silent test:agent shared/llm shared/tests/auxTargets.test.ts src/ts/model src/ts/process/request src/lib/UI/NanoGPTDashboard.test.ts`
+- Focused: `pnpm --silent test:agent shared/llm src/ts/model src/ts/process/request src/lib/UI/NanoGPTDashboard.test.ts`
   for the tab and shared code;
-  `pnpm --silent test:agent server/src/tests/{llm*,toolSchemas,sseLines,auxOps,auxiliarySecrets,providerFetch,providerModels}.test.ts`
-  for the server.
+  `pnpm --silent test:agent server/src/tests/{llm*,toolSchemas,sseLines,providerFetch,providerModels}.test.ts` for the
+  server.
 - Interception coverage crosses `shared/llm/tests/interception.test.ts`, `requestPresetScope.test.ts`,
   `llmRequests*.test.ts`, and `server/src/tests/promptRunner*.test.ts`.
 - Response-check coverage crosses `shared/llm/tests/responseChecks.test.ts`, `llmCharsetRetries.test.ts`,
@@ -390,10 +340,7 @@ The `writeModelRoot` comment owns the no-op, refusal and partial-application rul
   `src/ts/network/generationJobs.test.ts`.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/llmCharsetRetries.test.ts`
   ([test-harness](test-harness.md) `Slow-test table`).
-- Write-only kinds: `server/src/tests/llmSecrets.test.ts`, `auxiliarySecrets.test.ts` (its leaf inventory is independent
-  of `WRITE_ONLY_KINDS`), `shared/tests/auxTargets.test.ts`, and `auxOps.test.ts` for `planAuxOp`.
-- `e2e`: `e2e/apiKeys.spec.ts` (key editing and profile binding through the real server); `e2e/chatBinding.spec.ts` (two
-  bound chats reach a mock provider with their own model and `max_tokens`).
+- `e2e`: `e2e/chatBinding.spec.ts` (two bound chats reach a mock provider with their own model and `max_tokens`).
 - Adapter oracle: `server/src/tests/llmProviderAdapters*.test.ts`, `llmOpenAiAdapters.test.ts` and
   `llmGoogleTools.test.ts` record upstream calls over `llmProviderAdaptersHarness.ts`. The core file freezes time and
   ids, and its reference values come from recorded browser output. Fake timers drive the tool-call retry waits.
@@ -407,23 +354,13 @@ The `writeModelRoot` comment owns the no-op, refusal and partial-application rul
   test routing into requests rather than providers.
 - `server/src/tests/llmCharsetRetries.test.ts` drives `requestChatDataOuter` with finite attempt scripts. Its `slow`
   cases run a single-character Echo send in a child process with a kill deadline.
-- Browser checks outside the gate: `util/playwright/checkCredentialTraffic.mjs` (coverage and exclusions in the file)
-  and `checkLlmTransport.mjs`.
+- Browser check outside the gate: `util/playwright/checkLlmTransport.mjs`. Credential traffic:
+  [LLM credentials](llm-credentials.md#tests).
 - For transport routing coverage and gaps see [network jobs](network-jobs.md#tests).
 
 ## Known Hazards
 
 ### Limitations
-
-- The `/proxy2` media, memory, and count rows (`AUX_OPS` rows without a `slot`) use their stored default keys, or the
-  character's bound key for `openai-tts-character`, and accept no profile; discovery and NanoGPT account rows accept a
-  matching profile. See `server/src/llm/auxOps.ts` `planAuxOp`. Decision: owner, 2026-11-10 (known-issues review): the
-  profile editor's model list was the case that mattered.
-- A stored-target `/proxy2` row (`novelai-image`, `openai-compat-image`, `custom-embeddings`, `deeplx-translate`,
-  `openai-tts-character`) sends the stored key to the endpoint resolved from the stored URL, from the server's network:
-  `localhost` there is the server host, and an address only the browser's machine reaches fails with the provider error.
-  A stored `http:` URL is trusted as the owner's configuration, as a custom model URL with a named credential is; URL
-  userinfo is refused. Decision: Auxiliary Secrets Write-Only plan D3 and D5, 2026-12-02.
 
 - An overload error event inside an Anthropic stream becomes redacted `Error:<message>` answer text (an OpenAI Responses
   error event becomes the answer too; an OpenAI Chat `error` event fails the stream). There is no in-stream retry;

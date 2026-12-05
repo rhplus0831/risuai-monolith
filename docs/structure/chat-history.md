@@ -245,12 +245,11 @@
 
 ## Coupling
 
-- [Asset mark](self-host-server.md#asset-mark): `createAssetLifecycle` takes the store as `history`. Everything a
-  capture holds that can name an asset (page texts, the manifest's dependencies included, previews, field names) is a
-  live root; a new place a capture keeps text joins `readReferenceChunk`'s sources. An unavailable store leaves every
-  scan incomplete, so no sweep runs, and `writeCount()` is the sweep's second freshness baseline. A batch whose deletion
-  turn finds a worker capture in flight skips its keys and inlays (`chat history capture pending`); they stay
-  candidates.
+- [Asset mark](assets.md#asset-mark): `createAssetLifecycle` takes the store as `history`. Everything a capture holds
+  that can name an asset (page texts, the manifest's dependencies included, previews, field names) is a live root; a new
+  place a capture keeps text joins `readReferenceChunk`'s sources. An unavailable store leaves every scan incomplete, so
+  no sweep runs, and `writeCount()` is the sweep's second freshness baseline. A batch whose deletion turn finds a worker
+  capture in flight skips its keys and inlays (`chat history capture pending`); they stay candidates.
 - [Server resources](server-resources.md#checkpoint-tables): a change to the page-cutting rule in `contentPages.ts`
   changes checkpoint pages too; the checkpoint tests guard their stored format.
 - [Structured memory](structured-memory/records.md): a new record kind, or a renamed table, reaches the capture reader

@@ -164,7 +164,7 @@ chat changes. A new review replaces proposals for the ids it sent.
 - Follow [record edits](records.md#the-edit-route) for revision and fence rules, and
   [rebuild retention](rebuild.md#what-a-rebuild-keeps) for which answers survive replacing records.
 - Follow [server generation](../server-generation.md#prompt-job-execution) for command admission and dispatch, and
-  [context meter](../ui-theming.md#context-meter) for the neighboring composer control.
+  [context meter](../chat-screen.md#context-meter) for the neighboring composer control.
 
 ## Invariants
 

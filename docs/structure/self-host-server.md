@@ -2,8 +2,8 @@
 
 ## Scope
 
-The Hono/Node process, HTTP middleware, static client, authentication, asset storage and cleanup, thumbnails, proxy, Web
-Push, remote-command relay, TLS, Docker and launch scripts.
+The Hono/Node process, HTTP middleware, static client, authentication, storage routes, proxy, Web Push, remote-command
+relay, TLS, Docker and launch scripts.
 
 - For record routes, use [server resources](server-resources.md#files). For backup and file-import routes, use
   [server backups](server-backups.md#files). For generation jobs, their socket and completion holds, use
@@ -11,8 +11,9 @@ Push, remote-command relay, TLS, Docker and launch scripts.
   [LLM requests](llm-requests.md#server-request-layer), and history, diagnostic reports and shares to
   [diagnostics](diagnostics.md).
 - The [live-update feed](live-update-feed.md#presence) owns socket presence and addressed notices.
-  [Network jobs](network-jobs.md#remote-send) owns the sending and host tabs. For the browser side of asset transport,
-  use [assets](assets.md).
+  [Network jobs](network-jobs.md#remote-send) owns the sending and host tabs.
+- [Assets](assets.md#scope) owns asset transport on both sides: the asset route, content-name verification, thumbnails,
+  and the asset mark and sweep.
 
 ## Files
 
@@ -61,12 +62,7 @@ strictly checks the server and `shared/`.
 - `server/src/http/compressedJson.ts` `compressedJson`, `COMPRESS_MIN_BYTES`: zstd or gzip for large JSON answers. Route
   modules opt in per answer; streams, sockets and proxies never use it. `server/src/http/staticCache.ts` the client and
   `dist/` caching: `createStaticCache`, `serveCachedIndex`, `STATIC_COMPRESSIBLE_EXTENSIONS`.
-- `server/src/http/assetVerification.ts` content-name verification: `assetVerification`, `contentNameHash`,
-  `verifyFiles`, `holdsVerifiedAsset`. `server/src/http/assetThumbnails.ts` the thumbnail service and cache:
-  `createThumbnailService`, `ThumbnailRequest`, `ENTRY_NAME`. It re-exports `THUMBNAIL_VERSION` from
-  `shared/assetThumbnails.ts`.
-- `server/src/data/assetLifecycle.ts` the [asset mark](#asset-mark) and sweep: `recognize`, `sweep`.
-  `server/src/http/diskSpace.ts` `freeBytes`.
+- `server/src/http/diskSpace.ts` `freeBytes`.
 - `server/src/data/sqliteMaintenance.ts` the [storage maintenance](#storage-maintenance) helpers for SQLite stores:
   `initializeAutoVacuum`, `incrementalVacuum`, `checkpointWal`, `storageMetrics`.
 - [Diagnostics](diagnostics.md#files) owns request history, the journal, reports, and support shares.
@@ -87,8 +83,9 @@ precede the API routes:
      [request history and diagnostics](#request-history-and-diagnostics-routes), [chat history](#chat-history-routes),
      [auth](#auth-routes), and [storage](#storage-routes).
    - [Server resources](server-resources.md#files), [server backups](server-backups.md#files),
-     [server generation](server-generation.md#files), [live-update feed](live-update-feed.md#files), and
-     [structured memory](structured-memory/README.md#files).
+     [server generation](server-generation.md#files),
+     [display transforms](cbs-rendering/transforms.md#transform-routes), [live-update feed](live-update-feed.md#files),
+     and [structured memory](structured-memory/README.md#files).
    - [Server resources](server-resources.md#character-trash-store-side) also owns `server/src/routes/characterTrash.ts`
      (`CHARACTER_TRASH_PATH`) and its purge. [OOC session](ooc-session.md#answer-route-flow) owns
      `server/src/routes/ooc.ts` (`OOC_ANSWER_PATH`). Both are resource routes for [shutdown admission](#boot).
@@ -166,12 +163,9 @@ module header owns authentication, limiter selection, and body caps.
 admission, wire keys, body caps, and response policy.
 
 - `GET /api/{read,list}`, `POST /api/write`, and `GET /api/remove` (no client calls it).
-- `GET`/`HEAD /api/asset/*`: `assetHeaders`, `serveAssetFile`, `shared/assetMime.ts` (`assetMimeType`,
-  `isActiveAssetExtension`), `assetVerification`. See `registerStorageRoutes` for the thumbnail variant's validators,
-  caching, and redirects (`x-risu-thumbnail`).
 - `POST /api/assets/{write,read,missing}` (`shared/assetBatch.ts` framing; `ASSET_MISSING_PATH`).
-- `GET /api/assets/{report,status,preview/*}`, `POST /api/assets/{scan,sweep}`: `server/src/routes/assetLifecycle.ts`,
-  `registerAssetLifecycleRoutes`, `shared/assetLifecycle.ts`.
+- `/api/asset/*` and the cleanup routes `/api/assets/{report,status,preview/*,scan,sweep}`: see
+  [server assets](assets.md#server-assets).
 - `POST /api/storage/health/{scan,repair}`: `server/src/routes/dataHealth.ts`, `server/src/data/dataHealth.ts`
   (`createDataHealth`, `createDataHealthAdapter`), `shared/dataHealth.ts` (paths, repair actions, report types). They
   use the storage limiter and JWT but are admitted as resource routes. See [Data health](#data-health).
@@ -182,7 +176,7 @@ admission, wire keys, body caps, and response policy.
 
 - `startServer` in `server/src/main.ts` owns listener setup, then upgrade attachment and background task startup.
   Opening the store runs [normalization](server-resources.md#store-open-and-normalization). The context starts the
-  [asset mark](#asset-mark), [storage maintenance](#storage-maintenance), the
+  [asset mark](assets.md#asset-mark), [storage maintenance](#storage-maintenance), the
   [chat trash purge](server-resources.md#chat-trash-retention), the
   [character trash purge](server-resources.md#character-trash-store-side), and the
   [chat history pass](chat-history.md#flows) after listener setup.
@@ -199,35 +193,14 @@ admission, wire keys, body caps, and response policy.
 - The browser reads the `serveCachedIndex` flags during [client boot](app-shell.md#boot). A disclosure change needs a
   restart and a page reload. See `serveCachedIndex` for why its ETag includes the flag.
 
-### Asset mark
-
-- `createAssetLifecycle` starts scanning an hour after `startBackgroundTasks`, then daily. Each tick first removes
-  unreferenced checkpoint pages (`store.checkpoints.sweep`). `POST /api/assets/scan` can start a scan on demand. The
-  retention roots and complete-scan rules are in `server/src/data/assetLifecycle.ts`. Boot reads `RISU_ASSET_GRACE_DAYS`
-  and `RISU_AGENT_DEV_ASSET_CLOCK_OFFSET_MS`.
-- After a complete scan, a scheduled tick passes the candidates and orphan inlays past grace to `sweep`, so automatic
-  deletion makes the same deletion-time checks as `POST /api/assets/sweep`. Its grace is the scan grace
-  (`RISU_ASSET_GRACE_DAYS`, default seven days); the `autoSweep` and `autoReclaimGraceMs` options are test injections.
-- The mark reads live and [snapshot](server-backups.md#snapshots-and-archives) chat rows, including trash, and links
-  snapshots with `snapshots.stageCopy`. Both the mark and `sweep` consult `createExportHolds` from
-  `server/src/routes/backupsUpstreamExport.ts`. A pending export key set can make a mark incomplete or stall a batch
-  until its wait budget expires.
-- The mark also reads the [chat history](chat-history.md) through `readReferenceChunk`; see the module header for its
-  roots and for what makes a run incomplete.
-- The mark, snapshot indexing and the sweep's synchronous re-mark share one recognizer (`walkJson`), whose nested JSON
-  decoding comes from `decodeNestedAssetJson` in `server/src/data/upstream/assetReferences.ts`. Bump
-  `SNAPSHOT_RECOGNIZER_VERSION` whenever recognition widens, so the lifecycle clears the stored snapshot indexes at open
-  and re-indexes the retained snapshots.
-- `POST /api/assets/sweep` deletes eligible past-grace candidates. See `sweep` for the lock order and the checks in the
-  synchronous deletion turn.
-
 ### Storage maintenance
 
 - `maintainStorage` in `server/src/app.ts` runs every fifteen minutes inside `snapshots.exclusive`. It skips a run
   during a restore, during shutdown, or while the previous run is pending, and `dispose` waits for a running pass.
 - See `maintainStorage` for the order of its steps. They reach the resource store and request history (vacuum, WAL
-  checkpoint, pruning, `reconcilePendingPluginStorageDeletions`), the [thumbnail cache](#thumbnail-cache) sweep,
-  `evictModelCache` in `server/src/prompt/transformers.ts`, and `retryStagingCleanup` in `server/src/http/spool.ts`.
+  checkpoint, pruning, `reconcilePendingPluginStorageDeletions`), the [thumbnail cache](assets.md#thumbnail-cache)
+  sweep, `evictModelCache` in `server/src/prompt/transformers.ts`, and `retryStagingCleanup` in
+  `server/src/http/spool.ts`.
 - `cleanupStaging` keeps a failed staging removal in a process-wide queue. Maintenance and the next `makeStaging` retry
   it; with 1,024 queued paths `makeStaging` throws, so staged imports, exports and restores fail until removals succeed.
 
@@ -287,13 +260,13 @@ for its independent directory override. `assets/` is the only storage namespace.
 - `server/`: the [auth and push files](#auth-and-push-files).
 - `assets/`: the [user files](#user-files).
 - `.tmp/`: staged writes and the per-operation export/import/restore staging folders, emptied at startup.
-- `cache/thumbnails/`: the [thumbnail cache](#thumbnail-cache).
+- `cache/thumbnails/`: the [thumbnail cache](assets.md#thumbnail-cache).
 - `data/resources.sqlite`: [the resource store](server-resources.md#store-tables).
 - `backups/`: [resource snapshots](server-backups.md#state).
 - `data/generation-jobs.sqlite`: [the job receipts](server-generation.md#job-receipts).
 - `data/` also holds [request history](diagnostics.md#state), the [vector cache](memory.md#embedding-processors), the
   [token count cache](tokenizers.md#state), and the [chat history](chat-history.md#state) (`data/chat-history.sqlite`).
-  `data/asset-lifecycle.sqlite` is the ledger for the [asset mark](#asset-mark).
+  `data/asset-lifecycle.sqlite` is the ledger for the [asset mark](assets.md#asset-mark).
 - `models/transformers/`: the server's local model files, used by `createTransformers` in
   `server/src/prompt/transformers.ts`. Their LRU budget is 2 GiB (`RISU_TRANSFORMERS_MAX_CACHE_BYTES`); loaded and
   in-flight models are never evicted.
@@ -312,16 +285,8 @@ for its independent directory override. `assets/` is the only storage namespace.
 ### User files
 
 `server/src/routes/storage.ts` `STORAGE_NAMESPACES`, `encodeFileName` and `decodeFileName` define the on-disk mapping in
-`save/assets/`. Asset listing, backup asset selection and [sweep](#asset-mark) use this mapping. The flat asset layout
-has no reader or migration.
-
-### Thumbnail cache
-
-Derived WebP entries and deterministic original-image decisions survive restart under `cache/thumbnails/`, outside asset
-listing, exports, snapshots and restore. See `server/src/http/assetThumbnails.ts` `createThumbnailService` for cache
-identity and source-handle ownership, and `removeKey` and `sweep` for cleanup. The default LRU limits are 256 MiB and
-4,000 entries, including original-image markers; `maxBytes` and `maxEntries` override them. Mutable storage writes
-invalidate that key's entries, and [storage maintenance](#storage-maintenance) repeats the sweep after startup.
+`save/assets/`. Asset listing, backup asset selection and [sweep](assets.md#asset-mark) use this mapping. The flat asset
+layout has no reader or migration.
 
 ### Process memory
 
@@ -339,8 +304,6 @@ invalidate that key's entries, and [storage maintenance](#storage-maintenance) r
 - The browser signs requests in `src/ts/storage/serverAuth.ts`, reads and writes through the [asset client](assets.md),
   and reaches the [Realm hub](backup-sync-hub.md#realm-access) through `hubURL`. Proxy requests originate in
   [network jobs](network-jobs.md).
-- Browsers and the service worker follow the asset route's thumbnail redirects to the original. The page uses the same
-  URL-loading path for either result.
 - [Resource maintenance](server-backups.md#maintenance) also closes storage mutations. Imports and restores share the
   [content-name verification rule](server-backups.md#backup-and-import-internals) with asset storage.
 
@@ -348,12 +311,6 @@ invalidate that key's entries, and [storage maintenance](#storage-maintenance) r
 
 - Resolve user storage through `decodeKeyHeader` and `resolveStorageKey`. Their hex and filename contracts keep the wire
   key reversible and file names distinct on case-insensitive filesystems.
-- A content-addressed asset name is trusted for immutable caching only after its bytes are verified. Asset responses
-  open and stat one file handle; thumbnail generation uses that same handle. Keep `/api/asset/*` authenticated and
-  preserve its security headers, range, conditional-request, and thumbnail behavior.
-- Asset publication and reuse follow the `claimAssetKey` contract in `server/src/routes/storage.ts`, including its
-  restore/import exception. See the storage module header for verification and lease renewal on `/api/assets/missing`,
-  and `claimInlayId` in `server/src/http/assetLeases.ts` for the inlay handout rule.
 - Keep `save/.tmp/` and asset targets on the same filesystem for atomic rename. See `server/src/data/durableWrite.ts`
   for publication and directory sync ordering.
 - Auth, push and diagnostics share one `createOrderedWriter` per context. Keep each state change and its durable write
@@ -383,11 +340,6 @@ invalidate that key's entries, and [storage maintenance](#storage-maintenance) r
   - Client: `src/ts/storage/serverAuth.ts` (`createAuth`, `checkAuth`, `digestPassword`).
   - Server: `routes/auth.ts` (`verifyJwt`, the `/api/login` route).
   - Verify first run, restart, token expiry, and unknown keys.
-- Change thumbnail sizes together in `server/src/routes/storage.ts`, `ThumbnailRequest.size` and `ENTRY_NAME` in
-  `server/src/http/assetThumbnails.ts`, and `getThumbSrc` in `src/ts/globalApi.svelte.ts`. The cleanup preview calls
-  `thumbnails.get` with its own size in `server/src/routes/assetLifecycle.ts`. See `THUMBNAIL_VERSION` in
-  `shared/assetThumbnails.ts` for when to bump it; the browser sends it as `v`, and the asset route answers another `v`
-  with `private, no-cache`.
 - Change proxy policy: server `server/src/routes/proxy.ts` `registerProxyRoutes`, client `fetchNative` in
   `src/ts/globalApi.svelte.ts`. For local-network classification, edit `shared/localNetwork.ts`, which
   `src/ts/network/localNetwork.ts` re-exports.
@@ -405,18 +357,14 @@ for runner and timing rules.
   `testRestoreRunner` stages a restore in process, so a gate test starts no worker.
 - Remote relay and presence: `pnpm --silent test:agent server/src/tests/{remoteCommands,events}.test.ts`.
   `remoteCommandOptions` injects the clock and caps through `createTestServer`.
-- `assetVerification.test.ts` uses injected hashers and latches to hold file reads while fake timers control the queue.
 - Boot, auth, limits, and in-process shutdown admission:
   `pnpm --silent test:agent server/src/tests/{app,listenConfig,logLevel,shutdownAdmission}.test.ts`.
 - Health probe, data health, and plugin uninstall:
   `pnpm --silent test:agent server/src/tests/{health,dataHealth,pluginUninstall}.test.ts`.
 - Process shutdown: `shutdown.test.ts` starts a real Node child and signals it. The whole file is
   [slow](test-harness.md#slow-test-table).
-- Storage and HTTP:
-  `pnpm --silent test:agent server/src/tests/{assets,assetRoute,assetPreview,assetVerification,assetThumbnails,proxy}.test.ts`.
-- Asset mark and sweep: `pnpm --silent test:agent server/src/tests/assetLifecycle.test.ts`. The batch record-cap case in
-  `assets.test.ts` and the timed recognizer case in `assetLifecycle.test.ts` belong to the
-  [slow tier](test-harness.md#slow-test-table).
+- Storage and HTTP: `pnpm --silent test:agent server/src/tests/{assets,proxy}.test.ts`. The asset route, preview,
+  verification and thumbnail tests are in [asset tests](assets.md#tests).
 - Storage reclamation: `pnpm --silent test:agent server/src/tests/storageGc.test.ts` covers automatic asset reclamation,
   SQLite vacuum, the model and thumbnail cache budgets, and the staging retry queue, beside other areas' cleanup.
   `serverPerfH1.test.ts` covers streamed `/api/write` uploads and the sweep's snapshot inventory cache.
@@ -442,32 +390,14 @@ for runner and timing rules.
 - `orderedWriter` frees a key and its slot only when the write settles, so four stalled keys hold every later auth,
   push, and diagnostics write. The tab's sign-in check gives up at its 20 s step bound, and an admitted registration can
   still land later. Decision: owner, 2026-11-24 (reproduction round): a stalled local file step is not bounded.
-- A fresh immutable copy has no `Vary` on auth, so same-origin requests can use the HTTP cache without reaching the
-  server, including a plugin's `nativeFetch`. The worker lets ineligible requests pass through unsigned (`public/sw.js`,
-  `ASSET_DESTINATIONS`). Reopen only with a new finding. Accepted exposure (owner decision, 2026-10-23).
-- Replacing bytes under an already cached immutable content name leaves the browser using the old bytes until eviction.
-  Decision: Direct Asset URLs closeout, archive.
-- Swept bytes stay in a browser's immutable cache until evicted; browser-only keys are no root. Decision: Asset
-  Lifecycle D11, archive.
-- In `server/src/data/assetLifecycle.ts`, a `sweep` batch calls `remark` when `store.writeCount()` or the chat history's
-  `writeCount()` moved since the scan, so an unrelated committed write or capture triggers it. By default the re-mark
-  reads only the changed store, filtered to the batch's names; it never advances the baseline, so each later batch
-  re-marks again. It runs synchronously on the serving thread, so every request waits until it finishes. Decision: Asset
-  Lifecycle D6 and D13, [archive](../archived-plan/README.md).
 - `/api/set_password` and `/api/crypto` are unauthenticated by design and rate limited. A server has one password and
   registered browser keys, not separate users. Decision: Static Audit Fixes Q6 and Server-Owned Data non-goals, archive.
-- An asset path lock is held through its write's file steps, and a thumbnail slot (two by default) through its native
-  encode, with no caller signal: a second write to the same path or a request for the same thumbnail waits as long as
-  the first, and two encodes that never finish hold every thumbnail. Other paths proceed. Decision: owner, 2026-11-24
-  (reproduction round): a stalled file step or encode is not bounded.
 - JWT validation checks the registered key, ES256, the signature, and `exp`, not issuer, audience, `typ`, or `iat`: the
   browser signs its own tokens and the server issues none. Decision: owner, 2026-11-10 (known-issues review).
 - `/hub-proxy` is unauthenticated: the Realm icons load it from `<img>`, which cannot carry `risu-auth`, so anyone who
   reaches the server can read the public hub through it (GET only, rate limited, an allowlist of request headers).
   Decision: owner, 2026-11-10 (known-issues review): the sandbox and `nosniff` headers on its answers are the
   protection.
-- `/api/asset/*` verification is in memory and stat-based; it starts empty after restart and cannot detect an outside
-  same-size edit that restores the full stat. Decision: owner, 2026-11-10 (known-issues review).
 
 ### Gotchas
 

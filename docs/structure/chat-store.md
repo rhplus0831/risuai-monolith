@@ -172,8 +172,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   previews use `loadChatMessageRows`, without expanding the transcript. Reads retain pins and check revisions, owner
   lifetimes and local work before installation.
 - `selectChat` and `loadSelectionPreference` own selection persistence; `selectedChatLoad` drives loading/error/retry
-  ([UI](ui-theming.md)). `selectedChatId` and `selectChat` keep the selection on active members (their comments). A
-  trash update that affects the open chat closes it with a notice and runs `syncSelection`.
+  ([chat screen](chat-screen.md#chat-screen)). `selectedChatId` and `selectChat` keep the selection on active members
+  (their comments). A trash update that affects the open chat closes it with a notice and runs `syncSelection`.
 - `selectChat` resolves numeric indices against full membership. Convert active-list positions to ids first, as the
   [plugin index accessors](plugin-data-access.md#gotchas) do with `chatMemberPage`.
 - Opening a chat also requires a selectable owner. See [archived groups](characters-modules.md#archived-groups).

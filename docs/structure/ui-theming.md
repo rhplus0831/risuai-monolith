@@ -3,7 +3,7 @@
 ## Scope
 
 - Owns:
-  - the chat screen, composers, message jumps, chat navigation, screenshot export, and sidebar,
+  - the sidebar,
   - the character catalog's sort, favorites and row menu, and the recent chats list,
   - per-device folder fold state,
   - the reusable GUI primitives,
@@ -19,6 +19,8 @@
   - `src/styles.css`
   - `src/ts/gui/*`, except `codearea/`
 - Not here:
+  - [The chat screen](chat-screen.md#scope): layout, composers, the context meter, message jumps, chat navigation and
+    screenshot export.
   - [Transcript rows, scrolling, the message row and its editors](chat-transcript.md#scope).
   - Screen selection in `App.svelte` → `app-shell.md`.
   - Settings pages → `settings-i18n.md`.
@@ -28,47 +30,6 @@
 ## Files
 
 Look for component contracts in their `<script>` headers and module contracts in file headers or export comments.
-
-### Chat screen
-
-- `src/lib/ChatScreens/ChatScreen.svelte`: chat layout, custom background, and popup stacking context
-  ([portals](#dialogs-popovers-and-portals)).
-- `src/lib/ChatScreens/DefaultChatScreen.svelte`: home/playground/closed-chat selection, composers and menus, and the
-  transcript window (`loadPages`, `windowEnd`, `pageHistory`, `onTrim`). Its header defines the
-  `chat-screen-content-width` contract with `src/styles.css`, which also styles the `metatron` cards.
-- `pageHistory` grows the mounted window inside the held slice first. Past its edge it pages the next older or newer
-  server slice through `loadChatWindow` ([selection](chat-store.md#selection)). `windowEnd` is null while the window
-  ends at the newest message.
-- `src/lib/ChatScreens/ClosedChatScreen.svelte`: the selected character's closed-chat screen and its last selected chat
-  button.
-- `src/lib/ChatScreens/messageJump.ts`: `runMessageJump` and `messageJumpWindow`. See [Message jumps](#message-jumps).
-  `src/lib/ChatScreens/chatNav.ts`: the visible-row lookup, step targets and turn number of
-  [Chat navigation](#chat-navigation).
-- `src/lib/ChatScreens/screenshotSelection.ts`: row keys, ranges, and `screenshotSelectionWindow`. See
-  [Screenshot export](#screenshot-export) for its callers.
-- `src/lib/ChatScreens/screenshotCapture.ts` (`prepareScreenshotCapture`) prepares fonts and captures rows.
-  `src/lib/ChatScreens/screenshotExport.ts` plans canvas pages and composes downloads.
-- `src/lib/ChatScreens/composerPlaceholder.ts`: main placeholder. `DefaultChatScreen.svelte` owns the Main, Translation,
-  and Draft textareas. `createComposer` in `src/ts/process/composerDrafts.svelte.ts` owns text and files.
-  `src/ts/process/inputTranslation.svelte.ts` owns translation and key routing. See `bindingIncomplete` for the
-  read-only and setup rules.
-- `src/lib/ChatScreens/RemoteSendMarker.svelte` shows the sender's selected host above the composer and opens the Device
-  Link controls ([remote send](network-jobs.md#remote-send)).
-- `src/lib/ChatScreens/InputHookPicker.svelte`: BTW hook choice from the composer menu. See `showDraft` for the Draft
-  textarea's visibility and [Input hooks](chat-pipeline.md#input-hooks) for ownership of the results.
-- `src/lib/ChatScreens/HandoffControls.svelte` renders handoff and take-back beside Stop from the screen's followed job
-  ids; presence, target selection, and requests belong to [network jobs](network-jobs.md#generation-job-client). See
-  [Other UI](#other-ui) for the app-mounted generation progress window.
-
-### Context meter
-
-- `src/lib/ChatScreens/ContextMeter.svelte`: the composer's context line and popover. See `estimateBasis`,
-  `displacement`, `position`, `SPLIT_GROUPS`, `SPLIT_FROM`, and `chipLine`. The meter colors for lore, character, and
-  memory are fixed across themes in `src/styles.css`.
-- The [quiet-thread chip](structured-memory/threads.md#chip-and-popover) sits beside the meter and can show when the
-  meter is off.
-- The popover's `loreBudgetWarnOff` toggle also controls the chat's lore budget send stop
-  ([chat pipeline](chat-pipeline.md#send)). Its memory switch shares `setChatMemoryEnabled` with the sidebar.
 
 ### Sidebar
 
@@ -96,8 +57,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 ### Dialogs, popovers, and portals
 
-- Match the popup to its mount and dismissal pattern. See `ContextMeter` for an anchored popover,
-  `PopupButton`/`PopupList` for a click menu, or `MessageSearch` for an app-mounted panel.
+- Match the popup to its mount and dismissal pattern. See `ContextMeter` ([chat screen](chat-screen.md#context-meter))
+  for an anchored popover, `PopupButton`/`PopupList` for a click menu, or `MessageSearch` for an app-mounted panel.
 - `src/lib/UI/GUI/Portal.svelte`: a mount that preserves caller contexts. Use a portal or `App` mount when the popup
   must escape `ChatScreen`'s `isolate`.
 - `src/lib/Others/LoreBudgetStopDialog.svelte`: the stop request and answer lifecycle in its header. Its navigation
@@ -242,73 +203,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 ## Flows
 
-- `App` mounts `Sidebar` beside `ChatScreen`, which wraps `DefaultChatScreen`. See
+- `App` mounts `Sidebar` beside `ChatScreen`, which wraps `DefaultChatScreen` ([chat screen](chat-screen.md#flows)). See
   [Transcript flows](chat-transcript.md#flows) for the row chain.
-- First greeting: rendered as a separate `Chat` with `idx: -1`. The chat screen, prompt assembly, the CBS registry,
-  triggers (`v2GetFirstMessage`), regex `repeatBack`, the HTML export, branch view and HypaV3 modal
-  (`src/ts/characters.ts`, `src/ts/gui/branches.ts`, `src/lib/Others/HypaV3Modal/utils.ts`) resolve it through
-  `shared/greetings.ts`. The screen uses `greetingText` for the row and `greetingIndex`, `nextGreetingIndex`, and
-  `previousGreetingIndex` for navigation.
-- The greeting row's toggle (`onToggleFirstMessageDisabled`) flips the chat's `firstMessageDisabled` through
-  `setChatMeta`, refused while the screen or chat is busy. Prompt assembly then leaves the greeting out
-  ([server generation](server-generation.md#prompt-job-execution)).
-
-### Composer controls
-
-- The screen's `stoppable` uses its own abort controller and followed job ids for the selected chat. Its `processStage`
-  falls back to that chat's foreign job during a remote send. While this Stop is absent, `foreignStoppable` uses either
-  a foreign mark or a running feed job in that chat. Its `chat-process-stage-<n>` ring takes the feed stage, so it stays
-  uncolored for a mark alone. The loading label follows `loadingJobChats`.
-- `reroll` rechecks the chat and reply after waiting for the connecting feed's hello. The removal path holds the
-  page-close warning until the restore decision. See [Reroll](chat-pipeline.md#reroll) and
-  [Unload](resource-sync.md#unload).
-- While only a window of the chat is held, `reroll`, `unReroll`, and `screenShot` first call `ensureFullChatLoaded` and
-  recheck the selected chat after it.
-- The HypaV2 menu can open the alert while `memoryEditorWriteFence` is active. It initializes missing `hypaV2Data` only
-  if the sidebar's memory write fence allows it.
-- `bindingIncomplete` makes the main, Draft, and translation composers read-only while preserving their focus and text.
-  Draft Enter opens setup only when `draftSendDisabled` is false.
-- The main, Draft and translation key handlers take `resolveSendKeyMode(settings.ui, isMobileDevice())` from
-  `shared/database.ts`. `isMobileDevice` also counts a coarse pointer, so a touch screen uses the mobile send key. The
-  handlers belong to `src/ts/process/inputTranslation.svelte.ts`
-  ([chat pipeline](chat-pipeline.md#composer-and-drafts)).
-
-### Message jumps
-
-- `DefaultChatScreen.svelte` claims requested jumps once the target chat is loaded, shown, and has a transcript. Search,
-  bookmarks, memo source links, and Structured Memory citations all use `requestMessageJump`.
-- Claimed jumps run through the screen's `scrollToMessageId` owner and suspend trims. It supplies the DOM lookups to
-  `runMessageJump`, which resolves targets by id again after every await.
-- Its `prepareTarget` loads the server slice around a message missing from the held window, or the chat's start for the
-  greeting at `-1`, through `loadChatWindow`. `setWindowEnd` then mounts a bounded neighborhood of at most 200 rows
-  instead of the whole history.
-
-### Chat navigation
-
-- The `data-chat-nav` bar (Top, Prev, Turn, Next, Bottom) shows over a shown chat outside screenshot selection.
-- Every control runs through `scrollToChatTarget`, the owner a claimed jump also uses. A press stops a running jump, and
-  the same chat and owner rechecks follow every await. Top targets the greeting. Bottom loads the newest server slice
-  and clears `windowEnd`.
-- Prev, Next and Turn address positions in the whole chat (`totalMessages` from `chatWindow`). A target outside the held
-  slice loads a slice of at most 200 rows around it through `loadChatWindow`. Turn asks through `alertInput`.
-- `navAnchor` records the row the last move reached, so the next step continues from it. A scroll of 2 px or more, a
-  changed slice, or a failed move clears it, and steps fall back to the row nearest the viewport's top
-  (`findVisibleMessageIndex` reads the rows' `data-chat-index`).
-
-### Screenshot export
-
-- Screenshot opens selection mode in `DefaultChatScreen.svelte`. The scroller captures row clicks and form submits
-  before they reach row controls. `src/styles.css` dims the rows and disables content pointer events. The screen
-  provides its selection set (`provideScreenshotSelection`), and `Chat.svelte` reads it through
-  `readScreenshotSelection` to set `data-screenshot-selected`, so a remounted row keeps its mark.
-  `screenshotSelection.ts` defines keys and Range behavior.
-- `screenShot` loads the full chat, clears `windowEnd`, and passes `capture` to `Chats.svelte`. See `screenShot`'s
-  comment for the window, render wait, restoration, and cancellation, and the `capturingSelection` effect for appends.
-  `untilAborted` releases mount and font waits and `composeScreenshot` checks the signal between rows and pages.
-  Switching chats or unmounting the screen aborts the capture.
-- Font preparation may still be reading files after cancellation. A nested `withFileSrcFetch` keeps asset fetches signed
-  until it settles or `FONT_SIGNING_HOLD_MS` elapses. See [asset sources](assets.md#asset-sources) for
-  `SCREENSHOT_CAPTURE_OPTIONS` and the signing scope.
 
 ### Sidebar actions
 
@@ -346,21 +242,11 @@ Look for component contracts in their `<script>` headers and module contracts in
 - Display settings come from `settings.ui` (`SECTION_FIELDS.ui` in `shared/sections.ts`). `theme` controls layout and
   row variants. `colorScheme` and the text, sizing and animation settings are applied to CSS variables, the scheme type
   store, and the sizing stores by their [appliers](#theme).
-- The context meter reads the newest valid `generationInfo.context` (`shared/contextReport.ts`), with a fallback to
-  legacy counts; a window that cannot prove the newest report shows it as not loaded
-  ([chat pipeline](chat-pipeline.md#gotchas)). The occupied share includes the report's separate `toolSchemas` and
-  `interceptions` costs. `estimateBasis` does not track edits to Request Rules, so the meter shows their cost once a new
-  report arrives.
-- The context meter reads the current algorithm and switch from the chat's list entry and settings (`memoryNow`).
-  `reportedNow` uses the last report's coverage only while the same algorithm is enabled. `memoryTaskStatus` is live and
-  separate from that report. See `reportMemory` and `chipLine` for how a Structured Memory retry takes over the failure
-  word.
 
 ## Coupling
 
-- [Send and reroll](chat-pipeline.md#send), [input hooks](chat-pipeline.md#input-hooks), and
-  [job following](network-jobs.md#generation-job-client) drive the composer and its Stop controls. The meter reads the
-  [context report](chat-pipeline.md#context-report) and [memory task state](memory.md#state).
+- The [chat screen](chat-screen.md#coupling) mounts beside the sidebar and uses this guide's dialogs, layers and
+  primitives.
 - The sidebar shares binding, memory, and translation controls with their owning areas. See
   [Chat binding](persistence.md#chat-binding), [Memory](memory.md), and [Translation](translation.md).
 - Sidebar lists and pins follow the [archived group filters](characters-modules.md#archived-groups).
@@ -386,10 +272,6 @@ Look for component contracts in their `<script>` headers and module contracts in
 - The chat list's full copy and the checkpoint dialog's Save and Load disable on `isChatGenerating`, which checks for a
   locked message anywhere in the chat. `chatOptions` checks again before and after loading the full-copy source. A
   settings-only copy remains available while a message is locked.
-- `DefaultChatScreen` derives `screenBusy` from `$localSends`, generation state and hook runs. That state disables the
-  transcript reroll arrows and side menu's Continue and Reroll. Enter in Draft shares the Send Draft button's
-  `draftSendDisabled` guard. Handlers still check at dispatch. Ctrl+M and the move-to-trash action show `chatGenerating`
-  when their guard blocks them.
 - HTML boundaries:
   - `ChatBody` sanitizes body HTML through `shownBody` and uses the fixed `LOADING_HTML` literal for the loading
     indicator. `BackgroundDom` and suggestions render sanitized parser output. `setChatPanel` in
@@ -417,8 +299,6 @@ Look for component contracts in their `<script>` headers and module contracts in
   through the chat module, open a chat with `changeChatTo` (or only select it with `selectChat`), and bump
   `ReloadGUIPointer` where the operation needs a structural refresh. Use `openPinnedChat` for cross-character pins.
 - Add a form primitive: follow the prop convention in `src/lib/UI/GUI/` and add cases to `guiRendering.test.ts`.
-- Add a composer button in the composer row of `DefaultChatScreen.svelte`. Follow
-  [Composer controls](#composer-controls) and [Dialogs, popovers, and portals](#dialogs-popovers-and-portals).
 - Add a popup or portal: follow the nearest pattern in [Dialogs, popovers, and portals](#dialogs-popovers-and-portals).
   Use the caller's state for a local popover or a shared store when the trigger and app-mounted host need one. Clean up
   mounts and listeners.
@@ -431,44 +311,26 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 - Focused:
   `pnpm --silent test:agent src/lib/ChatScreens src/lib/SideBars src/lib/UI src/lib/Others src/lib/Mobile src/ts/gui`,
-  plus `src/ts/{tokenCountField,messageSearch,chatLoadPages,screenshotCaptureCache,stores.popupEditorSession}.test.ts`
-  for the logic outside those folders.
+  plus `src/ts/{tokenCountField,stores.popupEditorSession}.test.ts` for the logic outside those folders.
 - `slow`: none in this guide's paths.
-- `e2e` for the chat screen: `e2e/chatBinding.spec.ts` (incomplete-binding mark, composer placeholder and readonly
-  state, setup dialog), `e2e/openChat.spec.ts` (closed chat), `e2e/perChatSends.spec.ts` (per-chat Stop and stages),
-  `e2e/refusedData.spec.ts` (refused chat badge and banner export).
 - `e2e` for the sidebar and settings: `e2e/personaBinding.spec.ts` (binding panel and Chat Settings dialog),
   `e2e/readersCharacters.spec.ts` (sidebar folder menu stays addressed while the order changes),
   `e2e/welcomeAndChatSettings.spec.ts` (catalog and home icons, chat screen settings).
 - `e2e` for layers: `e2e/popupEditorLayers.spec.ts` (popup editor and alert stacking, Escape ownership).
 - `installFlatDatabase.ts` ([persistence](persistence.md#tests)) gives most component tests their records.
-- `src/lib/ChatScreens/tests/contextMeterHarness.ts` mounts the meter for the three `ContextMeter*.svelte.test.ts`
-  suites, installs fake timers, and stubs the chip's rectangle (happy-dom has no layout). Each suite mocks `authFetch`
-  for the count route: each count is one request the test answers when it chooses, so fake timers and deferred answers
-  drive the debounce and the races.
 - `OocPanel.test.ts` mocks the OOC module and stands in for `ChatBody` with `tests/OocChatBodyStub.svelte`.
   `OocBookmarkLayers.svelte` mounts bookmarks and OOC together for Escape priority.
-- `DefaultChatScreen.controls.test.ts` and `DefaultChatScreen.foreignProgress.test.ts` mock the screen's children.
-  `tests/ChatsStub.svelte` supplies the transcript's follow, reveal, and hold interfaces.
 - `GenerationProgressWindow.test.ts` drives the window from the real progress store with fake `Date` and intervals, and
   mocks `openPinnedChat` at the module boundary.
-- `screenshotExport.test.ts` fakes canvases (happy-dom has no 2D context), counting sizes, draws, and releases.
-- `DefaultChatScreen.screenshot.test.ts` uses `tests/ChatsStub.svelte` to supply newest-first `.risu-chat` rows and
-  mocks the export plan and capture.
 - `src/lib/UI/tests/`: `reactiveProps.svelte.ts` changes a mounted component's props from a `.test.ts` file;
   `LazyCharImageFixture.svelte` awaits the image as real consumers do. `ChatStyleProviderFixture.svelte`
   (`src/lib/ChatScreens/tests/`) provides the `ChatStyleRegistry` the chat screen would.
 - Browser script: `util/playwright/checkSidebarChatStatus.mjs` covers the status badges.
-- Not tested: the mounted screen's claim of a requested jump and its handoff to `scrollToMessageId`.
-  `messageJump.test.ts` drives the helper. Sidebar rail rendering and mobile catalog clicks have component tests.
-  Responsive interaction with the whole sidebar and catalog still needs a browser check.
-- Not tested in the browser: screenshot failure and cancellation scroll restoration, the notice for partial downloads,
-  and selection marks, touch taps, and custom-CSS rows. The mounted screen test covers window restoration and the wait
-  clearing on cancellation before any downloads.
+- Not tested: sidebar rail rendering and mobile catalog clicks have component tests. Responsive interaction with the
+  whole sidebar and catalog still needs a browser check.
 - Not tested in the browser: the OOC panel's wide and narrow layout and a real streamed answer's display scripts.
-- Not tested in the browser: the chat navigation bar over a real reverse-flex scroller, the character row menu's
-  placement and keys, and the recent chats list. `DefaultChatScreen.controls.test.ts`, `GridCatalog.test.ts` and
-  `RecentChatsList.test.ts` cover them in happy-dom.
+- Not tested in the browser: the character row menu's placement and keys, and the recent chats list.
+  `GridCatalog.test.ts` and `RecentChatsList.test.ts` cover them in happy-dom.
 - Not tested automatically: lost-follow recovery. Switch away from a running chat, stop the server until reattach
   attempts fail, confirm its recovery badges, then restart the server and reopen the chat.
 
@@ -481,15 +343,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   Observed by the
   [cross-plan review](../reports/audits/finished-plans/cross-plan-2026-10-29.md#noted-not-recommended-to-fix). Decision:
   text-only toggle contract kept, commit `634bc14c7`.
-- Screenshot export's renderer peak grows with row count despite bounded pages: html-to-image creates per-row clone,
-  SVG, and decoded-image garbage that the browser reclaims lazily. Per-page releases do not bound this peak; reducing
-  copied custom properties needs pixel comparisons. Decision: measured miss recorded 2026-11-09
-  ([audit](../reports/measurements/client/screenshot-memory-2026-11-09.md)).
 
 ### Gotchas
 
 - The avatar variant of `ChatStatusBadge.svelte` uses `pointer-events-none`, so a badge-level `title` cannot supply
   hover text; `Sidebar.svelte` adds status to the avatar name and `PinnedChatsRail.svelte` puts it in the row's `title`.
-- `ContextMeter.svelte`'s `estimate` counts displaced old history; for an ordinary next send with nonempty user and
-  reply messages, the next report's kept message count is the previous kept count + 2 minus that displacement, because
-  `DefaultChatScreen.svelte` sends a new user message and the previous reply joins history.

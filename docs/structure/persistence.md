@@ -123,7 +123,7 @@ Kinds (`shared/resources.ts`):
   leaves. The `secrets` readable siblings (URLs, models, LoRAs, `freeApi`, `searchEngineId`) stay ordinary fields. The
   named credential metadata lives in `credentials`, and each value is stored by id in `llmSecrets.credentials`
   (`SECRET_ENTRY_MAPS`). See [credential writes](resource-sync.md#credential-writes), `normalizeLlmSecrets` in
-  `server/src/data/normalize/llmSecrets.ts`, and the [leaf lists](llm-requests.md#credentials).
+  `server/src/data/normalize/llmSecrets.ts`, and the [leaf lists](llm-credentials.md#credentials).
 - Read `normalizeUi` in `server/src/data/normalize/ui.ts` for `blockedRealmCreators` and `COMPLETION_WAIT_MAX_SECONDS`.
   The `ui` record also owns [Chat Trash retention](settings-i18n.md#pages), [memo display](settings-i18n.md#state), and
   the [chat history settings](chat-history.md#state), whose numeric defaults and ranges come from `shared/database.ts`.
@@ -340,7 +340,7 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
   `BOOT_CACHE_ELIGIBILITY`). A singleton settings collection uses `COLLECTION_KIND`, `COLLECTION_FIELDS`, and a policy
   in `src/ts/storage/recordMerge.ts`. Add a `COLLECTION_SELECTION_FIELDS` entry if it carries a selected id. Kinds
   outside these generic settings maps need explicit boot and sync handling. Every job-scope kind also needs a
-  `DISPLAY_KIND_CLASSIFICATION` entry ([transform keys](server-generation.md#recipes)).
+  `DISPLAY_KIND_CLASSIFICATION` entry ([transform keys](cbs-rendering/transforms.md#recipes)).
 - A section or settings collection's projection must equal the server's normalized text for an unchanged record
   (`normalize(project(assemble(normalized))) === normalized`); otherwise every boot writes it. So the client applies no
   default to those fields, and boot code must not rewrite them.
@@ -364,7 +364,7 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
   ids; the `.risup`, `.risutl`, and HypaV3 JSON exports carry none.
 - Keep credentials out of preset/profile records and exports. Provider default credentials and named key values live in
   `llmSecrets`, while profiles refer to a named key by id. The server normalizers remove legacy credential fields.
-  `downloadPreset` exports the preset's field lists. See [credential binding](llm-requests.md).
+  `downloadPreset` exports the preset's field lists. See [credential binding](llm-credentials.md#credentials).
 - `exportAsDataset` does no redaction. `buildSettingsReport` removes approved CSS import hosts and request header
   overrides and masks URL credentials in retained top-level endpoint settings. When a new setting holds free text or
   identifies a person or service, review `buildSettingsReport` and `REPORT_REMOVED_KEYS` in

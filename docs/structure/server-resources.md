@@ -66,16 +66,16 @@ Proxies must preserve encoded ids ([Gotchas](self-host-server.md#gotchas)). Shap
   `listChanges`; epoch checks match listings. A key written once in the interval also carries its feed payload while the
   process still retains it (`retainPayload`, [process memory](#process-memory)).
 - Reads and writes of an `inlays` record (`/read`, `GET /:kind/:id`, `PUT`, batch) claim the inlay id and renew its
-  asset lease (`claimInlay`, `server/src/http/assetLeases.ts`), so the [asset sweep](self-host-server.md#asset-mark)
-  keeps an unsent composer inlay. The `inlays` kind refuses a `created` (`InlayResource`) that is not a finite timestamp
-  within the `Date` range; legacy records without it stay valid.
+  asset lease (`claimInlay`, `server/src/http/assetLeases.ts`), so the [asset sweep](assets.md#asset-mark) keeps an
+  unsent composer inlay. The `inlays` kind refuses a `created` (`InlayResource`) that is not a finite timestamp within
+  the `Date` range; legacy records without it stay valid.
 
 ### Credential routes
 
 `server/src/routes/llmSecrets.ts` `registerLlmSecretRoutes`: JWT + epoch, authenticated limiter, one family per
 `WRITE_ONLY_KINDS` entry. `PUT /api/llm-secrets/<path>` (or `/api/secrets/<path>`) sets and `DELETE` clears one
 credential; both answer the masked record. The credential leaves and their resolvers belong to
-[LLM requests](llm-requests.md#credentials).
+[LLM requests](llm-credentials.md#credentials).
 
 ### Message search route
 
@@ -304,8 +304,7 @@ hashes and the [memory manifest](structured-memory/lifecycle.md#a-checkpoint). `
 group.
 
 Deleting or pruning a checkpoint removes its newly unreferenced pages in the same transaction. Chat deletion can leave
-pages for store open or a scheduled [asset mark](self-host-server.md#asset-mark) to collect. Restore keeps referenced
-pages only.
+pages for store open or a scheduled [asset mark](assets.md#asset-mark) to collect. Restore keeps referenced pages only.
 
 ### Store open and normalization
 
@@ -375,7 +374,7 @@ receipts, the vector cache and the [token count cache](tokenizers.md#state) keep
   `shared/resources.ts`. For a settings collection, follow [field ownership](persistence.md) for section membership and
   its client view.
 - A kind that `jobScopeKinds` loads also needs a `DISPLAY_KIND_CLASSIFICATION` entry
-  ([server generation](server-generation.md#recipes)).
+  ([display transforms](cbs-rendering/transforms.md#recipes)).
 
 ## Tests
 

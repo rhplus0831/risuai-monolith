@@ -5,7 +5,7 @@ plan's slice E4 (Q10), in headless Google Chrome 156.0.8078.47 at device pixel r
 Budget run ([audit](render-work-budget-2026-11-05.md#acceptance-after-slices-14)), whose 600-row export raised the
 renderer's `VmHWM` by 3,987 MiB while one page's RGBA is 50.8 MiB. The rule the slice was given: the export's peak stays
 under one page plus the largest row, or this file says by how much it misses and why. It misses; the conclusion is in
-[UI and theming](../../../structure/ui-theming.md#limitations).
+[chat screen](../../../structure/chat-screen.md#limitations).
 
 ## Command and fixture
 

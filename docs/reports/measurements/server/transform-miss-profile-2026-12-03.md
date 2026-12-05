@@ -3,7 +3,7 @@
 Measured 2026-12-03 at `44a8640f6` for slice 4 of the
 [Transform Cache Stability and Compression plan](../../../plan/transform-cache-stability.md), on an AMD Ryzen 9 3950X
 under x86-64 WSL2 with Node v24.21.0. The conclusion is in
-[server generation](../../../structure/server-generation.md#transform-translation-and-memory-routes) and
+[display transforms](../../../structure/cbs-rendering/transforms.md#transform-routes) and
 [scripts and triggers](../../../structure/scripts-triggers.md#state).
 
 ## Command and fixture

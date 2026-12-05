@@ -193,9 +193,8 @@ and keeps what spans files.
 - Realm listing, details, and legacy card resources use [the server's hub proxy](self-host-server.md#proxy-routes)
   through `hubURL`. Staged card downloads use [the Realm import route](server-backups.md#file-import-routes).
 - Asset GC in `server/src/data/assetLifecycle.ts` imports `decodeNestedAssetJson` for its recognizer, so a change to it
-  changes what the sweep keeps: follow [asset mark](self-host-server.md#asset-mark) and its
-  `SNAPSHOT_RECOGNIZER_VERSION` rule. Its `collectUpstreamAssetReferences` call only attributes the scan report's
-  per-owner bytes.
+  changes what the sweep keeps: follow [asset mark](assets.md#asset-mark) and its `SNAPSHOT_RECOGNIZER_VERSION` rule.
+  Its `collectUpstreamAssetReferences` call only attributes the scan report's per-owner bytes.
 
 ## Invariants
 

@@ -105,15 +105,15 @@ send asks another browser to start the send and provide those callbacks.
 - `AuxOpName` and `AUX_OPS` in `server/src/llm/auxOps.ts` name the operations, their tab callers, key placement and
   response reading. `planAuxOp` owns endpoint matching, key refusals and the character binding; the
   `server/src/routes/proxy.ts` header owns redaction and the credential-echo checks. The stored records the rows read
-  are under [LLM requests](llm-requests.md#credentials).
+  are under [LLM requests](llm-credentials.md#credentials).
 - The `secrets` callers decide keyed or keyless only through `auxSecretSet` (`src/ts/storage/auxSecrets.ts`), which
   reads the masked `secrets` status with queued writes applied (a whitespace-only key counts as not set). A keyed
   request goes through `auxFetch`/`auxFetchJson` with no key; a keyless one keeps `globalFetch`/`fetchNative` and its
   local-network behavior. WaveSpeed's `outputs[0]` download stays in the tab without a key.
 - Stored-target rows (`AUX_OPS` rows with a `target`) and their tab callers build the endpoint with the same
-  `shared/auxTargets.ts` resolvers ([LLM requests](llm-requests.md#credentials)). A tab URL stale against the stored
+  `shared/auxTargets.ts` resolvers ([LLM requests](llm-credentials.md#credentials)). A tab URL stale against the stored
   settings is refused with 400, shown as the provider error. The server reaches the endpoint from its own network
-  ([LLM requests limitations](llm-requests.md#limitations)).
+  ([LLM credentials limitations](llm-credentials.md#limitations)).
 - `openai-tts-character` is the one row with a character: `auxFetch` sends the URI-encoded id in `risu-aux-character`,
   and the server uses that character's enabled stored config and named credential, refusing a missing or empty binding.
 - OpenAI TTS with a custom URL, a stored global key, and no character binding alerts `ttsCustomUrlNeedsKey` in

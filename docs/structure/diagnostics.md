@@ -12,11 +12,11 @@ Paths: `shared/{requestHistory,diagnostics,diagnosticsReport}.ts`, `server/src/d
 `src/lib/Setting/Pages/Advanced/{DiagnosticsPanel,BrowserLogPanel,TrafficPanel}.svelte`.
 
 The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
-[LLM requests](llm-requests.md#server-request-layer) for capture and credential redaction and
-[self-host server](self-host-server.md#boot) for startup and disposal. The server's console verbosity (`RISU_LOG_LEVEL`)
-belongs to [self-host server](self-host-server.md#entrypoints-and-configuration); `logEvent` prints through
-`console.error`, and the journal records at every level. The redacted settings report export belongs to
-[backup and sync hub](backup-sync-hub.md#files).
+[LLM requests](llm-requests.md#server-request-layer) for capture, [LLM credentials](llm-credentials.md#redaction) for
+credential redaction, and [self-host server](self-host-server.md#boot) for startup and disposal. The server's console
+verbosity (`RISU_LOG_LEVEL`) belongs to [self-host server](self-host-server.md#entrypoints-and-configuration);
+`logEvent` prints through `console.error`, and the journal records at every level. The redacted settings report export
+belongs to [backup and sync hub](backup-sync-hub.md#files).
 
 ## Files
 
@@ -166,8 +166,9 @@ belongs to [self-host server](self-host-server.md#entrypoints-and-configuration)
 
 ## Coupling
 
-- [LLM requests](llm-requests.md#server-request-layer) covers observer lifecycle and redaction before history writes.
-  Follow [response checks](llm-requests.md#limitations) when a successful request row belongs to a failed job.
+- [LLM requests](llm-requests.md#server-request-layer) covers observer lifecycle, and
+  [LLM credentials](llm-credentials.md#redaction) covers redaction before history writes. Follow
+  [response checks](llm-requests.md#limitations) when a successful request row belongs to a failed job.
 - [Self-host server](self-host-server.md#request-history-and-diagnostics-routes) owns admission, and its
   [boot flow](self-host-server.md#boot) orders the journal's final publication before store closure.
 - Follow [app boot](app-shell.md#boot) for collector startup, [job recovery](network-jobs.md#job-recovery) for job

@@ -76,7 +76,7 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 - `sendsOnEnter` maps each `SendKeyMode`: `enter` sends on Enter without Shift or Alt, `ctrlEnter` on Ctrl or Cmd+Enter
   without Shift or Alt, `shiftEnter` on Shift+Enter without Ctrl, Cmd or Alt, and `buttonOnly` never. The main box uses
   `handleMainComposerKeydown`, the Draft and translation boxes `handleTranslationComposerKeydown`; both skip IME
-  composition. The screen picks the mode per device class ([composer controls](ui-theming.md#composer-controls),
+  composition. The screen picks the mode per device class ([composer controls](chat-screen.md#composer-controls),
   [settings rows](settings-i18n.md#pages)).
 
 ### Reroll modules
@@ -101,7 +101,7 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   `MessageSearchPage`). See [server search scope](server-resources.md#message-search-route).
 - `src/ts/messageSearch.svelte.ts`: search requests, panel state, and message jumps (`searchMessages`,
   `messageSearchPanel`, `requestMessageJump`, `claimMessageJump`). `src/lib/ChatScreens/messageJump.ts` owns the
-  transcript jump (`runMessageJump`). See [message jumps](ui-theming.md#message-jumps) for the screen hand-off.
+  transcript jump (`runMessageJump`). See [message jumps](chat-screen.md#message-jumps) for the screen hand-off.
 
 ### Input hooks
 
@@ -115,7 +115,7 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 - `ChatDraftHookPanel.svelte` stores the chat's `draftHookId`. `src/lib/ChatScreens/DefaultChatScreen.svelte` resolves
   it against `settings.inputHooks` for both composer sends ([Send](#send) step 2 for `inputOriginal`).
 - `runDraftHook` and `runBtwHook` apply results. See [State](#state) for lifetimes and
-  [chat controls](ui-theming.md#chat-screen).
+  [chat controls](chat-screen.md#chat-screen).
 
 ### Inlays
 
@@ -249,7 +249,7 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 - An OOC question's prompt and answer: [OOC session](ooc-session.md#ooc-question).
 - An input hook ([Input hooks](#input-hooks)) uses a tab request on `otherAx` or the hook's model profile.
 - `chatLoadInitialPages` and `chatLoadAdditionalPages` size the render window over loaded messages. See the
-  [chat screen](ui-theming.md#chat-screen) for `loadPages`.
+  [chat screen](chat-screen.md#chat-screen) for `loadPages`.
 
 ## State
 
@@ -269,7 +269,7 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   [own chat changes](live-update-feed.md#own-chat-changes).
 - The reply stores `generationInfo.context`. `previewChatReport` returns the preview's parsed report when available.
   Read stored reports with `parseContextReport`. `historyDigest`, assembly and lore scanning share `eligibleHistory`.
-  See `ContextReport` and `fixedShare` for token accounting and [the context meter](ui-theming.md#state) for the
+  See `ContextReport` and `fixedShare` for token accounting and [the context meter](chat-screen.md#state) for the
   occupied share.
 - The final recheck reserves `toolSchemas` and `interceptions` beside `input`. The meter labels the latter "Inserted
   prompts (estimated)". [Request history](llm-requests.md#request-interception) counts inserted messages separately.
@@ -289,7 +289,7 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   [plugin instance binding](plugin-chat-instances.md#creation-and-binding). The
   [v3 plugin API](plugin-sandbox.md#invariants) owns consent, pinning and the channel guard before its `sendChat`.
 - Prompt changes that affect token accounting reach [the final recheck](memory.md#protection-at-the-final-re-check) and
-  the [context meter](ui-theming.md#context-meter).
+  the [context meter](chat-screen.md#context-meter).
 
 ## Invariants
 

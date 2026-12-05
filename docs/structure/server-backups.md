@@ -79,7 +79,7 @@ Realm bodies capped at 4 KiB).
   records the failed verification. Repair of an existing asset requires matching bytes.
 - Both exports acquire a shared sweep hold under `snapshots.exclusive` before copying the store, narrow it to named
   assets after selection, and release it during finalization. Upstream keeps the hold across prepare, staging and
-  download. The [asset mark](self-host-server.md#asset-mark) treats these holds as roots.
+  download. The [asset mark](assets.md#asset-mark) treats these holds as roots.
 
 ### Validation
 
@@ -137,11 +137,10 @@ for cancellation checks and staging cleanup.
 ### File imports
 
 `serveFileImport` spools module, CharX and Realm input and prepares the plan before NDJSON starts. The CharX upload
-decodes entries as it publishes assets, so a later failure can leave files for the
-[asset mark](self-host-server.md#asset-mark). The same scan finds assets left unreferenced by a failed archive install.
-Realm prepares its card before publishing any assets. File imports publish assets under storage admission, and the tab
-writes the records separately. Follow `registerCharxImportRoutes` and `charxLines` for the distinct upload and
-decoded-asset disk checks.
+decodes entries as it publishes assets, so a later failure can leave files for the [asset mark](assets.md#asset-mark).
+The same scan finds assets left unreferenced by a failed archive install. Realm prepares its card before publishing any
+assets. File imports publish assets under storage admission, and the tab writes the records separately. Follow
+`registerCharxImportRoutes` and `charxLines` for the distinct upload and decoded-asset disk checks.
 
 Follow `registerModuleImportRoutes` for the final asset claims. They renew the leases before the tab writes the module
 record.
@@ -163,7 +162,7 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
 - Under `save/`, `backups/` holds single-file `resources-*.sqlite` snapshots and their `pins.json`. See
   `createSnapshotManager` for retention. `scheduler.json` there holds the periodic tick's baseline (the epoch and
   `durableWriteCount`), so writes made before a restart still get a periodic snapshot. Asset bytes stay in `assets/`,
-  and the [asset ledger](self-host-server.md#asset-mark) indexes each snapshot's references.
+  and the [asset ledger](assets.md#asset-mark) indexes each snapshot's references.
 - Not in a snapshot, a version-2 archive, or an upstream export, and left as they are by a restore and an archive
   import: the side databases under `save/data/`, the [chat history](chat-history.md#state) file among them. A restore
   gives every chat a new key, so the next chat history pass examines every chat; what changed after its last pass is in
@@ -178,9 +177,9 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
 - [Server resources](server-resources.md#store-tables) owns the store tables a restore installs and
   [epoch handling](server-resources.md#epoch-and-response-rules).
 - [Self-host server](self-host-server.md): [Request bodies](self-host-server.md#request-bodies), the
-  [asset mark](self-host-server.md#asset-mark), and its [Invariants](self-host-server.md#invariants) for file
-  publication.
-- [Server generation](server-generation.md#process-memory): jobs, transforms, and memory tasks stop for maintenance.
+  [asset mark](assets.md#asset-mark), and its [Invariants](self-host-server.md#invariants) for file publication.
+- [Server generation](server-generation.md#process-memory): jobs and memory tasks stop for maintenance, as do
+  [display transforms](cbs-rendering/transforms.md#caches).
 - [backup-sync-hub](backup-sync-hub.md) holds the client side.
 - [Chat history](chat-history.md#coupling): the maintenance gate and the epoch stop its pass; its routes are outside the
   gate. Adding its file to the version-2 archive would make a backup unreadable by an earlier build, whose importer
@@ -237,8 +236,8 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
   while a restore drains or installs), an archive validation behind a restore, and imports of the same slot (409
   `Another import is running` until staging cleanup settles). Decision: owner, 2026-11-24 (reproduction round), as for
   the [stalled disk](self-host-server.md#limitations).
-- Every listed snapshot is an [asset mark](self-host-server.md#asset-mark) root, so its assets stay until it rotates
-  away or is deleted. Decision: Asset Lifecycle D3, archive.
+- Every listed snapshot is an [asset mark](assets.md#asset-mark) root, so its assets stay until it rotates away or is
+  deleted. Decision: Asset Lifecycle D3, archive.
 - A restore keeps four things on the serving thread: the install's SQL copy, one synchronous transaction that blocks
   every request for its length, reads included (and leaves a WAL about the size of the database for the checkpoint after
   it); the safety snapshot's `backupTo`; the asset links; and the re-hash, whose chunks yield. The install's time grows

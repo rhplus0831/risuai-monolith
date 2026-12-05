@@ -71,7 +71,7 @@ Look for contracts in module headers, export comments, and component `<script>` 
   `src/ts/stores.svelte.ts`), the URL slugs in `src/ts/router/routes.ts` ([app-shell](app-shell.md)). Other pages go by
   number, such as 13, the prompt template editor.
 - `src/lib/Setting/Pages/Model/ModelMenuTabs.svelte`: the Model menu, one sidebar entry over Preset, Connections, and
-  API Keys (the last two in `llm-requests.md`).
+  API Keys (Connections in `llm-requests.md`, API Keys in `llm-credentials.md`).
 
 ### Pages
 
@@ -248,8 +248,9 @@ Pages live in `src/lib/Setting/Pages/`.
 ## Coupling
 
 - Follow [Input hooks](chat-pipeline.md#input-hooks) for how the composer uses the saved list and each chat's selection.
-- Follow [LLM settings](llm-requests.md#settings-pages) for Connections, API Keys and slot edits, and
-  [media settings](media-aux.md#settings) for auxiliary slots and image providers.
+- Follow [LLM settings](llm-requests.md#settings-pages) for Connections and slot edits,
+  [API Keys](llm-credentials.md#key-settings-pages) for the key pages, and [media settings](media-aux.md#settings) for
+  auxiliary slots and image providers.
 - Follow [characters and modules](characters-modules.md#files) for the module and persona pages,
   [translation settings](translation.md#settings) for the translator pages, and
   [Structured Memory](structured-memory/writer.md#recipes) for writer prompt editing.
@@ -280,8 +281,8 @@ Pages live in `src/lib/Setting/Pages/`.
 - See the `SettingSelect.svelte` and `SettingSegmented.svelte` module headers for option resets. A preset switch with
   the same visible option values preserves the new preset's stored value, even when its option is hidden.
 - Keep secrets out of preset fields. Use `llmSecrets` for profile credentials and `src/lib/UI/GUI/SecretInput.svelte`
-  with a `SecretPath` for replacements and clears. See [API Keys](llm-requests.md#settings-pages) and `downloadPreset`
-  in `src/ts/storage/presets.svelte.ts`.
+  with a `SecretPath` for replacements and clears. See [API Keys](llm-credentials.md#key-settings-pages) and
+  `downloadPreset` in `src/ts/storage/presets.svelte.ts`.
 - Render an auxiliary credential as `<SecretInput kind="secrets" path=…>`, or a data-driven `credential` setting item
   (`SettingCredential.svelte`). Bind only the readable `secrets` siblings through `settings.secrets.<field>`. Every
   credential value reads as `""` through the settings views; ask `auxSecretSet` or `secretStatus` whether one is set.

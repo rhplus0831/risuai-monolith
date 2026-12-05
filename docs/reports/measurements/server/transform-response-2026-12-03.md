@@ -3,7 +3,7 @@
 Measured 2026-12-03 at `ff41c59f5` with slice 1 of the
 [Transform Cache Stability and Compression plan](../../../plan/transform-cache-stability.md) applied (the transform
 routes answer 200 through `compressedJson` and every answer is `no-store`), Node v24.21.0. The conclusion is in
-[server generation](../../../structure/server-generation.md#transform-translation-and-memory-routes).
+[display transforms](../../../structure/cbs-rendering/transforms.md#transform-routes).
 
 ## Command and fixture
 

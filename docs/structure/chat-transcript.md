@@ -5,7 +5,7 @@
 - Owns the transcript below `DefaultChatScreen.svelte`: the keyed rows and their mount hold, the reader lock, scroll
   anchors, the message row and its body, and the message editors.
 - For the chat screen, composers, message jumps, screenshots, popups, and the sidebar, see
-  [UI and theming](ui-theming.md#chat-screen). See [CBS rendering](cbs-rendering/display.md#display) for parsing and
+  [UI and theming](chat-screen.md#chat-screen). See [CBS rendering](cbs-rendering/display.md#display) for parsing and
   styles, [chat store](chat-store.md#chat-writes) for writes, and [chat pipeline](chat-pipeline.md#flows) for sends.
 
 ## Files
@@ -31,7 +31,7 @@
   ([CBS display](cbs-rendering/display.md#display)).
 - The greeting row (`firstMessage`) shows the toggle that `DefaultChatScreen` wires through
   `onToggleFirstMessageDisabled`. It dims the body while `firstMessageDisabled` holds and disables the toggle while the
-  row's rerolls are disabled or `screenBusy` holds. The write is under [UI flows](ui-theming.md#flows).
+  row's rerolls are disabled or `screenBusy` holds. The write is under [chat screen flows](chat-screen.md#flows).
 - `src/lib/ChatScreens/ChatBody.svelte`: sanitized body rendering. Read its component contract for abort, retry, pending
   and held bodies, and `whenRendered` for render settlement. A streaming row reuses settled blocks through
   `StreamingRenderCache` ([CBS display](cbs-rendering/display.md#display)). On remount, a finished row that the
@@ -56,12 +56,12 @@
 ## Flows
 
 - Rows: `DefaultChatScreen` → `Chats` → `Chat` → `ChatBody`. The tree above it and the first greeting's row (`idx: -1`)
-  are under [UI flows](ui-theming.md#flows).
+  are under [chat screen flows](chat-screen.md#flows).
 - `Chats` mounts the `loadPages` rows that end at `windowEnd`, or at the newest row when it is null.
-  [UI chat screen](ui-theming.md#chat-screen) sets both for paging and message jumps.
+  [UI chat screen](chat-screen.md#chat-screen) sets both for paging and message jumps.
 - `Chats.whenRendered` ends the staged mount and reveal and lays out held rows before awaiting the bodies' render.
   Screenshot capture awaits every mounted row. A message jump passes its index and awaits only that row's body. See
-  [screenshot export](ui-theming.md#screenshot-export) for the screen's window and capture flags.
+  [screenshot export](chat-screen.md#screenshot-export) for the screen's window and capture flags.
 - `Chats` owns anchors and reply-stream following. `DefaultChatScreen` uses `followsLatest` for swiped rerolls. A
   notification's `openRoute` sets `ShowLatestMessageStore` even for an already-open chat. The screen then calls
   `scrollToLatestMessage`. See [router](app-shell.md#router).
@@ -105,13 +105,13 @@
 
 ## Coupling
 
-- [UI chat screen](ui-theming.md#chat-screen): `DefaultChatScreen` supplies the row window and uses the transcript for
+- [UI chat screen](chat-screen.md#chat-screen): `DefaultChatScreen` supplies the row window and uses the transcript for
   jumps and screenshot capture.
 - [CBS rendering](cbs-rendering/transforms.md#display-transform): a locked whole reply keeps its rendered body. This
   generation hold is separate from the layout hold for rows mounting above the view.
 - [Chat writes](chat-store.md#chat-writes) and [translation editing](translation.md#flows): row saves use the captured
   chat and message or the captured translation target.
-- [Chat navigation](ui-theming.md#chat-navigation): `findVisibleMessageIndex` in `chatNav.ts` reads each row's
+- [Chat navigation](chat-screen.md#chat-navigation): `findVisibleMessageIndex` in `chatNav.ts` reads each row's
   `data-chat-index`, which `Chat.svelte` sets, with `-1` for the greeting.
 
 ## Invariants
@@ -124,11 +124,12 @@
   [the CSS rule](#transcript-rows-and-the-mount-hold) for bottom alignment.
 - Keep `Chat.svelte`'s `isInteractiveBodyTarget` distinction. A click on plain form text can open the editor when
   `clickToEdit` is enabled. A `form[risu-form]` reserves its entire body for the form.
-- Preserve the [message lock and busy-chat rules](ui-theming.md#invariants). A refused save keeps the draft open. An
-  original-text save passes its draft's `textExpectation`. While the outside-change notice shows, it passes the shown
-  message's instead, so Save accepts that text and still refuses a further change. Rendered-translation Save holds its
-  guard through both the cache read and write. If Save discovers a cache value different from the draft's base, it
-  updates the overwrite notice and requires a fresh Save.
+- Preserve the [message lock and busy-chat rules](ui-theming.md#invariants) and the
+  [busy-screen rule](chat-screen.md#invariants). A refused save keeps the draft open. An original-text save passes its
+  draft's `textExpectation`. While the outside-change notice shows, it passes the shown message's instead, so Save
+  accepts that text and still refuses a further change. Rendered-translation Save holds its guard through both the cache
+  read and write. If Save discovers a cache value different from the draft's base, it updates the overwrite notice and
+  requires a fresh Save.
 
 ## Recipes
 
