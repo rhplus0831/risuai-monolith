@@ -64,6 +64,13 @@ vi.mock("src/ts/process/modules", () => ({
     getModuleAssets: vi.fn(() => []),
 }));
 
+vi.mock("src/ts/plugins/plugins.svelte", async () =>
+    (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
+
+import { pluginFixture } from "src/ts/plugins/tests/pluginsMock";
+import { auxRequestRefusal, loadPluginForNow, setPluginOffHere } from "src/ts/plugins/devicePlugins";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import { language } from "src/lang";
 import { LLMFlags, LLMFormat } from "src/ts/model/types";
 import { setChannelCallSource } from "src/ts/network/channelCallSource";
@@ -165,7 +172,8 @@ beforeEach(() => {
     boot();
 });
 
-afterEach(() => {
+afterEach(async () => {
+    await setPluginOffHere("notes", false);
     setChannelCallSource(() => null);
     vi.restoreAllMocks();
 });
@@ -515,5 +523,48 @@ describe("the send guard of a chat's request", () => {
             expect(provider1).toHaveBeenCalledTimes(3);
             expect(provider2).toHaveBeenCalledTimes(3);
         });
+    });
+});
+
+describe("auxiliary requests with device plugins", () => {
+    it("refuses requests with and without a chat before replacers, tool discovery, or transport", async () => {
+        settings.plugins = [pluginFixture("notes", { displayName: "Reading Notes", neededForAuxRequests: true })];
+        await setPluginOffHere("notes", true);
+        const message = auxRequestRefusal();
+        expect(message).toContain("Reading Notes");
+        const hook = vi.fn(async (formated: unknown) => formated);
+        stubs.hooks.replacerbeforeRequest.add(hook);
+        for (const extra of [{ chatRef: refBound }, {}]) {
+            expect(await requestChatData(argOf(extra), "model")).toEqual({
+                type: "fail",
+                noRetry: true,
+                result: message,
+            });
+        }
+        expect(hook).not.toHaveBeenCalled();
+        nothingRan();
+    });
+
+    it("runs with an empty device list, the switch off, a ready load for now, or a globally disabled plugin", async () => {
+        for (const allowed of ["empty list", "switch off", "ready", "disabled"]) {
+            await setPluginOffHere("notes", false);
+            settings.plugins = [pluginFixture("notes", { neededForAuxRequests: true })];
+            if (allowed !== "empty list") await setPluginOffHere("notes", true);
+            if (allowed === "switch off") settings.plugins[0].neededForAuxRequests = false;
+            if (allowed === "ready") await loadPluginForNow("notes");
+            if (allowed === "disabled") settings.plugins[0].enabled = false;
+            provider1.mockClear();
+            provider2.mockClear();
+            expect(await requestChatData(argOf({ chatRef: refBound }), "model"), allowed).toMatchObject({
+                type: "success",
+                result: "from prov-1",
+            });
+            expect(await requestChatData(argOf(), "model"), allowed).toMatchObject({
+                type: "success",
+                result: "from prov-2",
+            });
+            expect(provider1).toHaveBeenCalledOnce();
+            expect(provider2).toHaveBeenCalledOnce();
+        }
     });
 });

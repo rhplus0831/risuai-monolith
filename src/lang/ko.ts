@@ -112,6 +112,12 @@ export const languageKorean = {
         retryUnavailable: "현재 OOC 세션 구간에서 답변이 없는 문답만 재시도할 수 있습니다.",
         attachmentUnavailable: "이전 OOC 세션 구간의 문답만 첨부할 수 있습니다.",
         updateFailed: "OOC 세션을 변경하지 못했습니다. 다시 시도해 주세요.",
+        pluginsWithheld:
+            "보조 요청에 필요한 플러그인이 이 기기에서 꺼져 있습니다. 질문하려면 플러그인 설정에서 새로고침 전까지 불러와 주세요.",
+    },
+    devicePlugins: {
+        auxRequestRefused: (names: string) =>
+            `${names} 플러그인이 이 기기에서 꺼져 있고 보조 요청에 필요한 플러그인으로 지정되어 있어 이 요청을 보내지 않았습니다. 사용하려면 플러그인 설정에서 새로고침 전까지 불러와 주세요.`,
     },
     rerollCandidateUnavailable:
         "이 응답 후보를 사용할 수 없거나 저장 한도를 초과했습니다. 채팅을 새로 불러와 현재 후보를 확인해 주세요.",

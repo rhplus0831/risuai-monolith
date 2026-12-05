@@ -40,6 +40,7 @@ import { getModelInfoForMode, LLMFormat } from "../model/modellist";
 import { registeredHooks } from "../network/jobChannel";
 import { getResourceEpoch } from "../storage/resourceClient";
 import { requestServerOoc } from "../process/request/transport";
+import { auxRequestRefusal } from "../plugins/devicePlugins";
 
 /**
  * Owns the tab's OOC questions, retries, cancellation, segment refresh, log removals, attachment
@@ -70,7 +71,8 @@ export type OocErrorKind =
     | "alreadyAnswered"
     | "retryUnavailable"
     | "attachmentUnavailable"
-    | "updateFailed";
+    | "updateFailed"
+    | "pluginsWithheld";
 
 export type OocSessionError = { kind: OocErrorKind; message: string; exchangeId?: string };
 
@@ -261,6 +263,11 @@ async function runQuestion(
     const retryId = "exchangeId" in input ? input.exchangeId : undefined;
     const refusal = guard(ref);
     if (refusal) return problem(state, refusal, "refused", retryId);
+    // A withheld plugin marked as needed for auxiliary requests refuses the question before the
+    // flight is reserved, a retry's partial answer is cleared or an exchange is stored. The direct
+    // server route never reaches `requestChatData`, so admission is where both routes are refused.
+    const auxRefusal = auxRequestRefusal();
+    if (auxRefusal) return problem(state, "pluginsWithheld", "refused", retryId, auxRefusal);
 
     // Reserve synchronously: a second call cannot pass while the first is awaiting its chat load.
     const key = chatStatusKey(ref);

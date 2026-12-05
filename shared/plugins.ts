@@ -25,6 +25,15 @@ interface ProviderPlugin {
     chatInstances?: boolean;
     /** Plugin storage keys private to each loaded instance; read through `pluginInstanceLocalKeys`, written by settings only, kept by `upsertPlugin`. */
     instanceLocalKeys?: string[];
+    /** Refuse the tab's auxiliary LLM requests on a device that withholds this plugin; read through `pluginNeededForAuxRequests`, written by settings only, kept by `upsertPlugin`. */
+    neededForAuxRequests?: boolean;
+}
+
+/** Reads the user's "needed for auxiliary requests" switch; only `true` turns it on. */
+export function pluginNeededForAuxRequests(
+    plugin: Pick<RisuPlugin, "neededForAuxRequests"> | null | undefined,
+): boolean {
+    return plugin?.neededForAuxRequests === true;
 }
 
 /** Reads the host-owned opt-in without treating truthy plugin data as consent. */

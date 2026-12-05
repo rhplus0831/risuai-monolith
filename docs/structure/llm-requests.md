@@ -125,6 +125,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   loop and uses the server outer loop's retries and buffered checks ([OOC](ooc-session.md#ooc-question)).
 - A plugin's `runLLMModel` calls `requestChatDataMain` directly. It skips the outer retry and replacer loop, still
   checks the chat binding and requires `allowPlugins` for any descriptor resolving to the Plugin format.
+- `requestChatData` first asks `auxRequestRefusal`: while a withheld plugin is marked as needed for auxiliary requests
+  ([off on this device](plugin-sandbox.md#off-on-this-device)), every caller's request fails with `noRetry` before its
+  chat is pinned and before tools or hooks run. `requestChatDataMain` does not ask.
 - A chat request uses the chat's binding or its active job callback's captured IDs. See `chatRequestRefusal` in
   `src/ts/process/request/request.ts` for the binding recheck across hook awaits. A server binding mismatch makes
   `requestServer` refuse the attempt without retry and reload the chat for the next request.

@@ -110,6 +110,10 @@ entrypoints.
   [deferred reload](#deferred-reload).
 - `onWithheldChange` follows the list, the page sets and the plugin record; record changes reach it through the
   `$effect.root` in `plugins.svelte.ts`.
+- The synced `neededForAuxRequests` (off by default; `pluginNeededForAuxRequests`, kept by `upsertPlugin`, outside
+  `loadSignature`) marks a plugin the tab's auxiliary LLM requests need. While one is withheld, `auxRequestRefusal`
+  refuses [`requestChatData`](llm-requests.md#request-routing), the [OOC question](ooc-session.md#ooc-question) and Iris
+  before they consume anything. A plugin's own `runLLMModel` is not refused.
 
 ### Uninstall
 
@@ -380,8 +384,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - `databaseAccessRecorder.test.ts`: the developer `getDatabase` recorder in the real srcdoc guest, fake timers.
 - `pluginDeferredReload.test.ts`, `pluginSafeBoot.test.ts`: a mocked v3 loader, the idle predicate and safe-boot flag
   controlled. The first also covers the device list's reloads and withheld notices.
-- `devicePlugins.test.ts`: the device list and loads for now, with `plugins.svelte` mocked and `storage` events
-  dispatched by hand.
+- `devicePlugins.test.ts`: the device list, loads for now and the auxiliary refusal, with `plugins.svelte` mocked and
+  `storage` events dispatched by hand. Callers' tests mock the loader through `createPluginLoaderMock` in
+  `src/ts/plugins/tests/pluginsMock.ts`.
 - `pluginWorkIdle.test.ts`: a controllable sandbox idle flag, the job channel real; it also covers `pluginBusy` and
   `onPluginActivity`.
 - `pluginQuiet.test.ts`: `waitForPluginsQuiet` under fake timers. `shared/plugins.test.ts`: `pluginCompletionQuietMs`.

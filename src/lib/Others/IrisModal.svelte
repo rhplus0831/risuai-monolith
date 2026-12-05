@@ -14,6 +14,7 @@
     import { getIrisSystemPrompt } from "src/ts/iris";
     import { RisuAccessClient } from "src/ts/process/mcp/risuaccess";
     import { getModelInfo, LLMFormat } from "src/ts/model/modellist";
+    import { auxRequestRefusal } from "src/ts/plugins/devicePlugins";
 
     /**
      * Visual-novel-style Iris assistant using `requestChatData(..., "otherAx")` with RisuAccess tools.
@@ -202,6 +203,12 @@
     function submitUserInput() {
         const trimmed = userInput.trim();
         if (!trimmed || !atEnd || isUnsupportedModel || pendingReply) return;
+        // Refused before the question leaves the input: the text stays and the dialogue is unchanged.
+        const refusal = auxRequestRefusal();
+        if (refusal) {
+            alertError(refusal);
+            return;
+        }
         pushDialogue({ speaker: "You", text: trimmed });
         userInput = "";
 

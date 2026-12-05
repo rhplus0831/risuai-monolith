@@ -65,7 +65,8 @@
   `MATCH_SCORE`, and `matchesAny`.
 - `src/ts/dragTypes.ts`: the `RISU_*_DRAG_TYPE` MIME markers used to keep in-app drags out of file import.
 - `src/ts/iris.ts`'s `getIrisSystemPrompt` builds the Iris prompt. `src/lib/Others/IrisModal.svelte` sends via `otherAx`
-  with RisuAccess tools and uses `src/etc/Airisu.webp` for the portrait.
+  with RisuAccess tools and uses `src/etc/Airisu.webp` for the portrait. While `auxRequestRefusal` answers
+  ([off on this device](plugin-sandbox.md#off-on-this-device)), it alerts and keeps the question in the input.
 - `src/ts/sourcemap.ts`'s `translateStackTrace` resolves original stack positions. `src/ts/licenses.ts`'s
   `CCLicenseData` maps Creative Commons licenses. `src/ts/util/inlayTokens.ts` re-exports `replaceInlayTokens` from
   `shared/inlayTokens.ts`, which HypaV3 summaries use to replace inlay tokens.

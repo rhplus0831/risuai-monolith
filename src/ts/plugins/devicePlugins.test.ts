@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RisuPlugin } from "../../../shared/plugins.ts";
+import { pluginFixture as plugin } from "./tests/pluginsMock";
 import { deferred } from "../storage/tests/fakeResourceServer";
 
 const loader = vi.hoisted(() => ({
@@ -7,20 +8,9 @@ const loader = vi.hoisted(() => ({
     pluginsStarted: vi.fn<() => Promise<void>>(),
 }));
 
-vi.mock("./plugins.svelte", () => loader);
+vi.mock("./plugins.svelte", async () => (await import("./tests/pluginsMock")).createPluginLoaderMock(loader));
 
 const offHereKey = "risu-plugins-off-here";
-const plugin = (name: string, overrides: Partial<RisuPlugin> = {}): RisuPlugin => ({
-    name,
-    enabled: true,
-    version: "3.0",
-    script: "",
-    arguments: {},
-    realArg: {},
-    customLink: [],
-    argMeta: {},
-    ...overrides,
-});
 
 async function deviceWith(stored: string, plugins: RisuPlugin[]) {
     localStorage.setItem(offHereKey, JSON.stringify(stored));
@@ -162,4 +152,53 @@ describe("device plugin preferences", () => {
             }
         },
     );
+});
+
+describe("auxiliary request refusal", () => {
+    it("names only withheld plugins whose auxiliary switch is on, using display names or internal names", async () => {
+        const device = await deviceWith('["notes","search","optional","unset","disabled","legacy"]', [
+            plugin("notes", { displayName: "Reading Notes", neededForAuxRequests: true }),
+            plugin("search", { neededForAuxRequests: true }),
+            plugin("optional", { neededForAuxRequests: false }),
+            plugin("unset"),
+            plugin("disabled", { enabled: false, neededForAuxRequests: true }),
+            plugin("legacy", { version: "2.1" as RisuPlugin["version"], neededForAuxRequests: true }),
+            plugin("elsewhere", { neededForAuxRequests: true }),
+        ]);
+        const message = device.auxRequestRefusal();
+        expect(message).toContain("Reading Notes");
+        expect(message).toContain("search");
+        for (const name of ["optional", "unset", "disabled", "legacy", "elsewhere"]) {
+            expect(message).not.toContain(name);
+        }
+        await device.setPluginOffHere("notes", false);
+        expect(device.auxRequestRefusal()).not.toContain("Reading Notes");
+        expect(device.auxRequestRefusal()).toContain("search");
+        await device.setPluginOffHere("search", false);
+        expect(device.auxRequestRefusal()).toBeNull();
+    });
+
+    it("refuses until a load for now is ready and refuses again when turned off here", async () => {
+        const device = await deviceWith("[]", [plugin("notes", { neededForAuxRequests: true })]);
+        expect(device.auxRequestRefusal()).toBeNull();
+        await device.setPluginOffHere("notes", true);
+        const message = device.auxRequestRefusal();
+        expect(message).toContain("notes");
+        const startup = deferred();
+        loader.pluginsStarted.mockReturnValueOnce(startup.promise);
+        const loading = device.loadPluginForNow("notes");
+        try {
+            await vi.dynamicImportSettled();
+            expect(loader.pluginsStarted).toHaveBeenCalledOnce();
+            expect(device.auxRequestRefusal()).toBe(message);
+            startup.resolve();
+            await loading;
+            expect(device.auxRequestRefusal()).toBeNull();
+            await device.setPluginOffHere("notes", true);
+            expect(device.auxRequestRefusal()).toBe(message);
+        } finally {
+            startup.resolve();
+            await loading;
+        }
+    });
 });

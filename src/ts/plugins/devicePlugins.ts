@@ -1,4 +1,5 @@
-import type { RisuPlugin } from "../../../shared/plugins.ts";
+import { pluginNeededForAuxRequests, type RisuPlugin } from "../../../shared/plugins.ts";
+import { language } from "../../lang";
 import { preference } from "../network/handoff";
 import { settings } from "../storage/settingsViews.svelte";
 
@@ -156,6 +157,21 @@ export function pluginsWithheldHere(): boolean {
 /** The display names of the withheld entries, for messages. */
 export function withheldPluginNames(): string[] {
     return withheldPlugins().map((plugin) => plugin.displayName || plugin.name);
+}
+
+/**
+ * The refusal of the tab's auxiliary LLM requests: `null`, or while withheld plugins have their
+ * "needed for auxiliary requests" switch on, a message that names them (in list order) and says how
+ * to load them for now. Each entry point asks it before anything else: `requestChatData` (so the
+ * chat is not pinned and no hook or replacer runs), the OOC question (before its exchange is
+ * created, on both answer routes) and Iris's question (before it leaves the input). A plugin's own
+ * model request (`requestChatDataMain`) runs no replacer and does not ask it.
+ */
+export function auxRequestRefusal(): string | null {
+    const names = withheldPlugins()
+        .filter(pluginNeededForAuxRequests)
+        .map((plugin) => plugin.displayName || plugin.name);
+    return names.length === 0 ? null : language.devicePlugins.auxRequestRefused(names.join(", "), names.length);
 }
 
 function withheldKey(): string {

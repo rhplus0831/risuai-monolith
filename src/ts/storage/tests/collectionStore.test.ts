@@ -654,6 +654,44 @@ describe("character order, plugins, and OAuth entries", () => {
         expect(record("characterOrder")).toEqual(["c", { id: "f", name: "F", data: ["c"] }]);
     });
 
+    it("upsertPlugin drops either incoming auxiliary switch on first install", async () => {
+        const { sync, collectionStore, record, settings } = await boot();
+        collectionStore.setPlugins([]);
+        for (const neededForAuxRequests of [true, false]) {
+            collectionStore.upsertPlugin({
+                name: String(neededForAuxRequests),
+                script: "installed",
+                neededForAuxRequests,
+            });
+        }
+        const expected = [
+            { name: "true", script: "installed" },
+            { name: "false", script: "installed" },
+        ];
+        expect(plain(settings.plugins)).toEqual(expected);
+        await sync.flushResources();
+        expect(record("plugins")).toEqual(expected);
+    });
+
+    it("upsertPlugin preserves the installed auxiliary switch regardless of the replacement", async () => {
+        const { sync, collectionStore, record, settings } = await boot();
+        for (const installed of [true, false, undefined]) {
+            const owned = installed === undefined ? {} : { neededForAuxRequests: installed };
+            collectionStore.setPlugins([{ name: "notes", script: "old", ...owned }]);
+            for (const incoming of [true, false, undefined]) {
+                collectionStore.upsertPlugin({
+                    name: "notes",
+                    script: "updated",
+                    ...(incoming === undefined ? {} : { neededForAuxRequests: incoming }),
+                });
+                const expected = [{ name: "notes", script: "updated", ...owned }];
+                expect(plain(settings.plugins)).toEqual(expected);
+                await sync.flushResources();
+                expect(record("plugins")).toEqual(expected);
+            }
+        }
+    });
+
     it("upsertPlugin keeps the predecessor's completion and instance settings on replacement", async () => {
         const { sync, collectionStore, record, settings } = await boot();
         collectionStore.setPlugins([

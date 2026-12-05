@@ -18,6 +18,7 @@ import { language } from "../../../lang";
 import { getModelInfo, LLMFlags, LLMFormat, type LLMModel } from "../../model/modellist";
 import { risuEscape, risuUnescape } from "../../parser/parser.svelte";
 import { capturePluginContext, invokeHook, type PluginCallContext } from "../../plugins/apiV3/pluginContext";
+import { auxRequestRefusal } from "../../plugins/devicePlugins";
 import { pluginHooks } from "../../plugins/pluginHooks";
 import { type character, type ModelProfile } from "../../storage/database.svelte";
 import {
@@ -194,7 +195,12 @@ export async function requestChatData(
     model: ModelModeExtended,
     abortSignal: AbortSignal = null,
 ): Promise<requestDataResponse> {
-    // Before the chat is pinned, the tools are discovered, and any hook runs.
+    // Before the chat is pinned, the tools are discovered, and any hook runs. A withheld plugin
+    // marked as needed for auxiliary requests refuses every request here, whatever its caller.
+    const auxRefusal = auxRequestRefusal();
+    if (auxRefusal) {
+        return { type: "fail", noRetry: true, result: auxRefusal };
+    }
     const refusal = chatRequestRefusal(arg);
     if (refusal) {
         return refusal;

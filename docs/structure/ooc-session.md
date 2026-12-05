@@ -50,8 +50,11 @@ layer. The panel's layout and mounting belong to [UI](ui-theming.md#dialogs-popo
 ### OOC question
 
 `OocPanel.svelte` calls `askOoc` or `retryOoc`. Admission requires an active individual chat, complete bindings, an idle
-slot, valid overrides, and a valid segment anchor. `refreshOoc` moves a missing anchor to the latest message. The tab
-reserves and pins the chat. Trash cancels the flight, and permanent removal clears the session state and partial text.
+slot, valid overrides, and a valid segment anchor. Before the reservation, a withheld plugin marked as needed for
+auxiliary requests refuses the question on both paths (`pluginsWithheld` with `auxRequestRefusal`'s message,
+[off on this device](plugin-sandbox.md#off-on-this-device)). `refreshOoc` moves a missing anchor to the latest message.
+The tab reserves and pins the chat. Trash cancels the flight, and permanent removal clears the session state and partial
+text.
 
 1. The first question anchors a segment at the latest message. The question is merged into `oocLog` before any request;
    pruning waits for the answer's commit ([Gotchas](#gotchas)).

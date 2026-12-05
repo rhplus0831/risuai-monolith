@@ -3,6 +3,7 @@ import type { Chat, Message } from "../../../shared/database.ts";
 import { MAX_OOC_EXCHANGES, type OocExchange, type OocLog } from "../../../shared/ooc.ts";
 import type { requestDataResponse, StreamResponseChunk } from "../process/request/request";
 import type { ServerJobResult } from "../process/serverCommands";
+import { pluginFixture } from "../plugins/tests/pluginsMock";
 import { plain, warmModules } from "../storage/tests/mutationStoresHarness";
 
 const io = vi.hoisted(() => ({
@@ -34,6 +35,10 @@ vi.mock("../alert", async () =>
         alertJobError: io.alertJobError,
         alertReloadNotice: io.alertReloadNotice,
     }),
+);
+
+vi.mock("../plugins/plugins.svelte", async () =>
+    (await import("../plugins/tests/pluginsMock")).createPluginLoaderMock(),
 );
 
 const ref = { chaId: "character", chatId: "story" };
@@ -1036,5 +1041,129 @@ describe("OOC answer recovery", () => {
         expect(await run).toMatchObject({ status: "done" });
         expect(onlyExchange().answer).toBe("Complete answer");
         expect(partialDrafts()).toEqual([]);
+    });
+});
+
+describe("OOC auxiliary plugin admission", () => {
+    function serverAnswer(text: string) {
+        return new Response(
+            [
+                { type: "accepted", id: "ooc-request" },
+                { type: "streaming" },
+                { type: "chunk", append: { "0": text } },
+                { type: "end" },
+            ]
+                .map((frame) => `data: ${JSON.stringify(frame)}\n\n`)
+                .join(""),
+            {
+                headers: { "content-type": "text/event-stream" },
+            },
+        );
+    }
+
+    async function prepareRoute(route: "direct server" | "preview job") {
+        const { setResourceEpoch } = await import("../storage/resourceClient");
+        setResourceEpoch(chatEpoch);
+        onTestFinished(() => setResourceEpoch(""));
+        seed({}, "character", 0, false, route === "direct server" ? "gpt-4o" : "hf:::Xenova/opt-350m");
+        io.authFetch.mockImplementation(async () => serverAnswer("Allowed answer"));
+        io.request.mockResolvedValue({ type: "success", result: "Allowed answer" });
+        const { settings } = await import("../storage/settingsViews.svelte");
+        settings.plugins = [pluginFixture("notes", { displayName: "Reading Notes", neededForAuxRequests: true })];
+        return { settings, device: await import("../plugins/devicePlugins") };
+    }
+
+    it.each(["direct server", "preview job"] as const)(
+        "refuses the %s question without writes, then allows each nonblocking device state",
+        async (route) => {
+            const { settings, device } = await prepareRoute(route);
+            await device.setPluginOffHere("notes", true);
+            const message = device.auxRequestRefusal();
+            expect(message).toContain("Reading Notes");
+            const before = plain(stored());
+            acknowledge();
+            expect(await m.ooc.askOoc(ref, "Why did they enter?")).toEqual({
+                status: "refused",
+                error: { kind: "pluginsWithheld", message },
+            });
+            expect(m.ooc.readOocState(ref)).toMatchObject({ busy: false, error: { kind: "pluginsWithheld", message } });
+            expect(plain(stored())).toEqual(before);
+            expect(stored().oocSegment).toBeUndefined();
+            expect(stored().oocLog).toBeUndefined();
+            expect(acknowledge()).toEqual([]);
+            expect(io.job).not.toHaveBeenCalled();
+            expect(io.request).not.toHaveBeenCalled();
+            expect(io.authFetch).not.toHaveBeenCalled();
+
+            for (const allowed of ["empty list", "switch off", "ready", "disabled"]) {
+                await device.setPluginOffHere("notes", false);
+                settings.plugins[0].enabled = true;
+                settings.plugins[0].neededForAuxRequests = true;
+                if (allowed !== "empty list") await device.setPluginOffHere("notes", true);
+                if (allowed === "switch off") settings.plugins[0].neededForAuxRequests = false;
+                if (allowed === "ready") await device.loadPluginForNow("notes");
+                if (allowed === "disabled") settings.plugins[0].enabled = false;
+                io.job.mockClear();
+                io.request.mockClear();
+                io.authFetch.mockClear();
+                const result = await m.ooc.askOoc(ref, allowed);
+                expect(result, allowed).toMatchObject({ status: "done" });
+                if (result.status !== "done") throw new Error("Allowed question was refused");
+                expect(log()[result.exchangeId!]).toMatchObject({ question: allowed, answer: "Allowed answer" });
+                expect(m.ooc.readOocState(ref)).toMatchObject({ busy: false, error: null });
+                if (route === "direct server") {
+                    expect(io.authFetch).toHaveBeenCalledOnce();
+                    expect(io.authFetch.mock.calls[0][0]).toBe("/api/ooc/answer");
+                    expect(io.job).not.toHaveBeenCalled();
+                    expect(io.request).not.toHaveBeenCalled();
+                } else {
+                    expect(io.job).toHaveBeenCalledOnce();
+                    expect(io.job.mock.calls[0][2].kind).toBe("preview");
+                    expect(io.request).toHaveBeenCalledOnce();
+                    expect(io.authFetch).not.toHaveBeenCalled();
+                }
+            }
+        },
+    );
+
+    // The refusal comes before the route is chosen, so one route shows a retry keeps its partial answer.
+    it("keeps a saved partial answer when a needed plugin refuses a retry", async () => {
+        const { device } = await prepareRoute("preview job");
+        const stream = streamAnswer();
+        const run = m.ooc.askOoc(ref, "Explain the scene");
+        await settle();
+        stream.controller.enqueue({ "0": "Saved partial answer" });
+        await settle();
+        m.ooc.stopOoc(ref);
+        await run;
+        const id = onlyExchange().id;
+        expect(partialDrafts()).toHaveLength(1);
+        expect(m.ooc.readOocState(ref).streamingText).toBe("Saved partial answer");
+        const partials = partialDrafts().map((key) => [key, localStorage.getItem(key)]);
+        const before = plain(stored());
+        acknowledge();
+        await device.setPluginOffHere("notes", true);
+        const message = device.auxRequestRefusal();
+        expect(message).toContain("Reading Notes");
+        io.job.mockClear();
+        io.request.mockClear();
+        io.authFetch.mockClear();
+
+        expect(await m.ooc.retryOoc(ref, id)).toEqual({
+            status: "refused",
+            error: { kind: "pluginsWithheld", message, exchangeId: id },
+        });
+        expect(m.ooc.readOocState(ref)).toMatchObject({
+            busy: false,
+            streamingExchangeId: id,
+            streamingText: "Saved partial answer",
+            error: { kind: "pluginsWithheld", message, exchangeId: id },
+        });
+        expect(partialDrafts().map((key) => [key, localStorage.getItem(key)])).toEqual(partials);
+        expect(plain(stored())).toEqual(before);
+        expect(acknowledge()).toEqual([]);
+        expect(io.job).not.toHaveBeenCalled();
+        expect(io.request).not.toHaveBeenCalled();
+        expect(io.authFetch).not.toHaveBeenCalled();
     });
 });

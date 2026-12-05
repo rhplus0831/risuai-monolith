@@ -321,6 +321,8 @@ interface RisuPlugin {
     chatInstances?: boolean;
     /** pluginStorage keys private to each loaded instance of this plugin; controlled by user settings and preserved on replacement */
     instanceLocalKeys?: string[];
+    /** Refuse auxiliary LLM requests on a device where this plugin is turned off; controlled by user settings and preserved on replacement */
+    neededForAuxRequests?: boolean;
 }
 
 /**

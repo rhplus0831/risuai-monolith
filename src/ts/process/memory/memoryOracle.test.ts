@@ -40,16 +40,18 @@ let current: World;
 /** Every `requestChatData` argument, for the summary request context check. */
 const requestArgs: Record<string, unknown>[] = [];
 
-vi.mock("src/ts/process/request/request", () => ({
-    requestChatData: (arg: { formated: unknown[] }) => {
-        requestArgs.push(arg);
-        return current.request(arg.formated as never);
-    },
-}));
+vi.mock("src/ts/process/request/request", async () =>
+    (await import("src/ts/process/request/tests/requestMock")).createRequestMock({
+        requestChatData: (arg: { formated: unknown[] }) => {
+            requestArgs.push(arg);
+            return current.request(arg.formated as never);
+        },
+    }),
+);
 vi.mock("src/ts/process/webllm", () => ({
-    chatCompletion: async () => {
-        throw new Error("WebLLM is not available here");
-    },
+    chatCompletion: vi
+        .fn<typeof import("src/ts/process/webllm").chatCompletion>()
+        .mockRejectedValue(new Error("WebLLM is not available here")),
     unloadEngine: async () => {},
 }));
 vi.mock("src/ts/stores.svelte", async () => {
@@ -85,7 +87,10 @@ vi.mock("src/ts/util", () => ({
     getUserName: () => USER_NAME,
     appendLastPath: (url: string, lastPath: string) => url.replace(/\/$/, "") + "/" + lastPath.replace(/^\//, ""),
 }));
-vi.mock("src/ts/platform", () => ({ isMobile: false }));
+vi.mock("src/ts/platform", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/platform")>()),
+    isMobile: false,
+}));
 vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: (text: string) => current.alert(text),
@@ -93,11 +98,18 @@ vi.mock("src/ts/alert", async () =>
 );
 // The fixture helper reaches `src/lang` while the test file's imports still load (`installFlatDatabase`
 // imports the chat module), so the factory loads the constant itself instead of reading the import.
-vi.mock("src/lang", async () => {
+vi.mock("src/lang", async (importOriginal) => {
     const { TOO_MUCH_TOKEN } = await import("../../../../server/src/tests/fixtures/memory/scenarios.ts");
-    return { language: { errors: { toomuchtoken: TOO_MUCH_TOKEN } } };
+    const actual = await importOriginal<typeof import("src/lang")>();
+    return {
+        ...actual,
+        language: { ...actual.language, errors: { ...actual.language.errors, toomuchtoken: TOO_MUCH_TOKEN } },
+    };
 });
 vi.mock("src/ts/parser/chatML", () => ({ parseChatML: () => null }));
+vi.mock("../../plugins/plugins.svelte", async () =>
+    (await import("../../plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
 
 type Fixture = { capturedFrom: string; cases: Record<string, Outcome> };
 const fixture: Fixture | null = existsSync(FIXTURE) ? (JSON.parse(readFileSync(FIXTURE, "utf8")) as Fixture) : null;
@@ -591,4 +603,34 @@ describe("the tab's Voyage embedding processors", () => {
         ]);
         expect([...world.log.cacheKeys]).toEqual(["a|voyageContext4"]);
     });
+});
+
+it("runs a local HypaV3 summary through chatCompletion while an auxiliary plugin is withheld", async () => {
+    const { pluginFixture } = await import("../../plugins/tests/pluginsMock");
+    const { chatCompletion } = await import("../webllm");
+    const { auxRequestRefusal, setPluginOffHere } = await import("../../plugins/devicePlugins");
+    const { summarize } = await import("./hypav3");
+    const preset = createHypaV3Preset("Local", {
+        summarizationModel: "local-summary-model",
+        summarizationPrompt: "Summarize the story.",
+    });
+    installFlatDatabase({
+        hypaV3Presets: [preset],
+        hypaV3PresetId: preset.id,
+        plugins: [pluginFixture("notes", { displayName: "Reading Notes", neededForAuxRequests: true })],
+    });
+    await setPluginOffHere("notes", true);
+    try {
+        expect(auxRequestRefusal()).toContain("Reading Notes");
+        vi.mocked(chatCompletion).mockResolvedValueOnce("Local summary");
+        expect(await summarize([{ role: "user", content: "The door opens." }])).toBe("Local summary");
+        expect(chatCompletion).toHaveBeenCalledExactlyOnceWith(
+            expect.any(Array),
+            "local-summary-model",
+            expect.anything(),
+        );
+        expect(requestArgs).toEqual([]);
+    } finally {
+        await setPluginOffHere("notes", false);
+    }
 });

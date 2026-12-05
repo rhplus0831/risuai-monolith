@@ -4,6 +4,8 @@ import { alertError } from "src/ts/alert";
 import { requestChatData, type requestDataResponse } from "src/ts/process/request/request";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { auxRequestRefusal, setPluginOffHere } from "src/ts/plugins/devicePlugins";
+import { pluginFixture } from "src/ts/plugins/tests/pluginsMock";
 import IrisModal from "./IrisModal.svelte";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
@@ -16,7 +18,12 @@ vi.mock("src/ts/process/mcp/risuaccess", () => ({
         }
     },
 }));
-vi.mock("src/ts/process/request/request", () => ({ requestChatData: vi.fn<typeof requestChatData>() }));
+vi.mock("src/ts/process/request/request", async () =>
+    (await import("src/ts/process/request/tests/requestMock")).createRequestMock(),
+);
+vi.mock("src/ts/plugins/plugins.svelte", async () =>
+    (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
 
 const greeting = { speaker: "Iris", text: "Hello." };
 let target: HTMLDivElement;
@@ -54,6 +61,7 @@ beforeEach(() => {
 
 afterEach(async () => {
     await closeIris();
+    await setPluginOffHere("notes", false);
     target.remove();
     vi.useRealTimers();
 });
@@ -125,4 +133,24 @@ it("saves both sides of a successful turn and shows the reply after reopening mi
     ]);
     expect(target.textContent).toContain("An answer.");
     expect(input().disabled).toBe(false);
+});
+
+it("keeps the Iris input and dialogue when a needed plugin is withheld, alerting without a request", async () => {
+    settings.plugins = [pluginFixture("notes", { displayName: "Reading Notes", neededForAuxRequests: true })];
+    await setPluginOffHere("notes", true);
+    const message = auxRequestRefusal();
+    expect(message).toContain("Reading Notes");
+    await openIris();
+    const dialogue = target.textContent;
+    enterPrompt("  Explain this scene  ");
+    sendButton().click();
+    await vi.runAllTimersAsync();
+    flushSync();
+
+    expect(alertError).toHaveBeenCalledExactlyOnceWith(message);
+    expect(input().value).toBe("  Explain this scene  ");
+    expect(input().disabled).toBe(false);
+    expect(target.textContent).toBe(dialogue);
+    expect(settings.ui.irisDialogue).toEqual([greeting]);
+    expect(requestChatData).not.toHaveBeenCalled();
 });

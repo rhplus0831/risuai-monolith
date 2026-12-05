@@ -20,6 +20,9 @@ vi.mock("../stores.svelte", async () => (await import("../tests/storesMock")).cr
 vi.mock("../process/request/request", async () =>
     (await import("../process/request/tests/requestMock")).createRequestMock(),
 );
+vi.mock("../plugins/plugins.svelte", async () =>
+    (await import("../plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
 
 import { runTranslator } from "./translator";
 import { installFlatDatabase } from "../storage/tests/installFlatDatabase";
@@ -120,4 +123,40 @@ describe("auxiliary translation credentials", () => {
         expect(JSON.stringify(deps.globalFetch.mock.calls)).not.toContain(SENTINEL);
         expect(deps.auxSecretSet).toHaveBeenCalledWith(row.secret);
     });
+});
+
+it("translates with DeepL while an auxiliary plugin is withheld without calling requestChatData", async () => {
+    const { pluginFixture } = await import("../plugins/tests/pluginsMock");
+    const { auxRequestRefusal, setPluginOffHere } = await import("../plugins/devicePlugins");
+    const { requestChatData } = await import("../process/request/request");
+    installFlatDatabase({
+        characters: [],
+        translatorType: "deepl",
+        translator: "ko",
+        translatorInputLanguage: "en",
+        noWaitForTranslate: true,
+        deeplOptions: { freeApi: false },
+        translatorPresets: [createTranslatorPreset("Test", { id: "test" })],
+        translatorPresetId: "test",
+        plugins: [pluginFixture("notes", { displayName: "Reading Notes", neededForAuxRequests: true })],
+    });
+    await setPluginOffHere("notes", true);
+    try {
+        expect(auxRequestRefusal()).toContain("Reading Notes");
+        deps.auxSecretSet.mockReturnValue(true);
+        deps.auxFetchJson.mockResolvedValue({
+            ok: true,
+            status: 200,
+            data: { translations: [{ text: "문이 열린다." }] },
+        });
+        expect(await runTranslator("The door opens.", true, "en", "ko")).toBe("문이 열린다.");
+        expect(deps.auxFetchJson).toHaveBeenCalledExactlyOnceWith(
+            "deepl-translate",
+            "https://api.deepl.com/v2/translate",
+            expect.objectContaining({ body: { text: ["The door opens."], target_lang: "KO" } }),
+        );
+        expect(requestChatData).not.toHaveBeenCalled();
+    } finally {
+        await setPluginOffHere("notes", false);
+    }
 });
