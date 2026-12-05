@@ -25,7 +25,7 @@ import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import type { PluginQuietTarget } from "../plugins/pluginQuiet";
 import type { MutationScope } from "../storage/resourceSync.svelte";
 import { epochMismatch, getResourceEpoch } from "../storage/resourceClient";
-import { preference } from "./handoff";
+import { preference } from "./preference";
 
 /** Device-local host preference, including changes made by another tab in this browser. */
 export const hostMode = preference<boolean>("risu-remote-host", false);
@@ -500,8 +500,9 @@ async function runHostCommand(run: HostRun) {
     let releasePlugins: (() => void) | undefined;
     let releaseChat: (() => void) | undefined;
     try {
-        const [{ safeBootOff }, chats, selection, { isLocalSend }] = await Promise.all([
+        const [{ safeBootOff }, { pluginsWithheldHere }, chats, selection, { isLocalSend }] = await Promise.all([
             import("../safeBoot"),
+            import("../plugins/devicePlugins"),
             import("../storage/chatStore.svelte"),
             import("../storage/selection.svelte"),
             import("../process/localSends"),
@@ -509,7 +510,8 @@ async function runHostCommand(run: HostRun) {
         const { command } = read;
         const target = { chaId: command.chaId, chatId: command.chatId };
         if (run.controller.signal.aborted) return refuse("stopped");
-        if (safeBootOff("plugins")) return refuse("pluginsOff");
+        // A plugin withheld here would be missing from the sender's job, as with every plugin off in safe boot.
+        if (safeBootOff("plugins") || pluginsWithheldHere()) return refuse("pluginsOff");
         const canOpenTarget = () => {
             if (!selection.canSelectCharacter(target.chaId)) return false;
             const entry = chats.chatEntry(target);
@@ -528,6 +530,8 @@ async function runHostCommand(run: HostRun) {
         ]);
         if (epochHalted || run.epoch !== getResourceEpoch()) return;
         if (run.controller.signal.aborted) return refuse("stopped");
+        // Plugin startup can end a load for now or turn a plugin off here meanwhile.
+        if (pluginsWithheldHere()) return refuse("pluginsOff");
         if (!canOpenTarget()) return refuse("chatMissing");
         releaseChat = chats.pinChat(target);
         chats.selectChat(target.chaId, target.chatId);

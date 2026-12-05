@@ -41,7 +41,15 @@ const { stubs, BlockedError } = await vi.hoisted(async () => {
     return { stubs: createServerCommandStubs(vi), BlockedError };
 });
 
-vi.mock("src/lang", async () => (await import("./tests/serverCommandsHarness")).createServerCommandsLanguageMock());
+vi.mock("src/lang", async () => {
+    const mock = (await import("./tests/serverCommandsHarness")).createServerCommandsLanguageMock();
+    return {
+        language: { ...mock.language, devicePlugins: (await import("src/lang/en")).languageEnglish.devicePlugins },
+    };
+});
+vi.mock("../plugins/plugins.svelte", async () =>
+    (await import("../plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
 vi.mock("../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: stubs.alertError,
@@ -1465,5 +1473,92 @@ describe("the job's chat", () => {
         await end;
         expect(stubs.pin).toHaveBeenCalledTimes(1);
         expect(pinsBalanced()).toBe(true);
+    });
+});
+
+describe("local sends with plugins off on this device", () => {
+    beforeEach(async () => {
+        const { addCharacter } = await import("../storage/characterStore.svelte");
+        addCharacter({ chaId: ref.chaId, type: "character", name: "C" });
+        const { settings } = await import("../storage/settingsViews.svelte");
+        const { pluginFixture } = await import("../plugins/tests/pluginsMock");
+        settings.plugins = [pluginFixture("notes", { displayName: "Reading Notes" }), pluginFixture("search")];
+        const { setPluginOffHere } = await import("../plugins/devicePlugins");
+        await setPluginOffHere("notes", true);
+        await setPluginOffHere("search", true);
+        stubs.create.mockRejectedValue(new Error("unexpected job creation"));
+    });
+
+    it.each([
+        ["send", {}],
+        ["continue", { continue: true }],
+        ["reroll", { rerollMessageId: "reply" }],
+    ] as const)("refuses %s before creating a job and explains both ways to send", async (_kind, action) => {
+        const { sendChatOnServer } = await import("./serverGeneration");
+        const result = await sendChatOnServer({ target: ref, ...action });
+        expect(result).toEqual({
+            ok: false,
+            outcome: "refused",
+            settled: true,
+            refusal: "definite",
+            requestUncertain: false,
+        });
+        expect(stubs.create).not.toHaveBeenCalled();
+        expect(stubs.alertError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Reading Notes, search"));
+    });
+
+    it("reports a refused uncertain send only to its sink, keeping the uncertainty", async () => {
+        const { sendChatOnServer } = await import("./serverGeneration");
+        const reports: SendReport[] = [];
+        const result = await sendChatOnServer({ target: ref, requestId: "uncertain", requestUncertain: true, reports });
+        expect(result).toEqual({
+            ok: false,
+            outcome: "refused",
+            settled: false,
+            refusal: "ambiguous",
+            requestUncertain: true,
+        });
+        expect(reports).toEqual([
+            {
+                kind: "error",
+                text: expect.stringContaining("Reading Notes, search"),
+            },
+        ]);
+        expect(stubs.create).not.toHaveBeenCalled();
+        expect(stubs.alertError).not.toHaveBeenCalled();
+        expect(stubs.alertToast).not.toHaveBeenCalled();
+        expect(stubs.alertJobError).not.toHaveBeenCalled();
+    });
+
+    it.each(["preview", "previewPrompt"] as const)("still creates and returns a %s job", async (kind) => {
+        const { sendChatOnServer } = await import("./serverGeneration");
+        stubs.create.mockResolvedValue({ outcome: "created", jobId: "preview-job" });
+        stubs.attached = () =>
+            queueMicrotask(() => endWith(follows().at(-1)!, { ...done, result: ["preview result"] }));
+        const result = await sendChatOnServer({ target: ref, [kind]: true });
+        expect(stubs.create).toHaveBeenCalledOnce();
+        expect(stubs.create.mock.calls[0][0]).toMatchObject({ kind });
+        expect(result).toMatchObject({ ok: true, result: ["preview result"] });
+        expect(stubs.alertError).not.toHaveBeenCalled();
+    });
+
+    it("cancels an aborted uncertain remote request without creating a job or alerting", async () => {
+        const { sendChatOnServer } = await import("./serverGeneration");
+        const { cancelGenerationRequest } = await import("../network/generationJobs");
+        const controller = new AbortController();
+        controller.abort();
+        const reports: SendReport[] = [];
+        const result = await sendChatOnServer({
+            target: ref,
+            requestId: "stopped-relay",
+            requestUncertain: true,
+            signal: controller.signal,
+            reports,
+        });
+        expect(cancelGenerationRequest).toHaveBeenCalledExactlyOnceWith("stopped-relay", ref);
+        expect(stubs.create).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ ok: false, settled: true, requestUncertain: false });
+        expect(reports).toEqual([]);
+        expect(stubs.alertError).not.toHaveBeenCalled();
     });
 });

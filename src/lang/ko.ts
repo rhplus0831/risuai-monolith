@@ -118,6 +118,10 @@ export const languageKorean = {
     devicePlugins: {
         auxRequestRefused: (names: string) =>
             `${names} 플러그인이 이 기기에서 꺼져 있고 보조 요청에 필요한 플러그인으로 지정되어 있어 이 요청을 보내지 않았습니다. 사용하려면 플러그인 설정에서 새로고침 전까지 불러와 주세요.`,
+        localSendRefused: (names: string) =>
+            `${names} 플러그인이 이 기기에서 꺼져 있어 보내지 않았습니다. 이 기기에서 보내면 플러그인 없이 실행됩니다.\n기기 연결에서 원격 호스트를 통해 보내거나, 플러그인 설정에서 새로고침 전까지 불러와 주세요.`,
+        relayNotSentHere: "이 기기에서 꺼진 플러그인이 있어 대신 이 기기에서 전송하지 않았습니다.",
+        previewNote: (names: string) => `${names} 플러그인이 이 기기에서 꺼져 있어 이 미리보기에 적용되지 않았습니다.`,
     },
     rerollCandidateUnavailable:
         "이 응답 후보를 사용할 수 없거나 저장 한도를 초과했습니다. 채팅을 새로 불러와 현재 후보를 확인해 주세요.",

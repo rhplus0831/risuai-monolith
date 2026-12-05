@@ -202,3 +202,35 @@ describe("auxiliary request refusal", () => {
         }
     });
 });
+
+it("notifies each listener relative to its subscription state and then its last notification", async () => {
+    const device = await deviceWith("[]", [plugin("notes")]);
+    const { settings } = await import("../storage/settingsViews.svelte");
+    await device.setPluginOffHere("notes", true);
+    const earlier = vi.fn(() => device.withheldPluginNames());
+    const stopEarlier = device.onWithheldChange(earlier);
+    // The record changed, but its loader watch has not checked it yet.
+    settings.plugins = [plugin("notes", { enabled: false })];
+    const later = vi.fn(() => device.withheldPluginNames());
+    const stopLater = device.onWithheldChange(later);
+    try {
+        expect(earlier).not.toHaveBeenCalled();
+        expect(later).not.toHaveBeenCalled();
+        device.checkWithheldChange();
+        expect(earlier.mock.results.map(({ value }) => value)).toEqual([[]]);
+        expect(later).not.toHaveBeenCalled();
+        device.checkWithheldChange();
+        expect(earlier).toHaveBeenCalledOnce();
+        settings.plugins = [plugin("notes")];
+        device.checkWithheldChange();
+        expect(earlier.mock.results.map(({ value }) => value)).toEqual([[], ["notes"]]);
+        expect(later.mock.results.map(({ value }) => value)).toEqual([["notes"]]);
+        stopEarlier();
+        await device.setPluginOffHere("notes", false);
+        expect(earlier).toHaveBeenCalledTimes(2);
+        expect(later.mock.results.map(({ value }) => value)).toEqual([["notes"], []]);
+    } finally {
+        stopEarlier();
+        stopLater();
+    }
+});

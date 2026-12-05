@@ -72,6 +72,10 @@ vi.mock("../diagnostics/trafficMeter", async () =>
     }),
 );
 
+vi.mock("../plugins/plugins.svelte", async () =>
+    (await import("../plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
+
 const listing = { epoch: "E1", resources: [], chats: [], chatOrders: [] };
 const change = { resources: [{ kind: "ui", id: "main", revision: "E1:1:2" }], chats: [], chatOrders: [] };
 let feed: typeof import("./eventFeed");
@@ -1504,4 +1508,34 @@ describe("bounded reconnect replay", () => {
         ws.frame({ type: "change", epoch: "E1", cursor: 15, changes: change });
         expect(mocks.noteRemoteChanges).toHaveBeenCalledExactlyOnceWith(change);
     });
+});
+
+it("registers no worker while withheld and registers again when the withheld state changes", async () => {
+    const { settings } = await import("../storage/settingsViews.svelte");
+    const { pluginFixture } = await import("../plugins/tests/pluginsMock");
+    const device = await import("../plugins/devicePlugins");
+    const handoff = await import("./handoff");
+    settings.plugins = [pluginFixture("notes")];
+    handoff.clientName.set("Desk");
+    handoff.acceptHandoffs.set(true);
+    const ws = await started();
+    ws.open();
+    ws.frame({ type: "hello", epoch: "E1" });
+    const registrations = () => ws.sent.map((frame) => JSON.parse(frame)).filter(({ type }) => type === "register");
+    expect(registrations().at(-1)).toMatchObject({ worker: true });
+    ws.sent.length = 0;
+    try {
+        await device.setPluginOffHere("notes", true);
+        expect(registrations()).toEqual([expect.objectContaining({ type: "register", name: "Desk", worker: false })]);
+        handoff.acceptHandoffs.set(false);
+        handoff.acceptHandoffs.set(true);
+        expect(registrations().map(({ worker }) => worker)).toEqual([false, false, false]);
+        ws.sent.length = 0;
+        await device.loadPluginForNow("notes");
+        expect(registrations()).toEqual([expect.objectContaining({ type: "register", name: "Desk", worker: true })]);
+    } finally {
+        await device.setPluginOffHere("notes", false);
+        handoff.acceptHandoffs.set(false);
+        settings.plugins = [];
+    }
 });

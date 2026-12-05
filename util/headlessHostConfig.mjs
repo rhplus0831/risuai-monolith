@@ -70,7 +70,7 @@ export function consoleTypeLogged(level, type) {
     return level === "all" || type === "error" || (level === "warn" && type === "warning");
 }
 
-/** Values consumed by handoff.ts's preference(), before any app module starts. */
+/** Values consumed by preference() in src/ts/network/preference.ts, before any app module starts. */
 export function hostLocalStorageValues(name) {
     return { "risu-remote-host": JSON.stringify(true), "risu-handoff-name": JSON.stringify(name) };
 }

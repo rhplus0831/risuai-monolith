@@ -150,6 +150,15 @@ export const languageEnglish = {
             count === 1
                 ? `The plugin ${names} is turned off on this device and marked as needed for auxiliary requests, so this request was not sent. To use it, load it until reload in Plugin Settings.`
                 : `The plugins ${names} are turned off on this device and marked as needed for auxiliary requests, so this request was not sent. To use them, load them until reload in Plugin Settings.`,
+        localSendRefused: (names: string, count: number) =>
+            count === 1
+                ? `The plugin ${names} is turned off on this device, so nothing was sent: a send from this device would run without it.\nSend through a remote host in Device Link, or load the plugin until reload in Plugin Settings.`
+                : `The plugins ${names} are turned off on this device, so nothing was sent: a send from this device would run without them.\nSend through a remote host in Device Link, or load the plugins until reload in Plugin Settings.`,
+        relayNotSentHere: "Plugins are turned off on this device, so it was not sent from this device instead.",
+        previewNote: (names: string, count: number) =>
+            count === 1
+                ? `The plugin ${names} is turned off on this device and was not applied to this preview.`
+                : `The plugins ${names} are turned off on this device and were not applied to this preview.`,
     },
     rerollCandidateUnavailable:
         "This reply candidate is unavailable or exceeds the storage limit. Reload the chat to see the current candidates.",

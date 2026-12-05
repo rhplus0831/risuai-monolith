@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import type { Chat } from "../../../shared/database";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { language } from "src/lang";
 import {
     a,
@@ -38,6 +38,10 @@ vi.mock("src/ts/util", async (original) => ({
     ...(await original<typeof import("src/ts/util")>()),
     selectMultipleFile: io.selectFiles,
 }));
+
+vi.mock("src/ts/plugins/plugins.svelte", async () =>
+    (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
 
 setupComposerTests(io, transcript);
 
@@ -1206,5 +1210,149 @@ it.each(["draft", "translation", "attachments"] as const)(
         expect(ui.boxes()).toEqual(["original main", "converted draft", "original translation"]);
         await until(() => ui.target.querySelector("audio") !== null);
         expect(await drive(ui.journal.readComposerSend(a))).toBeNull();
+    },
+);
+
+async function withholdComposerPlugin() {
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { pluginFixture } = await import("src/ts/plugins/tests/pluginsMock");
+    const device = await import("src/ts/plugins/devicePlugins");
+    const remote = await import("src/ts/network/remoteSend");
+    const { hostMode } = await import("src/ts/network/remoteHost");
+    settings.plugins = [pluginFixture("notes")];
+    await device.setPluginOffHere("notes", true);
+    remote.remoteSend.set(false);
+    hostMode.set(false);
+    onTestFinished(async () => {
+        await device.setPluginOffHere("notes", false);
+        remote.remoteSend.set(false);
+        hostMode.set(false);
+    });
+    return { device, remote, hostMode };
+}
+
+it.each(["Send", "draft Send"] as const)(
+    "refuses %s before consuming text, translation or attachments or writing a send journal",
+    async (action) => {
+        const ui = await mountHookComposer({
+            configureChat: (chat) => {
+                if (action === "draft Send") chat.draftHookId = "draft-hook";
+                chat.message[1].saying = "speaker-a";
+                chat.message.push({
+                    role: "char",
+                    saying: "speaker-b",
+                    chatId: "second-answer",
+                    data: "second answer",
+                });
+            },
+        });
+        const chatStore = await import("src/ts/storage/chatStore.svelte");
+        const ref = { chaId: "c", chatId: "a" };
+        const originalMessages = JSON.parse(JSON.stringify(chatStore.findChat(ref)!.message));
+        const pipeline = await import("src/ts/process/index.svelte");
+        const seed = vi.spyOn(pipeline, "sendChat").mockImplementation(async (_index, arg) => {
+            const chat = chatStore.findChat(ref)!;
+            chatStore.replaceChat(ref, {
+                ...chat,
+                message: [
+                    chat.message[0],
+                    { role: "char", saying: "speaker-a", chatId: "new-first", data: "rerolled first" },
+                    { role: "char", saying: "speaker-b", chatId: "new-second", data: "rerolled second" },
+                ],
+            });
+            arg?.onEnd?.({ settled: true, outcome: "started", requestUncertain: false, blockedChats: [] });
+            return true;
+        });
+        await drive(Promise.resolve(transcript.readProps()!.onReroll()));
+        seed.mockRestore();
+        ui.type("original main");
+        if (action === "draft Send") ui.enter(ui.draft()!, "reviewed draft");
+        ui.settings.memoryTranslateMedia.useAutoTranslateInput = true;
+        flushSync();
+        ui.enter(ui.translation()!, "translation draft");
+        const files = await attachHookAudio(ui);
+        await withholdComposerPlugin();
+        const { findChat } = await import("src/ts/storage/chatStore.svelte");
+        const before = JSON.parse(JSON.stringify(findChat({ chaId: "c", chatId: "a" })));
+        const boxes = ui.boxes();
+        const saved = await drive(ui.journal.readComposer(a));
+        const journalWrite = vi.spyOn(ui.journal, "putComposerSend");
+        if (action === "Send") ui.click(ui.target.querySelector(".button-icon-send"));
+        else ui.click(ui.sendDraft());
+        await until(() => io.alertError.mock.calls.length > 0);
+        expect(ui.boxes()).toEqual(boxes);
+        expect(ui.target.querySelector("audio")).not.toBeNull();
+        expect(await drive(ui.journal.readComposer(a))).toEqual(saved);
+        expect((await drive(ui.journal.readComposer(a)))!.files).toEqual(files);
+        expect(await drive(ui.journal.readComposerSend(a))).toBeNull();
+        expect(journalWrite).not.toHaveBeenCalled();
+        expect(findChat({ chaId: "c", chatId: "a" })).toEqual(before);
+        expect(io.createJob).not.toHaveBeenCalled();
+        expect(io.alertError).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining("notes is turned off on this device"),
+        );
+        await drive(Promise.resolve(transcript.readProps()!.unReroll()));
+        expect(chatStore.findChat(ref)!.message).toEqual(originalMessages);
+    },
+);
+
+it("keeps an uncertain draft's retained ids across a refused edit and retry", async () => {
+    const ui = await mountHookComposer();
+    ui.type("original main");
+    ui.enter(ui.draft()!, "reviewed draft");
+    io.createJob.mockRejectedValueOnce(new Error("create answer lost"));
+    ui.click(ui.sendDraft());
+    await until(() => io.createJob.mock.calls.length === 1 && ui.draft()?.value === "reviewed draft");
+    const first = io.createJob.mock.calls[0][0];
+    const { device } = await withholdComposerPlugin();
+    ui.enter(ui.draft()!, "edited draft that cannot be sent");
+    io.alertError.mockClear();
+    ui.click(ui.sendDraft());
+    await until(() => io.alertError.mock.calls.length === 1);
+    expect(ui.draft()!.value).toBe("edited draft that cannot be sent");
+    expect(io.createJob).toHaveBeenCalledOnce();
+    ui.enter(ui.draft()!, "reviewed draft");
+    await device.setPluginOffHere("notes", false);
+    io.createJob.mockRejectedValueOnce(new Error("retry answer lost"));
+    ui.click(ui.sendDraft());
+    await until(() => io.createJob.mock.calls.length === 2 && ui.draft()?.value === "reviewed draft");
+    expect(io.createJob.mock.calls[1][0]).toMatchObject({
+        requestId: first.requestId,
+        context: { userMessageId: first.context.userMessageId },
+    });
+});
+
+it.each(["Send", "draft Send", "anchored Continue"] as const)(
+    "relays %s while a plugin is withheld and a remote host can take it",
+    async (action) => {
+        const ui = await mountHookComposer(action === "draft Send" ? {} : { configureChat: () => {} });
+        const { remote } = await withholdComposerPlugin();
+        remote.remoteSend.set(true);
+        const relay = vi
+            .spyOn(remote, "sendChatRemotely")
+            .mockResolvedValue({ ok: true, outcome: "started", settled: true });
+        ui.settings.ui.useSayNothing = false;
+        if (action === "draft Send") {
+            ui.type("raw original");
+            ui.enter(ui.draft()!, "reviewed draft");
+        }
+        if (action === "Send") ui.type("main text");
+        if (action === "anchored Continue") {
+            ui.menu();
+            ui.click(ui.menuItem(language.continueResponse));
+        } else if (action === "draft Send") ui.click(ui.sendDraft());
+        else ui.click(ui.target.querySelector(".button-icon-send"));
+        await until(() => relay.mock.calls.length === 1);
+        const arg = relay.mock.calls[0][0];
+        expect(arg).toMatchObject({ target: { chaId: "c", chatId: "a" }, requestId: expect.any(String) });
+        if (action === "anchored Continue")
+            expect(arg).toMatchObject({ continue: true, continueMessageId: "a-answer" });
+        else
+            expect(arg).toMatchObject({
+                input: action === "Send" ? "main text" : "reviewed draft",
+                userMessageId: expect.any(String),
+            });
+        expect(io.createJob).not.toHaveBeenCalled();
+        expect(io.alertError).not.toHaveBeenCalled();
     },
 );

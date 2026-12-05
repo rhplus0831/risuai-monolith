@@ -69,6 +69,10 @@ import {
     target,
 } from "./tests/panelHarness";
 
+vi.mock("src/ts/plugins/plugins.svelte", async () =>
+    (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
+
 const io = vi.hoisted(() => ({
     selectSingleFileHandle: vi.fn<typeof import("src/ts/util").selectSingleFileHandle>(),
     runServerJob: vi.fn<typeof import("src/ts/process/serverCommands").runServerJob>(),
@@ -1527,4 +1531,38 @@ it("shows the chat preset's manual cadence and follows the default when its pres
     expect(line()).not.toContain(language.structuredMemory.notAutomaticReasons.manual);
     expect(findChat(ref)).toHaveProperty("memoryPresetId", "manual-chat");
     expect(settings.hypaV3Presets.selectedId).toBe("memory");
+});
+
+it("shows one plugin warning above the Structured Memory preview only while withheld", async () => {
+    const { pluginFixture } = await import("src/ts/plugins/tests/pluginsMock");
+    const device = await import("src/ts/plugins/devicePlugins");
+    settings.plugins = [pluginFixture("notes"), pluginFixture("search")];
+    io.runServerJob.mockResolvedValue(
+        previewAnswer({
+            messages: [{ role: "system", content: "Preview memory" }],
+            context: memoryReport(),
+            memoryBlock: [0],
+        }),
+    );
+    await open();
+    await chooseTab("preview");
+    try {
+        for (const withheld of [true, false]) {
+            await device.setPluginOffHere("notes", withheld);
+            await device.setPluginOffHere("search", withheld);
+            click("[data-memory-preview-run]");
+            await settle();
+            const result = query("[data-memory-preview-block]")!;
+            expect(result.textContent).toContain("Preview memory");
+            const notes = target.querySelectorAll("[data-memory-preview-withheld]");
+            expect(notes).toHaveLength(withheld ? 1 : 0);
+            if (withheld) {
+                expect(notes[0].textContent).toContain("notes, search");
+                expect(notes[0].compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            }
+        }
+    } finally {
+        await device.setPluginOffHere("notes", false);
+        await device.setPluginOffHere("search", false);
+    }
 });

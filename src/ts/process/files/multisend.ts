@@ -20,12 +20,14 @@ import { postInlayAsset } from "./inlays";
 import { alertError } from "src/ts/alert";
 import { language } from "src/lang";
 import { AssetWriteError } from "../../storage/assetClient";
+import { localSendRefusal } from "../../plugins/devicePlugins";
 
 /**
  * Converts picked or supplied files into inlay ids, retrieved text, or PO translation sends.
  * Media storage goes through `src/ts/process/files/inlays.ts`; text, PDF, and XML retrieval uses
  * `HypaProcesser`. PO entries send sequentially to one captured chat, stopping without a download
- * when a send fails or its chat is unavailable, busy, unbound, or has orphaned lore overrides. Failed media
+ * when a send fails or its chat is unavailable, busy, unbound, or has orphaned lore overrides, or while a
+ * plugin is withheld here (`localSendRefusal`, alerted before the entry's message). Failed media
  * uploads are alerted and skipped so later files can still be processed.
  */
 
@@ -78,6 +80,11 @@ async function sendPofile(arg: sendFileArg, ref: ChatRef | null, owner: string |
                 refuseOrphanedOverrides(ref) ||
                 !checkServerJobBinding(ref)
             ) {
+                return;
+            }
+            const pluginRefusal = localSendRefusal();
+            if (pluginRefusal) {
+                alertError(pluginRefusal);
                 return;
             }
             appendMessage(ref, { role: "user", data: text });

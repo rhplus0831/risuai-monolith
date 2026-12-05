@@ -42,6 +42,11 @@ import type { loreBook } from "../../../../shared/database";
 //   instance's stack is not the reloaded instance's, and `SandboxHost.terminate` rejects a pending
 //   callback so the hook's entry pops.
 
+vi.mock("src/ts/plugins/plugins.svelte", async (original) => ({
+    ...(await original<typeof import("src/ts/plugins/plugins.svelte")>()),
+    ...(await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
+}));
+
 type CapturedApi = Record<string, (...args: any[]) => any>;
 
 const { captured, alerts, grants, sends, sendResults, transforms } = vi.hoisted(() => ({
@@ -1633,6 +1638,26 @@ describe("sendChat admission", () => {
             [expect.stringContaining("Gone in a0")],
             [expect.stringContaining("Gone in b1")],
         ]);
+    });
+
+    it("refuses plugin sendChat without appending while another plugin is off here", async () => {
+        bind(refA0, "p");
+        const api = await makeApi();
+        const { pluginFixture } = await import("../tests/pluginsMock");
+        const device = await import("../devicePlugins");
+        settings.plugins = [pluginFixture("notes")];
+        await device.setPluginOffHere("notes", true);
+        vi.mocked(alertError).mockClear();
+        try {
+            expect(await api.sendChat("must not append")).toBe(false);
+            expect(texts(refA0)).toEqual(["hello from a0"]);
+            expect(sends).toEqual([]);
+            expect(alertError).toHaveBeenCalledExactlyOnceWith(
+                expect.stringContaining("notes is turned off on this device"),
+            );
+        } finally {
+            await device.setPluginOffHere("notes", false);
+        }
     });
 
     it("refuses a chat with an incomplete binding without appending or dispatching", async () => {

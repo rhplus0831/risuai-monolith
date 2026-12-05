@@ -13,6 +13,10 @@ import { installJobChatInstanceSource } from "../process/tests/jobChatInstanceSo
 import { loreBudgetStopFixture } from "../process/tests/loreBudgetStopFixture";
 import { FakeSocket } from "./tests/eventSocket";
 
+vi.mock("../plugins/plugins.svelte", async () =>
+    (await import("../plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
+
 const EPOCH = "11111111-2222-4333-8444-555555555555";
 const target = { chaId: "character", chatId: "chat" };
 const hostClient = { clientId: "host", name: "Desk", worker: false, host: true };
@@ -1228,3 +1232,46 @@ it("keeps host, local-only, preview, plugin and id-less sends on the server path
         expect(stubs.flush, label).not.toHaveBeenCalled();
     }
 });
+
+it.each(definiteAnswers)(
+    "does not fall back for $label while a plugin is withheld, with either preference",
+    async ({ answer, reason }) => {
+        const { settings } = await import("../storage/settingsViews.svelte");
+        const { pluginFixture } = await import("../plugins/tests/pluginsMock");
+        settings.plugins = [pluginFixture("notes")];
+        const { setPluginOffHere } = await import("../plugins/devicePlugins");
+        await setPluginOffHere("notes", true);
+        for (const fallback of [false, true]) {
+            clearCalls();
+            remote.remoteSendFallback.set(fallback);
+            const requestId = `withheld-${answer}-${fallback}`;
+            handoff.replaceConnectedClients(answer === "absent" ? [] : [hostClient]);
+            postAnswer = () =>
+                answer === "targetUnavailable"
+                    ? Response.json({ error: answer }, { status: 404 })
+                    : answer === "targetFull"
+                      ? Response.json({ error: answer }, { status: 409 })
+                      : answer === "tooLarge"
+                        ? Response.json({ error: "bodyTooLarge" }, { status: 413 })
+                        : Response.json(state("queued"));
+            const sending = start({ requestId, ...(answer === "unsupported" ? { continue: true } : {}) });
+            await drain();
+            if (answer === "expired" || answer === "refused" || answer === "unsupported") {
+                remote.receiveRemoteCommandState({
+                    type: "remoteCommandState",
+                    epoch: EPOCH,
+                    commandId: requestId,
+                    state: answer === "expired" ? "expired" : "refused",
+                    ...(answer === "expired" ? {} : { code: answer === "unsupported" ? "unsupported" : "busy" }),
+                });
+            }
+            await ended(sending, false, endRefused, false);
+            expect(stubs.local).not.toHaveBeenCalled();
+            expect(stubs.toast).toHaveBeenCalledExactlyOnceWith(
+                `Remote send through Desk: ${reason} ${languageEnglish.devicePlugins.relayNotSentHere}`,
+            );
+            expect(stubs.error).not.toHaveBeenCalled();
+            expect(localStorage.getItem("risu-remote-send-fallback")).toBe(JSON.stringify(fallback));
+        }
+    },
+);

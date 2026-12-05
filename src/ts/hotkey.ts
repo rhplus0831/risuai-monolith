@@ -32,6 +32,7 @@ import { language } from "src/lang";
 import { updateTextThemeAndCSS } from "./gui/colorscheme";
 import { defaultHotkeys } from "./defaulthotkeys";
 import { previewChat } from "./process/index.svelte";
+import { withheldPreviewNoteMarkdown } from "./plugins/devicePlugins";
 import { isChatBusy } from "./process/chatStatus.svelte";
 import { currentChatRef } from "./storage/chatStore.svelte";
 import { RISU_SIDEBAR_DRAG_TYPE } from "./dragTypes";
@@ -330,7 +331,8 @@ export function initHotkey() {
                     break;
                 }
                 case "previewRequest": {
-                    // The selected chat's request body; refused while that chat has work of its own.
+                    // The selected chat's request body; refused while that chat has work of its own. It starts
+                    // with the note on plugins withheld here, which the preview job ran without.
                     const ref = currentChatRef();
                     if (ref && isChatBusy(ref)) {
                         return false;
@@ -345,7 +347,7 @@ export function initHotkey() {
                             // Refused or failed: nothing to show.
                             return;
                         }
-                        let md = "";
+                        let md = withheldPreviewNoteMarkdown();
                         md += "### Prompt\n";
                         md +=
                             "```json\n" +

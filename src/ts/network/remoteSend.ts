@@ -13,14 +13,17 @@ import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import type { ServerSendArg, ServerSendResult } from "../process/serverGeneration";
 import { epochMismatch, getResourceEpoch, ResourceEpochMismatchError } from "../storage/resourceClient";
-import { connectedClients, hostTargets, preference } from "./handoff";
+import { connectedClients, hostTargets } from "./handoff";
+import { preference } from "./preference";
+import { pluginsWithheldHere } from "../plugins/devicePlugins";
 import { hostMode } from "./remoteHost";
 import { liveFeedCurrent } from "./eventFeed";
 
 /**
  * Routes composer sends, Continue and in-place rerolls with caller-owned request ids through a host
  * under the caller's local-send reservation. Continue and sends without input never retain retry state. The chat
- * stays pinned through preflight, relay reconciliation and any definite-failure fallback. Progress
+ * stays pinned through preflight, relay reconciliation and any definite-failure fallback, which never runs while a
+ * plugin is withheld here (`devicePlugins.ts`): this tab would send without it. Progress
  * frames keep the wait live; result-bearing terminal frames wake HTTP status reads, while frame-only
  * terminal states settle directly. An uncertain transition cannot be upgraded by a later result. Stop cancels both the command and the generation request without creating a local job.
  * Send, store and alert modules load only inside the adapter, keeping the feed's import graph light.
@@ -483,6 +486,11 @@ async function runRemoteSend(arg: EligibleSend): Promise<ServerSendResult> {
             if (arg.requestUncertain) {
                 toast(`${reasonText} ${language.serverJob.remoteSend.uncertain}`);
                 return refusal(true);
+            }
+            // A send from this tab would run without the plugins withheld here: no fallback, whatever its preference.
+            if (pluginsWithheldHere()) {
+                toast(`${reasonText} ${language.devicePlugins.relayNotSentHere}`);
+                return refusal(false);
             }
             if (!arg.signal?.aborted && get(remoteSendFallback)) {
                 modules.alertToast(

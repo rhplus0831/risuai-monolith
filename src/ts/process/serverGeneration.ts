@@ -6,7 +6,9 @@ import { type ChatRef, chatEntry, currentChatRef, pinChat } from "../storage/cha
 import { incrementStatic } from "../storage/collectionStore.svelte";
 import { characterList } from "../storage/characterStore.svelte";
 import { jobLoreStop } from "./jobLoreStop";
+import { reportError } from "./reportError";
 import { runServerJob, type ServerCommandOutcome } from "./serverCommands";
+import { localSendRefusal } from "../plugins/devicePlugins";
 
 /**
  * Maps the tab's send arguments to jobs through `src/ts/process/serverCommands.ts` and maps
@@ -96,19 +98,30 @@ export type ServerSendResult = {
  * record and its revision unchanged. A preview's `done.result` is returned (for
  * `previewChat`). Extra samples are persisted on the reply. `ok` says the job ended with `done` and counted as sent (not
  * `stopped`). `refusal` says why a send did not run. The target chat needs to be listed, not
- * loaded: `runServerJob` loads it, and it stays pinned until the job ends.
+ * loaded: `runServerJob` loads it, and it stays pinned until the job ends. While a plugin is withheld
+ * on this device (`localSendRefusal`), every kind but the previews is refused before the pin, with its
+ * message in `reports` or, without that sink, in an alert.
  */
 export async function sendChatOnServer(arg: ServerSendArg): Promise<ServerSendResult> {
+    const refused = (): ServerSendResult => ({
+        ok: false,
+        outcome: "refused",
+        settled: !arg.requestUncertain,
+        refusal: arg.requestUncertain ? "ambiguous" : "definite",
+        requestUncertain: arg.requestUncertain === true,
+    });
     const ref = arg.target ?? currentChatRef();
     const char = ref ? characterList().find((entry) => entry?.chaId === ref.chaId) : undefined;
     if (!ref || !char || char.type === "group" || !chatEntry(ref)) {
-        return {
-            ok: false,
-            outcome: "refused",
-            settled: !arg.requestUncertain,
-            refusal: arg.requestUncertain ? "ambiguous" : "definite",
-            requestUncertain: arg.requestUncertain === true,
-        };
+        return refused();
+    }
+    // A send generates here and would run without a plugin withheld on this device. A preview still runs
+    // (its caller notes the missing plugins), and the cancel-only call of a stopped remote send creates nothing.
+    const cancelOnly = arg.signal?.aborted === true && arg.requestUncertain === true;
+    const refusal = arg.preview || arg.previewPrompt || cancelOnly ? null : localSendRefusal();
+    if (refusal !== null) {
+        reportError(refusal, arg.reports);
+        return refused();
     }
     const release = pinChat(ref);
     try {

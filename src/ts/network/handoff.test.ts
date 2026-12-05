@@ -24,7 +24,7 @@ vi.mock("../process/serverCommands", async () =>
     (await import("../process/tests/serverCommandsMock")).createServerCommandsMock({ followJobToEnd: stubs.follow }),
 );
 vi.mock("../plugins/plugins.svelte", async () =>
-    (await import("../tests/bootMocks")).createBootMock("plugins", { pluginsStarted: stubs.started }),
+    (await import("../plugins/tests/pluginsMock")).createPluginLoaderMock({ pluginsStarted: stubs.started }),
 );
 vi.mock("../storage/resourceClient", async () =>
     (await import("../storage/tests/resourceClientMock")).createResourceClientMock({ getResourceEpoch: () => "epoch" }),
@@ -67,6 +67,8 @@ beforeEach(async () => {
     stubs.follow.mockReset().mockResolvedValue("lost");
     stubs.request.mockReset().mockResolvedValue("offered");
     stubs.toast.mockReset();
+    const { installFlatDatabase } = await import("../storage/tests/installFlatDatabase");
+    installFlatDatabase({ plugins: [] });
     handoff = await import("./handoff");
     await import("./generationJobs");
     await import("../plugins/plugins.svelte");
@@ -294,4 +296,83 @@ it("cancels a pending retry when a closed offer frame arrives during backoff", a
     expect(stubs.takeover).not.toHaveBeenCalled();
     expect(stubs.follow).not.toHaveBeenCalled();
     expect(get(handoff.handoffOffers).has(candidate.jobId)).toBe(false);
+});
+
+it("leaves every foreign offer while withheld and retains the own-job acceptance rules", async () => {
+    const { settings } = await import("../storage/settingsViews.svelte");
+    const { pluginFixture } = await import("../plugins/tests/pluginsMock");
+    const device = await import("../plugins/devicePlugins");
+    settings.plugins = [pluginFixture("notes")];
+    await device.setPluginOffHere("notes", true);
+    for (const accepting of [false, true]) {
+        handoff.acceptHandoffs.set(accepting);
+        const foreign = (["preferred", "requested", "absent"] as const).flatMap((reason) =>
+            [undefined, "self"].map((target) =>
+                offer(`foreign-${reason}-${target ?? "open"}`, { reason, ...(target ? { target } : {}) }),
+            ),
+        );
+        const cases: [HandoffOffer, boolean][] = [
+            ...foreign.map((candidate): [HandoffOffer, boolean] => [candidate, false]),
+            [offer("own-saved", { reason: "absent" }), true],
+            [offer("own-unsaved", { reason: "absent" }), true],
+            [offer("own-back", { reason: "requested", target: "self" }), true],
+            [offer("own-preferred"), false],
+            [offer("own-requested", { reason: "requested" }), false],
+            [offer("own-other", { reason: "absent", target: "other" }), false],
+        ];
+        for (const [candidate, allowed] of cases) {
+            stubs.takeover.mockClear();
+            stubs.follow.mockClear();
+            handoff.replaceHandoffOffers([candidate]);
+            await settleOffers();
+            expect(
+                stubs.takeover.mock.calls.map(([id]) => id),
+                candidate.jobId,
+            ).toEqual(allowed ? [candidate.jobId] : []);
+            expect(
+                stubs.follow.mock.calls.map(([id]) => id),
+                candidate.jobId,
+            ).toEqual(allowed ? [candidate.jobId] : []);
+            handoff.replaceHandoffOffers([]);
+        }
+    }
+});
+
+it("reevaluates an open foreign offer after the withheld plugin is loaded here", async () => {
+    const { settings } = await import("../storage/settingsViews.svelte");
+    const { pluginFixture } = await import("../plugins/tests/pluginsMock");
+    const device = await import("../plugins/devicePlugins");
+    settings.plugins = [pluginFixture("notes")];
+    await device.setPluginOffHere("notes", true);
+    handoff.acceptHandoffs.set(true);
+    handoff.receiveHandoffOffer(offer("foreign-open"));
+    await settleOffers();
+    expect(stubs.takeover).not.toHaveBeenCalled();
+    expect(stubs.follow).not.toHaveBeenCalled();
+    await device.loadPluginForNow("notes");
+    await settleOffers();
+    expect(stubs.takeover).toHaveBeenCalledExactlyOnceWith("foreign-open");
+    expect(stubs.follow).toHaveBeenCalledExactlyOnceWith(
+        "foreign-open",
+        { chaId: "character", chatId: "foreign-open" },
+        undefined,
+        { ticket: "ticket:foreign-open" },
+    );
+});
+
+it("leaves a foreign offer when a plugin becomes withheld during startup", async () => {
+    const { settings } = await import("../storage/settingsViews.svelte");
+    const { pluginFixture } = await import("../plugins/tests/pluginsMock");
+    const device = await import("../plugins/devicePlugins");
+    settings.plugins = [pluginFixture("notes")];
+    const { deferred } = await import("../storage/tests/fakeResourceServer");
+    const startup = deferred();
+    stubs.started.mockReturnValue(startup.promise);
+    handoff.receiveHandoffOffer(offer("foreign-starting", { target: "self" }));
+    await settleOffers();
+    await device.setPluginOffHere("notes", true);
+    startup.resolve();
+    await settleOffers();
+    expect(stubs.takeover).not.toHaveBeenCalled();
+    expect(stubs.follow).not.toHaveBeenCalled();
 });

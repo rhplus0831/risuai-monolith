@@ -158,6 +158,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 5. Choosing to send again sets `loreBudgetWarnOff` and repeats the same operation with a fresh request id. An input
    repeat keeps its text, original translation and message id. The owner token and chat entry must still match. A later
    manual draft retry reads the main box and translation option again.
+6. While a plugin is [withheld here](plugin-sandbox.md#off-on-this-device), composer sends ask `composerSendRefusal`
+   before `idsFor` or any consumption (a relayable send goes on); removal rerolls and appending callers ask
+   `localSendRefusal` first; `sendChatOnServer` refuses all but previews before the pin (`reportError.ts`).
 
 ### Reroll
 

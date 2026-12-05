@@ -207,6 +207,7 @@ import { sendChat as processSendChat } from "src/ts/process/index.svelte";
 import { isChatBusy } from "src/ts/process/chatStatus.svelte";
 import { refuseOrphanedOverrides } from "src/ts/process/loreOverrides";
 import { checkServerJobBinding } from "src/ts/process/serverCommands";
+import { localSendRefusal } from "../devicePlugins";
 import { readStructuredMemoryProjection, readStructuredMemoryRevisions } from "src/ts/process/structuredMemory.svelte";
 import { anyLocalSend } from "src/ts/process/localSends";
 import {
@@ -4665,6 +4666,12 @@ export const makeRisuaiAPIV3 = (
 
                 checkPluginChat(sendTarget, owner!);
                 if (!checkServerJobBinding(sendTarget)) return false;
+                // While a plugin is withheld here the send would run without it: refused before the message.
+                const pluginRefusal = localSendRefusal();
+                if (pluginRefusal) {
+                    alertError(pluginRefusal);
+                    return false;
+                }
                 if (message && chat.id) {
                     appendMessage(sendTarget, { role: "user", data: message, time: Date.now() });
                     checkPluginChat(sendTarget, owner!);

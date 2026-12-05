@@ -18,8 +18,9 @@ import type {
 } from "../../../shared/jobs.ts";
 import { language } from "src/lang";
 import { get, readonly, writable } from "svelte/store";
-import { alertConfirm, alertError, alertJobError, alertToast, errorReportText, jobErrorText } from "../alert";
+import { alertConfirm, alertError, alertJobError, alertToast, jobErrorText } from "../alert";
 import type { SendReport } from "../../../shared/remoteCommands.ts";
+import { reportError } from "./reportError";
 import {
     abortGenerationJob,
     applyGenerationEvent,
@@ -1022,18 +1023,6 @@ function reportEnd(
         if (notices.length) notice(notices.join(" "));
     }
     return errorShown;
-}
-
-/** Collects a report or submits it for display; suppressed messages do neither. */
-function reportError(message: string, reports?: SendReport[]): boolean {
-    const text = errorReportText(message);
-    if (text === null) return false;
-    if (reports) {
-        reports.push({ kind: "error", text });
-        return false;
-    }
-    alertError(message);
-    return true;
 }
 
 /** Attaches again to this tab's saved server jobs after a reload, each through its one lifecycle. */

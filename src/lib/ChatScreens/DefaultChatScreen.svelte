@@ -135,6 +135,10 @@
     import { awaitServerRerollsInPlace, serverRerollsInPlace } from "src/ts/network/eventFeed";
     import { createRerollHistory } from "src/ts/process/rerollHistory";
     import { composerSendText, createSendDrafts, type SendDraft } from "src/ts/process/sendDraft";
+    import { composerSendRefusal, localSendRefusal } from "src/ts/plugins/devicePlugins";
+    import { remoteSend } from "src/ts/network/remoteSend";
+    import { hostMode } from "src/ts/network/remoteHost";
+    import { get } from "svelte/store";
     import { createComposer } from "src/ts/process/composerDrafts.svelte";
     import { pageDraftJournal } from "src/ts/storage/draftJournal";
     import { getResourceEpoch } from "src/ts/storage/resourceClient";
@@ -982,6 +986,8 @@
      * a command, tail hydration with owner/display/busy rechecks, an incomplete binding (`chatBindingDialog`),
      * then orphaned lore overrides. A chosen Draft hook runs on nonblank main text and returns without
      * consuming anything; Continue, commands, blank main text, and the playground keep the send path.
+     * Last, a send that would run on this tab while a plugin is withheld here is refused
+     * (`composerSendRefusal`); one a remote host can take goes on.
      * While the binding is incomplete the send button reads "Set up this chat" and keeps the
      * `button-icon-send` class, so the send hotkey opens the setup too, and the composers are read-only.
      * The send text is `composerSendText`, which appends the queued
@@ -1088,10 +1094,24 @@
             files: [...draft.files],
         };
         const input = composerSendText(snapshot);
+        const saysNothing = input === "" && settings.ui.useSayNothing && cha.at(-1)?.role !== "user";
+        // While a plugin is withheld here only a send a host can take goes, decided before anything is
+        // consumed. An empty Continue names the chat's last message, the placeholder included
+        // (`sendChatMain`'s anchor); an empty Send names none and stays here.
+        const pluginRefusal = composerSendRefusal({
+            remoteSend: get(remoteSend),
+            hostMode: get(hostMode),
+            emptyInput: input === "",
+            anchoredContinue: continueResponse && (saysNothing || (cha.at(-1)?.chatId ?? null) !== null),
+        });
+        if (pluginRefusal) {
+            alertError(pluginRefusal);
+            return;
+        }
         // The job runs the input stage and appends the user message.
         let serverInput: SendDraft | null = null;
         if (input === "") {
-            if (settings.ui.useSayNothing && cha.at(-1)?.role !== "user") {
+            if (saysNothing) {
                 appendMessage(ref, { role: "user", data: "*says nothing*" });
             }
         } else {
@@ -1137,6 +1157,17 @@
             files: [...draft.files],
         };
         const input = composerSendText(snapshot, "draft");
+        // Before `idsFor`, which replaces the retained retry ids: a refusal keeps an earlier uncertain request's id.
+        const pluginRefusal = composerSendRefusal({
+            remoteSend: get(remoteSend),
+            hostMode: get(hostMode),
+            emptyInput: input === "",
+            anchoredContinue: false,
+        });
+        if (pluginRefusal) {
+            alertError(pluginRefusal);
+            return;
+        }
         const hook = draftHookOf(settings.inputHooks ?? [], findChat(ref)?.draftHookId);
         const serverInput: SendDraft = {
             input,
@@ -1359,8 +1390,8 @@
      * The reroll of a tail that is not regenerated in place: removes `ref`'s replies after its last user
      * message and sends again; a send that brought no reply puts them back (`rerollHistory.restore`). It reads
      * the chat by `ref`, never the selected one, and makes the reroll's checks itself before it removes
-     * anything (the chat busy, orphaned lore overrides), because it also runs as the repeat after a lore
-     * budget stop, when another chat may be selected.
+     * anything (the chat busy, orphaned lore overrides, a plugin withheld here), because it also runs as the
+     * repeat after a lore budget stop, when another chat may be selected.
      *
      * `askLoreStop`: the send asks to stop over the lore budget. A stop opens the dialog (`offerLoreStop`) once
      * the removed replies are back, or when there were none to remove; its repeat is this function again
@@ -1380,6 +1411,13 @@
             return;
         }
         if (chat.message.length === 0) {
+            return;
+        }
+        // This reroll always runs here: while a plugin is withheld it is refused before the history or the
+        // leave question changes.
+        const pluginRefusal = localSendRefusal();
+        if (pluginRefusal) {
+            alertError(pluginRefusal);
             return;
         }
         const start = rerollTurnStart(chat.message);

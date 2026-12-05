@@ -10,6 +10,7 @@
     import Button from "src/lib/UI/GUI/Button.svelte";
     import type { ContextReport } from "../../../../shared/contextReport.ts";
     import MemoryManifest from "./MemoryManifest.svelte";
+    import { withheldPreviewNote } from "src/ts/plugins/devicePlugins";
 
     /**
      * Only the button starts a preview through src/ts/process/index.svelte.ts's `previewChatReport`.
@@ -19,7 +20,8 @@
      * `memoryBlockEntries` in src/ts/process/structuredMemory.svelte.ts reads the entries the job found by
      * their item tags before taking the tags out; entry memos cannot identify the block reliably, and a
      * tagless rule header is not a block. A failed titles read leaves the manifest visible without titles.
-     * Model and message text stays plain.
+     * Model and message text stays plain. A result shows the note on plugins withheld here, read when it is
+     * shown (`withheldPreviewNote`): the preview job ran without them.
      */
 
     interface Props {
@@ -37,6 +39,8 @@
         block: OpenAIChat[];
         /** What the report says of a Structured Memory step; none when the step did not run. */
         memory: NonNullable<ContextReport["memory"]> | null;
+        /** The plugins withheld here when the result was shown, which the preview ran without. */
+        withheldNote: string | null;
     };
 
     let shown = $state.raw<Shown | null>(null);
@@ -69,7 +73,11 @@
             return;
         }
         const memory = answer.report.memory?.kind === "structuredMemory" ? answer.report.memory : null;
-        shown = { block: memoryBlockEntries(answer.messages, memory ? answer.memoryBlock : null), memory };
+        shown = {
+            block: memoryBlockEntries(answer.messages, memory ? answer.memoryBlock : null),
+            memory,
+            withheldNote: withheldPreviewNote(),
+        };
         if (memory) {
             const contents = await readStructuredMemoryContents(ref);
             if (current() && contents.outcome === "ok") {
@@ -89,6 +97,9 @@
     {#if failed}
         <p role="alert" class="text-draculared" data-memory-panel-failure>{text.failed}</p>
     {:else if shown}
+        {#if shown.withheldNote !== null}
+            <p class="text-warning-500" data-memory-preview-withheld>{shown.withheldNote}</p>
+        {/if}
         {#if shown.block.length === 0}
             <p data-memory-preview-no-block>{text.noBlock}</p>
         {:else}

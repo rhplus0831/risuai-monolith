@@ -64,6 +64,7 @@ vi.mock("../plugins/plugins.svelte", async () => ({
         pluginsStarted: stubs.started,
         reloadPluginsWhenIdle: stubs.reloadPlugins,
     }),
+    ...(await import("../plugins/tests/pluginsMock")).createPluginLoaderMock({ pluginsStarted: stubs.started }),
     get bootPluginLoadOutcome() {
         stubs.bootRead();
         return stubs.bootOutcome;
@@ -1067,3 +1068,40 @@ describe("remote host reloads", () => {
         });
     });
 });
+
+it.each(["on arrival", "during startup"] as const)(
+    "refuses a relayed send with pluginsOff when withheld %s",
+    async (when) => {
+        const { settings } = await import("../storage/settingsViews.svelte");
+        const { pluginFixture } = await import("../plugins/tests/pluginsMock");
+        const device = await import("../plugins/devicePlugins");
+        settings.plugins = [pluginFixture("notes")];
+        const startup = deferred();
+        const starting = deferred();
+        stubs.started.mockImplementation(() => {
+            starting.resolve();
+            return startup.promise;
+        });
+        if (when === "on arrival") await device.setPluginOffHere("notes", true);
+        const delivery = deliver();
+        try {
+            if (when === "during startup") {
+                await starting.promise;
+                await device.setPluginOffHere("notes", true);
+            } else {
+                // An already-withheld host refuses without waiting for plugin startup.
+                await vi.dynamicImportSettled();
+                await vi.advanceTimersByTimeAsync(0);
+                expect(reports()).toEqual([
+                    { clientId: "host-client", attempt: 7, state: "refused", code: "pluginsOff" },
+                ]);
+            }
+        } finally {
+            startup.resolve();
+        }
+        await delivery;
+        expect(reports()).toEqual([{ clientId: "host-client", attempt: 7, state: "refused", code: "pluginsOff" }]);
+        expect(stubs.send).not.toHaveBeenCalled();
+        expect(stubs.selectChat).not.toHaveBeenCalled();
+    },
+);

@@ -190,7 +190,7 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
 - `src/ts/storage/selection.svelte.ts` owns the tab's `selection.characterId` and `selection.chatOpen`. The URL restores
   both on reload. Preset, persona, and lorebook choices use the persistence described by the `Selection` contract.
 - `hostMode` is a device preference. A change from another same-origin tab reaches this tab through the storage listener
-  in `src/ts/network/handoff.ts` `preference`.
+  in `src/ts/network/preference.ts` `preference`.
 - `src/ts/stores.svelte.ts` holds the UI state. See `SettingsMenuIndex` for the page retained across settings close,
   `sideBarStore` and `DynamicGUI` for sidebar layout, and `ReloadGUIPointer` and `ReloadChatPointer` for remount and
   redraw signals. A chat row reads its counter through `chatRowReload`, so one row's bump does not redraw the others.

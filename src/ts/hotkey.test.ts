@@ -60,6 +60,10 @@ import {
     settingsOpen,
 } from "./stores.svelte";
 
+vi.mock("src/ts/plugins/plugins.svelte", async () =>
+    (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
+
 let installed = false;
 
 function press(key: string) {
@@ -966,6 +970,37 @@ describe("the preview hotkey", () => {
     afterEach(() => {
         alertStore.clearStatus();
         selectCharacter(null);
+    });
+
+    it("puts one literal plugin warning above the hotkey preview only while withheld", async () => {
+        vi.useFakeTimers();
+        const { pluginFixture } = await import("./plugins/tests/pluginsMock");
+        const device = await import("./plugins/devicePlugins");
+        const { ParseMarkdown } =
+            await vi.importActual<typeof import("./parser/parser.svelte")>("./parser/parser.svelte");
+        const name = "**Notes** [link](https://example.com) <b>literal</b>";
+        settings.plugins = [pluginFixture(name)];
+        vi.mocked(previewChat).mockResolvedValue('{"model":"preview-body"}');
+        try {
+            for (const withheld of [true, false]) {
+                await device.setPluginOffHere(name, withheld);
+                vi.mocked(alertMd).mockClear();
+                pressU();
+                await vi.advanceTimersByTimeAsync(0);
+                expect(alertMd).toHaveBeenCalledOnce();
+                const html = document.createElement("div");
+                html.innerHTML = await ParseMarkdown(vi.mocked(alertMd).mock.calls[0][0]);
+                expect(html.textContent).toContain("preview-body");
+                if (withheld) {
+                    expect(html.firstElementChild?.textContent).toContain(name);
+                    expect(html.textContent!.split(name)).toHaveLength(2);
+                    expect(html.firstElementChild!.querySelector("strong,a,b")).toBeNull();
+                } else expect(html.textContent).not.toContain("turned off on this device");
+            }
+        } finally {
+            await device.setPluginOffHere(name, false);
+            vi.useRealTimers();
+        }
     });
 
     it("shows the body previewChat returns for the selected chat, and nothing for a preview that did not run", async () => {

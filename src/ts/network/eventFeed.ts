@@ -12,6 +12,7 @@ import { noteServerBuild } from "./serverUpdateNotice";
 import { get, readonly, writable } from "svelte/store";
 import { noteGenerationFrame, replaceGenerations, resetGenerationProgress } from "../process/generationProgress.svelte";
 import { generationClientId } from "./generationJobs";
+import { onWithheldChange } from "../plugins/devicePlugins";
 import { EVENT_FEED_PATH, type EventFeedFrame } from "../../../shared/events.ts";
 import { revisionDigest, type ChangeSet, type ResourceRevisionListing } from "../../../shared/resources.ts";
 import {
@@ -61,7 +62,8 @@ import {
  * Remote command bodies go to the host over HTTP; sender state frames wake `remoteSend.ts`,
  * which reads the result over HTTP and reconciles waiting commands after each same-epoch hello.
  * Hello and `clients` replace presence there. The tab registers after each same-epoch hello and
- * when its name, worker preference or host mode changes; retiring a connection or an epoch mismatch clears presence.
+ * when its name, worker preference, host mode or withheld plugins change; retiring a connection or an epoch mismatch
+ * clears presence.
  *
  * One connection is current at a time (`generation`). A connection that has not opened within 10 s
  * (authentication included) or that has had no frame for 45 s while the page is visible is
@@ -124,9 +126,11 @@ function registerClient() {
 }
 
 // One subscription per preference, shared by every connection; only a current hello permits a send.
+// A change of the withheld plugins changes the registration's worker flag (`registration`).
 clientName.subscribe(registerClient);
 acceptHandoffs.subscribe(registerClient);
 hostMode.subscribe(registerClient);
+onWithheldChange(registerClient);
 
 /** Whether the held revisions can be trusted as far as this tab's dispatched live-feed frames. */
 export function liveFeedCurrent(): boolean {

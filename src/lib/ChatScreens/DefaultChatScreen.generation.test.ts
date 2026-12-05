@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { loreBudgetStopFixture } from "src/ts/process/tests/loreBudgetStopFixture";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { language } from "src/lang";
 import {
     a,
@@ -34,6 +34,10 @@ vi.mock("src/ts/util", async (original) => ({
     ...(await original<typeof import("src/ts/util")>()),
     selectMultipleFile: io.selectFiles,
 }));
+
+vi.mock("src/ts/plugins/plugins.svelte", async () =>
+    (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
 
 setupComposerTests(io, transcript);
 
@@ -651,3 +655,93 @@ it("refuses a removal reroll whose target changes during preflight, leaving repl
     expect(io.createJob).not.toHaveBeenCalled();
     expect(JSON.stringify(io.server!.requests)).not.toContain('"op":"remove"');
 });
+
+it.each(["empty Send", "text Send", "removal reroll"] as const)(
+    "refuses %s with plugins off here without changing chat, history or the leave question",
+    async (action) => {
+        const ui = await mountComposer({
+            configureChat: (chat) => {
+                chat.message[1].saying = "speaker-a";
+                chat.message.push({
+                    role: "char",
+                    saying: "speaker-b",
+                    chatId: "second-answer",
+                    data: "second answer",
+                });
+            },
+        });
+        const ref = { chaId: "c", chatId: "a" };
+        const chatStore = await import("src/ts/storage/chatStore.svelte");
+        const oldMessages = JSON.parse(JSON.stringify(chatStore.findChat(ref)!.message));
+        const process = await import("src/ts/process/index.svelte");
+        const send = vi.spyOn(process, "sendChat").mockImplementation(async (_index, arg) => {
+            const chat = chatStore.findChat(ref)!;
+            chatStore.replaceChat(ref, {
+                ...chat,
+                message: [
+                    chat.message[0],
+                    { role: "char", saying: "speaker-a", chatId: "new-first", data: "rerolled first" },
+                    { role: "char", saying: "speaker-b", chatId: "new-second", data: "rerolled second" },
+                ],
+            });
+            arg?.onEnd?.({ settled: true, outcome: "started", requestUncertain: false, blockedChats: [] });
+            return true;
+        });
+        await drive(Promise.resolve(transcript.readProps()!.onReroll()));
+        expect(send).toHaveBeenCalledOnce();
+        const latest = JSON.parse(JSON.stringify(chatStore.findChat(ref)!));
+        const { settings } = await import("src/ts/storage/settingsViews.svelte");
+        const { pluginFixture } = await import("src/ts/plugins/tests/pluginsMock");
+        const device = await import("src/ts/plugins/devicePlugins");
+        const { remoteSend } = await import("src/ts/network/remoteSend");
+        const { hostMode } = await import("src/ts/network/remoteHost");
+        settings.plugins = [pluginFixture("notes")];
+        settings.ui.useSayNothing = true;
+        await device.setPluginOffHere("notes", true);
+        // Empty Send stays local even when relay is enabled; a host-mode tab also sends text locally.
+        remoteSend.set(true);
+        hostMode.set(action === "text Send");
+        onTestFinished(async () => {
+            await device.setPluginOffHere("notes", false);
+            remoteSend.set(false);
+            hostMode.set(false);
+        });
+        if (action === "text Send") ui.type("keep this text");
+        const journalWrite = vi.spyOn(ui.journal, "putComposerSend");
+        const sync = await import("src/ts/storage/resourceSync.svelte");
+        sync.startResourceSync();
+        onTestFinished(() => sync.stopResourceSync());
+        await drive(sync.flushResources());
+        const asksToLeave = () => {
+            const event = new Event("beforeunload", { cancelable: true });
+            window.dispatchEvent(event);
+            return event.defaultPrevented;
+        };
+        if (action === "removal reroll") expect(asksToLeave()).toBe(false);
+        let askedDuringRefusal = false;
+        io.alertError.mockImplementation(() => {
+            askedDuringRefusal = asksToLeave();
+        });
+        send.mockClear();
+        try {
+            ui.click(
+                ui.target.querySelector(action === "removal reroll" ? ".button-icon-reroll" : ".button-icon-send"),
+            );
+            await until(() => io.alertError.mock.calls.length === 1);
+            expect(chatStore.findChat(ref)).toEqual(latest);
+            expect(ui.input().value).toBe(action === "text Send" ? "keep this text" : "");
+            expect(journalWrite).not.toHaveBeenCalled();
+            expect(send).not.toHaveBeenCalled();
+            expect(io.createJob).not.toHaveBeenCalled();
+            if (action === "removal reroll") expect(askedDuringRefusal).toBe(false);
+            if (action === "removal reroll") expect(asksToLeave()).toBe(false);
+            await drive(Promise.resolve(transcript.readProps()!.unReroll()));
+            expect(chatStore.findChat(ref)!.message).toEqual(oldMessages);
+            await drive(Promise.resolve(transcript.readProps()!.onReroll()));
+            expect(chatStore.findChat(ref)!.message).toEqual(latest.message);
+            expect(send).not.toHaveBeenCalled();
+        } finally {
+            sync.stopResourceSync();
+        }
+    },
+);

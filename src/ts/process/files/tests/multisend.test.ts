@@ -23,6 +23,10 @@ import { maskSecrets } from "../../../../../shared/llmSecrets.ts";
 // vector store (LocalForage) are faked. The
 // search must rank the file's lines, which are embedded before the query is searched.
 
+vi.mock("src/ts/plugins/plugins.svelte", async () =>
+    (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
+
 const requests = vi.hoisted(() => [] as { input_type: string; input: string[] | string }[]);
 const sends = vi.hoisted(() => [] as boolean[]);
 
@@ -338,6 +342,26 @@ describe("postChatFile with a PO file", () => {
         }
         expect(releases).toHaveLength(1);
         expect(releases[0]).toHaveBeenCalledExactlyOnceWith();
+    });
+
+    it("refuses the PO loop before appending when a plugin is off here", async () => {
+        const { settings } = await import("src/ts/storage/settingsViews.svelte");
+        const { pluginFixture } = await import("src/ts/plugins/tests/pluginsMock");
+        const device = await import("src/ts/plugins/devicePlugins");
+        settings.plugins = [pluginFixture("notes")];
+        await device.setPluginOffHere("notes", true);
+        try {
+            const { postChatFile } = await import("../multisend");
+            await postChatFile({ name: "lines.po", data: po });
+            expect(texts()).toEqual([]);
+            expect(sendChat).not.toHaveBeenCalled();
+            expect(downloadFile).not.toHaveBeenCalled();
+            expect(alertError).toHaveBeenCalledExactlyOnceWith(
+                expect.stringContaining("notes is turned off on this device"),
+            );
+        } finally {
+            await device.setPluginOffHere("notes", false);
+        }
     });
 
     it("sends every entry in the selected chat and downloads the translation", async () => {

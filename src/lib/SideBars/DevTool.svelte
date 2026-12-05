@@ -5,7 +5,7 @@
     import TextInput from "../UI/GUI/TextInput.svelte";
     import NumberInput from "../UI/GUI/NumberInput.svelte";
     import Button from "../UI/GUI/Button.svelte";
-    import { alertMd, alertRequestLogs, alertWait } from "src/ts/alert";
+    import { alertError, alertMd, alertRequestLogs, alertWait } from "src/ts/alert";
     import Accordion from "../UI/Accordion.svelte";
     import { getCharToken, getChatToken } from "src/ts/tokenizer";
     import { tokenizePreset } from "src/ts/process/prompt";
@@ -31,13 +31,15 @@
     import OptionInput from "../UI/GUI/OptionInput.svelte";
     import { loadLoreBookV3Prompt } from "src/ts/process/lorebook.svelte";
     import { getModules } from "src/ts/process/modules";
+    import { localSendRefusal, withheldPreviewNoteMarkdown } from "src/ts/plugins/devicePlugins";
 
     /**
      * The developer pane: chat variables, token counts, an autopilot that sends lines into the selected chat, and the
      * prompt and lorebook previews. The prompt preview is a server preview job (`previewChat`,
      * `src/ts/process/index.svelte.ts`) for the chat selected at the click, refused while that chat is busy. The
      * instruct preview takes the character and user names of that chat before the await, so a selection change
-     * meanwhile cannot rename the result.
+     * meanwhile cannot rename the result. Each preview view starts with the note on plugins withheld here
+     * (`withheldPreviewNoteMarkdown`), read when the result is shown.
      */
 
     const currentCharacter = $derived(selectedCharacter());
@@ -87,7 +89,7 @@
     };
 
     function showPreviewBody(body: string) {
-        let md = "";
+        let md = withheldPreviewNoteMarkdown();
         md += "### Prompt\n";
         md += "```json\n" + JSON.stringify(JSON.parse(body), null, 2).replaceAll("```", "\\`\\`\\`") + "\n```\n";
         alertMd(md);
@@ -128,12 +130,14 @@
         if (mode === "instruct") {
             const instructed = await applyChatTemplate(formated, template);
 
+            md += withheldPreviewNoteMarkdown();
             md += "### Instruction\n";
             md += "```\n" + instructed.replaceAll("```", "\\`\\`\\`") + "\n```\n";
             alertMd(md);
             return;
         }
 
+        md += withheldPreviewNoteMarkdown();
         for (let i = 0; i < formated.length; i++) {
             md += "### " + (styledRole[formated[i].role] ?? "🤔 Unknown role") + "\n";
             const modals = formated[i].multimodals;
@@ -287,13 +291,19 @@
             // Each line is appended to the chat selected at the start and sent as a server job (a
             // group chat never runs: an archived group cannot be selected, and the server refuses a
             // group owner); the run stops at a send that did not go,
-            // and before a line when the binding is incomplete or lore overrides are orphaned.
+            // and before a line when the binding is incomplete, lore overrides are orphaned, or a plugin is
+            // withheld here (the send would run without it).
             const ref = currentChatRef();
             if (!ref) {
                 return;
             }
             for (const line of autopilot) {
                 if (!findChat(ref) || isChatBusy(ref) || refuseOrphanedOverrides(ref) || !checkServerJobBinding(ref)) {
+                    return;
+                }
+                const pluginRefusal = localSendRefusal();
+                if (pluginRefusal) {
+                    alertError(pluginRefusal);
                     return;
                 }
                 appendMessage(ref, { role: "user", data: line });

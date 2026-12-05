@@ -96,9 +96,9 @@ entrypoints.
 
 ### Off on this device
 
-- The `risu-plugins-off-here` preference (`preference` in `handoff.ts`, a JSON array of internal names in a string)
-  lists the plugins this device does not load. It is not synced; the tabs of one origin share it. A malformed value
-  reads as empty, and a name with no installed entry has no effect.
+- The `risu-plugins-off-here` preference (`preference.ts`, a JSON array of internal names in a string) lists the plugins
+  this device does not load. It is not synced; the tabs of one origin share it. A malformed value reads as empty, and a
+  name with no installed entry has no effect.
 - `loadPluginForNow` loads a plugin that is off here until the page reloads. Two page-memory sets mark it asked and,
   once `pluginsStarted` settled after its load, ready, whatever the startup's outcome. `setPluginOffHere` for that name,
   or the name leaving the list in another tab, ends it.
@@ -109,7 +109,11 @@ entrypoints.
   `setPluginOffHere` and `loadPluginForNow` call `loadPlugins` at once; another tab's list change requests the
   [deferred reload](#deferred-reload).
 - `onWithheldChange` follows the list, the page sets and the plugin record; record changes reach it through the
-  `$effect.root` in `plugins.svelte.ts`.
+  `$effect.root` in `plugins.svelte.ts`. A listener hears a state that differs from its last one, first the one it
+  subscribed in.
+- While any plugin is withheld, `localSendRefusal` refuses a send that would generate on this tab
+  ([send](chat-pipeline.md#send)); relays do not fall back, a host refuses sends, and handoff takes no foreign job
+  ([remote send](network-jobs.md#remote-send)). Previews run and show `withheldPreviewNote`.
 - The synced `neededForAuxRequests` (off by default; `pluginNeededForAuxRequests`, kept by `upsertPlugin`, outside
   `loadSignature`) marks a plugin the tab's auxiliary LLM requests need. While one is withheld, `auxRequestRefusal`
   refuses [`requestChatData`](llm-requests.md#request-routing), the [OOC question](ooc-session.md#ooc-question) and Iris

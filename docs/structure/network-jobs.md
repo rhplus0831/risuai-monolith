@@ -48,6 +48,9 @@ send asks another browser to start the send and provide those callbacks.
 - `src/ts/network/handoff.ts`: local preferences, offers, acceptance, presence and manual requests; module contract,
   `replaceHandoffOffers`, `receiveHandoffOffer`, `setHandoffWork`, `connectedClients`, `handoffTargets`, `handOffJob`.
   `src/lib/Others/HandoffStatus.svelte` renders worker progress.
+- `src/ts/network/preference.ts`: `preference`, a device-local value in `localStorage` that follows `storage` events
+  (the handoff, remote host and send, and plugins-off-here keys). It imports only `svelte/store`, so `devicePlugins.ts`
+  can use it while `handoff.ts` and `eventFeed.ts` import `devicePlugins.ts`.
 - `src/ts/network/remoteHost.ts` receives command frames and runs or reloads the selected host. `receiveHostCommand`,
   `recoverHostCommands` and `requestHostReload` handle a command, its saved attempt and a requester's reload,
   respectively. See [remote host commands](#remote-host-commands).
@@ -146,6 +149,9 @@ send asks another browser to start the send and provide those callbacks.
   cancellation by the confirmed job id.
 - `handoff.ts` holds plugin work through `pluginsStarted` and takeover; the follow holds it through attach and, when
   needed, terminal application and late listeners.
+- While a plugin is withheld here, `handoff.ts` claims only offers of jobs this tab created (addressed to it, or
+  `absent`), rechecked before the takeover, and `registration` sends `worker: false`. A change of the withheld plugins
+  raises `acceptanceRevision`, evaluates the offers again and registers again (`eventFeed.ts`).
 - The feed's first matching hello calls `recoverHostCommands` even with host mode off: a saved send or `plugins` reload
   reports `uncertain` before the same id can be read again, a saved `page` reload reports `done` after the boot's plugin
   load, independently of resumed jobs and plugin idleness. Other epochs are discarded.
@@ -157,8 +163,10 @@ send asks another browser to start the send and provide those callbacks.
   plugin work through startup and the send. `runHostCommand` passes the sender's ids, original draft, lore-stop flag and
   action fields to `sendChat` with `localOnly` and `noHandoffPreference`.
 - `runHostCommand` checks `canSelectCharacter` and chat availability before and after plugin startup, before pinning or
-  selecting. Missing owners, archived groups, and missing, trashed or known-absent chats give `chatMissing` on the first
-  attempt. A read marked `attempted` reports `uncertain` on a pre-send refusal.
+  selecting. A send gets `pluginsOff` in safe boot, and while a plugin is
+  [withheld here](plugin-sandbox.md#off-on-this-device), checked at the same two points. Missing owners, archived
+  groups, and missing, trashed or known-absent chats give `chatMissing` on the first attempt. A read marked `attempted`
+  reports `uncertain` on a pre-send refusal.
 - `jobChannel.ts` suppresses TTS and page notification notices while the tab is in host mode.
   `prepareHostCompletionHold` takes a mutation mark before a local or relayed host send when notifications are enabled
   and a running v3 plugin opted in. The send passes `context.completionHoldMs` for a
@@ -211,8 +219,9 @@ send asks another browser to start the send and provide those callbacks.
   without a frame ends uncertain after `REMOTE_COMMAND_PICKUP_MS`. An `uncertain` ends the send; a later result is
   ignored.
 - A definite relay refusal can fall back to `sendChatOnServer` with the same ids when fallback is on and the request has
-  no earlier uncertainty. Otherwise it shows the reason. A marked send or `commandChanged` keeps its uncertainty. See
-  `waitForHost` for relay status classification.
+  no earlier uncertainty. Otherwise it shows the reason. While a plugin is withheld here it never falls back, whatever
+  the preference, and the toast adds that this device did not send it. A marked send or `commandChanged` keeps its
+  uncertainty. See `waitForHost` for relay status classification.
 - With a host result, the sender groups fresh notices in one toast and refreshes the chat through `readRecoveringChat`.
   On failure it returns `loreStop` to the caller or shows fresh errors. It uses the "shown on the host" line only when
   the host flags it and sends no errors. Reports are deduplicated within the command. A failed result and failed read

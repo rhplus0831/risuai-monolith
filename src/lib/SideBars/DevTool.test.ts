@@ -10,6 +10,10 @@ import { selectCharacter, selectPersona } from "src/ts/storage/selection.svelte"
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import DevTool from "./DevTool.svelte";
 
+vi.mock("src/ts/plugins/plugins.svelte", async () =>
+    (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
+
 const mocks = vi.hoisted(() => ({
     serverSend: vi.fn<typeof import("src/ts/process/serverGeneration").sendChatOnServer>(),
 }));
@@ -256,4 +260,67 @@ it("labels token counts as loaded messages for either partial window and as curr
     flushSync();
     expect(target.textContent).toContain(language.currentChat);
     expect(target.textContent).not.toContain(language.loadedChatWindow);
+});
+
+it("autopilot refuses before appending while a plugin is off here", async () => {
+    vi.useFakeTimers();
+    const { ref, run } = renderAutopilot();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { pluginFixture } = await import("src/ts/plugins/tests/pluginsMock");
+    const device = await import("src/ts/plugins/devicePlugins");
+    settings.plugins = [pluginFixture("notes")];
+    await device.setPluginOffHere("notes", true);
+    mocks.serverSend.mockReset().mockResolvedValue({ ok: true, outcome: "started", settled: true });
+    try {
+        run();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(findChat(ref)!.message).toEqual([]);
+        expect(mocks.serverSend).not.toHaveBeenCalled();
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining("notes is turned off on this device"),
+        );
+    } finally {
+        await device.setPluginOffHere("notes", false);
+    }
+});
+
+it("puts one literal plugin warning above the DevTool preview only while withheld", async () => {
+    vi.useFakeTimers();
+    renderAutopilot();
+    [...target!.querySelectorAll("button")].find((button) => button.textContent.trim() === "Autopilot")!.click();
+    flushSync();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { pluginFixture } = await import("src/ts/plugins/tests/pluginsMock");
+    const device = await import("src/ts/plugins/devicePlugins");
+    const { ParseMarkdown } = await import("src/ts/parser/parser.svelte");
+    const name = "**Notes** [link](https://example.com) <b>literal</b>";
+    settings.plugins = [pluginFixture(name)];
+    [...target!.querySelectorAll("button")].find((button) => button.textContent.trim() === "Preview Prompt")!.click();
+    flushSync();
+    mocks.serverSend.mockReset().mockResolvedValue({
+        ok: true,
+        outcome: "started",
+        settled: true,
+        result: { messages: [{ role: "user", content: "Preview body" }] },
+    });
+    try {
+        for (const withheld of [true, false]) {
+            await device.setPluginOffHere(name, withheld);
+            vi.mocked(alertMd).mockClear();
+            [...target!.querySelectorAll("button")].find((button) => button.textContent.trim() === "Run")!.click();
+            await vi.advanceTimersByTimeAsync(0);
+            await vi.dynamicImportSettled();
+            expect(alertMd).toHaveBeenCalledOnce();
+            const html = document.createElement("div");
+            html.innerHTML = await ParseMarkdown(vi.mocked(alertMd).mock.calls[0][0]);
+            expect(html.textContent).toContain("Preview body");
+            if (withheld) {
+                expect(html.firstElementChild?.textContent).toContain(name);
+                expect(html.textContent!.split(name)).toHaveLength(2);
+                expect(html.firstElementChild!.querySelector("strong,a,b")).toBeNull();
+            } else expect(html.textContent).not.toContain("turned off on this device");
+        }
+    } finally {
+        await device.setPluginOffHere(name, false);
+    }
 });

@@ -1,4 +1,4 @@
-import { get, readonly, writable, type Writable } from "svelte/store";
+import { get, readonly, writable } from "svelte/store";
 import {
     MAX_FEED_CLIENT_NAME,
     MAX_FEED_CLIENTS,
@@ -9,14 +9,19 @@ import {
 import { language } from "src/lang";
 import { getBrowserName, getBrowserOSName } from "../platform";
 import { getResourceEpoch, ResourceRequestError } from "../storage/resourceClient";
+import { onWithheldChange, pluginsWithheldHere } from "../plugins/devicePlugins";
+import { preference } from "./preference";
 
 /**
- * Device-local worker preferences, connected clients and epoch-scoped offers. No plugin or follow module loads until
- * an offer needs evaluation. Saved ids prove creation; unsaved offers require /current's owned
+ * Device-local worker preferences, connected clients and epoch-scoped offers. The plugin runtime and the follow module
+ * load only when an offer needs evaluation (`devicePlugins.ts`, which loads neither, says whether a plugin is withheld
+ * here). Saved ids prove creation; unsaved offers require /current's owned
  * bit, since a preferred offer can beat the create response. Take a self-targeted offer, an own
  * absent job, or an untargeted foreign job with acceptance enabled; leave own preferred/requested
- * offers alone, as well as offers addressed to another client. Each offer object is evaluated once
- * per acceptance revision, except transient /current or claim failures get bounded retries with exponential
+ * offers alone, as well as offers addressed to another client. While a plugin is withheld here, leave every offer
+ * of a job this tab did not create, targeted at it or not (it would run that job without the plugin), and register
+ * as no worker. Each offer object is evaluated once per acceptance revision, which turning acceptance on and a
+ * change of the withheld plugins raise, except transient /current or claim failures get bounded retries with exponential
  * backoff while that object, epoch and revision remain current. At most one claim is in flight per job.
  * Plugin work stays held from startup through the claim and the lifecycle's own hold, so deferred reloads
  * cannot empty the registries.
@@ -24,42 +29,6 @@ import { getResourceEpoch, ResourceRequestError } from "../storage/resourceClien
  * Manual requests use the same acceptance policy, with one best-effort reminder per job after 10 s
  * if that epoch's requested offer is still open for the same target. This does not track completion.
  */
-export function preference<T extends boolean | string>(
-    key: string,
-    fallback: T,
-    resetOnLoad?: (stored: T) => boolean,
-): Writable<T> {
-    const read = (): T => {
-        try {
-            const value: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
-            return typeof value === typeof fallback ? (value as T) : fallback;
-        } catch {
-            return fallback;
-        }
-    };
-    const stored = read();
-    const store = writable(resetOnLoad?.(stored) ? fallback : stored);
-    let fromStorage = false;
-    store.subscribe((value) => {
-        if (fromStorage) return;
-        try {
-            localStorage.setItem(key, JSON.stringify(value));
-        } catch {}
-    });
-    if (typeof window !== "undefined") {
-        window.addEventListener("storage", (event) => {
-            if (event.key !== key && event.key !== null) return;
-            fromStorage = true;
-            try {
-                store.set(read());
-            } finally {
-                fromStorage = false;
-            }
-        });
-    }
-    return store;
-}
-
 export const acceptHandoffs = preference<boolean>("risu-handoff-accept", false);
 export const preferHandoff = preference<boolean>("risu-handoff-prefer", false);
 export const clientName = preference<string>(
@@ -124,12 +93,13 @@ export function hostTargets(clients: readonly FeedClient[], selfId: string) {
     return [...groups.values()];
 }
 
+/** The feed registration: a tab that withholds a plugin is no worker, whatever `acceptHandoffs` holds. */
 export function registration(selfId: string, host: boolean): EventFeedClientMessage {
     return {
         type: "register",
         clientId: selfId,
         name: get(clientName).slice(0, MAX_FEED_CLIENT_NAME),
-        worker: get(acceptHandoffs),
+        worker: get(acceptHandoffs) && !pluginsWithheldHere(),
         host,
     };
 }
@@ -304,8 +274,10 @@ async function takeOffer(offer: HandoffOffer, revision: number): Promise<void> {
         }
         own = current.owned;
     }
+    // Rechecked after the awaits below: a plugin withheld meanwhile also leaves a foreign job alone.
     const allowed = () =>
-        offer.target === self || (own && offer.reason === "absent") || (!own && !offer.target && get(acceptHandoffs));
+        (own || !pluginsWithheldHere()) &&
+        (offer.target === self || (own && offer.reason === "absent") || (!own && !offer.target && get(acceptHandoffs)));
     const current = () => offer.epoch === getResourceEpoch() && get(offers).get(offer.jobId) === offer;
     if (!current() || !allowed()) return;
     const release = jobs.holdGenerationPluginWork();
@@ -335,4 +307,10 @@ acceptHandoffs.subscribe((enabled) => {
         acceptanceRevision++;
         evaluateOffers();
     }
+});
+
+// A foreign offer left alone while a plugin was withheld is evaluated again once the withheld plugins change.
+onWithheldChange(() => {
+    acceptanceRevision++;
+    evaluateOffers();
 });
