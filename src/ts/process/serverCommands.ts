@@ -44,6 +44,7 @@ import {
 import { compareRevision } from "../../../shared/resources.ts";
 import { hasRunningV3Plugins } from "../plugins/apiV3/runtime";
 import { pluginHooks } from "../plugins/pluginHooks";
+import { pluginWithheld } from "../plugins/devicePlugins";
 import { settings } from "../storage/settingsViews.svelte";
 import { replaySkippedListeners } from "../network/jobChannel";
 import {
@@ -744,7 +745,7 @@ export function refreshChatAfterPush(ref: ChatRef): void {
 function loadJobTarget(ref: ChatRef) {
     const needsHistory =
         hasRunningV3Plugins() ||
-        settings.plugins?.some((plugin) => plugin.enabled) ||
+        settings.plugins?.some((plugin) => plugin.enabled && !pluginWithheld(plugin)) ||
         Object.values(pluginHooks).some((hooks) => hooks.size > 0) ||
         jobChatInstancesWanted();
     return needsHistory ? ensureChatLoaded(ref) : ensureChatWindowLoaded(ref);

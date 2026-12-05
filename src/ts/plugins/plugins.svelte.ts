@@ -8,6 +8,7 @@ import { selectSingleFile } from "../util";
 import { globalFetch } from "../globalApi.svelte";
 import { hotReloading } from "../stores.svelte";
 import { get } from "svelte/store";
+import { untrack } from "svelte";
 import { anyLocalSend } from "../process/localSends";
 import { generationPluginWorkActive, onGenerationPluginWork } from "../network/generationJobs";
 import {
@@ -31,10 +32,12 @@ import { safeBootOff } from "../safeBoot";
 import type { GuestStartup } from "./apiV3/factory";
 import type { PluginReloadOutcome } from "../../../shared/remoteCommands.ts";
 import { pluginInstanceLocalKeys, type RisuPlugin, type ProviderPluginCustomLink } from "../../../shared/plugins.ts";
+import { checkWithheldChange, onDeviceListChangedElsewhere, pluginLoadsHere, withheldPlugins } from "./devicePlugins";
 
 /**
  * Plugin import and serialized reload ownership. Installed records live in `shared/plugins.ts`;
- * only enabled API `3.0` entries run, through `src/ts/plugins/apiV3/v3.svelte.ts` in iframes.
+ * only enabled API `3.0` entries that load on this device (`pluginLoadsHere` in `devicePlugins.ts`)
+ * run, through `src/ts/plugins/apiV3/v3.svelte.ts` in iframes.
  * Local loads capture their list before waiting; remote record changes wait for plugin work to
  * become idle and read the newest list. A permission reset of a plugin running here (this tab's or
  * another tab's) forces one such reload even with an unchanged signature, so the plugin loses the
@@ -543,7 +546,8 @@ async function reportUnsupportedPlugins(plugins: readonly RisuPlugin[]): Promise
  * its own channel messages are checked against, and its chat instance switch and effective
  * instance-local key list, which each instance's storage reads once at its start. Arguments
  * (`realArg`) are read live, so another device's `setArgument` needs no reload. Callers pass
- * enabled API `3.0` entries in list order; changing that order changes the signature too.
+ * the entries that load here (`pluginLoadsHere`) in list order; changing that order changes the
+ * signature too.
  */
 function loadSignature(plugins: readonly RisuPlugin[]): string {
     return JSON.stringify(
@@ -601,7 +605,8 @@ async function applyPluginLoad(plugins: RisuPlugin[], capture?: (plugins: RisuPl
 /**
  * Captures only the boot's guests, inside its serialized load. `ready` succeeds; `failed` or a
  * missing initial instance fails immediately. After `stopped`, it succeeds when the reload leaves
- * no replacement and the name is no longer loadable (disabled, removed, or no longer API `3.0`).
+ * no replacement and the name is no longer loadable (disabled, removed, no longer API `3.0`, or off
+ * here).
  * Otherwise it follows the replacement until it reports or the boot's settle window ends. No
  * replacement for a still-loadable name, or the same stopped instance still registered, fails.
  */
@@ -674,9 +679,10 @@ function pluginWorkIdle() {
 }
 
 /**
- * Installs the remote `plugins` listener and the permission reset listener once. While a local load
- * is queued or running, every remote change requests a deferred check; only the comparison inside
- * the reload chain can discard it safely. A permission reset (this tab's or another tab's, arriving
+ * Installs the remote `plugins` listener, the listener for another tab's change of this device's
+ * plugin list, and the permission reset listener once. While a local load is queued or running,
+ * every such change requests a deferred check; only the comparison inside the reload chain can
+ * discard it safely. A permission reset (this tab's or another tab's, arriving
  * live) of a plugin running here forces one deferred reload with an unchanged signature, so the
  * plugin restarts without the capabilities it obtained; a reset of a plugin not running here does
  * nothing.
@@ -686,16 +692,20 @@ function watchRemotePlugins() {
         return;
     }
     watchingRemotePlugins = true;
-    onRemoteRecordApplied((kind) => {
-        if (kind !== RESOURCE_KIND.plugins) {
-            return;
-        }
-        // A change to a disabled or a non-3.0 plugin, or to what is read live, changes nothing loaded.
+    const reloadIfLoadChanged = () => {
+        // A change to a plugin that does not load here, or to what is read live, changes nothing loaded.
         if (pendingLocalLoads === 0 && loadSignature(loadablePlugins()) === appliedSignature) {
             return;
         }
         requestDeferredReload();
+    };
+    onRemoteRecordApplied((kind) => {
+        if (kind === RESOURCE_KIND.plugins) {
+            reloadIfLoadChanged();
+        }
     });
+    // This tab's own list changes reload at once through `loadPlugins`; another tab's wait for idle work.
+    onDeviceListChangedElsewhere(reloadIfLoadChanged);
     onPermissionGrantsRemoved((_removed, resetPlugins) => {
         if (![...resetPlugins].some((name) => runningPluginNames.has(name))) {
             return;
@@ -738,8 +748,17 @@ export function reloadPluginsWhenIdle(): Promise<PluginReloadOutcome> {
 }
 
 function loadablePlugins(): RisuPlugin[] {
-    return safeStructuredClone(settings.plugins.filter((p: RisuPlugin) => p.enabled && p.version === "3.0"));
+    return safeStructuredClone(settings.plugins.filter(pluginLoadsHere));
 }
+
+// Plugin record changes (an entry added, removed, renamed, enabled or disabled, or its API version
+// changed) reach the withheld listeners of `devicePlugins.ts`; listener code is never tracked.
+$effect.root(() => {
+    $effect(() => {
+        withheldPlugins();
+        untrack(checkWithheldChange);
+    });
+});
 
 /**
  * Coalesces `onRemoteRecordApplied` changes when another tab or device disables, removes, or updates
@@ -849,7 +868,7 @@ async function reloadPlugins(capture?: (plugins: RisuPlugin[]) => void) {
     deferredGeneration++;
 
     const enabled = safeStructuredClone(settings.plugins.filter((p: RisuPlugin) => p.enabled));
-    const enabledPlugins = enabled.filter((p: RisuPlugin) => p.version === "3.0");
+    const pluginsLoadingHere = enabled.filter(pluginLoadsHere);
     const report = reportUnsupportedPlugins(enabled.filter((p: RisuPlugin) => p.version !== "3.0")).catch((error) =>
         console.error(error),
     );
@@ -857,7 +876,7 @@ async function reloadPlugins(capture?: (plugins: RisuPlugin[]) => void) {
     // Capture each caller's list now, but reset and reload only after the previous reload settles.
     pendingLocalLoads++;
     const reload = pluginReload
-        .then(() => applyPluginLoad(enabledPlugins, capture))
+        .then(() => applyPluginLoad(pluginsLoadingHere, capture))
         .finally(() => {
             pendingLocalLoads--;
             queueDeferredCheck();

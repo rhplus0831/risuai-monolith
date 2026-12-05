@@ -1032,10 +1032,20 @@ describe("job history admission", () => {
         "disabled plugin",
         "running v3",
         "enabled plugin",
+        "all enabled plugins withheld",
+        "one enabled plugin not withheld",
         "chatOutput listener",
         "provider",
         "wanted instances",
     ])("loads the history needed by %s before both job creation and following", async (plugin) => {
+        /** This device's plugin list as another tab writes it (`risu-plugins-off-here`); `null` clears it. */
+        function setOffHere(newValue: string | null) {
+            const key = "risu-plugins-off-here";
+            if (newValue === null) localStorage.removeItem(key);
+            else localStorage.setItem(key, newValue);
+            // `window` below names this test's window-load spy.
+            globalThis.window.dispatchEvent(new StorageEvent("storage", { key, newValue, storageArea: localStorage }));
+        }
         const chat = await import("../storage/chatStore.svelte");
         const { settings } = await import("../storage/settingsViews.svelte");
         const runtime = await import("../plugins/apiV3/runtime");
@@ -1046,6 +1056,12 @@ describe("job history admission", () => {
             plugin === "enabled plugin" || plugin === "disabled plugin"
                 ? [{ name: "test", enabled: plugin === "enabled plugin" } as never]
                 : [];
+        if (plugin === "all enabled plugins withheld" || plugin === "one enabled plugin not withheld") {
+            const offHere = ["notes", "search"];
+            const installed = plugin === "all enabled plugins withheld" ? offHere : [...offHere, "formatter"];
+            settings.plugins = installed.map((name) => ({ name, enabled: true, version: "3.0" }) as never);
+            setOffHere(JSON.stringify(JSON.stringify(offHere)));
+        }
         vi.spyOn(runtime, "hasRunningV3Plugins").mockReturnValue(plugin === "running v3");
         vi.spyOn(instances, "jobChatInstancesWanted").mockReturnValue(plugin === "wanted instances");
         if (plugin === "chatOutput listener") pluginHooks.chatOutput.add(() => {});
@@ -1054,7 +1070,7 @@ describe("job history admission", () => {
         const window = vi.spyOn(chat, "ensureChatWindowLoaded").mockResolvedValue({ id: "k", message: [] } as never);
         stubs.stale.mockReturnValue(false);
         stubs.held.mockReturnValue(`${EPOCH}:1:1`);
-        const needsFull = !["no plugin", "disabled plugin"].includes(plugin);
+        const needsFull = !["no plugin", "disabled plugin", "all enabled plugins withheld"].includes(plugin);
         function expectLoad() {
             expect(needsFull ? whole : window).toHaveBeenCalledWith(ref);
             expect(needsFull ? window : whole).not.toHaveBeenCalled();
@@ -1083,6 +1099,7 @@ describe("job history admission", () => {
             expect(await follow).toMatchObject({ type: "done" });
         } finally {
             for (const hooks of Object.values(pluginHooks)) hooks.clear();
+            setOffHere(null);
         }
     });
 });

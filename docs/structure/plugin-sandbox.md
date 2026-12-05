@@ -29,6 +29,9 @@ entrypoints.
 - `src/ts/plugins/plugins.svelte.ts`: import and the serialized reload (module header): `importPlugin`, `loadPlugins`,
   `loadPluginsForBoot`, `captureBootGuests`, `reportUnsupportedPlugins`, `loadSignature`, `queueDeferredCheck`,
   `allowedDbKeys`, `handlePluginInstallViaPlugin`.
+- `src/ts/plugins/devicePlugins.ts`: the plugins this device does not load (module header): `pluginOffHere`,
+  `setPluginOffHere`, `loadPluginForNow`, `pluginLoadsHere`, `pluginWithheld`, `withheldPlugins`, `pluginsWithheldHere`,
+  `withheldPluginNames`, `onWithheldChange`, `onDeviceListChangedElsewhere` ([off here](#off-on-this-device)).
 - `src/ts/plugins/apiV3/runtime.ts`: the lazy entry to `v3.svelte.ts`: `loadV3Runtime`, `loadedV3Runtime`,
   `registerV3Runtime`, `hasRunningV3Plugins`, and the permission wrappers the settings pages call.
   `apiV3/providerMeta.ts` holds `customV3ProviderMetaStore`. `apiV3/permissionIdentity.ts` holds `pluginPermissions`,
@@ -87,9 +90,26 @@ entrypoints.
   `safeBootOff("plugins")` behavior.
 - `applyPluginLoad` calls `clearPluginHooks` before `loadV3Plugins`. See `loadV3Plugins` for the order of unload,
   provider and DOM resets, and new starts. A failed `executePluginV3` start drains only that attempt's registrations.
-  With no enabled API 3.0 plugin listed and none running, it neither imports `v3.svelte.ts` nor clears hooks.
+  With no plugin to load and none running, it neither imports `v3.svelte.ts` nor clears hooks.
 - Remote host sends, late listener replay and takeover hold generation plugin work while awaiting `pluginsStarted` so a
   deferred reload cannot replace their hooks. Startup waits cover main instances.
+
+### Off on this device
+
+- The `risu-plugins-off-here` preference (`preference` in `handoff.ts`, a JSON array of internal names in a string)
+  lists the plugins this device does not load. It is not synced; the tabs of one origin share it. A malformed value
+  reads as empty, and a name with no installed entry has no effect.
+- `loadPluginForNow` loads a plugin that is off here until the page reloads. Two page-memory sets mark it asked and,
+  once `pluginsStarted` settled after its load, ready, whatever the startup's outcome. `setPluginOffHere` for that name,
+  or the name leaving the list in another tab, ends it.
+- Withheld (`pluginWithheld`): an enabled API `3.0` entry that is off here and not loaded for now and ready. A plugin
+  still starting is withheld. Callers read this only through `devicePlugins.ts`; the synced `enabled` flag keeps its
+  meaning for import, the deferred compile, the unsupported report, grants and storage.
+- The loader runs the entries for which `pluginLoadsHere` holds, so a list change changes `loadSignature`.
+  `setPluginOffHere` and `loadPluginForNow` call `loadPlugins` at once; another tab's list change requests the
+  [deferred reload](#deferred-reload).
+- `onWithheldChange` follows the list, the page sets and the plugin record; record changes reach it through the
+  `$effect.root` in `plugins.svelte.ts`.
 
 ### Uninstall
 
@@ -178,8 +198,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 
 ### Deferred reload
 
-- A remote `plugins` record, patch or conflict reload triggers `onRemoteRecordApplied`. A changed `loadSignature`, a
-  permission reset of a running plugin, or an explicit host reload queues `queueDeferredCheck`.
+- A remote `plugins` record, patch or conflict reload triggers `onRemoteRecordApplied`, and another tab's change of the
+  [device list](#off-on-this-device) triggers `onDeviceListChangedElsewhere`. A changed `loadSignature`, a permission
+  reset of a running plugin, or an explicit host reload queues `queueDeferredCheck`.
 - `onPluginWorkChange` retries `queueDeferredCheck` when `pluginWorkIdle` may have changed. The check repeats inside the
   reload chain and includes chat instances until their sandboxes terminate. See `pluginWorkIdle` and
   [Limitations](#limitations). Before the runtime loads, `plugins.svelte.ts` reads idleness from `anyLocalSend` and
@@ -228,7 +249,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 
 ## State
 
-- `db.plugins: RisuPlugin[]`, saved as the `plugins` resource.
+- `db.plugins: RisuPlugin[]`, saved as the `plugins` resource. The device list is browser-local
+  ([off here](#off-on-this-device)).
 - `PluginSettings.svelte` edits `completionWait` and `completionQuietSeconds` on API `3.0` rows. The UI and remote host
   read them through `pluginCompletionQuietMs`. The server stores their raw values. `upsertPlugin` preserves the
   installed values across replacement. These fields are outside `loadSignature`, so changing them leaves guests running.
@@ -270,11 +292,12 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   replacement, as `collectionStore.svelte.ts` and the remote apply in `resourceSync.svelte.ts` do. `handlersAreCurrent`
   in `transformClient.ts` drops a transform batch whose argument generation changed.
 - Load `v3.svelte.ts` only through a dynamic import or `runtime.ts`. The plugin load (`applyPluginLoad`) skips it while
-  no API 3.0 plugin is enabled or running; the permission review and reset wrappers, a plugin import, and Remote Host
-  Mode's `prepareHostCompletionHold` still load it on demand. A module that needs provider metadata or permission names
-  imports `providerMeta.ts` or `permissionIdentity.ts`. `v3.svelte.ts` calls `registerV3Runtime` at module load.
-- The loader runs enabled API 3.0 scripts in `SandboxHost` iframes. See `getRootDocument` for the main instance's
-  `mainDom` gate and `SafeDocument` wrapper. Chat instances have no root document.
+  no plugin loads here or runs; the permission review and reset wrappers, a plugin import, and Remote Host Mode's
+  `prepareHostCompletionHold` still load it on demand. A module that needs provider metadata or permission names imports
+  `providerMeta.ts` or `permissionIdentity.ts`. `v3.svelte.ts` calls `registerV3Runtime` at module load.
+- The loader runs the enabled API 3.0 scripts that load here (`pluginLoadsHere`) in `SandboxHost` iframes. See
+  `getRootDocument` for the main instance's `mainDom` gate and `SafeDocument` wrapper. Chat instances have no root
+  document.
 - Check the `factory.ts` header for its RPC boundary rules and `SandboxHost` for `RELEASE_INSTANCE`, `RELEASE_CALLBACK`
   and teardown. Plain objects retain an own `__proto__` as data. Read `hostCallSignal` on synchronous host API entry, as
   `nativeFetch` does, so stream and call cleanup stay tied to the sandbox lifetime.
@@ -356,7 +379,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - `sandboxActivity.test.ts`: a real `SandboxHost`, the guest simulated by window messages.
 - `databaseAccessRecorder.test.ts`: the developer `getDatabase` recorder in the real srcdoc guest, fake timers.
 - `pluginDeferredReload.test.ts`, `pluginSafeBoot.test.ts`: a mocked v3 loader, the idle predicate and safe-boot flag
-  controlled.
+  controlled. The first also covers the device list's reloads and withheld notices.
+- `devicePlugins.test.ts`: the device list and loads for now, with `plugins.svelte` mocked and `storage` events
+  dispatched by hand.
 - `pluginWorkIdle.test.ts`: a controllable sandbox idle flag, the job channel real; it also covers `pluginBusy` and
   `onPluginActivity`.
 - `pluginQuiet.test.ts`: `waitForPluginsQuiet` under fake timers. `shared/plugins.test.ts`: `pluginCompletionQuietMs`.
@@ -375,6 +400,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   binding when it resolves. Other profiles keep their provider setting. See the
   [decision in the archive](../archived-plan/README.md) at `a8f624aff`.
 - Chat instances have [their own limitations](plugin-chat-instances.md#limitations).
+- Each write of the [device list](#off-on-this-device) replaces the whole stored list, so of two edits made at the same
+  moment in two tabs of one origin the later one wins.
 - The completion wait estimates quiet from in-flight plugin work, so a plugin waiting on its own timer can read as
   quiet. Busy work in another chat by an opted-in plugin delays the notification until it goes quiet or the time limit
   passes. See the [decision in the archive](../archived-plan/README.md) at `41d8239df`.

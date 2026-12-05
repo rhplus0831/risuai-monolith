@@ -1,0 +1,165 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RisuPlugin } from "../../../shared/plugins.ts";
+import { deferred } from "../storage/tests/fakeResourceServer";
+
+const loader = vi.hoisted(() => ({
+    loadPlugins: vi.fn<() => Promise<void>>(),
+    pluginsStarted: vi.fn<() => Promise<void>>(),
+}));
+
+vi.mock("./plugins.svelte", () => loader);
+
+const offHereKey = "risu-plugins-off-here";
+const plugin = (name: string, overrides: Partial<RisuPlugin> = {}): RisuPlugin => ({
+    name,
+    enabled: true,
+    version: "3.0",
+    script: "",
+    arguments: {},
+    realArg: {},
+    customLink: [],
+    argMeta: {},
+    ...overrides,
+});
+
+async function deviceWith(stored: string, plugins: RisuPlugin[]) {
+    localStorage.setItem(offHereKey, JSON.stringify(stored));
+    const { installFlatDatabase } = await import("../storage/tests/installFlatDatabase");
+    installFlatDatabase({ plugins });
+    return import("./devicePlugins");
+}
+
+function receiveOffHere(stored: string) {
+    const newValue = JSON.stringify(stored);
+    const oldValue = localStorage.getItem(offHereKey);
+    localStorage.setItem(offHereKey, newValue);
+    window.dispatchEvent(
+        new StorageEvent("storage", { key: offHereKey, oldValue, newValue, storageArea: localStorage }),
+    );
+}
+
+beforeEach(() => {
+    vi.resetModules();
+    loader.loadPlugins.mockReset().mockResolvedValue(undefined);
+    loader.pluginsStarted.mockReset().mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+    localStorage.removeItem(offHereKey);
+});
+
+describe("device plugin preferences", () => {
+    it("reads malformed stored lists as empty", async () => {
+        const notes = plugin("notes");
+        const device = await deviceWith('["notes",1]', [notes]);
+        const expectEmpty = () => {
+            expect(device.pluginOffHere(notes.name)).toBe(false);
+            expect(device.pluginLoadsHere(notes)).toBe(true);
+            expect(device.withheldPlugins()).toEqual([]);
+        };
+        expectEmpty();
+        for (const malformed of ['["notes"', '{"notes":true}']) {
+            receiveOffHere('["notes"]');
+            expect(device.pluginOffHere(notes.name)).toBe(true);
+            receiveOffHere(malformed);
+            expectEmpty();
+        }
+    });
+
+    it("reads another tab's list and withholds only enabled API 3.0 entries", async () => {
+        const notes = plugin("notes", { displayName: "Reading Notes" });
+        const search = plugin("search");
+        const active = plugin("active");
+        const disabled = plugin("disabled", { enabled: false });
+        const legacy = plugin("legacy", { version: "2.1" as RisuPlugin["version"] });
+        const device = await deviceWith("[]", [notes, search, active, disabled, legacy]);
+        expect(device.pluginsWithheldHere()).toBe(false);
+
+        receiveOffHere('["notes","search","disabled","legacy","uninstalled"]');
+        expect(device.pluginOffHere("notes")).toBe(true);
+        expect(device.withheldPlugins()).toEqual([notes, search]);
+        expect(device.withheldPluginNames()).toEqual(["Reading Notes", "search"]);
+        expect(device.pluginsWithheldHere()).toBe(true);
+        expect([notes, search, active, disabled, legacy].filter(device.pluginLoadsHere)).toEqual([active]);
+    });
+
+    it("loads for now and stays withheld until startup settles", async () => {
+        const notes = plugin("notes");
+        const device = await deviceWith('["notes"]', [notes]);
+        const reload = deferred();
+        const startup = deferred();
+        loader.loadPlugins.mockReturnValueOnce(reload.promise);
+        loader.pluginsStarted.mockReturnValueOnce(startup.promise);
+        const listener = vi.fn(() => device.withheldPluginNames());
+        const unsubscribe = device.onWithheldChange(listener);
+        try {
+            const resolved = vi.fn();
+            const loading = device.loadPluginForNow("notes").then(resolved);
+            await vi.dynamicImportSettled();
+            expect(loader.loadPlugins).toHaveBeenCalledTimes(1);
+            expect(loader.pluginsStarted).not.toHaveBeenCalled();
+            expect(device.pluginLoadsHere(notes)).toBe(true);
+
+            reload.resolve();
+            await vi.dynamicImportSettled();
+            expect(loader.pluginsStarted).toHaveBeenCalledTimes(1);
+            expect(device.withheldPluginNames()).toEqual(["notes"]);
+            expect(resolved).not.toHaveBeenCalled();
+            expect(listener).not.toHaveBeenCalled();
+
+            startup.resolve();
+            await loading;
+            expect(device.withheldPluginNames()).toEqual([]);
+            expect(resolved).toHaveBeenCalledTimes(1);
+            expect(listener.mock.results.map(({ value }) => value)).toEqual([[]]);
+            expect(JSON.parse(localStorage.getItem(offHereKey)!)).toBe('["notes"]');
+
+            vi.resetModules();
+            const nextPage = await import("./devicePlugins");
+            expect(nextPage.pluginOffHere(notes.name)).toBe(true);
+            expect(nextPage.pluginLoadsHere(notes)).toBe(false);
+        } finally {
+            unsubscribe();
+            reload.resolve();
+            startup.resolve();
+        }
+    });
+
+    it.each(["a local off toggle", "removal by another tab"])(
+        "discards a pending load for now after %s",
+        async (cancellation) => {
+            const notes = plugin("notes");
+            const device = await deviceWith('["notes"]', [notes]);
+            const oldStartup = deferred();
+            const newStartup = deferred();
+            loader.pluginsStarted.mockReturnValueOnce(oldStartup.promise).mockReturnValueOnce(newStartup.promise);
+            try {
+                const oldLoad = device.loadPluginForNow("notes");
+                await vi.dynamicImportSettled();
+                expect(loader.pluginsStarted).toHaveBeenCalledTimes(1);
+
+                if (cancellation === "a local off toggle") {
+                    await device.setPluginOffHere("notes", true);
+                } else {
+                    receiveOffHere("[]");
+                    receiveOffHere('["notes"]');
+                }
+                expect(device.pluginLoadsHere(notes)).toBe(false);
+
+                const newLoad = device.loadPluginForNow("notes");
+                await vi.dynamicImportSettled();
+                expect(loader.pluginsStarted).toHaveBeenCalledTimes(2);
+                oldStartup.resolve();
+                await oldLoad;
+                expect(device.withheldPluginNames()).toEqual(["notes"]);
+
+                newStartup.resolve();
+                await newLoad;
+                expect(device.withheldPluginNames()).toEqual([]);
+            } finally {
+                oldStartup.resolve();
+                newStartup.resolve();
+            }
+        },
+    );
+});

@@ -195,6 +195,8 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   (a detached older window is refreshed whole) and the follow unless a tab plugin could run during the job
   ([selection](chat-store.md#selection)). Stop or the deadline ends each flush wait while the shared write continues.
   See [remote send](network-jobs.md#remote-send) for the common preflight and timeout.
+- `loadJobTarget` counts an enabled plugin as one that could run unless it is
+  [withheld on this device](plugin-sandbox.md#off-on-this-device).
 - In Host Mode, `runSend` uses `prepareHostCompletionHold` for a local non-preview send unless a caller supplied its own
   hold. A settled result starts the release wait in the background so a plugin send can return before plugin quiet.
 - A local job takes the binding ids before waiting for opted-in

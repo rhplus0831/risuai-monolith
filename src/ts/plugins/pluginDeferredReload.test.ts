@@ -1,3 +1,4 @@
+import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type PermissionRemovalListener = Parameters<typeof import("./apiV3/permissionStore").onPermissionGrantsRemoved>[0];
@@ -43,6 +44,7 @@ vi.mock("./apiV3/permissionStore", async () =>
 );
 vi.mock("./apiV3/v3.svelte", () => ({
     loadV3Plugins: mocks.loadV3Plugins,
+    pluginGuestsSettled: async () => {},
     getV3PluginInstance: () => undefined,
     pluginWorkIdle: () => mocks.idle,
     onPluginWorkChange: (listener: () => void) => {
@@ -60,6 +62,7 @@ vi.mock("src/ts/storage/resourceSync.svelte", async (importOriginal) => ({
 
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { loadPluginForNow, onWithheldChange, setPluginOffHere, withheldPluginNames } from "./devicePlugins";
 import { loadPlugins, reloadPluginsWhenIdle } from "./plugins.svelte";
 import { pluginHooks } from "./pluginHooks";
 
@@ -91,6 +94,17 @@ const permissionReset = (...names: string[]) => {
 const loads = () => mocks.loadV3Plugins.mock.calls.map(([plugins]) => plugins.map((p: any) => p.name));
 /** Lets every queued microtask and chain step run. */
 const settle = () => vi.advanceTimersByTimeAsync(0);
+
+const offHereKey = "risu-plugins-off-here";
+function receiveOffHere(names: string[] | null) {
+    const oldValue = localStorage.getItem(offHereKey);
+    const newValue = names === null ? null : JSON.stringify(JSON.stringify(names));
+    if (newValue === null) localStorage.removeItem(offHereKey);
+    else localStorage.setItem(offHereKey, newValue);
+    window.dispatchEvent(
+        new StorageEvent("storage", { key: offHereKey, oldValue, newValue, storageArea: localStorage }),
+    );
+}
 
 beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["setTimeout"] });
@@ -553,6 +567,90 @@ describe("explicit deferred plugin reloads", () => {
         } finally {
             gate.resolve();
             await settle();
+        }
+    });
+});
+
+describe("device plugin reloads", () => {
+    afterEach(async () => {
+        settings.plugins = [];
+        receiveOffHere(null);
+        await loadPlugins();
+    });
+
+    it("applies local off and temporary load requests while plugin work is busy", async () => {
+        mocks.idle = false;
+        vi.spyOn(crypto.subtle, "digest").mockResolvedValue(new ArrayBuffer(32));
+        receiveOffHere(["device-legacy"]);
+        settings.plugins = [
+            plugin("device-notes"),
+            plugin("device-search"),
+            plugin("device-disabled", { enabled: false }),
+            plugin("device-legacy", { version: "2.1" }),
+        ];
+        await loadPlugins();
+        expect(loads()).toEqual([["device-notes", "device-search"]]);
+        expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("device-legacy (API 2.1)"));
+
+        await setPluginOffHere("device-notes", true);
+        expect(loads()).toEqual([["device-notes", "device-search"], ["device-search"]]);
+        expect(withheldPluginNames()).toEqual(["device-notes"]);
+        expect(settings.plugins[0].enabled).toBe(true);
+
+        await loadPluginForNow("device-notes");
+        expect(loads()).toEqual([
+            ["device-notes", "device-search"],
+            ["device-search"],
+            ["device-notes", "device-search"],
+        ]);
+        expect(withheldPluginNames()).toEqual([]);
+        expect(JSON.parse(localStorage.getItem(offHereKey)!)).toBe('["device-legacy","device-notes"]');
+    });
+
+    it("applies another tab's off list at idle and skips it when the loadable list is unchanged", async () => {
+        settings.plugins = [
+            plugin("remote-notes"),
+            plugin("remote-search"),
+            plugin("remote-disabled", { enabled: false }),
+        ];
+        await loadPlugins();
+        expect(loads()).toEqual([["remote-notes", "remote-search"]]);
+
+        mocks.idle = false;
+        receiveOffHere(["remote-notes"]);
+        await settle();
+        expect(loads()).toEqual([["remote-notes", "remote-search"]]);
+
+        mocks.idle = true;
+        workChanged();
+        await settle();
+        expect(loads()).toEqual([["remote-notes", "remote-search"], ["remote-search"]]);
+
+        receiveOffHere(["remote-notes", "remote-disabled", "uninstalled"]);
+        await settle();
+        expect(loads()).toEqual([["remote-notes", "remote-search"], ["remote-search"]]);
+    });
+
+    it("notifies withheld listeners only when list or plugin record changes alter the withheld set", async () => {
+        settings.plugins = [plugin("watch-notes"), plugin("watch-search", { enabled: false })];
+        flushSync();
+        const listener = vi.fn(() => withheldPluginNames());
+        const notifications = () => listener.mock.results.map(({ value }) => value);
+        const unsubscribe = onWithheldChange(listener);
+        try {
+            receiveOffHere(["watch-notes", "watch-search"]);
+            expect(notifications()).toEqual([["watch-notes"]]);
+
+            settings.plugins[1].enabled = true;
+            flushSync();
+            expect(notifications()).toEqual([["watch-notes"], ["watch-notes", "watch-search"]]);
+
+            settings.plugins = [settings.plugins[0], { ...settings.plugins[1], script: "updated script" }];
+            flushSync();
+            receiveOffHere(["watch-notes", "watch-search", "uninstalled"]);
+            expect(notifications()).toEqual([["watch-notes"], ["watch-notes", "watch-search"]]);
+        } finally {
+            unsubscribe();
         }
     });
 });
