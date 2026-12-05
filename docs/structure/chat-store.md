@@ -208,10 +208,10 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 ### Whole-chat writers
 
 - Plugin setters, `chatEdits.ts`, and the reroll paths capture a baseline and call `applyChatResult`
-  (`captureChatBaseline` can take an already assembled read copy); `reconcileCharacterChats` takes a plugin's whole list
-  and an optional supplier of read-time baselines ([plugin read tokens](plugin-data-access.md#writes)). A structured
-  chat's `hypaV3Data` is a projection the mirror holds and no send carries:
-  [the rules](structured-memory/projection.md#the-hypav3-projection).
+  (`captureChatBaseline` can copy an already assembled read copy; `aliasedChatBaseline` takes one without copying, for a
+  caller that serializes it at once); `reconcileCharacterChats` takes a plugin's whole list and an optional supplier of
+  read-time baselines ([plugin read tokens](plugin-data-access.md#writes)). A structured chat's `hypaV3Data` is a
+  projection the mirror holds and no send carries: [the rules](structured-memory/projection.md#the-hypav3-projection).
 - `reconcileCharacterChats` keeps omitted memory preferences when a plugin supplies no read baseline, even for a
   reorder. Its comment describes the reconciliation.
 - Under a strict `PluginChatConflictPolicy` ([when](plugin-data-access.md#writes)), `applyChatResult` refuses an id

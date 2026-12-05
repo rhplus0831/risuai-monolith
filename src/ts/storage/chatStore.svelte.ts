@@ -5292,9 +5292,18 @@ export type ChatBaseline = { ref: ChatRef; chat: Chat; version: number; owner?: 
 /** Captures a chat before editing; an already assembled read copy avoids projecting the held chat again. */
 export function captureChatBaseline(ref: ChatRef, copy?: DeepReadonly<Chat>): ChatBaseline {
     if (copy === undefined) assertCompleteChat(ref);
+    return aliasedChatBaseline(ref, copy === undefined ? projectChat(requireChat(ref)) : clone<Chat>(copy));
+}
+
+/**
+ * The baseline of an already assembled read copy, with the version and owner `captureChatBaseline`
+ * records, without copying the chat. The baseline aliases `copy`: the caller serializes or otherwise
+ * detaches it before `copy` changes.
+ */
+export function aliasedChatBaseline(ref: ChatRef, copy: Chat): ChatBaseline {
     return {
         ref,
-        chat: copy === undefined ? projectChat(requireChat(ref)) : clone<Chat>(copy),
+        chat: copy,
         version: versions.get(keyOf(ref.chaId, ref.chatId)) ?? 0,
         owner: lifetimeOf(ref.chaId),
     };

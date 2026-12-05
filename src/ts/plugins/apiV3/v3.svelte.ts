@@ -126,6 +126,7 @@ import {
     type PluginCallContext,
 } from "./pluginContext";
 import {
+    aliasedChatBaseline,
     appendMessage,
     applyChatResult,
     captureChatBaseline,
@@ -2108,13 +2109,17 @@ async function withDetachedDatabaseChats<T>(
 /** Notices are shared by a plugin's main and chat instances for this session. */
 const unsafeWriteNotices = new Set<string>();
 
+/**
+ * Retains `copy` as the chat's read baseline and puts its token on `copy`. The baseline aliases
+ * `copy` until `rememberPluginRead` serializes it, so nothing may change `copy` before that.
+ */
 function rememberChatRead(owner: object, ref: ChatRef, copy: Chat): string {
     // Detached server bodies have no installed version provenance. In particular, loading them
     // later must never make a stale order look current.
     const held = findChat(ref);
     const chat =
         held && !chatWindow(ref)
-            ? captureChatBaseline(ref, copy)
+            ? aliasedChatBaseline(ref, copy)
             : {
                   ref,
                   chat: copy,
@@ -2139,14 +2144,20 @@ function rememberChatRead(owner: object, ref: ChatRef, copy: Chat): string {
     return token;
 }
 
+/**
+ * Retains the character's read baseline and its chats' reads, and puts their tokens on `copy`. Pass
+ * `chats: "owned"` only when every chat in `copy.chats` is a private copy no one else holds
+ * (`withChatsCopy` without a `detached` map); otherwise each chat is copied before it gets a token.
+ */
 function rememberCharacterReads<T extends { chaId: string; chats?: Chat[] }>(
     owner: object,
     copy: T,
     summaries = false,
+    chats: "shared" | "owned" = "shared",
 ): T {
     const chatTokens: Record<string, string> = Object.create(null);
     // A detached body can be shared with the read cache; tokens belong only to the RPC copy.
-    if (copy.chats) copy.chats = copy.chats.map((chat) => plainClone(chat));
+    if (copy.chats && chats === "shared") copy.chats = copy.chats.map((chat) => plainClone(chat));
     if (!summaries)
         for (const chat of copy.chats ?? []) {
             chatTokens[chat.id!] = rememberChatRead(owner, { chaId: copy.chaId, chatId: chat.id! }, chat);
@@ -2264,10 +2275,17 @@ const getChar = async (target: () => PluginCallContext | undefined, owner: objec
         () => {
             if (context) {
                 const { character } = contextTarget(context);
-                return rememberCharacterReads(owner, withChatsCopy($state.snapshot(character), context.chatRef.chatId));
+                return rememberCharacterReads(
+                    owner,
+                    withChatsCopy($state.snapshot(character), context.chatRef.chatId),
+                    false,
+                    "owned",
+                );
             }
             const character = pluginCharacter(chaId);
-            return character && rememberCharacterReads(owner, withChatsCopy($state.snapshot(character)));
+            return (
+                character && rememberCharacterReads(owner, withChatsCopy($state.snapshot(character)), false, "owned")
+            );
         },
         () => chatsOfRead([chaId], context),
     );
@@ -3801,7 +3819,7 @@ export const makeRisuaiAPIV3 = (
                     const character = pluginCharacter(chaId);
                     return character === undefined
                         ? null
-                        : rememberCharacterReads(readOwner, withChatsCopy($state.snapshot(character)));
+                        : rememberCharacterReads(readOwner, withChatsCopy($state.snapshot(character)), false, "owned");
                 },
                 () => chatsOfRead([chaId], about),
             );

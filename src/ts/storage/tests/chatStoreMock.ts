@@ -131,6 +131,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         mergeChatMeta: vi.fn(),
         replaceChat: vi.fn(),
         captureChatBaseline: vi.fn(),
+        aliasedChatBaseline: vi.fn(),
         applyChatResult: vi.fn(),
         reconcileCharacterChats: vi.fn(),
         captureRecoveryChatWrites: vi.fn<ChatStoreModule["captureRecoveryChatWrites"]>((_ref, _writes, apply) =>

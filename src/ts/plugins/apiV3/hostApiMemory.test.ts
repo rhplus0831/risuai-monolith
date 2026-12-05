@@ -141,6 +141,39 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+it("puts a distinct token on each chat of a character read and none on the held chats", async () => {
+    const host = await api();
+
+    const read = async () => {
+        for (const getter of ["getChar", "getCharacter", "getCharacterFromIndex"]) {
+            const got = await host[getter](0);
+            expect(got.chats).toHaveLength(2);
+            const tokens = got.chats.map((entry: Chat & { __risuReadToken?: string }) => {
+                expect(entry.__risuReadToken).toEqual(expect.any(String));
+                expect(chats.findChat({ chaId: "c", chatId: entry.id! })).not.toHaveProperty("__risuReadToken");
+                return entry.__risuReadToken;
+            });
+            expect(new Set(tokens).size).toBe(2);
+        }
+    };
+    await read();
+
+    const { capturePluginContext, invokeHook } = await import("./pluginContext");
+    const { pluginHooks } = await import("../pluginHooks");
+    await host.addRisuChatListener("output", read);
+    try {
+        await invokeHook([...pluginHooks.chatOutput].at(-1)!, capturePluginContext({ chaId: "c", chatId: "k1" }), {
+            char: {},
+            chat: {},
+            characterIndex: 0,
+            chatIndex: 1,
+            messageIndex: 0,
+        });
+    } finally {
+        await host.removeRisuChatListener("output", read);
+    }
+});
+
 it("sends one revision request for a tight loop of character reads", async () => {
     const host = await api();
     for (let row = 0; row < 25; row++) {
