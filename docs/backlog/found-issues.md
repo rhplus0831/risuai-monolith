@@ -29,7 +29,30 @@ Words the entries use:
 
 ## Contents
 
-- [Build, test, and platforms](#build-test-and-platforms): 1
+- [Backup and sync](#backup-and-sync): 1
+- [Build, test, and platforms](#build-test-and-platforms): 2
+- [Characters and modules](#characters-and-modules): 1
+- [OOC session](#ooc-session): 1
+- [Plugins](#plugins): 1
+- [Resource sync](#resource-sync): 1
+- [Settings](#settings): 2
+- [Structured Memory](#structured-memory): 1
+- [Test tooling](#test-tooling): 1
+
+## Backup and sync
+
+### The upstream export keeps `firstMessageDisabled`
+
+`METATRON_CHAT_FIELDS` in `server/src/data/upstream/exportDatabase.ts:226-258` lists the chat fields upstream's `Chat`
+lacks, and `upstreamChat` (`:1225-1231`) strips only those and reports them as `chat-fields`. `firstMessageDisabled`
+(`shared/database.ts:1500`) is not in the list, and upstream's `Chat` has no such field and no reader of it; it is the
+only top-level `Chat` field missing from both. A chat with the greeting disabled is exported with the field kept, and the
+export report does not name it. Read and compared with upstream's `Chat`, not run.
+
+**Why it matters:** upstream sends the greeting the chat disabled, and the report gives the user no sign that the
+setting did not carry over; `backup-sync-hub.md` › Recipes says metatron-only chat fields go in the list.
+
+**Suggested handling:** add `firstMessageDisabled` to `METATRON_CHAT_FIELDS`, with a case in the upstream export test.
 
 ## Build, test, and platforms
 
@@ -46,3 +69,153 @@ past 20 matches the result cap can drop it from the output.
 
 **Suggested handling:** rank a match in the section heading above body hits (or list heading matches first), with a case
 in `util/docsFind.test.ts`.
+
+### Source comments contradict the code in 20 places
+
+The sessions of a guide audit compared source comments with the code they describe at `43c64555c`, and a second reader
+re-read each one with its code. Twenty comments say something the code contradicts, and 28 more places are true but omit
+a case the guides had to state, or have no comment for a contract the guide carries. The list, by the guide whose audit
+found it, with path, identifier and the contradicting line, is in
+[stale comments](../reports/audits/guides/structure-audit-2026-12-05/stale-comments.md). Examples:
+`src/ts/bootstrap.ts` `installBootRecords` says only the `llmSecrets` record arrives masked (every write-only kind does,
+`secrets` included), `shared/sections.ts` `SECTION_FIELDS.secrets` says the auxiliary keys stay client-readable (they
+are write-only), and `shared/lore/activation.ts` and `sendChat` in `src/ts/process/index.svelte.ts` still describe a
+group chat's lore and speakers (a group owner is refused). Read, not run; no comment was edited.
+
+**Why it matters:** the guides point to source comments for module contracts, so a stale comment misleads the next
+editor where the guide sends them.
+
+**Suggested handling:** correct the listed comments against the code in one comment-only commit, and delete this entry
+and the list's fixed lines with it.
+
+## Characters and modules
+
+### A duplicated character's chats carry no Structured Memory records
+
+`duplicateCharacter` (`src/ts/characters.ts:867-1003`) copies every active chat's messages, memos, OOC log and legacy
+memory fields with remapped message ids, deletes sealed `hypaV3Data` (`:983-984`), and calls no memory route, so each
+copied chat starts without records, chapters or a decline. `characters-modules.md` › Character duplicate and
+`structured-memory/lifecycle.md` describe this, but no decision records it, and the feature is presented as a full-chat
+duplicate. Read, not run. Needs an owner decision.
+
+**Why it matters:** a user who duplicates a character to branch a long roleplay loses the memory the original chats
+built, and the copied chats then record from the start again at the model's cost.
+
+**Suggested handling:** the owner decides. Either copy the records through the memory transfer chat-file import uses
+(`restoreChatMemory`), or keep the behavior and record it as a Limitation with the decision.
+
+## OOC session
+
+### The OOC Limitations bullet states two facts no decision covers
+
+`docs/structure/ooc-session.md` › Limitations has one bullet: the reload loss cites OOC Session D5, and `tools: []`
+follows from D16 (the answer "is made without tools", `git show 4699d470e:docs/plan/ooc-session.md`). The same bullet
+also says that providers can add tools of their own and that an error a provider appends to the stream as reply text is
+stored as part of the answer; the archived plan records no decision for either. Read against the plan. Needs an owner
+decision.
+
+**Why it matters:** a Limitation without a decision reads as accepted behavior; these two may be defects (a provider's
+error text kept as the answer) that nobody chose.
+
+**Suggested handling:** cite D16 for `tools: []`; the owner either accepts the other two (a decision reference) or they
+move to Gotchas, and the stored error text becomes a defect entry if it is not accepted.
+
+## Plugins
+
+### A plugin removal failure is reported as a permission reset failure
+
+The trash button's handler in `src/lib/Setting/Pages/PluginSettings.svelte:496-545` wraps the confirmation,
+`uninstallPluginWithStorage`, the local splice, `resetPluginPermissions` and `loadPlugins` in one `try`, and its `catch`
+(`:542-543`) always alerts `pluginPermissionResetError` ("Could not reset plugin permissions: {error}"). When
+`uninstallPluginWithStorage` refuses (`pluginRemovalSaving`, `pluginRemovalChanged`,
+`src/ts/storage/resourceSync.svelte.ts:6400-6441`) or the uninstall request fails, nothing was removed and no reset
+ran, yet the alert names the reset. `PluginSettings.uninstall.test.ts:172` checks only that the message contains the
+removal text. Traced by reading, not run.
+
+**Why it matters:** the user is told the wrong step failed; the inner text is right, so this is wording only.
+
+**Suggested handling:** alert removal failures with a removal message (or the error text alone), keeping
+`pluginPermissionResetError` for a failed `resetPluginPermissions`, and pin the full text in the test.
+
+## Resource sync
+
+### The atomic plugin uninstall request has no deadline while it holds every save
+
+`uninstallPluginAtomic` (`src/ts/storage/resourceClient.ts:797-819`) calls `sendJson` with no `signal`, and neither
+`send` nor `authFetch` adds a timeout. While it runs, `pluginUninstallWrite` (`resourceSync.svelte.ts:6446`, released in
+the `finally` at `:6487-6489`) holds `runCycle` (`:3266`), `flushResources` (`:6763`), pagehide chat sends (`:7077`) and
+adoption of both records. A dispatched request that is never answered (stalled connection, an intermediary that holds
+it) therefore stops all saving in the tab, and every `flushResources` caller (send admission, exports, recovery) waits;
+no cycle attempt runs, so the unconfirmed-save warning is not raised. `changeCharacterTrash` (`resourceClient.ts:476-486`)
+bounds its single attempt with `requestAllowanceMs`. Traced by reading, not run; how long a browser keeps such a fetch
+open is not settled.
+
+**Why it matters:** Bounded Resource Writes made every save attempt bounded; this later path can halt saving silently
+until reload.
+
+**Suggested handling:** give `uninstallPluginAtomic` the same one-attempt deadline as `changeCharacterTrash`
+(`ResourceRequestDeadlineError` with `notSent`), and after a dispatched failure read `plugins` and `pluginStorage` back
+instead of waiting for the feed.
+
+## Settings
+
+### Choosing a desktop send key changes the mobile send key
+
+The desktop select's setter (`src/ts/setting/interactionSettingsData.ts:36-40`) writes `sendWithEnter = value ===
+"enter"`, and `resolveSendKeyMode` (`shared/database.ts:162-167`) resolves an absent `sendKeyMobile` from
+`sendWithEnter`. For a user who never set the mobile key, choosing Ctrl+Enter or Send button only on desktop makes the
+mobile composer send on Shift+Enter (`DefaultChatScreen.svelte:2229`), and the mobile select shows that value. The
+guide records it as a Gotcha only. Traced by reading. Needs an owner decision: the coupling is a remnant of the single
+`sendWithEnter` setting, not a recorded choice.
+
+**Why it matters:** a desktop-only choice changes another platform, and many soft keyboards cannot type Shift+Enter.
+
+**Suggested handling:** the owner decides. Either materialize `sendKeyMobile` from the old resolved value on the first
+desktop write, or stop the mobile fallback reading `sendWithEnter` once `sendKeyDesktop` is set; or keep it and record
+the decision.
+
+### The settings guide's `Pages` section is over the heading target
+
+`docs/structure/settings-i18n.md` › Files › `Pages` is 7,176 bytes (`pnpm docs:read settings-i18n` outline), above the
+7,000-byte heading target and under the 8,000-byte limit.
+
+**Why it matters:** one more page bullet pushes it toward the limit, and a long section is read whole for any one page.
+
+**Suggested handling:** trim it below 7,000 bytes or split it into `####` subsections by settings area.
+
+## Structured Memory
+
+### `exportChat` copies the chat without re-checking that it is still whole
+
+`exportChat` (`src/ts/characters.ts:276-292`) pins the chat, loads it in full, awaits `readStructuredMemoryFile` (JSON
+and HTML-file exports, up to the 60 s file deadline), then copies `findChat(ref)` without checking `chatWindow(ref)`.
+`loadChatWindow` without `merge` replaces a pinned chat's transcript with the answered window
+(`src/ts/storage/chatStore.svelte.ts:9456-9548`). For a full chat the view's calls are gated on `hasOlder`/`hasNewer`
+or a missing message id, so the path left is a jump to a message id the transcript lacks, which the server answers with
+the last 80 messages (`server/src/data/chatStore.ts:1992-2010`). `duplicateCharacter` checks `hasOlder`, `hasNewer` and
+`omittedMeta` after its load (`characters.ts:878-882`). Traced by reading; whether the UI lets such a jump run during the
+read is not settled.
+
+**Why it matters:** an export is a backup; a file that silently holds only a window loses messages, and its records
+then cite messages it lacks.
+
+**Suggested handling:** after the memory read, check `chatWindow(ref)` as `duplicateCharacter` does; on a partial chat,
+load in full and read again, or refuse with a notice.
+
+## Test tooling
+
+### Two browser checks seed `secrets` with its masked credential leaves
+
+`util/playwright/checkMcpFixes.mjs:318`, `:356-366` and `util/playwright/checkServerJobMatrix.mjs:238`, `:335-345` read
+`GET /api/resources/secrets/main`, which answers the masked projection (`maskSecrets`, `shared/llmSecrets.ts:332-353`;
+`hypaCustomSettings.key` always exists after `server/src/data/normalize/secrets.ts:28-32`), and write it back spread in
+their `/api/resources/batch` seed. The batch route prepares the op (`server/src/routes/resources.ts:454-458`), and
+`prepareWrite` refuses any record that carries a credential path, masked or not (`server/src/data/kinds.ts:131-134`), so
+the seed fails and `check("seeded", ...)` (`checkMcpFixes.mjs:443`, `checkServerJobMatrix.mjs:389`) stops both checks
+before any case. Traced by reading, not run.
+
+**Why it matters:** both are the named manual checks for MCP OAuth rotation and the server job matrix; the next run fails
+for a reason unrelated to the code under test.
+
+**Suggested handling:** seed only the readable siblings (build `hypaCustomSettings` or `openaiCompatImage` from `url` and
+`model`, with no flat credential field), set any key through `PUT /api/secrets/...`, and re-run both checks.
