@@ -10,6 +10,9 @@ agent needs to choose files, change a contract, and verify the result.
 - Document a single module's invariant, order, or failure behavior in a header or on the governing export. See
   `shared/sections.ts` for an example. Put interactions across modules, processes, or tabs in the owning guide and link
   to that contract elsewhere.
+- Once an answer or a plan's Current State establishes a fact across areas, such as which requests reach a hook or which
+  paths persist output, record it as a compact table in the owning guide. Link to the table from the other guides'
+  `Coupling` sections so the fact survives plan archival.
 - Put measurements in `docs/reports/measurements/`, audit reports in `docs/reports/audits/`, and open work in
   `docs/backlog/`. Keep the consequence for editors and the report link in the guide. The
   [plan archive](../archived-plan/README.md) indexes completed plans. See the [docs index](../README.md) for other

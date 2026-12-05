@@ -6,17 +6,34 @@ server.
 ## Agent Read Protocol
 
 1. For an edit, read **Repository-Wide Invariants**.
-2. Pick one guide from **Choose By Task** or look up a file with `pnpm docs:owner <path>`. A folder guide opens its
-   topic index.
-3. Use `pnpm docs:read <guide>` for the outline and `pnpm docs:read <guide> <heading>...` for the sections you need.
-   Start with `Scope`. Quote multiword headings when requesting several sections. For edits, read the relevant
-   `Invariants`, `Recipes`, and `Tests`.
+2. For an edit, pick one guide from **Choose By Task** or look up a file with `pnpm docs:owner <path>`. A folder guide
+   opens its topic index. For questions, design discussions, and a plan's Current State, use the
+   [Answer Protocol](#answer-protocol).
+3. Locate terms with `pnpm docs:find <term>`. Read `STRUCTURE.md` and guides over 20,000 bytes by section with
+   `pnpm docs:read <guide> [heading...]` or `pnpm docs:read <guide>:<heading>...` across guides. With no heading, the
+   outline shows file and section sizes. Start with `Scope` and quote multiword headings. For edits, read relevant
+   `Invariants`, `Recipes`, and `Tests`. You may use `Read` or `pnpm docs:read <guide> --all` on guides at most 20,000
+   bytes or while editing a guide. Never slice a guide by line range (`sed -n`, `head`, `tail`) or dump a large guide
+   with `cat`.
 4. Follow `Files` to the source contract and `Coupling` to other affected guides.
 5. Confirm identifiers in the current source with `rg -n "<identifier>" <path>`.
 6. After source edits, run V1 and the area's focused checks.
 7. Update the guide if a named file moves or a contract changes. For guide and ownership edits, run targeted Prettier
    and `pnpm check:docs`. A slow-test table edit also needs `pnpm check:tests`. See
    [Doc Maintenance](docs/structure/README.md).
+
+## Answer Protocol
+
+1. Route again whenever the conversation enters an area you have yet to open in this session. Read at least one relevant
+   guide section per area you make a statement about. The one-guide rule applies to edits.
+2. Check a behavior where it is consumed. Passing a manifest, hook list, flag, or option only shows what was supplied.
+   Read the consumer on the path in question before stating what the value changes.
+3. Separate what you read from what you inferred. Put `file:line` only next to the sentence it directly proves. Under a
+   **Not verified** heading, list every other assumption the answer relies on and the check that would settle it.
+4. When listing paths across areas, verify each entry your recommendation relies on at its consumer, or list it under
+   **Not verified**.
+5. Verify any **Not verified** item before relying on it for a recommendation, or state explicitly that the
+   recommendation is conditional on that item.
 
 ## Repository-Wide Invariants
 
