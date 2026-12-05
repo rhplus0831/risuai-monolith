@@ -243,6 +243,10 @@ send asks another browser to start the send and provide those callbacks.
   delivered listener whose outcome was missed. See [generation channels](server-generation.md#generation-channels).
 - `runChatOutputListeners` builds the plugin's indices from visible characters and active chats, omitting archived
   groups and trashed chats. It treats a missing chat or speaker as a hook failure.
+- `registeredHooks` adds `pluginsWithheld: true` while `pluginsWithheldHere()` holds and omits it otherwise;
+  `parseGenerationHooks` refuses a value that is not a boolean. The server then refuses the job's model requests that
+  take plugin hooks ([command jobs](scripts-triggers.md#command-jobs)). The flag is the creating tab's state at create:
+  a handoff, a replay under the same request id and a resume after a reload keep it.
 
 ### Push delivery
 
@@ -367,6 +371,10 @@ send asks another browser to start the send and provide those callbacks.
 - A cancelled hook that never settles keeps refusing roots (and plugin `sendChat`) until the page reloads. The server
   stops holding its lane `CANCELLED_CALLBACK_DRAIN_MS` after the cancel, so a later job's root callback is then refused
   rather than queued forever. Decision: Per-Chat Send D1, [archive](../archived-plan/README.md).
+- `pluginsWithheld` is taken when the job is created. A job created with no plugin withheld keeps running without the
+  flag after its tab reloads with one withheld or turns one off here; its callbacks follow the missing-hook rules. A
+  server that predates the field drops it and refuses none of the job's requests. Decision: Per-Device Plugin Off plan
+  (Limitations), owner 2026-12-06.
 - A tab duplicated between `pagehide` and the next page's claim can share the released job owner id. A killed tab
   without `pagehide` or `wasDiscarded` mints a new id on return and loses saved job recovery. Decision: U1,
   [audit](../reports/audits/finished-plans/job-protocol-2026-10-29.md).

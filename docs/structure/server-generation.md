@@ -332,8 +332,9 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
 - [Self-host server](self-host-server.md): [Routes](self-host-server.md#routes),
   [Rate limits](self-host-server.md#rate-limits), and [Proxying](self-host-server.md#proxying) for the local-network
   route of a streaming request; its abort rule is in [Generation channels](#generation-channels).
-- [Scripts and triggers](scripts-triggers.md): Lua worker gates and trigger effects; [MCP](mcp.md): the MCP registry;
-  [plugins](plugin-sandbox.md): plugin providers. See
+- [Scripts and triggers](scripts-triggers.md): Lua worker gates, trigger effects and the
+  [refusal](scripts-triggers.md#command-jobs) of a job's requests under `hooks.pluginsWithheld`; [MCP](mcp.md): the MCP
+  registry; [plugins](plugin-sandbox.md): plugin providers. See
   [where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply).
 - A standalone LLM request with `channelCall` can borrow the target settings and channel of an outstanding job callback
   through `parentCallback`. Only the current owner qualifies. Callback settlement ends the child request; its fatal

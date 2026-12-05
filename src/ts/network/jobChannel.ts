@@ -54,6 +54,7 @@ import { registeredCustomPluginMCPs } from "../process/mcp/pluginmcp";
 import type { character } from "../storage/database.svelte";
 import { capturePluginContext, invokeHook, type PluginCallContext } from "../plugins/apiV3/pluginContext";
 import { jobHooks, pluginHooks } from "../plugins/pluginHooks";
+import { pluginsWithheldHere } from "../plugins/devicePlugins";
 import {
     type ChatRef,
     activeChatList,
@@ -1549,7 +1550,10 @@ function startCallback(jobId: string, event: GenerationCallbackEvent) {
 /**
  * The plugin hooks registered now (`GenerationHooks`), from the active registries: each provider
  * with a copy of its model descriptor (with the custom flags of `scope`'s model preset, the job's;
- * else of the settings views'), the body interceptors, and the plugin MCP identifiers.
+ * else of the settings views'), the body interceptors, and the plugin MCP identifiers. While this
+ * device withholds a plugin (`pluginsWithheldHere`), `pluginsWithheld: true` tells the server the
+ * list may lack that plugin's hooks, so the job refuses its hook-taking model requests; otherwise
+ * the field is left out.
  */
 export async function registeredHooks(scope?: PresetScope): Promise<GenerationHooks> {
     const { getModelInfo } = await import("../model/modellist");
@@ -1566,6 +1570,7 @@ export async function registeredHooks(scope?: PresetScope): Promise<GenerationHo
             model: JSON.parse(JSON.stringify(getModelInfo(`pluginmodel:::${name}`, scope))),
         })),
         mcpTools: [...registeredCustomPluginMCPs.keys()],
+        ...(pluginsWithheldHere() ? { pluginsWithheld: true } : {}),
     };
 }
 

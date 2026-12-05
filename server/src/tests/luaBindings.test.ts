@@ -10,6 +10,8 @@ import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Chat, character, loreBook } from "../../../shared/database.ts";
 import { NO_GENERATION_HOOKS, type GenerationTerminalEvent } from "../../../shared/jobs.ts";
+import { messages } from "../llm/messages.ts";
+import { LLMFormat, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
 import { llmSecretSiblings } from "../../../shared/llmSecrets.ts";
 import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
@@ -433,6 +435,20 @@ const notice = (events: any[], kind: string) =>
     events.find((event) => event.type === "notice" && event.kind === kind)?.payload?.message as string | undefined;
 
 describe("the route", () => {
+    it("returns HTTP 400 for a non-boolean pluginsWithheld in a create body", async () => {
+        const chaId = await seedCharacter({ codes: [] });
+        for (const pluginsWithheld of [null, "true", 1, [], {}]) {
+            const result = await createJob({
+                kind: "command",
+                clientId: "tab",
+                context: await context(chaId),
+                command: { type: "button", data: "go" },
+                hooks: { ...NO_GENERATION_HOOKS, pluginsWithheld },
+            });
+            expect(result.status, JSON.stringify(pluginsWithheld)).toBe(400);
+        }
+    });
+
     it("requires `command` for a command job and refuses it on any other kind", async () => {
         const chaId = await seedCharacter({ codes: [] });
         expect((await createJob({ kind: "command", clientId: "tab", context: await context(chaId) })).status).toBe(400);
@@ -2130,4 +2146,188 @@ describe("notices before the owner's first attach", () => {
         },
         SLOW,
     );
+});
+
+describe("requests from a device withholding plugins", () => {
+    it("returns Lua LLM failures without callbacks or model calls, notices once, and lets the command finish", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const profiles = await single("modelProfiles");
+        const putProfiles = async (data: unknown) => {
+            const current = await single("modelProfiles");
+            const result = await api("/api/resources/batch", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                    ops: [{ kind: "modelProfiles", id: "main", baseRevision: current.revision, data }],
+                }),
+            });
+            expect(result.status).toBe(200);
+        };
+        try {
+            await putProfiles(
+                profiles.data.map((profile: { id: string }) =>
+                    profile.id === "lua-memory" ? { ...profile, modelId: "pluginmodel:::notes" } : profile,
+                ),
+            );
+            const hooks = {
+                ...NO_GENERATION_HOOKS,
+                replacers: { beforeRequest: true, afterRequest: true },
+                interceptors: true,
+                providers: [
+                    {
+                        name: "notes",
+                        model: {
+                            id: "pluginmodel:::notes",
+                            name: "notes",
+                            shortName: "notes",
+                            fullName: "notes",
+                            internalID: "pluginmodel:::notes",
+                            provider: LLMProvider.AsIs,
+                            format: LLMFormat.Plugin,
+                            flags: [],
+                            parameters: [],
+                            tokenizer: LLMTokenizer.Unknown,
+                        },
+                    },
+                ],
+            };
+            for (const withheld of [true, false]) {
+                const chaId = await seedCharacter({
+                    codes: [
+                        button(`
+                    setChatVar(id, "before", "kept")
+                    local main = LLM(id, {{role = "user", content = "main probe"}})
+                    local aux = axLLM(id, {{role = "user", content = "aux probe"}}, false, {mode = "memory"})
+                    local simple = simpleLLM(id, "simple probe"):await()
+                    setChatVar(id, "after", "continued")
+                    alertNormal(id, json.encode({main, aux, simple}))
+                `),
+                    ],
+                });
+                const before = providerCalls.length;
+                const created = await createJob({
+                    kind: "command",
+                    clientId: "tab",
+                    context: await context(chaId),
+                    command: { type: "button", data: "go" },
+                    hooks: { ...hooks, ...(withheld ? { pluginsWithheld: true } : {}) },
+                });
+                expect(created.status).toBe(200);
+                const { events, terminal } = await follow(created.body.jobId, {
+                    callback: (event) => ({
+                        outcome: "answered",
+                        value:
+                            event.name === "replacerbeforeRequest"
+                                ? event.payload.messages
+                                : event.name === "replacerafterRequest"
+                                  ? event.payload.text
+                                  : event.name === "bodyIntercepter"
+                                    ? event.payload.body
+                                    : { success: true, content: "plugin answer" },
+                    }),
+                });
+                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                expect((await readChat(chaId)).data.scriptstate).toMatchObject({
+                    $before: "kept",
+                    $after: "continued",
+                });
+                expect(JSON.parse(notice(events, "alertNormal")!)).toEqual(
+                    withheld
+                        ? [
+                              { success: false, result: `Error: ${messages.errors.pluginsWithheld}` },
+                              { success: false, result: `Error: ${messages.errors.pluginsWithheld}` },
+                              { success: false, result: `Error: ${messages.errors.pluginsWithheld}` },
+                          ]
+                        : [
+                              { success: true, result: "mock:main probe" },
+                              { success: true, result: "plugin answer" },
+                              { success: true, result: "mock:simple probe" },
+                          ],
+                );
+                expect(
+                    events
+                        .filter((event) => event.type === "notice" && event.kind === "alertError")
+                        .map((event) => event.payload),
+                ).toEqual(withheld ? [{ message: messages.errors.pluginsWithheld }] : []);
+                const callbacks = events.filter((event) => event.type === "callback").map((event) => event.name);
+                if (withheld) {
+                    expect(callbacks).toEqual([]);
+                    expect(providerCalls.slice(before)).toEqual([]);
+                } else {
+                    expect(callbacks).toEqual(
+                        expect.arrayContaining([
+                            "replacerbeforeRequest",
+                            "replacerafterRequest",
+                            "bodyIntercepter",
+                            "provider",
+                        ]),
+                    );
+                    expect(providerCalls.slice(before).map((call) => call.body.messages.at(-1)?.content)).toEqual([
+                        "main probe",
+                        "simple probe",
+                    ]);
+                }
+            }
+        } finally {
+            await putProfiles(profiles.data);
+            vi.useRealTimers();
+        }
+    });
+
+    it("writes null for a refused v2RunLLM and continues the command", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        try {
+            for (const withheld of [true, false]) {
+                const chaId = await seedCharacter({
+                    codes: [],
+                    extra: {
+                        triggerscript: [
+                            {
+                                comment: "ask",
+                                type: "manual",
+                                conditions: [],
+                                effect: [
+                                    {
+                                        type: "v2RunLLM",
+                                        indent: 0,
+                                        value: "trigger probe",
+                                        valueType: "value",
+                                        model: "model",
+                                        outputVar: "answer",
+                                    },
+                                    {
+                                        type: "v2SetVar",
+                                        indent: 0,
+                                        var: "after",
+                                        operator: "=",
+                                        value: "continued",
+                                        valueType: "value",
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                });
+                const before = providerCalls.length;
+                const created = await createJob({
+                    kind: "command",
+                    clientId: "tab",
+                    context: await context(chaId),
+                    command: { type: "manual", name: "ask" },
+                    hooks: { ...NO_GENERATION_HOOKS, ...(withheld ? { pluginsWithheld: true } : {}) },
+                });
+                expect(created.status, JSON.stringify(created)).toBe(200);
+                const { terminal, events } = await follow(created.body.jobId);
+                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                expect((await readChat(chaId)).data.scriptstate).toMatchObject({
+                    $answer: withheld ? "null" : "mock:trigger probe",
+                    $after: "continued",
+                });
+                expect(providerCalls.slice(before)).toHaveLength(withheld ? 0 : 1);
+                expect(notice(events, "alertError")).toBe(withheld ? messages.errors.pluginsWithheld : undefined);
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });

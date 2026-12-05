@@ -3,10 +3,11 @@
 /**
  * English request-layer messages independent of the tab's locale. `server/src/llm/request.ts` uses the model/profile
  * refusals and HTTP prefix, `server/src/llm/credentials.ts` builds named-credential refusals,
- * `server/src/llm/requests.ts` uses the missing-plugin text, `server/src/llm/jsonSchema.ts` the schema refusals, and
- * `server/src/llm/google.ts` the unreadable-body failures. Provider adapters may return their own error bodies and
- * literals; this object does not translate or normalize those errors. The consent prompt retains its tool/action
- * placeholders for the caller to substitute.
+ * `server/src/llm/requests.ts` uses the missing-plugin text, `server/src/llm/jsonSchema.ts` the schema refusals,
+ * `server/src/llm/google.ts` the unreadable-body failures, and `server/src/lua/bindings.ts` the withheld-plugin refusal
+ * of a job's model request. Provider adapters may return their own error bodies and literals; this object does not
+ * translate or normalize those errors. The consent prompt retains its tool/action placeholders for the caller to
+ * substitute.
  */
 
 /** Shared refusal strings, parameterized credential/profile messages, and the MCP consent template. */
@@ -35,6 +36,8 @@ export const messages = {
         emptyResponseBody: (status: number) => `The provider returned an empty response body (status: ${status})`,
         responseNotJson: (status: number, body: string) =>
             `The provider's response is not JSON (status: ${status}): ${body}`,
+        pluginsWithheld:
+            "This model request was not made because a plugin is turned off on the device that started it. Load the plugin there for now, then try again.",
     },
     /** The RisuAccess consent prompt (`language.mcpAccessPrompt`). */
     mcpAccessPrompt: '{{tool}} is trying to "{{action}}". Do you want to allow this?',

@@ -163,6 +163,12 @@ export type GenerationHooks = {
     providers: { name: string; model: LLMModel }[];
     /** The plugin MCP identifiers (`plugin:...`). */
     mcpTools: string[];
+    /**
+     * The creating tab withheld a plugin (enabled, but turned off on that device and not loaded), so
+     * the hooks above may lack that plugin's: the job refuses each of its model requests that would
+     * take plugin hooks. Present only as `true`.
+     */
+    pluginsWithheld?: boolean;
 };
 
 /** An empty hook registration for jobs without client plugin hooks. */

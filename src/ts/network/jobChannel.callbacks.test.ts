@@ -792,6 +792,42 @@ describe("callbacks", () => {
         expect(tx.answers).toEqual([]);
     });
 
+    it("includes pluginsWithheld only while this device withholds an enabled plugin", async () => {
+        const { installFlatDatabase } = await import("../storage/tests/installFlatDatabase");
+        const device = await import("../plugins/devicePlugins");
+        installFlatDatabase({
+            plugins: [
+                {
+                    name: "notes",
+                    enabled: true,
+                    version: "3.0",
+                    script: "",
+                    arguments: {},
+                    realArg: {},
+                    customLink: [],
+                    argMeta: {},
+                },
+            ],
+        });
+        const ordinary = {
+            replacers: { beforeRequest: false, afterRequest: false },
+            scripts: [],
+            interceptors: false,
+            chatOutput: false,
+            providers: [],
+            mcpTools: [],
+        };
+        try {
+            expect(await channel.registeredHooks()).toStrictEqual(ordinary);
+            await device.setPluginOffHere("notes", true);
+            expect(await channel.registeredHooks()).toStrictEqual({ ...ordinary, pluginsWithheld: true });
+            await device.loadPluginForNow("notes");
+            expect(await channel.registeredHooks()).toStrictEqual(ordinary);
+        } finally {
+            await device.setPluginOffHere("notes", false);
+        }
+    });
+
     it("lists the registered hooks from the live registries with a copy of each provider descriptor", async () => {
         expect(await channel.registeredHooks()).toEqual({
             replacers: { beforeRequest: false, afterRequest: false },

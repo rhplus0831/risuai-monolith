@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GenerationContext, MemoryTaskInput } from "../../../shared/jobs.ts";
+import { NO_GENERATION_HOOKS, type GenerationContext, type MemoryTaskInput } from "../../../shared/jobs.ts";
 import { LLMFlags, LLMFormat, type LLMModel, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
@@ -18,6 +18,11 @@ import {
     memoryTokenPolicy,
     scopeChat,
 } from "../jobs/jobScope.ts";
+import type { RunningJob } from "../jobs/generationJobs.ts";
+import { createGenerationLock } from "../jobs/generationLock.ts";
+import { createJobRunState, createRunSetup, type GenerationRunnerDeps } from "../jobs/runSetup.ts";
+import { messages } from "../llm/messages.ts";
+import { createJobMemoryHost } from "../prompt/runner.ts";
 import { createLlmRequests, type JobRequestSpec } from "../llm/requests.ts";
 import { mainModelOf, mainModelTakesImages, tokenScopeFor } from "../llm/settings.ts";
 import { createEmbeddings, HypaProcesser } from "../prompt/embeddings.ts";
@@ -434,6 +439,7 @@ function hostOf(h: Store, scope: JobScope, input: MemoryTaskInput, options: Host
     return {
         host,
         tokenizer,
+        deps,
         calls,
         specs,
         regexCalls,
@@ -1123,5 +1129,110 @@ describe("the host's database", () => {
             "openai-completions is not available to a memory task",
         );
         await expect(host.summarizer("text")).rejects.toThrow("The local summarizer is not available to a memory task");
+    });
+});
+
+describe("memory requests of a job withholding plugins", () => {
+    it("refuses in-job inference while allowing its body preview, detached memory, completions and embeddings", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        try {
+            for (const withheld of [true, false]) {
+                const h = openStore({ memoryProfile: true });
+                cleanups.push(() => h.dispose());
+                const scope = h.jobScope();
+                const direct: { url: string; body: unknown }[] = [];
+                const detached = hostOf(h, scope, inputOf(scope), {
+                    embeddingFetch: (async (url, init) => {
+                        const body = JSON.parse(init!.body as string);
+                        direct.push({ url: String(url), body });
+                        return String(url).endsWith("/embeddings")
+                            ? json({ data: [{ embedding: [0.25, 0.75] }] })
+                            : json({ choices: [{ text: "direct summary" }] });
+                    }) as typeof fetch,
+                });
+                const notice = vi.fn();
+                const callback = vi.fn(async () => ({ outcome: "refused" as const, refusal: "unregistered" as const }));
+                const job: RunningJob = {
+                    id: "memory-command",
+                    kind: "command",
+                    command: { type: "memoryRecord" },
+                    context: h.context("c", "k"),
+                    epoch: h.store.epoch(),
+                    hooks: { ...NO_GENERATION_HOOKS, ...(withheld ? { pluginsWithheld: true } : {}) },
+                    signal: new AbortController().signal,
+                    channel: { notice, callback, ask: async () => ({ outcome: "aborted" }) },
+                    ownerAttached: () => true,
+                    emit() {},
+                    emitRecords: () => [],
+                    onClientMessage: () => () => {},
+                    write: (build) => h.store.applyChanges(build() as never, { epoch: h.store.epoch(), changes: true }),
+                };
+                const deps = {
+                    ...detached.deps,
+                    store: h.store,
+                    kinds: h.kinds,
+                    savePath: h.dir,
+                    lock: createGenerationLock(),
+                    effectClock: () => 0,
+                } as unknown as GenerationRunnerDeps;
+                const setup = createRunSetup(job, deps, createJobRunState(job), scope, {
+                    runCharacterId: "c",
+                    engineCharacterId: "c",
+                });
+                const host = createJobMemoryHost({
+                    deps,
+                    setup,
+                    chatRef: { chaId: "c", chatId: "k" },
+                    embeddingEnv: setup.bindings.services.embeddings(setup.nativeCtx),
+                });
+                const response = await host.request(FORMATED);
+                if (withheld) {
+                    expect(response).toEqual({ type: "fail", noRetry: true, result: messages.errors.pluginsWithheld });
+                } else {
+                    expect(response).toMatchObject({ type: "success", result: "ok" });
+                }
+                expect(detached.calls).toHaveLength(withheld ? 0 : 1);
+                if (withheld) expect(callback).not.toHaveBeenCalled();
+                expect(notice.mock.calls).toEqual(
+                    withheld ? [[{ kind: "alertError", payload: { message: messages.errors.pluginsWithheld } }]] : [],
+                );
+
+                // A preview's own body request is the exception, even after a refused request.
+                const preview = await setup.bindings.services.request(
+                    { formated: FORMATED, bias: {}, useStreaming: false, previewBody: true },
+                    "model",
+                    setup.nativeCtx,
+                    "send",
+                );
+                expect(preview.type).toBe("success");
+                expect(detached.calls).toHaveLength(withheld ? 0 : 1);
+
+                expect(await detached.host.request(FORMATED)).toMatchObject({ type: "success", result: "ok" });
+                expect(detached.calls).toHaveLength(withheld ? 1 : 2);
+                expect(messagesOf(detached.calls.at(-1)!)).toEqual(FORMATED);
+                const summary = {
+                    model: "gpt-3.5-turbo-instruct",
+                    prompt: "Summarize this conversation.",
+                    max_tokens: 40,
+                    temperature: 0,
+                };
+                expect(await host.completions(summary)).toMatchObject({
+                    ok: true,
+                    data: { choices: [{ text: "direct summary" }] },
+                });
+                expect(await new HypaProcesser(host.embeddings, "ada").getEmbeds("memory embedding")).toEqual([
+                    [0.25, 0.75],
+                ]);
+                expect(direct).toEqual([
+                    { url: "https://api.openai.com/v1/completions", body: summary },
+                    {
+                        url: "https://api.openai.com/v1/embeddings",
+                        body: { input: "memory embedding", model: "text-embedding-ada-002" },
+                    },
+                ]);
+            }
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

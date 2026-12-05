@@ -181,7 +181,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /**
  * Checks a create body's `hooks`: missing is none; anything malformed is refused (the caller answers
- * 400). Provider descriptors are deep-copied (frozen at creation).
+ * 400). Provider descriptors are deep-copied (frozen at creation). `pluginsWithheld` is kept only as
+ * `true`; `false` and absent both leave it out.
  */
 export function parseGenerationHooks(raw: unknown): GenerationHooks | string {
     if (raw === undefined) {
@@ -190,7 +191,7 @@ export function parseGenerationHooks(raw: unknown): GenerationHooks | string {
     if (!isPlainObject(raw)) {
         return "hooks must be an object";
     }
-    const { replacers, scripts, interceptors, chatOutput, providers, mcpTools } = raw;
+    const { replacers, scripts, interceptors, chatOutput, providers, mcpTools, pluginsWithheld } = raw;
     if (
         !isPlainObject(replacers) ||
         typeof replacers.beforeRequest !== "boolean" ||
@@ -210,6 +211,9 @@ export function parseGenerationHooks(raw: unknown): GenerationHooks | string {
     if (!Array.isArray(mcpTools) || !mcpTools.every((id) => typeof id === "string")) {
         return "hooks.mcpTools must be identifiers";
     }
+    if (pluginsWithheld !== undefined && typeof pluginsWithheld !== "boolean") {
+        return "hooks.pluginsWithheld must be a boolean";
+    }
     let copied: GenerationHooks["providers"];
     try {
         copied = JSON.parse(JSON.stringify(providers));
@@ -223,6 +227,7 @@ export function parseGenerationHooks(raw: unknown): GenerationHooks | string {
         chatOutput,
         providers: copied,
         mcpTools: [...new Set(mcpTools as string[])],
+        ...(pluginsWithheld === true ? { pluginsWithheld: true } : {}),
     };
 }
 

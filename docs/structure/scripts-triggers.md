@@ -90,6 +90,12 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   keeps an older job's cleanup from clearing a newer trigger's value (`handleButtonTriggerWithin`).
 - `followedJobsOf` makes a followed command job stoppable on the selected chat. See `abortChat` in
   `src/lib/ChatScreens/DefaultChatScreen.svelte` and the `followedJobs` contract in `serverCommands.ts`.
+- A job whose creating tab withheld a plugin ([off on this device](plugin-sandbox.md#off-on-this-device)) carries
+  `hooks.pluginsWithheld`. `runRequest` in `server/src/lua/bindings.ts` then fails each of its requests except a
+  `previewPrompt` body (`previewBody`): after `fence` and before tools, the `request` trigger or a plugin callback, with
+  `messages.errors.pluginsWithheld`. The job's first refusal also sends one `alertError` notice.
+- Under that refusal Lua `LLM`, `axLLM` and `simpleLLM` get `success: false`, `v2RunLLM` writes `null`, and the command
+  ends as its script ends. The in-job memory writer and a send fail as for any failed request.
 
 ### Lua callbacks to the tab
 
@@ -258,6 +264,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   The rendered display integration runs in `e2e/transformGolden.spec.ts` and `e2e/serverTransform.spec.ts`.
 - `src/ts/process/tests/serverCommandsHarness.ts` supplies the shared chat fixture and job transport stubs to the split
   tab suites.
+- The withheld-plugin refusal: `server/src/tests/luaBindings.test.ts` (Lua and `v2RunLLM` results, the create body's
+  400), `luaBindingsFences.test.ts` (one notice per job, abort first) and `memoryTaskHost.test.ts` (in-job memory
+  refused; preview body, detached memory, completions and embeddings made).
 - Some worker, Lua, trigger and prompt cases are slow. Use `pnpm --silent test:agent --all <file>` for an affected file
   and see the [slow-test table](test-harness.md#slow-test-table) for membership.
 - Not tested: most v2 block-editor interactions, the chat row's trigger-id owner token, and following a command job

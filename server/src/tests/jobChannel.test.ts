@@ -54,6 +54,17 @@ describe("parseGenerationHooks", () => {
         }
     });
 
+    it("keeps pluginsWithheld true and omits the key for false or absent", () => {
+        expect(parseGenerationHooks({ ...NO_GENERATION_HOOKS, pluginsWithheld: true })).toStrictEqual({
+            ...NO_GENERATION_HOOKS,
+            pluginsWithheld: true,
+        });
+        expect(parseGenerationHooks({ ...NO_GENERATION_HOOKS, pluginsWithheld: false })).toStrictEqual(
+            NO_GENERATION_HOOKS,
+        );
+        expect(parseGenerationHooks(NO_GENERATION_HOOKS)).toStrictEqual(NO_GENERATION_HOOKS);
+    });
+
     it("isBarrierFailure reads the failure source, never the text", () => {
         expect(isBarrierFailure({ outcome: "failed", failure: "barrier", error: "x" })).toBe(true);
         expect(isBarrierFailure({ outcome: "failed", failure: "hook", error: "barrier failed" })).toBe(false);

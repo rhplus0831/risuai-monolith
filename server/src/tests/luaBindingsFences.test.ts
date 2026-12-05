@@ -5,7 +5,12 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import type { character, Chat } from "../../../shared/database.ts";
-import { type GenerationQuestion, NO_GENERATION_HOOKS, type QuestionResult } from "../../../shared/jobs.ts";
+import {
+    type GenerationHooks,
+    type GenerationQuestion,
+    NO_GENERATION_HOOKS,
+    type QuestionResult,
+} from "../../../shared/jobs.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
@@ -13,7 +18,14 @@ import type { RunningJob } from "../jobs/generationJobs.ts";
 import { createGenerationLock, type MessageGuard } from "../jobs/generationLock.ts";
 import { flushChatMetadata, loadJobScope, refreshChat, scopeChat } from "../jobs/jobScope.ts";
 import { createJobRunState, createRunSetup } from "../jobs/runSetup.ts";
-import { createLuaBindings, LuaJobFatalError, type OptionalQuestionResult } from "../lua/bindings.ts";
+import { messages } from "../llm/messages.ts";
+import type { LlmRequests } from "../llm/requests.ts";
+import {
+    createLuaBindings,
+    LuaJobFatalError,
+    type LuaBindingDeps,
+    type OptionalQuestionResult,
+} from "../lua/bindings.ts";
 import { createScriptWorkerPool, type HostContext } from "../scripts/workerPool.ts";
 import { waitFor } from "./testSupport.ts";
 import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
@@ -73,6 +85,8 @@ function setup(
         lock?: MessageGuard;
         messages?: Chat["message"];
         rerollHistoryMessageId?: string;
+        jobId?: string;
+        hooks?: GenerationHooks;
     } = {},
 ) {
     const dir = mkdtempSync(path.join(os.tmpdir(), "risu-lua-fences-"));
@@ -157,11 +171,11 @@ function setup(
     };
     const jobController = new AbortController();
     const job: RunningJob = {
-        id: "job",
+        id: options.jobId ?? "job",
         kind: "command",
         context,
         command: { type: "button", data: "" },
-        hooks: NO_GENERATION_HOOKS,
+        hooks: options.hooks ?? NO_GENERATION_HOOKS,
         channel: {
             notice() {},
             ask: (question, options = {}) => {
@@ -183,19 +197,20 @@ function setup(
         onClientMessage: () => () => {},
     };
     const tokens = gate<number>();
-    const bindings = createLuaBindings({
+    const deps: LuaBindingDeps = {
         job,
         scope,
         store,
         kinds,
         rootDir: path.resolve(import.meta.dirname, "../../.."),
         savePath: path.join(dir, "save"),
-        llm: {} as never,
+        llm: { runInJob: vi.fn(async () => ({ type: "success", result: "model answer" })) } as unknown as LlmRequests,
         tokens: { count: () => tokens.wait(), encode: async () => [] } as never,
         runCharacterId: "c",
         engineCharacterId: "c",
         lock: options.lock,
-    });
+    };
+    const bindings = createLuaBindings(deps);
     const host = new AbortController();
     const ctx: HostContext = {
         identity: { characterId: "c", chatId: "k", presetId: "p", personaId: "u" },
@@ -208,6 +223,7 @@ function setup(
         store,
         scope,
         bindings,
+        deps,
         ctx,
         host,
         jobController,
@@ -943,5 +959,47 @@ describe("an optional question", () => {
         answer.release({ outcome: "answered", value: "generate" });
         await expect(asked).rejects.toBeInstanceOf(LuaJobFatalError);
         expect(jobEnded.bindings.fatal()).toBeInstanceOf(LuaJobFatalError);
+    });
+});
+
+describe("withheld-plugin request refusals", () => {
+    const request = { formated: [{ role: "user" as const, content: "probe" }], bias: {}, useStreaming: false };
+    const hooks = { ...NO_GENERATION_HOOKS, pluginsWithheld: true };
+
+    it("returns a non-retryable failure and notices once per job across bindings", async () => {
+        for (let index = 0; index < 2; index++) {
+            const h = setup({ jobId: `job-${index}`, hooks });
+            const notice = vi.spyOn(h.job.channel, "notice");
+            const nextBindings = createLuaBindings(h.deps);
+            for (const bindings of [h.bindings, h.bindings, nextBindings]) {
+                expect(await bindings.services.request(request, "model", h.ctx, "trigger")).toEqual({
+                    type: "fail",
+                    noRetry: true,
+                    result: messages.errors.pluginsWithheld,
+                });
+                expect(bindings.fatal()).toBeNull();
+            }
+            expect(notice.mock.calls).toEqual([
+                [{ kind: "alertError", payload: { message: messages.errors.pluginsWithheld } }],
+            ]);
+            expect(h.deps.llm.runInJob).not.toHaveBeenCalled();
+            expect(h.callbacks).toEqual([]);
+        }
+    });
+
+    it("preserves an abort or latched fatal failure ahead of a withheld-plugin refusal", async () => {
+        for (const endedBy of ["abort", "fatal"] as const) {
+            const h = setup({ hooks });
+            const notice = vi.spyOn(h.job.channel, "notice");
+            const fatal = endedBy === "fatal" ? h.bindings.services.latch(new Error("prior write failed")) : null;
+            if (endedBy === "abort") h.jobController.abort();
+            const result = h.bindings.services.request(request, "model", h.ctx, "trigger");
+            if (fatal) await expect(result).rejects.toBe(fatal);
+            else await expect(result).rejects.toThrow("request aborted");
+            expect(h.bindings.fatal()).toBeInstanceOf(LuaJobFatalError);
+            expect(notice).not.toHaveBeenCalled();
+            expect(h.deps.llm.runInJob).not.toHaveBeenCalled();
+            expect(h.callbacks).toEqual([]);
+        }
     });
 });

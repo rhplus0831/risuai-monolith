@@ -56,6 +56,7 @@ import {
     scopeHistoryChat,
     scopeHistoryMessages,
 } from "../jobs/jobScope.ts";
+import { messages as llmMessages } from "../llm/messages.ts";
 import { requestChatDataOuter } from "../llm/outer.ts";
 import type { requestDataResponse } from "../llm/request.ts";
 import type { JobRequestSpec, LlmRequests } from "../llm/requests.ts";
@@ -103,6 +104,13 @@ export class LuaJobFatalError extends Error {
         this.name = "LuaJobFatalError";
     }
 }
+
+/**
+ * Jobs whose tab already got the notice for a request refused because the creating tab withheld a
+ * plugin. Keyed on the job, not on one bindings instance: input processing and each reply round
+ * build their own bindings around the same job, and the tab hears about the refusal once per job.
+ */
+const withheldNoticeSent = new WeakSet<RunningJob>();
 
 export type LuaBindingDeps = {
     tracker?: DisplayReadTracker;
@@ -1144,6 +1152,20 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         source: RequestSource,
         meta?: { messageId?: string; toolSet?: JobToolSet | null; resent?: true },
     ): Promise<requestDataResponse> => {
+        if (job.hooks.pluginsWithheld && !arg.previewBody) {
+            // The creating tab withheld a plugin, so this request would run without that plugin's
+            // hooks: it fails before a model, a tool list, the `request` trigger or any hook runs. A
+            // `previewBody` request (a prompt preview's own body) goes on. The job's end or a latched
+            // failure wins over the refusal, and the first refusal in the job tells the tab, since a
+            // caller such as `v2RunLLM` swallows the failure.
+            fence(ctx);
+            const message = llmMessages.errors.pluginsWithheld;
+            if (!withheldNoticeSent.has(job)) {
+                job.channel.notice({ kind: "alertError", payload: { message } });
+                withheldNoticeSent.add(job);
+            }
+            return { type: "fail", noRetry: true, result: message };
+        }
         const signal = AbortSignal.any([job.signal, ctx.signal]);
         const replacer = async <N extends "replacerbeforeRequest" | "replacerafterRequest">(
             name: N,
