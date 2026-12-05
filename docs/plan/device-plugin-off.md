@@ -216,7 +216,7 @@ and 4. Until slice 5 lands nothing can fill the list, so every earlier slice shi
 alone: 2 and 4 both add helpers to `src/ts/plugins/devicePlugins.ts` and strings to `src/lang/en.ts` and
 `src/lang/ko.ts`, and 2 and 3 both edit `network-jobs.md`. Slices 3 and 4 may run side by side: their files and guides
 are disjoint, and 3 edits neither `devicePlugins.ts` nor the language files. Slice 3's product files are its own
-(`jobChannel.ts` is edited by 3 only), and `PluginSettings.svelte` by 5 only. Shared guides: `plugin-sandbox.md` (1, 2,
+(`jobChannel.ts` is edited by 3 only), and `PluginSettings.svelte` and `Suggestion.svelte` by 5 only. Shared guides: `plugin-sandbox.md` (1, 2,
 4, 5), `chat-pipeline.md` (1, 2), `network-jobs.md` (2, 3); a new file's ownership entry edits
 `docs/structure/ownership.json`.
 
@@ -408,7 +408,8 @@ Existing: `shared/plugins.ts`, `src/ts/storage/collectionStore.svelte.ts`, `src/
 
 ## Slice 5. Settings (`plugin-sandbox.md`, `settings-i18n.md`)
 
-Existing: `src/lib/Setting/Pages/PluginSettings.svelte` and its tests, `src/lang/en.ts`, `src/lang/ko.ts`.
+Existing: `src/lib/Setting/Pages/PluginSettings.svelte` and its tests, `src/lib/ChatScreens/Suggestion.svelte` and its
+tests, `src/lang/en.ts`, `src/lang/ko.ts`.
 
 - **Each enabled `3.0` plugin's row** gets:
   - a `CheckInput` "Off on this device", bound to `pluginOffHere` and `setPluginOffHere`, with a help line that the
@@ -423,11 +424,15 @@ Existing: `src/lib/Setting/Pages/PluginSettings.svelte` and its tests, `src/lang
   this device refuses (sends that do not go through the host; auxiliary requests when a marked plugin is among them),
   and that previews and display on this device do not apply those plugins.
 - **Removal.** The confirmed removal path also drops the plugin's name from this device's list.
+- **Suggestions (D14).** Before it requests, `Suggestion.svelte` asks `auxRequestRefusal()`. When that answers, it makes
+  no request and shows the message as one line in the suggestion area, with no dialog, until the next suggestion request
+  or a chat change. Any other failed suggestion request stays silent, as today.
 - A row for a plugin that is disabled everywhere, or of an unsupported API version, shows none of the three controls.
 - Strings in English and Korean under the existing plugin group.
 - Tests (`PluginSettings` tests, `searchIndex.test.ts` when the page's strings are indexed): the controls write the
   device list, the page set and the synced field; "Load until reload" shows only while withheld; the banner follows
-  the withheld state; removal clears the name.
+  the withheld state; removal clears the name. `Suggestion.svelte.test.ts`: while `auxRequestRefusal()` answers, no
+  request is made and the line shows; another failed request shows nothing; the line goes when the refusal ends.
 
 ## Decisions
 
@@ -480,6 +485,10 @@ Existing: `src/lib/Setting/Pages/PluginSettings.svelte` and its tests, `src/lang
   difference stays on that device. The settings banner says it.
 - **D13. No reload request to the host is added.** An argument edit reaches the host's instance on its next read. A
   plugin that reads its stored settings once at start needs the host plugin reload the settings page already has.
+- **D14. A refused suggestion says so in place.** (Owner, 2026-12-06.) Suggestions are requested after each reply and
+  their failures are silent today, so the auxiliary refusal of slice 4 alone would leave the suggestion area empty with
+  no reason. A dialog would appear after every reply; one line where the suggestions would be tells the user once per
+  reply without interrupting.
 
 ## Limitations
 
@@ -541,8 +550,9 @@ settings entry installed on both. Unrun checks go to `docs/backlog/manual-checks
 - A Lua button that only sets a variable works on the phone. One that calls `LLM` reports the failure message.
 - "Load until reload" brings the plugin's settings entry back; a page reload removes it again and the list still has
   the plugin off.
-- Mark the plugin "Also needed for auxiliary requests" on the desktop. On the phone, a suggestion, an Iris question
-  and an OOC question are each refused with the message. Clear the switch: they run again.
+- Mark the plugin "Also needed for auxiliary requests" on the desktop. On the phone, an Iris question and an OOC
+  question are each refused with the message, and after a reply the suggestion area shows the one-line note in place
+  of suggestions. Clear the switch: they run again.
 - Turn "accept handoffs" on at the phone while the plugin is off there. The phone does not appear as a handoff target
   on the desktop.
 - A second tab of the same browser follows a list change without a manual reload once its plugin work is idle.
