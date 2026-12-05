@@ -8,11 +8,11 @@ and open to the owner's change. D3's treatment of previews (a note on the result
 first named; it was proposed in the same conversation and not objected to, so it is listed as this plan's own. From
 the audit: the readiness of a plugin loaded for now (Terms, D9), the composer's route-aware check before it consumes
 anything and the Iris check (slices 2 and 4), the one notice per job (slice 3), and the re-evaluation of handoff
-offers (slice 2). Narrowed by the audit, for the owner to undo: the auxiliary switch covers the requests that run a
-plugin's replacers and not every auxiliary request (D4, A3), and the server refuses a job's requests that take plugin
-hooks and not all of its inference (D6, A4). Limitations by this session's call, for the owner to confirm: a plugin
-loaded for now whose hooks did not register (A2), and the two cases of a job that outlives a change of the withheld
-state (A8).
+offers (slice 2). Narrowed by the audit: the auxiliary switch covers the requests that run a plugin's replacers and
+not every auxiliary request (D4, A3), and the server refuses a job's requests that take plugin hooks and not all of its
+inference (D6, A4). Limitations by the audit session's call: a plugin loaded for now whose hooks did not register (A2),
+and the two cases of a job that outlives a change of the withheld state (A8). The owner accepted these narrowings and
+Limitations, and D3's preview note, on 2026-12-06 before the plan-runner run.
 
 Sources: `loadSignature`, `loadablePlugins`, `reloadPlugins`, `watchRemotePlugins`, `queueDeferredCheck`, `importPlugin`
 in `src/ts/plugins/plugins.svelte.ts`; `RisuPlugin` and `pluginCompletionQuietMs` in `shared/plugins.ts`;
