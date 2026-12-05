@@ -467,7 +467,7 @@ export function formatReport(tally, { date, files, dirs }, current) {
         `Whole-file share of guide Reads: ${pct(total.whole, total.whole + total.ranged)} (${total.whole} of ${
             total.whole + total.ranged
         }). This is the share of Read calls without \`offset\` or \`limit\` among all guide Read calls. ` +
-            "See the Agent Read Protocol in `STRUCTURE.md` for when a whole read is fitting.",
+            "See Start Here in the root `AGENTS.md` (`CLAUDE.md`) for when a whole read is fitting.",
         "",
         `\`docs:read --all\` calls: ${total.docsReadAll}.`,
         "",

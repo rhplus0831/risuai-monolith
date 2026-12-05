@@ -9,12 +9,10 @@ server.
 2. For an edit, pick one guide from **Choose By Task** or look up a file with `pnpm docs:owner <path>`. A folder guide
    opens its topic index. For questions, design discussions, and a plan's Current State, use the
    [Answer Protocol](#answer-protocol).
-3. Locate terms with `pnpm docs:find <term>`. Read `STRUCTURE.md` and guides over 20,000 bytes by section with
-   `pnpm docs:read <guide> [heading...]` or `pnpm docs:read <guide>:<heading>...` across guides. With no heading, the
-   outline shows file and section sizes. Start with `Scope` and quote multiword headings. For edits, read relevant
-   `Invariants`, `Recipes`, and `Tests`. You may use `Read` or `pnpm docs:read <guide> --all` on guides at most 20,000
-   bytes or while editing a guide. Never slice a guide by line range (`sed -n`, `head`, `tail`) or dump a large guide
-   with `cat`.
+3. Locate terms with `pnpm docs:find <term>`. Read sections with `pnpm docs:read <guide> [heading...]`, or
+   `pnpm docs:read <guide>:<heading>...` across guides, quoting multiword headings. With no heading, the outline shows
+   file and section sizes. The root `AGENTS.md` (`CLAUDE.md`) says when a whole read is allowed. Start with `Scope`. For
+   edits, read relevant `Invariants`, `Recipes`, and `Tests`.
 4. Follow `Files` to the source contract and `Coupling` to other affected guides.
 5. Confirm identifiers in the current source with `rg -n "<identifier>" <path>`.
 6. After source edits, run V1 and the area's focused checks.
