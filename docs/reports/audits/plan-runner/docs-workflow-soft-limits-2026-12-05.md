@@ -135,3 +135,7 @@ wording and Slice 4's brief carries the auditor's correction. Nothing was `narro
 - Slice 2: carry the CLI's `--` terminator into tracking so a search term starting with `--guide` stays a term, and
   support `--guide=<name>` in both parsers or neither.
 - Slice 4: say "the server's Plugin adapter returns a stub without calling the provider" in the preview bullet.
+
+## Noted after the run
+
+- A6's example of a HypaV2 summary during preview assembly is wrong: a preview keeps local history and never creates summaries (`server/src/prompt/assemble.ts:2088`). Slice 4 checked the code and left the example out of the guide.

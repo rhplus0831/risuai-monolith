@@ -59,4 +59,6 @@ No open checks.
 
 ## Scripts, specs, and measurements nobody ran
 
+- **Documentation Workflow and Soft Limits**. Re-run the cross-area replay suite from `/home/codex/metatron-stage/claude/replay.md` against the updated repository and compare `sed -n` line-range guide reads (baseline: 8 of 23 runs), unverified factual assertions on the cross-area hook, memory and preview questions (baseline: 2 of 3 in `HA1`–`HA3`), and correct answers reached through `docs:find` and `docs:read` rather than around the guides.
+- **Documentation Workflow and Soft Limits**. After a week of normal Claude Code sessions from 2026-12-05, run `pnpm docs:reads` and check `docs:find` adoption alongside the `sed -n` share of Bash guide reads.
 - **Runtime Seam & Cache Remediation Phase 2** (close-out). The close-out measured live-tail sends, Automatic Suggestions, warm transform probes and the warm chat switch ([measurement](../reports/measurements/client/runtime-seam-phase2-2026-12-04.md)); it did not measure job attach or resync after a revision mismatch, a send from a detached older window, paging older rows, or a revisit after a resize.
