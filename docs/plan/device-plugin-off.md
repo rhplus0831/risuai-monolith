@@ -12,7 +12,7 @@ offers (slice 2). Narrowed by the audit: the auxiliary switch covers the request
 not every auxiliary request (D4, A3), and the server refuses a job's requests that take plugin hooks and not all of its
 inference (D6, A4). Limitations by the audit session's call: a plugin loaded for now whose hooks did not register (A2),
 and the two cases of a job that outlives a change of the withheld state (A8). The owner accepted these narrowings and
-Limitations, and D3's preview note, on 2026-12-06 before the plan-runner run. Landed: 1 (`64e19c0cf`), 3 (`8d95d4f47`).
+Limitations, and D3's preview note, on 2026-12-06 before the plan-runner run. Landed: 1 (`64e19c0cf`), 3 (`8d95d4f47`), 4 (`9d40441da`).
 
 Sources: `loadSignature`, `loadablePlugins`, `reloadPlugins`, `watchRemotePlugins`, `queueDeferredCheck`, `importPlugin`
 in `src/ts/plugins/plugins.svelte.ts`; `RisuPlugin` and `pluginCompletionQuietMs` in `shared/plugins.ts`;
