@@ -2,7 +2,9 @@
 
 Status: drafted 2026-12-05 at `3d4c80032` from the owner's review of a cross-area agent answer failure
 (`/home/codex/metatron-stage/claude`) and the discussion of 2026-12-05 on relaxing the 40 KB guide file cap and the
-`docs:read` protocol; plan-runner code audit pending. D1, D3, D4, D5, D6, D7, D8, D9, D10 and D12 are the owner's
+`docs:read` protocol, committed at `b7fd71a0b`, then audited against the code at that commit
+([report](../reports/audits/plan-runner/docs-workflow-soft-limits-2026-12-05.md)) and corrected in the same commit as
+the report; no P1 is open, and two P2s on Slice 4's table (A7, A8) are open. D1, D3, D4, D5, D6, D7, D8, D9, D10 and D12 are the owner's
 choices of 2026-12-05; D2 and D11 are this plan's own and open to the owner's change.
 
 Sources: `GUIDE_BYTES_BUDGET`, `GUIDE_BYTES_TARGET`, `LEAF_BYTES_BUDGET`, `LEAF_BYTES_TARGET`, `INDEX_SECTION`,
@@ -87,8 +89,9 @@ the repository; merging already-split guides back together (the owner can decide
   Both instruct agents to load "the one focused guide" and forbid `cat`, `sed`, and the `Read` tool on `STRUCTURE.md`
   and every guide regardless of file size or task type. `STRUCTURE.md` has `## Agent Read Protocol` (7 steps focused on
   edits; `## Repository-Wide Invariants` is `7,885` bytes under its `10,000`-byte budget) and no `## Answer Protocol`.
-  `docs/structure/README.md` `## Size limits` requires logging every `near` warning in `docs/backlog/found-issues.md`
-  and landing a split commit before adding facts over a hard limit.
+  `docs/structure/README.md` `## Size limits` says `pnpm check:docs` "reports `near` above a target and fails above a
+  limit"; an edit that introduces a `near` warning names it in the change report and files the trim or split in
+  `docs/backlog/found-issues.md` once per guide, and above a hard limit the split lands first in its own commit.
 - **Cross-cutting facts and `Coupling` gaps.**
   - `STRUCTURE.md` `## Glossary` defines `generation job` and its owner tab callbacks, with no entry for `detached`
     server work.
@@ -122,8 +125,12 @@ Shared files across slices:
 - `docs/structure/README.md`: Slice 1 (`## Size limits`), Slice 3 (`## Place the fact`).
 - `STRUCTURE.md`: Slice 3 (`## Agent Read Protocol`, `## Answer Protocol`), Slice 4 (`## Glossary`).
 
-After Slice 1, Slices 2 and 3 touch disjoint files and can run in either order or in parallel. Run Slice 4 after both
+After Slice 1, Slices 2 and 3 touch disjoint files and can run in parallel, but Slice 3 lands after Slice 2: its reading
+rules name `pnpm docs:find` and the new `docs:read` forms, which exist only once Slice 2 lands. Run Slice 4 after both
 Slice 1 and Slice 3.
+
+Checks for every slice: `pnpm check`, `pnpm check:docs`, `pnpm format:check`, and the test files the slice names; Slice
+2 also runs `pnpm check:tests` (it adds a test file, `STRUCTURE.md` V8).
 
 ## Slice 1. Two-tier soft file-size reporting (`build-test-platforms.md`, `README.md`)
 
@@ -160,8 +167,8 @@ Existing: `util/docsBudget.mjs`, `util/docsBudget.test.ts`, `docs/structure/READ
 - **Policy update in `docs/structure/README.md` (`## Size limits`).**
   - Mark the `File` row's `Limit` column as `40,000 bytes (soft; report to user)` while leaving `Own text under one
 heading`, `Repository-Wide Invariants`, list/table items, and parenthesis depth as hard limits.
-  - Replace the instruction that requires logging every `near` file to `docs/backlog/found-issues.md` and landing a
-    split commit first when over a file limit: instead, when an edit puts a guide into `over-soft-limit` or introduces a
+  - Replace, for file size, the instruction that files an edit's new `near` warning in `docs/backlog/found-issues.md`
+    once per guide and lands a split first above a limit: instead, when an edit puts a guide into `over-soft-limit` or introduces a
     new file `near` warning, the agent reports the file path, byte size, headroom/overage, and concrete options (split,
     trim, or leave as-is) directly to the owner in the change report, and waits for the owner's decision (D3). Hard
     limits (`leaf`, `index-section`, `item`, `paren-depth`) still fail CI and must be resolved before commit.
@@ -170,7 +177,11 @@ heading`, `Repository-Wide Invariants`, list/table items, and parenthesis depth 
   ownership, and verification rules remain failing findings.
 - **Tests (`util/docsBudget.test.ts`).**
   - Replace the old `ceiling` failure test: a guide at `36,000` bytes emits no warning; `36,001 .. 40,000` emits `near`
-    with `checkDocs === []`; `40,001+` emits `over-soft-limit` with `checkDocs === []`.
+    with `checkDocs === []`; `40,001+` emits `over-soft-limit` with `checkDocs === []`. Also update every other test
+    that encodes the hard file ceiling: the nested-guide and index `ceiling` assertions, the assertion that an
+    over-budget file emits no warning, and the synthetic `ceiling` fixture in the `formatCheck` verdict test. Update
+    the JSDoc of the file budget constants ("over a budget it fails") to the soft limit. Section warnings keep starting
+    strictly above their targets, as implemented.
   - Verify `STRUCTURE.md` and area `README.md` follow the same file soft-limit behavior, while `STRUCTURE.md`
     `## Repository-Wide Invariants` above `10,000` bytes still fails with `index-section`.
   - Verify `formatCheck` output for `near` only, `over-soft-limit` only, both together, and alongside a failing finding
@@ -189,9 +200,10 @@ New: `util/docsFind.mjs`, `util/docsFind.test.ts`. Existing: `util/docsRead.mjs`
   (D4).
   - CLI: `pnpm docs:find [--guide <name>] [--] <term>...`.
   - Target resolution: without `--guide`, search `STRUCTURE.md` and every `*.md` under `docs/structure/`. With
-    `--guide <name>`, if `<name>` resolves to a single file (`docs/structure/<name>.md`, `STRUCTURE.md`, `README`, or a
-    file path), search that file; if `<name>` names an area folder (e.g., `structured-memory`, where
-    `docs/structure/<name>/README.md` exists), search its `README.md` and every `*.md` under `docs/structure/<name>/`.
+    `--guide <name>`, check for an area folder first: when `<name>` (a trailing `/` stripped) names a directory
+    `docs/structure/<name>/` (e.g., `structured-memory`), search its `README.md` and every `*.md` under it, since
+    `resolveGuide` alone returns that folder's `README.md`. Otherwise resolve `<name>` with `resolveGuide`
+    (`docs/structure/<name>.md`, `STRUCTURE`, `README`, `<area>/README`, or a file path) and search that one file.
     An unknown `--guide` name, missing `--guide` argument, missing terms, or a term whose normalized text (after
     stripping backticks) is empty prints usage/guide list to stderr and exits `2`.
   - Matching: normalize text and terms by stripping backticks and lowercasing (same rule as `docsRead.mjs`). Match
@@ -223,9 +235,12 @@ New: `util/docsFind.mjs`, `util/docsFind.test.ts`. Existing: `util/docsRead.mjs`
     small (`<= 20,000` bytes) and can be read whole with `Read` or `pnpm docs:read <name> --all`. Keep `outline(text)`
     pure (no extra line inside `outline(text)`) so existing tests stay unchanged.
   - Multi-guide syntax: `pnpm docs:read <guide>:<heading> [<guide>:<heading>...]`. Enter multi-guide mode **only** when
-    the first argument contains `:` and the substring before the first `:` resolves through `resolveGuide(root, prefix)`
-    with a non-empty heading after `:`. That preserves single-guide calls whose heading text itself contains `:` (e.g.,
-    `pnpm docs:read plugin-sandbox "Plugins: v3"`).
+    the first argument has non-empty text on both sides of its first `:` and the whole first argument does not itself
+    resolve through `resolveGuide(root, arg)`; every argument is then a `<guide>:<heading>` token, its guide the text
+    before the first `:` resolved through `resolveGuide`. A single-guide call keeps its mode, since its first argument
+    is a guide name or path, including one whose heading text contains `:` (e.g.,
+    `pnpm docs:read plugin-sandbox "Plugins: v3"`), and a first-token typo (`typo:Scope memory:Scope`) still prints the
+    resolved tokens.
   - Export `parseMultiSpecs(root, args)` and `multiSectionReport(root, args)`: resolve each `<guide>:<heading>` token in
     argument order, print matched sections as `<rel>:<line>\n<text>\n` (deduplicating identical `(rel, line)` entries
     while preserving argument order across guides), collect stderr warnings for any token missing `:`, naming an unknown
@@ -240,35 +255,44 @@ New: `util/docsFind.mjs`, `util/docsFind.test.ts`. Existing: `util/docsRead.mjs`
       emit `{ guide: null, headings: [] }` so they count under `unresolvedGuide`).
   - Add and export `docsFindCalls(command)`: match `pnpm [--silent|-s|--dir <d>|-C <d>] [run] docs:find` and
     `node [<path>/]util/docsFind.mjs`, parsing optional `--guide <name>` / `--guide=<name>` via `guideOfArgument`.
-  - Update `guideEvents(block)`: emit `{ kind: "docsRead", guide, headings, all? }` and `{ kind: "docsFind", guide }`
-    (`guide: null` for whole-tree search). Keep `viaReader` suppression for guides read through `docs:read`, and do not
-    double-count a `docs:find --guide <path>` command as a raw `bash` guide read.
+  - Update `guideEvents(block)`: emit `{ kind: "docsRead", guide, headings, all? }` and
+    `{ kind: "docsFind", scoped, guide }`, where `scoped` says whether `--guide` was given and `guide` is the name
+    `guideOfArgument` gives or null (whole-tree search, or a malformed scope). Keep `viaReader` suppression for guides
+    read through `docs:read`, and suppress only the path mention belonging to a `docs:find --guide <path>` invocation,
+    so it does not count as a raw `bash` guide read while a separate real Bash read in the same block still counts.
   - Update `emptyTally()`, `countEvent()`, `scanTranscripts()`, and `formatReport()`:
     - Track `tally.docsFind` (all `docs:find` calls) and per-guide `docsFind` and `docsReadAll`.
     - For `docsRead` with `all: true`, increment `stats.docsRead` and `stats.docsReadAll` without incrementing
       `stats.outline` (and without spreading across headings).
-    - For `docsFind`, increment `tally.docsFind` and, when `event.guide` is known, increment `stats.docsFind`; do not
-      create spurious per-guide rows for unknown `--guide` values.
-    - Add a `docs:find` summary line (total calls, scoped vs whole-tree) and `docs:read --all` count in `formatReport`.
+    - For `docsFind`, increment `tally.docsFind`, and count whole-tree calls (`scoped: false`), scoped calls whose guide
+      resolves (increment `stats.docsFind`), and scoped calls whose guide is null or fails the same `unknown` check
+      as `docs:read` guides, without creating per-guide rows for the last kind.
+    - Add a `docs:find` summary line (total calls; whole-tree, scoped, and scoped with an unresolved guide) and a
+      `docs:read --all` count in `formatReport`.
+    - Update the report sentence "the Agent Read Protocol asks for section reads instead" to the rule Slice 3 lands
+      (section reads for large guides; whole reads allowed on small guides and during guide edits).
 - **Guide update (`docs/structure/build-test-platforms.md`).**
   - In `### Documentation check`, add `pnpm docs:find [--guide <name>] <term>...` (`util/docsFind.mjs`) and document the
     `--all` and `<guide>:<heading>` forms of `pnpm docs:read` plus `docs:find` tracking in `pnpm docs:reads`.
   - In `## Tests`, add `docsFind` to the `util/{...}.test.ts` brace list (`util/{docsBudget,docsFind,docsRead,...}.test.ts`)
-    and mention `docs:find` / `--all` / multi-guide coverage.
+    and mention `docs:find` / `--all` / multi-guide coverage. Narrow the line "Not tested: CLI exit codes and output
+    streams for the other documentation scripts" so it no longer covers the `docs:find` and `docs:read` boundaries the
+    new tests cover.
   - Confirm `pnpm docs:owner util/docsFind.mjs util/docsFind.test.ts` resolves to `build-test-platforms` via the existing
     `util/**` fallback rule in `docs/structure/ownership.json`.
 - **Tests (`util/docsFind.test.ts`, `util/docsRead.test.ts`, `util/guideReads.test.ts`).**
   - `util/docsFind.test.ts`: case/backtick-insensitive literal matching, multi-term AND, own-text-only scoping (parent
     heading does not match a child's text), hit-count sorting, 20-result cap with total count notice, snippet truncation
-    and absence of line numbers, shell-safe `docs:read` command formatting, `--guide` single-file vs area-folder scope,
-    exit codes `0` / `1` / `2`.
+    and absence of line numbers, shell-safe `docs:read` command formatting, `--guide` single-file vs area-folder scope
+    (an area name finds a term that only a child guide of the area holds), exit codes `0` / `1` / `2`.
   - `util/docsRead.test.ts`: `--all` whole-file output, small-guide outline hint (CLI boundary), `<guide>:<heading>`
-    across two guides, partial miss (valid sections on stdout, warning on stderr, exit `2`), colon inside a single-guide
-    heading staying in single-guide mode.
-  - `util/guideReads.test.ts`: `docs:find` whole-tree and `--guide` counting, `docs:read --all` counted separately from
-    `outline`, multi-guide `<guide>:<heading>` splitting and per-heading mapping, no double-count under `bash`.
-  - Run `pnpm --silent test:agent util/docsFind.test.ts util/docsRead.test.ts util/guideReads.test.ts` and
-    `pnpm check:docs`.
+    across two guides, partial miss with the unknown guide as the first and as a later token (valid sections on
+    stdout, warning on stderr, exit `2`), colon inside a single-guide heading staying in single-guide mode.
+  - `util/guideReads.test.ts`: `docs:find` whole-tree, resolved `--guide`, and malformed or unknown `--guide`
+    counting, `docs:read --all` counted separately from `outline`, multi-guide `<guide>:<heading>` splitting and
+    per-heading mapping, no double-count under `bash`.
+  - Run `pnpm --silent test:agent util/docsFind.test.ts util/docsRead.test.ts util/guideReads.test.ts`,
+    `pnpm check:tests`, and `pnpm check:docs`.
 
 ## Slice 3. Reading-rule relaxation and Answer Protocol (`AGENTS.md`, `CLAUDE.md`, `STRUCTURE.md`, `README.md`)
 
@@ -337,29 +361,33 @@ Existing: `STRUCTURE.md`, `docs/structure/plugin-sandbox.md`, `docs/structure/se
          (`runRequest` in `server/src/lua/bindings.ts`).
       2. Script stage of job assembly — runs on the job calling its owner tab; script modes on the job's list
          (`pluginHook` in `server/src/prompt/scripts.ts`).
-      3. Detached memory work (background tasks, queued `memoryRecord`, flush, chapters, test run, thread review,
-         compaction preview, rebuild) — runs on the server with no tab; none (`DETACHED_MEMORY_CHANNEL` in
-         `server/src/prompt/memory/memoryTaskHost.ts`).
+      3. Detached memory work (background tasks, queued `memoryRecord`, rebuild, and the model requests of flush,
+         chapters, test run, thread review and compaction preview) — its model requests use a callback-refusing
+         channel; none (`DETACHED_MEMORY_CHANNEL` in `server/src/prompt/memory/memoryTaskHost.ts`). Queued work runs in
+         the memory task service under its own controller; the others make those requests inside their command job.
       4. Stored-message translation — runs on the server with no tab; none (`DETACHED_CHANNEL` in
          `server/src/translation/runner.ts`).
       5. Server OOC answer route (used when the tab has no hook registered) — runs on the server's answer route; none
          (`NO_GENERATION_HOOKS` in `server/src/routes/ooc.ts`).
       6. Tab request through `requestChatData` (`src/ts/process/request/request.ts`) — runs in the tab; its
          before-request replacers, and its after-request replacers on a buffered success.
-    - Add three concise bullets below the table: `preview` ends after assembly (script stage only) while `previewPrompt`
-      also reaches the request service; `jobMemoryBlockingReason` (Plugin memory model or `request` trigger) refuses
-      detached memory commands and runs `Record now` inside the job (linking
+    - Add three concise bullets below the table: the preview boundary is the final reply request, since `preview`
+      returns before it while `previewPrompt` sends the reply body through the request service with `previewBody` (a
+      Plugin provider answers with a stub and is not called), and assembly itself can make job requests and run
+      script-stage hooks in both (trigger and Lua model calls, a HypaV2 summary); `jobMemoryBlockingReason` (Plugin
+      memory model or `request` trigger) refuses detached memory commands and runs `Record now` inside the job (linking
       `[Record now](structured-memory/writer.md#record-now)`); any path not listed here must be checked at its consumer
       of `job.hooks` before stating what reaches it.
   - In `## Coupling`, add links to `[Memory](memory.md#background-memory-task)`,
     `[Structured Memory writer](structured-memory/writer.md#record-now)`,
-    `[Server generation](server-generation.md#generation-channels)`, `[Translation](translation.md)`,
-    `[OOC](ooc-session.md)`, and `[Where plugin hooks apply](#where-plugin-hooks-apply)`.
+    `[Server generation](server-generation.md#generation-channels)`, `[LLM requests](llm-requests.md)`,
+    `[Translation](translation.md)`, `[OOC](ooc-session.md)`, and `[Where plugin hooks apply](#where-plugin-hooks-apply)`.
 - **`docs/structure/server-generation.md` (`### Generation channels`, `## Coupling`).**
   - In `### Generation channels`, expand `"Owner absence bounds only questions and callbacks. Detached memory tasks keep
-running."` to state that background memory tasks and detached manual memory commands (queued `memoryRecord`, flush,
-    chapters, rebuild) run on a no-callback detached channel with no plugin hooks, linking
-    `[Background memory task](memory.md#background-memory-task)` and
+running."` to state that the model requests of background memory tasks and of manual memory commands (queued
+    `memoryRecord`, rebuild, flush, chapters) use a callback-refusing detached channel with no plugin hooks; queued
+    tasks run in the memory task service, while flush and chapters make those requests inside their own command job.
+    Link `[Background memory task](memory.md#background-memory-task)` and
     `[Where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply)`.
   - In `## Coupling`, link `[where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply)` alongside the
     existing `[plugins](plugin-sandbox.md)` entry.
@@ -375,9 +403,9 @@ running."` to state that background memory tasks and detached manual memory comm
     `omitUserMessages` caveat focused on why user messages can still enter the prompt.
   - In `## Coupling`, link `[where plugin hooks apply](../plugin-sandbox.md#where-plugin-hooks-apply)`.
 - **Repair missing `Coupling` links in hub guides.**
-  - `docs/structure/llm-requests.md` (`## Coupling`): add Markdown links to owning guides alongside the bare file names
-    already cited — `[Global API](global-api.md)`, `[MCP](mcp.md)`,
-    `[plugin hooks](plugin-sandbox.md#where-plugin-hooks-apply)`,
+  - `docs/structure/llm-requests.md` (`## Coupling`): turn the Global API and MCP references it already cites into
+    links (`[Global API](global-api.md)`, `[MCP](mcp.md)`), and add links to the neighboring contracts it does not cite
+    yet: `[plugin hooks](plugin-sandbox.md#where-plugin-hooks-apply)`,
     `[server generation](server-generation.md#generation-channels)`, and `[persistence](persistence.md)`.
   - `docs/structure/memory.md` (`## Coupling`): link `[where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply)`
     for detached memory work and `[server generation](server-generation.md#generation-channels)` for job hand-off.
@@ -393,7 +421,9 @@ running."` to state that background memory tasks and detached manual memory comm
 ## Decisions
 
 - **D1. Only the file size limit becomes a two-tier soft warning; leaf and structural gates stay hard.** (Owner,
-  2026-12-05.) Whole-file reads dropped from 30.6% to 5.7% once `docs:read` and leaf budgets landed; keeping a hard
+  2026-12-05.) The whole-file share of section-capable guide reads (whole-file and ranged `Read` calls plus `docs:read`
+  heading reads; outlines excluded) dropped from 30.6% to 5.7% once `docs:read` and leaf budgets landed
+  (`docs/reports/measurements/toolchain/guide-reads-2026-11-05-wave3.md`); keeping a hard
   40 KB file ceiling no longer bounds read size and instead forces artificial splits and over-compression. Leaf
   (`8,000` B), `Repository-Wide Invariants` (`10,000` B), item length (`600` chars), parenthesis depth (`2`), and
   integrity checks still protect section-level readability and stay CI-blocking.
@@ -437,7 +467,8 @@ running."` to state that background memory tasks and detached manual memory comm
 
 - **Unchecked drift in file sizes if soft warnings are ignored.** Removing the hard file ceiling relies on agents
   surfacing `over-soft-limit` warnings in their change reports and the owner deciding when to split. Leaf (`8,000` B)
-  and item (`600` chars) hard limits still bound any single section read even if a file grows beyond 40 KB.
+  and item (`600` chars) hard limits still bound each heading's own text even if a file grows beyond 40 KB; a read of a
+  parent heading prints its subsections, and `--all` the whole file, so those reads can be larger.
 - **Rule decay in long conversations.** `AGENTS.md`, `CLAUDE.md`, and `STRUCTURE.md` are read at session start, so
   `Answer Protocol` compliance can weaken over many turns unless paired with lower-friction search (`docs:find`) or
   optional user-side turn reminders outside this repository.
