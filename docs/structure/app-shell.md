@@ -77,6 +77,9 @@
   does off the sidebar.
 - Home shows `v<upstream>/Metatron-<fork>` outside the Realm view. `copyVersion` asks for confirmation before copying
   that line with the build ID and the full commit when available.
+- Home mounts `RecentChatsList` under its Recent Chats heading with its own search box, collapsed to
+  `HOME_RECENT_CHATS_COLLAPSED_LIMIT`. `collectRecentChats` projects `chatSummaryList`, and each row's status resolves
+  from the same status sets as the pins. See [recent chats](ui-theming.md#character-catalog-and-recent-chats).
 - `src/lib/UI/mainMenuProjection.ts` `collectHomeRecentCharacters` supplies home recents. Follow
   [Archived groups](characters-modules.md#archived-groups) when changing home or the previous/next character hotkeys.
 - `src/lib/UI/Title.svelte`: the seasonal logo and mini-game, used only by `MainMenu.svelte`.
@@ -127,8 +130,7 @@ Safe boot lets the tab load when plugin startup, custom CSS, or custom GUI HTML 
   [dialog entry points](ui-theming.md#dialogs-popovers-and-portals). A chat switch or panel teardown clears the flag. A
   source jump with an unsaved card first asks the [editor draft](ui-theming.md#editor-drafts) leave question, then calls
   `setChatOpen(true)`, queues `requestMessageJump` by message id, and closes the panel.
-- `OocPanel` and `MessageSearch` mount at their first open after `loadedStore` and stay mounted, so a close keeps their
-  drafts, queries, and results.
+- `OocPanel` and `MessageSearch` mount only after `loadedStore`. The `App.svelte` contract covers why they stay mounted.
 
 ### URL routes
 
@@ -136,12 +138,10 @@ See `routes.ts` for the `Route` kinds and canonical paths. The `router.svelte.ts
 `applyEntry`, and `normalize` cover how the router mirrors the stores into history and applies boot URLs and `popstate`
 back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to add a route.
 
-- `applyBase` calls `canSelectCharacter` before creating or selecting a chat. Missing and archived characters go home.
-  For eligible characters it calls `ensureChat`, then `selectChat` before `selectCharacter` to avoid loading the old
-  chat. It sets `chatOpen` after character selection, which closes a newly selected character's chat.
-- An unrecognized chat id in a URL opens the character's selected chat. A trashed member id falls back to `/chat/:chaId`
-  for ordinary characters or `/playground` for the playground. This distinction depends on `chatEntry` still finding a
-  trashed chat after `selectChat` refuses it.
+- `applyBase` checks `canSelectCharacter` before `ensureChat`, so a missing or archived character goes home without a
+  chat being created. It then calls `selectChat` before `selectCharacter` and sets `chatOpen` last; its comments and the
+  `router.svelte.ts` header give the reasons and the fallbacks for a missing, archived, or trashed target. The trashed
+  fallback depends on `chatEntry` still finding a trashed chat after `selectChat` refuses it.
 - The screen renders settings ahead of the grid. `normalize` closes the grid under settings and uses the same 700 px
   split as `Settings.svelte` for the settings list and model page. `applyEntry` restores the saved base before a layer
   so the settings page sees the right selected character.

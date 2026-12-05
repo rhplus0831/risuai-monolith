@@ -36,8 +36,12 @@ Identifiers the flows below name are not repeated here.
   starts `/api/events/ws` with `startEventFeed`. See the `eventFeed.ts` module header for hello reconciliation,
   digest/replay fallback, read overlays, handoffs, registration, and reconnect timing.
 - The first connect starts from the boot revisions and cursor ([boot load](resource-sync.md#boot-load)), captured by
-  `seedResources` and consumed through `takeBootEventFeedSeed` in `startEventFeed`, so a matching digest needs no
-  listing read.
+  `seedResources` and consumed once through `takeBootEventFeedSeed` in `startEventFeed` before the socket opens, so a
+  matching digest needs no listing read. A change to the boot listing belongs in `seedResources`.
+- A same-epoch `hello` first passes its optional `build` to `noteServerBuild` for the
+  [server upgrade notice](network-jobs.md#server-upgrade-notice); a different-epoch hello halts before it. `build` is
+  the served client's build id, absent when the server does not know it
+  ([live-update hello](live-update-feed.md#live-update-hello)).
 - A replay that matches the hello digest passes its entries to `reconcileRemote` as hints. A hint whose revision equals
   the listed one keeps its patch or summary, so it applies without a read. The server retains these payloads only for a
   while ([feed chat entries](live-update-feed.md#feed-chat-entries)).
@@ -66,8 +70,10 @@ Identifiers the flows below name are not repeated here.
   pending.
 - A remote character deletion crosses into `forgetCharacter({ discard: true })`. The refresh queue shows the reload
   notice when chat work was lost. See `forgetCharacter` for which work is discarded, fulfilled, or retired.
-- See `applyToMirror` for when it calls `reconcileSelection` in `src/ts/storage/settingsViews.svelte.ts` to resolve this
-  tab's selection against the adopted list.
+- `applyToMirror` installs every settings section and collection, the five folder collections included, through
+  `applySettingsRecord`, so a new settings collection kind needs no live-update code. See `applyToMirror` for when it
+  calls `reconcileSelection` in `src/ts/storage/settingsViews.svelte.ts` to resolve this tab's selection against the
+  adopted list.
 
 ### Chat live updates
 
@@ -177,6 +183,8 @@ Identifiers the flows below name are not repeated here.
   for individual cases. See [resource sync](resource-sync.md#tests) for the wider adapter's summary-boot coverage.
 - `src/ts/storage/tests/networkDeltaClient.test.ts` (persistence) covers the boot-seeded first connect and replay hints,
   through `seedResources`, `takeBootEventFeedSeed`, and `startEventFeed`, the production boot path.
+- Not tested: `receive` handing a same-epoch hello's `build` to `noteServerBuild`. `serverUpdateNotice.test.ts`
+  ([network jobs](network-jobs.md#tests)) covers only the comparison.
 
 ## Known Hazards
 
@@ -198,8 +206,3 @@ Identifiers the flows below name are not repeated here.
 - The same window decides when an observer refuses a permanent character delete or different-id replace
   (`isCharacterGenerating`). A fix would announce the job's chat reservation in the feed and read lock lists, locking
   the chat's tail. Decision: owner, 2026-11-10 (known-issues review), with the entry above.
-
-### Gotchas
-
-- The feed consumes its boot seed once. Changes to the boot listing belong in `seedResources`; `startEventFeed` takes it
-  through `takeBootEventFeedSeed` before opening the socket.

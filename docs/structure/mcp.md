@@ -108,7 +108,11 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   identifiers. The first request starts the build under the job signal; its own cancellation only stops its wait. See
   `list` for failed-build recovery and `createMcpRegistry` for the separate process cache of remote sessions.
 - Remote servers' refresh tokens are the `authRefreshes` collection, which the tab and a server job both write (a kept
-  [limitation](#limitations)); the Google search key and engine id are `googleSearchCredentials`.
+  [limitation](#limitations)).
+- The Google search key is the write-only `googleSearchCredentials.apiKey` leaf of the `secrets` record; the engine id
+  stays readable beside it. `GoogleSearchClient` tests the key with `auxSecretSet`, queues a first-use key with
+  `setSecret`, and searches through `auxFetch("google-search")`, where the server adds the key
+  ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
 - See `server/src/mcp/client.ts` `McpIo.writeRotatedRefresh` for the rotated grant that can outlive a job caller. The
   tab's `oauthLogin` instead fences both tokens on cancellation or retirement.
 
@@ -126,15 +130,17 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 
 - Keep the request's [offered-tool check](llm-requests.md#provider-responses-and-tools) separate from registry lookup.
   See `mcp.ts` and `createJobTools` for call-only `internal:risuai` and the first-match routing rule.
+- A job's tool set and a tab request's tools offer identical descriptors once (`dedupeToolDescriptors`,
+  [LLM requests](llm-requests.md#server-request-layer)). A same-name descriptor that differs stays offered; its calls
+  still route to the first match.
 - Both remote clients allow at most four outstanding ping replies per client, dropping excess pings without closing the
   session; success or failure releases a slot, and each admitted reply keeps its deadline.
 - Every `tools/list` page must have a successful HTTP status, no RPC error, and a `tools` array, which may be empty. A
   failed page or a discovery limit below rejects the listing without caching a partial list; recovery fetches every page
   again.
-- The server's `McpClient` shares one in-flight `tools/list` listing among concurrent callers and caches the complete
-  catalog, empty included, under a catalog generation. A session reset or a `notifications/tools/list_changed` message
-  starts a new generation: the cache is dropped and an in-flight listing no longer publishes. A caller's abort only
-  detaches it; the listing stops when its last caller leaves. See `getToolList`.
+- The server's `McpClient` shares and caches its tool catalog per catalog generation (the `client.ts` header and
+  `getToolList`). A listing started before a session reset or `notifications/tools/list_changed` does not fill the
+  cache. A caller's abort only detaches it; the shared listing stops when its last caller leaves.
 - Keep the discovery limits aligned across clients: 32 pages, 512 entries, 1 MiB of JSON-encoded entries, and no
   repeated cursor. `mcplib.ts` `listEntries` measures raw tool and prompt entries. The server's `getToolList` measures
   normalized tool descriptors after dropping invalid entries.
@@ -149,8 +155,10 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - Each tab OAuth exchange (discovery, registration, code helper, token exchange, refresh) gets 30 s after app sign-in,
   including its response body. The authorization page and code prompt are outside that clock. A deadline fails the
   handshake. Follow `oauthLogin` and `destroy` in `mcplib.ts` for the attempt fence around credential writes.
-- `mcplib.ts` disables the tab request log for the OAuth code helper. Handshake console output masks URL credentials
-  with `redactUrlCredentials`, and legacy SSE logs the `endpoint` event name alone.
+- `mcplib.ts` disables the tab request log for the OAuth code helper. The handshake's trace lines and the SSE event
+  lines print only through `debugLog` ([diagnostics](diagnostics.md#browser)); the 404 fallback and unsupported-protocol
+  warnings stay on `console.warn`. The handshake trace masks URL credentials with `redactUrlCredentials`, and legacy SSE
+  logs the `endpoint` event name alone.
 - Pass caller signals from `getTools`/`callTool` and from job callbacks to tab-client readiness, listings and calls.
   Remote MCP and Google Search forward them to network work and throw on abort. `request.ts` converts aborted discovery
   to an `Aborted` failure. `transport.ts` and `jobChannel.ts` report callback errors to the server.
@@ -167,7 +175,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   `mcpInternal.test.ts`.
 - Change the tool loop: `mcp.ts` `getTools`/`callTool` plus every server adapter (`server/src/llm/openAI/requests.ts`,
   `openAI/responses.ts`, `google.ts`, `anthropic.ts`) and the callback leg (`server/src/llm/requests.ts`,
-  `src/ts/process/request/transport.ts`).
+  `src/ts/process/request/transport.ts`). Keep the prompt-cache markers of a tool loop
+  ([LLM requests invariants](llm-requests.md#invariants)).
 
 ## Tests
 
@@ -184,6 +193,7 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   `recorder` (a recording `fetch`), `streamable`, `legacy`, and `ioOf` (a stub `McpIo`).
 - `util/playwright/checkMcpFixes.mjs`: a manual browser check with a local MCP server that can refuse a token and rotate
   the refresh grant.
+- `googlesearchclient.test.ts` mocks `auxFetch` and `auxSecretSet` for the keyed search and the first-use key prompt.
 - `filesystemclient.test.ts` covers filesystem tool advertisement and dispatch without a selected directory. Not tested:
   filesystem I/O and PDF rendering; cancellation while the job channel's dynamic MCP registry import is pending.
 

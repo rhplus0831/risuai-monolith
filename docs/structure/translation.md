@@ -14,7 +14,7 @@
   - Aux-model request routing → [model preset slots](llm-requests.md#model-preset-slots) (`requestChatDataMain`).
   - The settings registry behind the Translation page, and the UI language → [settings-i18n](settings-i18n.md).
   - Input translation in the composer → [chat-pipeline](chat-pipeline.md) (`inputTranslation.svelte.ts`).
-  - Markdown parsing and the sentence breaks the translator calls → [message rendering](cbs-rendering/display.md).
+  - Markdown parsing → [message rendering](cbs-rendering/display.md).
 
 ## Files
 
@@ -26,9 +26,14 @@
   snapshot and chunk contract: LLM chunks go through `translateProtectingLines` batching, while non-LLM providers use
   `translateUnbatchedLines`. See `fetchTranslationProvider` for per-fetch deadlines, and `translateHTML` for traversal,
   cancellation, and publication.
-- DeepL and a DeepLX with a token send through their [auxiliary operations](network-jobs.md#auxiliary-credentials) under
-  the same deadline, with the key added by the server and the DeepLX URL from `resolveDeepLXTarget`; a DeepLX without a
-  token keeps the direct `plainFetchForce` request.
+- `translateMain` decides keyed DeepL and DeepLX with `auxSecretSet("deeplOptions.key")` and
+  `auxSecretSet("deeplXOptions.token")`. The tab holds no key. A keyed request goes through
+  `auxiliaryTranslationTransport` to the `deepl-translate`, `deepl-free-translate` or `deeplx-translate`
+  [auxiliary operation](network-jobs.md#auxiliary-credentials) under the same deadline; the server adds the key, and the
+  DeepLX URL comes from `resolveDeepLXTarget`. Without a key, DeepL uses `globalFetch` and DeepLX keeps the direct
+  `plainFetchForce` request.
+- `translateHTML` flattens combineTranslation paragraphs with `getNodetextToSentence` in `src/ts/util.ts`
+  ([global-api](global-api.md#utilts)).
 - `src/ts/characters.ts`: chat export consumer of `translateHTML` (`exportChat`).
 - `server/src/data/normalize/memoryTranslateMedia.ts`: persisted translator normalization;
   `normalizeMemoryTranslateMedia` documents the `bergamot` migration.
@@ -115,7 +120,8 @@
 - `src/lib/Setting/Pages/TranslationSettings.svelte`: Translation page composition; `translationSettingsHeader`,
   `translationSettingsSections`. The page is `/settings/translation` (`TRANSLATION_SETTINGS_MENU`).
 - `src/ts/setting/translationSettingsData.ts`: `translationSettingsItems` defines controls and visibility conditions,
-  and `translationSettingsSections` places them on the page.
+  and `translationSettingsSections` places them on the page. The DeepL key and DeepLX token are `credential` items on
+  the `secrets` record ([credential renderers](settings-i18n.md#renderers-and-credential-links)).
 - `src/lib/SideBars/ChatTranslationPanel.svelte`: chat settings editor. See `OpenChatPanel` for the target-language
   gate.
 
@@ -237,8 +243,10 @@ See [chat pipeline](chat-pipeline.md#files) for `DefaultChatScreen`'s composer a
   global preset (`globalPreset` in the playground). Both use `resolveTranslatorPreset` for missing-preset fallback.
 - See `initialChatTranslation` and `importedChatTranslation` for new and imported chat policy. Copies and branches keep
   the chat's fields.
-- Provider, language and LLM target options are part of `memoryTranslateMedia`. The preset list and global selection are
-  the `translatorPresets` record (`{ items, selectedId }`), projected as `db.translatorPresets` and
+- The provider type, languages and LLM target are part of `memoryTranslateMedia`. The DeepL and DeepLX options
+  (`deeplOptions`, `deeplXOptions`) are in the `secrets` section; their key and token leaves are write-only, so the tab
+  reads them as `""` ([auxiliary credentials](network-jobs.md#auxiliary-credentials)). The preset list and global
+  selection are the `translatorPresets` record (`{ items, selectedId }`), projected as `db.translatorPresets` and
   `db.translatorPresetId`.
 
 ## Coupling
@@ -300,7 +308,11 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
   `translate.runner.test.ts` and `translate.pipeline.test.ts`.
 - `translateHtmlLifetime.test.ts` and `translateHtmlWorkers.test.ts` use `globalFetchFromResponse` in
   `src/ts/tests/globalApiMock.ts` to hold provider answers. The workers test controls deadlines with fake timers.
-- Not tested: mounted bilingual rendering.
+- Combine flattening: `pnpm --silent test:agent src/ts/util.test.ts`. `translatorLLM`, `translatorMedia`,
+  `translatorMemoryCache` and `translatorMemoryOverhead` tests mock `src/ts/util` and its `getNodetextToSentence`;
+  `translateHtmlLifetime.test.ts` runs the real one.
+- Not tested: the mounted bilingual pair markup (pair wrappers, emphasis order, pruning). `Chat.controls.test.ts` mounts
+  a bilingual row only to check its source hydration.
 
 ## Known Hazards
 

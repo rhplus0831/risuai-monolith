@@ -39,9 +39,8 @@
 
 ### Eligibility
 
-- `journalEligibility.ts` `isJournalEligible` owns the admission boundary used by journal writes and recovery. Character
-  TTS bindings hold only ids, so characters need no credential exclusion. Read the module header before widening the
-  boundary.
+- `journalEligibility.ts` `isJournalEligible` owns the admission boundary used by journal writes and recovery. Read the
+  module header before widening the boundary.
 - See the `journalEligibility.ts` header for the free-text policy. Decision: Durable Drafts D1, Q2, archive.
 
 ### Composer API
@@ -57,12 +56,12 @@
   transaction, to a recovery draft keyed by its chat and message id, with its original expiry (`draftJournal.ts`).
   Recovered changes offers it: Apply restores it into the original chat's empty composer without an attachment that was
   deleted meanwhile, and Discard removes it. With storage unavailable it is kept for the page only.
-- `recoveryDrafts` uses a user message in the loaded target chat only to start a detached server `chatRows` read.
-  Retirement requires the matching user row at the requested revision in the current epoch, with one retry if the
-  revision moved. A missing row, abort, offline/error read or failed journal delete keeps the snapshot and its inlay
-  claim renewal. Unconfirmed snapshots stay visible and retry on mirror changes or the minute expiry tick; each read has
-  a 15 s deadline. An applied snapshot without a message id clears the chat's earlier retry, so its next send gets fresh
-  ids.
+- `recoveryDrafts` retires a displaced snapshot only when a detached server `chatRows` read
+  (`retireConfirmedComposerDraft`) returns its user row at the requested revision in the current epoch, with one retry
+  if the revision moved. All reads of one pass share a 15 s deadline, and a rerun of the pass aborts them. A user
+  message in the loaded mirror only starts that read. Any other outcome keeps the snapshot visible with its inlay claim
+  renewal, for a later attempt. An applied snapshot without a message id clears the chat's earlier retry, so its next
+  send gets fresh ids.
 - The composer's module-level `onChatRemoved` listener clears browser rows even without a mounted screen. It receives
   permanent deletions, including a retained last-chat placeholder, and character removal (`chatId: null`). Moving to
   [Chat Trash](chat-store.md#chat-trash) keeps the chat and its drafts. Unloading also keeps them.
@@ -211,10 +210,13 @@
 - `startResourceSync` connects the chat module (`chatJournal.setListener`, `setConflictListener`).
 - The adapter alone writes mutation rows; `journalRecovery.ts` moves and releases them.
 - `composerDrafts.svelte.ts` owns durable composer text. Open message and stored-translation editors live only in tab
-  memory and survive a component remount. See the [chat store](chat-store.md#files).
+  memory and survive a component remount. See [message editor drafts](chat-store.md#message-editor-drafts).
 - A remote send ([network jobs](network-jobs.md#remote-send)) ends with the local send's shapes, so a hand-off row's
   restore and its retained request id follow the same rules; the relay command id is that request id.
-- Character normalization drops supplied TTS keys before tab edits can reach the journal.
+- Characters hold no TTS key ([character creation](characters-modules.md#character-creation)), so they need no journal
+  exclusion. A change that lets a character carry a key must exclude it in `journalEligibility.ts`.
+- Unexpired composer rows, displaced recovery sends included, keep their attachments claimed through
+  `DraftJournal.listComposerValues`; removing a row ends its renewal ([inlay claims](assets.md#inlay-claims)).
 
 ## Invariants
 

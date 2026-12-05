@@ -11,9 +11,9 @@
 ## Files
 
 - `shared/structuredMemory.ts`: page-tool and import contracts; `MemoryPage.trashedAt`, `reshaped`, `namedByUser`,
-  `StructuredMemoryContents.trash`, `MEMORY_HISTORY_CHANGE_KINDS`, `StructuredMemoryPageTool`,
-  `StructuredMemoryPageToolAnswer`, `MEMORY_PACKAGE_VERSION`, `StructuredMemoryImportFile`, `MEMORY_IMPORT_REFUSALS`,
-  `StructuredMemoryImportRefusal`, `StructuredMemoryImportAnswer`.
+  `StructuredMemoryContents.trash`, `trashBytes`, `StructuredMemoryTrashPruneAnswer`, `MEMORY_HISTORY_CHANGE_KINDS`,
+  `StructuredMemoryPageTool`, `StructuredMemoryPageToolAnswer`, `MEMORY_PACKAGE_VERSION`, `StructuredMemoryImportFile`,
+  `MEMORY_IMPORT_REFUSALS`, `StructuredMemoryImportRefusal`, `StructuredMemoryImportAnswer`.
 - `server/src/prompt/memory/structured/pages.ts`: pure page tools. Start at `parseMemoryPageTool`, `pageToolIds`, and
   `applyPageTool`.
 - `server/src/prompt/memory/structured/importPackage.ts`: pure package grammar and admission. Start at
@@ -23,7 +23,8 @@
 - `server/src/routes/structuredMemory.ts`: page-tool and import HTTP boundary; `registerStructuredMemoryRoutes` and its
   `page-tools`, `trash/prune`, and `import` contracts.
 - `src/lib/Others/StructuredMemory/PagesTab.svelte`: page-tool controls and lore export; `runTool`, `createPage`,
-  `pruneTrash`, `exportToLore`, `importPackage`, and the section's `previewCompact` and `applyCompact`.
+  `pruneTrash`, `exportToLore` and `importPackage`. Its section compaction controls are in
+  [page updates](page-updates.md#files).
 - `src/ts/process/structuredMemory.svelte.ts`: tab's tool and package client; `structuredMemoryPageTool`,
   `pruneStructuredMemoryTrash`, `packageFiles`, `importStructuredMemoryPackage`, and `renderMemoryTimeline`.
 
@@ -48,10 +49,6 @@ a pending adoption choice. The tab opens the page from `applyPageTool` in Manage
 [the edit route](records.md#the-edit-route), except on a character page, whose other slots only the writer fills. A
 server from before typed pages stores a note whatever `type` says; `createPage` compares the answered type and says so.
 
-An eligible section's Compact preview shows the current and compacted text with their lengths, asking first on a
-`userCorrected` section. Apply is disabled once the held page's revision or the section's length no longer matches the
-preview, and a refused Apply keeps the comparison. See [page updates](page-updates.md#compaction).
-
 The personal name and corrected section survive [a rebuild](rebuild.md#what-a-rebuild-keeps). The writer can still patch
 an unlocked correction. See `flagUnsupportedSections` in `server/src/prompt/memory/structured/edits.ts` for how empty
 provenance is treated.
@@ -73,10 +70,10 @@ or run's saved label when present. [The Log](read.md#the-log) owns that lookup.
 
 The contents answer's `trashBytes` sums the trashed pages' stored JSON, history included (`store.memory.trashStats`).
 The trash group in `PagesTab.svelte` shows it with the count and offers Empty trash and Prune older than 30 days, each
-behind a confirmation. Both call `POST /trash/prune` (`mode` `"all"` or `"olderThan"` with `maxAgeDays` 1 to 3650),
-which runs `store.memory.pruneTrash`: epoch, fence, maintenance, base revision, and a rebuild refusal, as a write. It
-removes page rows and their history for good, as purge does, and leaves events and threads alone. The revision moves
-only when a page went. Nothing prunes on its own.
+behind a confirmation. Both call `POST /trash/prune`, whose route header owns the body, the checks and the answer.
+`store.memory.pruneTrash` checks the base revision and refuses as a conflict while the chat has a rebuild run. It
+removes page rows and their history for good, as purge does, and leaves events and threads alone. Nothing prunes on its
+own.
 
 ### What a merge or split does to history
 
@@ -168,7 +165,7 @@ their text.
 - `src/ts/process/structuredMemory.test.ts` drives the client with `authFetch` scripted, and
   `StructuredMemoryPanel*.test.ts` the controls, with `activateLore` proving the exported entry stays inactive.
 - Focused command:
-  `pnpm --silent test:agent structuredMemory memoryStore restoreStage structured/pages.test.ts structured/importPackage.test.ts structured/rebuild.test.ts structured/inherit.test.ts`.
+  `pnpm --silent test:agent structuredMemory StructuredMemoryPanel.pageTools memoryStore restoreStage structured/pages.test.ts structured/importPackage.test.ts structured/rebuild.test.ts structured/inherit.test.ts`.
   No matching page-tool or package tests are tagged `slow` or run under `e2e`.
 - Not tested: real file picking and the zip dialog in a browser.
 

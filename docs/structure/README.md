@@ -85,17 +85,16 @@ reach the target.
 | Nested parentheses in prose, outside code spans and link targets   |              |                            2 levels |
 
 `pnpm check:docs` reports `near` above a target and `over-soft-limit` above the file limit, both without failing. It
-fails above every other limit. Tree bytes track growth across the guides and index. The size limits apply at the units
-in the table.
+fails above every other limit. Tree bytes track growth across the guides and index.
 
 Add new facts to their owning guide. When an edit puts a file over the soft limit or adds a file `near` warning, report
 the path, its bytes, the headroom or overage, and the options (split, trim, or leave as-is) to the owner in the change
 report, and wait for the owner's decision before splitting or trimming. If an edit adds a `near` warning for a heading
 or the index section, name it in the change report and file the trim or split in
-[found issues](../backlog/found-issues.md) once per guide. Above a hard limit, every limit but the file one,
-`pnpm check:docs` fails: resolve it before the commit, landing a split first in its own commit. Schedule unrelated trims
-separately. Prioritize `near` warnings and large, seldom-read guides. `pnpm docs:reads` samples local Claude Code
-transcripts and misses Codex reads. Re-run `pnpm check:docs` after merging guide edits from another branch.
+[found issues](../backlog/found-issues.md) once per guide. Resolve a hard-limit failure before the commit, landing a
+split first in its own commit. Schedule unrelated trims separately. Prioritize `near` warnings and large, seldom-read
+guides. `pnpm docs:reads` samples local Claude Code transcripts and misses Codex reads. Re-run `pnpm check:docs` after
+merging guide edits from another branch.
 
 ## Known hazards and the issue inbox
 

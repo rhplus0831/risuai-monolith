@@ -27,6 +27,8 @@
 - `src/ts/util.ts`: DOM file pickers (`selectSingleFile`, `selectMultipleFile`, `selectFileByDom`,
   `selectSingleFileHandle`, `selectMultipleFileHandles`) and DPoP key storage (`openKeypairStoreDB`, `saveKeypairStore`,
   `getKeypairStore`).
+- `getNodetextToSentence` flattens a rendered paragraph to Markdown-like text for `translateHTML`'s
+  [combine translation](translation.md#translator). Its comment covers the line break after a `<br>`.
 
 ### Alert queue
 
@@ -49,10 +51,13 @@
   restore acknowledgement. See `alertReloadNotice`, `reloadNotice`, and `dismissReloadNotice` for distinct notice
   reasons and dismissal order.
 - `src/lib/Others/TerminalNotice.svelte` renders the restore notice. `src/lib/Others/ReloadNotice.svelte` renders the
-  save and refusal notices and the independent recovery-draft reminder. Their headers describe layers and input.
+  save and refusal notices, the independent recovery-draft reminder, and the
+  [server upgrade notice](network-jobs.md#server-upgrade-notice) with its reload button. Their headers describe layers
+  and input.
 - [Headless host](build-test-platforms.md#headless-host) reads `data-terminal-notice` on the terminal dialog and finds
   its single OK button there. `data-reload-notice` identifies the reload panel only while it shows a reload reason.
-  Change these selectors with `util/headlessHost.mjs` and see the [host lock](ui-theming.md#other-ui).
+  Change these selectors with `util/headlessHost.mjs` and see the [host lock](ui-theming.md#other-ui). The upgrade
+  notice's `data-server-update-notice` block has no headless reader.
 
 ### Other modules
 
@@ -86,7 +91,9 @@
 ## State
 
 - `createAlertQueue` owns pending dialogs and the replaceable status. The terminal and reload notices have separate
-  stores in `alert.ts`, with components mounted independently in `src/App.svelte`.
+  stores in `alert.ts`, with components mounted independently in `src/App.svelte`. The
+  [server upgrade notice](network-jobs.md#server-upgrade-notice)'s store is `serverUpdateNotice` in
+  `src/ts/network/serverUpdateNotice.ts`.
 - `chatFold.svelte.ts` owns the transient fold target and synchronous derived index. Its module header describes when
   the target clears and why reads stay scoped to the selected chat.
 - Iris persists dialogue in `settings.ui.irisDialogue`, the server-saved UI record. The `IrisModal` header points to the
@@ -110,8 +117,9 @@
 - A popup editor opened from an alert records it as its parent (`parentAlertForElement` in `alertQueue.ts`, called by
   `src/ts/popupEditorSession.svelte.ts`). The lookup finds a connected opener's `data-alert-dialog` ancestor registered
   with `registerAlertLayer` whose handle is the visible alert; otherwise the editor has no parent.
-  `onVisibleAlertRemoval` closes that editor as `invalidate` when the alert leaves, and `alertLayerZIndex` paints other
-  alerts above the editor ([layers](ui-theming.md#dialogs-popovers-and-portals)).
+  `onVisibleAlertRemoval` closes that editor as `invalidate` when the alert leaves, and `alertLayerZIndex`
+  (`src/ts/gui/dialogLayers.ts`) paints other alerts above the editor
+  ([layers](ui-theming.md#dialogs-popovers-and-portals)).
 
 ## Invariants
 

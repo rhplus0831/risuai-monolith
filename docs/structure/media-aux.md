@@ -26,17 +26,15 @@ aux-model selector, and playground tools.
 - `src/ts/process/ttsHooks.ts`: plugin hook registry. Start with `BeforeTTSContext`, `AfterTTSContext`, and
   `runHookPipeline`.
 - Voice configuration defaults are in `src/lib/SideBars/CharConfig.svelte` and `shared/characters.ts`.
-- OpenAI-compatible speech binds `oaiTTSConfig.credentialId` to an OpenAI/custom named key. The editor offers those
-  types and a global-key option; a missing or incompatible binding remains visible. `synthesize` sends a bound character
-  through `openai-tts-character`, with its id and no key. Without a binding, the normalized official URL uses
-  `openai-tts` when the global key is set; a custom URL refuses only when that global key is set. With neither key,
-  speech keeps `globalFetch` without Authorization. Cache identity remains credential-free.
 
 ### Image generation
 
 - `src/ts/process/stableDiff.ts`: `stableDiff` builds the emotion prompt, `generateAIImage` handles image delivery, and
   `generateAIImageForProvider` holds backend requests. See the module header for the provider list and cancellation
   rules, and `applyImageOrientation` for the NovelAI size adjustment.
+- `src/ts/process/naiCharacterPrompts.ts`: `buildNAICharacterPrompts` builds the NovelAI v4 and v4.5 per-character
+  captions and `characterPrompts` from `NAIImageGenOptions` (`shared/naiImageOptions.ts`); `naiEmphasis` converts
+  SD-style parentheses to NovelAI emphasis.
 
 ### Media
 
@@ -86,11 +84,12 @@ aux-model selector, and playground tools.
 - The server turns that id into `{{inlay::id}}`: the inlay screen puts it in the reply text, `v2ImgGen` in its output
   variable, and Lua returns it to the script. On ordinary failure the screen drops the command, `v2ImgGen` writes
   `"null"`, and Lua returns an error string.
-- Oversized Lua host arguments raise an error. Without low-level access the binding returns `nil`. Both checks precede
-  option validation. The binding rejects invalid `orientation` before invalid `name`, without dispatching either. See
-  [Lua callbacks](scripts-triggers.md#lua-callbacks-to-the-tab) for name validation and `shared/jobs.ts` for
-  `MAX_LUA_INLAY_NAME_LENGTH`. The tab forwards only `landscape` or `portrait` and a valid nonempty name.
-  `writeInlayImage` defaults the name to the id.
+- Lua `generateImage` options are validated on the server before dispatch
+  ([Lua callbacks](scripts-triggers.md#lua-callbacks-to-the-tab), `parseLuaImageOptions`). The tab forwards only
+  `landscape` or `portrait`, an array `characters`, a boolean `use_coords`, and a nonempty name within
+  `MAX_LUA_INLAY_NAME_LENGTH` (`shared/jobs.ts`). `writeInlayImage` defaults the name to the id.
+- Only the NovelAI branch of `generateAIImageForProvider` reads the forwarded `characters` and `use_coords`, through
+  `buildNAICharacterPrompts`. Other backends ignore them.
 
 ## State
 
@@ -108,14 +107,18 @@ aux-model selector, and playground tools.
 - The v3 host in `src/ts/plugins/apiV3/v3.svelte.ts` registers TTS hooks and removes them on plugin unload. TTS reads
   registry snapshots through `ttsHooks.ts`.
 - `runVITS` in `src/ts/process/transformers.ts` returns WAV bytes to `tts.ts`, which owns playback and Stop.
-- OpenAI TTS's per-character `oaiTTSConfig` and stored-key path, DALL-E/Imagen, and Whisper follow
-  [network jobs: Auxiliary credentials](network-jobs.md#auxiliary-credentials), including the custom TTS URL/key rule.
+- OpenAI-compatible speech binds `oaiTTSConfig.credentialId` to an OpenAI or custom named key, picked in
+  `CharConfig.svelte` beside a global-key option; a missing or incompatible binding stays visible there. `synthesize`
+  sends a bound character as `openai-tts-character` with its id and no key, and the official URL with the global
+  `openAIKey` as `openai-tts`. The custom-URL refusal, the keyless path, DALL-E/Imagen, and Whisper follow
+  [network jobs: Auxiliary credentials](network-jobs.md#auxiliary-credentials).
 - ElevenLabs, NovelAI, Hugging Face, and Fish Speech speech, their voice and model lists, and the NovelAI, Stability,
   fal.ai, OpenAI-compatible, and WaveSpeed image requests send a stored `secrets` key through `auxFetch` rows
   ([auxiliary credentials](network-jobs.md#auxiliary-credentials)); without a key they keep `globalFetch` (Stability
-  `fetchNative`). `fetchAuxiliaryAudio` in `tts.ts` buffers the keyed audio as `globalFetch` does. `sayTTS`'s doc
-  comment owns Hugging Face's translation, 503 retry, and HTTP alert. The retry also accepts a JSON media type with
-  parameters such as a charset.
+  `fetchNative`), except WaveSpeed, which alerts that a key is needed. `fetchAuxiliaryAudio` in `tts.ts` buffers the
+  keyed audio as `globalFetch` does.
+- `sayTTS`'s doc comment owns Hugging Face's translation, 503 retry, and HTTP alert. The retry also accepts a JSON media
+  type with parameters such as a charset.
 - Stability sends the serialized multipart bytes and their `content-type` unchanged on both transports; see
   `generateAIImageForProvider` and the [network wrappers](network-jobs.md).
 - VITS model import uses `registerOnnxModel` in `src/ts/process/transformers.ts` and the
@@ -129,9 +132,10 @@ aux-model selector, and playground tools.
 - Keep `sayTTS`'s hook and cancellation contract for both buffered playback paths. `stopTTS` has tab-wide scope across
   [concurrent chats](chat-pipeline.md#limitations).
 - Hugging Face TTS trims model-id whitespace and trailing slashes for both the request URL and synthesis cache key.
-- Auxiliary JSON inspection (`redact.ts` `carries`, used by `/proxy2`) checks only stored values at least six characters
-  long, including encoded forms, so short local passwords do not reject ordinary keys or numbers. Text/header masking
-  still redacts every nonempty credential, regardless of length.
+- Keyed answers pass the server's credential-echo checks
+  ([network jobs: Auxiliary credentials](network-jobs.md#auxiliary-credentials)); `Redactor.carries` in
+  `server/src/llm/redact.ts` ignores stored values under six characters, so a short local password does not refuse
+  ordinary JSON.
 - `synthesisCacheKey` names every parameter of a buffered provider request that comes from the character or the
   endpoint, except credentials. A parameter left out replays cached audio after the setting changes. The key holds the
   untranslated text and no translator setting, so after a translator change VOICEVOX and non-English Hugging Face replay
@@ -178,7 +182,8 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - Browser specs: `e2e/welcomeAndChatSettings.spec.ts` mounts the playground pages and `e2e/recordsCharacters.spec.ts`
   creates and reopens playground chat.
 - TTS: `pnpm --silent test:agent src/ts/process/tts*.test.ts`.
-- Image generation: `pnpm --silent test:agent src/ts/process/{imageDelivery,imageAuxCredentials}.test.ts`.
+- Image generation:
+  `pnpm --silent test:agent src/ts/process/{imageDelivery,imageAuxCredentials,naiCharacterPrompts}.test.ts`.
 - Keyed and keyless transports per provider: `ttsAuxCredentials.test.ts` and `imageAuxCredentials.test.ts`.
 - Job notices and image callbacks: `pnpm --silent test:agent src/ts/network/jobChannel*.test.ts` and
   `pnpm --silent test:agent server/src/tests/{promptTail,luaBindings}.test.ts`.

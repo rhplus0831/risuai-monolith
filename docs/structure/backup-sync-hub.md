@@ -69,7 +69,7 @@ and keeps what spans files.
   `prepareUpstreamExport(tabExportRequest(...))` projects one server copy with `tabSelectionIds` and the open chat
   (`currentChatRef` as `selectedChat`). The export uses tab preset and persona selection independently of the chat's
   bindings. The report's Yes consumes the token to download through `LocalWriter`. No cancels the stage. Refusals show
-  the server's error when available.
+  the server's error when available, including the [busy prepare 409s](server-backups.md#upstream-backups).
 - Upstream RisuAI backup restore (`restoreUpstreamBackup`, tab → server → every tab):
   - Upload and conversion show progress through `withServerImportWait`. Cancel ends the tab's prepare wait and any
     undisclosed stage expires. Prepare failure leaves the live store alone. A 412 reloads. Only the report dialog's
@@ -124,6 +124,11 @@ and keeps what spans files.
 
 - The import worker passes the decoded database, cold records, and archive asset keys to `convertUpstreamDatabase`. Its
   module header and `convertPresets` describe the projection and normalized store hand-off.
+- `decodeUpstreamSave` rebuilds split-chat block saves before conversion. A type-7 character block whose `chats` is a
+  `__risuSplitChats` marker gets its chats from the type-3 chat blocks, in the marker's `ids` order. A legacy
+  character's chat blocks that its embedded list lacks are appended to it. The converter therefore sees only plain
+  `chats` arrays. A missing, conflicting, or ownerless chat block refuses the file. See `attachSplitChats` in
+  `risuSave.ts`.
 - Accepted MessagePack-only values in settings, plugin storage, chats, and messages use the store's JSON representation.
   `storedForm` and `storedValue` in `importRecords.ts` drive the `messagepack-value` report. An `undefined` object
   property is dropped without a report.
@@ -158,7 +163,9 @@ and keeps what spans files.
   compatible export counts excluded pages and threads, and the confirmation points to the native backup.
 - `buildUpstreamDatabase` removes `METATRON_ONLY_SETTINGS` after forwarding roots. The `metatron-settings` report
   compares these fields with fresh-boot values and skips names in `UNREPORTED_SETTINGS`. A new metatron-only setting
-  goes into `METATRON_ONLY_SETTINGS`. Module and persona folders start empty on import from upstream.
+  goes into `METATRON_ONLY_SETTINGS`. The five folder lists (`moduleFolders`, `personaFolders`, `presetFolders`,
+  `modelPresetFolders`, `pluginFolders`) and `characterFavorites` are among them, so they start empty on import from
+  upstream.
 - `upstreamCharacters` reports omitted `structuredMemoryInstructions` as `character-fields`. `upstreamChat` reports
   omitted memos as `chat-fields` and omitted translations and reroll candidates as `message-translations` and
   `message-candidates`. See the exporter's field lists for the rest of the projection.
@@ -185,6 +192,10 @@ and keeps what spans files.
   `importOverServer`.
 - Realm listing, details, and legacy card resources use [the server's hub proxy](self-host-server.md#proxy-routes)
   through `hubURL`. Staged card downloads use [the Realm import route](server-backups.md#file-import-routes).
+- Asset GC in `server/src/data/assetLifecycle.ts` imports `decodeNestedAssetJson` for its recognizer, so a change to it
+  changes what the sweep keeps: follow [asset mark](self-host-server.md#asset-mark) and its
+  `SNAPSHOT_RECOGNIZER_VERSION` rule. Its `collectUpstreamAssetReferences` call only attributes the scan report's
+  per-owner bytes.
 
 ## Invariants
 
@@ -235,6 +246,7 @@ and keeps what spans files.
   `pnpm --silent test:agent server/src/tests/{upstreamArchive,upstreamRisuSave,upstreamImportReport,upstreamImportSettings,upstreamImportCharacters,upstreamExport,upstreamExport.credentials,upstreamExport.roundTrip}.test.ts`.
 - `server/src/tests/upstreamExportHarness.ts` controls the seeded library, the fake keys (`KEYS`), the export clock
   (`NOW`), and the export-then-import round trip (`libraryRoundTrip`) for the `upstreamExport*.test.ts` files.
+- `server/src/tests/fixtures/upstream/blockSave.ts` builds the block saves of the upstream import tests.
 - The streaming writer: `server/src/tests/serverPerfH1.test.ts` "streams upstream MessagePack compatibly..." decodes
   `writeUpstreamDatabase` output against `encodeUpstreamDatabase` and checks the size cap.
 - Run the route and worker checks from [server backups](server-backups.md#tests). The

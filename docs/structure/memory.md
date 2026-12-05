@@ -37,8 +37,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 ### Embedding processors
 
 - `src/ts/process/memory/hypamemory.ts`: the tab's V1 embedding engine, used beyond memory ([Coupling](#coupling)):
-  `HypaProcesser` (`addText`, `similaritySearchScored`, `getEmbeds`), `HypaModel`, `localModels`, `voyageEmbeds`,
-  `similarity`, `cosineSimilarity`, `contextHash`.
+  `HypaProcesser` (`addText`, `similaritySearchScored`, `getEmbeds`), `localModels`, `voyageEmbeds`, `similarity`,
+  `cosineSimilarity`, `contextHash`. It re-exports `HypaModel` from `shared/memory.ts`.
 - `src/ts/process/memory/tests/hypamemoryv2.ts`: `HypaProcessorV2`, used by the experimental V3 oracle.
 - `src/ts/process/memory/contextualEmbedding.ts`: `ContextualEmbeddingProvider`, `isContextModel`, `getContextProvider`.
 - `shared/memory.ts` `VOYAGE_CONTEXT_MODELS` and `VOYAGE_EMBEDDING_MODELS` (by `hypaModel` value), with
@@ -62,8 +62,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 
 - `src/lib/SideBars/ChatMemoryPanel.svelte` reads the chat-list entry, including for unloaded chats. Both
   `OpenChatPanel.svelte` and `ChatBindingDialog.svelte` mount it. Its preset and connection pickers keep deleted ids
-  visible until changed. `src/ts/storage/chatMemory.svelte.ts` supplies `chatMemorySettings`, `setChatMemoryEnabled`,
-  `setChatMemoryMode`, `setChatMemoryPreset`, `setChatMemoryProfile`, and `initialChatMemory`.
+  visible until changed. `src/ts/storage/chatMemory.svelte.ts` supplies `chatMemorySettings`, the `setChatMemory*`
+  writers and `initialChatMemory`.
 - `src/lib/Setting/Pages/MemorySettings.svelte`: the Legacy algorithm selector and HypaV3 and Structured Memory
   controls, including the open chat's Plugin-model warning. See [settings](settings-i18n.md#state) for preset targeting.
 - The HypaV2 chunk dialog (`src/lib/Others/AlertComp.svelte`) and the SupaMemory text areas
@@ -143,10 +143,8 @@ production calls the parts. Source validation before a summary save is described
 
 ### HypaV3 job modes
 
-`hypaV3Step` in `server/src/prompt/assemble.ts` owns dispatch. With the task service, previews select only and skip
-similarity-correction calls. Input jobs either summarize in the job for a tab-bound request or select and hand off due
-work. `confirmMemoryGap` asks the owner tab. Its `generate` answer runs an initial pass in the job. With the service
-disabled, even previews use the blocking step.
+`hypaV3Step` in `server/src/prompt/assemble.ts` owns dispatch; its comment says which jobs block, select only, or ask
+the owner tab through `confirmMemoryGap`. Select-only previews skip similarity-correction calls.
 
 A server WebLLM summary attempt throws `LOCAL_SUMMARIZATION_UNSUPPORTED`. A send needing no new summary can still select
 stored ones. A detached task skips with `localSummarization`.
@@ -180,13 +178,11 @@ separate 30 s limit on the flush wait and a 30 s request and body limit after si
 previous fence while the shared save continues. A request timeout frees the slot and leaves Start `uncertain` until feed
 reconciliation or a live retry answer. The server answers `running` for a live task. Cancelling nothing is a no-op.
 
-A task checks its kind against the stored algorithm at start and again at window and commit boundaries. A mismatch skips
-with `notHypaV3` or `notStructuredMemory`. HypaV3 drains in-flight calls and discards their results. A mode change that
-resolves to the same algorithm leaves queued work valid because the fingerprint uses resolved settings.
-
-Detached work refuses Plugin memory models. For Structured Memory it checks named patch and compaction connections too.
-An optional automatic chapter skips its own call when its connection uses a Plugin model. See the
-[writer task](structured-memory/writer.md#the-writer-task) for recording and page-update fences.
+The `createMemoryTasks` comment lists the start checks, including Plugin-model refusals, and HypaV3's algorithm recheck
+at each window and commit (`notHypaV3`). `requireStructured` does the same for Structured Memory
+(`notStructuredMemory`). A mode change that resolves to the same algorithm leaves queued work valid because
+`memorySettingsFingerprint` hashes resolved settings. See the [writer task](structured-memory/writer.md#the-writer-task)
+for recording and page-update fences.
 
 ### Progress and the stop control
 
@@ -256,6 +252,10 @@ invalid answer ends the job. See [the memory toggle count](#the-memory-toggle-co
   [request interception](llm-requests.md#limitations) for which memory calls share the request layer.
 - The tab's `HypaProcesser` also serves file retrieval in `src/ts/process/files/multisend.ts` and graph memory in
   `src/ts/process/mcp/graphmem.ts`. Internal MCP uses server embeddings.
+- The embedding keys (`voyageApiKey`, `hypaCustomSettings.key`) are write-only like `supaMemoryKey`. The tab's keyed
+  Voyage and custom embedding requests use the `voyage-embeddings`, `voyage-contextual-embeddings` and
+  `custom-embeddings` [auxiliary operations](network-jobs.md#auxiliary-credentials); a custom endpoint with no key keeps
+  `globalFetch`.
 - Server embeddings also reach `additionalInformations` in `assemblePrompt`, dynamic assets in
   `server/src/prompt/scripts.ts`, Lua similarity and similarity effects. An uncached unknown asset marker can start
   embeddings even without regex scripts. `applyDynamicAssets` owns its output and display stage gates.
@@ -286,6 +286,10 @@ invalid answer ends the job. See [the memory toggle count](#the-memory-toggle-co
   previews and has no task fence. See [Structured Memory panel edits](structured-memory/read.md#panel-edits) and
   [receipts](structured-memory/read.md#receipts) for their separate edit guards.
 - HypaV3 reset captures the chat before confirmation and rechecks selection and fences before writing.
+- A chat's `firstMessageDisabled` leaves the greeting out of the history memory reads
+  ([assembly](server-generation.md#prompt-job-execution)). The HypaV3 summary writers' source readers (`readCurrent` in
+  `memoryTasks.ts`, the runner's `memoryJob.readSource`) then return no greeting; keep them in step with assembly. A
+  window holding the greeting, or starting right after it, fails validation once the flag changes.
 
 ### Deferred stored summaries
 
@@ -311,24 +315,18 @@ lookahead starts at stored coverage and does not defer summaries.
 - Embedding provider credentials stay inside the server embedding layer and its `MemoryHost` boundary; module comments
   own redaction and cache-key rules. Never expose credentials in CBS or Lua values, notices, errors, logs, or cache
   rows.
-- A custom embedding endpoint's vector space (`embeddingSpaceKey`) is `endpoint-v2`, a SHA-256 digest of the routing
-  URL's protocol, host, path and query entries in order, so endpoints that differ only in a query value such as
-  `?model=` never share vectors. Userinfo, the fragment and credential-named query entries never enter it. Vectors
-  cached under the former `endpoint-v1` keys are embedded again once.
+- A custom endpoint's vector space is `embeddingSpaceKey` in `server/src/prompt/embeddings.ts`: a digest of the routing
+  URL without credentials, so endpoints that differ only in a query value such as `?model=` never share vectors.
 
 ### Embedding flights
 
-- Concurrent cold embedding work shares upstream calls across jobs, warmers and the writer. One registry per
-  `createEmbeddings` service keys in-flight elements by cache generation, a digest of the request without its inputs
-  (URL, sent credential, model, `input_type`), logical kind (query, document, contextual group) and element (a text, or
-  a whole ordered group). A caller sends only the elements no live flight holds. Query and document flights never share,
-  even where the request body is the same.
-- Each physical batch owns its `AbortController`: a job abort rejects only that job's wait, and the batch is aborted
-  once no flight in it has a waiter. A provider timeout stays an ordinary provider failure. Each waiter gets its own
-  vector copies and its own error object (class kept, redacted with the request's credentials and the waiter's keys).
-- An env whose generation is not the cache's current one neither joins nor publishes flights. Cache writes stay with
-  each waiter under its own generation; the registry keeps no completed result. Local models share below each job's env
-  wrappers, so a job's own `runEmbedding` wrapper (local-model refusals, timing) still sees its call.
+- Concurrent cold embedding work shares upstream calls across jobs, warmers and the writer through one registry per
+  `createEmbeddings` service (`shareEmbeddingElements`). The `server/src/prompt/embeddings.ts` header owns flight
+  identity, per-batch abort, timeouts, the stale-generation bypass and per-waiter cache writes. Query and document
+  flights never share, even where the request body is the same.
+- Each waiter gets its own vector copies and its own error copy (`copyEmbeddingError`: class kept, redacted with the
+  request's credentials and the waiter's keys). Local models share below each job's env wrappers, so a job's own
+  `runEmbedding` wrapper (local-model refusals, timing) still sees its call.
 
 ### The memory toggle count
 
@@ -345,9 +343,10 @@ lookahead starts at stored coverage and does not defer summaries.
 - Add or change a top-level algorithm: the selector in `MemorySettings.svelte`, the fields in `shared/sections.ts` and
   their defaults in the server normalizer, and the branch plus persistence in the server's `assemblePrompt`. Verify the
   `chatMemoryEnabled` gate, `chatMemoryAlgorithm`, and the `legacyMemoryAlgorithm` priority order.
-- Add an embedding model: `hypamemory.ts` (`HypaModel`, `localModels`, `getEmbeds`), the server's `embeddings.ts`,
-  `transformers.ts` `EmbeddingModel`, and the UI options. A Voyage model is one entry in `VOYAGE_EMBEDDING_MODELS` or
-  `VOYAGE_CONTEXT_MODELS` plus its `HypaModel` value; the settings list both tables.
+- Add an embedding model: `HypaModel` in `shared/memory.ts`, `hypamemory.ts` (`localModels`, `getEmbeds`), the server's
+  `embeddings.ts` (`localModels`), `EmbeddingModel` in `src/ts/process/transformers.ts`, and the UI options. A Voyage
+  model is one entry in `VOYAGE_EMBEDDING_MODELS` or `VOYAGE_CONTEXT_MODELS` plus its `HypaModel` value; the settings
+  list both tables.
 - Add a contextual provider in `contextualEmbedding.ts` and the server's `embeddings.ts`, including the server's grouped
   paths in `HypaProcessorV2` and `HypaProcesserEx.addSummaryChunksContextual`.
 - For embedding-model and contextual-provider changes, also follow the server/tab contract in
@@ -428,11 +427,6 @@ lookahead starts at stored coverage and does not defer summaries.
   Memory, "Modes of the V3 step" and D10, [archive](../archived-plan/README.md).
 - The catalogued Transformers.js generation models use Node's `fp32` weights and do not load in the browser because they
   publish no `model_quantized.onnx`. Decision: `server/src/prompt/transformersWorker.ts` header.
-- `voyageApiKey` and `hypaCustomSettings.key` are in the client-readable `secrets` section: the tab holds them, and the
-  job's settings projection holds them. Only `supaMemoryKey` is write-only. The tab's keyed Voyage and custom embedding
-  requests go through the `voyage-embeddings`, `voyage-contextual-embeddings`, and `custom-embeddings`
-  [auxiliary operations](network-jobs.md#auxiliary-credentials), which add the key on the server; a custom server with
-  no key keeps `globalFetch`. Decision: `shared/sections.ts` `secrets`.
 - The server and the tab do not share vectors or model files, and their local models can differ in weights revision and
   kernels: a ranking near a tie can differ between the two paths. Decision: `server/src/prompt/embeddings.ts` header.
 - The Transformers.js child process has no memory limit of its own; queue caps do not bound running model allocations.

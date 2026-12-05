@@ -2,8 +2,8 @@
 
 ## Scope
 
-- Owns the boot load and boot cache, the save adapter, conflicts and merges, credential writes, and the resource
-  transport.
+- Owns the boot load and boot cache, the save adapter, conflicts and merges, credential writes, the tab side of the
+  atomic plugin uninstall, and the resource transport.
 - Not here: [the live-update client, feed locks, and the restore halt](live-updates.md),
   [the chat module](chat-store.md), [the journal and recovery](draft-recovery.md), [records and shapes](persistence.md),
   [the server](server-resources.md).
@@ -14,10 +14,11 @@
 - `src/ts/storage/resourceSync.svelte.ts`: save and refresh adapter; `startResourceSync`, `runCycle`, `cycle`,
   `runRefresh`, `collectOperations`, `planBatches`, `recoverFromConflict`, `mergeConcurrentChange`, `inDoubt`, `saving`,
   `heldRecordRevision`, `flushResources`, `watchRecoverySave`, `captureCharacterTrash`, `trashCharacter`,
-  `takeBootEventFeedSeed`, `stopResourceSync`.
+  `uninstallPluginWithStorage`, `takeBootEventFeedSeed`, `stopResourceSync`.
 - `src/ts/storage/resourceClient.ts`: resource and backup transport; `readBoot`, `readKinds`, `readRefs`,
-  `setResourceEpoch`, `applyBatchText`, `sendSecretRequest`, `changeCharacterTrash`, `requestAllowanceMs`,
-  `ResourceRequestError`, `ResourceRequestDeadlineError`, `prepareUnloadAuth`, `sendBatchOnUnload`.
+  `setResourceEpoch`, `getResourceEpoch`, `epochMismatch`, `applyBatchText`, `sendSecretRequest`,
+  `changeCharacterTrash`, `uninstallPluginAtomic`, `requestAllowanceMs`, `ResourceRequestError`,
+  `ResourceRequestDeadlineError`, `prepareUnloadAuth`, `sendBatchOnUnload`.
 - `src/ts/storage/bootCache.ts`: boot cache and answer validation; `loadBootSnapshot`, `prepareBootRequest`,
   `expandBootAnswer`, `BootCacheStore`, `indexedDbBootCacheStore`, `scheduleBootCacheCommit`, `clearBootCache`.
 - `src/ts/storage/recordMerge.ts`: pure record merge policy; `mergeSectionFields`, `mergeCharacterFields`,
@@ -85,14 +86,11 @@ the reverse, to avoid a circular import.
 
 - See `deadlineRead` for the adapter's bound across `readRefs` continuations and the adoption fence on owner
   replacement. `watchForRestore` has its own 5 s bound. `authFetch` checks for abort before dispatch.
-- Other readers set their own bound with `readWithDeadline`, for example 30 s for an order-repair chunk
-  (`characterOrder.ts`) and the callback barrier's chat read (`jobChannel.ts`), 60 s for an export chunk
-  (`chatEdits.ts`), 120 s per boot read. Chat loads have [their own](chat-store.md#limitations) bound.
-- The [browser-local import](persistence.md#browser-local-import) gives plugin storage and settings verification reads
-  30 s each. Where a save is required, `waitForResourceFlush` bounds the caller's wait before verification. A timeout
-  leaves the browser copy for the next boot.
-- A live plugin-permission refresh (`refreshPluginPermissions`) gives its read 30 s after sign-in inside its queue unit;
-  an expired refresh installs nothing, and the later grant and revoke units run.
+- Reads outside the adapter pick their own bound with `readWithDeadline` in `readDeadline.ts`, for example 120 s per
+  boot read, the [browser-local import](persistence.md#browser-local-import)'s verification reads and the
+  [plugin-permission refresh](plugin-sandbox.md#permission-list). Chat loads have [their own](chat-store.md#limitations)
+  bound. Some callers that need a save first, such as the browser-local import, bound their wait with
+  `waitForResourceFlush` while the shared save continues.
 
 ### Serialization
 
@@ -190,10 +188,11 @@ the reverse, to avoid a circular import.
 
 - `mergeConcurrentChange` uses `recordMerge.ts`'s three-way field/tuple/item policy. `adoptMergedBase` notifies
   `onRemoteRecordApplied` when the merge adopts a remote value. See its contract for the rebase and echo rule.
-- Modules and the `moduleFolders` and `personaFolders` collections use item ids. A fresh addition merges with
-  independent remote changes. Each folder is one conflict unit, including its name and all membership. Concurrent moves
-  of one item into separate folders can retain both memberships. `folderOfItem` in `shared/itemFolders.ts` resolves this
-  by folder order. Differing edits to the same folder take [whole-record acceptance](#conflicts).
+- Modules and the folder collections (`moduleFolders`, `personaFolders`, `presetFolders`, `modelPresetFolders`,
+  `pluginFolders`) use item ids. A fresh addition merges with independent remote changes. Each folder is one conflict
+  unit, including its name and all membership. Concurrent moves of one item into separate folders can retain both
+  memberships. `folderOfItem` in `shared/itemFolders.ts` resolves this by folder order. Differing edits to the same
+  folder take [whole-record acceptance](#conflicts).
 - See `mergePluginStorage` and `mergePluginNamespace` for reserved dictionary and whole-key merge rules.
   `onPluginStorageDiscarded` hears replaced keys after acceptance settles the record.
 - `statics` counts are best effort: server counts plus local increments (`benignChanges`). Write-only sibling rules live
@@ -264,6 +263,22 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
   `recoverConflictedWork` reads it back with the reload notice. A created character that carries a valid `trashTime`,
   such as an import, is read back after its batch for the server-stamped fields.
 
+### Plugin uninstall
+
+- `uninstallPluginWithStorage`, called from `PluginSettings.svelte` ([plugin uninstall](plugin-sandbox.md#uninstall)),
+  removes one plugin and optionally its owned storage. It flushes, waits out the save cycle, then sends one
+  `POST /api/plugins/uninstall` through `uninstallPluginAtomic` on the held `plugins` revision. The
+  [route](self-host-server.md#routes) and [store](server-resources.md#plugin-uninstall-store-side) change both records
+  in one transaction.
+- Before the request and again in `beforeDispatch`, it refuses while `plugins` or `pluginStorage` is unsaved, sending,
+  in doubt, quarantined or behind a newer feed notice or deferred hydration, and when the name no longer matches exactly
+  one entry (`expectedRow`). With no held `plugins` record it returns `false` unsent; the caller then removes the entry
+  through an ordinary save.
+- While the request runs, `pluginUninstallWrite` holds `runCycle`, `flushResources`, pagehide chat sends, and feed or
+  job adoption of both records; edits stay queued. The answer becomes the saved base without an echo write; a local edit
+  made meanwhile merges through `mergeConcurrentChange` or becomes a conflict draft. Held hydrations then replay.
+- A 409 or failed request reaches the caller; nothing is adopted or read back.
+
 ### Credential writes
 
 - After resource batches, `sendSecretOps` sends the captured `llmSecrets.svelte.ts` queue through `resourceClient.ts`'s
@@ -309,6 +324,8 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
   `isGatewayFailureStatus` names the proxy statuses that leave a request uncertain. See
   [restore flows](backup-sync-hub.md#flows) for how `restoreErrorText` reports them.
 - Requests wait for the shared sign-in check; its deadlines are in [persistence access](persistence.md#access).
+- The data health client also reports an epoch mismatch through `epochMismatch`
+  ([settings records](persistence.md#settings-records)).
 - See the `readRefs` contract for completeness, result order and the shared epoch across continuation rounds. A
   character's record and its collection entries share one round. See
   [the server read budget](server-resources.md#read-budget).
@@ -334,11 +351,13 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
   (`serverAuth.ts`) → `/api/resources`.
 - `bootstrap.ts` registers `watchRemoteRecords` on `onRemoteRecordApplied`; it invalidates inlay caches, queues
   [character order repair](persistence.md#character-order-repair) and reapplies remote UI settings.
-- File export and Storage's Take snapshot action call `flushResources` before asking the server for a backup. Snapshot
-  restore replaces the live epoch. See [backup and sync](backup-sync-hub.md) and
+- File export, Storage's Take snapshot action and the data health repair (`StorageHealth.svelte`) call `flushResources`
+  before their server request. Snapshot restore replaces the live epoch. See [backup and sync](backup-sync-hub.md) and
   [restore halt](live-updates.md#restore-halt).
 - `setRemoteResourceOwner` routes inlays and plugin permissions out of the mirror. See `refreshPluginPermissions` for
   its revision guard and `getMeta` in `src/ts/process/files/inlays.ts` for cache invalidation and read retry.
+- `setResourceEpoch` starts and `epochMismatch` stops the persistence of the tab's transform results; see
+  [transform caches](cbs-rendering/transforms.md#caches).
 
 ## Invariants
 
@@ -346,6 +365,9 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
   Advance the saved baseline with the adoption so key-order differences do not cause an echo write.
 - Every mutation carries the loaded epoch; after a restore every write is refused until the page reloads.
 - `pluginStorage` serializes straight from the proxy: `$state.snapshot` drops an own `__proto__` key.
+- A remote `plugins` list applied through `applyToMirror` or `acceptRemote` calls `notePluginArgumentListChange`, so
+  `transformClient.ts` drops a transform batch started under the old arguments
+  ([plugin invariants](plugin-sandbox.md#invariants)).
 
 ## Recipes
 
@@ -361,6 +383,10 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
   `resourceSyncChats.retries.test.ts` cover conflict isolation and lost-answer replay. `resourceSyncHydration.test.ts`
   covers record and chat patch adoption and readback. `resourceSyncHydration.generation.test.ts` covers streamed
   replies, locks and generating refusals. `resourceSync.test.ts` covers [character trash](#character-trash).
+  `resourceSyncAuxiliarySecrets.test.ts` covers the `secrets` credential queue and its conflicts.
+- `src/lib/Setting/Pages/PluginSettings.uninstall.test.ts` drives the real adapter over `storeBackedServer.ts` with a
+  stubbed `/api/plugins/uninstall` answer: a 409 keeps the local list, a retry adopts the server's. Not tested: the
+  `pluginUninstallWrite` hold of feed and job adoption and the merge of an edit made during the request.
 - Boot-cache suites: see [app-shell](app-shell.md#tests).
 - Transport and pure merge:
   `pnpm --silent test:agent src/ts/storage/tests/resourceClient.test.ts src/ts/storage/tests/recordMerge.test.ts`.

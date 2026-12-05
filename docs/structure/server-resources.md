@@ -20,16 +20,18 @@ headers and method comments.
 ### Store and chats
 
 - `server/src/data/resourceStore.ts` `createResourceStore` (`ResourceStore`: `applyChanges`, `readRefs`,
-  `readRefsWithinBudget`, `listRevisions`, `replaceAll`, `onChatInvalidated`; `walkSnapshotFile`, `readSnapshotFile`,
-  `writeValidatedStore`, `normalizationStamp`): the SQLite store, its open, and its install.
+  `readRefsWithinBudget`, `listRevisions`, `replaceAll`, `onChatInvalidated`, `deletePluginAndOwnedStorage`,
+  `dataHealth`; `walkSnapshotFile`, `readSnapshotFile`, `writeValidatedStore`, `normalizationStamp`): the SQLite store,
+  its open, and its install.
 - `server/src/data/chatStore.ts` (`openChatSchema`, `createChatTables`, `chatSummary`, `applyGroup`, `copyStagedChats`)
   and `server/src/data/chats.ts` (`normalizeChatMeta`, `normalizeMessage`): the chat tables, their summaries and memos,
   and chat validation.
 - `server/src/data/kinds.ts` declares normalization, projection and patch behavior in `DEFAULT_RESOURCE_KINDS`
-  (`ResourceKind`), with per-kind normalizers in `server/src/data/normalize/`. For input-hook and folder lists, follow
-  `server/src/data/normalize/collections.ts` to `shared/inputHooks.ts` and `shared/itemFolders.ts`. For plugin storage's
-  nested dictionaries and the plugin list's name-keyed patches, follow `PLUGIN_STORAGE_DICTIONARIES` in
-  `shared/pluginStorage.ts` and the kind declarations.
+  (`ResourceKind`), with per-kind normalizers in `server/src/data/normalize/`. For input-hook lists and the folder kinds
+  (module, persona, prompt preset, model preset and plugin folders), follow `server/src/data/normalize/collections.ts`
+  to `shared/inputHooks.ts` and `shared/itemFolders.ts` `normalizeItemFolders`. For plugin storage's nested dictionaries
+  and the plugin list's name-keyed patches, follow `PLUGIN_STORAGE_DICTIONARIES` in `shared/pluginStorage.ts` and the
+  kind declarations.
 - `server/src/data/checkpointStore.ts` (`createCheckpointTables`, `walkCheckpointSnapshot`) and
   `server/src/data/checkpointService.ts` (`createCheckpointService`: `save`, `load`, `autoSave`): checkpoints.
   `server/src/data/contentPages.ts` (`cutRowPages`) shares the page boundaries with [chat history](chat-history.md).
@@ -51,10 +53,11 @@ Proxies must preserve encoded ids ([Gotchas](self-host-server.md#gotchas)). Shap
 - Reads: `GET /api/resources?kinds=` (whole kinds, one committed state), `POST /api/resources/read` (named records,
   chats, chat windows, summaries, rows, and collections; the [read budget](#read-budget)), `POST /api/resources/boot`
   (skips what the tab holds; carries the feed `cursor`), `GET /api/resources/revisions` (revision refs),
-  `GET /api/resources/:kind`, and `GET /api/resources/:kind/:id`, all compressed per `Accept-Encoding`
-  (`compressedJson`).
+  `GET /api/resources/:kind`, and `GET /api/resources/:kind/:id`.
 - Writes, + epoch: `POST /api/resources/batch` (resource ops, chat groups, chat orders; a conflict applies nothing),
   `PUT` and `DELETE /api/resources/:kind/:id` (`baseRevision`; 409 with the current revision).
+- The successful answers of the reads, batch and `PUT` go through `compressedJson`, which compresses an answer of at
+  least `COMPRESS_MIN_BYTES` per `Accept-Encoding`; error answers are plain JSON.
 - Write patches: `preparePatch` and `writePatch` apply nested and `itemKey` forms (`shared/recordPatch.ts`) and older
   clients' top-level and id-keyed ones. The feed's `entryPatch`, which older tabs ignore, carries changed entries and
   name-keyed item diffs ([client side](live-updates.md#live-updates)).
@@ -64,13 +67,15 @@ Proxies must preserve encoded ids ([Gotchas](self-host-server.md#gotchas)). Shap
   process still retains it (`retainPayload`, [process memory](#process-memory)).
 - Reads and writes of an `inlays` record (`/read`, `GET /:kind/:id`, `PUT`, batch) claim the inlay id and renew its
   asset lease (`claimInlay`, `server/src/http/assetLeases.ts`), so the [asset sweep](self-host-server.md#asset-mark)
-  keeps an unsent composer inlay.
+  keeps an unsent composer inlay. The `inlays` kind refuses a `created` (`InlayResource`) that is not a finite timestamp
+  within the `Date` range; legacy records without it stay valid.
 
 ### Credential routes
 
 `server/src/routes/llmSecrets.ts` `registerLlmSecretRoutes`: JWT + epoch, authenticated limiter, one family per
 `WRITE_ONLY_KINDS` entry. `PUT /api/llm-secrets/<path>` (or `/api/secrets/<path>`) sets and `DELETE` clears one
-credential; both answer the masked record.
+credential; both answer the masked record. The credential leaves and their resolvers belong to
+[LLM requests](llm-requests.md#credentials).
 
 ### Message search route
 
@@ -126,11 +131,16 @@ fields at the requested revision or `moved` with the current revision, which is 
 
 ### Chat summaries
 
-- `chatStore.ts` `chatSummary` defines the listing, collection and binding read paths. Keep the feed's `summaryWithTime`
-  compatible with those reads.
+- `chatStore.ts` `chatSummary` defines the listing, collection and binding read paths. Feed summaries go through the
+  same `summaryWithHead` with the write's projection, so keep the two compatible.
 - List reads include per-chat translation and memory settings projected by `chatTranslationSummary` and
-  `chatMemorySummary`. `lastMessageAt` comes from the final row by position when it has a finite numeric time. See
-  `lastMessageAt` and `lastMessageTimes` in `createChatTables` for memoization and transaction rules.
+  `chatMemorySummary`. `lastMessageAt` and `lastMessagePreview` come from the final row by position: its finite numeric
+  `time`, and its text through `formatChatMessagePreview` (`shared/chats.ts`). `lastMessageHead` reads both from one row
+  and memoizes them together in `lastMessageHeads`; see `createChatTables` for the transaction rules.
+- An applied by-id group publishes a feed summary when a message op changes the last row's time or preview, even without
+  a metadata change. Whole-chat writes, no-op groups and deletions carry none (`chatStore.ts` `ChatFeedPayloads`). The
+  [recent chats list](ui-theming.md#character-catalog-and-recent-chats) and the tab's
+  [summaries](chat-store.md#last-chatted) read both fields.
 
 ### Chat activity
 
@@ -198,6 +208,18 @@ timer and disposal drains the purge before store close. Each run scans `expiredT
 [`chatTrashDays`](settings-i18n.md#pages). `changeChatTrash("delete")` rechecks epoch, revision, mark, cutoff, and
 `chatHeld` in the delete transaction. Eligible skips retry next run.
 
+### Plugin uninstall store side
+
+- `resourceStore.ts` `deletePluginAndOwnedStorage` serves the [uninstall route](self-host-server.md#routes) in one store
+  transaction. A `baseRevision` that differs from the `plugins` record's revision (null when absent) is a conflict. It
+  removes every entry with the name, adds the name to `pendingPluginStorageDeletion` unless `deleteOwnedStorage` is
+  false, and runs `reconcilePluginStorageInTransaction`.
+- The answer (`PluginUninstallResult` in `shared/pluginUninstall.ts`) carries the epoch, the committed `plugins` and
+  `pluginStorage` records or `null` for an absent one, and the removed plugin and owned-namespace counts.
+- `reconcilePluginStorageInTransaction` prunes the `_ownedPluginStorage` namespaces of pending names that are no longer
+  installed and deletes those rows; an installed name waits. `commitTransaction` runs it in every write while the table
+  is not empty, and store open and storage maintenance (`reconcilePendingPluginStorageDeletions`) run it as well.
+
 ### Character trash store side
 
 - `POST /api/character-trash/{trash,restore,delete}` (`registerCharacterTrashRoutes`) takes exactly
@@ -253,11 +275,15 @@ The store lives under `save/` ([Disk layout](self-host-server.md#disk-layout)). 
   attempt-owned variables, within `MAX_REROLL_ROLLBACK_BYTES` and `MAX_REROLL_ROLLBACK_TOTAL_BYTES`. No job survives a
   restart, so `openChatSchema` restores and deletes each unfinished attempt in its open transaction, before the summary
   rebuild. A restore starts the table empty.
+- `pendingPluginStorageDeletion` lists plugin names whose owned `pluginStorage` namespaces wait for removal
+  ([plugin uninstall](#plugin-uninstall-store-side)). A whole-store replacement empties it.
 
 ### Summary projection
 
 - `chatSummaries` is derived from `chats.meta`. See `chatStore.ts` `CHAT_SUMMARY_TABLE_SQL` and `summaryText` for its
-  layout, freshness and snapshot rules. `summaryWithTime` adds the separate time and trash projections.
+  layout, freshness and snapshot rules. The stored text holds no last-message time, preview or trash mark;
+  `summaryWithHead` adds the time and preview from `lastMessageHead` and the mark from the column at read and publish
+  time.
 - Reads add `ChatSummary.trashedAt` from the column when marked. `ChatRecord.trashedAt` carries the nullable mark.
 - `advanceSummary` moves the projection's revision only when it matches the chat's previous revision, so a chat write
   cannot make stale projection text fresh. See [Invariants](#invariants) for metadata writers.
@@ -348,6 +374,8 @@ receipts, the vector cache and the [token count cache](tokenizers.md#state) keep
   archives pick it up. Add the kind name to `RESOURCE_KIND` and set its `BOOT_CACHE_ELIGIBILITY` in
   `shared/resources.ts`. For a settings collection, follow [field ownership](persistence.md) for section membership and
   its client view.
+- A kind that `jobScopeKinds` loads also needs a `DISPLAY_KIND_CLASSIFICATION` entry
+  ([server generation](server-generation.md#recipes)).
 
 ## Tests
 
@@ -358,6 +386,8 @@ receipts, the vector cache and the [token count cache](tokenizers.md#state) keep
   `pnpm --silent test:agent server/src/tests/{resourceStore,normalizationPass,chats,chatStore*,chatSummaries,chatCheckpoint*,sqliteSynchronous,rerollRecovery}.test.ts`.
 - Routes:
   `pnpm --silent test:agent server/src/tests/resources server/src/tests/{resourceCompression,resourcePatchParts,messageSearch,chatWindowEfficiency}.test.ts`.
+- Kinds and normalizers:
+  `pnpm --silent test:agent server/src/tests/{kinds,resourceKinds,normalizeCharacters,normalizeCollections,normalizeModules,normalizeSections}.test.ts`.
 - Chat and character trash routes and timed purges with injected clock and intervals:
   `pnpm --silent test:agent server/src/tests/{chatTrash,chatTrashPurge,characterTrash,characterTrashPurge}.test.ts`.
 - Browser coverage for lazy chat reads and two-client resource sync lives in `e2e/lazyChats.spec.ts` and
@@ -401,11 +431,14 @@ receipts, the vector cache and the [token count cache](tokenizers.md#state) keep
 - `server/src/data/chatStore.ts` `chatFeedChange` captures changed metadata field names at write time for its row
   manifest; `readRows` has only current metadata and cannot reconstruct that diff from stored history, so preserve those
   names when changing the feed format.
+- `store.dataHealth` repairs write SQL on the store's connection inside `store.transaction`, not through `chatStore.ts`.
+  Its `deletedChat` hook records the feed ref and invalidation and clears the chat memos. Its orphan-chat removal skips
+  `beforeChatLoss` ([chat history](chat-history.md#before-a-loss), [data health](self-host-server.md#data-health)).
 - The HTTP body cap bounds input before `resourceStore.ts` `serialize`. In-process callers can spend more work before
   depth validation refuses their data.
-- `resourceStore.ts` `normalizationStamp` and `createResourceStore` document the scan-skipping contract. The
-  running-server identity comes from `resolveNormalizationIdentity` ([build info](build-test-platforms.md)). Injected
-  kinds disable the skip in `app.ts`. Every open still runs `openChatSchema`.
+- The running-server identity in the [normalization stamp](#store-open-and-normalization) comes from
+  `resolveNormalizationIdentity` ([build info](build-test-platforms.md)). Injected kinds disable the scan skip in
+  `app.ts`. Every open still runs `openChatSchema`.
 - Normalizers depend only on code and the registry, not configuration or the environment; bump `NORMALIZATION_VERSION`
   for an output change git cannot see (every commit changes the stamp).
 - A server from before the stamp ignores it, so running one and then returning to the very commit that wrote the stamp

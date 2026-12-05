@@ -83,6 +83,11 @@ for Still going. A chat without a valid id can send the state alone. The tab's `
 rollback. See [the edit route](records.md#the-edit-route) for the returned revision, no-op rule, reminder values, and
 server fences.
 
+The tab follows the panel's [whole-transcript gate](read.md#the-memory-panel) (`transcriptComplete`), because a windowed
+chat's held messages are not the transcript. Until it holds, the tab lists no quiet threads and withholds focus targets,
+review, add, state edits and the reminder buttons Still going, On and Never. Rename does not wait, since a title carries
+no anchor.
+
 Rename on an expanded thread sends `title` alone through the same `edit`. Its input is an editor draft keyed by thread
 id (`renameDraft`); a refusal keeps it open with the text. A title-only edit neither answers a proposal nor calls
 `noteMemoryThreadEdit`, since renaming does not answer a reminder.

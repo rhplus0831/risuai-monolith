@@ -40,9 +40,8 @@ refusals. Epoch check and store reads share one synchronous step. The opaque `re
 - A scene read with `sceneBudget=1` adds the saved scene and total required-page charges against `requiredCap`.
   `savedSceneBudget` passes request cancellation to the tokenizer.
   [Pages in the panel](read.md#pages-timeline-and-threads)
-- `/coverage` normalizes citations and reads no chat. The tab reconciles those facts against the transcript it holds.
-  See `registerStructuredMemoryRoutes` and `firstSourceIndex` for the fields and ordering.
-  [The memory panel](read.md#the-memory-panel)
+- `/coverage` reads no chat: the tab reconciles its normalized citations against the transcript it holds. The route
+  header and `firstSourceIndex` own the fields and ordering. [The memory panel](read.md#the-memory-panel)
 - `/story` sends stored display fields, including for retracted events, to join by id with coverage. `parseStoryRound`
   preserves a valid date or ordinal independently of missing time text and validates grades through `storedGrade`.
   [Timeline](read.md#pages-timeline-and-threads)
@@ -50,10 +49,9 @@ refusals. Epoch check and store reads share one synchronous step. The opaque `re
   `windowOptions`) and then page events by `seq` through `readKindPage`; a windowed coverage round adds the unrecorded
   writer runs only at cursor 0. `/story?ids=` (up to 200) and `/threads?ids=` (up to 20) read by id (`requestedIds`).
   `/runs?view=summary` drops the detail fields (`summarizeLogRun`), and `GET .../runs/:runId` reads one run whole.
-- `/chapters` returns displayable rows at the current memory revision. Its whole-list byte cap is checked before body
-  reads and charges even malformed rows, which both server and tab omit from the display. See
-  `registerStructuredMemoryRoutes` for chapter read, cost and remove contracts, and [Chapter writes](#chapter-writes)
-  for what can change without a revision.
+- `/chapters` returns displayable rows at the current memory revision. Its byte cap, in the route header with the cost
+  and remove contracts, charges even malformed rows, which server and tab omit from display.
+  [Chapter writes](#chapter-writes) say what changes without a revision.
 - `/find` takes one text query or one page id. See `registerStructuredMemoryRoutes`, `findPageHits` and `findEventHits`
   for matches, `pageMention` and the round cap. The tab's `findStructuredMemory` restarts on revision change. Text
   search stops at its hit cap, while page lookup reads all rounds to keep the newest events by current transcript
@@ -69,17 +67,14 @@ refusals. Epoch check and store reads share one synchronous step. The opaque `re
 - `GET /runs` feeds the Log: all kinds newest first, with a chat-wide `summary` at cursor 0. `total` counts stored runs,
   while the summary includes evicted receipts. `summarizeRuns` checks `MEMORY_HEALTH_ROUND_BYTES` before aggregating.
   Above the cap the summary is `"unavailable"` and pages still work. `prepareRunSummary` defines the SQLite totals and
-  groups. Malformed metrics count zero. Coverage and `recordedLanguage` select writer runs.
-- Both `/runs` views and run detail return `logGeneration`, the chat's eviction count. Later reads can supply it as a
-  non-negative safe integer. Invalid values return 400. A stale value returns 409 `changed`, so the Log refreshes from
-  cursor 0 and export restarts.
-- `readStructuredMemoryHealth` calls `POST /health` for [the badge](read.md#the-health-badge), charging live pages,
-  events and runs, reading no messages. `StructuredMemoryHealthFacts.lastRunFailed` is `writerFailing` over the runs'
-  results, the rule a send's `writerState` reports `failed` by. An answer can be a prefix the tab resumes. A chat over
-  the round budget answers `unavailable`, in contents too. The route header defines the caps.
-- `readHealth` omits `StructuredMemoryHealthFacts.pendingPatches` at zero. It counts live stored active events with a
-  pending object before eligibility checks. The tab's `isHealthFacts` accepts an absent count or a nonnegative integer.
-  `NO_HEALTH` defaults it to zero.
+  groups.
+- Both `/runs` views and run detail return `logGeneration`, the chat's eviction count, and refuse a stale supplied value
+  with 409 `changed` (route header), so the Log refreshes from cursor 0 and export restarts.
+- `readStructuredMemoryHealth` calls `POST /health` for [the badge](read.md#the-health-badge). The route header owns the
+  charge, the prefix the tab resumes, and `"unavailable"`, which contents also answers over the round budget.
+  `StructuredMemoryHealthFacts` owns the fields: `lastRunFailed` is `writerFailing`, the rule a send's `writerState`
+  reports `failed` by, and the store omits a zero `pendingPatches`. The tab's `isHealthFacts` accepts it absent or a
+  nonnegative integer, and the panel reads an absent count as 0, the value `NO_HEALTH` holds.
 - Timeline's edits, removals and reads, chapter reads and checks, and record-now estimates use
   `CHAT_MEMORY_WRITE_DEADLINE_MS`; panel callers opt into it for coverage rounds. Chapter generation and remakes use a
   [server job](writer.md#the-chapter-call). `readAnswer` starts the deadline after sign-in, covers the response body and
@@ -95,21 +90,17 @@ Every structured-memory mutation checks the restore maintenance gate after body 
 the mutation, and refuses with the resource routes' 503 and `Retry-After` while maintenance is active.
 
 1. The route checks ids, body and edit shape, then the epoch, then the fence. From the epoch check through
-   `store.memory.write` there is no await. `fenced` in `server/src/app.ts` also refuses writes to a trashed chat. Its
-   comment explains the task, job and rebuild checks. A send's gap run has no task. In-job
-   [record now](writer.md#record-now) publishes `openJobStatus` when the service exists. The job fence keeps
-   [a writer's retry](writer.md#a-writer-run) of an old answer, and the rebuild fence its swap, from overwriting the
-   edit.
+   `store.memory.write` there is no await. `fenced` in `server/src/app.ts` refuses while the chat's task, a job or a
+   rebuild holds the chat, or the chat is trashed. Its comment says why, [a writer's retry](writer.md#a-writer-run) of
+   an old answer and a rebuild's swap among them. In-job [record now](writer.md#record-now) publishes `openJobStatus`
+   when the service exists.
 2. The route reads the stored record, applies the pure edit and calls `store.memory.write` at the client's revision. A
    no-op still sends an empty change set through the revision check, so a stale edit is refused too.
 3. `StructuredMemoryEditAnswer` gives the current record and the revision the next edit must name.
 
-A `thread` edit goes through `applyThreadEdit` for its title, state, and reminder rules. A title follows the `threadAdd`
-limits; a rename or reopen that leaves the thread unresolved refuses 400 when another unresolved thread has the same
-title key, while a state- or reminder-only edit applies beside a duplicate already stored. The route reads contents'
-threads only for an edit that carries `title` or `state`. Both `parseMemoryEdit` and `isThreadReminder` validate `from`
-as a resource id and accept it even when the message is absent.
-[Threads tab and edits](threads.md#threads-tab-and-edits)
+A `thread` edit goes through `applyThreadEdit`, whose comment and the route header own the title, duplicate-title, state
+and reminder rules. `parseMemoryEdit` (`edits.ts`) and `isThreadReminder` (`restore.ts`) accept a `from` that is a
+resource id even when the message is absent. [Threads tab and edits](threads.md#threads-tab-and-edits)
 
 A `threadAdd` names no stored record. The route reads contents, refuses while `chatAdoptionHold` waits, and writes what
 `addedThread` makes at the client's revision.
@@ -160,7 +151,8 @@ route header owns the refusals, the count, and the adoption decline of a chat th
 Promotion reuses a live page of the same type that shares a title or alias. Otherwise it creates a page with user naming
 and keeps the proposal's reason as its first section when `useReason` is omitted or true. The section can cite the
 latest event if it still exists. The same write removes the proposal. Dismiss, restore, remove, and `clearDismissed`
-only change the held list.
+only change the held list. Every action follows the edit route's epoch, fence and maintenance checks and refuses 400
+while `chatAdoptionHold` waits.
 
 ### The clear route
 
@@ -218,17 +210,15 @@ write when rows change and leaves the memory revision unchanged. See `createChap
 
 ## State
 
-- A chat's records are events, pages, threads and runs. An event can cite transcript messages, the eligible solo
+- A chat's records are events, pages, threads and runs. An event can cite transcript messages, the chat's eligible
   greeting, or both. A recorded window has a receipt on its run. [Writer commits](writer.md#the-writer-task) also copy
   the receipt to eligible assistant messages.
 - `MemoryEventDraft` is what the writer returns; `MemoryEvent` adds what code owns (id, sources, status, grade, repeat
   count). `MemoryRun.analysis` keeps the bounded draft before evidence checks and deduplication, so the log shows what
   the model said even when `eventId` names something else. `MemoryRun.receipt` holds what the run listed; a message's
   `generationInfo.memory` is its copy, or what the send said ([Receipts](read.md#receipts)).
-- An event's `storyTime` is the writer's free `text`, an optional `ordinal`, and an optional `date` (`MemoryStoryDate`,
-  `{ year?, month, day }`), asked for only when the recorded messages state it. Admission validates its calendar values;
-  existing records can omit it. `parseStoryDate`, `formatStoryDate` and `isStoryDate` in `shared/structuredMemory.ts`
-  define the shared contract.
+- `MemoryEvent.storyTime` and `MemoryStoryDate` define the story time. Admission validates a `date`'s calendar values;
+  existing records can omit it. `parseStoryDate`, `formatStoryDate` and `isStoryDate` define the shared contract.
 - The writer computes event and knowledge grades as the sum of their axes, omitting `grade` without axes. A page can
   hold a person's grade without axes. `applyPageEdit` sets `gradeByUser` with that choice and clears it with the grade.
 - A send's report is no record, but its codes are persisted: a character item's `slots` keep slot keys and
@@ -248,14 +238,14 @@ write when rows change and leaves the memory revision unchanged. See `createChap
 
 - [Page updates](page-updates.md#state) owns patch ops, delta bounds, `pendingPatch`, `patchDeferred` and flush results.
 - The Log can fall back to legacy `MemoryRun.stageModels` when stage usage is missing.
-- `MemoryRun` and `MemoryRunUsage` define the optional run fields, among them `kind` (`MEMORY_RUN_KINDS`), `trigger`,
-  `usage.stages` and the auxiliary `subject`. `isWriterRun` accepts an absent kind or `record` for replay, prompt
-  pruning, pause and health, coverage, recorded language, and rebuild progress. Listings attach a kind only for known
-  auxiliary rows. A `compact` run's subject names the page id and title, the heading and both lengths.
-- `store.memory.appendRun` appends a settled auxiliary run under the current epoch, refusing writer or pending runs,
-  retained prompts, duplicate ids, missing chats, and rebuild-held chats. It counts a snapshot write without moving an
-  existing memory revision, chat revision, or feed. The first append creates `memory_state` at revision 1 so native
-  snapshot admission remains valid. Descending run cursors continue through older rows after an append.
+- `MemoryRun`, `MemoryRunUsage` and `MemoryRunSubject` define the optional run fields, among them `kind`
+  (`MEMORY_RUN_KINDS`), `trigger`, `usage.stages` and the auxiliary `subject`. `isWriterRun` accepts an absent kind or
+  `record` for replay, prompt pruning, pause and health, coverage, recorded language, and rebuild progress. Listings
+  attach a kind only for known auxiliary rows.
+- `store.memory.appendRun` appends a settled auxiliary run under the current epoch. Its body owns the refusals, a
+  rebuild-held chat among them. It counts a snapshot write without moving an existing memory revision, chat revision, or
+  feed. The first append creates `memory_state` at revision 1 so native snapshot admission remains valid. Descending run
+  cursors continue through older rows after an append.
 
 ### Memory tables
 
@@ -267,8 +257,8 @@ partial group is refused, and a full one is checked and restored. [A rebuild's s
 of the group: no walk reads them.
 
 - `memory_state` (`chatSeq` primary key, `revision`, `adoptionDeclined`, `heldCandidates`) stores the chat's memory
-  revision, [a person's decline](lifecycle.md#the-adoption-choice), and a bounded JSON list of held candidates. An
-  existing chat with no row is at revision 0. A change to either field moves the revision.
+  revision, [a person's decline](lifecycle.md#the-adoption-choice), and a bounded JSON list of held candidates. A change
+  to either field moves the revision.
 - `openChatSchema` adds missing state columns. `MEMORY_TABLES_SQL` supplies the same defaults for newly created stores.
   The native snapshot walk accepts older layouts, defaulting a missing decline to 0 and a missing candidate list to
   `[]`. A chat checkpoint load keeps the current decline and held candidates.
@@ -285,16 +275,13 @@ of the group: no walk reads them.
   writer runs, `retryable` or `active` runs, and ids in chat metadata or a `pendingPatch.runId`.
 - Writes with runs, `appendRun`, a prompt prune and `replace` run the receipt prune. `replace`, and a clear or run
   removal that leaves the chat with no run, delete the rollup. The native snapshot walk validates and restores rollups.
-- `memory_pages` (`type`, `title`), `memory_events` (`title`, `status`, `createdRevision`), `memory_threads` (`title`,
-  `state`), `memory_runs` (`result`): each with `seq` autoincrement, `chatSeq`, `id`, and `data`, the whole record as
-  stored JSON, unique `(chatSeq, id)`. Sections stay embedded in the page's row.
-- `seq` is storage order, not message order; an update keeps it, because upserts never use `INSERT OR REPLACE`. The four
-  live record tables have a `(chatSeq, seq)` index (`MEMORY_ROUND_INDEXES_SQL`), made at open and outside the snapshot
-  layout, so a cursor round sorts nothing.
-- `createRecordSet` makes the same `<table>_chat_seq` index on the four staged tables at every open, existing stores
-  included, so staged `ORDER BY seq` reads sort nothing either. It adds partial run indexes for prompt pruning and
-  writer status. The writer indexes' names end in a hash of the auxiliary kinds their predicate excludes, and opening
-  drops other `_writer_` indexes, so a new kind rebuilds them once.
+- `MEMORY_TABLE_COLUMNS` lists the columns of `memory_pages`, `memory_events`, `memory_threads` and `memory_runs`: `seq`
+  autoincrement, `chatSeq`, `id`, listed fields, and `data`, the whole record as stored JSON, unique `(chatSeq, id)`.
+  Sections stay embedded in the page's row.
+- `seq` is storage order, not message order; an update keeps it, because upserts never use `INSERT OR REPLACE`.
+  `MEMORY_ROUND_INDEXES_SQL` and `createRecordSet` make the `(chatSeq, seq)` and partial run indexes on the live and
+  staged tables at every open, outside the snapshot layout, so a cursor round sorts nothing. A new run kind changes the
+  writer indexes' name hash, and the next open rebuilds them once.
 - A native restore keeps the memory revisions and stored `data`. `walkMemorySnapshot` derives listed columns from the
   record, even if a source column differs. `createMemoryStagingSink` and `copyStagedMemory` preserve storage order while
   assigning fresh record sequences and mapping chats to their live incarnations.
@@ -338,8 +325,8 @@ of the group: no walk reads them.
 - A memory revision is a token, `<epoch>:<chatSeq>:<revision>`, never a bare number: a chat recreated under the same ids
   restarts at 0, and only the token's `seq` tells the two apart. `readContents` and `readRecord` both answer one.
 - A stale record write is refused whole. A retry requires a fresh revision. The store performs no field merge.
-- `createdRevision` is the store's: the committing revision on insert, the stored value on update, whatever the input
-  held. A caller holds an opaque token, so a write takes `MemoryEventWrite`.
+- `createdRevision` is the store's (`MemoryEventWrite`): the committing revision on insert, the stored value on update,
+  whatever the input held.
 - Every stored record must fit `MAX_READ_RESPONSE_BYTES`, including all of a page's embedded sections. Individual input
   limits such as `sectionBodyChars` also apply to edits. The round budget can serve an oversized first row and charges
   the stored representation. See [Limitations](#limitations) for the difference between stored and re-serialized bytes.
@@ -354,21 +341,19 @@ of the group: no walk reads them.
   encoded. It alone makes a path unique; the title part is display.
 - `structuredMemory` and every value in the module's `const` lists are persisted: never rename one (repository invariant
   D5). A new value is added to its list.
-- Event status is `active`, `retracted`, or `stale`. Unfinished recording lives on the run and the receipt: a failed
-  first recording commits no event, and a failed re-record leaves the committed event in place until its replacement
-  succeeds.
 - Tab and server hash anchors by the stored hash version. See `messageSourceHash` and `memorySourceHashFields`. The chat
   store's `rewritten` notice stays raw, and the [memory reaction](lifecycle.md#retraction-and-edits) applies
   stored-version and speaker-change rules.
 - A `MemoryUnanchoredSource` forces its event `stale` until a person keeps it. See `MemorySource` for the distinction
   from a known anchor whose message disappears. A run's window holds only anchored sources.
-- A solo chat's greeting is cited apart from the message sources: `MemoryEvent.greeting` and `MemoryRun.greeting`, a
+- A chat's greeting is cited apart from the message sources: `MemoryEvent.greeting` and `MemoryRun.greeting`, a
   `MemoryGreetingSource` (`fmIndex`, the effective index `greetingIndex` reads, and `hash`). It is no `MemorySource`, so
   the reverse source tables, reconciliation, page sections, and adoption's memo lookup stay message-only, and a record
   without it reads as before.
 - Server `greetingSourceHash` and tab `memoryGreetingHash` share `memoryGreetingHashFields` on the stored, unexpanded
-  text, so markup and a changing CBS value leave the hash stable. `memoryChatGreeting` selects the eligible greeting and
-  `greetingCited` checks its identity.
+  text, so markup and a changing CBS value leave the hash stable. `memoryChatGreeting` selects the eligible greeting for
+  the writer, the tab and the memory task, and `greetingCited` checks its identity. A chat with `firstMessageDisabled`
+  set has none, like a reset chat, so no new citation reads it and a stored one no longer matches.
 - Normalize stored greeting citations with `storedMemoryGreeting`, including in raw runs. The same shape applies to
   `greetingKept`. `parseRestoredRecords` refuses malformed values for either field.
 - A greeting citation covers whether or not it still matches: `coveredMessages` lets the greeting leave the prompt once
@@ -400,10 +385,11 @@ of the group: no walk reads them.
   `storageGc.test.ts` "Structured Memory bounds..." covers the receipt cap and rollups, orphan chapter removal, and Page
   Trash accounting.
 - `server/src/tests/restoreStage.test.ts` drives a crafted source through the real staging and install.
-  `backups.chats.test.ts` drives the snapshot and archive routes. Both take their records from
-  `tests/memoryFixtures.ts`.
-- `server/src/tests/structuredMemoryRoutes*.test.ts` drives the routes on a real app, seeded through a second store on
-  the same file, since the app does not export its own. A frozen `Date` holds the rate limit window.
+  `backups.chats.test.ts` drives the snapshot and archive routes. Both take their records from `memoryFixtures.ts`.
+- `memoryStoreHarness.ts` gives the two `memoryStore` test files file-backed stores, a read-only reader, feed events and
+  a frozen `Date`.
+- `structuredMemoryRoutesHarness.ts` drives `structuredMemoryRoutes*.test.ts` on a real app, seeded through a second
+  store on the same file, since the app does not export its own. A frozen `Date` holds the rate limit window.
 - `src/ts/process/structuredMemory.test.ts` runs in Node with `authFetch` scripted. It dynamically imports
   `parseMemoryPackage` by computed path, keeping the server module graph out of the client type check, and round-trips
   the tab's rendered files through that parser. It cannot use `testSupport.ts`: a `src/` test puts its imports under the
@@ -454,5 +440,5 @@ of the group: no walk reads them.
   handling in `eventBody`, `eventVectorTexts` and `remappedEvent`, and `storedStoryDate` for dates.
   `memoryEventHasReadableFields` gates send-side coverage, retrieval, vector warming and recording. Panel coverage
   instead reads selected fields and normalizes citations without filtering whole events on that predicate.
-- Page Trash has no automatic expiry. `store.memory.pruneTrash` (the trash prune route) checks the epoch, base revision,
-  and rebuild like a write; `pruneTrashedPages` checks none and has no caller outside its tests.
+- `store.memory.pruneTrashedPages` checks no epoch, base revision or rebuild and has no caller outside its tests.
+  [The trash](pages.md#the-trash) prune route uses `pruneTrash`.

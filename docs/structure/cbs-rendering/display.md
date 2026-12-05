@@ -10,7 +10,7 @@ edits.
 ### Client host and renderer
 
 - `src/ts/parser/parser.svelte.ts`: the client host of the evaluator and the renderer (module header; `risuChatParser`,
-  `risuChatParserScoped`, `risuChatParserForDisplay`, `CLIENT_CBS_LIMITS`, `ParseMarkdown`,
+  `risuChatParserScoped`, `risuChatParserForDisplay`, `isDisplayCbsHistoryFree`, `CLIENT_CBS_LIMITS`, `ParseMarkdown`,
   `renderMarkdown`/`renderHighlightableMarkdown`, `trimMarkdown`, `trimMarkdownSharingStyles`, `parseMarkdownSafe`;
   assets: `parseAdditionalAssets`, `assetRegex`, `resetAssetsCache`, `syncAssetsCache`, `getClosestMatch`,
   `getDistance`).
@@ -32,7 +32,8 @@ edits.
 ### Inlays
 
 - `src/ts/parser/parser.svelte.ts` `parseInlayAssets` expands tags using `src/ts/process/files/inlays.ts`
-  `getInlayMedia`. See those contracts for media, missing records and [thought signatures](../llm-requests.md#flows).
+  `getInlayMedia`. See those contracts for media, missing records and
+  [thought signatures](../llm-requests.md#provider-responses-and-tools).
 - Audio and video use `getDirectAssetSrc` with a capable controlling worker and `getInlayObjectUrl` otherwise. Keep
   `shared/assetMime.ts` `assetMimeType` shared between `<source>`, the asset response and fallback Blobs. See
   [asset sources](../assets.md#asset-sources) for URL lifetime.
@@ -61,8 +62,8 @@ edits.
    gated by `Chat.svelte`'s `displayCbsReady`.
 
 - On a windowed chat `matcherArg.chatID` stays the held offset; the client adds `absoluteChatIndex` and `totalMessages`
-  (`chatCoordinates`) and loads the chat (`ensureFullChatLoaded`) before a `displayPrePass` or `ParseMarkdown` style
-  that `isCbsHistoryFree` cannot prove.
+  ([`chatCoordinates`](../chat-store.md#selection)) and loads the chat (`ensureFullChatLoaded`) before a
+  `displayPrePass` or `ParseMarkdown` style that `isCbsHistoryFree` cannot prove.
 - While a row streams, `displayPrePass` evaluates only the text after its stable prefix through `StreamingPrePass`,
   keyed by message id, index and name. `markParsing` reuses settled block HTML through `StreamingRenderCache` on the
   `notrim` path when no stored display or bilingual pairing applies and there is no transform or a locked one, since an
@@ -108,8 +109,10 @@ edits.
   label), `scopedEvaluators` and the `syncAssetsCache` maps. Controller loss in `src/ts/bootstrap.ts` clears
   `fileSrcCache` through `invalidateFileSrcCache`. `blob:` sources skip `fileSrcCache`: the fallback cache that owns
   them can revoke them. The tab caches inlay URLs in `mediaObjectUrls` in `src/ts/process/files/inlays.ts`.
-- `decodeStyleContent` skips CBS for `isCbsPlainText` style text, cached in `literalStyleSources`; other style text is
-  evaluated on every render.
+- `ChatBody.svelte`'s `finishedRows` keeps sanitized row HTML and style descriptors across remounts
+  ([message row](../chat-transcript.md#message-row)); its module header has the bounds, key, admission and bypass rules.
+- `decodeStyleContent` skips CBS for style text without CBS syntax, cached in `literalStyleSources`; other style text is
+  evaluated on every render. It repeats the `isCbsPlainText` check inline, so change both together.
 - Scoped CSS entries include blocked host metadata, replayed on cache hits. A changed normalized `allowedCssImportHosts`
   snapshot clears the cache and advances `cssImportPolicyVersion`, including synchronized settings changes. Session
   prompts deduplicate by host and retain at most 20 entries; saved grants cap at 100.
@@ -186,6 +189,8 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
 - Editor component checks (`src/lib/ChatScreens/PartialEditController.test.ts`,
   `src/lib/ChatScreens/tests/PartialEditControllerIme.test.ts`, `src/lib/Others/MonacoEditor.test.ts`) run with the
   [UI checks](../ui-theming.md#tests).
+- Finished-row reuse: `src/lib/ChatScreens/ChatBody.{assets,styles}.svelte.test.ts`. The windowed pre-pass:
+  `Chat.controls.test.ts` under [chat transcript tests](../chat-transcript.md#tests).
 - `src/ts/parser/tests/parseMarkdownLifetime.test.ts` stubs `getFileSrc`, `getInlayMedia`, and `serverProcessScript` to
   abort or reject a render between its awaits.
 
@@ -206,7 +211,7 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
 
 - Approved imported stylesheets are loaded by the browser and can affect the whole app; their contents, redirects and
   transitive imports are not fetched or scoped by the parser. The banner and Display domain manager explain this trust
-  boundary. Built-in exceptions are limited to dedicated font hosts and selected font repository/package paths.
+  boundary. Decision: `306487400` (2026-12-02).
 - `blob:` or style-CBS rows bypass `finishedRows`, keeping media and dynamic CSS fresh. Decision: Runtime Seam & Cache
   Remediation Q5 (owner, 2026-12-03).
 - A pre-pass reads only held rows while `ensureFullChatLoaded` is refused, as `edittrans` `cbs`, GUI, background and

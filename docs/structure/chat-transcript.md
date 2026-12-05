@@ -26,12 +26,19 @@
 ### Message row
 
 - `src/lib/ChatScreens/Chat.svelte`: one message row, its theme branches, controls, and display and streaming props.
-  Start at `updateRow` for in-place row changes and `minorIconButtonsBody` for the memo action.
+  Start at `updateRow` for in-place row changes and `minorIconButtonsBody` for the memo action. On a windowed chat,
+  `displayPrePass` can load the whole chat before it evaluates display CBS
+  ([CBS display](cbs-rendering/display.md#display)).
+- The greeting row (`firstMessage`) shows the toggle that `DefaultChatScreen` wires through
+  `onToggleFirstMessageDisabled`. It dims the body while `firstMessageDisabled` holds and disables the toggle while the
+  row's rerolls are disabled or `screenBusy` holds. The write is under [UI flows](ui-theming.md#flows).
 - `src/lib/ChatScreens/ChatBody.svelte`: sanitized body rendering. Read its component contract for abort, retry, pending
   and held bodies, and `whenRendered` for render settlement. A streaming row reuses settled blocks through
-  `StreamingRenderCache` ([CBS display](cbs-rendering/display.md#display)).
-- `src/lib/ChatScreens/TransitionImage.svelte`: cross-fades the selected character's portrait. See `processSrc` for
-  stale source handling.
+  `StreamingRenderCache` ([CBS display](cbs-rendering/display.md#display)). On remount, a finished row that the
+  component contract admits reuses its sanitized HTML from `finishedRows`, and only while `Chat.svelte`'s
+  `displayCbsReady` holds ([CBS caches](cbs-rendering/display.md#caches)).
+- `src/lib/ChatScreens/TransitionImage.svelte`: cross-fades the selected character's portrait for `ChatScreen.svelte`
+  and `ResizeBox.svelte`, not for rows. See `processSrc` for stale source handling.
 - `src/lib/ChatScreens/messageSelection.ts`: `trackMessageSelection` and `takeMessageSelection` retain selected body
   text through the message actions popup.
 
@@ -61,11 +68,13 @@
 - The memo action in `Chat` checks that the row belongs to the open chat, consumes the last usable selection for its
   `data-memo-source`, and passes the chat ref, message ID, and text to `MemoPanel`. `messageSelectionSource` keys the
   selection by character, chat, and message because branches can share message IDs.
-- Shift-click on remove calls `removeFromMessage`: it removes the message and every later one with only the lock check,
-  no prompt and no pin. Otherwise `rm` pins the chat across its prompts: `settings.ui.askRemoval` asks to confirm, and
-  with `instantRemove`, a long press, or a comment's remove button, `alertSelect` offers cancel, this message, or this
-  message and every later one. The later IDs are captured before the prompt. After the answer `rm` rechecks that the row
-  is still mounted, the chat owner, the message, locks, and `isChatBusy` before `removeMessages`.
+- `rm` passes every remove to `removeFromMessage`, which pins the chat and captures the later IDs first (its comment).
+  Shift-click removes the message and every later one without a prompt. Otherwise `settings.ui.askRemoval` asks to
+  confirm, and with `instantRemove`, a long press, or a comment's remove button, `alertSelect` offers cancel, this
+  message, or this message and every later one. Before `removeMessages`, both paths recheck the row target, the chat
+  owner, the message, locks, and `isChatBusy`.
+- While the held window lacks the newest rows (`chatWindow(...).hasNewer`), `Chats` gives no row the reroll controls
+  (`rerollRowId`), since the tail is not loaded.
 - Adding a bookmark pins the target chat across the name prompt. Before writing, `Chat.svelte` rechecks the chat owner
   and message, appends to the live bookmark list if needed, and merges the name by message ID.
 
@@ -102,6 +111,8 @@
   generation hold is separate from the layout hold for rows mounting above the view.
 - [Chat writes](chat-store.md#chat-writes) and [translation editing](translation.md#flows): row saves use the captured
   chat and message or the captured translation target.
+- [Chat navigation](ui-theming.md#chat-navigation): `findVisibleMessageIndex` in `chatNav.ts` reads each row's
+  `data-chat-index`, which `Chat.svelte` sets, with `-1` for the greeting.
 
 ## Invariants
 
@@ -136,6 +147,7 @@
   stores. `Chats.wholeReplyHold.test.ts` drives the generation lock and release with the job-event fixtures.
 - `ChatBody.svelte.test.ts` settles mocked `ParseMarkdown` promises by text. Use `Chat.draft.test.ts` and `Chat.test.ts`
   for remount retention and outside writes, and `messageSelection.test.ts` for selection capture and consumption.
+  `Chat.controls.test.ts` covers the windowed display pre-pass and `finishedRows` admission.
 - `util/playwright/measureChats.mjs` measures production row counts, memory, and streaming cost.
 - `docs/reports/surveys/fork-chat-scroll/probeChatScroll.mjs` prints positions through openings, writes and streams.
   `probeEditorOpen.mjs` and `probePopupSave.mjs` in that directory assert position through inline and automatic popup

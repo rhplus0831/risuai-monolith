@@ -35,9 +35,10 @@ script, translation and memory services.
   `server/src/prompt/{commands,scripts,triggers,postProcess,thoughts}.ts` (`createCommandExecutor`,
   `createScriptProcessor`, `createSharedScriptCache`, `runLuaEdit`, `createTriggerRuntime`, `runEmotionMode`,
   `stripThoughtsBlock`).
-- `server/src/prompt/memory/structured/flushJob.ts` handles `runMemoryFlush` on `acquireJobWriter`. See
+- `server/src/prompt/memory/structured/{recordJob,testRun,flushJob,chapters,threadReview,compactPreview,rebuild}.ts`:
+  the memory command handlers `createGenerationRunner` dispatches to. The
+  [Structured Memory](structured-memory/README.md) guides own them; `runMemoryFlush` is in
   [flushing without a window](structured-memory/page-updates.md#flushing-without-a-window).
-- `src/ts/process/serverCommands.ts` includes `memoryFlush` in `ServerJobLabel` for the panel's `runServerJob` call.
 - `server/src/prompt/transform.ts` `createTransformService`, `partitionKnownResults`;
   `server/src/prompt/transformCache.ts` for result caching, `server/src/prompt/displayScope.ts`
   `createDisplayScopeLoader` for cached reads and the scoped key inputs (`cachedKeyInputs`), and
@@ -75,10 +76,8 @@ JWT + epoch, authenticated limiter; each route's contract is its registration's 
 
 - `POST /api/transform` and `POST /api/transform/continue` (`server/src/routes/transform.ts` `registerTransformRoutes`;
   `TransformRequest`, `TransformContinueRequest`, `TransformResponse`): the script transform's two calls, with
-  [confirmations](#transform-confirmations) and source elision on the first. 200 answers go through `compressedJson`
-  (about a ninth of the bytes on a 30-message answer,
-  [measured](../reports/measurements/server/transform-response-2026-12-03.md)); errors stay plain JSON; every answer is
-  `no-store`.
+  [confirmations](#transform-confirmations) and source elision on the first. `compressedJson` cuts a 30-message 200
+  answer to about a ninth of its bytes ([measured](../reports/measurements/server/transform-response-2026-12-03.md)).
 - A 30-message transform miss spends about 3% of its time in per-target setup and the rest in each target's Lua and
   script stages, so its targets share only the scope load
   ([profiled](../reports/measurements/server/transform-miss-profile-2026-12-03.md)).
@@ -103,40 +102,33 @@ JWT, authenticated limiter.
 
 ### Transform confirmations
 
-The [tab client](cbs-rendering/transforms.md#script-transform-client) sends `knownKey` to turn an exact successful cache
-hit into a `same` confirmation on the first call only; `partitionKnownResults` holds the rule and what still answers in
-full. The tab's IndexedDB mirror keeps `knownKey` across reloads. The tab's lookup leaves out viewport and browser
-language, so after a resize it still sends `knownKey` with the new `client`: a variant that did not read them answers
-`same`, one that did answers in full. The result LRU keeps its defaults (512 entries, 16 MiB).
+`partitionKnownResults` and the `createTransformService` header in `server/src/prompt/transform.ts` hold the first-call
+rule. An exact successful hit on the target's `knownKey` answers `same`. A digest-only miss (`sourceDigest` in place of
+`source`) answers `needSource` without a run, and without a load when the `cachedResults` probe sees only such misses.
+`targetKey` hashes the digest as the source hash, so both forms share entries.
 
-A `message` target with `knownKey` sends `sourceDigest` (SHA-256 hex of the prepared source's UTF-8 bytes) in place of
-`source`; `targetKey` uses it as the source hash, so both forms share entries. A hit answers `same` or in full; a miss
-answers `needSource` without a run, and the `cachedResults` probe does so without a load when every miss is digest-only.
-The tab resends those targets with `source` at once in a new first call, under the original capture and deadline, or
-settles them cancelled once they are no longer current.
+The [tab client](cbs-rendering/transforms.md#caches) keeps `knownKey` across resizes, and across reloads for message
+`editdisplay` results, and resends `needSource` targets that are still current (the `src/ts/parser/transformClient.ts`
+header). After a resize, a variant that read neither viewport nor browser language answers `same`; one that did answers
+in full. `createTransformCache` in `server/src/prompt/transformCache.ts` holds the result LRU's entry, byte and
+per-entry limits.
 
 ### Transform read guards
 
-- The transform cache looks results up by a stable key without the chat revision, viewport, browser language,
-  `scriptstate`, `GLGlobalVariables` or the `globalChatVariables` record; a message target's `chatIndex` in it is the
-  absolute transcript index the tab captured, which windowing does not move. Each target run owns a `DisplayReadTracker`
-  (`server/src/prompt/transformCache.ts`), created in `prepare` and kept in the snapshot, so a two-call target's tracker
-  holds the reads before and after the tab's plugin handlers; the handlers themselves set no flag.
-- Readers: the CBS host's accessors and its views of the job chat and database (`createJobCbsHost`), Lua `messages()`,
-  `lastMessageOf`, `setChatVarChanged` and the image getters (`createLuaBindings`, whose `classifiedDisplayBindings`
-  list sends any other binding to `markDisplayFallback`), the Lua clock and random wrappers (`LUA_HARDENING`, reported
-  as `LuaRunOutput.volatile`), CBS clock and random macros (`noteVolatile`), the native trigger `getVar` and `v2Random`,
-  and `repeatBack` in `runScriptTail`.
-- `finish` builds a `ReadGuard` from the tracker and the values the load read (never the target's overlay), then the
-  confirmation key `sha256(canonical([stableKey, guardDigest]))`. A variant hits only while each recorded dependency
-  matches; the chat revision counts only for transcript or clock/random reads. Up to four variants share a stable key,
-  and `noCache` invalidates all of them under the stable key's generation.
-- The probe and the load each build one `DisplayReadInputs` object that all their targets share, and each digest of it
-  (chat revision, viewport, language, a variable key, a whole map) is computed once per object (`readDigests`): the
-  probe's guard checks share the probe's digests, and the load's cache lookups and `buildReadGuard` share the load's.
-- The `cachedResults` probe takes the guard inputs from `chatMeta` and the global-variable memo in `displayScope.ts`
-  (keyed by that record's revision). A new chat revision still costs one scope load for the `chatCharacters` memo; the
-  guarded variants then answer without running.
+The `createTransformService` header holds the stable key, the read guard, the confirmation key and the `cachedResults`
+probe. `server/src/prompt/transformCache.ts` holds `DisplayReadTracker`, `buildReadGuard` and the digests that a probe's
+or a load's targets share (`readDigests`).
+
+- Each target run owns a `DisplayReadTracker`, created in `prepare` and kept in the snapshot, so a two-call target's
+  tracker holds the reads before and after the tab's plugin handlers; the handlers themselves set no flag.
+- Readers that record into the tracker: the CBS host's accessors and its views of the job chat and database
+  (`createJobCbsHost`), Lua `messages()`, `lastMessageOf`, `setChatVarChanged` and the image getters
+  (`createLuaBindings`, whose `classifiedDisplayBindings` list sends any other binding to `markDisplayFallback`), the
+  Lua clock and random wrappers (`LUA_HARDENING`, reported as `LuaRunOutput.volatile`), CBS clock and random macros
+  (`noteVolatile`), the native trigger `getVar` and `v2Random`, and `repeatBack` in `runScriptTail`.
+- A new reader of the transcript, a variable, the viewport, the browser language, the clock or randomness in a display
+  stage records into the run's tracker (`RunSetup.tracker`); otherwise a cached variant answers after that input
+  changed.
 
 ### Local model refusals
 
@@ -169,13 +161,10 @@ memory step recovered from or outlived replaces no later error.
 - `createGenerationRunner` dispatches button, form and manual triggers to `runCommand` and memory commands to their own
   handlers. See `GenerationCommand` in `shared/jobs.ts`, [chapters](structured-memory/writer.md#the-chapter-call), and
   [thread review](structured-memory/threads.md#review).
-- `parseCommand` accepts only `{ type: "memoryFlush" }` for this command. Generation admission applies the rebuild lock
-  and chat trash checks. `runMemoryFlush` shares recording admission, including memory enabled, algorithm, adoption and
-  local summarization checks. A queued or running memory task, a Plugin memory, patch or compaction model, or a request
-  trigger refuses it.
-- The command takes the writer lease. Its write checks the job fence, epoch, chat source generation, stored algorithm,
-  rebuild and adoption holds, and memory revision. `done.result` carries `StructuredMemoryFlushResult` without changing
-  chat messages. See [the panel](structured-memory/read.md#the-memory-panel) for the button.
+- Generation admission applies the chat trash check and, except to `memoryRebuild`, the rebuild lock (`rebuildLocks`).
+  Each memory command handler then runs recording admission (`admitRecord` in `recordJob.ts`) and its own checks.
+  `memoryFlush` takes the writer lease and answers `StructuredMemoryFlushResult` in `done.result` without changing chat
+  messages.
 - `runPromptJob` documents the order for a prompt job. `runPromptSend` hands translations and due memory work to
   detached services after final chat writes and before `runPromptJob` emits `done`. A failed hand-off leaves the job's
   outcome intact.
@@ -183,12 +172,16 @@ memory step recovered from or outlived replaces no later error.
   owner is archived, it ends with status 409 and code `groupArchived`.
 - `AssemblyHost` supplies the job's services to `assemblePrompt`. See [chat pipeline](chat-pipeline.md) for prompt and
   lore behavior and [memory](memory.md) for memory algorithms.
+- A chat with `firstMessageDisabled` (`shared/database.ts` `Chat`) sends no greeting. `assemblePrompt` skips the
+  greeting entry, its `editprocess` pass and its memory source, and the runner's `memoryJob.readSource` reports no
+  greeting. The detached memory tasks ([memory](memory.md#memory-writes)) and `memoryChatGreeting` in
+  `shared/structuredMemory.ts` ([Structured Memory](structured-memory/records.md#invariants)) skip it the same way.
 - The final token recheck protects the newest user turn and last history entry through merges and edits. See
   [protection at the final re-check](memory.md#protection-at-the-final-re-check) for the MCP and interception reserves
   and the preview distinction. The context report keeps `toolSchemas` and `interceptions` separate from assembled input.
   See [request interception](llm-requests.md#request-interception) for insertion order.
 - `runPromptJob` documents the `loreOverBudget` terminal and the writes that survive it. The tab owns the
-  [lore stop and retry](chat-pipeline.md#lore). `stopOverLoreBudget` and `inputOriginal` stay outside
+  [lore stop and retry](chat-pipeline.md#send). `stopOverLoreBudget` and `inputOriginal` stay outside
   `requestFingerprint`. For the original text stored on the input see [translation](translation.md#send-hand-off).
 - For an OOC question the tab starts a `preview` with `context.oocExchangeId`, part of its identity. After
   `presetChain`, `runSend` detaches the chat at the stored exchange's anchor, then adds `oocTail` with fresh message ids
@@ -268,9 +261,10 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
   drop path.
 - `provider` callbacks offer `chunks: "append"`: `handleMessage` joins appends for `onChunk`, asks `chunkResync` on gaps
   and holds success for the final `seq`.
-- Owner absence bounds only questions and callbacks. Background memory tasks, queued `memoryRecord`, rebuild, flush and
-  chapters make model requests on a detached channel that refuses all callbacks. No plugin hooks run. The memory task
-  service runs queued work without an owner. Flush and chapters use that channel inside their command jobs. See
+- Owner absence bounds only questions and callbacks. Background memory tasks, queued `memoryRecord`, rebuild and the
+  memory commands make model requests on a detached channel that refuses all callbacks. No plugin hooks run. The memory
+  task service runs queued work without an owner. Test runs, flush, chapters, thread review and compaction preview use
+  that channel inside their command jobs (`detachedHostDeps` in `testRun.ts`). See
   [Background memory task](memory.md#background-memory-task) and
   [Where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply).
 - A streaming provider request with no callback outstanding, local-network streaming included
@@ -365,15 +359,15 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
   for memory retention and [receipts](#job-receipts) for restart recovery.
 - Epoch changes clear the kept outcomes, request index and cancellation tombstones. An old-epoch ended job stays through
   its grace. The feed's `generationSnapshot` lists only running jobs in the current epoch.
-- Generation jobs share a regex result LRU for `editprocess`. After the plugin hook, input CBS and the job cache lookup,
-  a SHA-256 key covers the parsed text, whether it has a message index, and the ordered scripts with CBS patterns
-  expanded. Only successful worker runs with no host callbacks enter the cache. It holds up to 16 MiB, with a 2 MiB
-  per-entry limit, and clears on restore, import and shutdown.
-- The transform service: its result LRU (up to four guarded variants per stable key, guards charged to its byte limit),
-  pending two-call snapshots and pins, plus `createDisplayScopeLoader` (raw configuration and transcript caches, shared
-  read-only, with a fresh projection per request, bounded memos of scoped key inputs and record digests, and the current
-  global-variable values). Maintenance aborts renders and empties these caches; shutdown aborts renders and clears the
-  loader ([CBS rendering](cbs-rendering/README.md), [chat pipeline](chat-pipeline.md)).
+- Generation jobs share a regex result LRU for `editprocess` (`createSharedScriptCache` and `sharedScriptKey` in
+  `server/src/prompt/scripts.ts`), consulted in `runScriptTail` after the job's own cache. Only a pure run enters it
+  ([script state](scripts-triggers.md#state)), so a script that runs CBS on markup, reads `@@repeat_back` or emits an
+  effect runs in the worker on each send. `app.ts` clears the LRU on maintenance and shutdown.
+- The transform service: its result LRU (up to four guarded variants per stable key, each charged its estimated retained
+  bytes), pending two-call snapshots and pins, plus `createDisplayScopeLoader` (raw configuration and transcript caches,
+  shared read-only, with a fresh projection per request, bounded memos of scoped key inputs and record digests, and the
+  current global-variable values). Maintenance aborts renders and empties these caches; shutdown aborts renders and
+  clears the loader ([CBS rendering](cbs-rendering/README.md), [chat pipeline](chat-pipeline.md)).
 - See [Memory state](memory.md#state) for the process-local memory task registry and writer leases.
 
 ## Coupling
@@ -410,6 +404,13 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
 - Change the job contract across `shared/jobs.ts`, `server/src/jobs/generationJobs.ts`,
   `server/src/routes/generations.ts`, and `src/ts/network/generationJobs.ts`; hydration belongs to
   [chat store](chat-store.md).
+- Add a command job: `GenerationCommand` in `shared/jobs.ts`, `parseCommand` in `server/src/routes/generations.ts`, the
+  dispatch in `createGenerationRunner`, and a `ServerJobLabel` in `src/ts/process/serverCommands.ts` for the caller's
+  `runServerJob`.
+- A resource kind that `jobScopeKinds` loads (a section, a settings collection, presets, modules or characters) needs a
+  `DISPLAY_KIND_CLASSIFICATION` entry. An unclassified kind enters every transform key by whole revision
+  (`isDisplayKeyKind`), and the classification test in `transformService.test.ts` fails. See
+  [adding a resource kind](server-resources.md#recipes).
 
 ## Tests
 
@@ -420,13 +421,15 @@ measurement and streaming timing checks see the [slow-test table](test-harness.m
 - Browser checks: `util/playwright/checkJobProtocol.mjs`, `checkJobHandoff.mjs`, and `checkServerRestartRaces.mjs`
   ([test-harness](test-harness.md)); `e2e`: `e2e/multiClientGeneration.spec.ts`, two-client lock.
 - Jobs:
-  `pnpm --silent test:agent server/src/tests/{generationJobs*,generationReceipts,generationDelta*,generationChatBaseline,generations,generationBarrier,generationLock,jobChannel*,promptRunner*,outputMeter,completionHolds,rerollRecovery}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{generationJobs*,generationReceipts,generationDelta*,generationChatBaseline,generations,generationBarrier,generationLock,jobChannel*,promptRunner*,outputMeter,completionHolds,rerollRecovery,jobTiming}.test.ts`.
 - Transform and translation:
-  `pnpm --silent test:agent server/src/tests/{transform,transformService,transformService.identity,translate}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{transform,transformService*,translate}.test.ts`.
 - LLM and tokens: `pnpm --silent test:agent server/src/tests/{llmRoutes,llmRequests*,tokenRoutes,tokens}.test.ts`.
 - Job modules and CBS: `pnpm --silent test:agent server/src/tests/{jobModules,dynamicAssets,cbs}.test.ts`.
 - Job scope and captured memory connection: `pnpm --silent test:agent server/src/tests/jobScopeCharacters.test.ts`.
 - Other scripts, memory, MCP, and CBS tests: their owner guides.
+- Not tested: `firstMessageDisabled` in the runner's `memoryJob.readSource` and in the memory tasks' `readCurrent`.
+  `assemble.hypaMemory.test.ts` covers the assembly side.
 
 ## Known Hazards
 
@@ -444,8 +447,6 @@ Other subsystems' runtime limits live with their owners: [chat-pipeline](chat-pi
 
 ### Limitations
 
-- `editprocess` scripts that call CBS, read a previous message with `@@repeat_back`, or emit an effect still run in the
-  worker on a new send. The regex engine calls CBS for every changed ordinary replacement, including plain text.
 - Direct API calls can name an archived group's chat for translation, display transforms, standalone LLM requests,
   Structured Memory edits, checkpoints, chat trash and resource writes. Decision: owner, 2026-11-23
   ([archive boundary](../../STRUCTURE.md#data-and-persistence)).
@@ -487,8 +488,8 @@ Other subsystems' runtime limits live with their owners: [chat-pipeline](chat-pi
 - Server CBS evaluation runs on the main thread under cooperative limits, with no hard deadline or heap bound. Other
   prompt work (Jinja rendering, non-worker lore matching) also runs there; local tokenizers run in a worker
   ([tokenizers](tokenizers.md#flows)), so a read and a short count are answered while a long count runs
-  ([measurements](../reports/measurements/server/tokenizer-worker-2026-11-22.md)). Decision: owner, 2026-11-10
-  (known-issues review): worker isolation is a separate design.
+  ([measured](../reports/measurements/server/tokenizer-worker-2026-11-22.md#a-read-and-a-short-count-during-a-long-count)).
+  Decision: owner, 2026-11-10 (known-issues review): worker isolation is a separate design.
 
 ### Gotchas
 

@@ -18,9 +18,8 @@ storage and its media object URLs belong to [chat pipeline](chat-pipeline.md#inl
   fallback errors, chat render retries (`rejectFailedReads`), worker timeouts and source lifetime.
 - `getThumbSrc` asks for `?w=<size>&v=` plus `THUMBNAIL_VERSION` (`shared/assetThumbnails.ts`). Direct mode returns that
   URL. Otherwise, a page with no controlling worker signs its own fetch for an `assets/` key (`authFetch`), keeps the
-  blob in `thumbnailSources`, and falls back to `getFileSrc` on failure or an empty response. Its 256-entry LRU revokes
-  evicted variants. It never caches the original fallback URL, whose lifetime belongs to `fileSources`; a later
-  thumbnail read retries the variant. Other keys, and any controlled page without direct capability, get the full image.
+  blob in `thumbnailSources` ([State](#state)), and falls back to `getFileSrc` on failure or an empty response. Other
+  keys, and any controlled page without direct capability, get the full image.
 - `fetchFileSrc` (rich copy) and `withFileSrcFetch` (screenshots) sign programmatic asset fetches of displayed URLs.
   Keep `SCREENSHOT_CAPTURE_OPTIONS` in `src/lib/ChatScreens/screenshotCapture.ts` when embedding assets so
   `html-to-image` caches each thumbnail size and the original separately. The outermost `withFileSrcFetch` run clears
@@ -29,7 +28,10 @@ storage and its media object URLs belong to [chat pipeline](chat-pipeline.md#inl
 ### Asset client
 
 - `src/ts/storage/assetClient.ts` owns authenticated reads and writes (`readAsset`, `writeAsset`, `readAssets`,
-  `writeAssets`) and defines `AssetReadError` and `AssetWriteError`.
+  `writeAssets`) and defines `AssetReadError` and `AssetWriteError`. `AssetRequestOptions` carries `signal` and
+  `beforeDispatch`, a check run before each attempt's dispatch. Inlay media writes pass their caller's `check` there; a
+  plugin `createInlay` supplies its abort and unload check, so a cancelled call dispatches no further presence check or
+  upload ([inlays](chat-pipeline.md#inlays)).
 - `src/ts/globalApi.svelte.ts` provides `saveAsset`/`assetKey`, `saveAssetBatch`, and `loadAssets`. See `missingAssets`,
   `MISSING_CHECK_DEADLINE_MS`, and `writeAssets` in the client for verification, `AssetWriteItem.sha256`, and batch
   caps.
@@ -56,9 +58,9 @@ state admission, batching, settlement, and failure.
 1. `src/ts/bootstrap.ts` probes the worker at `/sw/init` during registration. Direct display requires the ready-worker
    flag (`setUsingSw`), a positive capability (`setDirectAssets`) and a controller. Otherwise display calls use
    `loadFileSrc` for a worker cache URL or an object URL.
-2. A controller change clears the capability. Loss of the controller also invalidates resolved `/sw/img` sources and
-   fallback thumbnail blobs (`invalidateWorkerFileSources`) and the parser's `fileSrcCache`. A replacement controller is
-   probed again.
+2. A controller change clears the capability. Loss of the controller also invalidates resolved `/sw/img` sources, unheld
+   oversize blobs and fallback thumbnail blobs (`invalidateWorkerFileSources`), and the parser's `fileSrcCache`. A
+   thumbnail request in flight then resolves `""`. A replacement controller is probed again.
 3. If an existing direct image, audio, video or source element fails after capability loss, `recoverDirectAssetElement`
    retries it once through the fallback, keeping a `?w=` thumbnail size through `getThumbSrc`. See
    [worker signing](build-test-platforms.md#direct-assets) and [server caching](self-host-server.md#storage-routes).
@@ -66,9 +68,6 @@ state admission, batching, settlement, and failure.
 - Before an upload skips an existing canonical asset, a verified `missingAssets` answer renews its one-hour sweep lease
   under the server's key lock. `saveAssets` checks the canonical keys again before the caller hands off the references.
   Keep item loaders replayable through that check and any later import hand-off.
-- A background verification that finishes during a presence check does not make the check report the file missing.
-  `verifyFiles` in `server/src/http/assetVerification.ts` still counts the file when its identity is unchanged and the
-  newer recorded verification succeeded. A write, removal or mismatch in the meantime still makes it missing.
 - The Storage controller polls `readStorageStatus` and reads the report when the scan ends or the version changes.
 - A failed backup or card import can leave published files. The [asset mark](self-host-server.md#asset-mark) finds them
   through the normal inventory scan and uses the usual references, leases, file age and sweep grace. The asset ledger
@@ -95,6 +94,10 @@ fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pins and holds. S
 - Blobs larger than 64 MiB use a separate two-entry `oversizePinnedBlobs` LRU. Reads refresh their position and no
   release timer starts while cached. Eviction and `invalidateWorkerFileSources` drop unheld blobs; held originals remain
   usable until their last preview releases, then receive the normal release grace unless read again.
+- `thumbnailSources` is a 256-entry LRU of resolved variant blobs. It revokes an evicted blob after
+  `FILE_SOURCE_RELEASE_GRACE_MS`; concurrent reads share one request in `pendingThumbnailSources`, which eviction never
+  touches. It never caches the original fallback URL, whose lifetime belongs to `fileSources`; a later thumbnail read
+  retries the variant.
 - The parser's `fileSrcCache` stores no `blob:` URL, so a render asks `getFileSrc` again instead of reusing an evicted
   one.
 

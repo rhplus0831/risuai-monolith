@@ -20,7 +20,10 @@
 - `server/src/prompt/memory/structured/writer.ts` owns orchestration: `pendingBatch`, `buildPatchPrompt`,
   `patchEvidence`, `compactChanges` and `flushPendingPatches`. `server/src/prompt/memory/structured/pages.ts` applies a
   `PageStamp` through `changeSection`.
-- `server/src/prompt/memory/structured/compactPreview.ts` owns `runMemoryCompactPreview`, a person's preview.
+- `server/src/prompt/memory/structured/compactPreview.ts` owns `runMemoryCompactPreview`, a person's preview, which the
+  [command runner](../server-generation.md#runtime-modules) dispatches. `pressMemoryCompactPreview` in
+  `src/lib/Others/StructuredMemory/memoryRecordPress.ts` submits it; `previewCompact` and `applyCompact` in
+  `src/lib/Others/StructuredMemory/PagesTab.svelte` hold and apply the result.
 - `server/src/prompt/memory/structured/flushJob.ts` owns `runMemoryFlush`. The staged caller is `rebuildWork` in
   `server/src/prompt/memory/memoryTasks.ts`.
 
@@ -104,9 +107,17 @@ the same write.
 
 A person's `memoryCompactPreview` command runs one eligible section through the single frame with the writer's
 instructions and the `compact` stage profile. It refuses scene and trashed pages, blank, locked and disputed sections,
-and `userCorrected` ones unless the command allows them; it does not need the section to be over budget. It writes no
-page, only a settled auxiliary `compact` run, and answers the body with the memory revision and `bodyHash` it read, or
-`notSmaller`. An unreadable or blank answer fails the job. Apply is [`sectionCompact`](records.md#the-edit-route).
+and `userCorrected` ones unless the command allows them; it does not need the section to be over budget. Like a flush,
+it refuses 409 while the chat's writer task is queued or running, or when the stage needs the tab
+(`jobMemoryBlockingReason`), and fails if the chat changes during the call. It writes no page. A refused preview appends
+no run. Once the section passes those checks, it appends an auxiliary `compact` run, a failed call included, which the
+Log shows; `appendAuxiliaryRun` drops with a warning a run the store refuses, as during a rebuild. It answers the body
+with the memory revision and `bodyHash` it read, or `notSmaller`. An unreadable or blank answer fails the job. Apply is
+[`sectionCompact`](records.md#the-edit-route).
+
+In the Pages tab, an eligible section's Compact preview reserves the chat like a send (`beginLocalSend`) and shows the
+current and compacted text with their lengths, asking first on a `userCorrected` section. Apply is disabled once the
+held page's revision or the section's length no longer matches the preview, and a refused Apply keeps the comparison.
 
 ### Settling a batch
 
@@ -183,9 +194,10 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
 - `patches.test.ts` and `compact.test.ts` exercise row selection, admission and compaction using in-memory records.
   `prompts.test.ts` uses the real CBS evaluator for prompt and slot contracts.
 - `server/src/tests/memoryTasks*.test.ts` uses the real writer with scripted provider results for batching and commit
-  behavior. `memoryJobs*.test.ts` exercises command admission and the result wire.
+  behavior. `memoryJobs*.test.ts` exercises command admission and the result wire, the compaction preview included.
+- `StructuredMemoryPanel.pages.test.ts` drives the preview's comparison and Apply.
 - Focused command:
-  `pnpm --silent test:agent patches.test.ts compact.test.ts prompts.test.ts server/src/tests/memoryTasks*.test.ts memoryJobs`.
+  `pnpm --silent test:agent patches.test.ts compact.test.ts prompts.test.ts server/src/tests/memoryTasks*.test.ts memoryJobs StructuredMemoryPanel.pages`.
   None of these tests is tagged `slow` or runs under `e2e`.
 - Not tested: provider behavior with real batched answers.
 

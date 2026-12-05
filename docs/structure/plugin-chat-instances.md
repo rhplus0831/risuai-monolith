@@ -59,12 +59,10 @@
 
 ### Lifetime
 
-- An instance runs the script and API options captured by its main instance. A binding protects it from idle and
-  capacity disposal. The capacity check in `takeChatInstancePlace` includes starting instances and excludes retiring
-  ones while teardown finishes. At capacity a new chat uses the main instance if every slot is in use.
-- See `startChatInstance`, `watchChatInstanceIdle` and `disposeChatInstance` for deadlines and cleanup.
-  `failChatInstance` disables new instances of that plugin until reload after a failed start or an expired readiness
-  deadline. Existing bound instances finish their jobs and dispose when their last binding drops.
+- `startChatInstance` lists an instance's deadlines and disposal causes. See `ChatPluginInstance` for what it runs,
+  `takeChatInstancePlace` for capacity, `failChatInstance` for the per-load refusal after a failed start, and
+  `disposeChatInstance` for teardown. A binding protects an instance from idle and capacity disposal, and at capacity a
+  new chat uses the main instance when no instance can be evicted.
 - Chat or character removal reaches the instance through `onChatRemoved`. A trash mark hides a chat from the active view
   and the next selection-dependent call checks that membership. Reload disposes chat instances with the main instance. A
   later send can start them again.
@@ -96,8 +94,10 @@
   carry-over on replacement. The storage API reads the resulting key list at instance start, even with the chat-instance
   toggle off.
 - Listed keys live in each loaded instance's memory, including the main instance's. They start absent and hide any saved
-  value with the same key. See `instanceVisibleKeys` and `_setPluginStorage` for enumeration and writes. This list
-  applies only to `pluginStorage`. `getLocalPluginStorage` and `safeLocalStorage` keep their ordinary scopes.
+  value with the same key. See `instanceVisibleKeys` and `_setPluginStorage` for enumeration and writes.
+  `getItemWithVersion` and write expectations on a listed key check that instance's value and its own revision
+  (`localStorageEntry`), never the shared revision that `clear(expectedRevision)` takes. This list applies only to
+  `pluginStorage`. `getLocalPluginStorage` and `safeLocalStorage` keep their ordinary scopes.
 - `pluginStorage.clear()` clears this instance's private values and the plugin's persisted storage, including any hidden
   values for listed keys. Other loaded instances keep their private values. The plugin data page and uninstall act on
   persisted data.
@@ -111,6 +111,8 @@
   outcomes or follow cleanup reaches the binding code in `serverCommands.ts`.
 - [Headless host startup](build-test-platforms.md#headless-host-startup) explains where to grant unattended plugins
   permission. Chat instances use those standing grants.
+- [Where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply) lists the paths that reach plugin hooks at all.
+  Of those, only job callbacks walked through `jobHooks` can run in a chat instance.
 - [Plugin data access](plugin-data-access.md#reads) distinguishes fixed targets from hook-driven loading and
   tab-selected `chatPage` values.
 

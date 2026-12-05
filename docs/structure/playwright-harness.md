@@ -9,6 +9,7 @@
   - Boot fixtures and frozen browser parity captures → [test fixtures](test-harness.md#fixtures).
   - Build configuration and the persistent headless host → [build-test-platforms](build-test-platforms.md).
   - A domain's focused tests and browser gaps → the guide for the code under test.
+  - Browser checks a finished plan left unrun → [manual checks](../backlog/manual-checks.md).
 
 ## Files
 
@@ -61,10 +62,11 @@ None is in the gate; all are in `util/playwright/`.
   builder `buildBootFixture`/`seedBootFixture`), and `measureFileSources.mjs`. Boot cache checks include every
   cached-kind record; characters are cached whole. `measureTransformLua.mjs` runs the server in process;
   `probeDirectAssets.mjs` probes the direct asset mechanics on its own server, not the app.
-- `util/playwright/measureRenderWork.mjs`: render work, mount traces, and screenshot peak memory on the dev stack under
-  `offline.sh`. The screenshot probe opens selection before resetting peak memory and starts export with Capture All.
-  See `coverageReader`, `processMemory`, and `resetPeak` and the
-  [results](../reports/measurements/client/render-work-budget-2026-11-05.md).
+- `util/playwright/measureRenderWork.mjs`: render work, mount traces, a warm reopen (`return`, which exercises the
+  finished-row cache), and screenshot peak memory on the dev stack under `offline.sh`. The screenshot probe opens
+  selection before resetting peak memory and starts export with Capture All. See `coverageReader`, `processMemory`, and
+  `resetPeak` and the results ([render work](../reports/measurements/client/render-work-budget-2026-11-05.md),
+  [warm return](../reports/measurements/client/runtime-seam-phase2-2026-12-04.md)).
 - For CDP call counts, use `detailed: true` so `await` resumptions do not count as calls. Time an uninstrumented run.
 - See the [browser-check observations](../reports/measurements/toolchain/browser-check-observations-2026-11-11.md) for
   seeding, selectors, measuring, downloads, and heap snapshots.

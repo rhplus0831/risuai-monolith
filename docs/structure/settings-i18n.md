@@ -80,6 +80,10 @@ Pages live in `src/lib/Setting/Pages/`.
 - Declarative: `AccessibilitySettings`, `InteractionSettings`, `AdvancedSettings`, `StorageSettings`, and
   `DeviceLinkSettings` (the header array, then `SettingsSections`), `DisplaySettings` (sectioned per tab),
   `ChatFormatSettings`, and `LanguageSettings` (the UI language only).
+- Interaction › Input holds the send key per platform: `acc.sendWithEnter` binds `sendKeyDesktop` and
+  `interaction.sendKeyMobile` binds `sendKeyMobile`. Both read through `resolveSendKeyMode` in `shared/database.ts`,
+  which falls back to the legacy `sendWithEnter`. The desktop write also sets `sendWithEnter` to `value === "enter"`.
+  The composer's key handling is in [Composer and drafts](chat-pipeline.md#composer-and-drafts).
 - Advanced › Requests & tools registers `DiagnosticsPanel`, `BrowserLogPanel`, and `TrafficPanel` as searchable custom
   items in `src/ts/setting/advancedSettingsData.ts`. See [browser diagnostics](diagnostics.md#browser).
 - `DeviceLinkSettings`: `Device/DeviceNameInput.svelte` edits `clientName`. `Device/RemoteHostControls.svelte` selects
@@ -120,6 +124,10 @@ Pages live in `src/lib/Setting/Pages/`.
   slot supersedes its earlier uploads on a new pick or clear, and unmount fences pending commits.
 - `StorageSettings` (menu 23): its sections read the page's `Storage/storageController.svelte.ts` (via
   `Storage/storageContext.ts`), so polling ends with the page.
+- Storage › Data health (`storage.healthPanel`, `Storage/StorageHealth.svelte`) scans and repairs through
+  `src/ts/storage/dataHealthClient.ts` ([client](persistence.md#settings-records)). Repair saves pending changes with
+  `flushResources` first and sends the scanned report's epoch, so a changed resource epoch refuses it. The server
+  snapshots before repairing ([Data health](self-host-server.md#data-health)).
 - Storage › Chat trash renders `storage.chatTrashDays` from `src/ts/setting/storageSettingsData.ts` and writes the `ui`
   record. The help warns that lowering the value can delete chats at the
   [next purge](server-resources.md#chat-trash-retention).
@@ -151,12 +159,26 @@ Pages live in `src/lib/Setting/Pages/`.
   `openModelPresetList`).
 - `src/ts/storage/presets.svelte.ts`: `importPreset`, `downloadPreset`, and `changeToPreset`. See [Flows](#flows) for
   picking and the share consumer.
+- `src/lib/Setting/presetFolders.ts` `presetFolderCatalog` groups either list by `presetFolders` or `modelPresetFolders`
+  without changing the list order or the Ctrl+1..9 numbers. The archived view shows no folders. Membership follows
+  `shared/itemFolders.ts` ([item folders](characters-modules.md#state)). Fold state is per device
+  (`src/ts/gui/itemFolderFold.svelte.ts`, [UI state](ui-theming.md#state)). Concurrent filing across tabs can conflict
+  ([folder merge](characters-modules.md#limitations)).
+- A drop onto a row of another folder moves the membership with `moveItemToFolder`, then the position, except in the
+  archived view. Deleting a preset drops its id from the folders: `removeListed` for prompt presets, `removeModelPreset`
+  for model presets.
+- `src/lib/Setting/Pages/pluginCatalog.ts` (`pluginCatalog`, `folderEnableAction`) groups Plugin Settings rows into
+  `pluginFolders` by plugin name. The page belongs to [plugins](plugin-sandbox.md#files).
 
 ### Prompt editors
 
 - `src/lib/UI/PromptDataItem.svelte` edits one `PromptItem`. `PromptSettings` supplies the preset's `promptSettings`.
   Request Rules supplies a single plain type, `showType2={false}`, `cbs={false}`, and its `extra` rule controls. See the
   component's `Props` and `popupMode` for how those options affect the editor.
+- `PromptSettings.svelte`'s toolbar expands or collapses every row (also Ctrl+Alt+O) and adds a row of the chosen type
+  from `itemDefaults`, opened. A new `PromptItem` type needs an `itemDefaults` entry, which its `satisfies` check
+  enforces, and a `language.promptEditor.types` label. Open rows are indices in `openedItemIndices`, cleared on a preset
+  switch.
 - `src/lib/Others/PromptDiffModal.svelte` compares saved presets' templates. Preferences are in [State](#state).
 - `src/lib/Setting/OocToggleEditor.svelte` edits a forced-toggle map through `definitionsText`, `value`, and `onchange`.
   `PromptSettings` supplies its own definitions and map inside the OOC session toggles accordion, with `oocForcedCount`
@@ -251,12 +273,10 @@ Pages live in `src/lib/Setting/Pages/`.
 - See `getSettingValue` and `setSettingValue` in `src/ts/setting/utils.ts` for read and write precedence.
 - `SettingCheck` leaves an absent optional field unset on mount, including in collapsed groups. `CheckInput` displays it
   as false until a user edit.
-- `SettingNumber` uses `clampOnCommit` for `display.completionWaitMaxSeconds`, `storage.chatTrashDays`, and the chat
-  history numbers. While typing, non-finite input leaves the record alone. Commit restores the configured default on an
-  empty box. With `wholeNumber` (the first two) it floors finite input before clamping. Bounds and defaults come from
+- `SettingNumber` commits a `clampOnCommit` item as that option's comment in `src/ts/setting/types.ts` describes:
+  `display.completionWaitMaxSeconds` and `storage.chatTrashDays` with `wholeNumber`, and the chat history numbers
+  through the server's normalizer. While typing, non-finite input leaves the record alone. Bounds and defaults come from
   `COMPLETION_WAIT_MAX_SECONDS`, `CHAT_TRASH_DAYS`, and the `CHAT_HISTORY_*` ranges in `shared/database.ts`.
-- The chat history numbers commit through their `clampOnCommit.normalize`, the server's own normalizer, so the box shows
-  what the server keeps: the chat history size cap keeps 0 (no cap) and raises other values to its minimum.
 - See the `SettingSelect.svelte` and `SettingSegmented.svelte` module headers for option resets. A preset switch with
   the same visible option values preserves the new preset's stored value, even when its option is hidden.
 - Keep secrets out of preset fields. Use `llmSecrets` for profile credentials and `src/lib/UI/GUI/SecretInput.svelte`
@@ -372,5 +392,9 @@ Pages live in `src/lib/Setting/Pages/`.
   data.
 - Archived group prompt fields `groupOtherBotRole` and `groupTemplate` remain in the preset schema.
   `PromptSettings.svelte` leaves them out of the editor. See [Archived groups](characters-modules.md#archived-groups).
+- `PromptSettings.svelte` shows the `promptSettings.sendName` checkbox only while it is `true`, so it can be turned off
+  but not on. Prompt assembly still reads it.
+- An unset `sendKeyMobile` resolves from `sendWithEnter`, which the desktop select writes. Choosing a desktop mode other
+  than Enter therefore makes such a mobile composer send with Shift+Enter.
 - `globalscript` (`settings.globalscript`) and the global lore-book pages (`settings.loreBook`,
   `selectedLoreBookPage()`) have no settings page.

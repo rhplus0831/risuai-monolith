@@ -48,9 +48,9 @@ codes; the entries name the role and the identifiers to look up.
 
 - `pnpm check:tests` runs `util/testInventory.mjs` in plain Node and bypasses the human gate. Its header lists the
   checks: one runner per test file (`checkRunners`, `testRunner`), no Vitest-collected file outside `TEST_ROOTS` and the
-  root, the [slow-test tables](#slow-tests) against source tags (`readSlowTable`, `compareSlowTable`), no test imports
-  from product code, and the [Vitest line budget](#test-file-size). Run it after adding, moving, or tagging a test.
-  Update the parser before using a new runner config shape.
+  root, the [slow-test tables](#slow-tests) against source tags (`readSlowTable`, `compareSlowTable`), no product file
+  importing test code (`checkProductImports`), and the [Vitest line budget](#test-file-size). Run it after adding,
+  moving, or tagging a test. Update the parser before using a new runner config shape.
 - `util/testFileBudgets.json` is `{}`, so every Vitest file uses the standard line budget. The checker supports per-file
   ceilings for Vitest files over budget. Entries must map repository-relative POSIX paths to positive integers. Delete
   the entry when the file is removed or fits the standard budget.
@@ -108,7 +108,8 @@ overrides it. The runner needs Linux `taskset` from util-linux.
   wrapper replays it only for a matching key.
 - `node_modules/.cache/agent-test/flaky.jsonl` (`FLAKY_LOG`) holds one JSON line per reported failure from a file that
   passed on rerun. Its tree is `null` when the wrapper cannot compute cache inputs.
-- Vitest runs without a file filter listen on port 6198 while holding the machine-wide lock.
+- The wrapper listens on port 6198 (`GATE_LOCK_PORT`) while it holds the machine-wide lock for a run without a file
+  filter.
 
 ## Coupling
 
@@ -117,6 +118,9 @@ overrides it. The runner needs Linux `taskset` from util-linux.
 - `vitest.config.ts` repeats Vite's `boundedImageResources` [redirect](build-test-platforms.md#config-files) and inlines
   `html-to-image` (`server.deps.inline`) so tests load `src/ts/process/files/htmlToImageDataUrl.ts` too. Change both
   configs together, or tests and the app use different caches.
+- `pnpm check` type-checks `util/**/*.ts`, the reporter and the `util/` tests included, under `util/tsconfig.json`
+  ([Config files](build-test-platforms.md#config-files)). A type the reporter takes from `vitest/node` must exist in the
+  installed Vitest, or `pnpm check` fails while the tests pass.
 - Domain guides hold their focused test paths and browser gaps: use
   [STRUCTURE's task router](../../STRUCTURE.md#choose-by-task).
 
@@ -224,14 +228,15 @@ file's own handles as `overrides`. A partial mock over `importOriginal` needs no
   `src/ts/tests/bootMocks.ts` `createBootMock` covers the bootstrap services and whole `resourceSync` mocks.
   `server/src/tests/exportRunnerMock.ts` overrides the real module's exports, and `jobChannelMocks.ts` and
   `generationJobsTransportMocks.ts` under `src/ts/network/tests/` return one test file's handles plus hoisted factories.
+- `src/ts/tests/characterCatalogMock.ts` `createCharacterCatalogMock` replaces `src/ts/characters.ts` with only the
+  catalog actions the character grids call.
 - `src/ts/storage/tests/serverAuthMock.ts` `createServerAuthMock` controls auth and its fetch boundary.
 - `src/ts/storage/tests/resourceClientMock.ts` `createResourceClientMock(overrides)`,
   `src/ts/storage/tests/chatStoreMock.ts` `createChatStoreMock(overrides)`, and `src/ts/tests/globalApiMock.ts`
-  `createGlobalApiMock(overrides)` cover whole-module replacements. `createResourceClientMock` can load the real
-  `serverAuth` graph through its error classes. Mock `serverAuth` when that graph would bind sync to the real client. If
-  the fixture cannot run real auth, that binding makes every save fail as a network error.
-- `createResourceClientMock` uses the real request classification and deadline arithmetic. Stub the transport when the
-  request or its deadline is what the test needs to drive.
+  `createGlobalApiMock(overrides)` cover whole-module replacements.
+- `createResourceClientMock` keeps the real exports its header names, so it loads the real `serverAuth` graph. Mock
+  `serverAuth` too when that graph would bind sync to the real client: without real auth every save fails as a network
+  error. Stub the transport when the request or its deadline is what the test drives.
 - Their overrides are `ModuleMockOverrides<Module>` (`src/ts/tests/mockOverrides.ts`); an export only the test drives
   goes beside the factory's result, not into its overrides.
 - `src/ts/network/tests/generationJobsMock.ts` `createGenerationJobsMock(overrides)` covers the job transport (with
@@ -341,7 +346,10 @@ case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
   Svelte's client `$state`, so `@vitest-environment node` fits only pure schema tests. Install a flat fixture with
   `src/ts/storage/tests/installFlatDatabase.ts`.
 - `vi.waitFor` and `expect.poll` keep their own real 1 s deadline whatever `testTimeout` is, under fake timers too.
-  Await a deferred, or pass an explicit timeout in a slow test.
+  Await a deferred or the operation's own promise, or pass an explicit timeout in a slow test.
+- `vi.dynamicImportSettled()` does not wait for import-id resolution or an async `vi.mock` factory. Await the work under
+  test; to observe a phase a test holds open, poll with `interval: 0` and the hang guard as `timeout`, as `until` in
+  `src/ts/network/remoteHost.test.ts` does.
 - Write cross-side paths as one literal so `sideTests` can see them. To audit the gate scope, move one side's directory
   away in a scratch worktree and run the tests that scope would skip when that side changes. They must pass.
 - A caller that waits on `flushResources` while the fixture holds unsent work no server answers waits in real time: the
@@ -353,8 +361,10 @@ case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
   block input.
 - Svelte runs `onDestroy` with the `$state` values from before a pending batch. A component test that writes a store and
   unmounts without `flushSync()` in between sees the old values there, and the cleanup under test does nothing.
-- A `src/` test must not import `server/src/tests/testSupport.ts`: the root `tsconfig.json` is not strict, and compiling
-  the server app under it breaks union narrowing in the server routes, so `pnpm check` fails while the tests pass.
+- A `src/` test must not import `server/src/tests/testSupport.ts` statically: the root `tsconfig.json` is not strict,
+  and compiling the server app under it breaks union narrowing in the server routes, so `pnpm check` fails while the
+  tests pass. To run the real server app, import it through a specifier held in a constant with `/* @vite-ignore */`, as
+  `src/ts/storage/tests/resourceSyncAuxiliarySecrets.test.ts` does.
 - For a chat large enough to exceed V8's argument limit, keep a small gated case and run the full-size case in the slow
   tier. See `src/ts/storage/tests/resourceSyncHydration.test.ts`.
 - A probe under `docs/reports/audits/*/*/probes/` asserts the defect: a passing probe means the bug is present.

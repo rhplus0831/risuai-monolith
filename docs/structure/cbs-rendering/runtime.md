@@ -14,7 +14,8 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
   `matcherArg`).
 - `shared/cbs/evaluator.ts`: the parse loop, block statements, and matcher (module header; `createCbsEvaluator`,
   `CbsHost`, `CbsParseArg` `callStack`, `risuEscape`/`risuUnescape`, `isCbsPlainText`).
-- `shared/cbs/historyProof.ts`: `isCbsHistoryFree`.
+- `shared/cbs/historyProof.ts`: `isCbsHistoryFree`, which proves that text reads no transcript row beyond its own, so a
+  windowed chat can evaluate it without loading its history (module header; `safeNames`).
 - `shared/cbs/limits.ts`: cooperative evaluation limits (module header; `CbsLimits`, `CbsLimitError`, `CbsLimitReason`,
   `DEFAULT_CBS_MAX_WORK`, `enterCbsParse`/`leaveCbsParse`, `spendCbsWork`, `replaceAllBound`).
 - `shared/cbs/calc.ts`: the `{{? ...}}` and trigger calculator (`calcString`, `CalcVariables`);
@@ -45,6 +46,9 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
   `src/lib/ChatScreens/BackgroundDom.svelte` and `src/lib/Others/PopupEditor.svelte`. The standalone server LLM
   request's `cbs` callback uses `risuChatParserScoped` and reports a parse failure through
   `src/ts/process/request/transport.ts` (`parseInLoadedChat`).
+- `matcherArg.chatID` is the row's offset in the held message array. The tab also passes the whole-chat coordinates
+  `absoluteChatIndex` and `totalMessages` (`withChatCoordinates` in `parser.svelte.ts`), and `chatindex`,
+  `lastmessageid`, `pick` and `rollp` answer from them. The server host passes neither and reads its complete chat.
 
 ## State
 
@@ -62,9 +66,10 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
 - The [tab renderer](display.md#client-host-and-renderer) hosts CBS for Markdown and GUI templates.
 - The tab calculator uses the selected chat's variables even with a supplied `chatRef`. `risuChatParserScoped` keeps
   that selection and uses the scope's preset defaults. The server calculator reads the job's chat.
-- Group-only CBS paths can remain for preserved records. See [Archived groups](../characters-modules.md#archived-groups)
-  for the tab and generation boundaries and [server limitations](../server-generation.md#limitations) for direct display
-  transforms.
+- CBS has no group branch. The evaluator ignores a group `chara`, and the character-field functions read only a
+  `type: "character"` record (`fieldCharacter` in `shared/cbs/registry.ts`), so an archived group's chat that a direct
+  API call names ([server limitations](../server-generation.md#limitations)) gets empty fields. See
+  [Archived groups](../characters-modules.md#archived-groups) for the tab boundary.
 - `src/lib/Playground/PlaygroundDocs.svelte` uses `registerCBS` for live function descriptions.
 
 ## Invariants
@@ -82,8 +87,11 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
 1. Add an entry in `shared/cbs/registry.ts:registerCBS`: name, callback, aliases, precise `description`. Use only
    injected helpers (a new host read is a new `CBSRegisterArg` field in `shared/cbs/types.ts`, wired in
    `parser.svelte.ts` and `server/src/jobs/cbsHost.ts`). The file is strict-checked by the server `tsc`.
-2. Add a test under `src/ts/parser/tests/cbs/` using the `cbs` helper from `lib.ts`.
-3. Confirm it appears in Playground → CBS docs.
+2. A function that reads the row index or the chat length reads `absoluteChatIndex` or `totalMessages` first, as
+   `chatindex` does. Add it to `safeNames` in `shared/cbs/historyProof.ts` only if it reads nothing but its arguments
+   and its own row; otherwise a windowed chat loads its history before evaluating it.
+3. Add a test under `src/ts/parser/tests/cbs/` using the `cbs` helper from `lib.ts`.
+4. Confirm it appears in Playground → CBS docs.
 
 ### Change variable semantics
 
@@ -99,7 +107,7 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
   characters and chats the way boot does.
 - Host parity: `server/src/tests/fixtures/cbs-parity.json` holds hand-derived cases pinning the legacy quirks, run
   through the client host (`src/ts/parser/tests/cbs/hostParity.test.ts`) and a Node host
-  (`server/src/tests/cbs.test.ts`).
+  (`server/src/tests/cbs.test.ts`). `hostParity.test.ts` also checks the window coordinates and `isCbsHistoryFree`.
 - `server/src/tests/cbsLimitsJobs.test.ts` drives the job channel against a fake provider to check that a CBS budget
   error stops the job at the failing stage.
 - `slow`: the fresh-process cases of `server/src/tests/cbsLimits.test.ts`.
@@ -113,8 +121,10 @@ tests.
 ### Limitations
 
 - `{{// ...}}` stays literal everywhere in rendered and prompt text: `shared/cbs/registry.ts` registers it `doc_only`,
-  so the evaluator leaves it. Only lore key matching strips it (`shared/lore/activation.ts`). Decision: client/server
-  and upstream parity (`server/src/tests/fixtures/cbs-parity.json`).
+  so the evaluator leaves it. Only name matching strips it and `{{comment:...}}`, multiline and empty bodies included:
+  lore keys (`searchMatch` in `shared/lore/activation.ts`) and Structured Memory page names
+  ([`pageNamedInTexts`](../structured-memory/read.md#gotchas)). Decision: client/server and upstream parity
+  (`server/src/tests/fixtures/cbs-parity.json`).
 - The evaluator has quadratic paths in nesting, `#each` and `filter`. The cooperative budget bounds total work across
   branches of a `call::` fan-out, while the call stack limit bounds nesting. A budget error terminates server jobs that
   hit it. Decision: the limits are policy (`server/src/jobs/cbsHost.ts`); the `call::` trade-off is pinned in
@@ -122,4 +132,6 @@ tests.
 
 ### Gotchas
 
-- See the `date`, `time`, and `lastmessage` registrations in `shared/cbs/registry.ts` for legacy output formats.
+- `{{time}}` and argument-less `{{date}}` print unpadded fields, although the `time` description says `HH:MM:SS`, and
+  `{{lastmessage}}` returns the stored text without parsing it. `server/src/tests/fixtures/cbs-parity.json` pins these
+  quirks.

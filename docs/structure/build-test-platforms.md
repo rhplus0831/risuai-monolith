@@ -25,7 +25,7 @@
 | `check`                            | `util/changedChecks.mjs types --all`; see [Changed-file checks](#changed-file-checks).        |
 | `check:changed` / `format:changed` | `util/changedChecks.mjs` `types` / `format`; see [Changed-file checks](#changed-file-checks). |
 | `check:docs` / `docs:*`            | See [Documentation check](#documentation-check).                                              |
-| `server`                           | Node runs `server/src/main.ts` with type stripping.                                           |
+| `server` / `server:local-only`     | Node runs `server/src/main.ts` with type stripping; `--local-only` binds loopback.            |
 | `host:headless`                    | System Chrome as an unattended Remote Host; see [Headless host](#headless-host).              |
 | `dev:agent` / `dev:human`          | Agent or human full stack; see [Dev runner](#dev-runner).                                     |
 | `format` / `format:check`          | Repository-wide Prettier; `format:check` caches in `node_modules/.cache/prettier/`.           |
@@ -42,31 +42,28 @@
 - `util/typeCheckCache.mjs` owns result replay across worktrees, including failures. See its header and `programKey`,
   `checkSettings`, `workingTreeFiles` and `cachedRun` for key inputs, retention and bypass. The caller in
   `util/changedChecks.mjs` computes the complete input key again after a run, including git-ignored source inputs.
-  `tsc util` also hashes its `--listFilesOnly` inputs, so edits to installed declarations invalidate its result.
-  [Type-check measurements](../reports/measurements/toolchain/type-check-time-2026-11-12.md).
+  `tsc util` also hashes its `--listFilesOnly` inputs (`compilerInputsDigest`), so edits to installed declarations
+  invalidate its result. [Type-check measurements](../reports/measurements/toolchain/type-check-time-2026-11-12.md).
+- `util/agentTest.mjs` keys its own result cache with `workingTreeFiles` and `programKey`, and `util/workingTree.mjs`
+  `workingTreeId` serves both caches. A change to either key reaches the [test wrapper](test-harness.md#test-wrapper).
 
 ### Documentation check
 
 - `util/docsBudget.mjs` implements `pnpm check:docs` over `STRUCTURE.md` and the guides. See its header and `checkDocs`
-  for failing rules, `nearTarget` for non-failing warnings, and the [README](README.md#size-limits) for budgets. Run
-  plain `pnpm check:docs` as the gate. `--report` exits 0 on findings and adds stale-identifier counts from
-  `util/docsLedger.mjs`. It omits `verified` findings.
-- File size never fails: `nearTarget` warns `near` above the target and `over-soft-limit` above the soft limit. Every
-  other rule, from section and item size to links, paths, ownership, and verification, stays a failing finding in
-  `checkDocs`.
+  for failing rules, `nearTarget` for the non-failing `near` and `over-soft-limit` warnings, and the
+  [README](README.md#size-limits) for budgets. Run plain `pnpm check:docs` as the gate. `--report` exits 0 on findings
+  and adds stale-identifier counts from `util/docsLedger.mjs`. It omits `verified` findings.
 - For code spans naming repository paths, see `pathChecker` and `pathProblem` in `util/docsBudget.mjs` for brace
   expansion, glob matching, and git-ignored runtime paths. Check identifiers and bare file names with targeted `rg`. The
   link check covers relative `.md` links and local heading anchors.
 - Guide tools and their source contracts:
-  - `pnpm docs:read <guide> [heading...]` uses `util/docsRead.mjs` for heading selection and section output.
-    `<guide> --all` prints the whole guide, and the outline of a guide of at most `SMALL_GUIDE_BYTES` ends with that
-    hint. `<guide>:<heading>...` reads sections of several guides in argument order when the first argument has text on
-    both sides of `:` and names no guide; a token that selects no section warns on stderr and sets exit status 2 while
-    the others print. See `readCommand` and `multiSectionReport`.
-  - `pnpm docs:find [--guide <name>] [--] <term>...` uses `util/docsFind.mjs` to list the sections whose own text holds
-    every literal term, ignoring case, backticks, and line wrapping, ranked by hits. Each result shows a snippet and the
-    `pnpm docs:read` command that opens it, never a line number. `--guide` takes a guide or an area folder. It exits 1
-    when nothing matches and 2 on invalid arguments. See `findCommand` and `searchFiles`.
+  - `pnpm docs:read <guide> [heading...]` uses `util/docsRead.mjs`. Its header gives heading matching, `--all`, and
+    `<guide>:<heading>` multi-guide reads. `readCommand` takes the multi-guide form only when the first argument names
+    no guide and has text on both sides of `:`. A token that selects no section warns on stderr and sets exit status 2
+    while the others print (`multiSectionReport`). `SMALL_GUIDE_BYTES` sets the outline's whole-guide hint.
+  - `pnpm docs:find [--guide <name>] [--] <term>...` uses `util/docsFind.mjs`. Its header gives the matching rules and
+    `--guide` scopes. It prints at most `MAX_RESULTS` sections, each with the `pnpm docs:read` command that opens it,
+    and exits 1 when nothing matches and 2 on invalid arguments. See `findCommand` and `searchFiles`.
   - `pnpm docs:owner <path>...` uses `util/docsOwner.mjs` to resolve single and shared owners from
     `docs/structure/ownership.json`.
   - `pnpm docs:contracts <file-or-dir>...` uses `util/docsContracts.mjs` to show module headers, documented and
@@ -77,9 +74,8 @@
     unresolved source identifiers across all sections. See the header for the separate scopes and exit statuses.
   - `pnpm docs:due [<guide>...]` uses `util/docsDue.mjs` to count commits on owned paths.
     `pnpm docs:due --verified <guide>...` records `HEAD` in `docs/structure/verified.json` after a verification pass.
-  - `pnpm docs:reads [--out <file>] [<dir>...]` uses `util/guideReads.mjs` to measure local Claude Code transcript
-    reads, `docs:read --all` and multi-guide calls included, and `docs:find` calls by scope. It resolves historical
-    headings against dev snapshots using the current reader's matching rules. Save a measurement under
+  - `pnpm docs:reads [--out <file>] [<dir>...]` uses `util/guideReads.mjs` to measure guide reads in local Claude Code
+    transcripts. Its header lists what counts, per guide and per heading, and what it misses. Save a measurement under
     `docs/reports/measurements/toolchain/`.
 
 ### Config files
@@ -106,10 +102,10 @@
   - `e2e/tsconfig.json`: extends the root config and includes `**/*.ts` relative to `e2e/`, plus the existing client
     ambient declarations and Node, Playwright, and File System Access types. Type-only `/src/*`, `/shared/*`, and
     `/util/*` mappings resolve browser imports. `pnpm check` type-checks the specs and harness.
-  - `util/tsconfig.json`: checks `util/**/*.ts` with NodeNext resolution, `erasableSyntaxOnly`, and no emit. It resolves
-    imports from `.mjs` without checking JavaScript and uses the ES2023 library plus `es2024.promise` for Node's
-    `Promise.withResolvers`. `util/headlessHostConfig.mjs` brings in `server/src/listenConfig.ts` and `shared/events.ts`
-    with its transitive imports.
+  - `util/tsconfig.json`: checks `util/**/*.ts` non-strict with NodeNext resolution, `erasableSyntaxOnly`, and no emit.
+    It resolves imports from `.mjs` without checking JavaScript and uses the ES2023 library plus `es2024.promise` for
+    Node's `Promise.withResolvers`. `util/headlessHostConfig.mjs` brings in `server/src/listenConfig.ts` and
+    `shared/events.ts` with its transitive imports.
   - `tsconfig.node.json` checks the Vite config and its build-info imports with ESNext/bundler resolution; declarations
     and build metadata stay in `node_modules/.cache/tsc/`. It is outside `pnpm check`; run
     `pnpm exec tsc -p tsconfig.node.json --noEmit` directly.
@@ -151,9 +147,8 @@
   content or a property key unless asked, so user snapshots stay local data.
 - `util/upstream/checkBinCompat.mjs` (manual, not in `pnpm test`): runs upstream RisuAI's own `.bin` decoder and boot
   defaults on this server's output, `--target legacy` (the default) or `--target current`, and `--bin <file>` on an
-  existing export. Its header holds the usage, the environment (`RISU_UPSTREAM_DIR`, `RISU_UPSTREAM_MSGPACKR`,
-  `RISU_UPSTREAM_FFLATE`), the checks, and the exit codes. Metatron's export is the legacy format, which both targets
-  read. Use trusted local files: upstream's decoder runs in this process.
+  existing export. Its header holds the usage, the environment, the checks, and the exit codes. Metatron's export is the
+  legacy format, which both targets read. Use trusted local files: upstream's decoder runs in this process.
 - `util/upstream/upstreamHarness.mjs` (`UPSTREAM_TARGETS`, the `REAL`, `EXTRACT`, and `OVERRIDES` tiers) loads one
   target per process, lists what neither target runs, and holds each target's approved stub uses.
 - Structured Memory fixture measurements and `util/memoryEval.mjs` are in
@@ -344,6 +339,9 @@ the import before starting the router, which rewrites the URL. For module shares
     is gone.
   - `sharp` is in `neverBuiltDependencies`: after a bump, import it in the Docker image to prove the prebuilt libvips
     loads.
+  - `onnxruntime-node` is in `neverBuiltDependencies` too: its skipped postinstall only fetches optional CUDA providers,
+    and the bundled CPU binaries serve `server/src/prompt/transformersWorker.ts`. After a bump, check that a CPU
+    inference session still loads (upstream ledger, `a1520ddf7`).
   - For a test-environment bump (happy-dom, Vitest), compare the wrapper's held-stderr line count before and after. See
     [deferred upgrades](../backlog/deferred-work.md#dependency-upgrades).
 - After an upstream intake, set `version.json` `version` and `appVer` to the triaged upstream release.
@@ -376,16 +374,15 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
 - `util/changedChecks.test.ts` (node) covers `typeCheckTargets`, `ownersLine`, `typeCheckVerdict`, and the default base
   (`resolveBase`) over temporary git repositories.
 - `util/typeCheckCache.test.ts` (node) uses temporary git repositories for inputs and a compiler stub for the
-  changed-file CLI. The stub can change an ignored input mid-run to check cache admission. To exercise real compiler
-  output, run `pnpm check` twice and check that a type error in each of a `.svelte`, a `server/`, an `e2e/`, and a
-  `util/` file is reported.
+  changed-file CLI. The stub can change an ignored input mid-run to check cache admission. One case runs the real `tsc`
+  to check that an edited installed declaration reruns `tsc util`. To exercise real compiler output, run `pnpm check`
+  twice and check that a type error in each of a `.svelte`, a `server/`, an `e2e/`, and a `util/` file is reported.
 - `util/{docsBudget,docsFind,docsRead,docsOwner,docsContracts,docsLedger,docsDue,guideReads}.test.ts` (node) run the
   documentation scripts through exported functions over temporary fixtures; `docsDue` uses temporary git repositories to
   check ownership, commit counts, and verification records. `docsContracts.test.ts` also checks CLI output and exit
   status when malformed and valid scripts share a directory.
 - `docsFind.test.ts` and `docsRead.test.ts` check the output, stderr, and exit status of `findCommand` and
-  `readCommand`, which the CLIs only print: search matching and scope, a printed `docs:read` command opening its
-  section, `--all`, the small-guide hint, and multi-guide reads. `guideReads.test.ts` covers the counts for those forms.
+  `readCommand`, which the CLIs only print.
 - See the [assets guide](assets.md#tests) for the focused command for `e2e/storedFileSrc.spec.ts` and the related
   browser probes.
 - Not tested: the worker's `/sw/check` response, the `fetch` handler's default `/sw/*` and `/tf` responses, default push

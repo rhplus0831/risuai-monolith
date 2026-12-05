@@ -3,8 +3,7 @@
 ## Scope
 
 This guide owns the tab’s send and retry lifecycle, composer hooks and drafts, slash commands, message search and
-inlays. It also owns the shared lore engine, context report, and helpers for editing or previewing prompts. Start at a
-topic in **Files**.
+inlays. It also owns the shared lore engine, context report, and helpers for editing or previewing prompts.
 
 Follow [server generation](server-generation.md#prompt-job-execution) for assembly, trimming, scripts and the reply,
 [LLM requests](llm-requests.md) for provider requests, [tokenizers](tokenizers.md) for token counts, and
@@ -43,10 +42,8 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   the template strings and effects (`chatTemplates`, `templateEffect`) without importing Jinja.
 - `src/ts/process/templates/chatTemplate.ts`: the tab's instruct-template adapter (`applyChatTemplate`). It loads Jinja
   on the first render.
-- `src/ts/process/templates/templates.ts`: preset template re-exports (`prebuiltPresets`, `prebuiltNAIpresets`,
-  `PresetTemplate`).
 - `shared/presetTemplates.ts`: built-in preset data and prompt strings (`prebuiltPresets`, `prebuiltNAIpresets`,
-  `PresetTemplate`).
+  `PresetTemplate`), re-exported by `src/ts/process/templates/templates.ts`.
 - `shared/prompt/templateCheck.ts` owns prompt-template warnings. The client re-exports `templateCheck` from
   `src/ts/process/templates/templateCheck.ts`.
 - `src/ts/process/stringlize.ts`: serializers for other backends and stop strings (`stringlizeChat`, `unstringlizeChat`,
@@ -76,6 +73,11 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   `beginSend`, `settleSend`, `placeSend`, `restore`). See `ComposerDraft` and `textRevision` for hook invalidation.
 - `src/ts/process/inputTranslation.svelte.ts`: input auto-translation (`createInputTranslation`) and the composer keys
   (`handleMainComposerKeydown`, `handleTranslationComposerKeydown`).
+- `sendsOnEnter` maps each `SendKeyMode`: `enter` sends on Enter without Shift or Alt, `ctrlEnter` on Ctrl or Cmd+Enter
+  without Shift or Alt, `shiftEnter` on Shift+Enter without Ctrl, Cmd or Alt, and `buttonOnly` never. The main box uses
+  `handleMainComposerKeydown`, the Draft and translation boxes `handleTranslationComposerKeydown`; both skip IME
+  composition. The screen picks the mode per device class ([composer controls](ui-theming.md#composer-controls),
+  [settings rows](settings-i18n.md#pages)).
 
 ### Reroll modules
 
@@ -88,11 +90,10 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 ### Slash commands and search
 
-- `src/ts/process/command.ts` handles typed slash commands (`processMultiCommand`, `processCommand`). Each pipeline
-  segment is recognized before loading history or evaluating CBS arguments. Unknown segments fall through as text after
-  any earlier commands' effects; the retired multisend notice needs no chat load. `shared/slashCommands.ts` defines
-  `isRetiredMultisend` for both dispatchers. `server/src/prompt/commands.ts` handles the
-  [stored trigger path](scripts-triggers.md#flows).
+- `src/ts/process/command.ts` handles typed slash commands (`processCommand`). `processMultiCommand` documents segment
+  recognition, the chat load and the text fallthrough; the retired multisend notice needs no chat load.
+  `shared/slashCommands.ts` defines `isRetiredMultisend` for both dispatchers. `server/src/prompt/commands.ts` handles
+  the [stored trigger path](scripts-triggers.md#flows).
 - `src/ts/process/files/multisend.ts`: attachment conversion (`postChatFile`) and PO translation (`sendPofile`). See
   [Attachment and autopilot sends](#attachment-and-autopilot-sends).
 - `src/ts/process/infunctions.ts` binds the shared CBS calculator (`calcString`) to tab variables.
@@ -105,16 +106,14 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 ### Input hooks
 
 - `src/ts/process/inputHooks.ts`: see `runInputHook` for captured
-  [history](translation.md#translator-pipeline-and-slots), the buffered request and pin. History for a windowed chat
-  comes from held rows or detached server pages ([selection](chat-store.md#selection)); a full load only when paging
-  cannot supply it.
+  [history](translation.md#translator-pipeline-and-slots), the buffered request and pin. For a windowed chat see
+  [Gotchas](#gotchas).
 - `src/ts/process/inputHookRuns.svelte.ts`: `createInputHookRuns` tracks one Draft or BTW run per chat. `sendAborts`
   owns Stop.
 - `shared/inputHooks.ts` defines the list, limits and rows (`inputHookMessages`). Only Draft hooks carry the optional
   `translation` flag.
 - `ChatDraftHookPanel.svelte` stores the chat's `draftHookId`. `src/lib/ChatScreens/DefaultChatScreen.svelte` resolves
-  it against `settings.inputHooks` for both composer sends. A Draft box send passes nonblank main box text as
-  `inputOriginal` when the hook has `translation: true`.
+  it against `settings.inputHooks` for both composer sends ([Send](#send) step 2 for `inputOriginal`).
 - `runDraftHook` and `runBtwHook` apply results. See [State](#state) for lifetimes and
   [chat controls](ui-theming.md#chat-screen).
 
@@ -124,8 +123,14 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   the reply-side inlay operation see `server/src/prompt/postProcess.ts` (`runInlayScreen`).
 - `src/ts/process/files/inlays.ts`: server-backed inlays (`writeInlayImage`, `setInlayAsset`, `getInlayAsset`,
   `listInlayAssets`, `removeInlayAsset`, `getInlayMedia`, `getInlayObjectUrl`, `verifyInlay`, `repairInlayMedia`).
-  - `src/ts/bootstrap.ts`: boot wiring (`watchRemoteRecords`, `loadData`); remote changes connect through
-    `setRemoteChatListener` to `invalidateInlayCaches`.
+  - `created` records creation time: `putMeta` keeps the stored value on a rewrite or conflict retry, and a new id takes
+    the caller's value (`setInlayAsset` on import) or the current time.
+  - `createInlayFromData` backs the v3 `createInlay` call ([plugin sandbox](plugin-sandbox.md#invariants)). It takes
+    bytes or a base64 raster data URL of 1 byte to 32 MiB whose detected format matches, and a name of at most 200
+    UTF-16 units. `writeInlayImage` redraws it as a PNG of at most 1024² pixels. `check` runs before each asset and
+    metadata dispatch (`beforeDispatch`); `signal` aborts the asset requests.
+  - `src/ts/bootstrap.ts`: `loadData` seeds metadata (`seedInlays`) and routes remote inlay records to `noteRemoteInlay`
+    and `reconcileInlays`. `watchRemoteRecords` and `setRemoteChatListener` call `invalidateInlayCaches`.
   - Rendering and MIME types: [CBS rendering](cbs-rendering/display.md#inlays) `parseInlayAssets`.
   - Attachment leases follow the [inlay claim ownership rule](assets.md#inlay-claims).
 
@@ -159,9 +164,8 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 - `reroll`/`unReroll` switch the newest reply's `candidates`, then the bundle history; past the last, a one-reply tail
   rerolls [in place](server-generation.md#reroll-in-place) while the current `hello` allows it (`serverRerollsInPlace`),
   else the tail is removed and sent again.
-- A one-reply press waits for a connecting feed's `hello` (`awaitServerRerollsInPlace`). Further presses during the wait
-  are ignored. On return, `reroll` rechecks the selected chat, busy state, carrier id and candidate or bundle
-  availability. If those still allow a new reroll and the connection lacks the capability, the screen uses removal.
+- A one-reply press waits for a connecting feed's `hello` (`awaitServerRerollsInPlace`) and ignores further presses.
+  `reroll` rechecks the chat, busy state and tail on return; a connection still without the capability uses removal.
 - A removal of a non-empty tail holds the page's leave question (`holdUnloadWarning`,
   [resource sync](resource-sync.md#unload)) from the press until its send ended and the restore is decided.
 - [Remote send](network-jobs.md#remote-send) owns routing and request identity for Continue and the in-place reroll. The
@@ -183,9 +187,8 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 ### Job client and reply
 
-- `sendChat` refuses a target missing from the list and takes its local send entry before its first await.
-  `sendChatOnServer` refuses archived owners. A trashed chat can still be a list member. The server checks trash and
-  archived groups after request replay lookup and before reserving a slot
+- `sendChat` documents its tab admission. `sendChatOnServer` refuses an archived group owner. A trashed chat is still a
+  list member: the server refuses trash and archived groups after request replay lookup and before reserving a slot
   ([generation admission](server-generation.md#generation-admission)).
 - `prepareServerJob` captures binding ids, waits for the save and refreshes the pinned chat before create. A stale
   refresh that fails to take can trigger one more flush and refresh. A tail window stays windowed through the preflight
@@ -216,8 +219,8 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   [generation admission](server-generation.md#generation-admission) for the server's checks.
 - `stale` and `chatBindingMismatch` fence only this tab's frozen request. A send already marked uncertain keeps its
   request id through one (`registryRefusal`): a remote host may still create under that id.
-- An ordinary composer’s request id survives only while the create or follow outcome is uncertain. Draft and message-id
-  recovery rules live in `composerDrafts.svelte.ts` and [draft recovery](draft-recovery.md).
+- Request-id and message-id retention live in `createSendDrafts` (`sendDraft.ts`), `composerDrafts.svelte.ts` and
+  [draft recovery](draft-recovery.md).
 - A lore budget stop arrives on the admitted job's `error` terminal (`loreOverBudget`). See [Send](#send) for its
   repeat.
 
@@ -258,10 +261,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   and retry count. A socket snapshot restores the retry count on reconnect. Ending the follow drops the stage.
 - `watchChatVisibility` checks the visible chat's server slot and rechecks a foreign job without a message lock.
   `foreignJobs` and the feed's `foreignGeneration` can show a spinner and Stop before a reply locks a message. Both are
-  advisory. `generatingBadgeKeys` also counts non-preview feed jobs for sidebar and home badges. Keep
-  `generatingChatKeys` for writes and busy checks ([feed connection](live-updates.md#feed-connection)).
-- `visibleChatKey` in `chatStatus.svelte.ts` treats [the memo panel](app-shell.md#screen-selection) as an obstruction.
-  While `memoPanelOpen` is true, the transcript counts as hidden for unseen markers.
+  advisory. See `generatingBadgeKeys` for the sidebar and home badge count and `visibleChatKey` for the panels that hide
+  the transcript. Keep `generatingChatKeys` for writes and busy checks
+  ([feed connection](live-updates.md#feed-connection)).
 - `chatStore.svelte.ts` owns chat writes, pins, job hydration and the streaming lock
   ([chat store](chat-store.md#pins-and-eviction)). For adoption of a job's own stored writes see
   [own chat changes](live-update-feed.md#own-chat-changes).
@@ -273,9 +275,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   prompts (estimated)". [Request history](llm-requests.md#request-interception) counts inserted messages separately.
   Structured Memory owns [coverage](structured-memory/read.md#the-read-path) and
   [quiet-thread reporting](structured-memory/threads.md#prompt-visibility-and-quiet-turns).
-- `sendDraft.ts` holds retry identities and unplaced sends in memory. The browser journal keeps the editable draft and
-  send hand-off separately. When a new send displaces an unplaced failure, the journal can surface its whole snapshot
-  independently through [recovery drafts](draft-recovery.md#composer-api).
+- `sendDraft.ts` holds retry identities and unplaced sends in memory (see its header). When a new send displaces an
+  unplaced failure, the journal can surface its whole snapshot independently through
+  [recovery drafts](draft-recovery.md#composer-api).
 - Draft hook results require the same display lifetime and `textRevision`. `runBtwHook` reads both boxes and keeps the
   last successful nonblank answer in `btwResults` across edits and chat switches.
 
@@ -319,10 +321,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   only within one section and never across a `cachePoint`. The latest user turn starts its own entry, so volatile
   Structured Memory lands right before it. With automatic cache points, history entries do not merge at all.
 - `db.automaticCachePoint` without a template `cache` card places markers after the final recheck, in template and
-  legacy layouts. It marks the last entry of the leading static run as an anchor and up to the last three history
-  entries before the volatile entry (or the prompt's end when there is none), each only when it is not blank. It never
-  marks a memory entry or an object that overlapping ranges share. The provider-side marker cap is in
-  [LLM requests](llm-requests.md#invariants).
+  legacy layouts. It marks the last entry of the leading static run unless it is blank, and the last three non-blank
+  history entries before the volatile entry or the prompt's end. It never marks a memory entry or an object that
+  overlapping ranges share. The provider-side marker cap is in [LLM requests](llm-requests.md#invariants).
 - Inlay tags live in chat text while metadata and media live in server resources; removing an inlay does not rewrite
   messages ([inlays](#inlays)).
 
@@ -330,8 +331,7 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 `shared/lore/activation.ts` defines matching and flag writes at `searchMatch`, `activateLore`, and `LoreBudget`.
 Activation drops orphaned overrides; [admission](#invariants) refuses them. Child entries and keep or don't-activate
-decorators use matched-entry identities. Key search uses `eligibleHistory`, excluding disabled messages and those before
-an `allBefore` cut. Plain keys ignore CBS comments, including multiline `{{//...}}` and `{{comment:...}}` blocks.
+decorators use matched-entry identities. See `searchMatch` for plain-key and CBS comment handling.
 
 Server `preview` and `previewPrompt` jobs keep lore activation flags in a detached bindings-local overlay; repeated
 activations read those flags without writing chat metadata. The tab's `loadLoreBookV3Prompt` uses a fresh overlay per
@@ -427,8 +427,8 @@ lore.
 - The PO translator and DevTool autopilot save their appended user message before the job is created: a refusal only
   admission finds, such as a binding mismatch, leaves it in the transcript, visible and deletable, with the refusal
   shown. A job `input` would run the `input` trigger and `editinput`, which the raw append skips; a remove has no
-  refusal outcome. Decision: Lore Popup Through a Fence D5, [archive](../archived-plan/README.md).
-  [PO translator](../../src/ts/process/files/multisend.ts#L77) · [autopilot](../../src/lib/SideBars/DevTool.svelte#L294)
+  refusal outcome. The appends are in `sendPofile` and the autopilot button of `DevTool.svelte`. Decision: Lore Popup
+  Through a Fence D5, [archive](../archived-plan/README.md).
 - The screen's per-chat reroll history (the bundles of multi-reply tails) is in memory only; a single reply's reroll
   keeps the previous reply as that message's `candidates` on the server. Decision: owner, 2026-11-10 (known-issues
   review).
@@ -449,9 +449,10 @@ lore.
   `reroll` loads the full chat with `ensureFullChatLoaded` before it reads candidates and the turn's tail.
 - While `hasNewer` holds, `Chats.svelte` hides the tail-only reroll controls and the screen disables Continue;
   `sendMain` and `sendChatMain` load the authoritative tail before reading its role (`useSayNothing`) or capturing the
-  send anchor, and stop without consuming the composer when it cannot load. `Remove subsequent` (`Chat.svelte`),
-  Draft/BTW history (`runInputHook`) and suggestions read held rows or detached server pages and hydrate only when
-  paging cannot supply them; a complete chat keeps the synchronous path.
+  send anchor, and stop without consuming the composer when it cannot load. `Remove subsequent` (`removeFromMessage` in
+  `Chat.svelte`) hydrates a windowed chat before capturing the suffix. Draft/BTW history (`runInputHook`) and
+  suggestions read held rows or detached server pages and hydrate only when paging cannot supply them. A complete chat
+  keeps the synchronous path.
 - `ContextMeter.svelte` takes the newest structured report from the held rows only when they prove it newest: with
   `hasNewer`, or with `hasOlder` and no structured report held (a legacy count included), it shows that the report is
   not loaded instead of a figure or "No reply yet". `DevTool.svelte` labels its chat token count "Loaded Messages" while

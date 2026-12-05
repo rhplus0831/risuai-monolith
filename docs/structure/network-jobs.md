@@ -2,9 +2,9 @@
 
 ## Scope
 
-For a tab's outbound fetch, proxy selection, auxiliary credential, generation socket, remote host or Web Push, start
-here. A job handoff transfers responsibility for browser callbacks on an existing job. A remote send asks another
-browser to start the send and provide those callbacks.
+For a tab's outbound fetch, proxy selection, auxiliary credential, generation socket, remote host, Web Push or server
+upgrade notice, start here. A job handoff transfers responsibility for browser callbacks on an existing job. A remote
+send asks another browser to start the send and provide those callbacks.
 
 - [Server generation](server-generation.md#generation-channels) owns job admission and server-side channel dispatch.
   [Live updates](live-updates.md) owns the tab's feed socket, including the progress snapshot an observing tab sees
@@ -30,6 +30,8 @@ browser to start the send and provide those callbacks.
   `startEventFeed`.
 - `src/ts/network/socketLiveness.ts`: shared liveness for job follows and the feed, owned by
   [live-updates](live-updates.md#feed-connection); `watchSocket`, `watchResume` and the module header.
+- `src/ts/network/serverUpdateNotice.ts`: the tab's server upgrade notice; `noteServerBuild`, `serverUpdateNotice`,
+  `dismissServerUpdateNotice`. See [server upgrade notice](#server-upgrade-notice).
 
 ### Generation job client
 
@@ -95,42 +97,38 @@ browser to start the send and provide those callbacks.
   reads, and [transport](resource-sync.md#transport) for the shared auth check.
 - Any flushing call also refuses when that flush discarded an `llmSecrets/...` write: the flush drains the credential
   queue, so the later `awaitSecretWrites` alone would miss a refused named key and dispatch with the previous one.
-- Restore fence: `auxFetch` sends the loaded epoch in `x-resource-epoch`. After reading the request body, `auxOp` in
-  `server/src/routes/proxy.ts` runs the `auxAdmission` callback from `server/src/app.ts` (maintenance gate, then epoch)
-  synchronously, before it resolves the profile, reads stored records, plans, and fetches. The epoch header is never
-  forwarded upstream.
-- A stale epoch answers 412 `EpochMismatch` with `risu-aux-refusal: epoch`. The tab routes only a 412 with that header
-  and an `EpochMismatch` body through `epochMismatch` (`src/ts/storage/resourceClient.ts`): the proxy strips that header
-  from upstream answers, so an upstream's own 412 reaches the caller as an ordinary (redacted) error answer.
-- `AuxOpName` in `server/src/llm/auxOps.ts` names the credentialed operations and their tab callers. Rows read the
-  stored `llmSecrets`, `secrets`, and `memoryTranslateMedia` records (`server/src/app.ts` `auxRecords`) and inject the
-  key as row data: a header with a prefix (`Authorization`, `x-api-key`, `xi-api-key`) or the `key` query parameter. A
-  header key that a header value cannot hold (CR, LF, NUL, or a character above U+00FF after trimming) refuses with a
-  fixed 400 that names only the operation. Query keys keep their whitespace.
-- Each row declares its `response` reading (`json`, `text`, or `binary`). Errors whose body parses as JSON, and every
-  successful `json`/`text` answer, are checked for the raw and JSON-decoded credential whatever the upstream
-  `Content-Type`; a check that cannot finish (deeply nested JSON) refuses. A successful answer that passes is sent byte
-  for byte; a non-JSON error body is redacted inline. Binary rows (OpenAI, ElevenLabs, NovelAI, Hugging Face and Fish
-  Speech speech; Stability and NovelAI images) stream unchecked unless the upstream labels the body JSON, text, or XML.
-- The `secrets` callers (ElevenLabs, NovelAI, Hugging Face, Fish Speech, Stability, fal.ai, WaveSpeed, Voyage, DeepL,
-  DeepLX, custom embeddings, OpenAI-compatible images, Google Custom Search) decide keyed or keyless only through
-  `auxSecretSet` (`src/ts/storage/auxSecrets.ts`), which reads the masked `secrets` status with queued writes applied (a
-  whitespace-only key counts as not set). A keyed request goes through `auxFetch`/`auxFetchJson` with no key; a keyless
-  one keeps `globalFetch`/`fetchNative` and its local-network behavior. WaveSpeed's `outputs[0]` download stays in the
-  tab without a key.
-- Stored-target rows (`novelai-image`, `openai-compat-image`, `custom-embeddings`, `deeplx-translate`,
-  `openai-tts-character`) build the endpoint from the stored URL with the `shared/auxTargets.ts` resolvers, which repeat
-  the tab callers' URL building. The request URL must equal that endpoint after URL parsing; the stored endpoint is sent
-  as stored, `http:` included. The tab callers use the same resolvers; a stale tab URL is refused with 400, shown as the
-  provider error.
-- A keyed request resolves its URL from the server's network: a loopback or browser-only address that works keyless can
-  fail keyed when the server runs elsewhere (a Docker install).
-- `openai-tts-character` alone accepts `risu-aux-character`: the tab URI-encodes the resource id, and the server decodes
-  and validates it without trimming. It reads the stored enabled config and its OpenAI/custom credential, injects the
-  key, and strips the character header. Missing or empty bindings refuse. A blank base URL defaults to the official
-  endpoint only on this row. The tab refuses a discarded/refused `characters/<id>` save before dispatch.
+- Restore fence: `auxFetch` sends the loaded epoch in `x-resource-epoch`. `auxOp` in `server/src/routes/proxy.ts` runs
+  `auxAdmission` from `server/src/app.ts` synchronously after reading the body, before it reads stored records or
+  dispatches. The tab routes only a 412 with `risu-aux-refusal: epoch` and an `EpochMismatch` body through
+  `epochMismatch` (`src/ts/storage/resourceClient.ts`): the proxy strips that header from upstream answers, so an
+  upstream's own 412 reaches the caller as an ordinary error answer.
+- `AuxOpName` and `AUX_OPS` in `server/src/llm/auxOps.ts` name the operations, their tab callers, key placement and
+  response reading. `planAuxOp` owns endpoint matching, key refusals and the character binding; the
+  `server/src/routes/proxy.ts` header owns redaction and the credential-echo checks. The stored records the rows read
+  are under [LLM requests](llm-requests.md#credentials).
+- The `secrets` callers decide keyed or keyless only through `auxSecretSet` (`src/ts/storage/auxSecrets.ts`), which
+  reads the masked `secrets` status with queued writes applied (a whitespace-only key counts as not set). A keyed
+  request goes through `auxFetch`/`auxFetchJson` with no key; a keyless one keeps `globalFetch`/`fetchNative` and its
+  local-network behavior. WaveSpeed's `outputs[0]` download stays in the tab without a key.
+- Stored-target rows (`AUX_OPS` rows with a `target`) and their tab callers build the endpoint with the same
+  `shared/auxTargets.ts` resolvers ([LLM requests](llm-requests.md#credentials)). A tab URL stale against the stored
+  settings is refused with 400, shown as the provider error. The server reaches the endpoint from its own network
+  ([LLM requests limitations](llm-requests.md#limitations)).
+- `openai-tts-character` is the one row with a character: `auxFetch` sends the URI-encoded id in `risu-aux-character`,
+  and the server uses that character's enabled stored config and named credential, refusing a missing or empty binding.
 - OpenAI TTS with a custom URL, a stored global key, and no character binding alerts `ttsCustomUrlNeedsKey` in
   `src/ts/process/tts.ts`. With neither key it keeps the keyless transport.
+
+### Server upgrade notice
+
+- The feed's same-epoch `hello` passes its `build` to `noteServerBuild` (`src/ts/network/eventFeed.ts`); a
+  different-epoch hello halts before it. The server sends the served client's build id
+  ([live-update hello](live-update-feed.md#live-update-hello)); a hello without one changes nothing.
+- `noteServerBuild` compares it with this bundle's `formatBuildId(buildInfo)`. A bundle without a build id takes the
+  first hello's build as a silent baseline. A matching build clears the notice; a dismissed build stays hidden until a
+  different one arrives.
+- `src/lib/Others/ReloadNotice.svelte` renders the notice with a reload button
+  ([terminal and reload notices](global-api.md#terminal-and-reload-notices)).
 
 ### Job recovery
 
@@ -336,8 +334,10 @@ browser to start the send and provide those callbacks.
 - Tab request-log retention: run `src/ts/globalApiRetention.test.ts`, included in the
   [assets test command](assets.md#tests).
 - `generationJobsPluginWork.test.ts` uses `FakeSocket` to deliver job events and fake timers to advance retries.
-- `src/ts/network/tests/generationJobsMock.ts` provides a typed transport double and a controllable follow
-  (`createFollowStub`).
+- `src/ts/network/tests/generationJobsMock.ts` is the job transport double; see
+  [mock factories](test-harness.md#mock-factories).
+- `src/ts/network/serverUpdateNotice.test.ts` calls `noteServerBuild` with an explicit bundle build (`null` for none),
+  so it controls the comparison, baseline and dismissal without a feed or a real bundle id.
 - `pushNotifications.test.ts` uses `fakeSubscription` to control subscription and endpoint behavior and
   `FakeNotification` to control permission and page notices.
 - Browser checks: [job protocol, handoff and headless host probes](playwright-harness.md#check-and-measurement-scripts)

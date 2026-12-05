@@ -87,6 +87,12 @@ chat and the owner before handing each entry to `rebuildWindow`. The writer's `c
 including the greeting. `rebuildPlan` and `rebuildWindow` own mode exclusions, grouping, and the window ceiling. The
 cost preview shares planning through `rebuildEntryPlan`.
 
+A chat with `firstMessageDisabled` has no greeting: `memoryChatGreeting` returns null, so the plan, `rebuildWindow`'s
+check, `rebuildCost` and the swap's `hasCurrentGreeting` all read none ([records](records.md#invariants)). Message
+planning does not change. Disabling the greeting before its planned window records stops that window with
+`windowChanged`, as a greeting change does. Each resume stops there again until the greeting returns or the run is
+abandoned.
+
 ### What a rebuild keeps
 
 `rebuildSeed` supplies pages and threads before the writer starts. `seededPage` owns page choices and marked sections,
@@ -162,23 +168,23 @@ The lock is the run row, lasting until a completed resume or abandon. Job admiss
 send could write live records through a gap run or hand-off that the swap would lose. The fences span
 `server/src/jobs/generationJobs.ts`, `server/src/app.ts`, the writer's commit and the store's `rebuilding` read.
 
-| During a run                                           | What happens                                                                                                |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| Send, continue, commands other than `memoryRebuild`    | Admission refuses 409 `memoryRebuilding` while the chat selects Structured Memory                           |
-| Preview                                                | Allowed: no write                                                                                           |
-| `memoryRebuild`                                        | Reaches admission; an existing run requires resume                                                          |
-| Panel mutation (edit, page tool, import, adopt, reset) | 409 `fenced`, also for revert, decline, remove, clear, restore and inherit into this chat                   |
-| Inherit from, chat file, checkpoint save               | Allowed: reads live records                                                                                 |
-| Checkpoint load                                        | Refused as `generating` via `loadLocked`; `busy` would also bar saves                                       |
-| Move chat to trash                                     | Invalidates the task and preserves the run and its resume flag. Generation and abandon refuse while trashed |
-| Permanent chat deletion or purge                       | `invalidate` ends the task. The chat cascade removes the run and staging                                    |
-| Whole-chat replace                                     | Task ends; `noteSourceReplaced` drops staging and prevents resume; abandon still works                      |
-| Message edit or confirmed delete                       | `reconcileMessageChanges` reacts on live records, then staging                                              |
-| In-flight window's source changed                      | Stops `windowChanged`; resume rereads that window                                                           |
-| Live writer past admission                             | `commitWindow` refuses `windowChanged`; staged `rebuildStore` reports no run                                |
-| Algorithm switched away                                | `rebuilding` releases job/load locks; run waits for the panel to return                                     |
-| Maintenance, shutdown, restart                         | Task ends, run stays; no automatic resume or startup scan                                                   |
-| Snapshot restore                                       | `DELETE FROM chats` cascades the run away; the install also clears orphan staged rows                       |
+| During a run                                        | What happens                                                                                                |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Send, continue, commands other than `memoryRebuild` | Admission refuses 409 `memoryRebuilding` while the chat selects Structured Memory                           |
+| Preview                                             | Allowed: no write                                                                                           |
+| `memoryRebuild`                                     | Reaches admission; an existing run requires resume                                                          |
+| Memory write routes, inherit into this chat         | 409 `fenced`: each write route of `registerStructuredMemoryRoutes` but `rebuild/abandon` checks it          |
+| Inherit from, chat file, checkpoint save            | Allowed: reads live records                                                                                 |
+| Checkpoint load                                     | Refused as `generating` via `loadLocked`; `busy` would also bar saves                                       |
+| Move chat to trash                                  | Invalidates the task and preserves the run and its resume flag. Generation and abandon refuse while trashed |
+| Permanent chat deletion or purge                    | `invalidate` ends the task. The chat cascade removes the run and staging                                    |
+| Whole-chat replace                                  | Task ends; `noteSourceReplaced` drops staging and prevents resume; abandon still works                      |
+| Message edit or confirmed delete                    | `reconcileMessageChanges` reacts on live records, then staging                                              |
+| In-flight window's source changed                   | Stops `windowChanged`; resume rereads that window                                                           |
+| Live writer past admission                          | `commitWindow` refuses `windowChanged`; staged `rebuildStore` reports no run                                |
+| Algorithm switched away                             | `rebuilding` releases job/load locks; run waits for the panel to return                                     |
+| Maintenance, shutdown, restart                      | Task ends, run stays; no automatic resume or startup scan                                                   |
+| Snapshot restore                                    | `DELETE FROM chats` cascades the run away; the install also clears orphan staged rows                       |
 
 The job and checkpoint-load lock follows `rebuilding`, which uses the chat's stored mode and the global fallback for
 Legacy chats. A detached task checks the current algorithm in `rebuildOpen` at window, commit, advance, chain, and swap
@@ -235,7 +241,7 @@ beside the rebuild buttons. The comparison starts no work; a person must press. 
   meter through [the health facts](read.md#the-read-path), not a receipt.
 - A failed or refused recording stops spending until resume. An unreadable planned window can advance without recording.
 - Regular rebuild replaces only unretracted events whose sources are covered by staging. See `rebuildChanges` for the
-  exception when a greeting has been removed. Fresh removes every live event at the swap.
+  exception when the chat has no current greeting, removed or disabled. Fresh removes every live event at the swap.
 
 ## Recipes
 
@@ -258,7 +264,7 @@ beside the rebuild buttons. The comparison starts no work; a person must press. 
 - Focused command
   `pnpm --silent test:agent rebuild memoryStore memoryTasks structuredMemoryRoutes StructuredMemoryPanel MemoryReceiptLine src/ts/process/structuredMemory.test.ts`.
   No `slow` or `e2e` membership of its own.
-- Not tested: a real browser or a real provider.
+- Not tested: a real browser or a real provider; `firstMessageDisabled` in a rebuild's plan, window check, cost or swap.
 
 ## Known Hazards
 
@@ -277,7 +283,8 @@ Decisions: Structured Memory slice 6b, archive, unless an entry names another.
   can propose the change again. Decision: Structured Memory slice 7b, archive.
 - A fresh rebuild forgets everything a person did to the records, and the confirmation says so; it does not touch the
   chat's stored HypaV3 summaries, which keep their own reset. Decision: owner, 2026-11-09.
-- A person's state change on a writer's thread does not survive a rebuild: only `openedBy` says whose a thread is.
+- A person's state change or rename on a writer's thread does not survive a rebuild: only `openedBy` says whose a thread
+  is ([threads](threads.md#limitations)).
 - Old receipts stay on their messages with their event and run ids. Fill gaps can record a reply while its receipt line
   still says failed. The context meter clears that writer state when [the health read](read.md#the-read-path) returns
   `lastRunFailed: false`.

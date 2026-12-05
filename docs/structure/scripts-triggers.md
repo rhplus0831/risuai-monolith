@@ -52,9 +52,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 ### Script stages
 
 - A send with new character-chat input runs the `input` trigger and `editinput` before appending the user message
-  (`runPromptSend`). `assemblePrompt` processes the greeting with `editprocess` before `start`. If the trigger returns a
-  result, assembly rereads history before `editprocess` runs on those messages. The send tail runs `editoutput` before
-  `output`.
+  (`runPromptSend`). Unless the chat sets `firstMessageDisabled` or a message disables all before it
+  (`disabled: "allBefore"`), `assemblePrompt` processes the greeting with `editprocess` before `start`. If the trigger
+  returns a result, assembly rereads history before `editprocess` runs on those messages. The send tail runs
+  `editoutput` before `output`.
 - In prompt assembly, `assemblePrompt` calls the Lua `editRequest` hook. For each request attempt, `runSetup.ts`
   supplies the native `request` trigger, and `server/src/llm/outer.ts` runs it after the plugin before-request
   replacers. A nonfatal trigger error keeps the messages entering the trigger, while aborts and latched failures end the
@@ -73,9 +74,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   `runServerManualTrigger` (also used by the composer’s `/trigger`), and forms submit `command.type: "form"` to
   `runServerJob`. The tab pins the target and preflights its binding and resource saves before create. A timed-out save
   wait refuses the command without cancelling the shared save (`prepareServerJob`, `waitForResourceFlush`).
-- The row and `prepareServerJob` refuse groups. See `handleFormTriggerWithin` for the form's chat check, values and
-  remount rule. `server/src/routes/generations.ts` caps the form's `values` JSON at `MAX_FORM_VALUES_BYTES` (64 KiB of
-  UTF-8) and `runLuaInteractionTrigger` passes the key and values to `onFormSubmit`.
+- The row, `runServerCommand` and `prepareServerJob` refuse an archived group chat. See `handleFormTriggerWithin` for
+  the form's chat check, values and remount rule. `server/src/routes/generations.ts` caps the form's `values` JSON at
+  `MAX_FORM_VALUES_BYTES` (64 KiB of UTF-8) and `runLuaInteractionTrigger` passes the key and values to `onFormSubmit`.
 - Fresh server admission refuses a trashed chat with `chatTrashed` or an archived group with `groupArchived`. See
   [generation admission](server-generation.md#generation-admission).
 - Commands share the [plugin chat instance lifecycle](plugin-chat-instances.md#creation-and-binding). The tab can wait
@@ -95,9 +96,13 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `alertInput` accepts an optional string default. The prelude and `alertInputMain` forward it as the job question's
   `defaultValue`, which `src/ts/network/jobChannel.ts` passes to the dialog. A non-string is omitted before the
   primitive host boundary.
-- `generateImage` forwards an optional nonempty `options.name` through `generateImageMain`. The binding rejects names
-  over `MAX_LUA_INLAY_NAME_LENGTH` before dispatch. The owning tab generates and stores the named inlay, then returns
-  its id for the Lua `{{inlay::id}}` result. See `CallbackPayloads.generateImage` in `shared/jobs.ts`.
+- `generateImage` forwards `orientation`, a nonempty `name`, and the NovelAI per-character `characters` and `use_coords`
+  options through `generateImageMain`. The prelude marks an encode failure or JSON over `MAX_IMAGE_OPTIONS_JSON_BYTES`.
+- `parseLuaImageOptions` in `shared/naiImageOptions.ts` returns an `Error:` string for an invalid option before
+  dispatch. The prelude drops a non-string `name`, and an invalid position axis falls back to automatic placement.
+- For `generateImage`, the owning tab generates and stores the named inlay, then returns its id for the Lua
+  `{{inlay::id}}` result. See `CallbackPayloads.generateImage` in `shared/jobs.ts` and [media](media-aux.md#flows) for
+  the image request.
 
 ### Trigger writes and slash commands
 
@@ -126,10 +131,12 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   ([process memory](server-generation.md#process-memory)). See `runScriptTail` for purity, cache hits and effect replay.
 - An `editprocess` run stays pure while its only host calls are `parse` on CBS-free text (`isCbsPlainText`), which still
   runs the fence and the CBS budget; a CBS parse, `@@repeat_back` or an effect makes it impure for good.
-- Each script worker keeps the 512 most recently used compiled expressions of `runRegexScripts` by final flag and
-  pattern. A script holds its expression until its use ends; a nested run asking for the same one meanwhile compiles a
-  fresh, uncached copy, and every use starts at `lastIndex` 0. It showed no end-to-end gain on a 30-message miss
+- Each script worker caches compiled expressions; see `runRegexScripts` for its size, lending and `lastIndex` rules. It
+  showed no end-to-end gain on a 30-message miss
   ([measured](../reports/measurements/server/transform-miss-profile-2026-12-03.md)).
+- Inlay records that Lua request helpers write (`writeInlay` in `server/src/lua/bindings.ts`: signatures and audio) take
+  `created` from the clock on first write. A replacement keeps the stored record's `created`, absent included. The
+  [`inlays` kind](server-resources.md#resource-routes) refuses a `created` that is not a finite timestamp.
 - When testing ties in script priority, follow the server order above or the
   [tab translation order](translation.md#invariants) for `applyEdittransRegex`.
 
@@ -242,8 +249,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - For trigger writes use `server/src/tests/{manualTriggerMetadata,chatMetadataCoalescing,chatResult}.test.ts`.
   `server/src/tests/promptRunner*.test.ts` runs an end-to-end send through real Lua and regex workers with a fake
   provider and a plugin hook. `promptRunner.scriptCache.test.ts` covers the shared `editprocess` cache.
-- Lua dialog defaults and image inlay names cross the job channel. `src/ts/network/jobChannel.test.ts` covers the tab
-  side, and `server/src/tests/luaBindings.test.ts` exercises the bindings.
+- Lua dialog defaults and image options cross the job channel. `src/ts/network/jobChannel.test.ts` covers the dialog
+  default, `jobChannel.callbackHandlers.test.ts` the image names and options on the tab side,
+  `shared/naiImageOptions.test.ts` the option validation, and `server/src/tests/luaBindings.test.ts` the bindings and
+  the `created` stamps of `writeInlay`.
 - For the editors and tab dispatch run
   `pnpm --silent test:agent src/lib/SideBars/Scripts src/ts/process/{command,serverCommands*}.test.ts src/lib/ChatScreens/Chat.test.ts`.
   The rendered display integration runs in `e2e/transformGolden.spec.ts` and `e2e/serverTransform.spec.ts`.

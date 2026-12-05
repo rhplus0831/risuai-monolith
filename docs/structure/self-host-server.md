@@ -27,10 +27,10 @@ strictly checks the server and `shared/`.
   `RISU_HOST`, `RISU_SAVE_DIR`, `RISU_AGENT_DEV_AUTH_BYPASS`), `isLoopbackHost`, `parsePasswordSeed`,
   `parseAssetClockOffset`. See `parsePasswordSeed` for `RISU_PASSWORD_SHA256`. `--local-only`
   (`pnpm run server:local-only`, `server.sh --local-only`, `server.bat --local-only`) binds `LOCAL_ONLY_HOST`.
-- `server/src/logLevel.ts` `parseLogLevel`, `applyLogLevel`: `RISU_LOG_LEVEL` (`error`, `warn`, `info` by default,
-  `debug`). `startServer` applies it first by silencing the console methods below the level. Per-request and
-  per-connection lines (each page load's address, failed JWT checks, socket protocols, rate-limit waits) and the
-  `v2ConsoleLog` trigger effect use `console.debug`, so they print only at `debug`.
+- `server/src/logLevel.ts` `parseLogLevel`, `applyLogLevel`: `RISU_LOG_LEVEL`. Its header says what each level prints;
+  its "failed logins" line is the failed JWT check in `checkAuth` (`server/src/routes/auth.ts`). `startServer` applies
+  it before anything logs, so call sites keep plain `console.*`. Give a new per-request or per-connection line
+  `console.debug`, which prints only at `debug`.
 - `server/src/app.ts` the assembly of state, routes, and lifecycle: `createServerContext`, `RouteLimits`,
   `attachWebSocket`, `startBackgroundTasks`, `beginShutdown`, `dispose`.
 - `server/src/app.ts` `parseAiDisclosure` reads `RISU_AI_DISCLOSURE` once per context. The flag enables the empty-chat
@@ -42,7 +42,8 @@ strictly checks the server and `shared/`.
 - See [restore validation](server-backups.md#validation),
   [SQLite synchronous mode](server-resources.md#store-connection), and [diagnostics settings](diagnostics.md#state) for
   their environment options. `Dockerfile` sets `HEALTHCHECK` on `GET /health`, and `deploy/docker-compose.caddy.yml`
-  (`deploy/Caddyfile`) fronts the server with Caddy HTTPS (`TRUST_PROXY=1`).
+  (`deploy/Caddyfile`) fronts the server with Caddy HTTPS (`TRUST_PROXY=1`, server port not published). Caddy starts
+  once that health check passes.
 
 ### Services and helpers
 
@@ -57,10 +58,9 @@ strictly checks the server and `shared/`.
 - `server/src/http/body.ts` JSON bodies: `readJsonBody`. `server/src/http/rateLimit.ts` the buckets:
   `createRateLimiter`, `rateLimitKey`. `server/src/http/clientIp.ts` client IPs: `parseTrustProxyEnv`, `compileTrust`,
   `getClientIp`.
-- `server/src/http/compressedJson.ts` compression of the [resource reads](server-resources.md#resource-routes) and the
-  [transform answers](server-generation.md#transform-translation-and-memory-routes): `compressedJson`.
-  `server/src/http/staticCache.ts` the client and `dist/` caching: `createStaticCache`, `serveCachedIndex`,
-  `STATIC_COMPRESSIBLE_EXTENSIONS`.
+- `server/src/http/compressedJson.ts` `compressedJson`, `COMPRESS_MIN_BYTES`: zstd or gzip for large JSON answers. Route
+  modules opt in per answer; streams, sockets and proxies never use it. `server/src/http/staticCache.ts` the client and
+  `dist/` caching: `createStaticCache`, `serveCachedIndex`, `STATIC_COMPRESSIBLE_EXTENSIONS`.
 - `server/src/http/assetVerification.ts` content-name verification: `assetVerification`, `contentNameHash`,
   `verifyFiles`, `holdsVerifiedAsset`. `server/src/http/assetThumbnails.ts` the thumbnail service and cache:
   `createThumbnailService`, `ThumbnailRequest`, `ENTRY_NAME`. It re-exports `THUMBNAIL_VERSION` from
@@ -70,8 +70,8 @@ strictly checks the server and `shared/`.
 - `server/src/data/sqliteMaintenance.ts` the [storage maintenance](#storage-maintenance) helpers for SQLite stores:
   `initializeAutoVacuum`, `incrementalVacuum`, `checkpointWal`, `storageMetrics`.
 - [Diagnostics](diagnostics.md#files) owns request history, the journal, reports, and support shares.
-- Packaging: `server/ssl/` generates local certificates; `Dockerfile`, `.dockerignore`, `server.sh`, and `server.bat`
-  define deployment and launch behavior.
+- Packaging: `server/ssl/` generates local certificates; `Dockerfile`, `.dockerignore`, `deploy/`, `server.sh`, and
+  `server.bat` define deployment and launch behavior.
 
 ### Routes
 
@@ -94,8 +94,11 @@ precede the API routes:
      `server/src/routes/ooc.ts` (`OOC_ANSWER_PATH`). Both are resource routes for [shutdown admission](#boot).
    - `GET`/`HEAD /health` (`server/src/routes/health.ts`): unauthenticated, unthrottled readiness probe (`no-store`)
      checking `resources.cursor()` (`503` on shutdown or closed store).
-   - `POST /api/plugins/uninstall` (`server/src/routes/pluginUninstall.ts`, `shared/pluginUninstall.ts`):
-     resource-admitted atomic plugin removal with optional owned storage purge behind JWT, limiter, and epoch checks.
+   - `POST /api/plugins/uninstall` (`server/src/routes/pluginUninstall.ts`, `shared/pluginUninstall.ts`): a resource
+     route on the authenticated limiter. After JWT, a 16 KiB body cap, the maintenance gate and the epoch,
+     `deletePluginAndOwnedStorage` ([plugin uninstall store side](server-resources.md#plugin-uninstall-store-side))
+     removes the plugin and, with `deleteOwnedStorage`, its owned storage in one store transaction. A stale
+     `baseRevision` answers 409.
 
 ### Remote-command routes
 
@@ -145,12 +148,9 @@ header owns target, auth, and response policy. `hubHeaders` and `assetHeaders` s
 ### Chat history routes
 
 `/api/chat-history*` (`server/src/routes/chatHistory.ts` `registerChatHistoryRoutes`) shares the request history's
-admission: refused during shutdown and `no-store`, with no epoch header. The restore, which creates a live chat, is the
-one route that checks the maintenance gate itself and refuses when the store epoch moves during the request; a `run`
-answers 409 `maintenance` because the pass does nothing while maintenance is active (`chatHistoryPass.ts`). The POST
-paths in `CHAT_HISTORY_POST_PATHS` cap their own bodies; its file import streams under `maxImportBytes`. Capture
-download and restore, file export and import are tracked like backup operations. See
-[chat history](chat-history.md#history-file).
+admission in `server/src/app.ts`: refused during shutdown and `no-store`, with no epoch header. The POST paths in
+`CHAT_HISTORY_POST_PATHS` cap their own bodies; the file import streams under `maxImportBytes`. See
+[chat history routes](chat-history.md#routes-and-client) for maintenance, epoch and tracking rules.
 
 ### Auth routes
 
@@ -172,9 +172,9 @@ admission, wire keys, body caps, and response policy.
 - `POST /api/assets/{write,read,missing}` (`shared/assetBatch.ts` framing; `ASSET_MISSING_PATH`).
 - `GET /api/assets/{report,status,preview/*}`, `POST /api/assets/{scan,sweep}`: `server/src/routes/assetLifecycle.ts`,
   `registerAssetLifecycleRoutes`, `shared/assetLifecycle.ts`.
-- `POST /api/storage/health/{scan,repair}`: `server/src/routes/dataHealth.ts`, `server/src/data/dataHealth.ts`,
-  `shared/dataHealth.ts` (read-only integrity/record/asset scan and snapshot-first repair behind storage limiter, JWT,
-  and epoch checks).
+- `POST /api/storage/health/{scan,repair}`: `server/src/routes/dataHealth.ts`, `server/src/data/dataHealth.ts`
+  (`createDataHealth`, `createDataHealthAdapter`), `shared/dataHealth.ts` (paths, repair actions, report types). They
+  use the storage limiter and JWT but are admitted as resource routes. See [Data health](#data-health).
 
 ## Flows
 
@@ -188,19 +188,14 @@ admission, wire keys, body caps, and response policy.
   [chat history pass](chat-history.md#flows) after listener setup.
 - On SIGINT or SIGTERM, `main.ts` calls `beginShutdown` before draining HTTP, then awaits `dispose`. The app tracks
   admitted resource, auth state-write, push state-write, and asset lifecycle handlers before their first await. Chat
-  trash, character trash, and the OOC answer are resource routes for this gate and answer with `no-store`, including on
-  refusal. See [shutdown during a restore](server-backups.md#shutdown-during-a-restore) for backup and import behavior.
-- The outer middleware also sets `Cache-Control: no-store` on every answer, including early refusals, for normalized
-  `/api/{read,list,remove,write,assets/missing,assets/read,assets/write}`, `/proxy`, `/proxy2`,
-  `/api/{test_auth,login,crypto,set_password}`, and the boundary-aware `/api/backups` family. This cache policy does not
-  change tracking or shutdown/maintenance admission. `/api/asset/*`, previews, and static files retain their existing
-  response policies.
-- Successful resource PUT and batch-write answers use `compressedJson`, as do resource reads, to negotiate compression
-  for large JSON bodies without changing their values or status.
-- `dispose` ends the tokenizer workers after the job, translation and memory drains and before joining
-  `snapshots.stop()`. A queued count rejects so a scene-budget read can return its saved record while admitted writes
-  finish. `diagnostics.finish()` runs after admitted handlers and queued subscription writes settle, while the stores it
-  reads are open.
+  trash, character trash, the OOC answer, plugin uninstall and data health are resource routes for this gate and answer
+  with `no-store`, including on refusal. See [shutdown during a restore](server-backups.md#shutdown-during-a-restore)
+  for backup and import behavior.
+- The same middleware marks the legacy storage, batch asset, `/proxy` and `/proxy2`, auth and backup routes `no-store`
+  on every answer, early refusals included, without changing their admission (`privateNoStore` in `server/src/app.ts`).
+  `/api/asset/*`, previews, and static files keep their own cache policies.
+- See `dispose` in `server/src/app.ts` for the shutdown order. Diagnostics finish after admitted handlers and queued
+  subscription writes settle, while the stores they read are open.
 - The browser reads the `serveCachedIndex` flags during [client boot](app-shell.md#boot). A disclosure change needs a
   restart and a page reload. See `serveCachedIndex` for why its ETag includes the flag.
 
@@ -217,19 +212,14 @@ admission, wire keys, body caps, and response policy.
   snapshots with `snapshots.stageCopy`. Both the mark and `sweep` consult `createExportHolds` from
   `server/src/routes/backupsUpstreamExport.ts`. A pending export key set can make a mark incomplete or stall a batch
   until its wait budget expires.
-- The mark adds the [chat history](chat-history.md)'s pages, capture previews and field names to the live root through
-  `readReferenceChunk`. An unavailable or failing history makes the scan incomplete, and the sweep re-marks when the
-  history's `writeCount()` moved since the scan began.
-- The mark, snapshot indexing and the sweep's synchronous re-mark share one recognizer (`walkJson`). It decodes JSON
-  object and array strings at most two layers deep in every root, with `decodeNestedAssetJson` from
-  `server/src/data/upstream/assetReferences.ts`, so an escaped key in plugin storage stays rooted. The roots include
-  `memory_chapters` and `chatRerollAttempts`, which older snapshots may lack.
-- Snapshot indexes in the ledger are recognizer output. Bump `SNAPSHOT_RECOGNIZER_VERSION` whenever recognition widens:
-  an absent or older version clears every snapshot index when the lifecycle opens, and the next mark or sweep batch
-  re-indexes the retained snapshots.
+- The mark also reads the [chat history](chat-history.md) through `readReferenceChunk`; see the module header for its
+  roots and for what makes a run incomplete.
+- The mark, snapshot indexing and the sweep's synchronous re-mark share one recognizer (`walkJson`), whose nested JSON
+  decoding comes from `decodeNestedAssetJson` in `server/src/data/upstream/assetReferences.ts`. Bump
+  `SNAPSHOT_RECOGNIZER_VERSION` whenever recognition widens, so the lifecycle clears the stored snapshot indexes at open
+  and re-indexes the retained snapshots.
 - `POST /api/assets/sweep` deletes eligible past-grace candidates. See `sweep` for the lock order and the checks in the
-  synchronous deletion turn. A real sweep also clears candidates and their grace stamps when it finds a live reference
-  or a replaced inlay. The next complete scan starts a fresh grace period if the item becomes a candidate again.
+  synchronous deletion turn.
 
 ### Storage maintenance
 
@@ -238,10 +228,25 @@ admission, wire keys, body caps, and response policy.
 - See `maintainStorage` for the order of its steps. They reach the resource store and request history (vacuum, WAL
   checkpoint, pruning, `reconcilePendingPluginStorageDeletions`), the [thumbnail cache](#thumbnail-cache) sweep,
   `evictModelCache` in `server/src/prompt/transformers.ts`, and `retryStagingCleanup` in `server/src/http/spool.ts`.
-- `server/src/data/sqliteMaintenance.ts` bounds vacuum steps and checkpoints without a busy wait. `initializeAutoVacuum`
-  sets incremental auto-vacuum only on a new, empty resource or request-history database; existing ones keep their mode.
 - `cleanupStaging` keeps a failed staging removal in a process-wide queue. Maintenance and the next `makeStaging` retry
   it; with 1,024 queued paths `makeStaging` throws, so staged imports, exports and restores fail until removals succeed.
+
+### Data health
+
+The Storage › Data health page ([settings](settings-i18n.md#pages)) calls these routes through
+`src/ts/storage/dataHealthClient.ts` ([persistence](persistence.md#settings-records)).
+
+- `createDataHealth` in `server/src/data/dataHealth.ts` admits a scan or a repair only outside shutdown, with the
+  maintenance gate open and `x-resource-epoch` equal to the store's epoch. A repair also answers 409 while a generation
+  job is live (`hasActiveGenerations`, `generationJobs.live()` in `server/src/app.ts`).
+- A scan runs on the store's writer connection: `PRAGMA integrity_check(10)`, the chat, order, plugin storage and
+  asset-reference checks, and an `lstat` of each referenced file under `save/assets/`. It returns at most
+  `DATA_HEALTH_LIST_CAP` findings and counts the rest.
+- A repair validates its actions, takes a labeled safety snapshot with `snapshots.snapshotNow` (507 when the disk
+  preflight fails), then admits again and answers 409 if `store.writeCount()` moved meanwhile. Nothing awaits between
+  that check and the store transaction that runs the actions. Deleted chats and changed orders publish like other
+  writes. `remove_orphan_chats` deletes rows directly, without [`beforeChatLoss`](chat-history.md#before-a-loss): the
+  safety snapshot holds them. The answer carries the snapshot id and a fresh scan.
 
 ### Login flow
 
@@ -386,8 +391,9 @@ invalidate that key's entries, and [storage maintenance](#storage-maintenance) r
 - Change proxy policy: server `server/src/routes/proxy.ts` `registerProxyRoutes`, client `fetchNative` in
   `src/ts/globalApi.svelte.ts`. For local-network classification, edit `shared/localNetwork.ts`, which
   `src/ts/network/localNetwork.ts` re-exports.
-- Change packaging: `Dockerfile`, the README Docker steps, and `package.json` `server` together. Any new root folder the
-  server imports at runtime (like `shared/`) needs a `COPY` in the `runtime` stage.
+- Change packaging: `Dockerfile`, `deploy/docker-compose.caddy.yml`, the README Docker steps, and `package.json`
+  `server` together. Any new root folder the server imports at runtime (like `shared/`) needs a `COPY` in the `runtime`
+  stage.
 
 ## Tests
 
@@ -401,7 +407,9 @@ for runner and timing rules.
   `remoteCommandOptions` injects the clock and caps through `createTestServer`.
 - `assetVerification.test.ts` uses injected hashers and latches to hold file reads while fake timers control the queue.
 - Boot, auth, limits, and in-process shutdown admission:
-  `pnpm --silent test:agent server/src/tests/{app,listenConfig,shutdownAdmission}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{app,listenConfig,logLevel,shutdownAdmission}.test.ts`.
+- Health probe, data health, and plugin uninstall:
+  `pnpm --silent test:agent server/src/tests/{health,dataHealth,pluginUninstall}.test.ts`.
 - Process shutdown: `shutdown.test.ts` starts a real Node child and signals it. The whole file is
   [slow](test-harness.md#slow-test-table).
 - Storage and HTTP:
@@ -428,9 +436,9 @@ for runner and timing rules.
   Server Byte Budgets D7, archive.
 - A stalled disk holds a login, a subscription write, a share (its event barrier), and a dispose that waits for them,
   since each owes a durable answer; only the journal's own drain has a deadline (`finish`, 1 s), and its synchronous
-  takeover can still block. Neither the queue nor a request is cancelled, because a hung volume already stalls the
-  store's synchronous commits and Docker's stop timeout is the bound. A process that ends mid-write leaves a temporary
-  file beside its target.
+  takeover can still block. Neither the queue nor a request is cancelled. A process that ends mid-write leaves a
+  temporary file beside its target. Decision: a hung volume already stalls the store's synchronous commits; Docker's
+  stop timeout is the bound.
 - `orderedWriter` frees a key and its slot only when the write settles, so four stalled keys hold every later auth,
   push, and diagnostics write. The tab's sign-in check gives up at its 20 s step bound, and an admitted registration can
   still land later. Decision: owner, 2026-11-24 (reproduction round): a stalled local file step is not bounded.
@@ -468,3 +476,10 @@ for runner and timing rules.
 - Static serving precedes the asset route. A file emitted under `dist/api/asset/` would be served before asset
   authentication and headers. Keep API paths out of the Vite public and build output.
 - Reverse proxies must preserve encoded path segments. Decoding `%2F` can split a resource id containing a slash.
+- The `Dockerfile` `HEALTHCHECK` fetches plain HTTP from `127.0.0.1:$PORT`. A container that mounts certificates into
+  the certificate folder `server/src/main.ts` reads (HTTPS listener), or sets `RISU_HOST` to an address `127.0.0.1` does
+  not reach (anything but `127.0.0.1` or a wildcard, loopback `::1` included), reports unhealthy, and the Caddy compose
+  service then never starts.
+- In `deploy/docker-compose.caddy.yml`, `RISU_SAVE_DIR` is the host folder mounted at `/app/save` (default `save` beside
+  the compose file, excluded by `.dockerignore`). The server inside the container does not receive it.
+- A data health scan blocks the event loop for its whole run: the integrity check reads the entire resource database.

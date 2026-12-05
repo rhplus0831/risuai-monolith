@@ -62,15 +62,13 @@
   `createWorkerTokenizers` terminates the long worker or discards the ordinary worker's eventual answer.
   `createTokenCounter` fences cache writes and forwards the shared Google count's signal to its local fallback.
   `countLocal` takes no caller signal.
-- `count` looks up a local count in the in-memory count LRU, then in the id cache when enabled, then in the persistent
-  cache. A persistent hit fills the count LRU, so a same-family model switch reads the disk once. A miss fills the count
-  LRU and the persistent cache. With `useTokenizerCaching` on, the worker returns ids that also fill the id cache. With
-  it off, only the count crosses the worker boundary. A local `encode` also fills the count LRU. Google counts,
+- `count` checks its caches in the order its doc comment gives. A persistent hit fills the count LRU, so a same-family
+  model switch reads the disk once. With `useTokenizerCaching` on, the worker returns ids that also fill the id cache.
+  With it off, only the count crosses the worker boundary. A local `encode` also fills the count LRU. Google counts,
   refusals, aborts, and `countLocal` leave both count caches untouched; `encode` leaves the persistent cache untouched.
-- `createTokenCounter` shares Google work by text and model, including a local fallback after a non-200 response. A
-  signal cancels the shared request when its last caller leaves. A 200 response must contain a nonnegative safe integer
-  `totalTokens`. An invalid count fails without filling the cache. See `requestGoogleCount` for the remote deadline,
-  which excludes queue time and the local fallback.
+- `createTokenCounter` shares Google work by text and model, including the local fallback after a non-200 response. See
+  its doc comment for last-caller cancellation and the uncached fallback, and `requestGoogleCount` for the `totalTokens`
+  validation and the remote deadline, which excludes queue time and the local fallback.
 - The count route marks a batch containing a Google local fallback with `fallback: true`; the tab returns those counts
   without caching the batch, so the next read can recover when Google succeeds.
 
@@ -79,10 +77,9 @@
 - `useTokenizerCaching` defaults to `true` in `server/src/data/normalize/providers.ts`. A stored `false` still enables
   persistent local counts, the server's in-memory count LRU, and the separate Google count cache. The flag gates the
   tab's count LRU and the server's in-memory id LRU.
-- The server's in-memory count LRU holds `TOKEN_COUNT_LRU_SIZE` scalar counts under a SHA-256 digest of `tokenCountKey`,
-  so its size does not grow with text length. The id LRU is keyed by scope and text and bounded in bytes (key plus ids):
-  an entry over `TOKEN_ID_CACHE_MAX_ENTRY_BYTES` is not kept, and the total stays under `TOKEN_ID_CACHE_MAX_BYTES`. See
-  `createTokenCounter`.
+- The server's in-memory count LRU holds scalar counts under a digest of `tokenCountKey`, so its size does not grow with
+  text length. The id LRU is keyed by scope and text and bounded in bytes and entries. See the `tokens.ts` header and
+  `createTokenCounter` for the keys and the limits.
 - `save/data/tokenCounts.sqlite` is disposable derived state shared by jobs and routes. See `createTokenCountCache` for
   hash-only keys, the row cap, eviction, I/O failures, and why restore and import leave it in place. The count key uses
   family identity and text, so two model scopes using one family can share a disk entry.
@@ -103,7 +100,7 @@
 
 - Preserve the refusal contract in `isTokenizerTextRefusal` and `src/ts/tokenizer.ts` `dispatchCounts`. The worker's
   error message lets the count route return `null` for just that text, and the tab rejects that entry alone.
-- Tokenization does not follow a per-call `profileId`: a request's tokenizer scope is still the main model's (the tab's
+- Tokenization does not follow a per-call `profileId`: a request's tokenizer scope is the main model's (the tab's
   `context.tokenizer`, a job's `tokenScopeFor`), so token biases and bans of a per-call request use the main model's
   tokenizer (translation sends none).
 
@@ -159,9 +156,11 @@
   including expensive texts below the threshold. See the
   [timing measurements](../reports/measurements/server/tokenizer-worker-2026-11-22.md#the-plans-in-process-figures).
   Decision: Tokenizer Worker D4 and D10 (owner, 2026-11-22).
-- Detached memory-task counts still lack caller signals (`memoryTaskHost`, `memoryTasks`); stopping one can hold its
-  worker or Google slot until counting ends. Job prompt counts, Record now, token routes, tool-schema counts and
-  `savedSceneBudget` do pass signals. See [deferred work](../backlog/deferred-work.md#tokenizer-worker).
+- Some server counts pass no caller signal: memory tasks (`memoryTaskHost`, `memoryTasks`), Lua bindings, the
+  translation runner, `tokenizeNum` encodes for biases and emotion mode, and the output meter's `countLocal`. Stopping
+  their job or task can hold a worker or Google slot until counting ends. Job prompt counts, Record now, token routes,
+  tool-schema counts and `savedSceneBudget` pass signals. See
+  [deferred work](../backlog/deferred-work.md#tokenizer-worker). Decision: Tokenizer Worker Q3 (owner, 2026-11-22).
 - Multimodal counts are estimates. See `shared/prompt/imageTokens.ts` for the GPT-4o image fallback and when
   `NON_IMAGE_TOKENS` applies. Decision: owner, 2026-11-10 (known-issues review).
 

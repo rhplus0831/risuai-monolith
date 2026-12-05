@@ -3,7 +3,9 @@
 ## Scope
 
 - Owns:
-  - the chat screen, composers, message jumps, screenshot export, and sidebar,
+  - the chat screen, composers, message jumps, chat navigation, screenshot export, and sidebar,
+  - the character catalog's sort, favorites and row menu, and the recent chats list,
+  - per-device folder fold state,
   - the reusable GUI primitives,
   - popups and portals,
   - theme colors and CSS tokens,
@@ -40,6 +42,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/lib/ChatScreens/ClosedChatScreen.svelte`: the selected character's closed-chat screen and its last selected chat
   button.
 - `src/lib/ChatScreens/messageJump.ts`: `runMessageJump` and `messageJumpWindow`. See [Message jumps](#message-jumps).
+  `src/lib/ChatScreens/chatNav.ts`: the visible-row lookup, step targets and turn number of
+  [Chat navigation](#chat-navigation).
 - `src/lib/ChatScreens/screenshotSelection.ts`: row keys, ranges, and `screenshotSelectionWindow`. See
   [Screenshot export](#screenshot-export) for its callers.
 - `src/lib/ChatScreens/screenshotCapture.ts` (`prepareScreenshotCapture`) prepares fonts and captures rows.
@@ -71,9 +75,9 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/lib/SideBars/Sidebar.svelte`: the character rail and folders (`RISU_SIDEBAR_DRAG_TYPE`, `checkCharOrder`), pane
   selection and `--sidebar-gutter` contract, and chat status badges. The `memory` badge comes from memory tasks and
   `health` comes from [Structured Memory](structured-memory/read.md#the-health-badge).
-- `src/lib/SideBars/chatStatus.ts` owns badge priority and group states. `src/lib/SideBars/SideChatList.svelte` owns the
-  chat list, folders, filtering, drag, and row actions (`chatOptions`, `reorderActiveChats`). See its header for drag
-  and view lifetime.
+- `src/lib/SideBars/chatStatus.ts` owns badge priority and the character and folder aggregates (`groupMemoryCount`,
+  `groupHealthState`). `src/lib/SideBars/SideChatList.svelte` owns the chat list, folders, filtering, drag, and row
+  actions (`chatOptions`, `reorderActiveChats`). See its header for drag and view lifetime.
 - The Trash button shows the character's trashed chat count when nonzero. Trash hides New Chat and shows newest-first
   rows with name, existing folder, trash time, and days left from [retention](settings-i18n.md#pages). Search filters by
   name. See [Sidebar actions](#sidebar-actions) for the writes and their guards.
@@ -102,10 +106,9 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/ts/gui/dialogLayers.ts`: `topBindingLayer` names the topmost open popup editor, picker, or chat dialog, and
   `topEscapeOwner` adds the terminal notice, alerts, the memory modal and the memo panel. Follow
   [Escape order](app-shell.md#escape-order) when adding capture handlers. Components own local dismissal behavior.
-- `dialogLayerZ` holds the layer values: `panel` 50, `plugin` 1000, `alert` 1100, `popupEditor` 1101, `alertAbovePopup`
-  1102, and `terminal` 1110. `PopupEditor`, `AlertComp` (through `alertLayerZIndex`) and `UnsavedEditorDrafts` read it;
-  other components own their z-index classes, and the terminal notice is a modal dialog in the top layer.
-  `alertLayerZIndex` lifts an alert above an open popup editor unless that alert is the editor's
+- `dialogLayerZ` holds the layer values. `PopupEditor`, `AlertComp` (through `alertLayerZIndex`) and
+  `UnsavedEditorDrafts` read it; other components own their z-index classes, and the terminal notice is a modal dialog
+  in the top layer. `alertLayerZIndex` lifts an alert above an open popup editor unless that alert is the editor's
   [parent](global-api.md#coupling). `canRestoreLayerFocus` refuses focus restoration under a higher layer.
 - `ContextMeter` closes on outside press or focus leaving its trigger and panel. Escape yields to alerts, the terminal
   notice, and `topBindingLayer()`, then closes the popover and restores trigger focus when those layers are clear.
@@ -205,8 +208,28 @@ Look for component contracts in their `<script>` headers and module contracts in
   `Settings.svelte`, and the playground menu mount rarely used screens through it.
 - `src/lib/Others/SavePopupIcon.svelte`: the save status, including the
   [unconfirmed-save warning](resource-sync.md#state).
-- `src/lib/Mobile/MobileCharacters.svelte`: the list view of the character grid (`src/lib/Others/GridCatalog.svelte`).
-  There is no separate mobile shell; small screens use the desktop layout.
+
+### Character catalog and recent chats
+
+- `src/lib/Mobile/MobileCharacters.svelte`: the list view of the character grid (`src/lib/Others/GridCatalog.svelte`,
+  owned by [characters and modules](characters-modules.md#character-editor)). There is no separate mobile shell; small
+  screens use the desktop layout.
+- `src/lib/Others/characterCatalog.ts`: `sortAndFilterCharacters` serves both catalog views. It drops archived groups,
+  separates trash from live rows, and filters by favorites and name. The `default` order is `settings.characterOrder`
+  with folder members in place (`flattenCharacterOrder`). `recent` and `favorite` use `characterLastChattedAt`
+  ([last chatted](chat-store.md#last-chatted)). The sort mode is per device (`readCharacterSortMode`).
+- `src/lib/Others/CharacterActions.svelte` (star and menu buttons) and `src/lib/Others/CharacterContextMenu.svelte` call
+  `toggleCharacterFavorite`, `duplicateCharacter` and `removeChar` in `src/ts/characters.ts`. Favorites are
+  `settings.ui.characterFavorites`, so they follow the `ui` section across devices.
+- `CharacterContextMenu` is a fixed `z-50` element that `GridCatalog` mounts, not a portal. Its window capture listener
+  takes arrow keys, Home, End and Escape. Outside press or Tab closes it, and every action closes it first.
+- `src/lib/UI/recentChatsProjection.ts` (`collectRecentChats`) projects chat summaries (`chatSummaryList`) and never
+  loads a conversation. It skips trashed characters and chats, archived groups, the playground, and chats without a
+  positive `lastMessageAt`, and sorts newest first. The preview is the summary's `lastMessagePreview`
+  ([last chatted](chat-store.md#last-chatted)).
+- `src/lib/UI/RecentChatsList.svelte`: search (its own box or the caller's `searchQuery`), the collapsed count, and rows
+  that open through `openPinnedChat`. Callers pass status maps built with `src/lib/SideBars/chatStatus.ts`. Home
+  ([app shell](app-shell.md#home-screen)) and the catalog's Recent tab mount it.
 
 ### Theme
 
@@ -226,6 +249,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   (`src/ts/characters.ts`, `src/ts/gui/branches.ts`, `src/lib/Others/HypaV3Modal/utils.ts`) resolve it through
   `shared/greetings.ts`. The screen uses `greetingText` for the row and `greetingIndex`, `nextGreetingIndex`, and
   `previousGreetingIndex` for navigation.
+- The greeting row's toggle (`onToggleFirstMessageDisabled`) flips the chat's `firstMessageDisabled` through
+  `setChatMeta`, refused while the screen or chat is busy. Prompt assembly then leaves the greeting out
+  ([server generation](server-generation.md#prompt-job-execution)).
 
 ### Composer controls
 
@@ -242,6 +268,10 @@ Look for component contracts in their `<script>` headers and module contracts in
   if the sidebar's memory write fence allows it.
 - `bindingIncomplete` makes the main, Draft, and translation composers read-only while preserving their focus and text.
   Draft Enter opens setup only when `draftSendDisabled` is false.
+- The main, Draft and translation key handlers take `resolveSendKeyMode(settings.ui, isMobileDevice())` from
+  `shared/database.ts`. `isMobileDevice` also counts a coarse pointer, so a touch screen uses the mobile send key. The
+  handlers belong to `src/ts/process/inputTranslation.svelte.ts`
+  ([chat pipeline](chat-pipeline.md#composer-and-drafts)).
 
 ### Message jumps
 
@@ -252,6 +282,18 @@ Look for component contracts in their `<script>` headers and module contracts in
 - Its `prepareTarget` loads the server slice around a message missing from the held window, or the chat's start for the
   greeting at `-1`, through `loadChatWindow`. `setWindowEnd` then mounts a bounded neighborhood of at most 200 rows
   instead of the whole history.
+
+### Chat navigation
+
+- The `data-chat-nav` bar (Top, Prev, Turn, Next, Bottom) shows over a shown chat outside screenshot selection.
+- Every control runs through `scrollToChatTarget`, the owner a claimed jump also uses. A press stops a running jump, and
+  the same chat and owner rechecks follow every await. Top targets the greeting. Bottom loads the newest server slice
+  and clears `windowEnd`.
+- Prev, Next and Turn address positions in the whole chat (`totalMessages` from `chatWindow`). A target outside the held
+  slice loads a slice of at most 200 rows around it through `loadChatWindow`. Turn asks through `alertInput`.
+- `navAnchor` records the row the last move reached, so the next step continues from it. A scroll of 2 px or more, a
+  changed slice, or a failed move clears it, and steps fall back to the row nearest the viewport's top
+  (`findVisibleMessageIndex` reads the rows' `data-chat-index`).
 
 ### Screenshot export
 
@@ -296,9 +338,11 @@ Look for component contracts in their `<script>` headers and module contracts in
   `ReloadChatPointer`. Rows read their counter through `chatRowReload`, so a bump wakes only that row. See
   `reloadChatKey` for the message-id and index fallback and see
   [Transcript rows](chat-transcript.md#transcript-rows-and-the-mount-hold) for remounting.
-- `src/ts/gui/itemFolderFold.svelte.ts` shares per-device module fold state (`isFolderFolded`, `setFolderFolded`)
-  between the module catalog and the chat's module menu. Folder membership is server-backed. The persona grid navigates
-  into one folder in component state ([characters and modules](characters-modules.md#personas-and-conversion)).
+- `src/ts/gui/itemFolderFold.svelte.ts` keeps per-device fold state (`isFolderFolded`, `setFolderFolded`), one list per
+  folder kind. The module catalog and the chat's module menu share the module list. `botpreset.svelte` and
+  `PluginSettings.svelte` fold preset, model preset and plugin folders. Folder membership is server-backed. The persona
+  grid navigates into one folder in component state and reads no fold state
+  ([characters and modules](characters-modules.md#personas-and-conversion)).
 - Display settings come from `settings.ui` (`SECTION_FIELDS.ui` in `shared/sections.ts`). `theme` controls layout and
   row variants. `colorScheme` and the text, sizing and animation settings are applied to CSS variables, the scheme type
   store, and the sizing stores by their [appliers](#theme).
@@ -422,6 +466,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   and selection marks, touch taps, and custom-CSS rows. The mounted screen test covers window restoration and the wait
   clearing on cancellation before any downloads.
 - Not tested in the browser: the OOC panel's wide and narrow layout and a real streamed answer's display scripts.
+- Not tested in the browser: the chat navigation bar over a real reverse-flex scroller, the character row menu's
+  placement and keys, and the recent chats list. `DefaultChatScreen.controls.test.ts`, `GridCatalog.test.ts` and
+  `RecentChatsList.test.ts` cover them in happy-dom.
 - Not tested automatically: lost-follow recovery. Switch away from a running chat, stop the server until reattach
   attempts fail, confirm its recovery badges, then restart the server and reopen the chat.
 

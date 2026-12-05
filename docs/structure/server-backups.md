@@ -22,8 +22,10 @@ headers and method comments.
 
 - `server/src/data/restore` validates a restore's database in a worker and writes its staged store
   ([Validation](#validation)); `server/src/data/upstream` reads and writes RisuAI-compatible `.bin` saves in workers
-  (`{import,export}{Runner,Stage}.ts` here; `risuSave.ts`, the codec, and the converters are
+  (`{import,export}{Runner,Stage,Worker}.ts` here; `risuSave.ts`, the codec, and the converters are
   [backup-sync-hub](backup-sync-hub.md)'s).
+- `server/src/data/exportScrub/` (`runner.ts` `runExportScrubWorker`, `worker.ts`) scrubs the version-2 export's
+  database copy and selects its assets in a worker ([export and import](#archive-export-and-import)).
 - `server/src/http/spool.ts`, `server/src/http/fileImport.ts` (`serveFileImport`, `serveStagedImport`,
   `createImportSlot`), `server/src/http/contentAsset.ts`, and `server/src/http/recordStream.ts` handle archive and card
   file transfer for the routes below.
@@ -129,10 +131,8 @@ for cancellation checks and staging cleanup.
   counts them as `checkpoints` under `excluded`. The flat save uses the eligible chats' memory projections and reports
   the count of omitted pages and threads. A failed memory walk leaves the rest exportable
   ([projection](structured-memory/projection.md#the-hypav3-projection)).
-- `exportDatabase.ts` omits `chatTrashDays`. For archive projection and trash filtering, follow
-  [Upstream database export](backup-sync-hub.md#upstream-database-export).
-- For upstream cold-storage ordering, `exportDatabase.ts` raises a numeric `lastInteraction` to the newest active chat's
-  `lastDate` when later. It preserves absence, which upstream reads as the current time.
+- The projection of the saved database, including the omitted settings, trash filtering and `lastInteraction`, is
+  [Upstream database export](backup-sync-hub.md#upstream-database-export)'s (`exportDatabase.ts`).
 
 ### File imports
 
@@ -149,9 +149,14 @@ record.
 ### Maintenance
 
 `withMaintenance` takes the snapshot lock, runs `onMaintenance` listeners while writes are open, then closes the
-resource and storage mutation gate and waits for admitted writes. The listeners stop jobs, transforms and memory tasks
-before the gate closes. Restore and backup installs use maintenance. The asset sweep uses `exclusive` without closing
-the gate.
+resource and storage mutation gate and waits for admitted writes. Before the gate closes, the listeners pause or end the
+work that writes, among it OOC answers, translations, memory tasks, LLM requests, transforms, the chat history pass and
+generation jobs. Find them as the `snapshots.onMaintenance` calls in `server/src/app.ts`, and for the jobs in
+`createGenerationJobs` (`server/src/jobs/generationJobs.ts`). Restore and backup installs use maintenance. The asset
+sweep uses `exclusive` without closing the gate.
+
+The [data health repair](self-host-server.md#data-health) takes its labeled, unpinned safety snapshot through
+`snapshots.snapshotNow` and runs outside maintenance, so that snapshot rotates like a manual one.
 
 ## State
 

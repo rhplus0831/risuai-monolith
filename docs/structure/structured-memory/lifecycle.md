@@ -61,6 +61,9 @@ than later evidence uses the [historical path](writer.md#a-writer-run).
 To cite a previously unrecorded greeting, re-record the earliest eligible event. The greeting joins its window without a
 separate analysis call. [Writer windows](writer.md#the-writers-windows) own the eligibility check.
 
+The panel withholds re-record, keep and the orphan sweep until `memoryTranscriptGate` reports the whole transcript
+([memory panel](read.md#the-memory-panel)).
+
 The [edit route](records.md#the-edit-route) sets or releases `userCorrected`. `retireRerecorded` defines what a
 re-record inherits from the event it replaces, including corrected text and thread ownership.
 [Rebuild preservation](rebuild.md#what-a-rebuild-keeps) carries corrected text by its own rule in `swappedEvent`.
@@ -94,10 +97,10 @@ the target on the original page. [Flushing](page-updates.md#settling-a-batch) cl
 A retracted event stays stored so the writer treats its sources as recorded. Timeline's Manage view uses
 [the remove route](records.md#the-remove-route) to release those sources for another recording. `removeRetractedEvents`
 defines the provenance cleanup and passes adoption lineage to the newest remaining event if necessary. An explicit
-removal deletes the named retracted events. The orphan sweep (`orphans: true`) reads the server transcript and the
-current greeting in the write's synchronous step and skips, without refusing, each event that still cites a stored
-message (any message, disabled or before a history reset included) or a greeting while the chat has one, so a bounded
-client window can never make a cited message look deleted.
+removal deletes the named retracted events. The orphan sweep (`orphans: true`) skips each event that still cites any
+stored message, disabled or before a history reset included, or a greeting while the chat has one. The check reads the
+server's transcript, so a bounded client window cannot make a cited message look deleted
+([the remove route](records.md#the-remove-route)).
 
 ### A checkpoint
 
@@ -120,6 +123,8 @@ writer with `writerLease`. Only a committed chat replacement invalidates retaine
 Copying a chat row or branching from a message calls `createInheritingChat`. `SideChatList.svelte` checks generation
 before and after loading the source for a full copy. `Chat.svelte` checks the branch message's lock. A settings-only
 copy, a plugin-created chat or a recovered chat takes its own create path.
+[`duplicateCharacter`](../characters-modules.md#character-duplicate) calls no memory route and drops sealed
+`hypaV3Data`, so a duplicated chat starts without records, chapters or a decline.
 
 The tab posts `{ sourceChatId }` to `POST .../inherit` with `createChat`'s returned id once `createSettled` checks the
 [save loop](../resource-sync.md#flushresources). `createInheritingChat` defines receipt removal and when a failed
@@ -188,11 +193,10 @@ Import crosses the file adapter, chat creation, save loop and restore route:
    [the store](records.md#a-memory-write) for row validation after shape admission.
 
 Chat files and [Markdown packages](records.md#the-markdown-package) carry `pendingPatch` and share
-`parseRestoredRecords` checks for optional greeting citations, story dates and pending targets. Character sections
-require distinct `CHARACTER_SECTION_SLOTS` headings: an unknown or duplicate heading refuses the whole payload. Other
-page types keep free headings. `isEvent` accepts a missing field or a well-shaped target list. Its checks leave the
-writer's target cap to the writer. Native checkpoints preserve the field as part of event JSON. Earlier builds that
-preserve event JSON carry the key without applying the updates.
+`parseRestoredRecords` checks for optional greeting citations, story dates, pending targets and character headings (the
+`restore.ts` header). `isEvent` accepts a missing field or a well-shaped target list. Its checks leave the writer's
+target cap to the writer. Native checkpoints preserve the field as part of event JSON. Earlier builds that preserve
+event JSON carry the key without applying the updates.
 
 The body cap is `RouteLimits.memoryRestoreBodyBytes`, default `MEMORY_RESTORE_BODY_BYTES` (32 MiB). `restoreMemory`
 treats `restored: false` as failure and leaves an `epoch` refusal to the tab's epoch handler. `restoreRefusalOf` maps
@@ -367,3 +371,10 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 - A send that reaches an imported chat first can fence restore or leave rows, so the restore reports failure. Closing
   the tab despite the unload warning before the request leaves the chat unrestored with no notice or retry. Decision:
   Structured Memory slice 5f, archive.
+
+### Gotchas
+
+- A chat's `firstMessageDisabled` makes `memoryChatGreeting` return no greeting. Existing greeting citations then read
+  "changed" in the panel (`memoryGreetingChanged`), adoption and event repairs see no current greeting, and the orphan
+  sweep no longer keeps a retracted event for its greeting citation. The writer cites no greeting either
+  ([writer windows](writer.md#the-writers-windows)).

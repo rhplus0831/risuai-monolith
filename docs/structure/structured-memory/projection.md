@@ -164,6 +164,9 @@ would move the revision and could delete a newer value because a `meta` op can a
   must join the same set.
 - When changing a projected field, check `sealHypaV3Data`, `projectUpstreamMemory`'s unsealed output and the
   `HypaV3Modal` reader.
+- A new path that copies a whole chat drops a sealed `hypaV3Data` (`isSealedHypaV3Data`) and keeps an unsealed one,
+  because the seal names the source chat's memory revision. `duplicateCharacter` in `src/ts/characters.ts` does this
+  ([character duplicate](../characters-modules.md#character-duplicate)).
 
 ## Tests
 
@@ -180,7 +183,8 @@ would move the revision and could delete a newer value because a `meta` op can a
 - Focused command:
   `pnpm --silent test:agent structuredMemory memoryStore.test.ts hostApiMemory getDatabaseDetached upstreamExport.test.ts src/ts/storage/tests/chatStore*.test.ts hostApi.test.ts chatMemoryInherit HypaV3Modal.fence`.
   No named projection cases run under `slow` or `e2e`. The chat-store group also holds a `slow` chat-create benchmark.
-- Not tested: the resource whole-read overlay returning the stored chat and warning once when projection throws.
+- Not tested: the resource whole-read overlay returning the stored chat and warning once when projection throws;
+  `duplicateCharacter` dropping a sealed value (`src/ts/characters.test.ts` covers unsealed summaries only).
 
 ## Known Hazards
 
@@ -189,8 +193,6 @@ would move the revision and could delete a newer value because a `meta` op can a
 - A held projection follows the memory revision, not the messages. A message edit or a send's manifest that changes
   reconciliation, the order, or `metrics` without moving the revision shows at the next whole read or the next move of
   the revision. Decision: Structured Memory slice 5g, archive.
-- A `chatOutput` listener's payload copies the mirror with no refresh, so its `hypaV3Data` is what the tab holds. A
-  listener that needs the newest calls `getChatFromIndex`.
 - A sustained `getChatFromIndex` loop can exhaust the default per-IP bucket of 2,000 requests per minute. The loopback
   measurement hit it with 70 chats. The calculated threshold is 67 checks every two seconds. Other routes sharing the
   bucket can be refused until it resets. Coalescing adjacent refreshes into one revisions batch would lower the cost.
@@ -199,8 +201,9 @@ would move the revision and could delete a newer value because a `meta` op can a
 
 ### Gotchas
 
+- A `chatOutput` listener's payload copies the mirror with no refresh, so its `hypaV3Data` is what the tab holds. A
+  listener that needs the newest calls `getChatFromIndex`.
 - The revisions and projection routes behind `refreshChatProjections` share `authenticatedRouteLimiter`. Within a tab it
-  batches due `getChar` targets, while a walk through `getChatFromIndex` checks one target at a time. An over-budget
-  dedicated projection read leaves a loaded chat's held field in place.
+  batches due `getChar` targets, while a walk through `getChatFromIndex` checks one target at a time.
 - `HypaV3Modal` takes a sealed value as no data: the Structured Memory chat normally opens its own panel. After a mode
   change the HypaV3 modal can still encounter a held seal and displays an empty editor.

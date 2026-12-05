@@ -2,7 +2,8 @@
 
 ## Scope
 
-- Resolve a catalogue or discovery model, a preset slot, a named profile, or the credential that model sends. See
+- Resolve a catalogue or discovery model, a preset slot, a named profile, or the credential that model sends. Add or
+  change a write-only credential leaf or an auxiliary `/proxy2` operation. See
   [catalogue and model resolution](#catalogue-and-model-resolution), [model preset slots](#model-preset-slots), and
   [credentials](#credentials). The model selectors and API Keys tab are in [settings pages](#settings-pages).
 - Change a provider request, wire format, streaming, retries, tool-call loop, or model parameter. For mode-specific
@@ -65,11 +66,13 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   the keyless NanoGPT and local Ollama paths.
 - `server/src/llm/credentials.ts` `resolveCredential`, `defaultCredentialKey`: the server's resolver over the plaintext
   keys; refusal messages are `server/src/llm/messages.ts` `errors.credential*`.
-- `server/src/llm/auxOps.ts` `AUX_OPS`, `planAuxOp`: the `/proxy2` auxiliary operation and credential-slot table.
-  `server/src/routes/proxy.ts` reads the `risu-aux-profile` header, and `server/src/app.ts` `auxCredential` resolves
-  that profile with `resolveCredential` over the merged records (`server/src/llm/settings.ts` `mergeCredentials`).
-  `server/src/app.ts` `auxRecords` hands the rows the stored records; `shared/auxTargets.ts` resolves the endpoints of
-  the stored-target rows from their stored URLs, for the server and the tab callers alike.
+- `shared/llmSecrets.ts` `WRITE_ONLY_KINDS`: the credential leaves, route and merge rules of the write-only `llmSecrets`
+  and auxiliary `secrets` records, with the path codec, `writeSecret`, `maskSecrets` and `secretValues`.
+- `server/src/llm/auxOps.ts` `AUX_OPS`, `planAuxOp`: the `/proxy2` auxiliary operations and their plan; the `planAuxOp`
+  comment owns the profile and character rules. `server/src/app.ts` `auxCredential` (over `resolveCredential`) and
+  `auxRecords` supply its stored inputs.
+- `shared/auxTargets.ts`: the endpoint resolvers of the stored-target rows, shared by the server rows and the tab
+  callers ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
 
 ### Tab request layer
 
@@ -93,10 +96,8 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   `server/src/llm/openrouter.ts`). `server/src/llm/outer.ts` `requestChatDataOuter` is a job's outer loop.
 - `server/src/llm/claudeObserver.ts` `createClaudeObserver`: the server-wide Claude cache warmer. It sends extra
   provider calls outside generation logs; its header owns the warm-call limits. A warm call ends at the last marked
-  block (`truncateWarmPayload`) when that shape can still end in a valid request; otherwise the payload is kept whole.
-  The marker slots are read in prefix order: `tools`, `system`, then the outer message blocks (thinking blocks skipped).
-  `getClaudeCacheControls` also returns a request-wide `cache_control`, and `limitCacheControls` counts it against the
-  four-marker budget.
+  block when that shape can still end in a valid request (`truncateWarmPayload`). The same file holds the marker readers
+  every Claude-shaped body uses: `cacheSlots` (prefix order), `getClaudeCacheControls`, `limitCacheControls`.
 - `server/src/llm/transport.ts` `createTransport`: provider HTTP, body interception, and exchange capture.
   `server/src/llm/providerFetch.ts` `providerFetch` is the default fetch and the local Ollama client's fetch. See
   `PROVIDER_RESPONSE_TIMEOUT_MS` for header and body idle deadlines on long generations.
@@ -112,6 +113,7 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   `server/src/llm/google.ts`, and `server/src/llm/anthropic.ts` (comments on each parser), under the snapshot contract
   in `Flows`.
 - `server/src/llm/settings.ts` `loadRequestDb`, `RequestTargetGoneError`, `tokenScopeFor`: the request database.
+  `loadAuxiliarySecrets` and `loadStoredSecrets` read redaction inputs that stay out of it.
 - `server/src/llm/toolSchemas.ts` `serializeToolSchemas`: a job send's MCP descriptors in its resolved adapter's tools
   form, counted for assembly's recheck. `jobTools` and tab request admission deduplicate identical descriptors once;
   estimation and adapters consume that list. Conflicting declarations remain, with first-match call routing.
@@ -192,18 +194,16 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   `requestChatDataOuter` and `requestChatData` for their retry budget, preview exclusions, and how `escape` can turn a
   provider stream into a buffered answer. A rejection changes the response to a failure with the same attempt's
   metadata. A job's terminal request error can then name the last attempt's history row.
-- The chat reply's stream: `runSpeaker` checks a reply stream after a read that ended without an error or an abort, on
-  the last snapshot's first value as it arrived (before `removeIncompleteResponse` trimming, without a continue's
-  prefix). A full stream (its text was shown) that is rejected fails like a read failure: its text is stored, an
-  in-place reroll gets its previous candidate back, and the job ends with a request-stage error carrying the rejection
-  and the request's id, without a retry or `risuerror` text.
-- A Half Streaming reply (nothing was shown) that is rejected is requested again while its own count of rejections is at
-  most `requestRetrys`; each request runs a new outer loop with its own budget. The re-sent call carries the binding's
-  `resent` mark, so the outer loop reports a retry at its first dispatch, and the job's output estimate is cleared
-  (`outputReset`). Nothing of a rejected read is written.
-- The next answer is read quietly when it streams, or takes the buffered path. A quiet new reply has no row while it
-  streams. A continue or reroll keeps its row and output-script index. When the budget runs out, the last rejected text
-  is stored if a row exists or there is text to append, and the job fails as for a full stream. See
+- The chat reply's stream: `runSpeaker` (`server/src/prompt/runner.ts`, header step 4) checks a stream read to its end,
+  on the last snapshot's first value before `removeIncompleteResponse` and without a continue's prefix. A rejected full
+  stream (its text was shown) fails like a read failure: its text is stored, an in-place reroll gets its previous
+  candidate back, and the job ends with a request-stage error carrying the rejection and the request's id, without a
+  retry or `risuerror` text.
+- A rejected Half Streaming stream (nothing was shown) is dropped unwritten and requested again, at most `requestRetrys`
+  times; each request runs a new outer loop with its own budget. The re-sent call's `resent` mark makes the outer loop
+  report a retry at its first dispatch, and the job emits `outputReset`. A continue or reroll keeps its row and
+  output-script index. When the rejections run out, the last text is stored if a row exists or there is text to append,
+  and the job fails as for a full stream. Row handling:
   [server generation](server-generation.md#streamed-and-buffered-replies).
 
 ### Provider responses and tools
@@ -236,7 +236,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   - Custom model definitions live in `customModels`. Additional parameters live in `providers.additionalParams` or the
     custom model's `params`. See `getAdditionalParameters` for which source an adapter reads.
   - Keys per provider: the flat defaults (`llmSecrets` flat fields, `OaiCompAPIKeys`); a custom model and the reverse
-    proxy have none.
+    proxy have none. Auxiliary service keys live in the `secrets` record. `WRITE_ONLY_KINDS` lists both records'
+    credential leaves; their other fields are readable.
   - Named API keys: `credentials` (records), `llmSecrets.credentials.<id>.key` (values), and the profiles'
     `credentialId`.
   - Provider settings include the `dynamicModelRegistry` toggle. `registerModelDynamic` adds discovered descriptors to
@@ -253,6 +254,12 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   ([Global API](global-api.md) owns `appendFetchLog` and discovery's `globalFetch`), `stringlize.ts`,
   `templates/chatTemplate.ts`, `tokenizer.ts`, `mcp.ts` ([MCP](mcp.md)), `pluginHooks.ts` `pluginHooks`,
   `src/ts/plugins/apiV3/providerMeta.ts` `customV3ProviderMetaStore`, and inlays.
+- `WRITE_ONLY_KINDS` drives the credential routes ([server resources](server-resources.md#credential-routes)), the
+  masked resource kinds (`server/src/data/kinds.ts`), the tab's masked state ([persistence](persistence.md#resources)),
+  the archive scrub ([server backups](server-backups.md#archive-export-and-import)) and `collectSecrets`. A leaf added
+  there is masked, write-only and redacted on all of these paths.
+- A `shared/auxTargets.ts` resolver change moves the tab caller's URL and the server's admitted endpoint together; they
+  must stay equal or the row refuses ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
 - See [plugin hooks](plugin-sandbox.md#where-plugin-hooks-apply) for which request paths run them and
   [server generation](server-generation.md#generation-channels) for a job's requests and its owner callbacks.
 - `Model/ProfileSlotSelect.svelte` writes the slots through the store actions (`setMainModelSlot`, `setSubModelSlot`,
@@ -286,11 +293,14 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   (`server/src/llm/request.ts`).
 - Keep slot and named-key refusals identical across runtimes. See `resolveSlotProfile` and `resolveCredentialBinding`
   for their fail-closed decisions.
-- Auxiliary profile roots are detached into request-local `ctx.db`; adapters cannot mutate a job's frozen settings.
 - Adapters use the resolved key. `getOpenAIRequestKey` owns the OpenAI key precedence and never crosses provider
   defaults.
-- `redact.ts` owns the secret projection of logs, errors, notices, callbacks, and tool records. New credential fields
-  join `collectSecrets`; model answer text remains unredacted.
+- `redact.ts` owns the secret projection of logs, errors, notices, callbacks, and tool records; model answer text
+  remains unredacted. A new credential field joins `WRITE_ONLY_KINDS`, which `collectSecrets` reads.
+- Auxiliary `secrets` values never enter a request's `db`. The redactors built over a request's `db` add them
+  separately: `loadAuxiliarySecrets` in `createLlmRequests`, `secretValues(scope.db, "secrets")` in the job's tool,
+  memory and translation services. The `/proxy2` and embedding redactors hold only the credentials their own requests
+  use.
 - For fire-and-forget adapter work, follow the rejection handling in the `server/src/llm/transport.ts` header.
 - Tool-call and overload retries stay bounded and abortable; the adapter and `outer.ts` comments own the retry limits. A
   job's own request reports each re-send right before it (`reportRetry` on `OuterRequestDeps` and `RequestContext`,
@@ -303,9 +313,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   Bedrock bodies and every OpenAI Chat send (first request, buffered follow-up, streaming continuation) go through
   `limitCacheControls`, which keeps the earliest marker and the newest ones. A remembered tool replay carries its
   entry's `cachePoint` only on its last message.
-- The Structured Memory writer marks one leading system block of its default analysis and patch prompts, only for listed
-  Claude models whose minimum cacheable length the block reaches
-  ([writer cache markers](structured-memory/writer.md#a-writer-run)).
+- The `cachePoint` entries come from [assembly](chat-pipeline.md#invariants) and the
+  [Structured Memory writer](structured-memory/writer.md#a-writer-run), which marks only the leading system message of
+  its default prompts.
 - A Claude tool loop whose first request had a marker moves one continuation marker onto the newest `tool_result` each
   round. The Claude adapter keeps one text block per prompt entry and drops blank appended text, so a moving marker
   never regroups the prefix before it.
@@ -319,17 +329,17 @@ by plugins and settings views. A supplied `scope.modelPresetId` fixes the target
 chat's bound model preset when it exists, then the tab selection. The edited view targets the tab selection. `modelId`
 and `credentialId` stay on the profile record.
 
-- An equal read-back value is a no-op; it never re-matches or repairs a slot. A changed `aiModel`/`subModel` must name
-  exactly one profile, then writes that profile id into the corresponding main/sub slot. Missing or ambiguous matches
-  refuse.
+The `writeModelRoot` comment owns the no-op, refusal and partial-application rules.
+
+- A changed `aiModel`/`subModel` must name exactly one profile, then writes that profile id into the corresponding
+  main/sub slot. Missing or ambiguous matches refuse.
 - An auxiliary `seperateModels.<mode>` value of `""` clears that slot. One matching profile binds it; zero matches
-  produces a bare `{ modelId }` only when `definitionNeedsProfile` is false; several matches refuse.
-- A whole `seperateModels` object applies only its supplied auxiliary modes. A refused mode leaves other writes in
-  place. `submodel` is excluded. The auxiliary toggle accepts a boolean.
+  produces a bare `{ modelId }` only when `definitionNeedsProfile` is false; several matches refuse. `submodel` is not
+  an auxiliary mode. The auxiliary toggle accepts a boolean.
 - Profile-root writes, including `maxContext`, update the existing main profile after `isJsonData` validation and a
   detached clone; they do not create a profile. Shared profiles therefore affect every preset that names them.
-- Refusals warn, retain the old value, and return false without throwing so later plugin keys can still apply. New UI
-  code should use explicit profile/slot actions; [persistence](persistence.md) owns the record/view write boundaries.
+- New UI code should use explicit profile/slot actions; [persistence](persistence.md) owns the record/view write
+  boundaries.
 
 ## Recipes
 
@@ -344,6 +354,10 @@ and `credentialId` stay on the profile record.
   selection, then route through the existing handler. For named keys, give it a `credentialSlotOf` row (a
   `CREDENTIAL_TYPES` entry if it needs its own type, with `language.sharedApiKeys.types`/`defaults` strings), make its
   adapter prefer `arg.key`, and cover it in `credentialSlots.test.ts`.
+- Add a credential leaf: list it in `shared/llmSecrets.ts` (`FLAT_SECRET_FIELDS` and the other lists, or their `AUX_`
+  forms for the `secrets` record), in the record's `SECTION_FIELDS` (`shared/sections.ts`) and in its normalizer
+  ([persistence](persistence.md#resources)). A keyed auxiliary call also needs an `AUX_OPS` row and an `auxFetch` caller
+  ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
 - Add a provider parameter:
   1. Add to `LLMParameter` (`shared/llm.ts`) and a model's `parameters` or a `shared/llm/types.ts` preset.
   2. Add its `Database`/`botPreset` fields (`shared/database.ts`) and `PRESET_DEFAULTS` (`shared/presets.ts`).
@@ -364,9 +378,10 @@ and `credentialId` stay on the profile record.
 
 ## Tests
 
-- Focused: `pnpm --silent test:agent shared/llm src/ts/model src/ts/process/request src/lib/UI/NanoGPTDashboard.test.ts`
+- Focused:
+  `pnpm --silent test:agent shared/llm shared/tests/auxTargets.test.ts src/ts/model src/ts/process/request src/lib/UI/NanoGPTDashboard.test.ts`
   for the tab and shared code;
-  `pnpm --silent test:agent server/src/tests/{llm*,toolSchemas,sseLines,auxOps,providerFetch,providerModels}.test.ts`
+  `pnpm --silent test:agent server/src/tests/{llm*,toolSchemas,sseLines,auxOps,auxiliarySecrets,providerFetch,providerModels}.test.ts`
   for the server.
 - Interception coverage crosses `shared/llm/tests/interception.test.ts`, `requestPresetScope.test.ts`,
   `llmRequests*.test.ts`, and `server/src/tests/promptRunner*.test.ts`.
@@ -375,6 +390,8 @@ and `credentialId` stay on the profile record.
   `src/ts/network/generationJobs.test.ts`.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/llmCharsetRetries.test.ts`
   ([test-harness](test-harness.md) `Slow-test table`).
+- Write-only kinds: `server/src/tests/llmSecrets.test.ts`, `auxiliarySecrets.test.ts` (its leaf inventory is independent
+  of `WRITE_ONLY_KINDS`), `shared/tests/auxTargets.test.ts`, and `auxOps.test.ts` for `planAuxOp`.
 - `e2e`: `e2e/apiKeys.spec.ts` (key editing and profile binding through the real server); `e2e/chatBinding.spec.ts` (two
   bound chats reach a mock provider with their own model and `max_tokens`).
 - Adapter oracle: `server/src/tests/llmProviderAdapters*.test.ts`, `llmOpenAiAdapters.test.ts` and
@@ -398,14 +415,15 @@ and `credentialId` stay on the profile record.
 
 ### Limitations
 
-- The `/proxy2` media, memory, and count rows (`AUX_OPS` rows without a `slot`) use their flat default keys and accept
-  no profile; discovery and NanoGPT account rows accept a matching profile. See `server/src/llm/auxOps.ts` `planAuxOp`.
-  Decision: owner, 2026-11-10 (known-issues review): the profile editor's model list was the case that mattered.
-- A stored-target `/proxy2` row (`novelai-image`, `openai-compat-image`, `custom-embeddings`, `deeplx-translate`) sends
-  the stored key to the endpoint resolved from the stored URL, from the server's network: `localhost` there is the
-  server host, and an address only the browser's machine reaches fails with the provider error. A stored `http:` URL is
-  trusted as the owner's configuration, as a custom model URL with a named credential is; URL userinfo is refused.
-  Decision: Auxiliary Secrets Write-Only plan D3 and D5, 2026-12-02.
+- The `/proxy2` media, memory, and count rows (`AUX_OPS` rows without a `slot`) use their stored default keys, or the
+  character's bound key for `openai-tts-character`, and accept no profile; discovery and NanoGPT account rows accept a
+  matching profile. See `server/src/llm/auxOps.ts` `planAuxOp`. Decision: owner, 2026-11-10 (known-issues review): the
+  profile editor's model list was the case that mattered.
+- A stored-target `/proxy2` row (`novelai-image`, `openai-compat-image`, `custom-embeddings`, `deeplx-translate`,
+  `openai-tts-character`) sends the stored key to the endpoint resolved from the stored URL, from the server's network:
+  `localhost` there is the server host, and an address only the browser's machine reaches fails with the provider error.
+  A stored `http:` URL is trusted as the owner's configuration, as a custom model URL with a named credential is; URL
+  userinfo is refused. Decision: Auxiliary Secrets Write-Only plan D3 and D5, 2026-12-02.
 
 - An overload error event inside an Anthropic stream becomes redacted `Error:<message>` answer text (an OpenAI Responses
   error event becomes the answer too; an OpenAI Chat `error` event fails the stream). There is no in-stream retry;
@@ -434,9 +452,9 @@ and `credentialId` stay on the profile record.
   empty reply, and a long refusal can pass. Decision: Response Checks plan, owner, 2026-11-20.
 - Response checks do not reach a plugin's `runLLMModel`, a tab request that streams, a stream a Lua script or a native
   trigger reads itself, or any `multiline` answer. Decision: Response Checks plan, owner, 2026-11-20.
-- The reformatter in `server/src/llm/request.ts` still joins same-role entries for a model with `requiresAlternateRole`
-  unless the route passes `preserveLeadingSystemMessages`. Native Claude routes pass it. An OpenRouter or custom route
-  given that flag joins the static, history and volatile entries, so its cache markers cover one growing block.
+- The reformatter in `server/src/llm/request.ts` joins same-role entries for a model with `requiresAlternateRole` unless
+  the route passes `preserveLeadingSystemMessages`, which only the Claude Messages formats do. An OpenRouter or custom
+  route with that flag joins the static, history and volatile entries, so its cache markers cover one growing block.
   Decision: Runtime Seam Remediation plan D5, 2026-12-03 (`request.ts` was outside its files).
 - The Structured Memory writer is response-checked like every other `memory` request, so a Memory minimum can reject
   valid writer JSON: when the retries of an analysis or a required page patch run out, that recording attempt fails and

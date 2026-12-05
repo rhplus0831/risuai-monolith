@@ -28,7 +28,7 @@ layer. The panel's layout and mounting belong to [UI](ui-theming.md#dialogs-popo
 ### Panel and toggles
 
 - The composer menu of `src/lib/ChatScreens/DefaultChatScreen.svelte` opens `src/lib/Others/OocPanel.svelte` through
-  `src/ts/ooc/oocPanel.svelte.ts` (`openOocPanel`) for individual chats.
+  `src/ts/ooc/oocPanel.svelte.ts` (`openOocPanel`). The panel and `askOoc` refuse an archived group owner.
 - `src/ts/ooc/oocToggleSettings.svelte.ts` resolves the chat's display preset (`presetOocToggles`, `useOwnOocToggles`)
   and the one-time offer (`oocToggleSuggestion`, `answerOocToggleOffer`, `oocToggleOfferHandled`).
   `src/lib/Setting/OocToggleEditor.svelte` edits a map.
@@ -75,8 +75,8 @@ reserves and pins the chat. Trash cancels the flight, and permanent removal clea
    `parseLlmRequestBody` over the tab's mode, context and model with the prompt `arg`, `tools`, `toolRecords` and
    `channelCall` replaced, so a tab cannot supply the prompt or tools.
 2. Admission order: epoch header (412 `EpochMismatch`), shutdown or maintenance (503, `Retry-After: 5`), a missing chat
-   (404 `chatGone`), a trashed chat (409 `chatGone`), an assembly in this route or `chatHeld` (409 `chatBusy`), a group
-   owner (409 `groupArchived`), orphaned overrides (409 `chatLoreOverrideOrphaned` with `entries`).
+   (404 `chatGone`), a trashed chat (409 `chatGone`), an assembly in this route or `chatHeld` (409 `chatBusy`), an
+   archived group owner (409 `groupArchived`), orphaned overrides (409 `chatLoreOverrideOrphaned` with `entries`).
 3. Assembly enters the maintenance gate and the per-chat `assembling` set, then runs a `preview` through the generation
    runner with `context.oocExchangeId`, `NO_GENERATION_HOOKS`, a channel that refuses asks and callbacks, and a `write`
    that throws, so it never changes the chat. `JOB_MAX_DURATION_MS`, shutdown, maintenance and the client's disconnect
@@ -165,9 +165,8 @@ reserves and pins the chat. Trash cancels the flight, and permanent removal clea
   switches, and Stop leaving the question unanswered and the transcript unchanged.
 - `src/ts/ooc/oocSession.test.ts` uses the real chat store with the preview job, the answer request and the
   `/api/ooc/answer` fetch mocked.
-- `server/src/tests/oocRoute.test.ts` drives the app with a fake upstream fetch: assembly at the anchor, a client prompt
-  ignored, SSE without the stored prompt, `oocExchangeGone` and `oocAnchorGone` from assembly, invalid ids, a stale
-  epoch, and `chatBusy` during a held assembly.
+- `server/src/tests/oocRoute.test.ts` drives the app with a fake upstream fetch, including the outer loop's retries of a
+  buffered answer.
 
 ## Known Hazards
 

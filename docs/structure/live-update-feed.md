@@ -33,13 +33,15 @@
 
 `server/src/app.ts` wires the synchronous snapshots in the `createEventSockets` comment. `revisionDigest` over
 `resources.listRevisions()` and `resources.cursor()` describe the same commit boundary for
-[tab reconciliation](live-updates.md#feed-connection). A private memo per store context reuses only the digest when both
-epoch and committed cursor match. Revision writes advance the cursor; full restore changes the epoch. A failed
-computation leaves the memo unchanged and keeps the existing digest-failure handling. Streaming, memory tasks, clients,
-handoffs, generations, and the hello cursor are sampled live on every connection.
+[tab reconciliation](live-updates.md#feed-connection). `helloDigestMemo` in `server/src/app.ts` reuses only the digest,
+while epoch and committed cursor match; every other hello field is sampled on each connection.
 
 - `hello.rerollInPlace` advertises [in-place rerolls](server-generation.md#reroll-in-place) to the
   [tab's capability reader](live-updates.md#feed-connection).
+- `hello.build` is the served client's build id, `formatBuildId(readServerBuildInfo(...))`, read again for every hello
+  so a rebuild under a running server reaches tabs on their next hello ([build info](build-test-platforms.md#state)). An
+  unknown build (`formatBuildId` gives null) or a throw omits it like `digest`. The tab compares it with its own bundle
+  for the [server upgrade notice](network-jobs.md#server-upgrade-notice).
 
 ### Frame admission
 
@@ -71,12 +73,17 @@ over HTTP. Only a compatible host read delivers the command body.
 
 ### Feed chat entries
 
-For a by-id group, `applyGroup` keeps the summary and optional body in a feed-only map, separate from the HTTP
-`ChatGroupResult` and the writer's `ChatWriteChange`. `chatFeedChange` in `server/src/data/chatStore.ts` selects at most
-one fitting body. The wire contract in `shared/resources.ts` (`ChangeSet`, `ChatRowsManifest`) gives the preference
+For a by-id group, `applyGroup` keeps the summary and optional body in a feed-only `LiveChatChange`, separate from the
+HTTP `ChatGroupResult` and the writer's `ChatWriteChange`. `chatFeedChange` in `server/src/data/chatStore.ts` selects at
+most one fitting body. The wire contract in `shared/resources.ts` (`ChangeSet`, `ChatRowsManifest`) gives the preference
 order for a whole-row patch, field/text diffs and a changed-row manifest. A group on the targeted metadata path
 (`targetedMeta` in `applyGroup`, [chat writes](server-resources.md#chat-writes-and-checkpoints)) offers a whole-row
 patch only while the chat's stored size is within `SMALL_FEED_PATCH_BYTES`; otherwise its metadata goes by field.
+
+The entry carries a `summary` when the group changed the stored projection or the last message's time or preview
+(`headBefore` and `lastMessageHead` in `applyGroup`). A message op that changes the last message's `time` or its preview
+(`formatChatMessagePreview`: collapsed whitespace, at most 120 characters) thus republishes `lastMessagePreview` without
+a metadata change; an unchanged summary goes as `summaryBase` (`ChangeSet`).
 
 `chatRowDiff` defines the text-base guard. Follow [client patch handling](live-updates.md#chat-live-updates) when
 changing the body or manifest contract.
@@ -168,14 +175,14 @@ publishes a tombstone (`revision: null`) plus an order ref when the store update
 - Measuring every candidate payload serializes it once, including rejected payloads, before the final frame
   serialization. Decision: Per-Event Server Work D5, archive.
 - Feed payload construction runs on the serving thread. A rename reads/parses the last row via `messages_position` for
-  `lastMessageAt`. A group that changes messages can read it before and after inside its transaction. See
-  `chatFeedChange` for the bounded feed-only row walk and [Own chat changes](#own-chat-changes) for the uncapped writer
-  path. Decision: Per-Event Server Work D6, archive; ST04 in the
-  [server migration audit](../reports/audits/codebase/server-migration-2026-10-26.md).
+  `lastMessageAt` and `lastMessagePreview` (`lastMessageHead`). A group that changes messages can read it before and
+  after inside its transaction. See `chatFeedChange` for the bounded feed-only row walk and
+  [Own chat changes](#own-chat-changes) for the uncapped writer path. Decision: Per-Event Server Work D6, archive; ST04
+  in the [server migration audit](../reports/audits/codebase/server-migration-2026-10-26.md).
 - Summary comparison uses stored projection text without parsing metadata, unless that projection is missing or stale
   (`freshSummaryText` rebuilds it from parsed metadata). Outside the targeted metadata path, a metadata change past
   `MAX_FEED_PATCH_BYTES` parses metadata before and after for the field diff; a targeted group diffs only its named
   fields. Decision: Server Byte Budgets D4 and Per-Event Server Work D7, archive.
-- A socket's `proto` is kept per socket (`protocols` in `server/src/routes/events.ts`) and logged as one `console.info`
-  line, not recorded in Diagnostics ([diagnostics](diagnostics.md#limitations)). Decision: Found Issues Clearance Q8
-  (owner, 2026-11-09).
+- A socket's `proto` is kept per socket (`protocols` in `server/src/routes/events.ts`) and logged as one `console.debug`
+  line, printed only at `RISU_LOG_LEVEL=debug`, not recorded in Diagnostics ([diagnostics](diagnostics.md#limitations)).
+  Decision: Found Issues Clearance Q8 (owner, 2026-11-09).

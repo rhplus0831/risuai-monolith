@@ -3,7 +3,8 @@
 ## Scope
 
 Owns durable LLM request history and generation job timing, checked job failures, content-free server/browser
-diagnostics, combined reports, user-selected support copies, the opt-in browser log, and the opt-in traffic meter.
+diagnostics, combined reports, user-selected support copies, the opt-in browser log and debug console output, and the
+opt-in traffic meter.
 
 Paths: `shared/{requestHistory,diagnostics,diagnosticsReport}.ts`, `server/src/data/requestHistory.ts`,
 `server/src/diagnostics/`, `server/src/routes/{requestHistory,diagnostics}.ts`, `src/ts/diagnostics/`,
@@ -12,7 +13,10 @@ Paths: `shared/{requestHistory,diagnostics,diagnosticsReport}.ts`, `server/src/d
 
 The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 [LLM requests](llm-requests.md#server-request-layer) for capture and credential redaction and
-[self-host server](self-host-server.md#boot) for startup and disposal.
+[self-host server](self-host-server.md#boot) for startup and disposal. The server's console verbosity (`RISU_LOG_LEVEL`)
+belongs to [self-host server](self-host-server.md#entrypoints-and-configuration); `logEvent` prints through
+`console.error`, and the journal records at every level. The redacted settings report export belongs to
+[backup and sync hub](backup-sync-hub.md#files).
 
 ## Files
 
@@ -63,10 +67,8 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
   log of console output, toasts, and error alerts, with their text, in IndexedDB. `src/boot.ts` starts it after the
   collector; `alertToast` and `errorAlert` in `src/ts/alert.ts` record into it. The module header owns the switch,
   console wrapping, flush, masking, and limits. `BrowserLogPanel.svelte` is its switch, Download, and Clear.
-- `src/ts/diagnostics/debugLog.ts` `debugLog`, `setDebugLogEnabled`: the opt-in debug output switch. Developer traces
-  that print request bodies, provider responses, or parsed values call `debugLog` instead of `console.log`, so they
-  print only while this browser's switch is on; `console.warn` and `console.error` always print. Its checkbox is in
-  `BrowserLogPanel.svelte`.
+- `src/ts/diagnostics/debugLog.ts` `debugLog`, `setDebugLogEnabled`: the opt-in debug console output. The module header
+  owns the switch and what stays on `console.warn` and `console.error`. Its checkbox is in `BrowserLogPanel.svelte`.
 - `src/ts/diagnostics/trafficMeter.ts` `startTrafficMeter`, `meterFetch`, `meterSocketFrame`, `meterFeedFrame`,
   `noteBatchSplit`, `trafficGroup`, `summarizeTraffic`: the opt-in traffic meter, this browser's bytes by route template
   or frame kind as daily rows in IndexedDB. The module header owns what is counted and where, the keys, the groups, and
@@ -137,13 +139,8 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
   byte limits.
 - `createRequestHistory` owns the independent `jobs` table and the schema compatibility rules for `jobs` and
   `interceptions`. Entries with `running` status at reopen become `interrupted` with no timing.
-- `pruneTo` checks at open, after writes, and from `pruneNow`, reading the current clamped row limit each time.
-  In-memory request and job row/byte totals skip the prune transaction while both tables are within their caps. Only an
-  over-cap table is pruned; pending requests remain eligible. Jobs have their own byte budget equal to `maxBytes`,
-  including stored timing and reason text. Totals change after successful writes or eviction commits; job eviction
-  statements are prepared once.
-- A later request write can enforce a lowered job limit or retry a skipped prune. `prune(limit)` overrides only that
-  call; `setLimits` persists its overrides. `server/src/app.ts` calls `pruneNow` when the providers record changes,
+- The module header of `server/src/data/requestHistory.ts` and `pruneTo` own the caps, the in-memory totals that skip a
+  prune within them, and which table is pruned. `server/src/app.ts` calls `pruneNow` when the providers record changes,
   after an epoch change, and in [storage maintenance](self-host-server.md#storage-maintenance), which also vacuums and
   checkpoints the file.
 - The `interceptions` count from `requestChatDataMain` is summary metadata. It survives disabled content capture and
@@ -163,9 +160,9 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
   details.
 - Browser storage contracts are in `src/ts/diagnostics/collector.ts` and `src/ts/diagnostics/workerRecords.ts`;
   `public/sw.js` writes the push records that reports read. The browser log keeps its switch in `localStorage` and its
-  entries in its own IndexedDB database (`browserLog.ts`); reports never read it. The debug output switch is
-  `localStorage['risu-debug-log']` (`debugLog.ts`), read once per page load. The traffic meter does the same with its
-  own switch and database (`trafficMeter.ts`), shared by the browser's tabs.
+  entries in its own IndexedDB database (`browserLog.ts`); reports never read it. The debug output switch is a
+  per-browser `localStorage` key (`DEBUG_LOG_ENABLED_KEY`), not a synchronized setting. The traffic meter does the same
+  with its own switch and database (`trafficMeter.ts`), shared by the browser's tabs.
 
 ## Coupling
 
@@ -183,13 +180,18 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
 - Keep journal events and reports content-free through `projectBrowserEvent`, `projectServerEvent`, and
   `canonicalDiagnosticReport`. The browser log holds text, so keep it out of reports and off unless the user turns it
   on. Preserve report v1 compatibility as documented in `shared/diagnosticsReport.ts`.
+- Client code that prints prompt, reply, request or response bodies, file text, or parsed values to the console calls
+  `debugLog`, not `console.log`, so the output stays silent until this browser turns it on. Failures keep `console.warn`
+  and `console.error`. Output a user or plugin asks for stays on `console.log`: the `test_lorebook` command
+  (`src/ts/process/command.ts`), the plugin `log()` and chat-instance `alert` (`src/ts/plugins/apiV3/v3.svelte.ts`), and
+  the develop-mode recorder (`src/ts/plugins/apiV3/developMode.ts`).
 - Key a traffic row by a route template or a known frame kind only, never by a path, an id, or a frame's text.
 - Content capture is sampled per request. Turning it off preserves earlier rows and still keeps bounded redacted errors
   in history. Support copies of those new rows carry summaries only. Plugin consent for the tab log grants access only
   to that log.
 - `shared/logRedaction.ts` defines credential header names and URL userinfo and query masking. Server capture and
-  support copies use these rules through `server/src/llm/redact.ts`. Tab request logs and bug report snapshots reuse the
-  shared helpers.
+  support copies use these rules through `server/src/llm/redact.ts`. Tab request logs and the settings report
+  (`buildSettingsReport`) reuse the shared helpers.
 - Preserve JWT, the shared limiter, `no-store`, and shutdown admission for history and diagnostics, which remain outside
   the resource epoch and maintenance gates. See `registerDiagnosticsRoutes` and `registerRequestHistoryRoutes` for the
   write rechecks.
@@ -279,11 +281,10 @@ The tab's `fetchLog` belongs to [network jobs](network-jobs.md#state). Follow
     catalog checks. `saveReport` succeeds after a landed write even if pruning fails. The journal counts the failure.
   - Shares: boot leaves `sharedAt` marks as stored. Withdrawal is idempotent. Marks stay if `deleteAll` fails after the
     copies were removed. `eventsFor` does not detect pruned day files. See `createRequestShares` for retired keys and
-    expired tokens. `loadStoredSecrets` in `server/src/llm/settings.ts` omits the auxiliary `secrets` section.
-- See `REQUEST_HISTORY_JOB_METERS` for what the wall-time meters include. `embeddings` also times the legacy SupaMemory
-  `openai-completions` summary request, which shares the job's embedding env. Vector cache reads and CBS on the main
-  thread have no meter. Formatting between the memory step and the request is part of the second `preparing` span.
-  Decision: owner, 2026-11-26: the four stages first, with only the meters that are cheap to take.
+    expired tokens.
+- See `REQUEST_HISTORY_JOB_METERS` for what the wall-time meters include. Vector cache reads and CBS on the main thread
+  have no meter. Formatting between the memory step and the request is part of the second `preparing` span. Decision:
+  owner, 2026-11-26: the four stages first, with only the meters that are cheap to take.
 - Both sockets' protocol number reaches only the server console at the debug level (`RISU_LOG_LEVEL=debug`;
   `[Live-update socket] proto=…`, `[Generation socket] proto=…`): the Diagnostics events (`DIAGNOSTIC_EVENT_KINDS`,
   `shared/diagnostics.ts`) and `logEvent` carry none, so a protocol floor decision would read console logs. Decision:

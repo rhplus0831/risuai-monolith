@@ -23,9 +23,10 @@
 - `src/ts/storage/snapshots.svelte.ts` supplies `buildDatabaseSubset`, `pluginCharacterList` and `pluginCharacterOrder`.
   Character indexes follow storage order with archived groups skipped. By-id reads such as `getChats` treat groups as
   missing. Known group ids are filtered out of `characterOrder` on read and write.
-- The API uses the [active chat view](chat-store.md#chat-trash) for pages and totals, indexes, database snapshots and
-  job callbacks. `getChats` refreshes its page on a `chatMembershipVersion` change. The detached read installs an
-  accepted server trash mark before assembly or cache insertion. See `readSharedDetachedChats`.
+- The API uses the active chat view (`activeChatList`, `activeChatCount`, `isActiveChat`; see
+  [chat store invariants](chat-store.md#invariants)) for pages and totals, indexes, database snapshots and job
+  callbacks. `getChats` refreshes its page on a `chatMembershipVersion` change. The detached read installs an accepted
+  server [trash mark](chat-store.md#chat-trash) before assembly or cache insertion. See `readSharedDetachedChats`.
 
 ## Flows
 
@@ -38,8 +39,10 @@
   page selector outside. A chat instance's fixed target outside a hook supplies context without switching the loading
   path. A fully held, current page skips the flush. Otherwise the tab flushes queued saves before reading detached
   bodies. Failed saves or detached reads fall back to loading while save admission still holds.
-- A chat the tab holds only as a window (`chatWindow`) counts as missing, so plugin copies always carry the whole
-  history. See [selection](chat-store.md#selection) for windows.
+- A chat the tab holds only as a window (`chatWindow`) is loaded whole into the tab before any copy, inside and outside
+  hooks (`chatsLoaded`, `ensureChatLoaded`), so plugin copies always carry the whole history. A job's chat is loaded
+  whole while a plugin could run during the job. See [selection](chat-store.md#selection) for windows and
+  `loadJobTarget`.
 - A full `getDatabase` read captures character ids at entry. See `buildDatabaseSubset` for membership and
   `characterOrder` filtering.
 - Full character and chat copies carry a `__risuReadToken` from `rememberCharacterReads` or `rememberChatRead`. This
@@ -67,9 +70,10 @@
 - Character setters refuse a payload whose `chaId` differs from the captured target, and `setChatToIndex` refuses a
   `chat.id` other than the captured member. No opt-in lifts this.
 - Setters capture supplied tokens before consent and strip them before validation. A token authorizes a write only when
-  it is retained at setter entry (`capturePluginRead`), and when it is still unused, issued by this API instance, and
-  matches the target, epoch and owner (`currentPluginRead`). Character fields then merge against the read through
-  `reconcileCharacterFields`. A clean apply consumes the token. A refusal or conflict leaves it usable.
+  it is retained at setter entry (`capturePluginRead`; a read made or evicted during consent changes nothing), and when
+  it is still unused, issued by this API instance, and matches the target, epoch and owner (`currentPluginRead`).
+  Character fields then merge against the read through `reconcileCharacterFields`. A clean apply consumes the token. A
+  refusal or conflict leaves it usable.
 - A chat with its own read reconciles under the strict `PluginChatConflictPolicy` of
   [whole-chat writers](chat-store.md#whole-chat-writers), with or without the opt-in. Without `allowLegacyUnsafeWrites`,
   a character's whole chat list and `setChatToIndex` are strict too (`strict: !legacy` and
@@ -89,10 +93,11 @@
   [chat store](chat-store.md#whole-chat-writers) and, for a detached read, copies supplied by the caller.
 - `detachedChatCache.ts` holds reusable server copies for the tab. The body stays outside the installed chat store. See
   the module header for the revision checks and projection overlay.
-- `pluginReadBaselines.ts` keeps a serialized snapshot of each read, keyed by token and owned by the API instance that
-  read it (`readOwner` in `makeRisuaiAPIV3`). The first `capturePluginRead` of a token builds its frozen copy, and later
-  captures return that same object. Unload revokes that instance's reads. One byte budget across all instances evicts
-  the oldest reads. See `rememberPluginRead`.
+- `pluginReadBaselines.ts` keeps a read keyed by token and owned by the API instance that read it (`readOwner` in
+  `makeRisuaiAPIV3`), under one byte budget across instances that evicts the oldest reads. `rememberPluginRead` keeps
+  nothing for an unopened or revoked instance or for a read larger than the whole budget; its token authorizes no write.
+  An unload callback revokes that instance's reads (`revokePluginReads`). See the comments on `retained`,
+  `rememberPluginRead` and `capturePluginRead` for the serialized form and the frozen copy built at first capture.
 
 ## Coupling
 
@@ -135,6 +140,8 @@
   ([sandbox tests](plugin-sandbox.md#tests)).
 - `src/ts/storage/tests/storeBackedServer.ts` runs the real save adapter over the server store, including for
   `getDatabaseDetached.test.ts`.
+- `src/ts/plugins/apiV3/pluginReadBaselines.test.ts` drives the read store directly: capture, consumption, revocation,
+  eviction order and oversized reads.
 - `hostApiChats.test.ts` acknowledges fixture writes and checks that getter flushes succeed. Read assertions alone can
   pass via the held-state fallback.
 
@@ -164,8 +171,6 @@
   before loading. See each accessor's JSDoc for its refusal behavior.
 - `setChar` omits a round-tripped context `chatPage`. The match is captured before consent so a concurrent reorder
   cannot turn it into a selection change.
-- A setter uses only the reads captured at its entry. A read made during the consent prompt cannot replace them, and
-  eviction during the prompt does not drop them. See `capturePluginRead`.
 - A token whose read was evicted, or never retained because the read exceeded the budget, authorizes nothing. The write
   is blocked as if unread unless the plugin opted into unsafe writes.
 - A plugin saves whole-chat changes through [whole-chat writers](chat-store.md#whole-chat-writers). Keep the
