@@ -4,7 +4,9 @@ Plans live here while work is in progress. Current architecture guides describe
 shipped behavior; [the archive](../archived-plan/README.md) indexes completed plans with
 their last commit and path, and the [backlog](../README.md) holds what they left open.
 
-None
+- [Per-Device Plugin Off (2026-12-05)](device-plugin-off.md): a device-local list of plugins a device does not load,
+  refusals for the sends and model requests that would then run without them, and a per-plugin switch for auxiliary
+  requests (5 slices, D1–D13); drafted, not yet audited.
 
 When a plan is completed or retired, remove its file and active link and record it
 in the archive, following the archive's procedure for the plan's open items. Use `None`
