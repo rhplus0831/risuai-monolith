@@ -268,7 +268,11 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
   drop path.
 - `provider` callbacks offer `chunks: "append"`: `handleMessage` joins appends for `onChunk`, asks `chunkResync` on gaps
   and holds success for the final `seq`.
-- Owner absence bounds only questions and callbacks. Detached memory tasks keep running.
+- Owner absence bounds only questions and callbacks. Background memory tasks, queued `memoryRecord`, rebuild, flush and
+  chapters make model requests on a detached channel that refuses all callbacks. No plugin hooks run. The memory task
+  service runs queued work without an owner. Flush and chapters use that channel inside their command jobs. See
+  [Background memory task](memory.md#background-memory-task) and
+  [Where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply).
 - A streaming provider request with no callback outstanding, local-network streaming included
   ([Proxying](self-host-server.md#proxying)), goes on after the socket closes until it completes, its transport fails,
   the run fails (a failed checkpoint write cancels its reader; a fatal host failure aborts the run), or the job aborts
@@ -381,7 +385,8 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
   [Rate limits](self-host-server.md#rate-limits), and [Proxying](self-host-server.md#proxying) for the local-network
   route of a streaming request; its abort rule is in [Generation channels](#generation-channels).
 - [Scripts and triggers](scripts-triggers.md): Lua worker gates and trigger effects; [MCP](mcp.md): the MCP registry;
-  [plugins](plugin-sandbox.md): plugin providers.
+  [plugins](plugin-sandbox.md): plugin providers. See
+  [where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply).
 - A standalone LLM request with `channelCall` can borrow the target settings and channel of an outstanding job callback
   through `parentCallback`. Only the current owner qualifies. Callback settlement ends the child request; its fatal
   callback failure can abort the parent job. See [LLM request routing](llm-requests.md#request-routing).

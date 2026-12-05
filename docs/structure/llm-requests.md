@@ -249,9 +249,12 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 
 ## Coupling
 
-- Depends on `database.svelte.ts`, `globalApi.svelte.ts` (`appendFetchLog`, discovery's `globalFetch`), `stringlize.ts`,
-  `templates/chatTemplate.ts`, `tokenizer.ts`, `mcp.ts`, `pluginHooks.ts` `pluginHooks`,
+- Depends on [persistence](persistence.md) for `database.svelte.ts` and settings views, `globalApi.svelte.ts`
+  ([Global API](global-api.md) owns `appendFetchLog` and discovery's `globalFetch`), `stringlize.ts`,
+  `templates/chatTemplate.ts`, `tokenizer.ts`, `mcp.ts` ([MCP](mcp.md)), `pluginHooks.ts` `pluginHooks`,
   `src/ts/plugins/apiV3/providerMeta.ts` `customV3ProviderMetaStore`, and inlays.
+- See [plugin hooks](plugin-sandbox.md#where-plugin-hooks-apply) for which request paths run them and
+  [server generation](server-generation.md#generation-channels) for a job's requests and its owner callbacks.
 - `Model/ProfileSlotSelect.svelte` writes the slots through the store actions (`setMainModelSlot`, `setSubModelSlot`,
   `setAuxModelSlot`). `Model/ModelProfileEditor.svelte` edits a profile through `profileForSlot`
   (`settingsViews.svelte.ts`); Connections renames and copies through `updateModelProfile`

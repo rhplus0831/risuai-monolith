@@ -123,6 +123,9 @@ reserves and pins the chat. Trash cancels the flight, and permanent removal clea
 - A change to the OOC `preview` (`context.oocExchangeId`, `oocTail`, the refusal codes) reaches both paths:
   `callerErrorCodes` in the tab and the route's error mapping. See
   [server generation](server-generation.md#prompt-job-execution).
+- The tab takes the direct route only if it has a resource epoch and its registered hooks and chat model meet the
+  route's requirements. The server assembles with `NO_GENERATION_HOOKS`. The fallback uses a job `preview` followed by
+  tab `requestChatData` with `tools: []`. See [where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply).
 - The answer's merge and the server's `oocLog` validation are [map merges](chat-store.md#map-merges) and
   [persistence](persistence.md). A refused OOC write in a scoped flush marks the chat's recovery draft discarded
   ([draft recovery](draft-recovery.md)).

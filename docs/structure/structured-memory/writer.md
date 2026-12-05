@@ -186,11 +186,16 @@ A press uses [the cost preview](rebuild.md#the-cost-preview), then `runServerJob
 `memoryRecord`. See `runMemoryRecord` and `recordJob.ts` for target confirmation, admission and leases.
 [Generation admission](../server-generation.md#generation-admission) refuses archived groups and trashed chats.
 
-With a detached service and no tab-bound request, the job queues fresh manual input and ends before task start. Later
-hand-off preserves the queued manual flag and target. Otherwise the job records on the writer lease. `openJobStatus`
-publishes it through the same tab fence if the service exists. The job flushes metadata, publishes success, then
-releases the lease so a successor cannot publish first. `pressMemoryRecord` reads `done.result.memoryRecord`.
-`alertJobError` handles `memoryRecordSkipped`.
+When `deps.memoryTasks` exists and `jobMemoryBlockingReason` is null, `runMemoryRecord` queues fresh manual input on the
+memory task service. The job ends with `memoryRecord: "queued"` before the detached task starts. The task runs no plugin
+hooks. Later hand-off preserves the queued manual flag and target.
+
+If the service is absent or the reason is `pluginModel` or `requestTrigger`, `recordInJob` takes the writer lease and
+uses the job's request service. The job's [plugin hooks](../plugin-sandbox.md#where-plugin-hooks-apply) apply, including
+`beforeRequest` replacers. If the service exists, `openJobStatus` publishes writer status through the same tab fence.
+The job flushes metadata, publishes success, then releases the lease so a successor cannot publish first.
+
+`pressMemoryRecord` reads `done.result.memoryRecord`. `alertJobError` handles `memoryRecordSkipped`.
 
 ### The gap run
 
@@ -305,7 +310,8 @@ admits title and synopsis.
   loads. Upstream has none of this: `METATRON_CHAT_FIELDS` and `METATRON_CHARACTER_FIELDS` strip the overrides, and
   `upstreamHypaV3Presets` leaves `structured` out.
 - `memoryRecord` is a [generation](../server-generation.md) `command` job; `recordJob.ts` shares the runner's job
-  helpers (`createJobMemoryHost`, `jobMemoryTaskBase`).
+  helpers (`createJobMemoryHost`, `jobMemoryTaskBase`). See
+  [where plugin hooks apply](../plugin-sandbox.md#where-plugin-hooks-apply).
 - The same preset's local HypaV3 summarizer setting can refuse a Structured Memory start (`summarizesLocally` in
   `admitRecord` and `startChecks`). The writer's requests use the `memory` kind and share the
   [response checks](../llm-requests.md#response-checks), including `minResponseLengthMemory` and retries.

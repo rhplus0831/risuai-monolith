@@ -231,6 +231,11 @@ Search-excluded payloads in `.ignore` are `server/assets/token/`, `public/plugin
 - A **generation job** runs on the server. Its **owner** tab answers the job's browser callbacks, such as plugin
   providers, hooks and tools, and a **handoff** moves that role to another tab. See
   [generation channels](docs/structure/server-generation.md#generation-channels).
+- **Detached** server work makes model requests on a channel that refuses every callback. Tasks in the memory task
+  service, manual memory command requests on the detached host, and stored-message translation run no plugin hooks. A
+  Plugin provider model fails as unregistered. See
+  [where plugin hooks apply](docs/structure/plugin-sandbox.md#where-plugin-hooks-apply). A detached copy of data is a
+  snapshot, such as the OOC preview's chat copy or an alternative candidate's scope.
 - A **resource epoch** identifies the active database. A restore or import that replaces the database invalidates older
   mutation tokens. A **revision** identifies one record's stored version. See
   [epoch rules](docs/structure/server-resources.md#epoch-and-response-rules).

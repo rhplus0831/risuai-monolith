@@ -244,7 +244,9 @@ See [chat pipeline](chat-pipeline.md#files) for `DefaultChatScreen`'s composer a
 ## Coupling
 
 - The translator depends on the parser (`ParseMarkdown`, `applyMarkdownToNode`, `postTranslationParse`,
-  `risuChatParser`), `requestChatData`, the script transform (`serverProcessScript`), platform flags, and localforage.
+  `risuChatParser`), the script transform (`serverProcessScript`), platform flags, and localforage.
+- The tab's LLM translator calls `requestChatData`. Stored-message translation runs detached without plugin hooks. See
+  [where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply).
 - Plugin API v3 cache lookups (`getLLMCache`, `searchLLMCache`) take source text in the current translation context.
 - Both runtimes execute `shared/translation/pipeline.ts`. Inherited steps use the
   [translate model slot](llm-requests.md#model-preset-slots); explicit steps pass `profileId` with the run's captured

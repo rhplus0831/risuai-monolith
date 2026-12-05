@@ -7,6 +7,7 @@
   [plugin author guide](../plugin-api/README.md#contents) for the public API.
 - Change iframe RPC, permissions, storage, UI extensions, providers, or a hook's chat context. The
   [hook entry points](#hook-entry-points) identify which process invokes each callback.
+  [Where plugin hooks apply](#where-plugin-hooks-apply) lists the request paths that reach them.
 - For a plugin's per-chat sandboxes, job hook bindings and instance-local storage keys, see
   [plugin chat instances](plugin-chat-instances.md).
 - For what the host API's database, character and chat getters and setters read and write, see
@@ -125,6 +126,47 @@ Body interceptors (`registerBodyIntercepter`, `bodyIntercepterStore`) run on opt
 explicit hook context. The TTS pre- and postprocessors in `ttsHooks.ts` also use the tab selection or the same
 instance's ambient context.
 
+### Where plugin hooks apply
+
+`createGenerationJob` defaults to `registeredHooks` in `src/ts/network/jobChannel.ts`, the creating tab's active
+replacers, script modes, body interceptors, `chatOutput`, providers and plugin MCP identifiers. `hasHook` in
+`server/src/jobs/channel.ts` gates owner-tab callbacks, with `refused` and `unregistered` for unlisted hooks. See
+[hook entry points](#hook-entry-points) for callbacks outside model requests and script stages.
+
+| Path                       | Plugin hooks                                      | Anchor                                                   |
+| -------------------------- | ------------------------------------------------- | -------------------------------------------------------- |
+| Job request service        | Listed replacers, body interceptor, provider, MCP | `runRequest` in `server/src/lua/bindings.ts`             |
+| Script stage               | Listed `editinput`, `editprocess`, `editoutput`   | `pluginHook` in `server/src/prompt/scripts.ts`           |
+| Detached memory work       | None                                              | `DETACHED_MEMORY_CHANNEL` in `memoryTaskHost.ts`         |
+| Stored-message translation | None (server without a tab)                       | `DETACHED_CHANNEL` in `server/src/translation/runner.ts` |
+| Direct server OOC          | None                                              | `NO_GENERATION_HOOKS` in `server/src/routes/ooc.ts`      |
+| Tab `requestChatData`      | MCP listing, replacers, tab Plugin provider       | `requestChatData` in `src/ts/process/request/request.ts` |
+
+- The memory task service runs background tasks, queued `memoryRecord` and rebuild with a controller per task. Flush,
+  chapters, test run, thread review and compaction preview request models inside command jobs. `createMemoryTaskHost` in
+  `server/src/prompt/memory/memoryTaskHost.ts` uses the detached channel. Both detached channels refuse callbacks, so
+  Plugin provider models fail as unregistered.
+- Direct OOC in `src/ts/ooc/oocSession.svelte.ts` needs a resource epoch, a chat model outside Plugin and WebLLM, and no
+  replacers, body interceptors, script hooks, providers or plugin MCP tools in the tab's `registeredHooks`. The gate
+  ignores `chatOutput`. Assembly refuses callbacks. The answer has no job callback. The fallback uses job `preview` with
+  assembly hooks, then tab `requestChatData` with its prompt.
+- With `tools` unset, tab `getTools` lists plugin MCP tools. Before-request replacers edit the prompt before
+  `requestChatDataMain` dispatches. Buffered success runs after-request replacers. `requestServer` in
+  `src/ts/process/request/transport.ts` can reach the job's body interceptor in `server/src/llm/requests.ts` only via a
+  live job callback's `channelCall`.
+- The selected reply's `editoutput` uses the job channel. `captureAlternatives` omits extras with a toast when browser
+  `editoutput` is registered. Otherwise `createDetachedRunSetup` in `server/src/jobs/runSetup.ts` isolates candidates
+  with an empty plugin script list and a refusing channel.
+- The job's request service handles replies, Lua and trigger calls, and in-job memory. `preview` stops before the reply
+  request. `previewPrompt` calls the service with `previewBody`. `requestPlugin` in `server/src/llm/request.ts` returns
+  a stub without calling the provider. Both previews can run script hooks and trigger or Lua model calls during
+  assembly.
+- `jobMemoryBlockingReason` in `server/src/prompt/runner.ts` returns `pluginModel` when the memory model or a checked
+  Structured Memory stage uses Plugin, or `requestTrigger` for an eligible character or module `request` trigger.
+  Commands that only use the detached host refuse on either reason. [Record now](structured-memory/writer.md#record-now)
+  uses `createJobMemoryHost` and the job's request service on either reason or without the task service.
+- Check the `job.hooks` consumer before describing hook coverage on unlisted paths.
+
 ### Deferred reload
 
 - A remote `plugins` record, patch or conflict reload triggers `onRemoteRecordApplied`. A changed `loadSignature`, a
@@ -221,6 +263,10 @@ instance's ambient context.
   `pluginHooks.ts`.
 - [Global API](global-api.md) owns the fetch transports. [MCP](mcp.md#callbacks-in-the-tab) owns registry lookup and
   tool dispatch. See [Hook entry points](#hook-entry-points) for plugin context at those boundaries.
+- [Where plugin hooks apply](#where-plugin-hooks-apply) traces the request paths shared by
+  [Memory](memory.md#background-memory-task), [Structured Memory writer](structured-memory/writer.md#record-now),
+  [Server generation](server-generation.md#generation-channels), [LLM requests](llm-requests.md),
+  [Translation](translation.md) and [OOC](ooc-session.md).
 
 ## Invariants
 

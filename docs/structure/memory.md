@@ -249,6 +249,9 @@ invalid answer ends the job. See [the memory toggle count](#the-memory-toggle-co
 
 ## Coupling
 
+- See [where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply) for detached memory requests, which run
+  without plugin hooks. See [server generation](server-generation.md#generation-channels) for the job's hand-off to the
+  memory task service.
 - Tab HypaV3 summarization uses the request layer or local WebLLM. See `summarizeWithSettings` and
   [request interception](llm-requests.md#limitations) for which memory calls share the request layer.
 - The tab's `HypaProcesser` also serves file retrieval in `src/ts/process/files/multisend.ts` and graph memory in
