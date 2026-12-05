@@ -1220,6 +1220,31 @@ describe("setter targets across dbWrite consent", () => {
     ];
     const refJ = { chaId: "c", chatId: "j" };
 
+    it("keeps the read captured at setter entry usable after eviction during consent", async () => {
+        const api = await makeApi();
+        const copy = await api.getChatFromIndex(0, 0);
+        copy.message[0].data = "Plugin A";
+        const consent = holdConsent();
+        const pending = api.setChatToIndex(0, 0, copy, {});
+        await consent.shown();
+        try {
+            const size = vi
+                .spyOn(TextEncoder.prototype, "encode")
+                .mockReturnValueOnce({ byteLength: 32 * 1024 * 1024 - 256 } as ReturnType<TextEncoder["encode"]>);
+            try {
+                await api.getChatFromIndex(0, 1);
+            } finally {
+                size.mockRestore();
+            }
+            chatStore.setMessageText(refK, "b", "Concurrent B");
+        } finally {
+            consent.grant();
+        }
+
+        expect(await pending).toEqual({ applied: true, conflicts: [] });
+        expect(chatStore.findChat(refK)!.message.map(({ data }) => data)).toEqual(["Plugin A", "Concurrent B"]);
+    });
+
     it.each(retainedReadSetters)(
         "$setter keeps separate consent-time baselines and refuses a same-field collision",
         async ({ getter, setter, indexes }) => {

@@ -89,8 +89,9 @@
   [chat store](chat-store.md#whole-chat-writers) and, for a detached read, copies supplied by the caller.
 - `detachedChatCache.ts` holds reusable server copies for the tab. The body stays outside the installed chat store. See
   the module header for the revision checks and projection overlay.
-- `pluginReadBaselines.ts` keeps a frozen copy of each read, keyed by token and owned by the API instance that read it
-  (`readOwner` in `makeRisuaiAPIV3`). Unload revokes that instance's reads. One byte budget across all instances evicts
+- `pluginReadBaselines.ts` keeps a serialized snapshot of each read, keyed by token and owned by the API instance that
+  read it (`readOwner` in `makeRisuaiAPIV3`). The first `capturePluginRead` of a token builds its frozen copy, and later
+  captures return that same object. Unload revokes that instance's reads. One byte budget across all instances evicts
   the oldest reads. See `rememberPluginRead`.
 
 ## Coupling

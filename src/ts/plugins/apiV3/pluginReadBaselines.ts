@@ -27,7 +27,15 @@ export type CapturedPluginRead = Readonly<{ token: string; baseline: PluginReadB
 
 // Bound total retained JSON bytes, including field names and provenance, across all API instances.
 const MAX_BYTES = 32 * 1024 * 1024;
-const retained = new Map<string, { read: CapturedPluginRead; bytes: number }>();
+/**
+ * Each read keeps an immutable serialized snapshot (`read` as a JSON string) until a setter first
+ * captures its token; that capture replaces the string with the frozen copy, which every later
+ * capture returns. `bytes` is the serialized size either way.
+ */
+const retained = new Map<
+    string,
+    { token: string; instance: object; bytes: number; read: string | CapturedPluginRead }
+>();
 const instances = new WeakSet<object>();
 const consumed = new WeakSet<CapturedPluginRead>();
 let retainedBytes = 0;
@@ -53,10 +61,13 @@ export function openPluginReads(instance: object) {
 
 export function revokePluginReads(instance: object) {
     instances.delete(instance);
-    for (const [token, entry] of retained) if (entry.read.baseline.instance === instance) drop(token);
+    for (const [token, entry] of retained) if (entry.instance === instance) drop(token);
 }
 
-/** Retains an immutable host copy; an oversized read gets a token which cannot authorize a write. */
+/**
+ * Retains an immutable serialized snapshot of the read, detached from `baseline` before this returns;
+ * an oversized read gets a token which cannot authorize a write.
+ */
 export function rememberPluginRead(baseline: PluginReadBaseline): string {
     const token = uuid();
     const { instance, ...data } = baseline;
@@ -65,17 +76,26 @@ export function rememberPluginRead(baseline: PluginReadBaseline): string {
     const bytes = encoder.encode(json).byteLength + token.length + 128;
     if (bytes > MAX_BYTES) return token;
     while (retainedBytes + bytes > MAX_BYTES) drop(retained.keys().next().value!);
-    const read = Object.freeze({ token, baseline: Object.freeze({ ...freeze(JSON.parse(json)), instance }) });
-    retained.set(token, { read, bytes });
+    retained.set(token, { token, instance, bytes, read: json });
     retainedBytes += bytes;
     return token;
 }
 
-/** Capture before awaiting consent. Eviction during that wait does not replace the captured read. */
+/**
+ * Capture before awaiting consent. Eviction during that wait does not replace the captured read. The
+ * first capture of a token builds its frozen copy; every later capture returns that same object.
+ */
 export function capturePluginRead(instance: object, token: unknown): CapturedPluginRead | undefined {
     if (typeof token !== "string") return;
-    const read = retained.get(token)?.read;
-    return read && pluginReadAvailable(instance, read) ? read : undefined;
+    const entry = retained.get(token);
+    // A read of another instance, or of a revoked one, is refused before its snapshot is parsed.
+    if (!entry || !instances.has(instance) || entry.instance !== instance) return;
+    if (typeof entry.read === "string")
+        entry.read = Object.freeze({
+            token: entry.token,
+            baseline: Object.freeze({ ...freeze(JSON.parse(entry.read)), instance: entry.instance }),
+        });
+    return pluginReadAvailable(instance, entry.read) ? entry.read : undefined;
 }
 
 export function pluginReadAvailable(instance: object, read: CapturedPluginRead): boolean {
