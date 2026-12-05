@@ -33,6 +33,7 @@ Words the entries use:
 - [Build, test, and platforms](#build-test-and-platforms): 2
 - [Characters and modules](#characters-and-modules): 1
 - [OOC session](#ooc-session): 1
+- [Playground](#playground): 1
 - [Plugins](#plugins): 1
 - [Resource sync](#resource-sync): 1
 - [Settings](#settings): 2
@@ -120,6 +121,20 @@ error text kept as the answer) that nobody chose.
 **Suggested handling:** cite D16 for `tools: []`; the owner either accepts the other two (a decision reference) or they
 move to Gotchas, and the stored error text becomes a defect entry if it is not accepted.
 
+## Playground
+
+### Image translation parses a failed request as JSON after alerting it
+
+`src/lib/Playground/PlaygroundImageTrans.svelte:215` alerts `d.result` when `d.type !== "success"` but does not
+return. The manual branch then runs `JSON.parse(jsonOutputTrimmer(d.result))` on the failure text, and the automatic
+branch (`:244`) first sets `output = d.result`, then parses it. Any failed or refused request (a provider failure, or
+the auxiliary-request refusal of a plugin withheld on this device) therefore shows the alert, in automatic mode replaces
+the output with the failure text, and then raises a second error from the parse. Read, not run.
+
+**Why it matters:** one failed request shows two errors and, in automatic mode, loses the previous output.
+
+**Suggested handling:** return after the alert, with `loading = false`.
+
 ## Plugins
 
 ### A plugin removal failure is reported as a permission reset failure
@@ -176,7 +191,7 @@ the decision.
 
 ### The settings guide's `Pages` section is over the heading target
 
-`docs/structure/settings-i18n.md` › Files › `Pages` is 7,176 bytes (`pnpm docs:read settings-i18n` outline), above the
+`docs/structure/settings-i18n.md` › Files › `Pages` is 7,297 bytes (`pnpm docs:read settings-i18n` outline), above the
 7,000-byte heading target and under the 8,000-byte limit.
 
 **Why it matters:** one more page bullet pushes it toward the limit, and a long section is read whole for any one page.
