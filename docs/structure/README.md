@@ -73,22 +73,26 @@ prefix. Indexes and READMEs have a free outline.
 These limits apply to `STRUCTURE.md` and the Markdown under `docs/structure/`, READMEs included. A trim or split should
 reach the target.
 
-| Unit                                                               |       Target |          Limit |
-| ------------------------------------------------------------------ | -----------: | -------------: |
-| File                                                               | 36,000 bytes |   40,000 bytes |
-| Own text under one heading                                         |  7,000 bytes |    8,000 bytes |
-| `Repository-Wide Invariants` in the index, with its subsections    |  8,000 bytes |   10,000 bytes |
-| List item or table row, including continuation text and code spans |              | 600 characters |
-| Nested parentheses in prose, outside code spans and link targets   |              |       2 levels |
+| Unit                                                               |       Target |                               Limit |
+| ------------------------------------------------------------------ | -----------: | ----------------------------------: |
+| File                                                               | 36,000 bytes | 40,000 bytes (soft; report to user) |
+| Own text under one heading                                         |  7,000 bytes |                         8,000 bytes |
+| `Repository-Wide Invariants` in the index, with its subsections    |  8,000 bytes |                        10,000 bytes |
+| List item or table row, including continuation text and code spans |              |                      600 characters |
+| Nested parentheses in prose, outside code spans and link targets   |              |                            2 levels |
 
-`pnpm check:docs` reports `near` above a target and fails above a limit. Tree bytes track growth across the guides and
-index. The size limits apply at the units in the table.
+`pnpm check:docs` reports `near` above a target and `over-soft-limit` above the file limit, both without failing. It
+fails above every other limit. Tree bytes track growth across the guides and index. The size limits apply at the units
+in the table.
 
-Add new facts to their owning guide. If that introduces a `near` warning, name it in the change report and file the trim
-or split in [found issues](../backlog/found-issues.md) once per guide. Above a hard limit, land the split first in its
-own commit. Schedule unrelated trims separately. Prioritize `near` warnings and large, seldom-read guides.
-`pnpm docs:reads` samples local Claude Code transcripts and misses Codex reads. Re-run `pnpm check:docs` after merging
-guide edits from another branch.
+Add new facts to their owning guide. When an edit puts a file over the soft limit or adds a file `near` warning, report
+the path, its bytes, the headroom or overage, and the options (split, trim, or leave as-is) to the owner in the change
+report, and wait for the owner's decision before splitting or trimming. If an edit adds a `near` warning for a heading
+or the index section, name it in the change report and file the trim or split in
+[found issues](../backlog/found-issues.md) once per guide. Above a hard limit, every limit but the file one,
+`pnpm check:docs` fails: resolve it before the commit, landing a split first in its own commit. Schedule unrelated trims
+separately. Prioritize `near` warnings and large, seldom-read guides. `pnpm docs:reads` samples local Claude Code
+transcripts and misses Codex reads. Re-run `pnpm check:docs` after merging guide edits from another branch.
 
 ## Known hazards and the issue inbox
 

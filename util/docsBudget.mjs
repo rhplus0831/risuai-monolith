@@ -1,10 +1,8 @@
 // `pnpm check:docs`: the documentation check. Plain Node over the Markdown files (no Vitest or
 // Playwright run, no parser dependency). It measures every `*.md` under `docs/structure/` and
-// `STRUCTURE.md`, all under one uniform budget, and fails, printing one `path:line rule message` line per
-// finding, on
-//   - `ceiling`: a file over the guide budget;
+// `STRUCTURE.md`. It fails on the rules below, printing one `path:line rule message` line per finding.
 //   - `leaf`: a heading of any level whose own text, up to the next heading, is over the leaf budget. Text before
-//     a file's first heading is in no leaf and counts only toward the guide budget;
+//     a file's first heading counts only toward whole-file size;
 //   - `index-section`: the `## Repository-Wide Invariants` section of `STRUCTURE.md`, with its subsections, over the
 //     index-section budget. The Agent Read Protocol has every add/change task read that section whole, so its
 //     subtree is one read and the leaf budget alone does not bound it. An index without the heading has no finding;
@@ -29,11 +27,12 @@
 //   - `verified`: the verification record (`docs/structure/verified.json`, read by `util/docsDue.mjs`) is not JSON,
 //     has a bad shape, names something that is no guide, or holds a commit that is not 40 hex digits. Whether the
 //     commit exists is not checked: a shallow clone lacks old commits.
-// It also prints, without failing, one `near` line per file over the guide target, per heading over the leaf
-// target, and for the index section over its target, each with the bytes left under its budget: the targets are where a trim or a split lands, so a guide
-// keeps room for the changes that follow instead of sitting at the budget, where every edit fails the gate. The
-// verdict line ends with the bytes of the guides and `STRUCTURE.md` together, a trend figure with no limit: a
-// reader takes one section at a time, so what bounds a read is the leaf and item budgets, not the tree.
+// The check prints one non-failing warning per file above the guide target, `near` through the soft limit or
+// `over-soft-limit` above it. Report both tiers to the repository owner. Headings and the index section get
+// `near` above their targets through their hard budgets. A trim or split lands at the target to leave room
+// for edits before those hard budgets fail the gate. The verdict line ends with the bytes of the guides and
+// `STRUCTURE.md` together as a trend figure with no limit. A reader takes one section at a time, so the leaf
+// and item budgets bound each read regardless of file or tree size.
 //
 // `--report` exits 0 whatever it finds and prints
 //   - a table of the guides: bytes, headroom under the guide budget, `###` headings, largest leaf, items over the
@@ -54,7 +53,10 @@ import { checkOwnership, OWNERSHIP_FILE } from "./docsOwner.mjs";
 
 export const GUIDE_BYTES_BUDGET = 40_000;
 export const LEAF_BYTES_BUDGET = 8_000;
-/** Where a trim or a split lands: over a target the check warns (`near`), over a budget it fails. */
+/**
+ * A trim or split lands at the target. The check warns `near` above a target through its limit, warns
+ * `over-soft-limit` above the whole-file soft limit, and fails above the leaf and index-section budgets.
+ */
 export const GUIDE_BYTES_TARGET = 36_000;
 export const LEAF_BYTES_TARGET = 7_000;
 /** The `##` section of `STRUCTURE.md` that a task reads whole, so it is budgeted with its subsections. */
@@ -648,9 +650,6 @@ export function checkDocs(measure) {
     const findings = [];
     const add = (file, line, rule, message) => findings.push({ path: file, line, rule, message });
     for (const file of [...measure.guides, measure.index]) {
-        if (file.overBudget) {
-            add(file.path, 1, "ceiling", `${file.bytes} bytes, budget ${GUIDE_BYTES_BUDGET}, ${-file.headroom} over`);
-        }
         for (const { line, heading, ownBytes } of file.sections) {
             if (ownBytes > LEAF_BYTES_BUDGET) {
                 const over = ownBytes - LEAF_BYTES_BUDGET;
@@ -694,15 +693,27 @@ export function checkDocs(measure) {
 }
 
 /**
- * What is over a target but within its budget, as `near` warnings in the shape of `checkDocs` findings, each
- * with the bytes left under the budget. A file, heading, or index section over its budget has a finding instead.
+ * Non-failing warnings in the shape of `checkDocs` findings. `near` gives the bytes left under a limit and
+ * `over-soft-limit` gives the bytes over the whole-file soft limit.
  */
 export function nearTarget(measure) {
     const warnings = [];
-    const add = (file, line, message) => warnings.push({ path: file, line, rule: "near", message });
+    const add = (file, line, rule, message) => warnings.push({ path: file, line, rule, message });
     for (const file of [...measure.guides, measure.index]) {
-        if (file.overTarget && !file.overBudget) {
-            add(file.path, 1, `${file.bytes} bytes, target ${GUIDE_BYTES_TARGET}, ${file.headroom} under the budget`);
+        if (file.overBudget) {
+            add(
+                file.path,
+                1,
+                "over-soft-limit",
+                `${file.bytes} bytes, soft limit ${GUIDE_BYTES_BUDGET}, ${-file.headroom} over (report to user)`,
+            );
+        } else if (file.overTarget) {
+            add(
+                file.path,
+                1,
+                "near",
+                `${file.bytes} bytes, target ${GUIDE_BYTES_TARGET}, ${file.headroom} under the soft limit`,
+            );
         }
         for (const { line, heading, ownBytes } of file.sections) {
             if (ownBytes > LEAF_BYTES_TARGET && ownBytes <= LEAF_BYTES_BUDGET) {
@@ -710,6 +721,7 @@ export function nearTarget(measure) {
                 add(
                     file.path,
                     line,
+                    "near",
                     `"${heading}" ${ownBytes} bytes, target ${LEAF_BYTES_TARGET}, ${left} under the budget`,
                 );
             }
@@ -720,6 +732,7 @@ export function nearTarget(measure) {
             add(
                 file.path,
                 section.line,
+                "near",
                 `"${section.heading}" ${section.bytes} bytes with subsections, target ${INDEX_SECTION_BYTES_TARGET}, ` +
                     `${left} under the budget`,
             );
@@ -729,17 +742,20 @@ export function nearTarget(measure) {
 }
 
 /**
- * What the check prints for `checkDocs` findings and `nearTarget` warnings: the warnings never fail it. `treeBytes`
- * adds the bytes of the guides and `STRUCTURE.md` together to the verdict, as a trend figure; it is no limit.
+ * What the check prints for `checkDocs` findings and `nearTarget` warnings, with a verdict count for each warning
+ * tier. `treeBytes` adds the combined size of the guides and `STRUCTURE.md` to the verdict as a trend figure.
  */
 export function formatCheck(findings, warnings = [], treeBytes = null) {
     const lines = [...findings, ...warnings].map(
         ({ path: file, line, rule, message }) => `${file}:${line} ${rule} ${message}`,
     );
-    const near = warnings.length > 0 ? `, ${warnings.length} near the budget` : "";
+    const nearCount = warnings.filter(({ rule }) => rule === "near").length;
+    const overSoftLimitCount = warnings.filter(({ rule }) => rule === "over-soft-limit").length;
+    const near = nearCount > 0 ? `, ${nearCount} near the budget` : "";
+    const overSoftLimit = overSoftLimitCount > 0 ? `, ${overSoftLimitCount} over soft limit` : "";
     const total = treeBytes === null ? "" : `, tree ${treeBytes} bytes`;
-    const verdict = findings.length > 0 ? `FAIL: ${findings.length} finding(s)${near}${total}` : `OK${near}${total}`;
-    return `${[...lines, `[check:docs] ${verdict}`].join("\n")}\n`;
+    const verdict = findings.length > 0 ? `FAIL: ${findings.length} finding(s)` : "OK";
+    return `${[...lines, `[check:docs] ${verdict}${near}${overSoftLimit}${total}`].join("\n")}\n`;
 }
 
 /** Fixed-width lines for `rows` of cells: the first column left-aligned, the others right-aligned. */

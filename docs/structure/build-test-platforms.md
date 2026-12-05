@@ -51,6 +51,9 @@
   for failing rules, `nearTarget` for non-failing warnings, and the [README](README.md#size-limits) for budgets. Run
   plain `pnpm check:docs` as the gate. `--report` exits 0 on findings and adds stale-identifier counts from
   `util/docsLedger.mjs`. It omits `verified` findings.
+- File size never fails: `nearTarget` warns `near` above the target and `over-soft-limit` above the soft limit. Every
+  other rule, from section and item size to links, paths, ownership, and verification, stays a failing finding in
+  `checkDocs`.
 - For code spans naming repository paths, see `pathChecker` and `pathProblem` in `util/docsBudget.mjs` for brace
   expansion, glob matching, and git-ignored runtime paths. Check identifiers and bare file names with targeted `rg`. The
   link check covers relative `.md` links and local heading anchors.
