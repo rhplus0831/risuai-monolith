@@ -137,7 +137,7 @@
     },
     { "match": "src/lib/Setting/Pages/PluginSettings.instances.test.ts", "guide": "plugin-chat-instances" },
     {
-      "match": "src/lib/Setting/Pages/PluginSettings.{permissions,radio,uninstall}.test.ts",
+      "match": "src/lib/Setting/Pages/PluginSettings.{permissions,radio,uninstall,devicePlugins}.test.ts",
       "guide": "plugin-sandbox"
     },
     { "match": "src/ts/process/tests/jobChatInstanceSource.ts", "guide": "plugin-chat-instances" },

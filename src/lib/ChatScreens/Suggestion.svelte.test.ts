@@ -30,6 +30,9 @@ vi.mock("src/ts/process/request/request", () => ({
     ),
 }));
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("src/ts/plugins/plugins.svelte", async () =>
+    (await import("src/ts/plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
 vi.mock("src/ts/model/modellist", async (importOriginal) => ({
     ...(await importOriginal<typeof import("src/ts/model/modellist")>()),
     getModelInfoForMode: vi.fn(() => ({ id: "gpt-test" })),
@@ -52,10 +55,13 @@ vi.mock("src/ts/process/modules", () => ({
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
 import { language } from "src/lang";
-import { alertConfirm } from "src/ts/alert";
+import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
 import { allowCssImportHost, resetCssImportTrustState } from "src/ts/parser/cssImportTrust.svelte";
 import { ParseMarkdown } from "src/ts/parser/parser.svelte";
+import { loadPluginForNow, setPluginOffHere } from "src/ts/plugins/devicePlugins";
+import { pluginFixture } from "src/ts/plugins/tests/pluginsMock";
 import { beginLocalSend } from "src/ts/process/localSends";
+import { requestChatData } from "src/ts/process/request/request";
 import { findChat, selectChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -249,6 +255,83 @@ afterEach(async () => {
     resetCssImportTrustState();
     vi.restoreAllMocks();
     document.body.replaceChildren();
+});
+
+describe("suggestions when this device withholds a plugin", () => {
+    const pluginName = "notes";
+    const displayName = "Reading Notes";
+    const refusal = () => language.devicePlugins.auxRequestRefused(displayName, 1);
+    const suggestionText = () => target.textContent?.trim();
+
+    async function withholdNotes() {
+        settings.plugins = [pluginFixture(pluginName, { displayName, neededForAuxRequests: true })];
+        await setPluginOffHere(pluginName, true);
+    }
+
+    function expectNoDialog() {
+        expect(alertConfirm).not.toHaveBeenCalled();
+        expect(alertError).not.toHaveBeenCalled();
+        expect(alertNormal).not.toHaveBeenCalled();
+        expect(target.querySelector('dialog, [role="dialog"], [role="alertdialog"]')).toBeNull();
+    }
+
+    beforeEach(() => vi.clearAllMocks());
+
+    afterEach(async () => {
+        await setPluginOffHere(pluginName, false);
+        localStorage.removeItem("risu-plugins-off-here");
+    });
+
+    it("shows one refusal line without a request or dialog and resumes after a temporary load", async () => {
+        await withholdNotes();
+        open();
+        expect(requestChatData).not.toHaveBeenCalled();
+        expect(suggestionText()).toBe(refusal());
+        expectNoDialog();
+
+        await loadPluginForNow(pluginName);
+        await tick();
+        expect(suggestionText()).toBe("");
+        expect(requestChatData).not.toHaveBeenCalled();
+
+        send(chatK)();
+        expect(requested()).toEqual(["k"]);
+        await answer(0, "- A new reply");
+        expect(suggestionText()).toBe("A new reply");
+    });
+
+    it("drops the refusal when changing chats and when the plugin is no longer needed", async () => {
+        await withholdNotes();
+        open();
+        expect(suggestionText()).toBe(refusal());
+
+        select(chatN);
+        expect(suggestionText()).toBe("");
+        select(chatK);
+        expect(suggestionText()).toBe("");
+
+        send(chatK)();
+        expect(suggestionText()).toBe(refusal());
+        expect(requestChatData).not.toHaveBeenCalled();
+
+        settings.plugins[0].neededForAuxRequests = false;
+        flushSync();
+        expect(suggestionText()).toBe("");
+        send(chatK)();
+        expect(requested()).toEqual(["k"]);
+        await answer(0);
+    });
+
+    it("makes an ordinary request with an empty device list and leaves its failure silent", async () => {
+        settings.plugins = [pluginFixture(pluginName, { displayName, neededForAuxRequests: true })];
+        vi.mocked(requestChatData).mockResolvedValueOnce({ type: "fail", result: "The provider was unavailable." });
+        open();
+        expect(requestChatData).toHaveBeenCalledOnce();
+        await tick();
+        expect(suggestionText()).toBe("");
+        expect(buttons()).toBe(1);
+        expectNoDialog();
+    });
 });
 
 describe("Suggestion's requests follow the local sends per chat", () => {

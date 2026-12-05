@@ -118,6 +118,10 @@ entrypoints.
   `loadSignature`) marks a plugin the tab's auxiliary LLM requests need. While one is withheld, `auxRequestRefusal`
   refuses [`requestChatData`](llm-requests.md#request-routing), the [OOC question](ooc-session.md#ooc-question) and Iris
   before they consume anything. A plugin's own `runLLMModel` is not refused.
+- `PluginSettings.svelte` gives each enabled API `3.0` row "Off on this device", "Load until reload" while it is
+  withheld, and the auxiliary switch, and shows a banner while a plugin is withheld; it follows `onWithheldChange` and
+  `onDeviceListChangedElsewhere`. `Suggestion.svelte` asks `auxRequestRefusal` before it reads or requests anything and
+  shows the message as one line until its next request, a chat change, or the refusal's end.
 
 ### Uninstall
 
@@ -127,9 +131,9 @@ entrypoints.
   when asked, the owned storage in one server request ([plugin uninstall](resource-sync.md#plugin-uninstall)). A thrown
   refusal reaches the page's `catch` and removes nothing.
 - A `false` return (no held `plugins` record), or a duplicated or U+0000 name, splices the row locally. Either way the
-  page then drops the name from `pluginFolders` once no row has it, as an ordinary save, calls
-  `notePluginArgumentsChanged`, revokes grants and runs `loadPlugins`. When checked, `deleteOwnedPluginStorage` runs
-  after that load.
+  page then drops the name from `pluginFolders` and from this device's list once no row has it, as an ordinary save,
+  calls `notePluginArgumentsChanged`, revokes grants and runs `loadPlugins` once (through `setPluginOffHere` when the
+  name was off here). When checked, `deleteOwnedPluginStorage` runs after that load.
 
 ### Hook entry points
 
@@ -375,7 +379,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   `pnpm --silent test:agent src/ts/plugins shared/plugins.test.ts src/ts/storage/tests/collectionStore.test.ts src/ts/network/generationJobsPluginWork.test.ts`.
   The storage store's tests are in [plugin storage](plugin-storage.md#tests).
 - Settings controls:
-  `pnpm --silent test:agent src/lib/Setting/Pages/PluginSettings.{permissions,radio,uninstall}.test.ts`.
+  `pnpm --silent test:agent src/lib/Setting/Pages/PluginSettings.{permissions,radio,uninstall,devicePlugins}.test.ts`.
+  `Suggestion.svelte.test.ts` covers the suggestion area's refusal line.
 - See [MCP tests](mcp.md#tests) for clients and tool dispatch.
 - `slow`: none.
 - `e2e/transformGolden.spec.ts`: edit hooks.

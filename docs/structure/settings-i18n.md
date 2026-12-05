@@ -145,6 +145,7 @@ Pages live in `src/lib/Setting/Pages/`.
   `setPrompt`, and `setMinimumLength` describe writes from the two sections. See
   [Prompt insertion](llm-requests.md#request-interception) and [Response checks](llm-requests.md#response-checks) for
   request order and behavior, including Half Streaming and continuations.
+- `PluginSettings`: its per-device controls and withheld banner are in [off here](plugin-sandbox.md#off-on-this-device).
 - Input hooks and Request Rules are handwritten pages. Their titles are searchable through `searchIndex.ts` and their
   rows have no individual `SettingItem` anchors.
 - `CreditsPage` (menu `CREDITS_SETTINGS_MENU`, route `credits`): project names and links in the component's `groups`,

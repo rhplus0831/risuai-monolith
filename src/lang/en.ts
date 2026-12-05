@@ -159,6 +159,28 @@ export const languageEnglish = {
             count === 1
                 ? `The plugin ${names} is turned off on this device and was not applied to this preview.`
                 : `The plugins ${names} are turned off on this device and were not applied to this preview.`,
+        offHere: "Off on this device",
+        offHereHelp: "Kept in this browser only. Other devices keep running the plugin.",
+        loadForNow: "Load until reload",
+        loadedForNow: "Loaded until this page reloads",
+        neededForAuxRequests: "Also needed for auxiliary requests",
+        neededForAuxRequestsHelp:
+            "On a device where this plugin is off, LLM requests outside a send (suggestions, Iris, OOC, Draft, LLM translation and the like) are refused.",
+        bannerOff: (names: string, count: number) =>
+            count === 1
+                ? `The plugin ${names} is turned off on this device.`
+                : `The plugins ${names} are turned off on this device.`,
+        bannerSends: "Sends from this device that do not go through a remote host are refused.",
+        bannerAux: (names: string, count: number) =>
+            count === 1
+                ? `Auxiliary LLM requests are refused too, because ${names} is needed for them.`
+                : `Auxiliary LLM requests are refused too, because ${names} are needed for them.`,
+        bannerDisplay: (count: number) =>
+            count === 1
+                ? "Previews and message display on this device run without it."
+                : "Previews and message display on this device run without them.",
+        switchFailed: (error: string) => `Could not change the plugin on this device: ${error}`,
+        loadFailed: (error: string) => `Could not load the plugin: ${error}`,
     },
     rerollCandidateUnavailable:
         "This reply candidate is unavailable or exceeds the storage limit. Reload the chat to see the current candidates.",

@@ -36,6 +36,7 @@
     import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
     import { ParseMarkdown } from "src/ts/parser/parser.svelte";
     import { defaultAutoSuggestPrompt } from "../../ts/storage/defaultPrompts.js";
+    import { auxRequestRefusal, onWithheldChange } from "src/ts/plugins/devicePlugins";
 
     const subModel = $derived(getModelInfoForMode("submodel").id);
     const currentCharacter = $derived(selectedCharacter());
@@ -61,6 +62,19 @@
     let sends: ReadonlyMap<string, ChatRef | null> = $state.raw(new Map());
     const chatKeyOf = (ref: ChatRef) => `${ref.chaId}\u0000${ref.chatId}`;
     const pendingChatKeys = new SvelteSet<string>();
+    /** The chat whose last suggestion request was refused for a withheld plugin, or null. */
+    let refusedChatRef: ChatRef | null = $state.raw(null);
+    /** Bumped when the withheld plugins change: `auxRequestRefusal` reads module state Svelte does not track. */
+    let withheldRevision = $state(0);
+    const stopWithheldWatch = onWithheldChange(() => {
+        withheldRevision += 1;
+    });
+    /** The refusal line: shown while the selected chat is the refused one and the refusal still holds. */
+    const refusalLine = $derived.by(() => {
+        void withheldRevision;
+        if (refusedChatRef === null || !isSelectedChat(refusedChatRef)) return null;
+        return auxRequestRefusal();
+    });
 
     const isSelectedChat = (ref: ChatRef) => {
         const selected = currentChatRef();
@@ -111,6 +125,12 @@
         }
         // The chat the suggestions are for, captured before the request.
         const requestChatRef = { chaId: currentChar.chaId, chatId: currentChat.id };
+        // Refused while a plugin these requests need is withheld here: show why instead of requesting.
+        refusedChatRef = null;
+        if (auxRequestRefusal() !== null) {
+            refusedChatRef = requestChatRef;
+            return;
+        }
         const owner = chatOwnerToken(requestCharId);
         const requestId = ++suggestionRequestId;
         const requestController = new AbortController();
@@ -316,6 +336,7 @@
         translationRun += 1;
         cancelSuggestionRequest();
         unsub();
+        stopWithheldWatch();
     });
 
     $effect.pre(() => {
@@ -337,8 +358,16 @@
     $effect.pre(() => {
         currentCharacter?.chaId;
         chatId = currentCharacter ? selectedChatId(currentCharacter.chaId) : null;
-        updateSuggestions();
         const ref = currentChatRef();
+        // The refusal line belongs to the chat it was recorded for: another selection drops it.
+        untrack(() => {
+            if (
+                refusedChatRef !== null &&
+                (refusedChatRef.chaId !== ref?.chaId || refusedChatRef.chatId !== ref?.chatId)
+            )
+                refusedChatRef = null;
+        });
+        updateSuggestions();
         // Wait for the selected chat to load before consuming its deferred request.
         if (ref && selectedChat() && pendingChatKeys.has(chatKeyOf(ref))) {
             pendingChatKeys.delete(chatKeyOf(ref));
@@ -407,37 +436,41 @@
                 <RefreshCcwIcon />
             </button>
         </div>
-        {#each suggestMessages ?? [] as suggest, i}
-            {@const text =
-                settings.memoryTranslateMedia.translator !== "" &&
-                toggleTranslate &&
-                suggestMessagesTranslated &&
-                suggestMessagesTranslated.length > 0
-                    ? (suggestMessagesTranslated[i] ?? suggest)
-                    : suggest}
-            <div class="flex mr-2 mb-2">
-                <button
-                    class="bg-textcolor2 hover:bg-darkbutton text-textcolor font-bold py-2 px-4 rounded-sm"
-                    onclick={() => {
-                        suggestMessages = [];
-                        messageInput(suggest);
-                        send();
-                    }}
-                >
-                    {#await renderSuggestion(text) then md}
-                        {@html md}
-                    {/await}
-                </button>
-                <button
-                    class="bg-textcolor2 hover:bg-darkbutton text-textcolor font-bold py-2 px-4 rounded-sm ml-1"
-                    onclick={() => {
-                        messageInput(suggest);
-                    }}
-                >
-                    <CopyIcon />
-                </button>
-            </div>
-        {/each}
+        {#if refusalLine !== null}
+            <div class="mr-2 mb-2 self-center text-sm text-textcolor2">{refusalLine}</div>
+        {:else}
+            {#each suggestMessages ?? [] as suggest, i}
+                {@const text =
+                    settings.memoryTranslateMedia.translator !== "" &&
+                    toggleTranslate &&
+                    suggestMessagesTranslated &&
+                    suggestMessagesTranslated.length > 0
+                        ? (suggestMessagesTranslated[i] ?? suggest)
+                        : suggest}
+                <div class="flex mr-2 mb-2">
+                    <button
+                        class="bg-textcolor2 hover:bg-darkbutton text-textcolor font-bold py-2 px-4 rounded-sm"
+                        onclick={() => {
+                            suggestMessages = [];
+                            messageInput(suggest);
+                            send();
+                        }}
+                    >
+                        {#await renderSuggestion(text) then md}
+                            {@html md}
+                        {/await}
+                    </button>
+                    <button
+                        class="bg-textcolor2 hover:bg-darkbutton text-textcolor font-bold py-2 px-4 rounded-sm ml-1"
+                        onclick={() => {
+                            messageInput(suggest);
+                        }}
+                    >
+                        <CopyIcon />
+                    </button>
+                </div>
+            {/each}
+        {/if}
     {/if}
 </div>
 

@@ -48,7 +48,18 @@
         pluginCompletionQuietMs,
         pluginAllowsLegacyUnsafeWrites,
         pluginInstanceLocalKeys,
+        pluginNeededForAuxRequests,
     } from "../../../../shared/plugins.ts";
+    import {
+        loadPluginForNow,
+        onDeviceListChangedElsewhere,
+        onWithheldChange,
+        pluginOffHere,
+        pluginWithheld,
+        setPluginOffHere,
+        withheldPluginNames,
+        withheldPlugins,
+    } from "src/ts/plugins/devicePlugins";
     import { SvelteMap, SvelteSet } from "svelte/reactivity";
     import { onDestroy, untrack } from "svelte";
     import { useEditorDraftScope } from "src/ts/gui/editorDrafts.svelte";
@@ -224,6 +235,70 @@
         for (const { slot } of keyDraftSlots.values()) slot.dispose();
     });
 
+    /**
+     * Bumped whenever this device's plugin list or the withheld plugins may have changed: the
+     * `devicePlugins.ts` helpers read module state Svelte does not track, so every template read goes
+     * through the helpers below, which read this first.
+     */
+    let deviceRevision = $state(0);
+    const bumpDeviceRevision = () => {
+        deviceRevision += 1;
+    };
+    const stopWithheldWatch = onWithheldChange(bumpDeviceRevision);
+    const stopListWatch = onDeviceListChangedElsewhere(bumpDeviceRevision);
+    onDestroy(() => {
+        stopWithheldWatch();
+        stopListWatch();
+    });
+    function offHere(name: string): boolean {
+        void deviceRevision;
+        return pluginOffHere(name);
+    }
+    function withheld(plugin: RisuPlugin): boolean {
+        void deviceRevision;
+        return pluginWithheld(plugin);
+    }
+    const withheldHere = $derived.by(() => {
+        void deviceRevision;
+        return withheldPlugins();
+    });
+    const withheldNames = $derived.by(() => {
+        void deviceRevision;
+        return withheldPluginNames();
+    });
+    const withheldAuxNames = $derived(
+        withheldHere.filter(pluginNeededForAuxRequests).map((plugin) => plugin.displayName || plugin.name),
+    );
+
+    async function switchOffHere(target: PluginRowTarget, off: boolean) {
+        if (!resolvePlugin(target)) return;
+        // The list write and the withheld check run before the first await, so the page follows at once;
+        // turning a plugin loaded for now back on changes the list but not the withheld plugins.
+        const switched = setPluginOffHere(target.name, off);
+        bumpDeviceRevision();
+        try {
+            await switched;
+        } catch (error) {
+            alertError(language.devicePlugins.switchFailed(String(error)));
+        }
+    }
+
+    /** Names whose load for now this page started and that has not settled yet. */
+    const loadingForNow = new SvelteSet<string>();
+    async function loadForNow(target: PluginRowTarget) {
+        const { name } = target;
+        if (loadingForNow.has(name) || !resolvePlugin(target)) return;
+        loadingForNow.add(name);
+        try {
+            await loadPluginForNow(name);
+        } catch (error) {
+            alertError(language.devicePlugins.loadFailed(String(error)));
+        } finally {
+            loadingForNow.delete(name);
+            bumpDeviceRevision();
+        }
+    }
+
     function parseInstanceLocalKeys(text: string): string[] {
         return pluginInstanceLocalKeys({ instanceLocalKeys: text.split(/\r?\n/) });
     }
@@ -308,6 +383,19 @@
     {#if safeBootOff("plugins")}
         <!-- Safe boot: `loadPlugins` loads nothing in this page load, so the controls below only save. -->
         <span class="text-textcolor2 text-xs mb-4">{language.safeBootPluginsOff}</span>
+    {/if}
+
+    {#if withheldNames.length > 0}
+        <p class="text-textcolor2 text-xs mb-4">
+            {[
+                language.devicePlugins.bannerOff(withheldNames.join(", "), withheldNames.length),
+                language.devicePlugins.bannerSends,
+                ...(withheldAuxNames.length > 0
+                    ? [language.devicePlugins.bannerAux(withheldAuxNames.join(", "), withheldAuxNames.length)]
+                    : []),
+                language.devicePlugins.bannerDisplay(withheldNames.length),
+            ].join(" ")}
+        </p>
     {/if}
 
     {#snippet pluginList(items: readonly PluginCatalogRow[])}
@@ -521,8 +609,11 @@
                                 if (currentIndex === -1) return;
                                 currentPlugins.splice(currentIndex, 1);
                             }
+                            // The device list keeps a name only while a row has it.
+                            let dropFromDeviceList = false;
                             if (!settings.plugins?.some((entry) => entry.name === name)) {
                                 dropItemFromFolders("pluginFolders", name);
+                                dropFromDeviceList = pluginOffHere(name);
                             }
                             if (activeMainProfile.currentPluginProvider === name) {
                                 activeMainProfile.currentPluginProvider = "";
@@ -533,7 +624,8 @@
                             await Promise.all([
                                 revocation,
                                 (async () => {
-                                    await loadPlugins();
+                                    // Dropping the name from the device list reloads the plugins itself.
+                                    await (dropFromDeviceList ? setPluginOffHere(name, false) : loadPlugins());
                                     // Removal from settings.plugins already blocks owned writes from onUnload.
                                     // Delete after loadPlugins(): legacy and custom (setDatabase) writes from onUnload can still land.
                                     if (removal.checked) deleteOwnedPluginStorage(name);
@@ -551,6 +643,40 @@
             </div>
             {#if plugin.version === "3.0"}
                 <div class="mt-2 flex flex-col gap-2 text-textcolor">
+                    {#if plugin.enabled}
+                        <CheckInput
+                            name={language.devicePlugins.offHere}
+                            bind:check={
+                                () => offHere(plugin.name),
+                                (value) => {
+                                    void switchOffHere(target, value);
+                                }
+                            }
+                        />
+                        <p class="text-xs text-textcolor2">{language.devicePlugins.offHereHelp}</p>
+                        {#if offHere(plugin.name)}
+                            {#if withheld(plugin)}
+                                <button
+                                    type="button"
+                                    class="self-start rounded-md border border-darkborderc px-2 py-1 text-sm hover:bg-darkbutton disabled:opacity-50"
+                                    disabled={loadingForNow.has(plugin.name)}
+                                    onclick={() => void loadForNow(target)}
+                                >
+                                    {language.devicePlugins.loadForNow}
+                                </button>
+                            {:else}
+                                <p class="text-xs text-textcolor2">{language.devicePlugins.loadedForNow}</p>
+                            {/if}
+                        {/if}
+                        <CheckInput
+                            name={language.devicePlugins.neededForAuxRequests}
+                            bind:check={
+                                () => pluginNeededForAuxRequests(resolvePlugin(target)),
+                                (value) => updatePluginRow(target, (current) => (current.neededForAuxRequests = value))
+                            }
+                        />
+                        <p class="text-xs text-textcolor2">{language.devicePlugins.neededForAuxRequestsHelp}</p>
+                    {/if}
                     <CheckInput
                         name={language.pluginAllowLegacyUnsafeWrites}
                         disabled={confirmingUnsafeWrites.has(target.row)}
