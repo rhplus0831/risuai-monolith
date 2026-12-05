@@ -11,7 +11,7 @@ their last commit and path, and the [backlog](../README.md) holds what they left
   40 KB guide file limit, `pnpm docs:find` and multi-guide/`--all` `pnpm docs:read` with `guideReads` tracking,
   relaxed `Read` rules with an `Answer Protocol`, and cross-cutting hook/detached facts and `Coupling` links (4 slices,
   D1–D12); audited 2026-12-05 ([report](../reports/audits/plan-runner/docs-workflow-soft-limits-2026-12-05.md)), no
-  P1 open; two P2s on Slice 4's table stay open for its brief.
+  P1 open; two P2s on Slice 4's table stay open for its brief; landed: 1.
 
 When a plan is completed or retired, remove its file and active link and record it
 in the archive, following the archive's procedure for the plan's open items. Use `None`
