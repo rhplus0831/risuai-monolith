@@ -211,12 +211,14 @@ to the host the sends that stay local today; a notification to a running plugin 
 
 ## Order
 
-1, then 2, 3 and 4 one at a time in any order, then 5. Slices 2 to 4 read the helpers of slice 1; slice 5 offers the
-switches of 1 and 4. Until slice 5 lands nothing can fill the list, so every earlier slice ships with no visible
-change. Slices 2 to 4 are not parallel: 2 and 4 both add helpers to `src/ts/plugins/devicePlugins.ts` and strings to
-`src/lang/en.ts` and `src/lang/ko.ts`. Slice 3's product files are its own (`jobChannel.ts` is edited by 3 only),
-and `PluginSettings.svelte` by 5 only. Shared guides: `plugin-sandbox.md` (1, 2, 4, 5), `chat-pipeline.md` (1, 2),
-`network-jobs.md` (2, 3); a new file's ownership entry edits `docs/structure/ownership.json`.
+1, then 2, 3 and 4 in any order, then 5. Slices 2 to 4 read the helpers of slice 1; slice 5 offers the switches of 1
+and 4. Until slice 5 lands nothing can fill the list, so every earlier slice ships with no visible change. Slice 2 runs
+alone: 2 and 4 both add helpers to `src/ts/plugins/devicePlugins.ts` and strings to `src/lang/en.ts` and
+`src/lang/ko.ts`, and 2 and 3 both edit `network-jobs.md`. Slices 3 and 4 may run side by side: their files and guides
+are disjoint, and 3 edits neither `devicePlugins.ts` nor the language files. Slice 3's product files are its own
+(`jobChannel.ts` is edited by 3 only), and `PluginSettings.svelte` by 5 only. Shared guides: `plugin-sandbox.md` (1, 2,
+4, 5), `chat-pipeline.md` (1, 2), `network-jobs.md` (2, 3); a new file's ownership entry edits
+`docs/structure/ownership.json`.
 
 ## Slice 1. The device list and the load (`plugin-sandbox.md`, `chat-pipeline.md`)
 
