@@ -6,10 +6,18 @@ import type { GenerationCommand } from "../shared/jobs.ts";
 import { LLMFlags, LLMFormat, LLMTokenizer } from "../shared/llm.ts";
 import type { HypaV3Preset } from "../shared/memory.ts";
 import { normalizeModelPreset, normalizeModelProfile } from "../shared/presets.ts";
-import type { MemoryEvent, MemoryPage, MemoryThread, StructuredMemoryRunsRound } from "../shared/structuredMemory.ts";
+import type {
+    MemoryEvent,
+    MemoryPage,
+    MemoryThread,
+    StructuredMemoryChaptersAnswer,
+    StructuredMemoryContentsAnswer,
+    StructuredMemoryRunDetail,
+    StructuredMemoryRunsRound,
+} from "../shared/structuredMemory.ts";
 import { memorySourceHashFields, memorySourceHashOf } from "../shared/structuredMemory.ts";
 import { openCharacterChat } from "../util/playwright/stack.mjs";
-import { expect, settle, test, type Page } from "./fixtures";
+import { expect, settle, test, type Locator, type Page } from "./fixtures";
 import { serverRecord, session, type BatchBody, type Session } from "./multiClient";
 
 test.use({ locale: "en-US" });
@@ -22,6 +30,8 @@ const rawAnswer = "<strong data-raw-model-markup>Unparsed response</strong> " + 
 const heading = "Gate schedule";
 const updatedBody = "The harbor gate closes at dusk.";
 const eventTitle = "The dusk crossing";
+const chapter = { title: "The first crossings", synopsis: "The crew surveyed the harbor." };
+const reviewReason = "The ferry has already sailed.";
 
 function location(title: string): MemoryPage {
     return {
@@ -39,17 +49,25 @@ function location(title: string): MemoryPage {
 
 const harbor = location("North Harbor");
 const quay = location("South Quay");
-const trash = { ...location("Old Landing"), trashedAt: Date.UTC(2026, 0, 1) };
+const landing = location("Old Landing");
+const mira = { ...location("Mira"), type: "character" } satisfies MemoryPage;
+const ren = { ...location("Ren"), type: "character" } satisfies MemoryPage;
 const ended = {
     id: randomUUID(),
     title: "Recover the harbor key",
-    state: "done",
+    state: "open",
     who: [harbor.id],
 } satisfies MemoryThread;
 const otherEnded = { id: randomUUID(), title: "Find the lantern", state: "cancelled", who: [] } satisfies MemoryThread;
 const openThread = { id: randomUUID(), title: "Find the ferry", state: "open", who: [] } satisfies MemoryThread;
 
+const earlierMessages: Message[] = Array.from({ length: 24 }, (_, i) => ({
+    chatId: `earlier-${i}`,
+    role: i % 2 ? "char" : "user",
+    data: `The harbor survey continued at marker ${i + 1}.`,
+}));
 const messages: Message[] = [
+    ...earlierMessages,
     { chatId: "u0", role: "user", data: "Let's inspect the quay." },
     { chatId: "a0", role: "char", data: "We reach the quay." },
     { chatId: "u1", role: "user", data: "When does the harbor gate close?" },
@@ -61,35 +79,46 @@ const messages: Message[] = [
 const analysis = {
     title: eventTitle,
     summary: updatedBody,
-    participants: [harbor.id, trash.id],
+    participants: [mira.id, harbor.id, landing.id],
     storyTime: { text: "" },
     keyLines: [],
-    stateChanges: [],
-    knowledge: [],
-    relationshipShifts: [],
-    openThreads: { add: [], close: [ended.id], transitions: [] },
+    stateChanges: [
+        { pageId: harbor.id, section: "currentState", before: "Open", after: "Closed at dusk", quote: updatedBody },
+    ],
+    knowledge: [{ pageId: harbor.id, fact: updatedBody, quote: updatedBody, stance: "knows", knowers: [mira.id] }],
+    relationshipShifts: [{ from: mira.id, to: ren.id, direction: "trust grew", note: "Mira shared the schedule." }],
+    openThreads: { add: [], close: [ended.id, otherEnded.id], transitions: [] },
 };
 
+function recordedTurn(title: string, start: number): Omit<MemoryEvent, "createdRevision"> {
+    return {
+        id: randomUUID(),
+        title,
+        summary: messages[start + 1].data,
+        participants: [quay.id],
+        storyTime: { text: "" },
+        keyLines: [],
+        stateChanges: [],
+        knowledge: [],
+        relationshipShifts: [],
+        openThreads: { add: [], close: [], transitions: [] },
+        writerRun: randomUUID(),
+        status: "active",
+        sources: messages.slice(start, start + 2).map((message, offset) => ({
+            messageId: message.chatId!,
+            index: start + offset,
+            hash: memorySourceHashOf(createHash("sha256").update(memorySourceHashFields(message, 3)).digest("hex"), 3),
+        })),
+    };
+}
+
+const earlierEvents = Array.from({ length: earlierMessages.length / 2 }, (_, i) =>
+    recordedTurn(`Survey leg ${i + 1}`, i * 2),
+);
 const pending = {
-    ...analysis,
-    id: randomUUID(),
-    title: "Arrival at the quay",
-    summary: "We reach the quay.",
-    participants: [quay.id],
-    openThreads: { add: [], close: [], transitions: [] },
-    writerRun: randomUUID(),
-    status: "active",
-    sources: messages.slice(0, 2).map((message, index) => ({
-        messageId: message.chatId!,
-        index,
-        hash: memorySourceHashOf(createHash("sha256").update(memorySourceHashFields(message, 3)).digest("hex"), 3),
-    })),
+    ...recordedTurn("Arrival at the quay", earlierMessages.length),
     pendingPatch: { targets: [{ pageId: quay.id, reason: "The party reached the quay." }] },
 } satisfies Omit<MemoryEvent, "createdRevision">;
-
-const patch = (pageId: string, section: string, body: string) => ({
-    patches: [{ pageId, heading: section, op: "upsert", body }],
-});
 
 async function batch(s: Session, body: BatchBody) {
     const result = await s.api("/api/resources/batch", { method: "POST", body: JSON.stringify(body) });
@@ -123,8 +152,13 @@ async function seed(s: Session, providerUrl: string, originals: Map<string, unkn
     const preset = normalizeModelPreset({ name: modelName, mainSlot: slot, subSlot: slot });
     const memoryPreset = createHypaV3Preset(modelName, {
         summarizationRequestsPerMinute: 600,
-        // The Log must show analysis and applied page changes on the same recording.
-        structured: { laneSplit: "manual", laneTargets: { pages: 0, events: 0 }, patchBatchEvents: 1 },
+        structured: {
+            laneSplit: "manual",
+            laneTargets: { pages: 0, events: 0 },
+            patchBatchEvents: 3,
+            patchFlushImportant: false,
+            eventsPerGroup: 4,
+        },
     });
     const settings = [
         ["ui", ui, { ...ui.data, didFirstSetup: true, language: "en", useLegacyGUI: true }],
@@ -175,9 +209,9 @@ async function seed(s: Session, providerUrl: string, originals: Map<string, unkn
     const restored = await s.api<{ restored: boolean }>(`${memoryPath}/restore`, {
         method: "POST",
         body: JSON.stringify({
-            pages: [harbor, quay, trash],
+            pages: [harbor, quay, landing, mira, ren],
             threads: [ended, otherEnded, openThread],
-            events: [pending],
+            events: [...earlierEvents, pending],
         }),
     });
     expect(restored.status, JSON.stringify(restored.body)).toBe(200);
@@ -185,7 +219,7 @@ async function seed(s: Session, providerUrl: string, originals: Map<string, unkn
     return model.id;
 }
 
-type LogCommand = Extract<GenerationCommand, { type: "memoryFlush" | "memoryRecord" | "memoryThreadReview" }>;
+type LogCommand = Extract<GenerationCommand, { type: "memoryRecord" }>;
 
 async function runMemory(page: Page, command: LogCommand) {
     return page.evaluate(
@@ -217,12 +251,15 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
     baseURL,
 }) => {
     const answers = [
-        JSON.stringify(patch(quay.id, "Arrival", "We reach the quay.")),
         JSON.stringify({ ...analysis, pageCandidates: [{ targetId: harbor.id, reason: "Gate hours", confidence: 1 }] }),
-        JSON.stringify(patch(harbor.id, heading, updatedBody)),
         JSON.stringify({
-            reviews: [{ threadId: openThread.id, verdict: "keep", reason: "The ferry is still missing." }],
+            patches: [
+                { pageId: quay.id, heading: "Arrival", op: "upsert", body: "We reach the quay." },
+                { pageId: harbor.id, heading, op: "upsert", body: updatedBody },
+            ],
         }),
+        JSON.stringify(chapter),
+        JSON.stringify({ reviews: [{ threadId: openThread.id, verdict: "done", reason: reviewReason }] }),
         rawAnswer,
     ];
     const requests: string[] = [];
@@ -238,9 +275,11 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
     const originals = new Map<string, unknown>();
     const s = await session(context, baseURL!);
     const { page } = s;
+    page.setDefaultTimeout(20_000);
     await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
     try {
         await s.open();
+        await settle(page);
         // Unload the app before seeding and keep the session's init scripts on localhost.
         await page.goto("/manifest.json");
         const url = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
@@ -249,58 +288,126 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
         await openCharacterChat(page, ref.chaId);
         await expect(page.locator('.risu-chat[data-chat-id="a2"]')).toBeVisible();
 
-        const logData = await test.step("Record runs through the local mock provider", async () => {
-            const commands: [LogCommand, "recorded" | "failed"][] = [
-                [{ type: "memoryFlush" }, "recorded"],
-                [{ type: "memoryRecord", messageId: "a1" }, "recorded"],
-                [{ type: "memoryThreadReview", threadIds: [openThread.id] }, "recorded"],
-                [{ type: "memoryRecord", messageId: "a2" }, "failed"],
-            ];
-            const readRuns = async () => {
-                const answer = await s.api<StructuredMemoryRunsRound>(`${memoryPath}/runs`);
-                expect(answer.status, JSON.stringify(answer.body)).toBe(200);
-                return answer.body.runs;
-            };
-            for (const [index, [command, result]] of commands.entries()) {
-                const reply = await runMemory(page, command);
-                expect(reply.terminal, JSON.stringify(reply)).toMatchObject({ type: "done" });
-                // Manual recording can queue work after the command returns.
-                await expect
-                    .poll(
-                        async () => {
-                            const runs = await readRuns();
-                            return [runs.length, runs[0]?.result];
-                        },
-                        { message: `${command.type} should save a ${result} run`, timeout: 15_000 },
-                    )
-                    .toEqual([index + 1, result]);
-            }
-            expect(requests).toEqual(Array(5).fill("harbor-mock"));
-            const runs = await readRuns();
-            const recorded = runs.find((run) => (run.kind ?? "record") === "record" && run.result === "recorded");
-            expect(recorded).toMatchObject({
-                model: modelId,
-                modelName,
-                labels: { [harbor.id]: harbor.title, [ended.id]: ended.title, [trash.id]: trash.title },
-                receipt: { pages: expect.arrayContaining([expect.objectContaining({ pageId: harbor.id })]) },
-            });
-            if (!recorded?.usage) throw new Error("The recording has no stage usage");
-
-            // Remove the model from the catalogue to exercise the name saved on the run.
-            await page.evaluate(async (id) => {
-                const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
-                settings.customModels = settings.customModels.filter((model) => model.id !== id);
-            }, modelId);
-            await settle(page);
-            return { runs, usage: recorded.usage };
-        });
-
         const chatMenu = page.locator("textarea.text-input-area ~ button:has(svg.lucide-menu)");
+        const readRuns = async () => {
+            const answer = await s.api<StructuredMemoryRunsRound>(`${memoryPath}/runs`);
+            expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+            return answer.body.runs;
+        };
+        async function waitForRun(count: number, kind: string, result = "recorded") {
+            await expect
+                .poll(
+                    async () => {
+                        const runs = await readRuns();
+                        return [runs.length, runs[0]?.kind ?? "record", runs[0]?.result];
+                    },
+                    { timeout: 15_000 },
+                )
+                .toEqual([count, kind, result]);
+        }
+        const recordNow = async (messageId: string) => {
+            const reply = await runMemory(page, { type: "memoryRecord", messageId });
+            expect(reply.terminal, JSON.stringify(reply)).toMatchObject({ type: "done" });
+        };
+        const contents = async () => {
+            const response = await s.api<StructuredMemoryContentsAnswer>(memoryPath);
+            expect(response.status).toBe(200);
+            return response.body;
+        };
+        await recordNow("a1");
+        await waitForRun(1, "record");
+        const [recorded] = await readRuns();
+        expect(recorded).toMatchObject({
+            model: modelId,
+            modelName,
+            receipt: { patchDeferred: true },
+            labels: { [harbor.id]: harbor.title, [ended.id]: ended.title, [landing.id]: landing.title },
+            usage: {
+                stages: expect.arrayContaining([expect.objectContaining({ stage: "patch", status: "deferred" })]),
+            },
+        });
+        expect((await contents()).pendingPatchStatus).toEqual({ actionable: 2, held: 0 });
+
         await expect(chatMenu).toBeVisible();
         await chatMenu.click();
         await page.getByText("Structured Memory", { exact: true }).click();
         const panel = page.getByRole("dialog", { name: "Structured Memory" });
         const logTab = panel.getByRole("button", { name: "Log", exact: true });
+        const timelineTab = panel.getByRole("button", { name: "Timeline", exact: true });
+
+        await test.step("Flush deferred page updates, make a chapter, and accept a thread proposal", async () => {
+            const pendingLine = panel.locator('[data-memory-pending-patches="2"]');
+            await pendingLine.getByRole("button", { name: "Apply now", exact: true }).click();
+            await waitForRun(2, "flush");
+            await expect(pendingLine).toHaveCount(0);
+            expect((await contents()).pendingPatchStatus).toEqual({ actionable: 0, held: 0 });
+
+            await timelineTab.click();
+            await panel.locator("[data-memory-chapters-make]").click();
+            await waitForRun(3, "chapter");
+            const chapterRow = panel.locator("[data-memory-chapter]");
+            await expect(chapterRow.locator("[data-memory-chapter-title]")).toHaveText(chapter.title);
+            await expect(chapterRow.locator("[data-memory-chapter-stale]")).toHaveCount(0);
+
+            const {
+                body: {
+                    chapters: [made],
+                },
+                status,
+            } = await s.api<StructuredMemoryChaptersAnswer>(`${memoryPath}/chapters`);
+            expect(status).toBe(200);
+            expect(made.events.map(({ id }) => id)).toEqual(earlierEvents.slice(0, 4).map(({ id }) => id));
+            const edited = await s.api(`${memoryPath}/edits`, {
+                method: "POST",
+                body: JSON.stringify({
+                    revision: (await contents()).revision,
+                    edit: {
+                        kind: "eventText",
+                        eventId: made.events[0].id,
+                        title: "Revised survey leg",
+                        summary: "The map was corrected.",
+                    },
+                }),
+            });
+            expect(edited.status, JSON.stringify(edited.body)).toBe(200);
+            await panel.locator("[data-memory-panel-refresh]").click();
+            await expect(chapterRow.locator("[data-memory-chapter-stale]")).toHaveText("Out of date");
+
+            await panel.getByRole("button", { name: /^Threads/ }).click();
+            await panel.locator("[data-memory-thread-review]").click();
+            const proposal = panel.locator("[data-memory-thread-proposal]");
+            await expect(proposal).toContainText(reviewReason);
+            const edit = page.waitForResponse((response) => response.url().endsWith(`${memoryPath}/edits`));
+            await proposal.locator('[data-memory-thread-proposal-action="accept"]').click();
+            expect((await edit).status()).toBe(200);
+            await expect(proposal).toHaveCount(0);
+            expect((await contents()).threads).toContainEqual(
+                expect.objectContaining({ id: openThread.id, state: "done" }),
+            );
+            await waitForRun(4, "threadReview");
+        });
+
+        await panel.locator("[data-memory-panel-close]").click();
+        await recordNow("a2");
+        await waitForRun(5, "record", "failed");
+        expect(requests).toEqual(Array(5).fill("harbor-mock"));
+        const runs = await readRuns();
+        for (const [kind, subject] of [
+            ["flush", { events: 2, pages: 2 }],
+            ["chapter", { title: chapter.title, events: 4 }],
+            ["threadReview", { threads: 1, verdicts: { done: 1, cancelled: 0, keep: 0 } }],
+        ] as const) {
+            expect(runs.find((run) => run.kind === kind)).toMatchObject({ kind, result: "recorded", subject });
+        }
+
+        // Exercise the model name saved on the run after the model leaves the catalogue.
+        await page.evaluate(async (id) => {
+            const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
+            settings.customModels = settings.customModels.filter((model) => model.id !== id);
+        }, modelId);
+        await settle(page);
+        await chatMenu.click();
+        await page.getByText("Structured Memory", { exact: true }).click();
         await logTab.click();
 
         const log = panel.locator("[data-memory-log]");
@@ -308,11 +415,11 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
         const cards = log.locator("[data-memory-run]");
         const record = log.locator('[data-memory-run-kind="record"][data-memory-run="recorded"]');
         const failure = log.locator('[data-memory-run="failed"]');
-        const disclosure = (card: typeof record) => card.getByRole("button", { expanded: false });
+        const disclosure = (card: Locator) => card.getByRole("button", { expanded: false });
 
         await test.step("Show whole-chat usage and filter the run cards", async () => {
-            const input = logData.runs.reduce((sum, run) => sum + run.inputTokens, 0);
-            const output = logData.runs.reduce((sum, run) => sum + run.outputTokens, 0);
+            const input = runs.reduce((sum, run) => sum + run.inputTokens, 0);
+            const output = runs.reduce((sum, run) => sum + run.outputTokens, 0);
             const total = input + output;
             const inputShare = Math.round((input / total) * 100);
             await expect(summary.getByRole("heading", { name: /Token usage.*Whole chat/ })).toBeVisible();
@@ -332,10 +439,13 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
             ).toEqual([expect.closeTo((input / total) * 100, 2), expect.closeTo((output / total) * 100, 2)]);
             const chips = log.getByRole("group", { name: "Filter loaded runs" });
             for (const [name, expected] of [
-                ["All", ["record/failed", "threadReview/recorded", "record/recorded", "flush/recorded"]],
+                [
+                    "All",
+                    ["record/failed", "threadReview/recorded", "chapter/recorded", "flush/recorded", "record/recorded"],
+                ],
                 ["Recording", ["record/failed", "record/recorded"]],
                 ["Apply changes", ["flush/recorded"]],
-                ["Chapters and reviews", ["threadReview/recorded"]],
+                ["Chapters and reviews", ["threadReview/recorded", "chapter/recorded"]],
                 ["Failures and warnings", ["record/failed", "record/recorded"]],
             ] as const) {
                 const chip = chips.getByRole("button", { name, exact: true });
@@ -351,19 +461,35 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
                     ),
                 ).toEqual(expected);
             }
+            await chips.getByRole("button", { name: "All", exact: true }).click();
         });
 
-        await test.step("Show run details and keep the model response as plain text", async () => {
-            await expect(disclosure(record)).toContainText(modelName);
-            await disclosure(record).click();
-            for (const [stage, slot, name] of [
-                ["analysis", "messages", "Target messages"],
-                ["patch", "cast", "Target pages"],
+        await test.step("Show each command's outcome, stage token counts, and input slots", async () => {
+            for (const [kind, stage, slot, slotName, label, outcome] of [
+                ["record", "analysis", "messages", "Target messages", "Recording", "Page updates deferred"],
+                ["flush", "patch", "cast", "Target pages", "Apply changes", "2 pages updated"],
+                ["chapter", "chapter", "events", "Event list", "Chapter", "4 events in chapter"],
+                [
+                    "threadReview",
+                    "threadReview",
+                    "threads",
+                    "Open threads",
+                    "Thread review",
+                    "Done 1 · Cancel 0 · Keep 0",
+                ],
             ] as const) {
-                const section = record.locator(`[data-memory-token-stage="${stage}"]`);
-                const usage = logData.usage.stages.find((entry) => entry.stage === stage);
-                if (!usage) throw new Error(`The run has no ${stage} usage`);
+                const card = log.locator(`[data-memory-run-kind="${kind}"][data-memory-run="recorded"]`);
+                const header = disclosure(card);
+                await expect(header).toContainText(`${label} · Recorded`);
+                await expect(header).toContainText(modelName);
+                await header.click();
+                await expect(card).toContainText(outcome);
+                const section = card.locator(`[data-memory-token-stage="${stage}"]`);
+                const run = runs.find((run) => (run.kind ?? "record") === kind && run.result === "recorded");
+                const usage = run?.usage?.stages.find((entry) => entry.stage === stage);
+                if (!usage) throw new Error(`The ${kind} run has no ${stage} usage`);
                 await expect(section.getByText("1 model call")).toBeVisible();
+                await expect(section.locator('[data-memory-stage-status="ok"]')).toHaveText("Complete");
                 await expect(
                     section.getByText(`Tokens: ${usage.inputTokens} in, ${usage.outputTokens} out`),
                 ).toBeVisible();
@@ -371,18 +497,33 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
                 const count = usage.inputBreakdown?.[slot] ?? 0;
                 expect(count).toBeGreaterThan(0);
                 await expect(section.locator(`[data-memory-slot="${slot}"]`)).toHaveText(
-                    `${name} · ${count.toLocaleString("en-US")} tokens`,
+                    `${slotName} · ${count.toLocaleString("en-US")} tokens`,
                 );
             }
-            const changes = record.locator("section", {
+            await expect(record.locator('[data-memory-token-stage="patch"] [data-memory-stage-status]')).toHaveText(
+                "Deferred",
+            );
+            const changes = log.locator('[data-memory-run-kind="flush"] section', {
                 has: page.getByRole("heading", { name: "Applied changes", exact: true }),
             });
             await expect(changes.getByRole("button", { name: harbor.title, exact: true })).toBeVisible();
             await expect(changes.getByRole("button", { name: heading, exact: true })).toBeVisible();
-            await expect(
-                record.locator("p").filter({ hasText: "Participants:" }).getByText(trash.title, { exact: true }),
-            ).toBeVisible();
-            await expect(record.getByRole("button", { name: trash.title, exact: true })).toHaveCount(0);
+        });
+
+        await test.step("Resolve names in event facts and keep the failed answer as plain text", async () => {
+            for (const [heading, line, names] of [
+                [null, "Participants:", [mira.title, harbor.title, landing.title]],
+                ["State changes", "Closed at dusk", [harbor.title]],
+                ["Knowledge", "Known by:", [mira.title]],
+                ["Relationship shifts", "trust grew", [mira.title, ren.title]],
+                ["Threads", "Closed:", [ended.title]],
+                ["Page candidates", "Update existing page", [harbor.title]],
+            ] as const) {
+                if (heading) await expect(record.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+                const facts = record.locator("p").filter({ hasText: line });
+                for (const name of names) await expect(facts.getByRole("button", { name, exact: true })).toBeVisible();
+            }
+            await expect(record.locator("p").filter({ hasText: /\(knows\)/ })).toContainText(updatedBody);
             await expect(log).not.toContainText(rawIdentifier);
 
             await disclosure(failure).click();
@@ -400,6 +541,34 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
             await expect
                 .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
                 .toBeLessThanOrEqual(0);
+            async function expectWrappingRow(row: Locator, wrapsToSecondLine = false) {
+                await expect(row).toBeVisible();
+                const layout = await row.evaluate((element) => {
+                    const blocks = [element, ...Array.from(element.children)];
+                    const bounds = blocks.map((block) => block.getBoundingClientRect());
+                    return {
+                        wrap: getComputedStyle(element).flexWrap,
+                        children: element.children.length,
+                        inside: bounds.every(({ left, right }) => left >= 0 && right <= window.innerWidth),
+                        fits: blocks.every((block) => block.scrollWidth <= block.clientWidth),
+                        rows: new Set(bounds.slice(1).map(({ y }) => Math.round(y))).size,
+                    };
+                });
+                expect(layout).toMatchObject({ wrap: "wrap", inside: true, fits: true });
+                expect(layout.children).toBeGreaterThan(1);
+                if (wrapsToSecondLine) expect(layout.rows).toBeGreaterThan(1);
+            }
+            const ratio = summary.locator("[data-memory-token-ratio]");
+            await expectWrappingRow(ratio.locator(".."));
+            const box = (await ratio.boundingBox())!;
+            expect(box.x).toBeGreaterThanOrEqual(0);
+            expect(box.x + box.width).toBeLessThanOrEqual(375);
+            await expectWrappingRow(log.getByRole("group", { name: "Filter loaded runs" }), true);
+            await expectWrappingRow(record.getByText("Page update · Deferred", { exact: true }).locator(".."));
+            await expectWrappingRow(
+                record.locator('[data-memory-token-stage="analysis"] [data-memory-slot="messages"]').locator(".."),
+                true,
+            );
             await page.setViewportSize(desktop);
         });
 
@@ -414,7 +583,7 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
             await disclosure(record).click();
             await record
                 .locator("p")
-                .filter({ hasText: "Referenced an ended thread" })
+                .filter({ hasText: "Closed:" })
                 .getByRole("button", { name: ended.title, exact: true })
                 .click();
             await expect(panel).toHaveAttribute("data-memory-panel", "threads");
@@ -431,7 +600,79 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
                 "false",
             );
             await expect(panel.locator(`[data-memory-thread-state="${ended.id}"]`)).toHaveValue("done");
-            await expect(panel.getByRole("button", { name: new RegExp(openThread.title) })).toHaveCount(0);
+            await expect(panel.getByRole("button", { name: new RegExp(openThread.title) })).toHaveAttribute(
+                "aria-expanded",
+                "false",
+            );
+        });
+
+        await test.step("Retain a trashed or purged page's name, and localize the fallback for an older run", async () => {
+            const participants = record.locator("p").filter({ hasText: "Participants:" });
+            await logTab.click();
+            await disclosure(record).click();
+            await participants.getByRole("button", { name: landing.title, exact: true }).click();
+            await panel.getByRole("button", { name: "Manage", exact: true }).click();
+            await panel.locator("[data-memory-trash]").click();
+            const trashed = panel.locator(`[data-memory-trash-page="${landing.id}"]`);
+            await expect(trashed).toBeVisible();
+
+            await logTab.click();
+            await disclosure(record).click();
+            await expect(participants.getByText(landing.title, { exact: true })).toBeVisible();
+            await expect(participants.getByRole("button", { name: landing.title, exact: true })).toHaveCount(0);
+
+            await panel.getByRole("button", { name: "Pages", exact: true }).click();
+            await trashed.click();
+            await panel.locator("[data-memory-purge]").click();
+            await page.getByRole("button", { name: "YES", exact: true }).click();
+            await expect(trashed).toHaveCount(0);
+            const saved = await contents();
+            expect([...saved.pages, ...saved.trash]).not.toContainEqual(expect.objectContaining({ id: landing.id }));
+
+            await logTab.click();
+            await disclosure(record).click();
+            await expect(participants.getByText(landing.title, { exact: true })).toBeVisible();
+            await expect(participants.getByRole("button", { name: landing.title, exact: true })).toHaveCount(0);
+
+            await page.evaluate(async () => {
+                const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
+                settings.ui.language = "ko";
+            });
+            await settle(page);
+            await page.reload();
+            await chatMenu.click();
+            await page
+                .locator("span")
+                .and(page.getByText("구조화 메모리", { exact: true }))
+                .click();
+            const localized = page.getByRole("dialog", { name: "구조화 메모리" });
+            const localizedLog = localized.getByRole("button", { name: "로그", exact: true });
+
+            // The restore route accepts pages, events and threads; omit this one saved label in the
+            // real detail response to reproduce the shape returned for a legacy run.
+            const detail = `**${memoryPath}/runs/${recorded.id}?*`;
+            await page.route(detail, async (route) => {
+                const response = await route.fetch();
+                const legacy: StructuredMemoryRunDetail = await response.json();
+                delete legacy.run.labels?.[landing.id];
+                await route.fulfill({ response, json: legacy });
+            });
+            try {
+                await localizedLog.click();
+                const localizedRecord = localized.locator(
+                    '[data-memory-run-kind="record"][data-memory-run="recorded"]',
+                );
+                await disclosure(localizedRecord).click();
+                for (const name of ["상태 변화", "획득한 정보", "관계 변화", "스레드", "문서 반영 후보"]) {
+                    await expect(localizedRecord.getByRole("heading", { name, exact: true })).toBeVisible();
+                }
+                const names = localizedRecord.locator("p").filter({ hasText: "등장인물:" });
+                await expect(names.getByRole("button", { name: mira.title, exact: true })).toBeVisible();
+                await expect(names.getByText("삭제된 문서", { exact: true })).toHaveAttribute("title", landing.id);
+                await expect(names).not.toContainText(landing.id);
+            } finally {
+                await page.unroute(detail);
+            }
         });
         expect(s.errors).toEqual([]);
     } finally {

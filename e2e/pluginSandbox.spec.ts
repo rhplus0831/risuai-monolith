@@ -3,7 +3,6 @@ import type { Frame } from "@playwright/test";
 import { expect, settle, test as base, type Page } from "./fixtures";
 import { isolateContext, openApp, openCharacterChat } from "../util/playwright/stack.mjs";
 
-// The real v3 plugin sandbox keeps an opaque origin, rejects other windows, and reads unloaded chats.
 // Covers src/ts/plugins/apiV3/factory.ts and src/ts/plugins/apiV3/v3.svelte.ts against the dev stack.
 const pluginName = "BrowserSandboxProbe";
 const pluginScript = `//@name ${pluginName}
@@ -21,6 +20,17 @@ globalThis.__sandboxProbe = {
     },
     readStorage(key) { return risuai.pluginStorage.getItem(key); },
     readDatabase() { return risuai.getDatabase(['characters']); },
+    checkDynamicCode() {
+        // Run in a guest task so DevTools evaluation cannot exempt the probe from CSP.
+        return new Promise(resolve => setTimeout(() => {
+            try {
+                resolve({ value: new Function('return 42')() });
+            } catch (error) {
+                resolve({ name: error.name, message: error.message });
+            }
+        }, 0));
+    },
+    requestConfirmation(message) { void risuai.alertConfirm(message); },
     async requestMainDomInFullscreen() {
         await risuai.showContainer('fullscreen');
         this.rootDocumentRequest = risuai.getRootDocument();
@@ -32,6 +42,29 @@ globalThis.__sandboxProbe = {
 
 type Api = (path: string, body?: unknown) => Promise<any>;
 type Sandbox = { frame: Frame; chaId: string; api: Api };
+
+async function findSandboxFrame(page: Page): Promise<Frame> {
+    let frame: Frame | undefined;
+    await expect
+        .poll(
+            async () => {
+                for (const candidate of page.frames()) {
+                    if (
+                        await candidate
+                            .evaluate((name) => (globalThis as any).__sandboxProbe?.name === name, pluginName)
+                            .catch(() => false)
+                    ) {
+                        frame = candidate;
+                        return true;
+                    }
+                }
+                return false;
+            },
+            { timeout: 30_000, message: "the installed v3 plugin initialized its real guest bridge" },
+        )
+        .toBe(true);
+    return frame!;
+}
 
 const test = base.extend<{ sandbox: Sandbox; grantDatabase: boolean }>({
     grantDatabase: [true, { option: true }],
@@ -175,27 +208,9 @@ const test = base.extend<{ sandbox: Sandbox; grantDatabase: boolean }>({
         });
         try {
             await openApp(page, baseURL!);
-            let frame: Frame | undefined;
-            await expect
-                .poll(
-                    async () => {
-                        for (const candidate of page.frames()) {
-                            if (
-                                await candidate
-                                    .evaluate((name) => (globalThis as any).__sandboxProbe?.name === name, pluginName)
-                                    .catch(() => false)
-                            ) {
-                                frame = candidate;
-                                return true;
-                            }
-                        }
-                        return false;
-                    },
-                    { timeout: 30_000, message: "the installed v3 plugin initialized its real guest bridge" },
-                )
-                .toBe(true);
+            const frame = await findSandboxFrame(page);
             await settle(page);
-            await use({ frame: frame!, chaId, api });
+            await use({ frame, chaId, api });
         } finally {
             await settle(page);
             await page.goto("about:blank");
@@ -226,6 +241,85 @@ test("the plugin iframe has exactly the allowed sandbox tokens and an opaque ori
         .soft(new Set(tokens), "sandbox token set")
         .toEqual(new Set(["allow-scripts", "allow-modals", "allow-downloads"]));
     expect.soft(await sandbox.frame.evaluate(() => self.origin), "origin read inside the plugin guest").toBe("null");
+});
+
+test("the plugin iframe installs a CSP that blocks dynamic JavaScript", async ({ sandbox: { frame } }) => {
+    const iframe = await frame.frameElement();
+    // The bootstrap removes the meta element after the browser has applied its policy.
+    const meta = await iframe.evaluate((iframe: HTMLIFrameElement) => {
+        const source = new DOMParser().parseFromString(iframe.srcdoc, "text/html");
+        const meta = source.querySelector<HTMLMetaElement>("head meta#csp-meta");
+        return meta && { httpEquiv: meta.httpEquiv, content: meta.content };
+    });
+    expect.soft(meta, "CSP in the iframe source").toEqual({
+        httpEquiv: "Content-Security-Policy",
+        content: expect.stringMatching(/(?:^|; )script-src 'nonce-[^']+' 'wasm-unsafe-eval';/),
+    });
+    expect(await frame.evaluate(() => (globalThis as any).__sandboxProbe.checkDynamicCode())).toEqual({
+        name: "EvalError",
+        message: expect.stringContaining("Content Security Policy"),
+    });
+});
+
+test("an RPC that resolves after plugin unload sends no reply and the app reloads cleanly", async ({
+    page,
+    baseURL,
+    sandbox: { frame },
+}) => {
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    page.on("console", (message) => {
+        if (message.type() === "error") consoleErrors.push(message.text());
+    });
+
+    const probe = await page.evaluateHandle(async (name) => {
+        const { getV3PluginInstance, loadV3Plugins } = await import("/src/ts/plugins/apiV3/v3.svelte.ts");
+        const host = getV3PluginInstance(name)!.host;
+        const iframe = host["iframe"];
+        const getContentWindow = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "contentWindow")!.get!;
+        const lateReplies: string[] = [];
+        // A detached frame loses its WindowProxy. Keep a recorder at the send boundary so that
+        // a late postMessage attempt is observable even though the original guest is gone.
+        const detachedWindow = {
+            postMessage(message: { type: string; reqId: string }) {
+                if (message.type === "RESPONSE") lateReplies.push(message.reqId);
+            },
+        };
+        Object.defineProperty(iframe, "contentWindow", {
+            get: () => getContentWindow.call(iframe) ?? detachedWindow,
+        });
+        return { host, lateReplies, unload: () => loadV3Plugins([]) };
+    }, pluginName);
+    const pendingCalls = () => probe.evaluate(({ host }) => host["pendingHostCalls"]);
+    const message = "Answer after the plugin unloads";
+    await frame.evaluate((message) => (globalThis as any).__sandboxProbe.requestConfirmation(message), message);
+    const dialog = page.locator("[data-alert-dialog]");
+    await expect(dialog).toContainText(message);
+    expect(await pendingCalls()).toBe(1);
+
+    await probe.evaluate(({ unload }) => unload());
+    await expect.poll(() => frame.isDetached()).toBe(true);
+    expect(await pendingCalls()).toBe(1);
+
+    await dialog.getByRole("button", { name: "YES", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(pendingCalls).toBe(0);
+    expect(await probe.evaluate(({ lateReplies }) => lateReplies)).toEqual([]);
+    await probe.dispose();
+
+    // Serve the app shell's decorative font stylesheet locally for the offline reload.
+    await page.route("https://fonts.googleapis.com/css2?family=Tilt+Prism&family=Yellowtail&display=swap", (route) =>
+        route.fulfill({ contentType: "text/css", body: "" }),
+    );
+    await openApp(page, baseURL!);
+    const reloaded = await findSandboxFrame(page);
+    expect(
+        await reloaded.evaluate(() => (globalThis as any).__sandboxProbe.readStorage("late-reply-probe")),
+    ).toBeNull();
+    await settle(page);
+    expect.soft(pageErrors, "uncaught browser errors").toEqual([]);
+    expect(consoleErrors, "browser console errors").toEqual([]);
 });
 
 test("plugin permission alerts paint above the full-screen plugin container", async ({ page, sandbox: { frame } }) => {
