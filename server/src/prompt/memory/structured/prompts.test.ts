@@ -335,10 +335,11 @@ function expectedPatchRules(openings: readonly string[], protection = "- Never l
 }
 
 const locationPatchRow: PatchRow = { id: "harbor", type: "location", title: "Harbor", sections: [], notShown: [] };
+const notePatchRow: PatchRow = { id: "note", type: "note", title: "Journal", sections: [], notShown: [] };
 
 it.each([
     { name: "no rows", rows: [], openings: [] },
-    { name: "a location with empty notShown", rows: [locationPatchRow], openings: ["- Non-character pages"] },
+    { name: "a location with empty notShown", rows: [locationPatchRow], openings: ["- A location page uses"] },
     {
         name: "a character without listed slots",
         rows: [{ ...locationPatchRow, type: "character" }],
@@ -346,38 +347,41 @@ it.each([
     },
     {
         name: "a locked section",
-        rows: [{ ...locationPatchRow, sections: [{ heading: "history", locked: true }] }],
-        openings: ["- Non-character pages"],
+        rows: [{ ...notePatchRow, sections: [{ heading: "history", locked: true }] }],
+        openings: ["- A note page uses free headings"],
         protection: lockedPatchRule,
     },
     {
         name: "a nonempty notShown",
-        rows: [{ ...locationPatchRow, notShown: ["history"] }],
-        openings: ["- Non-character pages"],
+        rows: [{ ...notePatchRow, notShown: ["history"] }],
+        openings: ["- A note page uses free headings"],
         protection: notShownPatchRule,
     },
     {
         name: "locked and omitted sections",
-        rows: [{ ...locationPatchRow, sections: [{ heading: "history", locked: true }], notShown: ["overview"] }],
-        openings: ["- Non-character pages"],
+        rows: [{ ...notePatchRow, sections: [{ heading: "history", locked: true }], notShown: ["overview"] }],
+        openings: ["- A note page uses free headings"],
         protection: lockedAndNotShownPatchRule,
     },
     {
         name: "a reason",
         rows: [{ ...locationPatchRow, reason: "The gate opened." }],
-        openings: ["- Non-character pages", '- A page\'s "reason"'],
+        openings: ["- A location page uses", '- A page\'s "reason"'],
     },
     {
         name: "a disputed section",
         rows: [
-            { ...locationPatchRow, sections: [{ heading: "gate", body: "Open\n[disputed] Closed", disputed: true }] },
+            {
+                ...locationPatchRow,
+                sections: [{ heading: "overview", body: "Open\n[disputed] Closed", disputed: true }],
+            },
         ],
-        openings: ["- Non-character pages", "- A section marked disputed"],
+        openings: ["- A location page uses", "- A section marked disputed"],
     },
     {
         name: "a user-corrected section",
-        rows: [{ ...locationPatchRow, sections: [{ heading: "gate", body: "Closed", userCorrected: true }] }],
-        openings: ["- Non-character pages", "- A section marked userCorrected"],
+        rows: [{ ...locationPatchRow, sections: [{ heading: "overview", body: "Closed", userCorrected: true }] }],
+        openings: ["- A location page uses", "- A section marked userCorrected"],
     },
     {
         name: "sections with maxChars on a later page",
@@ -388,18 +392,17 @@ it.each([
                 id: "market",
                 title: "Market",
                 sections: [
-                    { heading: "gate", body: "Open" },
-                    { heading: "shops", body: "x".repeat(1020), maxChars: 1200 },
-                    { heading: "vendors", body: "y".repeat(1100), maxChars: 1200 },
+                    { heading: "overview", body: "Open", maxChars: 1200 },
+                    { heading: "currentState", body: "y".repeat(1100), maxChars: 1200 },
                 ],
             },
         ],
-        openings: ["- Non-character pages", "- When you upsert a section with maxChars"],
+        openings: ["- A location page uses", "- When you upsert a section with maxChars"],
     },
     {
         name: "taken-back text",
-        rows: [{ ...locationPatchRow, takenBack: [{ heading: "gate", text: "Open" }] }],
-        openings: ["- Non-character pages", "- A person undid what a page lists under takenBack"],
+        rows: [{ ...locationPatchRow, takenBack: [{ heading: "overview", text: "Open" }] }],
+        openings: ["- A location page uses", "- A person undid what a page lists under takenBack"],
     },
 ] satisfies { name: string; rows: PatchRow[]; openings: string[]; protection?: string }[])(
     "sends only the patch rules needed by $name, followed by the owner's instructions",
@@ -454,8 +457,8 @@ it.each(characterSlotRules.filter(({ heading }) => heading !== "relationships"))
             },
             {
                 name: "location",
-                row: { ...locationPatchRow, sections: [{ heading, body: "A fact" }] },
-                openings: ["- Non-character pages"],
+                row: { ...locationPatchRow, sections: [{ heading: "overview", body: "A fact" }] },
+                openings: ["- A location page uses"],
             },
         ];
         const event = memoryRecords(["event"]).events[0];
@@ -467,9 +470,16 @@ it.each(characterSlotRules.filter(({ heading }) => heading !== "relationships"))
     },
 );
 
-/** A character and a location whose shown rows meet the condition of every patch rule. */
+/** Pages whose shown rows meet the condition of every patch rule. */
 function rowsNeedingEveryRule(): PatchRow[] {
-    const [character, location] = memoryRecords(["ada", "harbor"]).pages;
+    const [character, location, faction, item, concept, note] = memoryRecords([
+        "ada",
+        "harbor",
+        "guild",
+        "key",
+        "oath",
+        "notes",
+    ]).pages;
     const section = character.sections[0];
     character.type = "character";
     character.sections = characterSlotRules
@@ -507,7 +517,15 @@ function rowsNeedingEveryRule(): PatchRow[] {
             before: { body: "Rejected claim", provenance: [], sources: [] },
         },
     ];
-    location.sections = [
+    location.sections = [];
+    faction.type = "faction";
+    faction.sections = [];
+    item.type = "item";
+    item.sections = [];
+    concept.type = "concept";
+    concept.sections = [];
+    note.type = "note";
+    note.sections = [
         ...["overview", "features", "history"].map((heading) => ({
             ...section,
             heading,
@@ -516,7 +534,7 @@ function rowsNeedingEveryRule(): PatchRow[] {
         { ...section, heading: "owner", body: "Harbor authority", locked: true },
     ];
     return showTargets(
-        [character, location].map((page) => ({
+        [character, location, faction, item, concept, note].map((page) => ({
             page,
             candidate: { targetId: page.id, confidence: 1, reason: "New facts" },
         })),
@@ -535,7 +553,11 @@ it("returns every patch rule in default prompts", () => {
         "- A locked section or entry shows",
         '- A page\'s "reason"',
         "- A character page uses identity and currentState",
-        "- Non-character pages",
+        "- A location page uses overview",
+        "- A faction page uses overview",
+        "- An item page uses overview",
+        "- A concept page uses overview",
+        "- A note page uses free headings",
         ...characterSlotRules.flatMap(({ openings }) => openings),
         "- A section marked disputed",
         "- A section marked userCorrected",
@@ -663,9 +685,11 @@ it("guides analysis and patch calls on location, item, faction, and conservative
     expect(analysis.rules).toMatch(/^- Also create or update non-character pages .*"location".*"item".*"faction"/m);
     expect(analysis.rules).toContain('Keep "concept" conservative');
     expect(analysis.rules).toMatch(/listed location, item, faction, or concept page, name that page by "targetId"/);
-    expect(patch.rules).toMatch(
-        /^- Non-character pages \(location, item, faction, concept, note\) use free headings:/m,
-    );
+    expect(patch.rules).toMatch(/^- A location page uses overview prose/m);
+    expect(patch.rules).toMatch(/^- A faction page uses overview prose/m);
+    expect(patch.rules).toMatch(/^- An item page uses overview prose/m);
+    expect(patch.rules).toMatch(/^- A concept page uses overview prose/m);
+    expect(patch.rules).toMatch(/^- A note page uses free headings:/m);
     expect(patch.rules).toContain("to their detailed item pages");
 });
 
@@ -913,6 +937,7 @@ it("tells the compaction model to preserve named dates and avoid day-relative wo
 it("reserves patch space for taken-back text before bodies and tells the writer how to treat corrections", () => {
     const records = memoryRecords(["full"]);
     const page = records.pages[0];
+    page.type = "note";
     page.sections = Array.from({ length: LIMITS.promptPatchChars / LIMITS.sectionBodyChars }, (_, i) => ({
         ...page.sections[0],
         heading: `Section ${i}`,
@@ -1225,7 +1250,7 @@ it("keeps a single patch event unwrapped and orders a batch oldest first with la
     const input = { language: "English", rows: [locationPatchRow], event: events[2] };
     const single = patchSlots(input);
     expect(single.previous).toBe(JSON.stringify(values[2]));
-    expect(single.rules).toBe(expectedPatchRules(["- Non-character pages"]));
+    expect(single.rules).toBe(expectedPatchRules(["- A location page uses"]));
     expect(patchSlots({ ...input, earlier: [] })).toEqual(single);
     const batch = patchSlots({ ...input, earlier: events.slice(0, 2), ownerInstructions: "Preserve names." });
     expect(batch.previous).toBe(JSON.stringify({ events: values }));

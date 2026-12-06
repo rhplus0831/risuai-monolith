@@ -483,6 +483,7 @@ describe("bounded memory embeddings", () => {
         );
         const pages = Array.from({ length: 101 }, (_, index) =>
             page(`page-${index}`, {
+                type: "note",
                 title: `Page ${index}`,
                 sections: [section("Clue", index === 0 ? "Old beacon" : `Noise ${index}`, index)],
             }),
@@ -1201,7 +1202,7 @@ describe("structured memory retrieval", () => {
         });
     });
 
-    it("ignores legacy stored character knowledge sections while matching non-character custom knowledge headings", async () => {
+    it("ignores legacy stored character knowledge sections while matching note custom knowledge headings", async () => {
         const h = harness();
         const result = await retrieveLanes(
             h.host,
@@ -1216,7 +1217,7 @@ describe("structured memory retrieval", () => {
                             section("knowledge", "The vault opens at dawn"),
                         ],
                     }),
-                    page("Harbor", { type: "location", sections: [section("knowledge", "The vault opens at dawn")] }),
+                    page("Harbor", { type: "note", sections: [section("knowledge", "The vault opens at dawn")] }),
                 ],
             }),
         );
@@ -1393,6 +1394,7 @@ describe("structured memory retrieval", () => {
                         ],
                     }),
                     page("Archive", {
+                        type: "note",
                         sections: [section("History", "Every old volume"), section("Access", "Open at dawn")],
                     }),
                 ],
@@ -1441,10 +1443,19 @@ describe("structured memory retrieval", () => {
                 ],
                 window: { start: 1, dropped: new Set([0]) },
                 pages: [
-                    page("Semantic", { sections: [section("Clue", "semantic beacon", 999)], links: ["SemanticChild"] }),
-                    page("OldTower", { sections: [section("State", "weak beacon", 10)] }),
-                    page("Bird", { aliases: ["Blue Bird"], sections: [section("State", "semantic beacon", 10)] }),
+                    page("Semantic", {
+                        type: "note",
+                        sections: [section("Clue", "semantic beacon", 999)],
+                        links: ["SemanticChild"],
+                    }),
+                    page("OldTower", { type: "note", sections: [section("State", "weak beacon", 10)] }),
+                    page("Bird", {
+                        type: "note",
+                        aliases: ["Blue Bird"],
+                        sections: [section("State", "semantic beacon", 10)],
+                    }),
                     page("Recent", {
+                        type: "note",
                         aliases: ["blue bird"],
                         sections: [section("History", "old section", 1), section("State", "plain", 11)],
                     }),

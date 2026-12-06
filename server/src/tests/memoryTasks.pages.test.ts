@@ -161,7 +161,7 @@ describe("structured memory tasks", () => {
             hypaSettings: { structured: { cadence: "everyTurn", highlightMode: "none", highlightKinds: [] } },
         });
         const page = memoryRecords(["corrected"], "My correction").pages[0];
-        page.sections[0].userCorrected = true;
+        page.sections[0] = { ...page.sections[0], heading: "overview", userCorrected: true };
         const { terminal, patchRequest } = await beginPagePatch(t, [page]);
         expect(t.provider.asked(patchRequest)).toContain('"userCorrected":true');
         expect(t.provider.asked(patchRequest)).toContain("change it only when the event contradicts them");
@@ -169,7 +169,14 @@ describe("structured memory tasks", () => {
         patchRequest.answer(
             JSON.stringify({
                 patches: [
-                    { pageId: page.id, heading: "Gate", op: "upsert", body, conflict: "contradiction", confidence: 1 },
+                    {
+                        pageId: page.id,
+                        heading: "overview",
+                        op: "upsert",
+                        body,
+                        conflict: "contradiction",
+                        confidence: 1,
+                    },
                 ],
             }),
         );
@@ -280,7 +287,8 @@ describe("structured memory tasks", () => {
         const t = structuredHarness();
         stageConnections(t, stages);
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
-        const headings = mode === "batch" || mode === "fallback" ? ["Gate", "Hearth"] : ["Gate"];
+        const headings = mode === "batch" || mode === "fallback" ? ["overview", "currentState"] : ["overview"];
+        page.sections[0].heading = "overview";
         const { request, terminal, patchRequest } = await beginPagePatch(t, [page]);
         expect(request.body.model).toBe("chat-model");
         expect(patchRequest.body.model).toBe(stages.patch ? "patch-model" : "chat-model");
@@ -337,6 +345,7 @@ describe("structured memory tasks", () => {
             const t = structuredHarness();
             stageConnections(t, { [stage]: "deleted" });
             const page = memoryRecords(["harbor"], "Harbor").pages[0];
+            page.sections[0].heading = "overview";
             writeMemory(t.store, "c", "k1", { pages: [page] });
             const { request, terminal } = await beginAnalysis(t);
             request.answer(
@@ -349,15 +358,15 @@ describe("structured memory tasks", () => {
                 const patch = await nextPatch(t, 1, terminal);
                 patch.answer(
                     JSON.stringify({
-                        patches: [{ pageId: page.id, heading: "Gate", op: "upsert", body: "x".repeat(1201) }],
+                        patches: [{ pageId: page.id, heading: "overview", op: "upsert", body: "x".repeat(1201) }],
                     }),
                 );
                 await finishRecording(t, terminal);
                 expect(runRecord(t).receipt!.warnings).toContainEqual({
                     kind: "compactionFailed",
                     pageId: page.id,
-                    heading: "Gate",
-                    detail: "Harbor: Gate",
+                    heading: "overview",
+                    detail: "Harbor: overview",
                 });
                 expect(pageRecords(t)[0].sections[0].body).toBe("x".repeat(1201));
             } else {
@@ -407,12 +416,12 @@ describe("structured memory tasks", () => {
 
     it("compacts overflowing sections in ordered calls bounded by 4,000 body characters", async () => {
         const t = structuredHarness();
-        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const page = { ...memoryRecords(["harbor"], "Harbor").pages[0], type: "note" as const };
         const targets = [
             { heading: "Gate", body: "g".repeat(2000), shorter: "Open gate" },
             { heading: "Hearth", body: "h".repeat(2000), shorter: "Lit hearth" },
-            { heading: "Berth", body: "b".repeat(1201), shorter: "Empty berth" },
-            { heading: "Watch", body: "w".repeat(1201), shorter: "Watch posted" },
+            { heading: "Berth", body: "b".repeat(MEMORY_SECTION_BUDGETS.note + 1), shorter: "Empty berth" },
+            { heading: "Watch", body: "w".repeat(MEMORY_SECTION_BUDGETS.note + 1), shorter: "Watch posted" },
         ];
         const { terminal, patchRequest } = await beginPagePatch(t, [page]);
         patchRequest.answer(
@@ -453,8 +462,9 @@ describe("structured memory tasks", () => {
     it("retries an unreadable batch singly and records the fallback outcomes and every call's tokens", async () => {
         const t = structuredHarness();
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        page.sections[0].heading = "overview";
         const body = "x".repeat(1201);
-        const headings = ["Gate", "Hearth"];
+        const headings = ["overview", "currentState"];
         const { terminal, patchRequest, analysisAnswer } = await beginPagePatch(t, [page]);
         const patchAnswer = JSON.stringify({
             patches: headings.map((heading) => ({ pageId: page.id, heading, op: "upsert", body })),
@@ -502,14 +512,19 @@ describe("structured memory tasks", () => {
                 .readRecord("c", "k1", "pages", page.id)!
                 .data.sections.map(({ heading, body }) => ({ heading, body })),
         ).toEqual([
-            { heading: "Gate", body: "Short" },
-            { heading: "Hearth", body },
+            { heading: "overview", body: "Short" },
+            { heading: "currentState", body },
         ]);
         expect(run.receipt!.warnings).toHaveLength(2);
         expect(run.receipt!.warnings).toEqual(
             expect.arrayContaining([
-                { kind: "compacted", pageId: page.id, heading: "Gate", detail: "Harbor: Gate (1201 → 5)" },
-                { kind: "compactionNotSmaller", pageId: page.id, heading: "Hearth", detail: "Harbor: Hearth" },
+                { kind: "compacted", pageId: page.id, heading: "overview", detail: "Harbor: overview (1201 → 5)" },
+                {
+                    kind: "compactionNotSmaller",
+                    pageId: page.id,
+                    heading: "currentState",
+                    detail: "Harbor: currentState",
+                },
             ]),
         );
     });
@@ -517,7 +532,8 @@ describe("structured memory tasks", () => {
     it("records after a returned batch failure with one warning per target and no further call", async () => {
         const t = structuredHarness();
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
-        const headings = ["Gate", "Hearth"];
+        page.sections[0].heading = "overview";
+        const headings = ["overview", "currentState"];
         const body = "x".repeat(1201);
         const { terminal, patchRequest } = await beginPagePatch(t, [page]);
         patchRequest.answer(
@@ -554,12 +570,14 @@ describe("structured memory tasks", () => {
     it("drops a concurrently locked batch section while applying the other page's compaction", async () => {
         const t = structuredHarness();
         const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+        harbor.sections[0].heading = "overview";
         const pier = memoryRecords(["pier"], "Pier").pages[0];
+        pier.sections[0].heading = "overview";
         const body = "x".repeat(1201);
         const { terminal, patchRequest } = await beginPagePatch(t, [harbor, pier]);
         patchRequest.answer(
             JSON.stringify({
-                patches: [harbor, pier].map(({ id }) => ({ pageId: id, heading: "Gate", op: "upsert", body })),
+                patches: [harbor, pier].map(({ id }) => ({ pageId: id, heading: "overview", op: "upsert", body })),
             }),
         );
         const request = await nextPatch(t, patchRequest.index + 1, terminal);
@@ -568,7 +586,7 @@ describe("structured memory tasks", () => {
         writeMemory(t.store, "c", "k1", { pages: [harbor] });
         request.answer(
             JSON.stringify({
-                compactions: [harbor, pier].map(({ id }) => ({ pageId: id, heading: "Gate", body: "Short" })),
+                compactions: [harbor, pier].map(({ id }) => ({ pageId: id, heading: "overview", body: "Short" })),
             }),
         );
         await finishRecording(t, terminal);
@@ -578,9 +596,9 @@ describe("structured memory tasks", () => {
         const run = runRecord(t);
         expect(run).toMatchObject({ result: "recorded", eventId: eventRecord(t).id, receipt: { state: "recorded" } });
         expect(run.receipt!.warnings).toEqual([
-            { kind: "lockedSection", pageId: harbor.id, heading: "Gate", detail: "Harbor: Gate" },
-            { kind: "compactionStale", pageId: harbor.id, heading: "Gate", detail: "Harbor: Gate" },
-            { kind: "compacted", pageId: pier.id, heading: "Gate", detail: "Pier: Gate (1201 → 5)" },
+            { kind: "lockedSection", pageId: harbor.id, heading: "overview", detail: "Harbor: overview" },
+            { kind: "compactionStale", pageId: harbor.id, heading: "overview", detail: "Harbor: overview" },
+            { kind: "compacted", pageId: pier.id, heading: "overview", detail: "Pier: overview (1201 → 5)" },
         ]);
     });
 
@@ -728,7 +746,7 @@ describe("structured memory tasks", () => {
 
     it("compacts each overflowing section in the recording commit and warms only its final body", async () => {
         const t = structuredHarness();
-        const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        const page = { ...memoryRecords(["harbor"], "Harbor").pages[0], type: "note" as const };
         page.sections.push({ ...page.sections[0], heading: "Untouched", body: "Keep these exact words" });
         const writes = vi.spyOn(t.store.memory, "write");
         cleanups.push(() => {
@@ -739,12 +757,12 @@ describe("structured memory tasks", () => {
         const targets = [
             {
                 heading: "Gate",
-                body: "g".repeat(MEMORY_SECTION_BUDGETS.location + 200),
-                shorter: "g".repeat(MEMORY_SECTION_BUDGETS.location + 1),
+                body: "g".repeat(MEMORY_SECTION_BUDGETS.note + 200),
+                shorter: "g".repeat(MEMORY_SECTION_BUDGETS.note + 1),
             },
             {
                 heading: "Hearth",
-                body: "h".repeat(MEMORY_SECTION_BUDGETS.location + 100),
+                body: "h".repeat(MEMORY_SECTION_BUDGETS.note + 100),
                 shorter: "The hearth is lit.",
             },
         ];
@@ -754,7 +772,7 @@ describe("structured memory tasks", () => {
         t.clock.now += 20;
         patchRequest.answer(patchAnswer);
         const compactRequest = await nextPatch(t, patchRequest.index + 1, terminal);
-        const targetChars = Math.floor(MEMORY_SECTION_BUDGETS.location * 0.85);
+        const targetChars = Math.floor(MEMORY_SECTION_BUDGETS.note * 0.85);
         expect(compactRequest.body.messages.filter((message: OpenAIChat) => message.role === "user")).toEqual([
             {
                 role: "user",
@@ -762,7 +780,7 @@ describe("structured memory tasks", () => {
                     .map(({ heading, body }) =>
                         JSON.stringify({
                             pageId: page.id,
-                            type: "location",
+                            type: "note",
                             title: "Harbor",
                             heading,
                             targetChars,
@@ -860,7 +878,10 @@ describe("structured memory tasks", () => {
         const t = structuredHarness();
         const body = "x".repeat(MEMORY_SECTION_BUDGETS.location + 1);
         const pages = memoryRecords(["locked", "corrected", "disputed", "identical", "untouched"]).pages;
-        for (const page of pages) page.title = page.id;
+        for (const page of pages) {
+            page.title = page.id;
+            page.sections[0].heading = "overview";
+        }
         pages[0].sections[0] = { ...pages[0].sections[0], locked: true, body };
         pages[1].sections[0].userCorrected = true;
         pages[3].sections[0].body = body;
@@ -870,7 +891,7 @@ describe("structured memory tasks", () => {
             JSON.stringify({
                 patches: pages.map(({ id }) => ({
                     pageId: id,
-                    heading: id === "untouched" ? "Hearth" : "Gate",
+                    heading: id === "untouched" ? "currentState" : "overview",
                     op: "upsert",
                     body: id === "untouched" ? "Lit" : body,
                     ...(id === "disputed" || id === "corrected" ? { conflict: "contradiction", confidence: 0 } : {}),
@@ -893,21 +914,37 @@ describe("structured memory tasks", () => {
         expect(saved.find(({ id }) => id === "untouched")!.sections[0]).toEqual(pages[4].sections[0]);
         expect(saved.flatMap(({ history }) => history).filter(({ kind }) => kind === "compact")).toEqual([]);
         expect(runRecord(t).receipt!.warnings.filter(({ kind }) => kind.startsWith("compaction"))).toEqual([
-            { kind: "compactionSkipped", pageId: "corrected", heading: "Gate", detail: "corrected: Gate" },
-            { kind: "compactionSkipped", pageId: "disputed", heading: "Gate", detail: "disputed: Gate" },
+            { kind: "compactionSkipped", pageId: "corrected", heading: "overview", detail: "corrected: overview" },
+            { kind: "compactionSkipped", pageId: "disputed", heading: "overview", detail: "disputed: overview" },
         ]);
         expect(contents(t).events).toHaveLength(1);
     });
 
     it("records the event and lists every target a batch or a single call left long", async () => {
         const t = structuredHarness();
-        const page = memoryRecords(["harbor"], "Harbor").pages[0];
-        const headings = ["Missing item", "Not smaller", "Success", "Provider failure"];
-        page.sections = headings.map((heading) => ({ ...page.sections[0], heading, body: "Old" }));
+        const [harbor, pier] = memoryRecords(["harbor", "pier"]).pages;
+        harbor.title = "Harbor";
+        pier.title = "Pier";
+        harbor.sections = [
+            { ...harbor.sections[0], heading: "overview", body: "Old" },
+            { ...harbor.sections[0], heading: "currentState", body: "Old" },
+        ];
+        pier.sections = [
+            { ...pier.sections[0], heading: "overview", body: "Old" },
+            { ...pier.sections[0], heading: "currentState", body: "Old" },
+        ];
+        const targets = [
+            { pageId: harbor.id, title: harbor.title, heading: "overview" },
+            { pageId: harbor.id, title: harbor.title, heading: "currentState" },
+            { pageId: pier.id, title: pier.title, heading: "overview" },
+            { pageId: pier.id, title: pier.title, heading: "currentState" },
+        ];
         const body = "x".repeat(MEMORY_SECTION_BUDGETS.location + 1);
-        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
+        const { terminal, patchRequest } = await beginPagePatch(t, [harbor, pier]);
         patchRequest.answer(
-            JSON.stringify({ patches: headings.map((heading) => ({ pageId: page.id, heading, op: "upsert", body })) }),
+            JSON.stringify({
+                patches: targets.map(({ pageId, heading }) => ({ pageId, heading, op: "upsert", body })),
+            }),
         );
         const userText = (request: typeof patchRequest): string =>
             request.body.messages.find((message: OpenAIChat) => message.role === "user").content;
@@ -916,28 +953,33 @@ describe("structured memory tasks", () => {
             userText(batch)
                 .split("\n")
                 .slice(1)
-                .map((line) => JSON.parse(line).heading),
-        ).toEqual(headings.slice(0, 3));
+                .map((line) => {
+                    const parsed = JSON.parse(line);
+                    return [parsed.pageId, parsed.heading];
+                }),
+        ).toEqual(targets.slice(0, 3).map(({ pageId, heading }) => [pageId, heading]));
         batch.answer(
             JSON.stringify({
                 compactions: [
-                    { pageId: page.id, heading: headings[1], body },
-                    { pageId: page.id, heading: headings[2], body: "Short" },
+                    { pageId: targets[1].pageId, heading: targets[1].heading, body },
+                    { pageId: targets[2].pageId, heading: targets[2].heading, body: "Short" },
                 ],
             }),
         );
         const single = await nextPatch(t, batch.index + 1, terminal);
         expect(userText(single)).toBe(
-            `Page:\n${JSON.stringify({ type: "location", title: "Harbor", heading: headings[3] })}\n\nSection:\n${body}`,
+            `Page:\n${JSON.stringify({ type: "location", title: targets[3].title, heading: targets[3].heading })}\n\nSection:\n${body}`,
         );
         single.fail("Compaction provider failed");
         await finishRecording(t, terminal);
         expect(t.provider.requests).toHaveLength(4);
         expect(eventRecord(t).summary).toBe(analysis().summary);
-        const saved = t.store.memory.readRecord("c", "k1", "pages", page.id)!.data;
-        expect(saved.sections.map(({ body }) => body)).toEqual([body, body, "Short", body]);
-        expect(saved.history.filter(({ kind }) => kind === "compact").map(({ heading }) => heading)).toEqual([
-            "Success",
+        const savedHarbor = t.store.memory.readRecord("c", "k1", "pages", harbor.id)!.data;
+        const savedPier = t.store.memory.readRecord("c", "k1", "pages", pier.id)!.data;
+        expect(savedHarbor.sections.map(({ body }) => body)).toEqual([body, body]);
+        expect(savedPier.sections.map(({ body }) => body)).toEqual(["Short", body]);
+        expect(savedPier.history.filter(({ kind }) => kind === "compact").map(({ heading }) => heading)).toEqual([
+            targets[2].heading,
         ]);
         expect(runRecord(t)).toMatchObject({
             result: "recorded",
@@ -946,27 +988,27 @@ describe("structured memory tasks", () => {
                 warnings: [
                     {
                         kind: "compactionFailed",
-                        pageId: page.id,
-                        heading: headings[0],
-                        detail: `Harbor: ${headings[0]}`,
+                        pageId: targets[0].pageId,
+                        heading: targets[0].heading,
+                        detail: `${targets[0].title}: ${targets[0].heading}`,
                     },
                     {
                         kind: "compactionNotSmaller",
-                        pageId: page.id,
-                        heading: headings[1],
-                        detail: `Harbor: ${headings[1]}`,
+                        pageId: targets[1].pageId,
+                        heading: targets[1].heading,
+                        detail: `${targets[1].title}: ${targets[1].heading}`,
                     },
                     {
                         kind: "compactionFailed",
-                        pageId: page.id,
-                        heading: headings[3],
-                        detail: `Harbor: ${headings[3]}`,
+                        pageId: targets[3].pageId,
+                        heading: targets[3].heading,
+                        detail: `${targets[3].title}: ${targets[3].heading}`,
                     },
                     {
                         kind: "compacted",
-                        pageId: page.id,
-                        heading: headings[2],
-                        detail: `Harbor: Success (${body.length} → 5)`,
+                        pageId: targets[2].pageId,
+                        heading: targets[2].heading,
+                        detail: `${targets[2].title}: ${targets[2].heading} (${body.length} → 5)`,
                     },
                 ],
             },
@@ -976,18 +1018,21 @@ describe("structured memory tasks", () => {
     it("drops a completed compaction when a concurrent lock makes the fresh patch group refuse", async () => {
         const t = structuredHarness();
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
-        page.sections.push({ ...page.sections[0], heading: "Hearth", body: "Unlit" });
+        page.sections = [
+            { ...page.sections[0], heading: "overview" },
+            { ...page.sections[0], heading: "currentState", body: "Unlit" },
+        ];
         const { terminal, patchRequest } = await beginPagePatch(t, [page]);
         patchRequest.answer(
             JSON.stringify({
                 patches: [
                     {
                         pageId: page.id,
-                        heading: "Gate",
+                        heading: "overview",
                         op: "upsert",
                         body: "x".repeat(MEMORY_SECTION_BUDGETS.location + 1),
                     },
-                    { pageId: page.id, heading: "Hearth", op: "upsert", body: "Lit" },
+                    { pageId: page.id, heading: "currentState", op: "upsert", body: "Lit" },
                 ],
             }),
         );
@@ -999,9 +1044,9 @@ describe("structured memory tasks", () => {
         expect(t.provider.requests).toHaveLength(3);
         expect(t.store.memory.readRecord("c", "k1", "pages", page.id)!.data).toEqual(page);
         expect(runRecord(t).receipt!.warnings).toEqual([
-            { kind: "pageRefused", pageId: page.id, heading: "Gate", detail: "Harbor: Gate" },
-            { kind: "lockedSection", pageId: page.id, heading: "Hearth", detail: "Harbor: Hearth" },
-            { kind: "compactionStale", pageId: page.id, heading: "Gate", detail: "Harbor: Gate" },
+            { kind: "pageRefused", pageId: page.id, heading: "overview", detail: "Harbor: overview" },
+            { kind: "lockedSection", pageId: page.id, heading: "currentState", detail: "Harbor: currentState" },
+            { kind: "compactionStale", pageId: page.id, heading: "overview", detail: "Harbor: overview" },
         ]);
         expect(runRecord(t).receipt!.pages.find(({ pageId }) => pageId === page.id)).toBeUndefined();
         expect(contents(t).events).toHaveLength(1);
@@ -1018,13 +1063,14 @@ describe("structured memory tasks", () => {
             return response;
         };
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        page.sections[0].heading = "overview";
         const { terminal, patchRequest } = await beginPagePatch(t, [page]);
         patchRequest.answer(
             JSON.stringify({
                 patches: [
                     {
                         pageId: page.id,
-                        heading: "Gate",
+                        heading: "overview",
                         op: "upsert",
                         body: "x".repeat(MEMORY_SECTION_BUDGETS.location + 1),
                     },
@@ -1198,7 +1244,7 @@ describe("structured memory tasks", () => {
         patchRequest.answer(
             JSON.stringify({
                 patches: [
-                    { pageId: harborId, heading: "Gate", op: "upsert", body: "The gate is open." },
+                    { pageId: harborId, heading: "overview", op: "upsert", body: "The gate is open." },
                     { pageId: "cara", heading: "identity", op: "upsert", body: "Must roll back" },
                     { pageId: "cara", heading: "knowledge", op: "upsert", body: "Must not overwrite" },
                 ],
@@ -1220,12 +1266,17 @@ describe("structured memory tasks", () => {
             title: "Harbor",
             aliases: ["Port", "Quay"],
             sections: [
-                { heading: "Gate", body: "The gate is open.", provenance: [saved.id], sources: runRecord(t).window },
+                {
+                    heading: "overview",
+                    body: "The gate is open.",
+                    provenance: [saved.id],
+                    sources: runRecord(t).window,
+                },
             ],
         });
         expect(harbor.history).toEqual([
             expect.objectContaining({ heading: null, before: null, kind: "create", eventId: saved.id }),
-            expect.objectContaining({ heading: "Gate", before: null, kind: "create", eventId: saved.id }),
+            expect.objectContaining({ heading: "overview", before: null, kind: "create", eventId: saved.id }),
         ]);
         expect(t.store.memory.readRecord("c", "k1", "pages", "cara")!.data).toMatchObject({
             aliases: ["Watcher"],
@@ -1256,7 +1307,7 @@ describe("structured memory tasks", () => {
         );
         expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual([
             "Cara promises to return.",
-            "Harbor: Gate\nThe gate is open.",
+            "Harbor: overview\nThe gate is open.",
             "Harbor opened",
         ]);
     });
@@ -1505,7 +1556,9 @@ describe("structured memory tasks", () => {
         const t = structuredHarness({
             hypaSettings: { structured: { cadence: "everyTurn", laneSplit: "manual", laneTargets: { pages: 0 } } },
         });
-        writeMemory(t.store, "c", "k1", { pages: memoryRecords(["harbor"], "Harbor").pages });
+        const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+        harbor.sections[0].heading = "overview";
+        writeMemory(t.store, "c", "k1", { pages: [harbor] });
         const { request, terminal } = await beginAnalysis(t);
         request.answer(
             JSON.stringify({
@@ -1515,7 +1568,7 @@ describe("structured memory tasks", () => {
         );
         const patchRequest = await nextPatch(t, request.index + 1, terminal);
         patchRequest.answer(
-            JSON.stringify({ patches: [{ pageId: "harbor", heading: "Gate", op: "upsert", body: "Open" }] }),
+            JSON.stringify({ patches: [{ pageId: "harbor", heading: "overview", op: "upsert", body: "Open" }] }),
         );
         await finishRecording(t, terminal);
         expect(t.store.memory.readRecord("c", "k1", "pages", "harbor")!.data.sections[0].body).toBe("Open");
@@ -1528,7 +1581,9 @@ describe("structured memory tasks", () => {
                 structured: { cadence: "everyTurn", laneSplit: "auto", laneTargets: { events: 0, pages: 0 } },
             },
         });
-        writeMemory(t.store, "c", "k1", { pages: memoryRecords(["harbor"], "Harbor").pages });
+        const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+        harbor.sections[0].heading = "overview";
+        writeMemory(t.store, "c", "k1", { pages: [harbor] });
         const { request, terminal } = await beginAnalysis(t);
         request.answer(
             JSON.stringify({
@@ -1538,13 +1593,13 @@ describe("structured memory tasks", () => {
         );
         const patchRequest = await nextPatch(t, request.index + 1, terminal);
         patchRequest.answer(
-            JSON.stringify({ patches: [{ pageId: "harbor", heading: "Gate", op: "upsert", body: "Open" }] }),
+            JSON.stringify({ patches: [{ pageId: "harbor", heading: "overview", op: "upsert", body: "Open" }] }),
         );
         await finishRecording(t, terminal);
         expect(t.store.memory.readRecord("c", "k1", "pages", "harbor")!.data.sections[0].body).toBe("Open");
         expect(t.embeddings.bodies.flatMap(({ input }) => input).sort()).toEqual([
             "Cara promises to return.",
-            "Harbor: Gate\nOpen",
+            "Harbor: overview\nOpen",
         ]);
     });
 
@@ -1555,9 +1610,11 @@ describe("structured memory tasks", () => {
             },
         });
         const source = t.chat("k1")!.message[0];
+        const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+        harbor.sections[0].heading = "overview";
         writeMemory(t.store, "c", "k1", {
             events: [event("promise", [{ messageId: source.chatId!, index: 0, hash: messageSourceHash(source) }])],
-            pages: memoryRecords(["harbor"], "Harbor").pages,
+            pages: [harbor],
         });
         t.service.warmVectors(writerInput(t));
         await turns(1);
@@ -1570,15 +1627,17 @@ describe("structured memory tasks", () => {
             hypaSettings: { structured: { laneSplit: "auto", laneTargets: { events: 0, pages: 0 } } },
         });
         const source = t.chat("k1")!.message[0];
+        const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+        harbor.sections[0].heading = "overview";
         writeMemory(t.store, "c", "k1", {
             events: [event("promise", [{ messageId: source.chatId!, index: 0, hash: messageSourceHash(source) }])],
-            pages: memoryRecords(["harbor"], "Harbor").pages,
+            pages: [harbor],
         });
         t.service.warmVectors(writerInput(t));
         await turns(1);
         await t.service.drain();
         expect(t.embeddings.bodies.flatMap(({ input }) => input).sort()).toEqual([
-            "Harbor: Gate\nHarbor",
+            "Harbor: overview\nHarbor",
             "Recorded promise",
         ]);
     });

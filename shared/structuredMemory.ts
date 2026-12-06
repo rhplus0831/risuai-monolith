@@ -225,6 +225,102 @@ export type CharacterProseSlot = (typeof CHARACTER_PROSE_SLOTS)[number];
 export const CHARACTER_ENTRY_SLOTS = ["condition", "goals", "inventory", "openContinuity"] as const;
 export type CharacterEntrySlot = (typeof CHARACTER_ENTRY_SLOTS)[number];
 
+/** Standard prose and entry slots, free headings, and ownership for each page type. */
+export const PAGE_SLOT_SCHEMAS = {
+    character: {
+        prose: CHARACTER_PROSE_SLOTS,
+        entries: CHARACTER_ENTRY_SLOTS,
+        hasRelationships: true,
+        freeHeadings: false,
+        sceneOwned: false,
+    },
+    scene: {
+        prose: ["place", "time", "state"] as const,
+        entries: [] as const,
+        hasRelationships: false,
+        freeHeadings: false,
+        sceneOwned: true,
+    },
+    location: {
+        prose: ["overview", "currentState"] as const,
+        entries: ["features", "occupants"] as const,
+        hasRelationships: false,
+        freeHeadings: false,
+        sceneOwned: false,
+    },
+    faction: {
+        prose: ["overview", "currentState"] as const,
+        entries: ["members", "goals"] as const,
+        hasRelationships: false,
+        freeHeadings: false,
+        sceneOwned: false,
+    },
+    item: {
+        prose: ["overview", "currentState"] as const,
+        entries: ["properties", "holders"] as const,
+        hasRelationships: false,
+        freeHeadings: false,
+        sceneOwned: false,
+    },
+    concept: {
+        prose: ["overview", "rules"] as const,
+        entries: ["examples"] as const,
+        hasRelationships: false,
+        freeHeadings: false,
+        sceneOwned: false,
+    },
+    note: {
+        prose: [] as const,
+        entries: [] as const,
+        hasRelationships: false,
+        freeHeadings: true,
+        sceneOwned: false,
+    },
+} as const satisfies Record<
+    MemoryPageType,
+    {
+        readonly prose: readonly string[];
+        readonly entries: readonly string[];
+        readonly hasRelationships: boolean;
+        readonly freeHeadings: boolean;
+        readonly sceneOwned: boolean;
+    }
+>;
+
+/** Entry slot names accepted by parsers before the owning page type is known. */
+export const ALL_PAGE_ENTRY_SLOTS = [
+    "condition",
+    "goals",
+    "inventory",
+    "openContinuity",
+    "features",
+    "occupants",
+    "members",
+    "properties",
+    "holders",
+    "examples",
+] as const;
+
+export function allowedProseSlots(type: MemoryPageType): readonly string[] {
+    return PAGE_SLOT_SCHEMAS[type].prose;
+}
+
+export function allowedEntrySlots(type: MemoryPageType): readonly string[] {
+    return PAGE_SLOT_SCHEMAS[type].entries;
+}
+
+export function isFreeHeadingPageType(type: MemoryPageType): boolean {
+    return PAGE_SLOT_SCHEMAS[type].freeHeadings;
+}
+
+export function isPageProseSlot(type: MemoryPageType, heading: string): boolean {
+    return (PAGE_SLOT_SCHEMAS[type].prose as readonly string[]).includes(heading);
+}
+
+export function isPageEntrySlot(type: MemoryPageType, slot: string): boolean {
+    return (PAGE_SLOT_SCHEMAS[type].entries as readonly string[]).includes(slot);
+}
+
 /** Bounds for memory records, their display and the writer's prompt. Axes and grades are inclusive integers from 0. */
 export const STRUCTURED_MEMORY_LIMITS = {
     keyLinesPerEvent: 5,
@@ -849,7 +945,7 @@ export interface MemoryAnalysisResult {
     scene?: MemorySceneDraft | null;
 }
 
-/** One parsed change to a section, relationship or entry; historical runs may also hold line operations. */
+/** One parsed change governed by `PAGE_SLOT_SCHEMAS`; historical runs may also hold line operations. */
 export interface MemoryPatch {
     pageId: string;
     heading: string;
@@ -858,7 +954,7 @@ export interface MemoryPatch {
     body?: string;
     entryLabel?: string;
     targetThreadId?: string;
-    /** Target page id for a character entry or relationship patch. */
+    /** Target page id for a structured entry or relationship patch. */
     targetPageId?: string;
     /** Existing unlinked target name for a character's `relationships` patch. */
     targetName?: string;
@@ -919,7 +1015,7 @@ export interface MemorySectionContent {
 
 /** One section of a page. */
 export interface MemorySection extends MemoryTrustFlags, MemorySectionContent {
-    /** The slot key on a character page (`CHARACTER_SECTION_SLOTS`), a free heading elsewhere. */
+    /** A prose slot from `PAGE_SLOT_SCHEMAS`, a free heading on notes, or a retained legacy heading. */
     heading: string;
     /** A locked section is never changed by the writer: the guarantee against unreviewed change. */
     locked: boolean;
@@ -1026,6 +1122,7 @@ export interface MemoryPage {
     aliases: string[];
     contextMode: MemoryContextMode;
     sections: MemorySection[];
+    /** Individual items in this page type's entry slots from `PAGE_SLOT_SCHEMAS`. */
     entries?: MemoryPageEntry[];
     relationships?: MemoryRelationship[];
     /** Page ids. */

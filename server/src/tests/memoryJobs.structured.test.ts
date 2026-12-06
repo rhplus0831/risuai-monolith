@@ -323,7 +323,12 @@ describe("structured memory job hand-offs", () => {
                     participants: [],
                     sections: [{ ...scene.sections[0], body: "The gate remains closed. ".repeat(100) }],
                 });
-                Object.assign(charter, { title: "Binding charter", contextMode: "always" });
+                Object.assign(charter, {
+                    type: "concept",
+                    title: "Binding charter",
+                    contextMode: "always",
+                    sections: [{ ...charter.sections[0], heading: "rules" }],
+                });
                 writeMemory(store, chaId, "k", { pages: [scene, charter] });
                 const before = await readChat(chaId);
                 const contents = store.memory.readContents(chaId, "k");
@@ -627,7 +632,12 @@ describe("structured memory job hand-offs", () => {
                     title: "Ada",
                     sections: [{ ...ada.sections[0], heading: "currentState", body: "Waiting at the gate" }],
                 });
-                Object.assign(charter, { contextMode: "always", title: "Charter" });
+                Object.assign(charter, {
+                    type: "concept",
+                    contextMode: "always",
+                    title: "Charter",
+                    sections: [{ ...charter.sections[0], heading: "rules" }],
+                });
                 writeMemory(store, chaId, "k", { pages: [scene, ada, charter] });
                 state.embedMode = "leak";
                 const result = await job("send", chaId);

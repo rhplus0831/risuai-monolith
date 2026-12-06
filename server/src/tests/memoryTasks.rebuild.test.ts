@@ -50,10 +50,12 @@ describe("structured memory tasks", () => {
                 structuredWriter: (arg) =>
                     createStructuredWriter(t.store, { now: () => t.clock.now })({ ...arg, trigger }),
             });
-            const { terminal, patchRequest } = await beginPagePatch(t, memoryRecords(["harbor"], "Harbor").pages);
+            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            harbor.sections[0].heading = "overview";
+            const { terminal, patchRequest } = await beginPagePatch(t, [harbor]);
             patchRequest.answer(
                 JSON.stringify({
-                    patches: [{ pageId: "harbor", heading: "Gate", op: "upsert", body: "Intermediate gate state" }],
+                    patches: [{ pageId: "harbor", heading: "overview", op: "upsert", body: "Intermediate gate state" }],
                 }),
             );
             await finishRecording(t, terminal);
@@ -67,7 +69,9 @@ describe("structured memory tasks", () => {
         const t = structuredHarness({
             hypaSettings: { structured: { patchBatchEvents: 3, patchFlushImportant: false } },
         });
-        writeMemory(t.store, "c", "k1", { pages: memoryRecords(["harbor"], "Harbor").pages });
+        const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+        harbor.sections[0].heading = "overview";
+        writeMemory(t.store, "c", "k1", { pages: [harbor] });
         await recordOnly(t, {
             ...analysis(),
             pageCandidates: [{ targetId: "harbor", reason: "Gate opens", confidence: 1 }],
@@ -104,7 +108,7 @@ describe("structured memory tasks", () => {
         expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual(["Cara promises to return."]);
         request.answer(
             JSON.stringify({
-                patches: [{ pageId: "harbor", heading: "Gate", op: "upsert", body: "Final gate state" }],
+                patches: [{ pageId: "harbor", heading: "overview", op: "upsert", body: "Final gate state" }],
             }),
         );
         expect(await finished).toMatchObject({ outcome: "flushed" });
@@ -112,7 +116,7 @@ describe("structured memory tasks", () => {
         expect(eventRecord(t).pendingPatch).toBeUndefined();
         expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual([
             "Cara promises to return.",
-            "Harbor: Gate\nFinal gate state",
+            "Harbor: overview\nFinal gate state",
         ]);
     });
 

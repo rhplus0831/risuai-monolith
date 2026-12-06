@@ -130,17 +130,19 @@ the preview's, and needs a strictly shorter body, which skips the `sectionBodyCh
 section can shrink. The panel sends the preview's memory revision.
 
 `sectionKeep` also reads event statuses so it can drop retracted provenance when clearing `unsupported`. `sectionAdd`
-allows missing `CHARACTER_PROSE_SLOTS` (`identity`, `currentState`) as well as free headings on creatable non-character
-pages; `sectionDelete` removes a non-scene section with an `edit` entry holding its snapshot, and `page` edits also
-allow `placePageId` on `scene` and explicit `links` on live non-scene pages. Character relationship entries accept
+allows missing `allowedProseSlots(page.type)` from `PAGE_SLOT_SCHEMAS` on typed pages and free headings on `note` pages;
+`sectionDelete` removes a non-scene section with an `edit` entry holding its snapshot, and `page` edits also allow
+`placePageId` on `scene` and explicit `links` on live non-scene pages. Character relationship entries accept
 `relationshipAdd`, `relationshipEdit`, `relationshipDelete`, `relationshipLock`, `relationshipKeep`, and
 `relationshipRelease`; adding or patching converts any legacy `relationships` section once so a character page holds
 only structured `MemoryPage.relationships`. Structured knowledge entries accept `factAdd` (held while `chatAdoptionHold`
-waits), `factEdit`, `factDelete`, `factLock`, `factKeep`, `factRelease`, and `factSuppress`. Character list items use
-`entryAdd`, `entryEdit`, `entryDelete`, `entryLock`, `entryKeep`, and `entryRelease`. Labels are unique per slot under
-`pageEntryKey`; a page holds at most 64 entries. User text may reach 4,000 characters. Entry edits preserve evidence,
-mark corrections, and clear disputes; keeps drop retracted evidence. Page links must name another live non-scene page,
-and thread links must name a live thread; null clears either link on an edit.
+waits), `factEdit`, `factDelete`, `factLock`, `factKeep`, `factRelease`, and `factSuppress`. Typed non-scene pages with
+entry slots (`PAGE_SLOT_SCHEMAS`) use `entryAdd`, `entryEdit`, `entryDelete`, `entryLock`, `entryKeep`, and
+`entryRelease`; locked legacy sections sharing an entry slot block `entryAdd` and `entryEdit`, while unlocked legacy
+sections are removed with a revert snapshot. Labels are unique per slot under `pageEntryKey`; a page holds at most 64
+entries. User text may reach 4,000 characters. Entry edits preserve evidence, mark corrections, and clear disputes;
+keeps drop retracted evidence. Page links must name another live non-scene page, and thread links must name a live
+thread; null clears either link on an edit.
 
 See `parseMemoryEdit`, `applyPageEdit`, and `applyFactEdit` for rule bounds, and [Limitations](#limitations) for what a
 rebuild or compaction keeps.
@@ -213,11 +215,11 @@ counts bound text that holds headings, fences or `---`.
   `generationInfo.memory` is its copy, or what the send said ([Receipts](read.md#receipts)).
 - `MemoryEvent.storyTime` and `MemoryStoryDate` define the story time. Admission validates a `date`'s calendar values;
   existing records can omit it. `parseStoryDate`, `formatStoryDate` and `isStoryDate` define the shared contract.
-- `MemoryPage.entries` holds character `condition`, `goals`, `inventory`, and `openContinuity` items with label, text,
-  optional page/thread links, evidence, and individual trust flags. `entryId` and `entryBefore` address their history;
-  receipt rows also carry `entryLabel`, and page text-search hits carry `entryId`. Markdown frontmatter carries the
-  nested entries. Restore rejects repeated ids or slot/label keys, non-character entries, and a slot represented by both
-  entries and a legacy section.
+- `MemoryPage.entries` holds structured slot items across typed non-scene pages (`PAGE_SLOT_SCHEMAS`), with label, text,
+  optional links, evidence, and trust flags. `entryId`/`entryBefore` track history; receipts carry `entryLabel`, search
+  hits carry `entryId`, and Markdown frontmatter stores entries. Restore rejects duplicate ids or keys, entries on
+  `note`/`scene`, invalid entry or `entryBefore` slots, and slot collisions with legacy sections, while keeping distinct
+  legacy headings on non-character typed pages restorable.
 - `MemoryPage.relationships` holds optional per-target relationship entries (`MemoryRelationship`) on character pages
   instead of a legacy `"relationships"` section; `MemoryPageHistoryEntry.relationshipId` and `relationshipBefore` track
   per-relationship changes independently in history and revert. `MemoryPage.placePageId` links a `scene` page to a
@@ -295,8 +297,9 @@ counts bound text that holds headings, fences or `---`.
   `MEMORY_GREETING_EVIDENCE_ID` (`.`, never a message id) only for a matching recorded citation.
 - A history entry's `before` pairs its body with its provenance and sources so a revert restores them together. See
   `MemoryPageHistoryEntry` for how history represents section and whole-page changes.
-- A character section's `heading` holds a `CHARACTER_SECTION_SLOTS` key. A stored page can lack a slot until a patch
-  adds it. The seven manifest slots remain stable; new prose uses `CHARACTER_PROSE_SLOTS`, and list items use
+- `PAGE_SLOT_SCHEMAS` defines allowed prose and entry slots per page type (`note` keeps free headings). On characters, a
+  section's `heading` holds a `CHARACTER_SECTION_SLOTS` key and a stored page can lack a slot until a patch adds it; the
+  seven manifest slots remain stable, new character prose uses `CHARACTER_PROSE_SLOTS`, and character list items use
   `CHARACTER_ENTRY_SLOTS`. See `MemorySection` and `applyPageEdit` for heading rules.
 - `MemoryPage.namedByUser` marks a title or alias list a person chose with a [page tool](pages.md#rename-and-aliases);
   absent means the writer's naming.

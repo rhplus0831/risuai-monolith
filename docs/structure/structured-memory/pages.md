@@ -42,13 +42,14 @@ for draft handling as the fence lifts.
 ### A person's page
 
 `createPage` posts `create` using the contents revision because a new page has no page revision of its own. The form
-offers `MEMORY_CREATABLE_PAGE_TYPES`, starting on a note; a character takes one of `CHARACTER_PROSE_SLOTS` as its
-heading. `planPages` matches a writer's create by type and name, so the writer patches a person's page instead of making
-a second one. The route checks `chatAdoptionHold` in the same step as the write so the first page cannot silently settle
-a pending adoption choice. The tab opens the page from `applyPageTool` in Manage. Add another section with
-[the edit route](records.md#the-edit-route) (`sectionAdd`, including missing `identity` and `currentState`), or remove
-one with `sectionDelete`. A server from before typed pages stores a note whatever `type` says; `createPage` compares the
-answered type and says so.
+offers `MEMORY_CREATABLE_PAGE_TYPES`, starting on a note; each typed page takes one of `allowedProseSlots(type)` from
+`PAGE_SLOT_SCHEMAS` as its heading, while `note` keeps free headings (switching types preserves compatible prose
+headings and the note free-heading draft). `planPages` matches a writer's create by type and name, so the writer patches
+a person's page instead of making a second one. The route checks `chatAdoptionHold` in the same step as the write so the
+first page cannot silently settle a pending adoption choice. The tab opens the page from `applyPageTool` in Manage. Add
+another section with [the edit route](records.md#the-edit-route) (`sectionAdd`, allowing missing standard prose slots on
+typed pages and free headings on `note`), or remove one with `sectionDelete`. A server from before typed pages stores a
+note whatever `type` says; `createPage` compares the answered type and says so.
 
 The personal name and corrected section survive [a rebuild](rebuild.md#what-a-rebuild-keeps). The writer can still patch
 an unlocked correction. See `flagUnsupportedSections` in `server/src/prompt/memory/structured/edits.ts` for how empty
@@ -87,12 +88,13 @@ location. Its comment owns what stays as stored and which reason wins when two p
 keep their original references.
 
 Entry merges join duplicate slot/label keys, preserve evidence and marks, enforce `entriesPerPage`, and leave
-`entryId`/`entryBefore` history. Page links to the source remap on every live page; self-links on the target clear.
-Other live pages' entry snapshots remap too, so a later revert cannot reconnect an entry to the trashed source. A sole
-protected entry wins a text conflict and retains its lock. Conflicts with both or neither side protected retain both
-texts as disputed and unlock the merged entry; equal texts retain either side's lock. Split can move all entries of a
-character list slot and must leave at least one section, relationship group, or entry slot on the original page. The
-editor exposes these slots alongside prose headings.
+`entryId`/`entryBefore` history. Page links to the source remap on every live page; self-links on the target clear. Both
+the merge target's own `entryBefore.targetPageId` snapshots and other live pages' entry snapshots remap or clear, so a
+later revert cannot reconnect an entry to the trashed source. A sole protected entry wins a text conflict and retains
+its lock. Conflicts with both or neither side protected retain both texts as disputed and unlock the merged entry; equal
+texts retain either side's lock. Split can move all entries of any typed page's entry slot and must leave at least one
+section, relationship group, or entry slot on the original page. The editor exposes these slots alongside prose
+headings.
 
 `reshaped` outlives history on a merge target and both split pages. See `seededPage` in
 `server/src/prompt/memory/structured/rebuild.ts` for the seed and [Limitations](#limitations) for how a branch treats
@@ -195,9 +197,9 @@ Decisions: Structured Memory slice 7d, archive, unless an entry names another.
   types, hides the row. A write there sets the column to the true type and keeps `trashedAt`; after rolling forward that
   page reads as live until a tool writes it, and its detail shows Restore.
 - A receipt keeps the title of its time, so after a rename an older receipt names the old title.
-- Section and relationship edits support explicit addition (including missing `identity` and `currentState`) and
-  non-scene deletion (`sectionDelete`). Reverting a writer-created change still removes only that change through
-  [the revert route](records.md#the-revert-route).
+- Section and relationship edits support explicit addition (including missing standard prose slots on typed pages and
+  free headings on `note`) and non-scene deletion (`sectionDelete`). Reverting a writer-created change still removes
+  only that change through [the revert route](records.md#the-revert-route).
 - A created page's whole-page `create` entry has no heading, so a rebuild, which keeps the history of marked headings,
   drops it.
 - An older build's rebuild does not read `namedByUser`, so a renamed page with nothing else of a person's on it is

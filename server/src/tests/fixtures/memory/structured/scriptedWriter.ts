@@ -13,7 +13,7 @@
 
 import { createHash } from "node:crypto";
 import {
-    CHARACTER_ENTRY_SLOTS,
+    isPageEntrySlot,
     pageEntryKey,
     type MemoryPageCandidate,
     type MemoryPageType,
@@ -357,7 +357,7 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
                     relChanges.set(targetPageId, standing);
                     continue;
                 }
-                if (row.type === "character" && (CHARACTER_ENTRY_SLOTS as readonly string[]).includes(heading)) {
+                if (isPageEntrySlot(row.type, heading)) {
                     const label = text.slice(0, 60).trim() || heading;
                     const entryKey = pageEntryKey(heading, label);
                     if (lockedEntries.has(entryKey) || omittedEntries.has(entryKey)) continue;
@@ -381,7 +381,10 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
                         body = text;
                         break;
                     case "append": {
-                        const keep = heading === "visits" ? APPEND_LINES.visits : APPEND_LINES.other;
+                        const keep =
+                            row.type === "location" && heading === "currentState"
+                                ? APPEND_LINES.visits
+                                : APPEND_LINES.other;
                         body = [...lines, `- ${text}`].slice(-keep).join("\n");
                         break;
                     }

@@ -54,35 +54,40 @@ re-records. `mergePatchTargets` walks pending events in storage order, then the 
 only from live non-scene pages and keeps one row per page in first-seen order, joining reasons within `factChars`.
 
 `showTargets` shares the prompt budget across rows. Its comment owns charging order, whole editable bodies, `notShown`,
-`maxChars` guidance at `sectionTargetChars` (85% of the budget), locked excerpts, empty character slots, and `allLocked`
-and `overBudget` refusals.
+`maxChars` guidance at `sectionTargetChars` (85% of the budget), locked excerpts, empty standard prose slots, and
+`allLocked` and `overBudget` refusals.
 
 `patchSlots` puts the event in `previous`, preserving every key line and its speaker. A batch uses an `events` list in
 storage order, with the window's event last. Its `earlier` includes only pending events with at least one shown target;
 events held entirely on trashed, locked or over-budget pages, or naming only deleted pages, spend no prompt tokens.
 `patchRulesFor` keeps the applicable rules in `PATCH_RULES` order, plus a later-event override for a batch. The source
-owns the predicates for locked or omitted sections, candidate reasons, page types, editable or empty character slots,
-disputes, corrections, takebacks, and size guidance. Default prompt previews use the full rules.
-[Fine-tuning](read.md#prompt-fine-tuning) uses the same runtime slot values.
+owns the predicates for locked or omitted sections, candidate reasons, per-type page rules (`location`, `faction`,
+`item`, `concept`, `note`), editable or empty standard prose slots, disputes, corrections, takebacks, and size guidance.
+Default prompt previews use the full rules. [Fine-tuning](read.md#prompt-fine-tuning) uses the same runtime slot values.
 
 A window's custom or batched patch prompt must fit the run record margin before the call. Oversize fails `inputTooLarge`
 and clears `patchInput`. No rows means no patch call. A failed request or unreadable patch answer records `patchFailed`,
 leaving the window open and earlier events pending. An eligible retry [reuses analysis](writer.md#a-writer-run) and
 builds fresh patch rows.
 
-### Character entries
+### Structured entries
 
-Character prose uses `identity` and `currentState`. The `condition`, `goals`, `inventory`, and `openContinuity` slots
-use `MemoryPage.entries`, keyed by `pageEntryKey(slot, label)`. The writer names one item with `heading` and
-`entryLabel`, using only `upsert` or `delete`. Optional `targetPageId` links to another live non-scene page;
-`targetThreadId` names a listed thread. Omitted link fields retain existing links.
+`PAGE_SLOT_SCHEMAS` splits typed non-scene pages into standard prose slots (`character`: `identity`, `currentState`;
+`location`: `overview`, `currentState`; `faction`: `overview`, `currentState`; `item`: `overview`, `currentState`;
+`concept`: `overview`, `rules`) and structured `MemoryPage.entries` slots (`character`: `condition`, `goals`,
+`inventory`, `openContinuity`; `location`: `features`, `occupants`; `faction`: `members`, `goals`; `item`: `properties`,
+`holders`; `concept`: `examples`). `note` keeps free prose headings, even when a heading shares an entry slot name, and
+`currentState` omits `(was: ...)` lines on typed pages. Entries are keyed by `pageEntryKey(slot, label)`. The writer
+names one item with `heading` and `entryLabel`, using only `upsert` or `delete`. Optional `targetPageId` links to
+another live non-scene page; `targetThreadId` names a listed thread. Omitted link fields retain existing links.
 
-`showTargets` prioritizes condition entries, then relevant entries, then the remaining unlocked entries within
-`promptPatchChars`. Locked entries and `entriesNotShown` stay unseen for admission. Locked legacy list sections remain
-visible and block entry creation or writer updates in their slot even after `entries` exists. Creating an entry keeps
-any removed unlocked legacy section in history, including its evidence and marks. Editable legacy list sections and
-`knowledge` are omitted from the writer's rows. `seenEntries` checks the shown text again at commit, including additions
-and deletions during the request.
+`showTargets` prioritizes `condition` entries on characters, then relevant entries, then the remaining unlocked entries
+within `promptPatchChars`. Locked entries and `entriesNotShown` stay unseen for admission. Locked legacy sections
+sharing an entry slot remain visible and block entry creation, edits, or writer updates in their slot even after
+`entries` exists. Creating an entry keeps any removed unlocked legacy section in history, including its evidence and
+marks, and unlocked legacy conversion frees section capacity under `sectionsPerPage`. Editable legacy non-slot sections
+and `knowledge` are omitted from typed pages' writer rows. `seenEntries` checks the shown text again at commit,
+including additions and deletions during the request.
 
 Reverting a legacy removal requires undoing entries in the same slot first, so a page never restores two sources for one
 slot.
@@ -187,8 +192,9 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
 
 ## Invariants
 
-- Keep row selection, prompt rules and admission aligned. `RULES` and `PATCH_RULES` govern the hand-off for `identity`,
-  `currentState` and the four entry slots. Entries hold current values independently.
+- Keep row selection, prompt rules and admission aligned. `RULES` and `PATCH_RULES` govern the hand-off for the
+  `PAGE_SLOT_SCHEMAS` prose and entry slots across typed pages (`note` keeps free headings). Entries hold current values
+  independently.
 - Keep patch admission tied to the sections the call actually saw. A refusal cancels its page group except for
   `sectionTooLong`, `relationshipTooLong`, `entryTooLong`, `invalidEntryTarget`, `duplicateEntry`, and `tooManyEntries`,
   which refuse only that patch. The module header owns conflict and evidence rules.

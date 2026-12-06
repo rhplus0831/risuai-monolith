@@ -129,6 +129,7 @@ describe("structured memory tasks", () => {
             ),
         );
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        page.sections[0].heading = "overview";
         writeMemory(t.store, "c", "k1", { pages: [page] });
 
         const startedAt = t.clock.now;
@@ -143,7 +144,7 @@ describe("structured memory tasks", () => {
         analysisRequest.answer(analysisAnswer);
         const patchRequest = await nextPatch(t, 1, terminal);
         const patchAnswer = JSON.stringify({
-            patches: ["Gate", "Hearth"].map((heading) => ({
+            patches: ["overview", "currentState"].map((heading) => ({
                 pageId: page.id,
                 heading,
                 op: "upsert",
@@ -855,13 +856,13 @@ describe("structured memory tasks", () => {
                     patches: [
                         {
                             pageId: "castle",
-                            heading: "Gate",
+                            heading: "overview",
                             op: "upsert",
                             body: "An old farm gate replaces the castle gate.",
                         },
                         {
                             pageId: archiveId,
-                            heading: "Records",
+                            heading: "overview",
                             op: "upsert",
                             body: "The farm's archive held the letter.",
                         },
@@ -911,7 +912,7 @@ describe("structured memory tasks", () => {
             expect(replacement).not.toHaveProperty("rerecord");
             expect(t.store.memory.readRecord("c", "k1", "pages", archiveId)!.data).toMatchObject({
                 title: "Archive",
-                sections: [{ heading: "Records", body: "The farm's archive held the letter." }],
+                sections: [{ heading: "overview", body: "The farm's archive held the letter." }],
                 links: ["castle"],
             });
         },

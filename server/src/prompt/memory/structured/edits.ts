@@ -1,8 +1,11 @@
 import type { Message } from "../../../../../shared/database.ts";
 import { isValidResourceId } from "../../../../../shared/resources.ts";
 import {
-    CHARACTER_PROSE_SLOTS,
-    CHARACTER_ENTRY_SLOTS,
+    ALL_PAGE_ENTRY_SLOTS,
+    allowedEntrySlots,
+    isPageEntrySlot,
+    isFreeHeadingPageType,
+    isPageProseSlot,
     pageEntryKey,
     type MemoryPageEntry,
     MEMORY_CONTEXT_MODES,
@@ -320,7 +323,7 @@ export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
             return null;
         if (kind === "entryAdd")
             return typeof slot === "string" &&
-                CHARACTER_ENTRY_SLOTS.some((known) => known === slot) &&
+                (ALL_PAGE_ENTRY_SLOTS as readonly string[]).includes(slot) &&
                 typeof label === "string" &&
                 typeof text === "string" &&
                 targetPageId !== null &&
@@ -552,15 +555,18 @@ function applyEntryEdit(
     livePages: readonly Pick<MemoryPage, "id" | "type">[],
     liveThreads?: readonly Pick<MemoryThread, "id">[],
 ): MemoryPage | null {
-    if (page.type !== "character")
-        throw new MemoryEditRefusal("invalid", "Only character pages have structured entries");
+    if (allowedEntrySlots(page.type).length === 0)
+        throw new MemoryEditRefusal("invalid", "Only typed pages with structured entry slots have entries");
     const entries = page.entries ?? [];
     const before = edit.kind === "entryAdd" ? undefined : entries.find(({ id }) => id === edit.entryId);
     if (edit.kind !== "entryAdd" && !before) throw new MemoryEditRefusal("sectionGone", "The page has no such entry");
     const slot = edit.kind === "entryAdd" ? edit.slot : before!.slot;
-    if (!CHARACTER_ENTRY_SLOTS.some((known) => known === slot))
-        throw new MemoryEditRefusal("invalid", "Unknown character entry slot");
-    const legacySections = edit.kind === "entryAdd" ? page.sections.filter(({ heading }) => heading === slot) : [];
+    if (!isPageEntrySlot(page.type, slot))
+        throw new MemoryEditRefusal("invalid", "Unknown entry slot for this page type");
+    const legacySections =
+        edit.kind === "entryAdd" || edit.kind === "entryEdit"
+            ? page.sections.filter(({ heading }) => heading === slot)
+            : [];
     if (legacySections.some(({ locked }) => locked))
         throw new MemoryEditRefusal("invalid", "The legacy section for this entry slot is locked");
     const replace = (entry: MemoryPageEntry) => ({
@@ -681,8 +687,8 @@ function addSection(page: MemoryPage, heading: string, body: string, stamp: Edit
     if (page.type === "scene") {
         throw new MemoryEditRefusal("invalid", "Scene sections cannot be added");
     }
-    if (page.type === "character" && !CHARACTER_PROSE_SLOTS.some((slot) => slot === heading)) {
-        throw new MemoryEditRefusal("invalid", "Character prose sections must use identity or currentState");
+    if (!isFreeHeadingPageType(page.type) && !isPageProseSlot(page.type, heading)) {
+        throw new MemoryEditRefusal("invalid", "Typed pages only allow their standard prose slots");
     }
     if (page.sections.some((section) => section.heading === heading)) {
         throw new MemoryEditRefusal("invalid", "The page already has a section with that heading");

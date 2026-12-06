@@ -206,8 +206,8 @@ const KEY_LINE_GUIDANCE_RULE =
     "- Choose as key lines the ones that carry a decision, a promise, a revealed fact, or a feeling; leave out greetings and filler.";
 
 const PATCH_FORMAT = `Answer with one JSON object and nothing else:
-{ "patches": [{ "pageId": "page id", "heading": "section heading or entry slot", "entryLabel": "short item name, for condition, goals, inventory or openContinuity", "targetPageId": "optional live page link for an entry, or relationship target", "targetThreadId": "optional listed thread id for an entry", "targetName": "listed target name, only for an existing unlinked relationship", "op": "upsert or delete", "body": "the whole current value, on an upsert", "conflict": "${MEMORY_PATCH_CONFLICTS.join(" or ")}, when it replaces a value", "was": "the value it replaces", "confidence": 0.9 }] }
-For character entries, name one item per patch using heading and entryLabel. For relationships, name one target per patch with targetPageId or an already-listed targetName.
+{ "patches": [{ "pageId": "page id", "heading": "section heading or entry slot", "entryLabel": "short item name, for an entry slot", "targetPageId": "optional live page link for an entry, or relationship target", "targetThreadId": "optional listed thread id for an entry", "targetName": "listed target name, only for an existing unlinked relationship", "op": "upsert or delete", "body": "the whole current value, on an upsert", "conflict": "${MEMORY_PATCH_CONFLICTS.join(" or ")}, when it replaces a value", "was": "the value it replaces", "confidence": 0.9 }] }
+For structured entries, name one item per patch using heading and entryLabel. For relationships, name one target per patch with targetPageId or an already-listed targetName.
 At most ${LIMITS.patchesPerCall} patches, each body at most ${LIMITS.sectionBodyChars} characters. With nothing to change, answer { "patches": [] }.`;
 
 type PatchRuleCondition =
@@ -216,7 +216,11 @@ type PatchRuleCondition =
     | "notShown"
     | "reason"
     | "character"
-    | "nonCharacter"
+    | "location"
+    | "faction"
+    | "item"
+    | "concept"
+    | "note"
     | "disputed"
     | "userCorrected"
     | "maxChars"
@@ -245,8 +249,16 @@ function renderPatchRules(
             `- A page's "reason" is the analysis call's note of what changes on it: a lead to check against the event, not itself evidence.`,
         keep("character") &&
             `- A character page uses identity and currentState prose, relationships, and individual condition, goals, inventory and openContinuity entries. A heading marked empty has no text yet.`,
-        keep("nonCharacter") &&
-            `- Non-character pages (location, item, faction, concept, note) use free headings: keep a small set of reusable headings (such as overview, current state, features, owner, or members) and update them in place instead of creating a new heading every turn.`,
+        keep("location") &&
+            `- A location page uses overview prose for lasting nature, history and setting, currentState prose for present condition and events, and individual features and occupants entries. Patch each entry with its slot in heading, a concise entryLabel, op "upsert" or "delete", and its current value in body, aiming for at most ${LIMITS.entryTextSoftChars} characters, with no "(was: ...)" lines. Optionally link targetPageId to a live non-scene page other than this page and targetThreadId to a listed thread. Leave locked or entriesNotShown entries untouched.`,
+        keep("faction") &&
+            `- A faction page uses overview prose for lasting nature and history, currentState prose for present condition and events, and individual members and goals entries. Patch each entry with its slot in heading, a concise entryLabel, op "upsert" or "delete", and its current value in body, aiming for at most ${LIMITS.entryTextSoftChars} characters, with no "(was: ...)" lines. Optionally link targetPageId to live non-scene member or target pages other than this page and targetThreadId to a listed thread where relevant. Leave locked or entriesNotShown entries untouched.`,
+        keep("item") &&
+            `- An item page uses overview prose for lasting nature and history, currentState prose for present condition and events, and individual properties and holders entries. Patch each entry with its slot in heading, a concise entryLabel, op "upsert" or "delete", and its current value in body, aiming for at most ${LIMITS.entryTextSoftChars} characters, with no "(was: ...)" lines. Optionally link targetPageId to live non-scene holders or related pages other than this page and targetThreadId to a listed thread where relevant. Leave locked or entriesNotShown entries untouched.`,
+        keep("concept") &&
+            `- A concept page uses overview prose for its nature, rules prose for how it works, and individual examples entries. Patch each entry with its slot in heading, a concise entryLabel, op "upsert" or "delete", and its current value in body, aiming for at most ${LIMITS.entryTextSoftChars} characters, with no "(was: ...)" lines. Optionally link targetPageId to a live non-scene page other than this page and targetThreadId to a listed thread where relevant. Leave locked or entriesNotShown entries untouched.`,
+        keep("note") &&
+            `- A note page uses free headings: keep a small set of reusable headings and update them in place instead of creating a new heading every turn.`,
         keep("identity") &&
             `- identity holds what lasts about the character: name, what they are (species, occupation, nature, standing in the world), appearance, background, and defining traits. A role that comes from the situation (a customer, a visitor, a guest, someone at the shop today) is currentState, not identity. When the event shows such a role has ended, upsert identity without it, keeping every other fact; mention the past role only as background when it still matters.
 - A fact with one current value (a version number, a rank or title, an affiliation, an age) is replaced by the new value, with conflict "change", when the event establishes that the same character's own value moved on. A recollection of an old value, another character's value, or a plan establishes nothing and changes identity nothing.
@@ -306,7 +318,11 @@ function patchRulesFor(rows: readonly PatchRow[], several: boolean, relationship
         ),
         reason: rows.some((row) => row.reason !== undefined),
         character: characters.length > 0,
-        nonCharacter: rows.some((row) => row.type !== "character"),
+        location: rows.some((row) => row.type === "location"),
+        faction: rows.some((row) => row.type === "faction"),
+        item: rows.some((row) => row.type === "item"),
+        concept: rows.some((row) => row.type === "concept"),
+        note: rows.some((row) => row.type === "note"),
         identity: editable.has("identity"),
         currentState: editable.has("currentState"),
         condition:

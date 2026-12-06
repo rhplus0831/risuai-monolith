@@ -374,7 +374,7 @@ describe("structured memory evaluation", () => {
         await request(analysisFrame, window);
         const patchFrame = "You keep the pages of a long roleplay's memory. Update them";
         const target = entry.patches[0];
-        const page = { id: "p", type: "location", title: target.title, sections: [], notShown: [] };
+        const page = { id: "p", type: "note", title: target.title, sections: [], notShown: [] };
         target.sections = [
             { heading: "status", op: "replace", text: "abcdefgh" },
             { heading: "notes", op: "replace", text: "one\ntwo\nthree\nfour\nfive\nsix" },
@@ -395,7 +395,7 @@ describe("structured memory evaluation", () => {
         const sections = [
             {
                 pageId: "p",
-                type: "location",
+                type: "note",
                 title: target.title,
                 heading: "status",
                 targetChars: 1360,
@@ -403,7 +403,7 @@ describe("structured memory evaluation", () => {
             },
             {
                 pageId: "p",
-                type: "location",
+                type: "note",
                 title: target.title,
                 heading: "notes",
                 targetChars: 1360,

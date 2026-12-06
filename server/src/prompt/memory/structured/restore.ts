@@ -1,7 +1,11 @@
 import { isValidResourceId } from "../../../../../shared/resources.ts";
 import {
     CHARACTER_SECTION_SLOTS,
-    CHARACTER_ENTRY_SLOTS,
+    ALL_PAGE_ENTRY_SLOTS,
+    PAGE_SLOT_SCHEMAS,
+    allowedEntrySlots,
+    isFreeHeadingPageType,
+    isPageEntrySlot,
     pageEntryKey,
     type MemoryPageEntry,
     type MemoryPageEntryContent,
@@ -51,8 +55,8 @@ import type { MemoryChanges, MemoryEventWrite } from "../../../data/memoryStore.
  *   of what stayed behind. Sources are not compared with the chat's messages: reconciliation answers for
  *   that.
  * - Fields the types do not name stay, unread, so a newer file loses nothing.
- * - Character section headings must be distinct keys from `CHARACTER_SECTION_SLOTS`; other page types
- *   keep free headings. Unknown or duplicate character headings refuse the whole restore.
+ * - Character section headings retain their known legacy keys. Other typed pages accept distinct
+ *   legacy headings, while structured entries and history must belong to the owning page's schema.
  * - Two fields of an event stay behind: `createdRevision`, which the store stamps, and `rerecord`, a
  *   request about the source chat that would spend a call nobody asked for, as on a copy. `keptState` stays.
  */
@@ -176,7 +180,7 @@ const isRelationship = shaped<MemoryRelationship>({
 });
 
 const entryContentChecks: FieldChecks<MemoryPageEntryContent> = {
-    slot: oneOf(CHARACTER_ENTRY_SLOTS),
+    slot: oneOf(ALL_PAGE_ENTRY_SLOTS),
     label: (value) => typeof value === "string" && value.trim() !== "",
     text: (value) => typeof value === "string" && value.trim() !== "",
     targetPageId: optional((value) => typeof value === "string" && value.trim() !== ""),
@@ -232,12 +236,18 @@ const isPage: Check = (value) => {
     if (!isPageShape(value)) return false;
     const page = value as MemoryPage;
     if (page.type !== "scene" && page.placePageId !== undefined) return false;
-    if (page.type !== "character") return page.relationships === undefined && page.entries === undefined;
+    if (!PAGE_SLOT_SCHEMAS[page.type].hasRelationships && page.relationships !== undefined) return false;
+    if (allowedEntrySlots(page.type).length === 0 && page.entries !== undefined) return false;
+    if (!page.history.every((entry) => !entry.entryBefore || isPageEntrySlot(page.type, entry.entryBefore.slot)))
+        return false;
+    if (!page.history.every((entry) => !entry.relationshipBefore || PAGE_SLOT_SCHEMAS[page.type].hasRelationships))
+        return false;
     const headings = page.sections.map(({ heading }) => heading);
     if (page.entries !== undefined) {
         const ids = page.entries.map(({ id }) => id);
         const keys = page.entries.map(({ slot, label }) => pageEntryKey(slot, label));
         if (
+            !page.entries.every(({ slot }) => isPageEntrySlot(page.type, slot)) ||
             new Set(ids).size !== ids.length ||
             new Set(keys).size !== keys.length ||
             page.entries.some(({ slot }) => headings.includes(slot))
@@ -248,9 +258,12 @@ const isPage: Check = (value) => {
         const ids = page.relationships.map(({ id }) => id);
         if (new Set(ids).size !== ids.length || headings.includes("relationships")) return false;
     }
-    return (
-        headings.every(oneOf([...CHARACTER_SECTION_SLOTS, "knowledge"])) && new Set(headings).size === headings.length
-    );
+    if (page.type === "character")
+        return (
+            headings.every(oneOf([...CHARACTER_SECTION_SLOTS, "knowledge"])) &&
+            new Set(headings).size === headings.length
+        );
+    return isFreeHeadingPageType(page.type) || page.type === "scene" || new Set(headings).size === headings.length;
 };
 
 const isFactShape = shaped<MemoryFact>({

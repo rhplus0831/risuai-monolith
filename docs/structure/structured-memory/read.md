@@ -210,9 +210,10 @@ projection uses screen pixels so font sizes and rounded direction pills remain c
 take separate curved paths, and standing-only page pairs render as dashed edges without inflating shift counts. Pointer
 selection remembers the down target through pointer capture. Page targets can preselect a node.
 
-`MemoryEntryList.svelte` renders each character list slot in Read and Manage. Manage supports item edits, optional
-page/thread links, locks, evidence keeps, preservation, release, and deletion. The 500-character warning is advisory;
-user edits allow 4,000 characters. Search hits highlight and scroll to `entryId`, and history and Log show entry labels.
+`MemoryEntryList.svelte` renders each typed page's entry slots (`allowedEntrySlots`) in Read and Manage. Manage supports
+item edits, optional page/thread links, locks, evidence keeps, preservation, release, and deletion. The 500-character
+warning is advisory; user edits allow 4,000 characters. Search hits highlight and scroll to `entryId`, and history and
+Log show entry labels.
 
 In `PagesTab.svelte`, character pages render `MemoryPage.relationships` as per-target rows in Read and Manage (plus
 target linking for `kind: "name"` rows, lock/delete/release controls, `unsupported` Keep/Revert resolution, and a
@@ -449,10 +450,11 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 - The story date can lag in an unrecorded or undated tail. Only Gregorian dates get distance labels, and a date without
   a year counts as within the past year of the story. See the
   [design review](../../reports/audits/plan-runner/structured-memory-story-dates-2026-11-18.md).
-- An `auto` character page always offers `currentState` and unsuppressed condition entries. Identity requires
-  `pageSimilarity`. Up to eight other entries qualify by pin, a link to a page in the cast, a label mentioned in recent
-  text, or similarity; ranking prefers pins, cast links, similarity, then recency. `always` pages offer all entries and
-  prose, with relationships still filtered.
+- An `auto` character page always offers `currentState` and unsuppressed condition entries, while `identity` requires
+  `pageSimilarity`. `auto` `location`, `faction`, `item`, and `concept` pages offer standard prose plus up to eight
+  matched entries (by pin, cast link, label mention, or similarity; ranked by pin, cast link, similarity, then recency,
+  same as non-condition character entries). `always` pages offer all standard prose and entries (relationships stay
+  filtered), and legacy non-slot headings on typed pages are ignored on read.
 - The seven manifest slots report inclusion or empty, filtered, cold, and not-matched reasons. Suppressed-only slots are
   omitted from those reports. Entry vectors and target labels resolve titles only from visible pages, so `never` titles
   cannot appear through an entry link.

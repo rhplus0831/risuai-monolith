@@ -901,7 +901,8 @@ function turnOf(
             patches.push({ title, type, sections: [...sections] });
         }
     };
-    const visit = () => page(slots.P, "location", { heading: "visits", op: "append", text: `${slots.day}: ${key}` });
+    const visit = () =>
+        page(slots.P, "location", { heading: "currentState", op: "append", text: `${slots.day}: ${key}` });
     const { A, B, I, P } = slots;
     switch (kind) {
         case "travel":
@@ -918,12 +919,12 @@ function turnOf(
             analysis.stateChanges.push({ pageId: B, section: "inventory", before: "", after: I, quote: key });
             page(A, "character", { heading: "inventory", op: "removeLine", text: I });
             page(B, "character", { heading: "inventory", op: "addLine", text: I });
-            page(I, "item", { heading: "whereabouts", op: "replace", text: lines.heldBy(slots) });
+            page(I, "item", { heading: "currentState", op: "replace", text: lines.heldBy(slots) });
             world.held.set(I, B);
             visit();
             break;
         case "hide":
-            analysis.stateChanges.push({ pageId: I, section: "whereabouts", before: "", after: P, quote: key });
+            analysis.stateChanges.push({ pageId: I, section: "currentState", before: "", after: P, quote: key });
             analysis.knowledge.push({
                 pageId: A,
                 fact: lines.hidKnowledge(slots),
@@ -931,14 +932,14 @@ function turnOf(
                 quote: key,
                 knowers: [A],
             });
-            page(I, "item", { heading: "whereabouts", op: "replace", text: lines.hiddenAt(slots) });
+            page(I, "item", { heading: "currentState", op: "replace", text: lines.hiddenAt(slots) });
             world.held.delete(I);
             visit();
             break;
         case "find":
             analysis.stateChanges.push({ pageId: A, section: "inventory", before: "", after: I, quote: key });
             page(A, "character", { heading: "inventory", op: "addLine", text: I });
-            page(I, "item", { heading: "whereabouts", op: "replace", text: lines.foundNear(slots) });
+            page(I, "item", { heading: "currentState", op: "replace", text: lines.foundNear(slots) });
             world.held.set(I, A);
             visit();
             break;
@@ -966,7 +967,7 @@ function turnOf(
             analysis.relationshipShifts.push({ from: A, to: B, direction: "strained", note: key });
             page(A, "character", { heading: "relationships", op: "append", text: lines.strained(slots) });
             page(B, "character", { heading: "relationships", op: "append", text: lines.strained({ ...slots, B: A }) });
-            page(I, "item", { heading: "notes", op: "append", text: lines.quarrelNote(slots) });
+            page(I, "item", { heading: "properties", op: "append", text: lines.quarrelNote(slots) });
             break;
         case "secret": {
             const fact = FACT[language](slots);
@@ -974,7 +975,7 @@ function turnOf(
             for (const who of [A, B]) {
                 analysis.knowledge.push({ pageId: who, fact, stance: "knows", quote: key, knowers: [A, B] });
             }
-            page(I, "item", { heading: "whereabouts", op: "replace", text: lines.buried(slots) });
+            page(I, "item", { heading: "currentState", op: "replace", text: lines.buried(slots) });
             break;
         }
         case "chat":

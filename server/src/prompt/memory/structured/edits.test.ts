@@ -128,12 +128,13 @@ it("parses trimmed section additions at the text limits and refuses blank or ove
 });
 
 it("appends a personally corrected section with empty evidence and eventless edit history", () => {
+    const note: MemoryPage = { ...page, type: "note" };
     const edit = parseMemoryEdit({ kind: "sectionAdd", pageId: "p", heading: "  Route  ", body: "Bring a map." });
     if (!edit || edit.kind !== "sectionAdd") throw new Error("A valid section addition was refused");
-    expect(applyPageEdit(page, edit, stamp)).toStrictEqual({
-        ...page,
+    expect(applyPageEdit(note, edit, stamp)).toStrictEqual({
+        ...note,
         sections: [
-            ...page.sections,
+            ...note.sections,
             {
                 heading: "Route",
                 body: "Bring a map.",
@@ -145,29 +146,31 @@ it("appends a personally corrected section with empty evidence and eventless edi
             },
         ],
         history: [
-            ...page.history,
+            ...note.history,
             { id: "edit-id", heading: "Route", before: null, kind: "edit", highlighted: false, at: 20 },
         ],
     });
 });
 
-it("refuses added sections on scene pages, invalid character slots, duplicate headings and full pages", () => {
+it("refuses added sections on scene pages, invalid typed slots, duplicate headings and full pages", () => {
     const edit = { kind: "sectionAdd", pageId: "p", heading: "Route", body: "Bring a map." } as const;
+    const note: MemoryPage = { ...page, type: "note" };
     const full = {
-        ...page,
+        ...note,
         sections: Array.from({ length: STRUCTURED_MEMORY_LIMITS.sectionsPerPage }, (_, i) => ({
-            ...page.sections[0],
+            ...note.sections[0],
             heading: `Section ${i}`,
         })),
     };
     const cases: [MemoryPage, typeof edit | { kind: "sectionAdd"; pageId: string; heading: string; body: string }][] = [
         [{ ...page, type: "character" }, edit],
+        [page, edit],
         [
             { ...page, type: "character", sections: [] },
             { kind: "sectionAdd", pageId: "p", heading: "relationships", body: "- Ben: Ally" },
         ],
         [{ ...page, type: "scene" }, edit],
-        [{ ...page, sections: [{ ...page.sections[0], heading: "Route" }] }, edit],
+        [{ ...note, sections: [{ ...note.sections[0], heading: "Route" }] }, edit],
         [full, edit],
     ];
     for (const [targetPage, candidateEdit] of cases) {

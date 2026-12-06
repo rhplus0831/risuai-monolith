@@ -144,8 +144,13 @@ it("creates a page of the chosen type, a character under one of its fixed slots"
     const types = [...target.querySelectorAll<HTMLOptionElement>("[data-memory-new-note-type] option")];
     expect(types.map(({ value }) => value)).toEqual(["character", "location", "faction", "item", "concept", "note"]);
     changeSelect("[data-memory-new-note-type]", "item");
+    expect(query("[data-memory-new-note-heading] input")).toBeNull();
+    expect(
+        [...target.querySelectorAll<HTMLOptionElement>("[data-memory-new-note-heading] option")].map(
+            ({ value }) => value,
+        ),
+    ).toEqual(["overview", "currentState"]);
     typePageField("[data-memory-new-note-title] input", "Brass key");
-    typePageField("[data-memory-new-note-heading] input", "Facts");
     typePageField("[data-memory-new-note-body] textarea", "Opens the cellar.");
     press("[data-memory-new-note-save]");
     await settle();
@@ -162,14 +167,21 @@ it("creates a page of the chosen type, a character under one of its fixed slots"
     press("[data-memory-new-note-save]");
     await settle();
     expect(sent).toEqual([
-        { kind: "create", type: "item", title: "Brass key", heading: "Facts", body: "Opens the cellar." },
+        { kind: "create", type: "item", title: "Brass key", heading: "overview", body: "Opens the cellar." },
         { kind: "create", type: "character", title: "Mira", heading: "identity", body: "A lighthouse keeper." },
     ]);
 
-    // Leaving the character type must not send a slot key as a free heading.
+    // Switching from character to another typed type picks that type's slots; switching to note restores a blank free heading.
     press("[data-memory-new-note]");
     changeSelect("[data-memory-new-note-type]", "character");
     changeSelect("[data-memory-new-note-type]", "concept");
+    expect(query("[data-memory-new-note-heading] input")).toBeNull();
+    expect(
+        [...target.querySelectorAll<HTMLOptionElement>("[data-memory-new-note-heading] option")].map(
+            ({ value }) => value,
+        ),
+    ).toEqual(["overview", "rules"]);
+    changeSelect("[data-memory-new-note-type]", "note");
     expect(target.querySelector<HTMLInputElement>("[data-memory-new-note-heading] input")?.value).toBe("");
     expect(alertError).not.toHaveBeenCalled();
 });
@@ -189,7 +201,6 @@ it("says so when a server from before typed pages stored the new page as a note"
     press("[data-memory-new-note]");
     changeSelect("[data-memory-new-note-type]", "item");
     typePageField("[data-memory-new-note-title] input", "Travel notes");
-    typePageField("[data-memory-new-note-heading] input", "Route");
     typePageField("[data-memory-new-note-body] textarea", "Bring a map.");
     press("[data-memory-new-note-save]");
     await settle();

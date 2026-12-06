@@ -69,7 +69,11 @@ describe("structured memory job hand-offs", () => {
             const chaId = await seedCharacter({ messages });
             const store = testStore();
             onTestFinished(() => store.close());
-            const page = memoryRecords(["harbor"], "Harbor").pages[0];
+            const rawPage = memoryRecords(["harbor"], "Harbor").pages[0];
+            const page = {
+                ...rawPage,
+                sections: rawPage.sections.map((section) => ({ ...section, heading: "currentState" })),
+            };
             const event = {
                 ...memoryRecords(["arrival"], "The crew arrived.").events[0],
                 sources: messages.slice(0, 2).map((message, index) => ({
@@ -91,7 +95,7 @@ describe("structured memory job hand-offs", () => {
             const source = store.readChatSource(chaId, "k");
             state.summaries = [
                 JSON.stringify({
-                    patches: [{ pageId: page.id, heading: "Gate", op: "upsert", body: "The gate opened." }],
+                    patches: [{ pageId: page.id, heading: "currentState", op: "upsert", body: "The gate opened." }],
                 }),
             ];
             state.embedMode = "leak";
@@ -102,7 +106,7 @@ describe("structured memory job hand-offs", () => {
                 result: {
                     kind: "memoryFlush",
                     events: [event.id],
-                    pages: [{ pageId: page.id, sections: [expect.objectContaining({ heading: "Gate" })] }],
+                    pages: [{ pageId: page.id, sections: [expect.objectContaining({ heading: "currentState" })] }],
                     refused: [],
                     warnings: [],
                 },
@@ -147,7 +151,9 @@ describe("structured memory job hand-offs", () => {
             };
             state.summaries = [
                 JSON.stringify({
-                    patches: [{ pageId: page.id, heading: "Gate", op: "upsert", body: "The gate has been repaired." }],
+                    patches: [
+                        { pageId: page.id, heading: "currentState", op: "upsert", body: "The gate has been repaired." },
+                    ],
                 }),
             ];
             const finished = flushJob(chaId);
@@ -180,7 +186,7 @@ describe("structured memory job hand-offs", () => {
                 result: {
                     kind: "memoryFlush",
                     events: [event.id],
-                    pages: [{ pageId: page.id, sections: [expect.objectContaining({ heading: "Gate" })] }],
+                    pages: [{ pageId: page.id, sections: [expect.objectContaining({ heading: "currentState" })] }],
                 },
             });
         });
@@ -221,7 +227,7 @@ describe("structured memory job hand-offs", () => {
             };
             state.summaries = [
                 JSON.stringify({
-                    patches: [{ pageId: page.id, heading: "Gate", op: "upsert", body: "Must not land." }],
+                    patches: [{ pageId: page.id, heading: "currentState", op: "upsert", body: "Must not land." }],
                 }),
             ];
             const finished = flushJob(chaId);
@@ -684,7 +690,11 @@ describe("structured memory job hand-offs", () => {
             });
             const store = testStore();
             onTestFinished(() => store.close());
-            const page = memoryRecords(["harbor"], "Harbor").pages[0];
+            const rawPage = memoryRecords(["harbor"], "Harbor").pages[0];
+            const page = {
+                ...rawPage,
+                sections: rawPage.sections.map((section) => ({ ...section, heading: "currentState" })),
+            };
             writeMemory(store, chaId, "k", { pages: [page] });
             state.summaries = [
                 JSON.stringify({
@@ -743,7 +753,11 @@ describe("structured memory job hand-offs", () => {
                 await setChatMeta(chaId, { memoryProfileId: "chat-memory" });
                 const store = testStore();
                 onTestFinished(() => store.close());
-                const page = memoryRecords(["harbor"], "Harbor").pages[0];
+                const rawPage = memoryRecords(["harbor"], "Harbor").pages[0];
+                const page = {
+                    ...rawPage,
+                    sections: rawPage.sections.map((section) => ({ ...section, heading: "currentState" })),
+                };
                 writeMemory(store, chaId, "k", { pages: [page] });
                 state.summaries = [
                     JSON.stringify({

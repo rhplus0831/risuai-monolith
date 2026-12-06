@@ -3,22 +3,37 @@ import { expect, it } from "vitest";
 import { memoryRecords } from "../../../tests/memoryFixtures.ts";
 import { parseRestoredRecords } from "./restore.ts";
 
-it.each([
-    { problem: "an unknown heading", headings: ["identity", "Biography"] },
-    { problem: "a duplicate heading", headings: ["identity", "identity"] },
-])("refuses $problem on a character page and accepts it on a location page", ({ headings }) => {
+it("refuses unknown or duplicate headings on characters, refuses duplicates on typed pages, and accepts arbitrary headings on notes", () => {
     const { pages, events, threads } = memoryRecords(["saved"]);
-    const sections = headings.map((heading) => ({ ...pages[0].sections[0], heading }));
-    const location = { pages: [{ ...pages[0], sections }], events, threads };
-    const character = { ...location, pages: [{ ...location.pages[0], type: "character" }] };
-    expect(parseRestoredRecords(location)).toStrictEqual({ ...location, facts: [] });
-    expect(parseRestoredRecords(character)).toBeNull();
-
-    const valid = {
-        ...character,
-        pages: [{ ...character.pages[0], sections: [sections[0], { ...sections[1], heading: "knowledge" }] }],
+    const duplicate = ["identity", "identity"].map((heading) => ({ ...pages[0].sections[0], heading }));
+    const distinctLegacy = ["identity", "Biography"].map((heading) => ({ ...pages[0].sections[0], heading }));
+    const note = { pages: [{ ...pages[0], type: "note" as const, sections: duplicate }], events, threads };
+    const locationDistinct = { pages: [{ ...pages[0], sections: distinctLegacy }], events, threads };
+    const locationDuplicate = { pages: [{ ...pages[0], sections: duplicate }], events, threads };
+    const characterUnknown = {
+        ...locationDistinct,
+        pages: [{ ...locationDistinct.pages[0], type: "character" as const }],
     };
-    expect(parseRestoredRecords(valid)).toStrictEqual({ ...valid, facts: [] });
+    const characterDuplicate = {
+        ...locationDuplicate,
+        pages: [{ ...locationDuplicate.pages[0], type: "character" as const }],
+    };
+    expect(parseRestoredRecords(note)).toStrictEqual({ ...note, facts: [] });
+    expect(parseRestoredRecords(locationDistinct)).toStrictEqual({ ...locationDistinct, facts: [] });
+    expect(parseRestoredRecords(locationDuplicate)).toBeNull();
+    expect(parseRestoredRecords(characterUnknown)).toBeNull();
+    expect(parseRestoredRecords(characterDuplicate)).toBeNull();
+
+    const validChar = {
+        ...characterUnknown,
+        pages: [
+            {
+                ...characterUnknown.pages[0],
+                sections: [distinctLegacy[0], { ...distinctLegacy[1], heading: "knowledge" }],
+            },
+        ],
+    };
+    expect(parseRestoredRecords(validChar)).toStrictEqual({ ...validChar, facts: [] });
 });
 
 it("restores events with or without pending page patches and refuses malformed targets", () => {

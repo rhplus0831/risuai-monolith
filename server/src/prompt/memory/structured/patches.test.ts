@@ -21,6 +21,7 @@ const section = (heading: string, body = `Old ${heading}`): MemorySection => ({
 });
 const page = (id = "bad"): MemoryPage => ({
     ...memoryRecords([id], id).pages[0],
+    type: "note",
     sections: [section("Gate"), section("Hearth")],
 });
 const patch = (heading: string, fields: Partial<MemoryPatch> = {}): MemoryPatch => ({
@@ -157,8 +158,8 @@ it("shows whole sections within the patch budget and marks omitted headings", ()
         {
             id: "full",
             title: "full",
-            type: "location",
-            sections: full.sections.slice(0, -1).map(({ heading, body }) => ({ heading, body, maxChars: 1200 })),
+            type: "note",
+            sections: full.sections.slice(0, -1).map(({ heading, body }) => ({ heading, body, maxChars: 1600 })),
             notShown: ["Omitted"],
         },
     ]);
@@ -171,10 +172,10 @@ it("shows the full section budget starting at 85 percent", () => {
     for (const [type, heading, budget] of [
         ["character", "identity", 1600],
         ["character", "currentState", 1600],
-        ["location", "knowledge", 1200],
-        ["faction", "Members", 1200],
-        ["concept", "Definition", 1200],
-        ["item", "Properties", 800],
+        ["location", "overview", 1200],
+        ["faction", "overview", 1200],
+        ["concept", "rules", 1200],
+        ["item", "overview", 800],
         ["note", "Summary", 1600],
     ] as const) {
         const threshold = Math.floor(budget * 0.85);
@@ -211,8 +212,8 @@ it("shows no maxChars for scene, corrected, disputed, locked, empty, or omitted 
         ...page("loc"),
         type: "location",
         sections: [
-            { ...section("Gate", "g".repeat(LIMITS.sectionBodyChars)), userCorrected: true },
-            section("Harbor", "h".repeat(LIMITS.sectionBodyChars)),
+            { ...section("overview", "g".repeat(LIMITS.sectionBodyChars)), userCorrected: true },
+            section("currentState", "h".repeat(LIMITS.sectionBodyChars)),
         ],
     };
     const { rows } = showTargets(
@@ -224,8 +225,8 @@ it("shows no maxChars for scene, corrected, disputed, locked, empty, or omitted 
 
     expect(rows[0].sections.map(({ heading }) => heading)).toEqual(["state"]);
     expect(rows[1].sections.map(({ heading }) => heading)).toEqual(["identity", "currentState"]);
-    expect(rows[2].sections.map(({ heading }) => heading)).toEqual(["Gate"]);
-    expect(rows[2].notShown).toEqual(["Harbor"]);
+    expect(rows[2].sections.map(({ heading }) => heading)).toEqual(["overview"]);
+    expect(rows[2].notShown).toEqual(["currentState"]);
     expect(
         rows.flatMap(({ sections }) => sections.filter((entry) => "maxChars" in entry).map(({ heading }) => heading)),
     ).toEqual([]);
@@ -264,7 +265,7 @@ it("refuses a fully locked character without spending the next page's patch budg
         {
             id: "editable",
             title: "editable",
-            type: "location",
+            type: "note",
             reason: "Update",
             sections: [{ heading: "Gate", body: "The gate is open." }],
             notShown: [],
@@ -322,9 +323,9 @@ it("shows editable bodies before compact locked context and still refuses locked
         {
             id: "editable",
             title: "editable",
-            type: "location",
+            type: "note",
             reason: "Update",
-            sections: editable.sections.map(({ heading, body }) => ({ heading, body, maxChars: 1200 })),
+            sections: editable.sections.map(({ heading, body }) => ({ heading, body, maxChars: 1600 })),
             notShown: [],
         },
     ]);

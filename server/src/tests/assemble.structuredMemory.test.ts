@@ -204,6 +204,7 @@ describe("the context report", () => {
             Object.assign(scene, { type: "scene", title: "Scene one", contextMode: "always", participants: [] });
             scene.sections[0].heading = "place";
             scene.sections[0].body = "The first courtyard";
+            related.sections[0].heading = "overview";
             const records = anchored(
                 stored(
                     [
@@ -836,7 +837,11 @@ describe("the context report", () => {
             for (const removeTag of [false, true]) {
                 const [scene, charter, ada, hidden] = memoryRecords(["scene", "charter", "ada", "hidden"]).pages;
                 Object.assign(scene, { type: "scene", title: "At the gate", participants: ["ada"], sections: [] });
-                Object.assign(charter, { title: "Charter", contextMode: "always" });
+                Object.assign(charter, {
+                    title: "Charter",
+                    contextMode: "always",
+                    sections: [{ ...charter.sections[0], heading: "overview" }],
+                });
                 Object.assign(ada, {
                     type: "character",
                     title: "Ada",
@@ -903,7 +908,11 @@ describe("the context report", () => {
                         participants: [],
                         sections: [{ ...scene.sections[0], body: "Whole scene ".repeat(100) }],
                     });
-                    Object.assign(charter, { title: "Binding charter", contextMode: "always" });
+                    Object.assign(charter, {
+                        title: "Binding charter",
+                        contextMode: "always",
+                        sections: [{ ...charter.sections[0], heading: "overview" }],
+                    });
                     const assembly = structuredAssembly({
                         messages: fiveMessages,
                         maxContext: 1000,

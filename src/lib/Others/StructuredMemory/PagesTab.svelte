@@ -69,8 +69,11 @@
     import type { loreBook } from "../../../../shared/database.ts";
     import {
         CHARACTER_SECTION_SLOTS,
-        CHARACTER_PROSE_SLOTS,
-        CHARACTER_ENTRY_SLOTS,
+        PAGE_SLOT_SCHEMAS,
+        allowedProseSlots,
+        allowedEntrySlots,
+        isFreeHeadingPageType,
+        isPageProseSlot,
         MEMORY_CONTEXT_MODES,
         MEMORY_CREATABLE_PAGE_TYPES,
         MEMORY_FIND_HITS_MAX,
@@ -290,6 +293,7 @@
     let newNoteType = $state<MemoryCreatablePageType>("note");
     let newNoteTitle = $state("");
     let newNoteHeading = $state("");
+    let newNoteFreeHeading = $state("");
     let newNoteBody = $state("");
     let sectionAddOpen = $state(false);
     let sectionAddHeading = $state("");
@@ -475,10 +479,10 @@
             .filter(({ type }) => type !== "scene")
             .toSorted((a, b) => Number(b.type === "location") - Number(a.type === "location")),
     );
-    const missingCharacterSlots = $derived.by<string[]>(() => {
+    const missingProseSlots = $derived.by<string[]>(() => {
         const page = copy?.data;
-        return page?.type === "character"
-            ? CHARACTER_PROSE_SLOTS.filter((slot) => !page.sections.some((s) => s.heading === slot))
+        return page && !isFreeHeadingPageType(page.type)
+            ? allowedProseSlots(page.type).filter((slot) => !page.sections.some((s) => s.heading === slot))
             : [];
     });
     const unsupportedIds = $derived(new Set(contents?.unsupportedPages));
@@ -603,11 +607,17 @@
         body.trim() !== "" &&
         body.length <= sectionBodyChars;
     const newNoteFits = $derived(
-        newNoteTitle.trim() !== "" && newNoteTitle.length <= labelChars && sectionTextFits(newNoteHeading, newNoteBody),
+        newNoteTitle.trim() !== "" &&
+            newNoteTitle.length <= labelChars &&
+            sectionTextFits(newNoteHeading, newNoteBody) &&
+            (isFreeHeadingPageType(newNoteType) || allowedProseSlots(newNoteType).includes(newNoteHeading.trim())),
     );
     const sectionAddFits = $derived(
-        sectionTextFits(sectionAddHeading, sectionAddBody) &&
-            (copy?.data.type !== "character" || missingCharacterSlots.includes(sectionAddHeading.trim())),
+        copy !== null &&
+            copy.data.type !== "scene" &&
+            copy.data.sections.length < sectionsPerPage &&
+            sectionTextFits(sectionAddHeading, sectionAddBody) &&
+            (isFreeHeadingPageType(copy.data.type) || missingProseSlots.includes(sectionAddHeading.trim())),
     );
     const relationshipStandingFits = (standing: string) =>
         standing.trim() !== "" && standing.length <= sectionBodyChars;
@@ -699,7 +709,11 @@
 
     function splittableHeadings(page: MemoryPage): string[] {
         const headings = page.sections.map(({ heading }) => heading);
-        if (page.type === "character" && (page.relationships?.length ?? 0) > 0 && !headings.includes("relationships"))
+        if (
+            PAGE_SLOT_SCHEMAS[page.type].hasRelationships &&
+            (page.relationships?.length ?? 0) > 0 &&
+            !headings.includes("relationships")
+        )
             headings.push("relationships");
         for (const { slot } of page.entries ?? []) if (!headings.includes(slot)) headings.push(slot);
         return headings;
@@ -1616,28 +1630,32 @@
         newNoteType = "note";
         newNoteTitle = "";
         newNoteHeading = "";
+        newNoteFreeHeading = "";
         newNoteBody = "";
         newNoteOpen = true;
         const restored = noteDraft.restore();
         if (restored) {
             newNoteType = restored.type;
             newNoteTitle = restored.title;
-            newNoteHeading = restored.heading;
+            setNewNoteHeading(restored.heading);
             newNoteBody = restored.body;
         }
     }
 
-    /** A character page holds fixed slots, so its heading is one of them; other types take a free heading. */
+    function setNewNoteHeading(value: string) {
+        newNoteHeading = value;
+        if (isFreeHeadingPageType(newNoteType)) newNoteFreeHeading = value;
+    }
+
+    /** Keep compatible prose slots and restore a note's free heading when switching types. */
     function setNewNoteType(value: string) {
         const type = MEMORY_CREATABLE_PAGE_TYPES.find((entry) => entry === value);
         if (!type || type === newNoteType) {
             return;
         }
-        if (type === "character") {
-            newNoteHeading = CHARACTER_PROSE_SLOTS[0];
-        } else if (newNoteType === "character") {
-            newNoteHeading = "";
-        }
+        if (isFreeHeadingPageType(newNoteType)) newNoteFreeHeading = newNoteHeading;
+        if (isFreeHeadingPageType(type)) newNoteHeading = newNoteFreeHeading;
+        else if (!isPageProseSlot(type, newNoteHeading)) newNoteHeading = allowedProseSlots(type)[0] ?? "";
         newNoteType = type;
     }
 
@@ -1675,7 +1693,10 @@
             selectedId = data.id;
             view = "manage";
             keepRecord({ revision, data }, true);
-            if (cleared) newNoteOpen = false;
+            if (cleared) {
+                newNoteOpen = false;
+                newNoteFreeHeading = "";
+            }
             contents = { ...contents, revision };
             void readContents();
             // A server from before typed pages ignores `type` and stores a note.
@@ -1694,7 +1715,7 @@
 
     function startSectionAdd() {
         addDraft.preserve();
-        sectionAddHeading = copy?.data.type === "character" ? (missingCharacterSlots[0] ?? "") : "";
+        sectionAddHeading = copy && !isFreeHeadingPageType(copy.data.type) ? (missingProseSlots[0] ?? "") : "";
         sectionAddBody = "";
         sectionAddOpen = true;
         const restored = addDraft.restore();
@@ -1711,7 +1732,7 @@
             !sectionAddFits ||
             inTrash ||
             copy.data.type === "scene" ||
-            (copy.data.type === "character" && !missingCharacterSlots.includes(sectionAddHeading.trim()))
+            (!isFreeHeadingPageType(copy.data.type) && !missingProseSlots.includes(sectionAddHeading.trim()))
         ) {
             return;
         }
@@ -2022,7 +2043,7 @@
         }
         const body = page.sections.map(({ heading, body }) => `## ${codeText(text.headings, heading)}\n${body}`);
         if (
-            page.type === "character" &&
+            PAGE_SLOT_SCHEMAS[page.type].hasRelationships &&
             (page.relationships?.length ?? 0) > 0 &&
             !page.sections.some(({ heading }) => heading === "relationships")
         ) {
@@ -2030,7 +2051,7 @@
                 `## ${codeText(text.headings, "relationships")}\n${page.relationships!.map((rel) => `- ${relationshipTargetLabel(rel.target)}: ${rel.standing}`).join("\n")}`,
             );
         }
-        for (const slot of CHARACTER_ENTRY_SLOTS) {
+        for (const slot of allowedEntrySlots(page.type)) {
             const entries = page.entries?.filter((entry) => entry.slot === slot) ?? [];
             if (entries.length)
                 body.push(
@@ -2414,7 +2435,7 @@
 {/snippet}
 
 {#snippet relationshipsRead(page: MemoryPage)}
-    {#if page.type === "character" && page.relationships && page.relationships.length > 0}
+    {#if PAGE_SLOT_SCHEMAS[page.type].hasRelationships && page.relationships && page.relationships.length > 0}
         <section
             class="flex flex-col max-w-2xl min-w-0 gap-3 break-words"
             data-memory-relationships-read
@@ -2577,7 +2598,7 @@
 {/snippet}
 
 {#snippet relationshipsManage(page: MemoryPage)}
-    {#if page.type === "character" && (only !== "unsupported" || page.relationships?.some((rel) => rel.unsupported))}
+    {#if PAGE_SLOT_SCHEMAS[page.type].hasRelationships && (only !== "unsupported" || page.relationships?.some((rel) => rel.unsupported))}
         {@const relationships =
             only === "unsupported"
                 ? (page.relationships ?? []).filter((rel) => rel.unsupported)
@@ -2789,14 +2810,19 @@
             </label>
             <label class="flex flex-col min-w-0 gap-1" data-memory-new-note-heading>
                 <span class="text-textcolor2">{toolText.sectionHeading}</span>
-                {#if newNoteType === "character"}
+                {#if !isFreeHeadingPageType(newNoteType)}
                     <SelectInput size="sm" bind:value={newNoteHeading} disabled={controlsOff}>
-                        {#each CHARACTER_PROSE_SLOTS as slot}
+                        {#each allowedProseSlots(newNoteType) as slot}
                             <OptionInput value={slot}>{codeText(text.headings, slot)}</OptionInput>
                         {/each}
                     </SelectInput>
                 {:else}
-                    <TextInput size="sm" bind:value={newNoteHeading} disabled={controlsOff} fullwidth />
+                    <TextInput
+                        size="sm"
+                        bind:value={() => newNoteHeading, setNewNoteHeading}
+                        disabled={controlsOff}
+                        fullwidth
+                    />
                 {/if}
             </label>
             <div data-memory-new-note-body>
@@ -2822,6 +2848,7 @@
                     onclick={() => {
                         noteDraft.discard();
                         newNoteOpen = false;
+                        newNoteFreeHeading = "";
                     }}
                 >
                     <span data-memory-new-note-cancel>{text.cancel}</span>
@@ -2844,9 +2871,9 @@
             <legend>{toolText.addSection}</legend>
             <label class="flex flex-col min-w-0 gap-1" data-memory-section-add-heading>
                 <span class="text-textcolor2">{toolText.sectionHeading}</span>
-                {#if copy?.data.type === "character"}
+                {#if copy && !isFreeHeadingPageType(copy.data.type)}
                     <SelectInput size="sm" bind:value={sectionAddHeading} disabled={actionsOff}>
-                        {#each missingCharacterSlots as slot}
+                        {#each missingProseSlots as slot}
                             <OptionInput value={slot}>{codeText(text.headings, slot)}</OptionInput>
                         {/each}
                     </SelectInput>
@@ -3495,27 +3522,25 @@
 {/snippet}
 
 {#snippet entryLists(page: MemoryPage, manage: boolean)}
-    {#if page.type === "character"}
-        {#each CHARACTER_ENTRY_SLOTS as slot (slot)}
-            {#key `${page.id}:${slot}`}
-                <MemoryEntryList
-                    pageId={page.id}
-                    {slot}
-                    entries={page.entries ?? []}
-                    pages={(contents?.pages ?? []).filter(({ id, type }) => id !== page.id && type !== "scene")}
-                    threads={contents?.threads ?? []}
-                    disabled={actionsOff || inTrash}
-                    manage={manage && !inTrash}
-                    onlyUnsupported={only === "unsupported"}
-                    highlightEntryId={highlightedEntry?.pageId === page.id ? highlightedEntry.entryId : undefined}
-                    {draftLifetime}
-                    onEdit={(edit) => send(edit, page)}
-                    onSelectPage={(id) => (only === "unsupported" ? open({ tab: "pages", id }) : void select(id))}
-                    onOpenThread={(id) => open({ tab: "threads", id })}
-                />
-            {/key}
-        {/each}
-    {/if}
+    {#each allowedEntrySlots(page.type) as slot (slot)}
+        {#key `${page.id}:${slot}`}
+            <MemoryEntryList
+                pageId={page.id}
+                {slot}
+                entries={page.entries ?? []}
+                pages={(contents?.pages ?? []).filter(({ id, type }) => id !== page.id && type !== "scene")}
+                threads={contents?.threads ?? []}
+                disabled={actionsOff || inTrash}
+                manage={manage && !inTrash}
+                onlyUnsupported={only === "unsupported"}
+                highlightEntryId={highlightedEntry?.pageId === page.id ? highlightedEntry.entryId : undefined}
+                {draftLifetime}
+                onEdit={(edit) => send(edit, page)}
+                onSelectPage={(id) => (only === "unsupported" ? open({ tab: "pages", id }) : void select(id))}
+                onOpenThread={(id) => open({ tab: "threads", id })}
+            />
+        {/key}
+    {/each}
 {/snippet}
 
 {#snippet pageDetail(page: MemoryPage)}
@@ -3632,7 +3657,7 @@
             {/each}
             {@render relationshipsRead(page)}
             {@render entryLists(page, false)}
-            {#if readSections(page).length === 0 && (page.type !== "character" || !page.relationships?.length) && !page.entries?.length && !(page.type === "scene" && page.placePageId)}
+            {#if readSections(page).length === 0 && (!PAGE_SLOT_SCHEMAS[page.type].hasRelationships || !page.relationships?.length) && !page.entries?.length && !(page.type === "scene" && page.placePageId)}
                 <p class="text-textcolor2">{text.noSections}</p>
             {/if}
             {#if page.type !== "scene"}{@render pageFacts(page)}{/if}
@@ -3652,7 +3677,7 @@
         {:else if page.type === "scene" && sceneBudget === null}
             <p class="text-sm text-textcolor2">{text.sceneCountUnavailable}</p>
         {/if}
-        {#if coverageFailure && (page.sections.some((section) => section.provenance.length > 0) || page.relationships?.some((rel) => rel.provenance.length > 0))}
+        {#if coverageFailure && (page.sections.some((section) => section.provenance.length > 0) || page.relationships?.some((rel) => rel.provenance.length > 0) || page.entries?.some((entry) => entry.provenance.length > 0))}
             <p role="alert" class="text-draculared">{coverageFailure}</p>
         {/if}
         {#if page.type !== "scene" && !inTrash}
@@ -3734,7 +3759,7 @@
         {/if}
         {@const sections =
             only === "unsupported" ? page.sections.filter(({ unsupported }) => unsupported) : page.sections}
-        {#if !inTrash && page.type !== "scene" && (page.type !== "character" ? page.sections.length < sectionsPerPage : missingCharacterSlots.length > 0)}
+        {#if !inTrash && page.type !== "scene" && (isFreeHeadingPageType(page.type) ? page.sections.length < sectionsPerPage : missingProseSlots.length > 0)}
             {@render sectionAddControl()}
         {/if}
         {#if sections.length === 0}

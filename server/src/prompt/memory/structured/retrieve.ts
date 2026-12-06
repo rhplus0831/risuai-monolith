@@ -3,6 +3,11 @@ import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import {
     CHARACTER_SECTION_SLOTS,
     CHARACTER_ENTRY_SLOTS,
+    PAGE_SLOT_SCHEMAS,
+    allowedEntrySlots,
+    isFreeHeadingPageType,
+    isPageProseSlot,
+    isPageEntrySlot,
     type MemoryPageEntry,
     type CharacterSectionSlot,
     type MemoryEventsStatus,
@@ -771,8 +776,10 @@ function unawareFacts(page: MemoryPage, reading: PageReading, best: ReadonlyMap<
 const shownSections = ({ sections }: Pick<MemoryPage, "sections">) =>
     sections.filter(({ suppressed, body }) => !suppressed && body.trim() !== "");
 
-const shownEntries = ({ entries }: Pick<MemoryPage, "entries">) =>
-    (entries ?? []).filter(({ suppressed, text }) => !suppressed && text.trim() !== "");
+const shownEntries = (page: MemoryPage) =>
+    (page.entries ?? []).filter(
+        (entry) => isPageEntrySlot(page.type, entry.slot) && !entry.suppressed && entry.text.trim() !== "",
+    );
 
 const shownRelationships = ({ relationships }: Pick<MemoryPage, "relationships">) =>
     (relationships ?? []).filter(({ suppressed, standing }) => !suppressed && standing.trim() !== "");
@@ -813,7 +820,7 @@ export function recordVectorTexts(
                       text: entryVectorText(page, entry, titles),
                       updatedAt: entry.updatedAt,
                   })),
-                  ...(page.type === "character" && page.relationships !== undefined
+                  ...(PAGE_SLOT_SCHEMAS[page.type].hasRelationships && page.relationships !== undefined
                       ? shownRelationships(page).map((rel) => ({
                             page,
                             text: relationshipVectorText(page, rel, titles),
@@ -850,12 +857,13 @@ export function recordVectorTexts(
 }
 
 function proseSections(page: MemoryPage): MemorySection[] {
+    if (isFreeHeadingPageType(page.type) || page.type === "scene") return shownSections(page);
     return shownSections(page).filter(
         ({ heading }) =>
-            page.type !== "character" ||
-            (heading !== "knowledge" &&
-                !(CHARACTER_ENTRY_SLOTS as readonly string[]).includes(heading) &&
-                !(heading === "relationships" && page.relationships !== undefined)),
+            isPageProseSlot(page.type, heading) ||
+            (PAGE_SLOT_SCHEMAS[page.type].hasRelationships &&
+                page.relationships === undefined &&
+                heading === "relationships"),
     );
 }
 
@@ -892,15 +900,12 @@ function relatedEntries(
     reading: PageReading,
     best: ReadonlyMap<string, number> | null,
 ): MemoryPageEntry[] {
+    const allowed = allowedEntrySlots(page.type);
+    if (allowed.length === 0) return [];
     const entries = shownEntries(page);
     const similarity = (entry: MemoryPageEntry) => best?.get(entryVectorText(page, entry, reading.titles)) ?? 0;
     const others = entries
-        .filter(
-            (entry) =>
-                entry.slot !== "condition" &&
-                (CHARACTER_ENTRY_SLOTS as readonly string[]).includes(entry.slot) &&
-                entryMatches(page, entry, reading, best),
-        )
+        .filter((entry) => entry.slot !== "condition" && entryMatches(page, entry, reading, best))
         .sort(
             (a, b) =>
                 Number(!!b.pinned) - Number(!!a.pinned) ||
@@ -912,9 +917,7 @@ function relatedEntries(
         )
         .slice(0, RETRIEVAL_LIMITS.entriesPerCharacter);
     return [...entries.filter(({ slot }) => slot === "condition"), ...others].sort(
-        (a, b) =>
-            (CHARACTER_ENTRY_SLOTS as readonly string[]).indexOf(a.slot) -
-            (CHARACTER_ENTRY_SLOTS as readonly string[]).indexOf(b.slot),
+        (a, b) => allowed.indexOf(a.slot) - allowed.indexOf(b.slot),
     );
 }
 
@@ -1012,13 +1015,17 @@ function shownLine(
     best: ReadonlyMap<string, number> | null = null,
     renderedEntries: readonly MemoryPageEntry[] = shownEntries(page),
 ): ShownPage | null {
-    if (page.type === "character")
+    if (!isFreeHeadingPageType(page.type) && page.type !== "scene")
         sections = sections.filter(
-            ({ heading }) => heading !== "knowledge" && !(CHARACTER_ENTRY_SLOTS as readonly string[]).includes(heading),
+            ({ heading }) =>
+                isPageProseSlot(page.type, heading) ||
+                (PAGE_SLOT_SCHEMAS[page.type].hasRelationships &&
+                    page.relationships === undefined &&
+                    heading === "relationships"),
         );
     let renderedRelationships: MemoryRelationship[] = [];
     let relationships: PageLineRelationship[] = [];
-    if (page.type === "character" && page.relationships !== undefined) {
+    if (PAGE_SLOT_SCHEMAS[page.type].hasRelationships && page.relationships !== undefined) {
         sections = sections.filter(({ heading }) => heading !== "relationships");
         renderedRelationships = filterStructuredRelationships(page, reading);
         relationships = renderedRelationships.map((rel) => ({
@@ -1026,7 +1033,7 @@ function shownLine(
             standing: rel.standing,
             ...(rel.disputed ? { disputed: true } : {}),
         }));
-    } else if (page.type === "character") {
+    } else if (PAGE_SLOT_SCHEMAS[page.type].hasRelationships) {
         sections = sections.flatMap((section) => {
             if (section.heading !== "relationships") return [section];
             const body = relationshipBody(section.body, page, reading);
@@ -1149,7 +1156,7 @@ async function relatedPages(
         ...auto.flatMap((page) => [
             ...proseSections(page).map((section) => sectionVectorText(page, section)),
             ...shownEntries(page).map((entry) => entryVectorText(page, entry, reading.titles)),
-            ...(page.type === "character" && page.relationships !== undefined
+            ...(PAGE_SLOT_SCHEMAS[page.type].hasRelationships && page.relationships !== undefined
                 ? shownRelationships(page).map((rel) => relationshipVectorText(page, rel, reading.titles))
                 : []),
         ]),
@@ -1158,7 +1165,10 @@ async function relatedPages(
     for (const page of auto) {
         const shown = proseSections(page);
         const entries = shownEntries(page);
-        const shownRels = page.type === "character" && page.relationships !== undefined ? shownRelationships(page) : [];
+        const shownRels =
+            PAGE_SLOT_SCHEMAS[page.type].hasRelationships && page.relationships !== undefined
+                ? shownRelationships(page)
+                : [];
         const similarity = Math.max(
             0,
             ...shown.map((section) => best?.get(sectionVectorText(page, section)) ?? 0),

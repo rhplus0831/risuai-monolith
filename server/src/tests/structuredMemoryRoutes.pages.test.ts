@@ -794,7 +794,7 @@ it("stores a new note and added section without evidence, keeps them supported a
 it("requires the current revision and an open fence for note creation and section addition", async () => {
     const s = await server();
     const staleRevision = s.store.memory.readContents(characterId, chatId)!.revision;
-    let revision = s.write({ pages: [page("p")] });
+    let revision = s.write({ pages: [{ ...page("p"), type: "note" }] });
     const writes = [
         {
             route: "page-tools",
@@ -851,7 +851,7 @@ it("refuses note creation while HypaV3 summaries await a choice and leaves them 
 it("creates a typed page a person named and adds a thread naming it, both without an event", async () => {
     const s = await server();
     const revision = s.store.memory.readContents(characterId, chatId)!.revision;
-    const tool = { kind: "create", type: "item", title: "Brass key", heading: "Facts", body: "Opens the cellar." };
+    const tool = { kind: "create", type: "item", title: "Brass key", heading: "overview", body: "Opens the cellar." };
     const created = await answer(await s.json(`${base}/page-tools`, { revision, tool }));
     expect(created.data).toMatchObject({ type: "item", title: "Brass key", namedByUser: true });
     await answer(await s.json(`${base}/page-tools`, { revision: created.revision, tool }), 400);

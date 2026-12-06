@@ -6,7 +6,7 @@ import {
     type MemoryKnowledge,
     type MemoryManifestItem,
     type MemoryManifestLane,
-    CHARACTER_ENTRY_SLOTS,
+    allowedEntrySlots,
     type MemoryPage,
     type MemorySection,
     type MemoryStoryDate,
@@ -189,12 +189,10 @@ export function pageLine(
     { present, sections, relationships, entries = [], knowledge, unaware }: PageLineParts,
 ): string {
     const slots = [...new Set(entries.map(({ slot }) => slot))];
-    if (type === "character")
-        slots.sort(
-            (a, b) =>
-                (CHARACTER_ENTRY_SLOTS as readonly string[]).indexOf(a) -
-                (CHARACTER_ENTRY_SLOTS as readonly string[]).indexOf(b),
-        );
+    if (type !== undefined) {
+        const allowed = allowedEntrySlots(type);
+        if (allowed.length > 0) slots.sort((a, b) => allowed.indexOf(a) - allowed.indexOf(b));
+    }
     const entryClauses = slots.map(
         (slot) =>
             `${slot}: ${entries

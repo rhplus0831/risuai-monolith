@@ -1,11 +1,15 @@
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
 import {
-    CHARACTER_PROSE_SLOTS,
-    CHARACTER_ENTRY_SLOTS,
+    PAGE_SLOT_SCHEMAS,
+    ALL_PAGE_ENTRY_SLOTS,
+    allowedProseSlots,
+    allowedEntrySlots,
+    isFreeHeadingPageType,
+    isPageProseSlot,
+    isPageEntrySlot,
     pageEntryKey,
     type MemoryPageEntry,
     type MemoryThread,
-    type CharacterSectionSlot,
     MEMORY_PATCH_CONFLICTS,
     type MemoryEvent,
     type MemoryHistoryChangeKind,
@@ -85,7 +89,7 @@ import {
  *   come true later. Locked headings stay unseen for admission even when their excerpts fit.
  */
 
-/** An editable body with optional size guidance, a locked heading with a possible excerpt, or an empty character slot. */
+/** An editable body with optional size guidance, a locked heading with a possible excerpt, or an empty prose slot. */
 type PatchRowSection =
     | { heading: string; body: string; userCorrected?: true; disputed?: true; maxChars?: number }
     | { heading: string; locked: true; excerpt?: string }
@@ -176,14 +180,12 @@ type GroupEdit =
           disputed?: boolean;
       };
 
-const CHARACTER_PATCH_SECTION_SLOTS = CHARACTER_PROSE_SLOTS;
-const entrySlot = (heading: string): boolean => (CHARACTER_ENTRY_SLOTS as readonly string[]).includes(heading);
 const entrySlotLocked = (page: Pick<MemoryPage, "sections">, slot: string): boolean =>
     page.sections.some(({ heading, locked }) => heading === slot && locked);
 
 /** Whether a target has an editable section or can add one under `resolveGroup`'s rules. */
 export function writablePage(page: MemoryPage): boolean {
-    if (page.type !== "character") {
+    if (isFreeHeadingPageType(page.type) || page.type === "scene") {
         return (
             page.sections.length === 0 ||
             page.sections.some(({ locked }) => !locked) ||
@@ -191,16 +193,15 @@ export function writablePage(page: MemoryPage): boolean {
         );
     }
     return (
-        page.sections.some(
-            ({ heading, locked }) => (CHARACTER_PROSE_SLOTS as readonly string[]).includes(heading) && !locked,
-        ) ||
+        page.sections.some(({ heading, locked }) => isPageProseSlot(page.type, heading) && !locked) ||
         (page.sections.length < LIMITS.sectionsPerPage &&
-            CHARACTER_PROSE_SLOTS.some((slot) => !page.sections.some(({ heading }) => heading === slot))) ||
-        (page.relationships !== undefined
-            ? page.relationships.some(({ locked }) => !locked) ||
-              page.relationships.length < LIMITS.relationshipsPerPage
-            : !page.sections.some(({ heading, locked }) => heading === "relationships" && locked)) ||
-        CHARACTER_ENTRY_SLOTS.some(
+            allowedProseSlots(page.type).some((slot) => !page.sections.some(({ heading }) => heading === slot))) ||
+        (PAGE_SLOT_SCHEMAS[page.type].hasRelationships &&
+            (page.relationships !== undefined
+                ? page.relationships.some(({ locked }) => !locked) ||
+                  page.relationships.length < LIMITS.relationshipsPerPage
+                : !page.sections.some(({ heading, locked }) => heading === "relationships" && locked))) ||
+        allowedEntrySlots(page.type).some(
             (slot) =>
                 !entrySlotLocked(page, slot) &&
                 ((page.entries?.length ?? 0) < LIMITS.entriesPerPage ||
@@ -219,7 +220,7 @@ function effectivePageRelationships(
     entries: readonly EffectiveRelationship[];
     legacyLocked: boolean;
 } | null {
-    if (page.type !== "character") return null;
+    if (!PAGE_SLOT_SCHEMAS[page.type].hasRelationships) return null;
     if (page.relationships !== undefined) return { entries: page.relationships, legacyLocked: false };
     const legacy = page.sections.find(({ heading }) => heading === "relationships");
     if (legacy?.locked) return { entries: [], legacyLocked: true };
@@ -292,7 +293,7 @@ export function mergePatchTargets(
  * never costs a page a body.
  * Locked sections use the remaining room for excerpts of at most `promptSectionSummaryChars`, or just
  * their headings if an excerpt does not fit; their `seen` entries are always null. Rows keep page section
- * order, then empty character slots. A page with no editable sections but room for a legal addition
+ * order, then empty prose slots. A page with no editable sections but room for a legal addition
  * stays in the list. Character relationships use the same budget after sections, filtered to targets
  * named by the events or mentioned in context; without events, every target is relevant. Unlocked
  * legacy relationship sections expose virtual targets until a relationship patch converts them.
@@ -366,6 +367,7 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
             return [
                 page.id,
                 (page.entries ?? [])
+                    .filter((entry) => isPageEntrySlot(page.type, entry.slot))
                     .map((entry) => (entrySlotLocked(page, entry.slot) ? { ...entry, locked: true } : entry))
                     .toSorted(
                         (a, b) =>
@@ -378,7 +380,11 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
         }),
     );
     const showSection = (page: MemoryPage, heading: string, locked: boolean) =>
-        page.type !== "character" || (heading !== "knowledge" && (!entrySlot(heading) || locked));
+        isFreeHeadingPageType(page.type) ||
+        page.type === "scene" ||
+        isPageProseSlot(page.type, heading) ||
+        (locked && isPageEntrySlot(page.type, heading)) ||
+        (locked && PAGE_SLOT_SCHEMAS[page.type].hasRelationships && heading === "relationships");
     const targetFields = (target: MemoryRelationshipTarget) =>
         target.kind === "page"
             ? { targetPageId: target.pageId, targetTitle: relationshipTargetLabel(target, titles) }
@@ -507,7 +513,7 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
             continue;
         }
         seen.set(page.id, headings);
-        if (page.type === "character") seenEntries.set(page.id, seenItems);
+        if (allowedEntrySlots(page.type).length > 0) seenEntries.set(page.id, seenItems);
         if (relState && !relState.legacyLocked) seenRelationships.set(page.id, seenRels);
     }
     const reasons = new Map<string, string>();
@@ -551,7 +557,7 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
                 notShown.push(heading);
             }
         }
-        const slots: readonly string[] = type === "character" ? CHARACTER_PATCH_SECTION_SLOTS : [];
+        const slots = PAGE_SLOT_SCHEMAS[type].sceneOwned ? [] : allowedProseSlots(type);
         for (const heading of slots.filter((slot) => !headings.has(slot))) {
             sections.push({ heading, empty: true });
         }
@@ -608,7 +614,7 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
             title,
             ...(reason ? { reason } : {}),
             sections,
-            ...(type === "character" ? { entries } : {}),
+            ...(allowedEntrySlots(type).length > 0 ? { entries } : {}),
             ...(entriesNotShown.length ? { entriesNotShown } : {}),
             ...(relState && !relState.legacyLocked ? { relationships } : {}),
             ...(relationshipsNotShown.length > 0 ? { relationshipsNotShown } : {}),
@@ -624,21 +630,22 @@ function readPatch(value: unknown): MemoryPatch | undefined {
     if (!isPlainObject(value)) {
         return undefined;
     }
-    const { pageId, heading, was } = value;
+    const { pageId, was } = value;
     const op = value.op === "upsert" || value.op === "delete" ? value.op : undefined;
-    if (typeof pageId !== "string" || typeof heading !== "string" || heading.trim() === "" || !op) {
+    if (typeof pageId !== "string" || typeof value.heading !== "string" || value.heading.trim() === "" || !op) {
         return undefined;
     }
-    const isEntry = entrySlot(heading.trim());
+    const heading = value.heading.trim();
+    const isKnownEntrySlot = (ALL_PAGE_ENTRY_SLOTS as readonly string[]).includes(heading);
     let entryLabel: string | undefined;
     let targetThreadId: string | undefined;
     if (value.entryLabel !== undefined) {
-        if (!isEntry || typeof value.entryLabel !== "string" || !value.entryLabel.trim()) return undefined;
+        if (!isKnownEntrySlot || typeof value.entryLabel !== "string" || !value.entryLabel.trim()) return undefined;
         entryLabel = clampText(value.entryLabel.trim(), LIMITS.labelChars);
     }
     if (value.targetThreadId !== undefined) {
         if (
-            !isEntry ||
+            !isKnownEntrySlot ||
             typeof value.targetThreadId !== "string" ||
             !value.targetThreadId.trim() ||
             value.targetThreadId.trim().length > LIMITS.idChars
@@ -657,21 +664,27 @@ function readPatch(value: unknown): MemoryPatch | undefined {
         targetName = clampText(value.targetName.trim(), LIMITS.labelChars);
     }
     if (targetPageId !== undefined && targetName !== undefined) return undefined;
-    if (targetPageId !== undefined && heading.trim() !== "relationships" && !isEntry) return undefined;
-    if (targetName !== undefined && heading.trim() !== "relationships") return undefined;
+    if (targetPageId !== undefined && heading !== "relationships" && !isKnownEntrySlot) return undefined;
+    if (targetName !== undefined && heading !== "relationships") return undefined;
+    const isEntry =
+        isKnownEntrySlot &&
+        (entryLabel !== undefined ||
+            targetThreadId !== undefined ||
+            targetPageId !== undefined ||
+            (value.body === undefined && typeof value.text === "string"));
     const rawBody =
         typeof value.body === "string"
             ? value.body
-            : heading.trim() === "relationships" && typeof value.standing === "string"
+            : heading === "relationships" && typeof value.standing === "string"
               ? value.standing
-              : isEntry && value.body === undefined && typeof value.text === "string"
+              : isKnownEntrySlot && value.body === undefined && typeof value.text === "string"
                 ? value.text
                 : undefined;
     const conflict = MEMORY_PATCH_CONFLICTS.find((entry) => entry === value.conflict);
     const confidence = readConfidence(value.confidence);
     return {
         pageId: clampText(pageId, LIMITS.idChars),
-        heading: clampText(heading.trim(), LIMITS.labelChars),
+        heading: clampText(heading, LIMITS.labelChars),
         op,
         ...(targetPageId ? { targetPageId } : {}),
         ...(targetName ? { targetName } : {}),
@@ -679,7 +692,7 @@ function readPatch(value: unknown): MemoryPatch | undefined {
         ...(targetThreadId ? { targetThreadId } : {}),
         // A run keeps this, so it is bounded, but a body too long must still read as too long
         // (`resolveGroup`), even where the cut would split a surrogate pair and lose a unit. The
-        // "(was: ...)" lines go first, so the cut never hides what admission would have accepted whole.
+        // Prose loses "(was: ...)" lines first; entries keep the submitted length for their own limit.
         ...(rawBody !== undefined
             ? { body: clampText(isEntry ? rawBody : withoutWasLines(rawBody), LIMITS.sectionBodyChars + 2) }
             : {}),
@@ -778,8 +791,8 @@ function upsertOver(section: MemorySection, patch: MemoryPatch, body: string, ke
     return { heading, body: joined, kind, ...(disputed ? { disputed } : {}) };
 }
 
-/** The character slots whose body is the present alone, replaced value after value as the story moves. */
-const PRESENT_ONLY_SLOTS: ReadonlySet<string> = new Set<CharacterSectionSlot>(["currentState", "condition"]);
+/** Standard slots whose body holds only the present value. */
+const PRESENT_ONLY_SLOTS: ReadonlySet<string> = new Set(["currentState", "condition"]);
 
 /** Each of `group`, one page's patches in order, as an edit of `page`, or as the code that refuses it. */
 function resolveGroup(
@@ -792,13 +805,12 @@ function resolveGroup(
     seenEntries: ReadonlyMap<string, string | null>,
     liveThreadIds?: ReadonlySet<string>,
 ): (GroupEdit | string)[] {
-    const slots: readonly string[] = CHARACTER_PATCH_SECTION_SLOTS;
     const relState = effectivePageRelationships(page, [...livePageMap.values()]);
     const effectiveRels = relState?.entries ?? [];
     const outcomes = group.map((patch): GroupEdit | string => {
         const { heading, op } = patch;
         if (op !== "upsert" && op !== "delete") return "malformed";
-        if (page.type === "character" && entrySlot(heading)) {
+        if (isPageEntrySlot(page.type, heading)) {
             if (entrySlotLocked(page, heading)) return "lockedSection";
             if (
                 !patch.entryLabel?.trim() ||
@@ -851,7 +863,7 @@ function resolveGroup(
             };
         }
         if (patch.entryLabel !== undefined || patch.targetThreadId !== undefined) return "invalidEntryTarget";
-        if (page.type === "character" && heading === "relationships") {
+        if (PAGE_SLOT_SCHEMAS[page.type].hasRelationships && heading === "relationships") {
             if (relState?.legacyLocked) return "lockedSection";
             if ((patch.targetPageId !== undefined) === (patch.targetName !== undefined))
                 return "invalidRelationshipTarget";
@@ -910,7 +922,7 @@ function resolveGroup(
         if (op === "delete") {
             return { isRelationship: false, heading, body: null, kind: "delete" };
         }
-        if (!section && page.type === "character" && !slots.includes(heading)) {
+        if (!section && !isFreeHeadingPageType(page.type) && !isPageProseSlot(page.type, heading)) {
             return "notASlot";
         }
         const body = withoutWasLines(patch.body ?? "");
@@ -922,9 +934,8 @@ function resolveGroup(
         if ((patch.body ?? "").length > LIMITS.sectionBodyChars) {
             return "sectionTooLong";
         }
-        // A character's currentState and condition hold present values alone (`PATCH_RULES`), so they keep
-        // no replaced value.
-        const keepsWas = !(page.type === "character" && PRESENT_ONLY_SLOTS.has(heading));
+        // Standard present-state slots keep no replaced value; free headings retain their history.
+        const keepsWas = isFreeHeadingPageType(page.type) || !PRESENT_ONLY_SLOTS.has(heading);
         const edit = section ? upsertOver(section, patch, body, keepsWas) : { heading, body, kind: "create" as const };
         return typeof edit === "string" ? edit : { isRelationship: false, ...edit };
     });
@@ -949,18 +960,13 @@ function resolveGroup(
         else keys.add(key);
     }
     // Only admitted deletes make room, and refused writes reserve neither a key nor capacity.
-    let sections =
-        page.sections.length -
-        outcomes.filter(
-            (edit) => typeof edit !== "string" && !edit.isEntry && !edit.isRelationship && edit.body === null,
-        ).length;
     let entryCount =
         (page.entries?.length ?? 0) -
         outcomes.filter((edit) => typeof edit !== "string" && edit.isEntry && edit.text === null).length;
     let relCount =
         effectiveRels.length -
         outcomes.filter((edit) => typeof edit !== "string" && edit.isRelationship && edit.standing === null).length;
-    return outcomes.map((edit) => {
+    const admitted = outcomes.map((edit): GroupEdit | string => {
         if (typeof edit === "string" || edit.kind !== "create") return edit;
         if (edit.isEntry) {
             if (entryCount >= LIMITS.entriesPerPage) return "tooManyEntries";
@@ -968,7 +974,25 @@ function resolveGroup(
         } else if (edit.isRelationship) {
             if (relCount >= LIMITS.relationshipsPerPage) return "tooManyRelationships";
             relCount++;
-        } else {
+        }
+        return edit;
+    });
+    const deletedHeadings = new Set<string>();
+    const convertedSlots = new Set<string>();
+    for (const edit of admitted) {
+        if (typeof edit === "string") continue;
+        if (edit.isEntry) convertedSlots.add(edit.target.slot);
+        else if (edit.isRelationship) {
+            if (page.relationships === undefined && PAGE_SLOT_SCHEMAS[page.type].hasRelationships)
+                convertedSlots.add("relationships");
+        } else if (edit.body === null) deletedHeadings.add(edit.heading);
+    }
+    // Only surviving writes remove legacy sections; count each removed section once.
+    let sections = page.sections.filter(
+        ({ heading, locked }) => !deletedHeadings.has(heading) && (locked || !convertedSlots.has(heading)),
+    ).length;
+    return admitted.map((edit) => {
+        if (typeof edit !== "string" && !edit.isEntry && !edit.isRelationship && edit.kind === "create") {
             if (sections >= LIMITS.sectionsPerPage) return "tooManySections";
             sections++;
         }
@@ -979,7 +1003,9 @@ function resolveGroup(
 /** A relationship conversion removes the legacy section; either standing relationships or section text keep a page. */
 function emptiesPage(page: MemoryPage, edits: readonly GroupEdit[], livePages: readonly MemoryPage[]): boolean {
     const converting =
-        page.type === "character" && page.relationships === undefined && edits.some((edit) => edit.isRelationship);
+        PAGE_SLOT_SCHEMAS[page.type].hasRelationships &&
+        page.relationships === undefined &&
+        edits.some((edit) => edit.isRelationship);
     const sections = new Map(
         page.sections
             .filter(({ heading }) => !(converting && heading === "relationships"))
@@ -1022,7 +1048,7 @@ function emptiesPage(page: MemoryPage, edits: readonly GroupEdit[], livePages: r
  * - `unseenSection`: an existing body was not shown or changed since, a section was added or deleted
  *   since it was shown, or a delete names no section.
  * - `duplicateHeading`: the group names the same heading twice.
- * - `notASlot`: adds a character section outside `CHARACTER_PATCH_SECTION_SLOTS`.
+ * - `notASlot`: adds a typed page section outside its `PAGE_SLOT_SCHEMAS` prose slots.
  * - `invalidRelationshipTarget`: a relationship lacks one valid target, targets itself, or creates an
  *   unlinked target or a link to a page that is not live and non-scene.
  * - `duplicateRelationship`: the group names the same relationship target twice.
@@ -1042,7 +1068,7 @@ function emptiesPage(page: MemoryPage, edits: readonly GroupEdit[], livePages: r
  * `<old>\n[disputed] <new>`, where `<old>` is a disputed body's standing value (`disputedStanding`),
  * sets `disputed` and warns. A replacing upsert appends `(was: ...)` for
  * nonblank `was`, cut before any `(was:` it carries, to a body stripped of such lines, so a section holds
- * one at most; a character's `currentState` and `condition` get none, because they are replaced on
+ * one at most; typed pages' `currentState` and `condition` get none, because they are replaced on
  * nearly every event and the line would repeat the turn before. Neither conflict waits for approval.
  */
 export function applyPatches(arg: {
@@ -1074,13 +1100,17 @@ export function applyPatches(arg: {
         page: Pick<MemoryPage, "id" | "title"> & Partial<Pick<MemoryPage, "type">>,
         patch: MemoryPatch,
     ) => {
-        if (page.type === "character" && entrySlot(patch.heading))
+        if (
+            page.type
+                ? isPageEntrySlot(page.type, patch.heading)
+                : patch.entryLabel !== undefined || patch.targetThreadId !== undefined
+        )
             return entryWarning(kind, page, patch.heading, patch.entryLabel);
         const label =
             patch.targetPageId !== undefined
                 ? (titles.get(patch.targetPageId) ?? patch.targetPageId)
                 : patch.targetName;
-        return (patch.heading === "relationships" && page.type === "character") ||
+        return ((!page.type || PAGE_SLOT_SCHEMAS[page.type].hasRelationships) && patch.heading === "relationships") ||
             patch.targetPageId ||
             patch.targetName
             ? relationshipWarning(kind, page, label)

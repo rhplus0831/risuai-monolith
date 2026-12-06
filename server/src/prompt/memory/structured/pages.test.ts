@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
 import {
+    allowedProseSlots,
+    isFreeHeadingPageType,
     normalizeStructuredMemorySettings,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
     type MemoryEvent,
@@ -392,20 +394,27 @@ it("refuses a note title owned by a live note title or alias but allows characte
 it("creates a page of each type a person can make and refuses the scene and unknown types", () => {
     const stamp = { now: 200, newId: () => "made" };
     for (const type of ["location", "faction", "item", "concept", "note"] as const) {
+        const heading = isFreeHeadingPageType(type) ? "Facts" : allowedProseSlots(type)[0];
         const tool = parseMemoryPageTool({
             kind: "create",
             type,
             title: "Lantern",
-            heading: "Facts",
+            heading,
             body: "It glows.",
         });
-        expect(tool, type).toEqual({ kind: "create", type, title: "Lantern", heading: "Facts", body: "It glows." });
+        expect(tool, type).toEqual({ kind: "create", type, title: "Lantern", heading, body: "It glows." });
         expect(applyPageTool(toolRecords([]), tool!, stamp).shown, type).toMatchObject({
             type,
             title: "Lantern",
             namedByUser: true,
-            sections: [{ heading: "Facts", body: "It glows.", userCorrected: true, provenance: [] }],
+            sections: [{ heading, body: "It glows.", userCorrected: true, provenance: [] }],
         });
+        if (!isFreeHeadingPageType(type)) {
+            expect(
+                parseMemoryPageTool({ kind: "create", type, title: "Lantern", heading: "Facts", body: "It glows." }),
+                `${type}: invalid heading`,
+            ).toBeNull();
+        }
     }
     for (const type of ["scene", "event", "", null, 1]) {
         expect(
@@ -435,7 +444,7 @@ it("creates a character page only under one of its fixed slots", () => {
 });
 
 it("refuses a created page whose name a live page of its type goes by and allows the name on other types", () => {
-    const tool = { kind: "create", type: "item", title: "harbor", heading: "Facts", body: "A key." } as const;
+    const tool = { kind: "create", type: "item", title: "harbor", heading: "overview", body: "A key." } as const;
     const stamp = { now: 200, newId: () => "made" };
     for (const names of [{ title: "Harbor" }, { title: "Old key", aliases: ["Harbor"] }]) {
         const existing = page("existing", { ...names, type: "item" });
@@ -884,7 +893,7 @@ it("shows a character's identity in the cast past the other sections' summary cl
     const hero = page("hero", { type: "character", contextMode: "always" });
     hero.sections = ["identity", "currentState"].map((heading) => ({ ...hero.sections[0], heading, body: long }));
     const place = page("place", { contextMode: "always" });
-    place.sections = [{ ...place.sections[0], heading: "identity", body: long }];
+    place.sections = [{ ...place.sections[0], heading: "overview", body: long }];
     const summaries = castSlice([hero, place], []).map(({ sections }) => sections.map(({ summary }) => summary.length));
     expect(summaries).toEqual([
         [LIMITS.promptIdentitySummaryChars, LIMITS.promptSectionSummaryChars],

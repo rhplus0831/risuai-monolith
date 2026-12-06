@@ -5,6 +5,13 @@ import {
     CHARACTER_ENTRY_SLOTS,
     CHARACTER_PROSE_SLOTS,
     CHARACTER_SECTION_SLOTS,
+    PAGE_SLOT_SCHEMAS,
+    ALL_PAGE_ENTRY_SLOTS,
+    allowedProseSlots,
+    allowedEntrySlots,
+    isFreeHeadingPageType,
+    isPageProseSlot,
+    isPageEntrySlot,
     MEMORY_CHARACTER_SLOT_BUDGETS,
     MEMORY_PATCH_OPS,
     pageEntryKey,
@@ -414,6 +421,36 @@ it("uses character slot budgets, splits prose and entry slots, and keeps the pag
     expect(memorySectionBudget("character", "toString")).toBe(1600);
     expect(memorySectionOverBudget("character", "relationships", "x".repeat(1201))).toBe(false);
     expect(memorySectionOverBudget("character", "goals", "x".repeat(1001))).toBe(false);
+    expect(ALL_PAGE_ENTRY_SLOTS).toEqual([
+        "condition",
+        "goals",
+        "inventory",
+        "openContinuity",
+        "features",
+        "occupants",
+        "members",
+        "properties",
+        "holders",
+        "examples",
+    ]);
+    expect(allowedProseSlots("location")).toEqual(["overview", "currentState"]);
+    expect(allowedEntrySlots("location")).toEqual(["features", "occupants"]);
+    expect(allowedProseSlots("faction")).toEqual(["overview", "currentState"]);
+    expect(allowedEntrySlots("faction")).toEqual(["members", "goals"]);
+    expect(allowedProseSlots("item")).toEqual(["overview", "currentState"]);
+    expect(allowedEntrySlots("item")).toEqual(["properties", "holders"]);
+    expect(allowedProseSlots("concept")).toEqual(["overview", "rules"]);
+    expect(allowedEntrySlots("concept")).toEqual(["examples"]);
+    expect(allowedProseSlots("note")).toEqual([]);
+    expect(allowedEntrySlots("note")).toEqual([]);
+    expect(isFreeHeadingPageType("note")).toBe(true);
+    expect(isFreeHeadingPageType("location")).toBe(false);
+    expect(isPageProseSlot("concept", "rules")).toBe(true);
+    expect(isPageProseSlot("concept", "currentState")).toBe(false);
+    expect(isPageEntrySlot("faction", "members")).toBe(true);
+    expect(isPageEntrySlot("item", "members")).toBe(false);
+    expect(PAGE_SLOT_SCHEMAS.character.hasRelationships).toBe(true);
+    expect(PAGE_SLOT_SCHEMAS.scene.sceneOwned).toBe(true);
 });
 
 describe("story dates", () => {

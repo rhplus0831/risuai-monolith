@@ -89,9 +89,14 @@ describe("structured memory tasks", () => {
             request.answer(JSON.stringify(answer));
             return { terminal, patch: await nextPatch(t, request.index + 1, terminal) };
         };
+        const locationPages = (ids: string[], title?: string) =>
+            memoryRecords(ids, title).pages.map((page) => ({
+                ...page,
+                sections: [{ ...page.sections[0], heading: "overview" }],
+            }));
         const patchGate = (pageId: string, body = "The gate opened.") => ({
             pageId,
-            heading: "Gate",
+            heading: "overview",
             op: "upsert",
             body,
         });
@@ -156,7 +161,7 @@ describe("structured memory tasks", () => {
         it.each([false, true])("commits pages and flush usage together with remote counts %s", async (remote) => {
             const t = structuredHarness({ embeddingFail: true });
             stageConnections(t);
-            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const [harbor] = locationPages(["harbor"], "Harbor");
             const earlier = pending(t, "arrival", [0, 1], [harbor.id]);
             const later = pending(t, "opening", [2, 3], [harbor.id]);
             const runs = memoryRecords(["failed-1", "failed-2"]).runs.map((run) => ({
@@ -192,13 +197,13 @@ describe("structured memory tasks", () => {
                         {
                             pageId: harbor.id,
                             sections: [
-                                expect.objectContaining({ heading: "Gate" }),
-                                expect.objectContaining({ heading: "Gate" }),
+                                expect.objectContaining({ heading: "overview" }),
+                                expect.objectContaining({ heading: "overview" }),
                             ],
                         },
                     ],
                     refused: [],
-                    warnings: [expect.objectContaining({ kind: "compacted", pageId: harbor.id, heading: "Gate" })],
+                    warnings: [expect.objectContaining({ kind: "compacted", pageId: harbor.id, heading: "overview" })],
                     model: "reported-compact",
                     outputTokens: patchAnswer.length + compactAnswer.length,
                 },
@@ -299,15 +304,17 @@ describe("structured memory tasks", () => {
             "%s patch omits held events, settles deleted targets, and retries the held targets",
             async (mode) => {
                 const t = batched({ patchBatchEvents: 2 });
-                const [shown, budget, locked, trash] = memoryRecords(["shown", "budget", "locked", "trash"]).pages;
+                const [shown, budget, locked, trash] = locationPages(["shown", "budget", "locked", "trash"]);
+                shown.type = "note";
                 shown.sections = Array.from({ length: LIMITS.promptPatchChars / LIMITS.sectionBodyChars }, (_, i) => ({
                     ...shown.sections[0],
                     heading: `Full ${i}`,
                     body: "x".repeat(LIMITS.sectionBodyChars),
                 }));
+                locked.type = "note";
                 locked.sections = Array.from({ length: LIMITS.sectionsPerPage }, (_, i) => ({
                     ...locked.sections[0],
-                    heading: i ? `Locked ${i}` : "Gate",
+                    heading: i ? `Locked ${i}` : "overview",
                     locked: true,
                 }));
                 const earlier = pending(t, "arrival", [0, 1], [shown.id, budget.id, locked.id, trash.id, "deleted"]);
@@ -373,7 +380,7 @@ describe("structured memory tasks", () => {
                 for (const { id } of [budget, locked, trash]) {
                     const page = t.store.memory.readRecord("c", "k1", "pages", id)!.data;
                     expect(page).not.toHaveProperty("trashedAt");
-                    expect(page.sections.find(({ heading }) => heading === "Gate")).toMatchObject({
+                    expect(page.sections.find(({ heading }) => heading === "overview")).toMatchObject({
                         body: "Applied on retry",
                         provenance: expect.arrayContaining([earlier.id]),
                     });
@@ -575,7 +582,7 @@ describe("structured memory tasks", () => {
 
         it("logs a failed standalone patch without moving the memory revision or changing records", async () => {
             const t = batched();
-            const page = memoryRecords(["harbor"]).pages[0];
+            const [page] = locationPages(["harbor"]);
             writeMemory(t.store, "c", "k1", { pages: [page], events: [pending(t, "arrival", [0, 1], [page.id])] });
             const before = readRecordSet(t.store.memory, "c", "k1")!;
             const revision = contents(t).revision;
@@ -684,7 +691,7 @@ describe("structured memory tasks", () => {
             "refuses a standalone flush when a participating event is %s during the call",
             async (change) => {
                 const t = batched();
-                const page = memoryRecords(["harbor"]).pages[0];
+                const [page] = locationPages(["harbor"]);
                 const earlier = pending(t, "arrival", [0, 1], [page.id]);
                 writeMemory(t.store, "c", "k1", { pages: [page], events: [earlier] });
                 const finished = flush(t);
@@ -729,7 +736,7 @@ describe("structured memory tasks", () => {
                     ],
                 })),
             );
-            const page = { ...memoryRecords(["harbor"]).pages[0], contextMode: "always" as const };
+            const page = { ...locationPages(["harbor"])[0], contextMode: "always" as const };
             writeMemory(t.store, "c", "k1", { pages: [page] });
             const before = contents(t).revision;
             const input = beginStagedRun(
@@ -804,7 +811,7 @@ describe("structured memory tasks", () => {
             const t = structuredHarness({
                 hypaSettings: { structured: { patchBatchEvents: 3, patchFlushImportant: false } },
             });
-            const page = memoryRecords(["harbor"]).pages[0];
+            const [page] = locationPages(["harbor"]);
             const earlier = pending(t, "arrival", [1], [page.id]);
             writeMemory(t.store, "c", "k1", { pages: [page], events: [earlier] });
             t.write("k1", [{ op: "patchMessage", id: "m2", set: { disabled: true } }]);
@@ -830,7 +837,7 @@ describe("structured memory tasks", () => {
             const t = structuredHarness({
                 hypaSettings: { structured: { patchBatchEvents: 3, patchFlushImportant: false } },
             });
-            const page = { ...memoryRecords(["harbor"]).pages[0], contextMode: "always" as const };
+            const page = { ...locationPages(["harbor"])[0], contextMode: "always" as const };
             writeMemory(t.store, "c", "k1", { pages: [page] });
             const before = readRecordSet(t.store.memory, "c", "k1");
             const input = beginStagedRun(t, "rebuild", [["m1", "m2"]]);
@@ -894,11 +901,11 @@ describe("structured memory tasks", () => {
             "excludes two %s events from both batching limits and settles deleted targets in the eventual batch",
             async (heldKind) => {
                 const t = batched();
-                const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+                const [harbor] = locationPages(["harbor"], "Harbor");
                 // These distinct held pages would overflow pendingPatchPages if charged to this window.
-                const heldPages = memoryRecords(
+                const heldPages = locationPages(
                     Array.from({ length: LIMITS.pendingPatchPages + 1 }, (_, i) => `held-${i}`),
-                ).pages;
+                );
                 for (const page of heldPages) {
                     if (heldKind === "trashed") page.trashedAt = 1;
                     else {
@@ -962,7 +969,7 @@ describe("structured memory tasks", () => {
 
         it("defers two windows with their records and settles the third with one atomic patch write", async () => {
             const t = batched({ highlightMode: "important", highlightKinds: ["change"] });
-            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const [harbor] = locationPages(["harbor"], "Harbor");
             writeMemory(t.store, "c", "k1", { pages: [harbor] });
             await recordOnly(t, {
                 ...analysis({
@@ -1081,7 +1088,7 @@ describe("structured memory tasks", () => {
 
         it("does not count a targetless window or a repeat, preserving pending targets until a targeted window flushes", async () => {
             const t = batched({ patchBatchEvents: 2 });
-            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const [harbor] = locationPages(["harbor"], "Harbor");
             writeMemory(t.store, "c", "k1", { pages: [harbor] });
             await recordOnly(t, { ...analysis(), pageCandidates: [candidate(harbor.id)] });
             const first = eventRecord(t);
@@ -1130,7 +1137,7 @@ describe("structured memory tasks", () => {
                 highlightMode: "important",
                 highlightKinds: ["change"],
             });
-            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const [harbor] = locationPages(["harbor"], "Harbor");
             const earlier = pending(t, "arrival", [0, 1], [harbor.id]);
             earlier.grade = 9;
             writeMemory(t.store, "c", "k1", { pages: [harbor], events: [earlier] });
@@ -1204,7 +1211,7 @@ describe("structured memory tasks", () => {
 
         it.each([16, 17])("flushes only when the target union exceeds sixteen pages (%i pages)", async (count) => {
             const t = batched({ patchBatchEvents: 10 });
-            const pages = memoryRecords(Array.from({ length: count }, (_, i) => `p${i}`)).pages;
+            const pages = locationPages(Array.from({ length: count }, (_, i) => `p${i}`));
             const earlier = pending(
                 t,
                 "arrival",
@@ -1223,7 +1230,7 @@ describe("structured memory tasks", () => {
 
         it("keeps pending events and pages after a failed flush and retries only the patch", async () => {
             const t = batched({ patchBatchEvents: 2 });
-            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const [harbor] = locationPages(["harbor"], "Harbor");
             const earlier = pending(t, "arrival", [0, 1], [harbor.id]);
             writeMemory(t.store, "c", "k1", { pages: [harbor], events: [earlier] });
             const draft = {
@@ -1260,7 +1267,7 @@ describe("structured memory tasks", () => {
             "refuses a flush when an earlier event is %s while its call is held",
             async (change) => {
                 const t = batched({ patchBatchEvents: 2 });
-                const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+                const [harbor] = locationPages(["harbor"], "Harbor");
                 const earlier = pending(t, "arrival", [0, 1], [harbor.id]);
                 writeMemory(t.store, "c", "k1", { pages: [harbor], events: [earlier] });
                 const { terminal, patch } = await startPatch(t, {
@@ -1291,7 +1298,7 @@ describe("structured memory tasks", () => {
 
         it("leaves stale and re-record marked events pending while flushing an eligible event", async () => {
             const t = batched({ patchBatchEvents: 2 });
-            const pages = memoryRecords(["stale-page", "marked-page", "live-page"]).pages;
+            const pages = locationPages(["stale-page", "marked-page", "live-page"]);
             const stale = pending(t, "stale", [0], [pages[0].id]);
             const marked = { ...pending(t, "marked", [1], [pages[1].id]), rerecord: true };
             const live = pending(t, "live", [0, 1], [pages[2].id]);
@@ -1316,7 +1323,7 @@ describe("structured memory tasks", () => {
 
         it("re-records a pending event once and defers its replacement as a new window", async () => {
             const t = batched({ patchBatchEvents: 2 });
-            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const [harbor] = locationPages(["harbor"], "Harbor");
             const old = { ...pending(t, "arrival", [0, 1], [harbor.id]), rerecord: true };
             writeMemory(t.store, "c", "k1", { pages: [harbor], events: [old] });
             const writes = vi.spyOn(t.store.memory, "write");
@@ -1374,7 +1381,7 @@ describe("structured memory tasks", () => {
 
         it("flushes existing pending events when the batch setting returns to one", async () => {
             const t = batched();
-            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const [harbor] = locationPages(["harbor"], "Harbor");
             writeMemory(t.store, "c", "k1", { pages: [harbor] });
             await recordOnly(t, { ...analysis(), pageCandidates: [candidate(harbor.id)] });
             const earlier = eventRecord(t);
@@ -1396,7 +1403,7 @@ describe("structured memory tasks", () => {
 
         it("records a historical window with its own patch while leaving later pending events alone", async () => {
             const t = batched({ patchBatchEvents: 10 });
-            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const [harbor] = locationPages(["harbor"], "Harbor");
             const later = pending(t, "later", [4, 5], [harbor.id]);
             writeMemory(t.store, "c", "k1", { pages: [harbor], events: [later] });
             const terminal = t.nextTerminal("k1");
@@ -1417,7 +1424,7 @@ describe("structured memory tasks", () => {
 
         it("tests a window with its own patch without consuming or writing pending events", async () => {
             const t = batched({ patchBatchEvents: 10 });
-            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const [harbor] = locationPages(["harbor"], "Harbor");
             const earlier = pending(t, "arrival", [0, 1], [harbor.id]);
             writeMemory(t.store, "c", "k1", { pages: [harbor], events: [earlier] });
             const before = readRecordSet(t.store.memory, "c", "k1");
@@ -1477,7 +1484,7 @@ describe("structured memory tasks", () => {
 
         it("keeps the single-window prompt and stored records when batching is one and nothing is pending", async () => {
             const t = batched({ patchBatchEvents: 1 });
-            const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+            const [harbor] = locationPages(["harbor"], "Harbor");
             writeMemory(t.store, "c", "k1", { pages: [harbor] });
             const draft = analysis();
             const { terminal, patch } = await startPatch(t, { ...draft, pageCandidates: [candidate(harbor.id)] }, "m3");
@@ -1525,7 +1532,7 @@ describe("structured memory tasks", () => {
                 history: [
                     {
                         id: expect.any(String),
-                        heading: "Gate",
+                        heading: "overview",
                         before: { body: "Harbor", provenance: [], sources: [] },
                         kind: "change",
                         eventId: saved.id,

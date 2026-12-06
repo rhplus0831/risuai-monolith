@@ -3,8 +3,10 @@ import { createHash } from "node:crypto";
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
 import type { Message } from "../../../../../shared/database.ts";
 import {
-    CHARACTER_PROSE_SLOTS,
-    CHARACTER_ENTRY_SLOTS,
+    PAGE_SLOT_SCHEMAS,
+    allowedEntrySlots,
+    isFreeHeadingPageType,
+    isPageProseSlot,
     pageEntryKey,
     type MemoryPageEntry,
     type MemoryPageEntryHistorySnapshot,
@@ -161,7 +163,7 @@ export class MemoryRevertRefusal extends Error {
 type RevertEntry = MemoryPageHistoryEntry & { heading: string };
 
 /** The scene page's fixed sections, each also a field of `MemorySceneDraft`. */
-export const SCENE_SECTIONS = ["place", "time", "state"] as const;
+export const SCENE_SECTIONS = PAGE_SLOT_SCHEMAS.scene.prose;
 
 /** The most a prompt lists of what a person took back: per page on a patch row, and in all for the scene. */
 export const PROMPT_TAKEN_BACK = 3;
@@ -283,10 +285,10 @@ function tiedNames(key: string, seeds: readonly AliasSeed[]): Set<string> {
     return new Set([key, ...seeds.flatMap(({ names }) => (names.includes(key) ? names : []))]);
 }
 
-/** A page's newest word on its subject: a character's `currentState`, else the section changed last. */
+/** A page's current state, newest standard prose, or newest unsuppressed entry. */
 function lastState({ sections, type, entries }: MemoryPage): string {
-    if (type === "character")
-        sections = sections.filter(({ heading }) => (CHARACTER_PROSE_SLOTS as readonly string[]).includes(heading));
+    if (!isFreeHeadingPageType(type) && type !== "scene")
+        sections = sections.filter(({ heading }) => isPageProseSlot(type, heading));
     const section =
         sections.find(({ heading }) => heading === "currentState") ??
         sections.toSorted((a, b) => b.updatedAt - a.updatedAt)[0];
@@ -295,21 +297,36 @@ function lastState({ sections, type, entries }: MemoryPage): string {
         entries
             ?.filter((entry) => entry.slot === "condition" && !entry.suppressed)
             .toSorted((a, b) => b.updatedAt - a.updatedAt)[0]?.text ??
+        entries?.filter((entry) => !entry.suppressed).toSorted((a, b) => b.updatedAt - a.updatedAt)[0]?.text ??
         ""
     );
 }
 
 function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow {
     const { id, type, title, aliases, sections } = page;
-    const relationships =
-        type === "character"
-            ? (page.relationships ?? [])
-                  .filter((rel) => !rel.suppressed && rel.standing.trim() !== "")
-                  .toSorted((a, b) => b.updatedAt - a.updatedAt)
-                  .slice(0, 8)
-                  .map((rel) => ({
-                      target: clampText(relationshipTargetLabel(rel.target, titles), LIMITS.labelChars),
-                      standing: clampText(rel.standing, LIMITS.promptSectionSummaryChars),
+    const relationships = PAGE_SLOT_SCHEMAS[type].hasRelationships
+        ? (page.relationships ?? [])
+              .filter((rel) => !rel.suppressed && rel.standing.trim() !== "")
+              .toSorted((a, b) => b.updatedAt - a.updatedAt)
+              .slice(0, 8)
+              .map((rel) => ({
+                  target: clampText(relationshipTargetLabel(rel.target, titles), LIMITS.labelChars),
+                  standing: clampText(rel.standing, LIMITS.promptSectionSummaryChars),
+              }))
+        : [];
+    const entries =
+        allowedEntrySlots(type).length > 0
+            ? (page.entries ?? [])
+                  .filter((entry) => !entry.suppressed && entry.text.trim() !== "")
+                  .toSorted(
+                      (a, b) =>
+                          Number(b.slot === "condition") - Number(a.slot === "condition") || b.updatedAt - a.updatedAt,
+                  )
+                  .slice(0, 12)
+                  .map(({ slot, label, text }) => ({
+                      slot,
+                      label: clampText(label, LIMITS.labelChars),
+                      text: clampText(text, LIMITS.promptSectionSummaryChars),
                   }))
             : [];
     return {
@@ -319,29 +336,9 @@ function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow
         aliases: aliases.slice(0, LIMITS.aliasesPerPage).map((alias) => clampText(alias, LIMITS.labelChars)),
         lastState: clampText(lastState(page), LIMITS.promptPageStateChars),
         ...(relationships.length ? { relationships } : {}),
-        ...(type === "character"
-            ? {
-                  entries: (page.entries ?? [])
-                      .filter((entry) => !entry.suppressed && entry.text.trim() !== "")
-                      .toSorted(
-                          (a, b) =>
-                              Number(b.slot === "condition") - Number(a.slot === "condition") ||
-                              b.updatedAt - a.updatedAt,
-                      )
-                      .slice(0, 12)
-                      .map(({ slot, label, text }) => ({
-                          slot,
-                          label: clampText(label, LIMITS.labelChars),
-                          text: clampText(text, LIMITS.promptSectionSummaryChars),
-                      })),
-              }
-            : {}),
+        ...(type === "character" || entries.length > 0 ? { entries } : {}),
         sections: sections
-            .filter(
-                ({ heading }) =>
-                    type !== "character" ||
-                    (heading !== "knowledge" && !(CHARACTER_ENTRY_SLOTS as readonly string[]).includes(heading)),
-            )
+            .filter(({ heading }) => isFreeHeadingPageType(type) || type === "scene" || isPageProseSlot(type, heading))
             .slice(0, LIMITS.sectionsPerPage)
             .map(({ heading, body }) => ({
                 heading: clampText(heading, LIMITS.labelChars),
@@ -1404,6 +1401,17 @@ export function revertChange(
             throw new MemoryRevertRefusal("invalid", "An entry with this label already exists in the slot");
         }
         const restored = before && revertedEntry(target.entryId, before, live, now);
+        const legacySections = restored ? page.sections.filter(({ heading }) => heading === restored.slot) : [];
+        if (legacySections.some(({ locked }) => locked))
+            throw new MemoryRevertRefusal("invalid", "The legacy section for this entry slot is locked");
+        const legacyHistory = legacySections.map((section): MemoryPageHistoryEntry => ({
+            id: newId(),
+            heading: section.heading,
+            before: sectionSnapshot(section),
+            kind: "revert",
+            highlighted: false,
+            at: now,
+        }));
         const written = restored
             ? live
                 ? entries.map((rel) => (rel === live ? restored : rel))
@@ -1423,7 +1431,12 @@ export function revertChange(
             group.includes(stored) ? { ...stored, revertedBy: "user" as const } : stored,
         );
         return {
-            page: { ...page, entries: written, history: prunePageHistory([...history, entry]) },
+            page: {
+                ...page,
+                sections: page.sections.filter((section) => !legacySections.includes(section)),
+                entries: written,
+                history: prunePageHistory([...history, ...legacyHistory, entry]),
+            },
             eventId,
         };
     }
@@ -1527,7 +1540,10 @@ export function parseMemoryPageTool(value: unknown): StructuredMemoryPageTool | 
         const { title, heading, body } = value;
         const type =
             value.type === undefined ? "note" : MEMORY_CREATABLE_PAGE_TYPES.find((entry) => entry === value.type);
-        if (!type || (type === "character" && !CHARACTER_PROSE_SLOTS.some((slot) => slot === heading))) {
+        if (
+            !type ||
+            (!isFreeHeadingPageType(type) && (typeof heading !== "string" || !isPageProseSlot(type, heading)))
+        ) {
             return null;
         }
         return typeof title === "string" &&
@@ -1943,7 +1959,8 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
         throw new MemoryPageToolRefusal("invalid", "Only pages of one type can be merged");
     }
     const structuredRelationships =
-        source.type === "character" && (source.relationships !== undefined || target.relationships !== undefined);
+        PAGE_SLOT_SCHEMAS[source.type].hasRelationships &&
+        (source.relationships !== undefined || target.relationships !== undefined);
     if (structuredRelationships) {
         const livePages = records.pages();
         source = convertLegacyRelationshipsSection(source, livePages, stamp.newId);
@@ -2050,6 +2067,17 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
         );
     for (const section of target.sections.filter(({ heading }) => entrySlots.has(heading)))
         entries.push(toolEntry(stamp, section.heading, sectionSnapshot(section), "merge"));
+    target = {
+        ...target,
+        history: target.history.map((historyRow) => {
+            const snapshot = historyRow.entryBefore;
+            if (!snapshot || (snapshot.targetPageId !== sourceId && snapshot.targetPageId !== targetId))
+                return historyRow;
+            const entryBefore = { ...snapshot };
+            delete entryBefore.targetPageId;
+            return { ...historyRow, entryBefore };
+        }),
+    };
     const merged: MemoryPage = {
         ...target,
         aliases: withAliases(target, [source.title, ...source.aliases]),
@@ -2147,7 +2175,7 @@ function splitPages(
 ): PageToolResult {
     const page = livePage(records, pageId, "split");
     const movedHeadings = new Set(headings);
-    const hasRelationships = page.type === "character" && (page.relationships?.length ?? 0) > 0;
+    const hasRelationships = PAGE_SLOT_SCHEMAS[page.type].hasRelationships && (page.relationships?.length ?? 0) > 0;
     const moveRelationships = hasRelationships && movedHeadings.has("relationships");
     const entrySlots = new Set((page.entries ?? []).map(({ slot }) => slot));
     const movedEntries = (page.entries ?? []).filter(({ slot }) => movedHeadings.has(slot));

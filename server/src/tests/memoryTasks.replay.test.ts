@@ -84,7 +84,9 @@ describe("writer request cache markers", () => {
             },
         ]);
         t.write("k1", [{ op: "meta", set: { memoryProfileId: "cache-analysis" } }]);
-        writeMemory(t.store, "c", "k1", { pages: memoryRecords(["harbor"], "Harbor").pages });
+        const harbor = memoryRecords(["harbor"], "Harbor").pages[0];
+        harbor.sections[0].heading = "overview";
+        writeMemory(t.store, "c", "k1", { pages: [harbor] });
         const scope = t.jobScope("k1");
         const input = writerInput(t, "m3");
         const signal = new AbortController().signal;
@@ -168,7 +170,7 @@ describe("writer request cache markers", () => {
                     patches: [
                         {
                             pageId: "harbor",
-                            heading: "Gate",
+                            heading: "overview",
                             op: "upsert",
                             body: "x".repeat(MEMORY_SECTION_BUDGETS.location + 100),
                         },
@@ -269,12 +271,13 @@ describe("structured memory tasks", () => {
         for (const fineTuning of [false, true]) {
             const t = structuredHarness({ hypaSettings: { structured: { ...customFrames, fineTuning } } });
             const [page, editable] = memoryRecords(["harbor", "inn"], "Harbor").pages;
-            page.sections[0].locked = true;
+            page.sections[0] = { ...page.sections[0], heading: "overview", locked: true };
+            editable.sections[0].heading = "overview";
             page.history = [
                 {
                     id: "undo",
                     kind: "revert",
-                    heading: "Gate",
+                    heading: "overview",
                     highlighted: false,
                     at: 1,
                     before: { body: "Rejected claim", provenance: [], sources: [] },
@@ -306,14 +309,14 @@ describe("structured memory tasks", () => {
                 }
             }
             expect(analysisText).toContain("User line 1 of the story.");
-            expect(patchText).toContain('"takenBack":[{"heading":"Gate","text":"Rejected claim"}]');
+            expect(patchText).toContain('"takenBack":[{"heading":"overview","text":"Rejected claim"}]');
             patchRequest.answer(
                 JSON.stringify({
                     patches: [
                         { pageId: page.id, heading: page.sections[0].heading, op: "upsert", body: "Overwrite lock" },
                         {
                             pageId: editable.id,
-                            heading: "New facts",
+                            heading: "currentState",
                             op: "upsert",
                             body: "x".repeat(MEMORY_SECTION_BUDGETS.location + 100),
                         },
@@ -331,7 +334,7 @@ describe("structured memory tasks", () => {
             expect(run.receipt!.unverified).toContainEqual(expect.objectContaining({ text: "Not in the window" }));
             expect(run.receipt!.warnings).toContainEqual(expect.objectContaining({ kind: "lockedSection" }));
             expect(pageRecords(t).find(({ id }) => id === editable.id)!.sections).toContainEqual(
-                expect.objectContaining({ heading: "New facts", body: "Shortened facts" }),
+                expect.objectContaining({ heading: "currentState", body: "Shortened facts" }),
             );
             expect(t.chat("k1")!.message.find(({ chatId }) => chatId === "m2")!.generationInfo!.memory).toMatchObject({
                 state: "recorded",
@@ -349,13 +352,14 @@ describe("structured memory tasks", () => {
                 hypaSettings: { structured: { cadence: "everyTurn" } },
             });
             const [editable] = memoryRecords(["inn"], "Harbor").pages;
+            editable.sections[0].heading = "overview";
             const { request, terminal, patchRequest } = await beginPagePatch(t, [editable]);
             patchRequest.answer(
                 JSON.stringify({
                     patches: [
                         {
                             pageId: editable.id,
-                            heading: "New facts",
+                            heading: "currentState",
                             op: "upsert",
                             body: "x".repeat(MEMORY_SECTION_BUDGETS.location + 100),
                         },
@@ -511,6 +515,7 @@ describe("structured memory tasks", () => {
         });
         const page = memoryRecords(["large"], "x".repeat(2100)).pages[0];
         page.title = "Harbor";
+        page.sections[0].heading = "overview";
         writeMemory(t.store, "c", "k1", { pages: [page] });
         const { request, terminal } = await beginAnalysis(t);
         request.answer(
@@ -752,10 +757,11 @@ describe("structured memory tasks", () => {
             summary: `Summary ${index}`,
             keyLines: [{ speaker: "Cara", text: `Quote ${index}` }],
         }));
-        const pages = Array.from(
-            { length: 101 },
-            (_, index) => memoryRecords([`page-${index}`], `Archive ${index}`).pages[0],
-        );
+        const pages = Array.from({ length: 101 }, (_, index) => {
+            const p = memoryRecords([`page-${index}`], `Archive ${index}`).pages[0];
+            p.sections[0].heading = "overview";
+            return p;
+        });
         writeMemory(t.store, "c", "k1", { events, pages });
         const records = readMemoryRecords(t.store, "c", "k1");
         const input = writerInput(t);
@@ -768,7 +774,7 @@ describe("structured memory tasks", () => {
         });
         const recordTexts = [
             ...events.flatMap((_, index) => [`Summary ${index}`, `Quote ${index}`]),
-            ...pages.map((_, index) => `Archive ${index}: Gate\nArchive ${index}`),
+            ...pages.map((_, index) => `Archive ${index}: overview\nArchive ${index}`),
         ];
         const retrieval = {
             ...records,
@@ -828,6 +834,7 @@ describe("structured memory tasks", () => {
             return rest;
         };
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        page.sections[0].heading = "overview";
         const first = await beginPagePatch(t, [page]);
         // Opening a pending run must not clean even historical recorded prompts.
         for (const run of historical) expect(read(run.id)).toEqual(run);
@@ -1220,6 +1227,7 @@ describe("structured memory tasks", () => {
         const t = structuredHarness();
         stageConnections(t);
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        page.sections[0].heading = "overview";
         writeMemory(t.store, "c", "k1", {
             threads: [{ id: "promise", title: "Return", who: [], state: "open" }],
         });
@@ -1346,6 +1354,7 @@ describe("structured memory tasks", () => {
         async (change) => {
             const t = structuredHarness();
             const page = memoryRecords(["harbor"], "Harbor").pages[0];
+            page.sections[0].heading = "overview";
             const first = await beginPagePatch(t, [page]);
             first.patchRequest.fail("Patch unavailable");
             expect((await first.terminal).status.state).toBe("failed");
@@ -1419,6 +1428,7 @@ describe("structured memory tasks", () => {
     it("leaves malformed reused analysis pending on a task error and asks again after closing it interrupted", async () => {
         const t = structuredHarness();
         const page = memoryRecords(["harbor"], "Harbor").pages[0];
+        page.sections[0].heading = "overview";
         const first = await beginPagePatch(t, [page]);
         first.patchRequest.fail("Patch unavailable");
         expect((await first.terminal).status.state).toBe("failed");

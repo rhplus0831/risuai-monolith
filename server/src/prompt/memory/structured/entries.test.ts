@@ -480,13 +480,13 @@ it("retrieves entries cleanly with always/auto caps, 1-hop links, never-page pri
     const harbor: MemoryPage = {
         ...memoryRecords(["harbor"], "Harbor").pages[0],
         type: "location",
-        sections: [sec("Overview", "Old port")],
+        sections: [sec("overview", "Old port")],
     };
     const secretPlace: MemoryPage = {
         ...memoryRecords(["secret"], "Secret Vault").pages[0],
         type: "location",
         contextMode: "never",
-        sections: [sec("Overview", "Hidden")],
+        sections: [sec("overview", "Hidden")],
     };
     const ada = charPage("ada", "Ada", {
         entries: [
