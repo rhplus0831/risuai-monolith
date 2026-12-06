@@ -286,6 +286,11 @@
         }
     }
 
+    function resultText(view: MemoryRunView): string {
+        if (view.kind === "compact" && view.result === "recorded") return text.results.done;
+        return codeText(text.results, view.result);
+    }
+
     function openPage(id: string, historyId?: string) {
         open({ tab: "pages", id, ...(historyId === undefined ? {} : { historyId }) });
     }
@@ -620,7 +625,7 @@
                                     class="rounded-sm bg-darkbutton px-1.5 text-xs"
                                     class:text-draculared={view.result === "failed"}
                                 >
-                                    {text.kinds[view.kind]} · {codeText(text.results, view.result)}
+                                    {text.kinds[view.kind]} · {resultText(view)}
                                 </span>
                                 {#if view.trigger}
                                     <span class="text-xs text-textcolor2">{text.triggers[view.trigger]}</span>

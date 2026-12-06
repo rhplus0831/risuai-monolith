@@ -5,6 +5,7 @@
         className?: string;
         size?: "sm" | "md" | "lg";
         disabled?: boolean;
+        title?: string;
         children?: import("svelte").Snippet;
         onclick?: (
             event: MouseEvent & {
@@ -19,6 +20,7 @@
         className = "",
         size = "md",
         disabled = false,
+        title = undefined,
         children,
         onclick,
     }: Props = $props();
@@ -27,6 +29,7 @@
 <button
     {onclick}
     {disabled}
+    {title}
     class="{styled === 'primary'
         ? (selected ? 'bg-bg-selected' : 'bg-darkbutton') + ' hover:bg-selected focus:ring-selected border-darkborderc'
         : styled === 'outlined'

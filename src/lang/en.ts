@@ -2140,7 +2140,7 @@ export const languageEnglish = {
             memoryTest: "A conflict discarded local changes; the test run did not start",
             memoryChapters: "A conflict discarded local changes; the synopses did not start",
             memoryThreadReview: "A save conflict discarded local changes before the thread review could start.",
-            memoryCompactPreview: "A save conflict discarded local changes before the compaction preview could start.",
+            memoryCompactPreview: "A save conflict discarded local changes before the compaction draft could start.",
             memoryRebuild: "A conflict discarded local changes; the memory work did not start",
         },
         saveFailed: "Local changes could not be saved: {0}",
@@ -3457,7 +3457,7 @@ export const languageEnglish = {
                 flush: "Apply changes",
                 chapter: "Chapter",
                 threadReview: "Thread review",
-                compact: "Compaction preview",
+                compact: "Compaction draft",
             },
             triggers: {
                 auto: "Automatic",
@@ -3476,7 +3476,7 @@ export const languageEnglish = {
             compactSubject: (title: string, heading: string) => `${title}: ${heading}`,
             compactChars: (from: number, to?: number) =>
                 to === undefined
-                    ? `${from.toLocaleString()} characters · No shorter preview`
+                    ? `${from.toLocaleString()} characters · No shorter draft`
                     : `${from.toLocaleString()} → ${to.toLocaleString()} characters`,
             reviewVerdicts: (done: number, cancelled: number, keep: number) =>
                 `Done ${done} · Cancel ${cancelled} · Keep ${keep}`,
@@ -3513,6 +3513,7 @@ export const languageEnglish = {
             results: {
                 pending: "In progress",
                 recorded: "Recorded",
+                done: "Done",
                 failed: "Failed",
                 skipped: "Skipped",
             } as Record<string, string>,
@@ -3569,17 +3570,21 @@ export const languageEnglish = {
         },
         pages: {
             compact: {
-                action: "Compact preview",
-                running: "Compacting…",
-                confirm: "The model will rewrite your own text for this preview. Continue?",
+                action: "Draft compaction",
+                running: "Drafting compaction…",
+                hint: "Calls the memory model to draft a shorter version. Nothing changes until you apply it.",
+                confirmFirst:
+                    "This calls the memory model to draft a shorter version of this section. Nothing changes until you apply it. Continue?",
+                confirm:
+                    "The model will rewrite your own text to draft a shorter version. Nothing changes until you apply it. Continue?",
                 before: "Current text",
                 after: "Compacted text",
                 characters: (count: number) => `${count.toLocaleString()} characters`,
                 apply: "Apply",
                 discard: "Discard",
                 notSmaller: "The model could not shorten this section. You can try again.",
-                changed: "The section changed. Preview it again.",
-                lost: "Compaction preview unavailable. Please try again.",
+                changed: "The section changed. Draft it again.",
+                lost: "Compaction draft unavailable. Please try again.",
             },
             empty: "No memory pages in this chat yet.",
             select: "Select a page to view it.",

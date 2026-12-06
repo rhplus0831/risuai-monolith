@@ -687,10 +687,42 @@ it("shows compact run subjects and usage in Chapters and reviews", async () => {
     pressButton(target, log.filters.review);
     expect(target.querySelectorAll("[data-memory-run]")).toHaveLength(1);
     expect(runHeader("compact").textContent).toContain(log.kinds.compact);
+    expect(runHeader("compact").textContent).toContain(log.results.done);
+    expect(runHeader("compact").textContent).not.toContain(log.results.recorded);
     click('[data-memory-run-kind="compact"] button[aria-expanded]');
     const details = row("compact");
     expect(details.textContent).toContain(log.compactSubject("Harbor", "Facts"));
     expect(details.textContent).toContain(log.compactChars(90, 45));
     expect(details.querySelector('[data-memory-token-stage="compact"]')?.textContent).toContain(receipt.tokens(30, 10));
     expect(details.textContent).toContain(log.calls(1));
+});
+
+it("shows Failed on failed compact runs and keeps Recorded on normal runs", async () => {
+    serveAdoptionContents();
+    serveResponseAt(runsPath, () =>
+        round([
+            {
+                id: "compact-fail",
+                kind: "compact",
+                result: "failed",
+                trigger: "manual",
+                subject: {
+                    kind: "compact",
+                    pageId: "p",
+                    title: "Harbor",
+                    heading: "Facts",
+                    fromChars: 90,
+                },
+            },
+            { id: "writer", kind: "record", result: "recorded" },
+        ]),
+    );
+    await open();
+    await chooseTab("log");
+    expect(runHeader("compact").textContent).toContain(log.kinds.compact);
+    expect(runHeader("compact").textContent).toContain(log.results.failed);
+    expect(runHeader("compact").textContent).not.toContain(log.results.done);
+    expect(runHeader("record").textContent).toContain(log.kinds.record);
+    expect(runHeader("record").textContent).toContain(log.results.recorded);
+    expect(runHeader("record").textContent).not.toContain(log.results.done);
 });

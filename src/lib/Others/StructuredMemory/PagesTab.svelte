@@ -1,3 +1,12 @@
+<script module lang="ts">
+    let compactDraftAcknowledged = false;
+
+    /** Clears session-scoped compaction confirmation state. */
+    export function resetCompactDraftAcknowledgement(): void {
+        compactDraftAcknowledged = false;
+    }
+</script>
+
 <script lang="ts">
     import {
         ChevronDownIcon,
@@ -997,9 +1006,17 @@
         const owner = characterList().find((entry) => entry?.chaId === ref.chaId);
         if (!owner) return;
         const allowUserCorrected = section.userCorrected === true;
+        const prompt = allowUserCorrected
+            ? compactText.confirm
+            : compactDraftAcknowledged
+              ? null
+              : compactText.confirmFirst;
         compacting = section.heading;
         try {
-            if (allowUserCorrected && !(await alertConfirm(compactText.confirm))) return;
+            if (prompt !== null) {
+                if (!(await alertConfirm(prompt))) return;
+                compactDraftAcknowledged = true;
+            }
             if (
                 !mounted ||
                 !sameChat(ref) ||
@@ -2390,6 +2407,7 @@
             size="sm"
             styled="outlined"
             disabled={controlsOff || editor !== null}
+            title={compactText.hint}
             onclick={() => previewCompact(section)}
         >
             <span data-memory-compact-preview
@@ -2510,7 +2528,6 @@
                                 </span>
                             {/if}
                         {/each}
-                        {@render compactAction(section)}
                         {#if section.locked}
                             <span class="px-1.5 text-xs rounded-sm bg-darkbutton text-textcolor2">{text.locked}</span>
                         {/if}
@@ -2520,7 +2537,6 @@
                             <p class="whitespace-pre-wrap" class:text-textcolor2={part.was}>{part.text}</p>
                         {/each}
                     </div>
-                    {@render compactComparison(section)}
                     {#if wasLines > 0}
                         <button
                             type="button"

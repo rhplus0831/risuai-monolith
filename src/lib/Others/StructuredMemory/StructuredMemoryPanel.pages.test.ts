@@ -20,7 +20,7 @@ import {
     STRUCTURED_MEMORY_LIMITS,
     type MemoryPage,
 } from "../../../../shared/structuredMemory.ts";
-import PagesTab from "./PagesTab.svelte";
+import PagesTab, { resetCompactDraftAcknowledgement } from "./PagesTab.svelte";
 import {
     changeSelect,
     choosePageView,
@@ -81,7 +81,10 @@ vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).cre
 
 setupStructuredMemoryPanel(io);
 
-beforeEach(() => vi.mocked(alertSelect).mockReset().mockResolvedValue("0"));
+beforeEach(() => {
+    resetCompactDraftAcknowledgement();
+    vi.mocked(alertSelect).mockReset().mockResolvedValue("0");
+});
 afterEach(() => {
     for (const record of editorDrafts.records) discardEditorDraft(record.id);
 });
@@ -1606,19 +1609,20 @@ it.each([false, true])(
             return Response.json({ kind: "pages", revision: state.revision, data: state.page });
         });
         await openCompactSection();
-        if (corrected) {
-            vi.mocked(alertConfirm).mockResolvedValueOnce(false);
-            press("[data-memory-compact-preview]");
-            await settle();
-            expect(alertConfirm).toHaveBeenCalledWith(language.structuredMemory.pages.compact.confirm);
-            expect(io.runServerJob).not.toHaveBeenCalled();
-            const confirmation = deferred<boolean>();
-            vi.mocked(alertConfirm).mockReturnValueOnce(confirmation.promise);
-            press("[data-memory-compact-preview]");
-            await settle();
-            expect(io.runServerJob).not.toHaveBeenCalled();
-            confirmation.resolve(true);
-        } else press("[data-memory-compact-preview]");
+        const expectedConfirm = corrected
+            ? language.structuredMemory.pages.compact.confirm
+            : language.structuredMemory.pages.compact.confirmFirst;
+        vi.mocked(alertConfirm).mockResolvedValueOnce(false);
+        press("[data-memory-compact-preview]");
+        await settle();
+        expect(alertConfirm).toHaveBeenCalledWith(expectedConfirm);
+        expect(io.runServerJob).not.toHaveBeenCalled();
+        const confirmation = deferred<boolean>();
+        vi.mocked(alertConfirm).mockReturnValueOnce(confirmation.promise);
+        press("[data-memory-compact-preview]");
+        await settle();
+        expect(io.runServerJob).not.toHaveBeenCalled();
+        confirmation.resolve(true);
         await settle();
         expect(io.runServerJob).toHaveBeenCalledTimes(1);
         expect(io.runServerJob.mock.calls[0]).toMatchObject([
@@ -1635,7 +1639,7 @@ it.each([false, true])(
             },
         ]);
         if (!corrected) {
-            expect(alertConfirm).not.toHaveBeenCalled();
+            expect(alertConfirm).not.toHaveBeenCalledWith(language.structuredMemory.pages.compact.confirm);
             expect(io.runServerJob.mock.calls[0][2].command).not.toHaveProperty("allowUserCorrected");
         }
         const comparison = query("[data-memory-compact-comparison]")!;
@@ -1673,6 +1677,7 @@ it("keeps a refused compact comparison until Discard without retrying the edit",
             : fetch(url, init, options),
     );
     await openCompactSection();
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
     press("[data-memory-compact-preview]");
     await settle();
     press("[data-memory-compact-apply]");
@@ -1691,6 +1696,7 @@ it("shows notSmaller without Apply and lets the person discard the preview", asy
     const { body, bodyChars, ...base } = result;
     io.runServerJob.mockResolvedValue(previewAnswer({ ...base, outcome: "notSmaller" }));
     await openCompactSection();
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
     press("[data-memory-compact-preview]");
     await settle();
     expect(query("[data-memory-compact-comparison]")?.textContent).toContain(
@@ -1714,6 +1720,7 @@ it.each(["revision", "length"] as const)(
             }),
         );
         await openCompactSection();
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true);
         press("[data-memory-compact-preview]");
         await settle();
         expect(query("[data-memory-compact-after]")?.textContent).toBe("Memory");
@@ -1737,3 +1744,82 @@ it.each(["scene", "blank", "locked", "disputed"] as const)(
         expect(io.runServerJob).not.toHaveBeenCalled();
     },
 );
+
+it("renders Draft compaction only in Manage view with its explanatory tooltip", async () => {
+    serveCompactPreview();
+    await open();
+    click('[data-memory-page="p"]');
+    await settle();
+    expect(query("[data-memory-compact-preview]")).toBeNull();
+    await choosePageView("manage");
+    const label = query("[data-memory-compact-preview]")!;
+    expect(label).not.toBeNull();
+    expect(label.textContent).toBe(language.structuredMemory.pages.compact.action);
+    expect(label.closest("button")?.title).toBe(language.structuredMemory.pages.compact.hint);
+});
+
+it("remembers first normal compaction confirmation across remounts in the session", async () => {
+    serveCompactPreview();
+    await openCompactSection();
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    press("[data-memory-compact-preview]");
+    await settle();
+    expect(alertConfirm).toHaveBeenCalledTimes(1);
+    expect(alertConfirm).toHaveBeenCalledWith(language.structuredMemory.pages.compact.confirmFirst);
+    expect(io.runServerJob).toHaveBeenCalledTimes(1);
+    press("[data-memory-compact-discard]");
+    await settle();
+
+    await unmount(instance!);
+    mountedPanel.instance = undefined;
+    await openCompactSection();
+    press("[data-memory-compact-preview]");
+    await settle();
+    expect(alertConfirm).toHaveBeenCalledTimes(1);
+    expect(io.runServerJob).toHaveBeenCalledTimes(2);
+});
+
+it("skips the first-use prompt on a normal section after confirming a userCorrected section", async () => {
+    const { state } = serveCompactPreview();
+    state.page.sections[0].userCorrected = true;
+    await openCompactSection();
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    press("[data-memory-compact-preview]");
+    await settle();
+    expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.structuredMemory.pages.compact.confirm);
+    expect(io.runServerJob).toHaveBeenCalledTimes(1);
+    press("[data-memory-compact-discard]");
+    await settle();
+
+    state.page.sections[0].userCorrected = false;
+    await unmount(instance!);
+    mountedPanel.instance = undefined;
+    await openCompactSection();
+    press("[data-memory-compact-preview]");
+    await settle();
+    expect(alertConfirm).toHaveBeenCalledTimes(1);
+    expect(io.runServerJob).toHaveBeenCalledTimes(2);
+});
+
+it("still requires userCorrected confirmation even after a normal section was acknowledged", async () => {
+    const { state } = serveCompactPreview();
+    await openCompactSection();
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    press("[data-memory-compact-preview]");
+    await settle();
+    expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.structuredMemory.pages.compact.confirmFirst);
+    expect(io.runServerJob).toHaveBeenCalledTimes(1);
+    press("[data-memory-compact-discard]");
+    await settle();
+
+    state.page.sections[0].userCorrected = true;
+    await unmount(instance!);
+    mountedPanel.instance = undefined;
+    await openCompactSection();
+    vi.mocked(alertConfirm).mockResolvedValueOnce(false);
+    press("[data-memory-compact-preview]");
+    await settle();
+    expect(alertConfirm).toHaveBeenCalledTimes(2);
+    expect(alertConfirm).toHaveBeenLastCalledWith(language.structuredMemory.pages.compact.confirm);
+    expect(io.runServerJob).toHaveBeenCalledTimes(1);
+});
