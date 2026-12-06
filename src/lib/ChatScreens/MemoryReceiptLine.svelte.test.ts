@@ -358,6 +358,53 @@ it("labels highlighted creates without a revert and links sections to history wi
     hypaV3ModalOpen.set(false);
 });
 
+it("labels relationship receipts with target names and localizes relationship patch warning kinds", () => {
+    render();
+    patch(
+        receipt({
+            pages: [
+                {
+                    pageId: "alice",
+                    title: "Alice",
+                    created: false,
+                    sections: [
+                        {
+                            heading: "relationships",
+                            relationshipId: "rel-bob",
+                            relationshipTarget: "Bob",
+                            historyId: "h-rel",
+                            highlighted: "change",
+                        },
+                    ],
+                },
+            ],
+            warnings: [
+                { kind: "relationshipTooLong", detail: "Alice → Bob" },
+                { kind: "invalidRelationshipTarget" },
+                { kind: "tooManyRelationships" },
+                { kind: "duplicateRelationship" },
+            ],
+        }),
+    );
+    target.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click();
+    flushSync();
+    expect(querySelectorText("[data-memory-receipt-change] button")).toBe(
+        `Alice: ${language.structuredMemory.pages.headings.relationships} (Bob)`,
+    );
+    for (const kind of [
+        "relationshipTooLong",
+        "invalidRelationshipTarget",
+        "tooManyRelationships",
+        "duplicateRelationship",
+    ] as const) {
+        expect(target.textContent).toContain(language.structuredMemory.warningKinds[kind]);
+    }
+
+    function querySelectorText(selector: string) {
+        return target.querySelector<HTMLElement>(selector)?.textContent?.trim();
+    }
+});
+
 it("disables Revert on an older receipt only while a newer reply in its own chat generates", async () => {
     const fetch = vi.mocked(authFetch).mockReset();
     fetch.mockResolvedValue(Response.json({ error: "Memory is fenced" }, { status: 409 }));

@@ -3165,6 +3165,10 @@ export const languageKorean = {
             unknownPage: "존재하지 않는 문서를 가리킵니다",
         },
         warningKinds: {
+            relationshipTooLong: "관계 현황이 글자 수 제한을 넘었습니다",
+            invalidRelationshipTarget: "올바르지 않은 관계 대상입니다",
+            tooManyRelationships: "문서의 관계 수가 제한에 도달했습니다",
+            duplicateRelationship: "관계 대상이 중복됩니다",
             malformed: "형식이 잘못된 항목을 제외했습니다",
             aliasCollision: "새 문서의 별칭이 기존 문서와 겹칩니다. 같은 대상이면 병합해 주세요",
             capped: "개수 한도를 넘은 항목을 제외했습니다",
@@ -3202,6 +3206,16 @@ export const languageKorean = {
             overBudget: "문서가 너무 길어 모델에 전달하지 못했습니다",
         },
         relationships: {
+            allConnections: "모든 관계",
+            currentStanding: "현재 관계",
+            relationshipShifts: "관계 변화",
+            unlinkedRelationships: "문서에 연결되지 않은 관계",
+            unlinkedBadge: "미연결",
+            legacyBadge: "기존 형식",
+            standingEdgeLegend: "현재 관계만 있음",
+            shiftEdgeLegend: "기록된 관계 변화",
+            noShiftsForPair: "이 두 대상 사이에 기록된 관계 변화가 없습니다.",
+            currentStandingBadge: "현재 관계",
             list: "목록",
             oneHop: "1-hop",
             network: "전체 관계망",
@@ -3242,9 +3256,9 @@ export const languageKorean = {
             zoomOut: "축소",
             fit: "화면 맞춤",
             rearrange: "재배치",
-            empty: "아직 관계 변화가 없습니다.",
+            empty: "아직 관계가 없습니다.",
             noMatches: "필터에 맞는 관계가 없습니다.",
-            selectHint: "인물이나 연결을 선택하면 변동 이력을 볼 수 있습니다.",
+            selectHint: "인물이나 연결을 선택하면 현재 관계와 변동 이력을 볼 수 있습니다.",
             graphHelp:
                 "노드를 끌어 이동하세요. 배경을 끌어 화면을 이동하고 스크롤로 확대·축소할 수 있습니다. Tab으로 노드나 연결에 이동한 뒤 Enter로 선택하세요.",
             oneHopHelp: "상대를 선택하면 이력을 볼 수 있습니다. 두 번 클릭하면 문서를 엽니다.",
@@ -3502,6 +3516,26 @@ export const languageKorean = {
             clearConfirm: "제외된 후보를 모두 영구 삭제할까요?",
         },
         pages: {
+            relationships: {
+                add: "+ 관계 추가",
+                addTargetModePage: "문서",
+                addTargetModeName: "이름만 입력",
+                targetPage: "대상 문서",
+                targetName: "대상 이름",
+                standing: "현재 관계",
+                unlinked: "미연결",
+                linkToPage: "문서에 연결",
+                delete: "삭제",
+                deleteConfirm: (target: string) => `“${target}” 대상과의 관계를 삭제할까요?`,
+                releaseConfirm: (target: string) =>
+                    `“${target}” 대상과의 관계에서 “직접 수정” 표시를 지울까요? 이후 기록에서 내용이 바뀔 수 있으며, 전체 재구축 시 보존되지 않습니다.`,
+                longStandingWarning: (threshold: number) =>
+                    `긴 관계 설명 (${threshold}자 이상). 내용을 줄이는 것을 권장합니다.`,
+                noLinkablePages: "연결할 수 있는 문서가 없습니다. 대신 이름을 입력할 수 있습니다.",
+                none: "아직 관계가 없습니다.",
+                showAll: (count: number) => `관계 ${count}개 모두 보기`,
+                collapse: "접기",
+            },
             compact: {
                 action: "압축안 생성",
                 running: "압축안 생성 중…",
@@ -3581,10 +3615,11 @@ export const languageKorean = {
             unsupported: {
                 keep: "내용 유지",
                 keepAll: "이 문서 모두 유지",
-                keepAllConfirm: (title: string) => `“${title}” 문서의 근거 누락 섹션을 모두 유지할까요?`,
+                keepAllConfirm: (title: string) => `“${title}” 문서의 근거 누락 섹션과 관계를 모두 유지할까요?`,
                 preserve: "전체 재생성에서도 보존",
-                preserveDescription: "유지한 섹션에 '직접 수정됨' 표시를 남겨 전체 재생성과 압축에서 보호합니다.",
-                resolved: "근거가 누락된 섹션이 모두 해소되었습니다.",
+                preserveDescription:
+                    "유지한 섹션과 관계에 '직접 수정됨' 표시를 남겨 전체 재생성과 압축에서 보호합니다.",
+                resolved: "근거가 누락된 섹션과 관계가 모두 해소되었습니다.",
             },
             save: "저장",
             cancel: "취소",
@@ -3920,6 +3955,12 @@ export const languageKorean = {
             language: "기록 언어",
             languagePlaceholder: "비워 두면 앱 언어 사용",
             advancedWriter: {
+                relationshipStandingSoftChars: "관계 설명 권장 글자 수",
+                relationshipStandingSoftCharsHelp:
+                    "기록 모델이 작성할 관계별 설명 길이를 안내합니다. 직접 수정할 때는 별도로 4,000자 제한이 적용됩니다.",
+                relationshipStandingHardChars: "관계 설명 최대 글자 수",
+                relationshipStandingHardCharsHelp: (autoCap: number) =>
+                    `비워 두면 자동 제한 (${autoCap}자)을 사용합니다. 기록에만 적용되며 직접 수정에는 적용되지 않습니다.`,
                 title: "고급 기록 설정",
                 writerTemperature: "기록 모델 온도",
                 warning: "주의",

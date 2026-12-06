@@ -376,7 +376,11 @@
                         {#if change.sections.length}
                             <ul class="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs text-textcolor2">
                                 {#each change.sections as section}
-                                    {@const heading = codeText(pages.headings, section.heading)}
+                                    {@const baseHeading = codeText(pages.headings, section.heading)}
+                                    {@const heading =
+                                        section.heading === "relationships" && section.relationshipTarget
+                                            ? `${baseHeading} (${section.relationshipTarget})`
+                                            : baseHeading}
                                     <li class="min-w-0">
                                         {#if page.linkable || page.trashed}
                                             <MemoryLinkButton

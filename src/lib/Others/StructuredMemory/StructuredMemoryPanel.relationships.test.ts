@@ -4,7 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { STRUCTURED_MEMORY_MODAL_WIDTH } from "../../../../shared/database.ts";
-import type { StructuredMemoryRelationshipEvent } from "../../../../shared/structuredMemory.ts";
+import type {
+    StructuredMemoryRelationshipEvent,
+    StructuredMemoryRelationshipStanding,
+} from "../../../../shared/structuredMemory.ts";
 import {
     chooseTab,
     click,
@@ -49,7 +52,7 @@ afterEach(() => {
     settings.ui.structuredMemoryModalWidth = previousWidth;
 });
 
-function seedRichRelationships() {
+function seedRichRelationships(standings: StructuredMemoryRelationshipStanding[] = []) {
     const rev = revision(1);
     const pages = [
         { id: "alice", title: "Alice", type: "character", bytes: 100 },
@@ -162,6 +165,9 @@ function seedRichRelationships() {
         }
         if (url === `/api/memory/structured/${ref.chaId}/${ref.chatId}/relationships`) {
             return Response.json({ revision: rev, events: relEvents, next: null });
+        }
+        if (url === `/api/memory/structured/${ref.chaId}/${ref.chatId}/relationship-standings`) {
+            return Response.json({ revision: rev, standings, next: null });
         }
         if (url.startsWith(`/api/memory/structured/${ref.chaId}/${ref.chatId}/coverage`)) {
             return Response.json({
@@ -336,4 +342,73 @@ it("renders RelationshipsTab with constant screen-space fonts on zoom, filters, 
     pairInspector.querySelector<HTMLButtonElement>("[data-memory-relationship-event]")!.click();
     await settle();
     expect(query('[data-memory-panel="timeline"]')).not.toBeNull();
+});
+
+it("renders 0-shift page standings as distinct edges, separates current standing from shifts, and keeps name entries out of graph nodes", async () => {
+    const standings: StructuredMemoryRelationshipStanding[] = [
+        {
+            from: "kael",
+            id: "rel-serena",
+            target: { kind: "page", pageId: "serena", fallbackName: "Serena" },
+            standing: "Old sword instructors from the academy",
+            updatedAt: 50,
+            locked: true,
+        },
+        {
+            from: "kael",
+            id: "rel-innkeeper",
+            target: { kind: "name", name: "Dockside Quartermaster" },
+            standing: "Owes two silver coins",
+            updatedAt: 51,
+            userCorrected: true,
+        },
+    ];
+    seedRichRelationships(standings);
+    await open();
+    await chooseTab("relationships");
+
+    const graph = query("[data-memory-relationships-graph]")!;
+    // Unlinked "Dockside Quartermaster" never creates a graph node.
+    expect(graph.querySelectorAll("[data-relationship-node]")).toHaveLength(9);
+    const standingEdge = query('[data-relationship-edge-kind="standing"]');
+    expect(standingEdge).not.toBeNull();
+    expect(standingEdge!.querySelector("path")?.getAttribute("stroke-dasharray")).toBe("5 4");
+
+    // Inspecting Kael shows Current Standing, Unlinked Relationships, and Relationship Shifts (without counting standings as shifts).
+    const kaelNode = query('[data-relationship-node="kael"]')!;
+    kaelNode.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 11 }));
+    kaelNode.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 11 }));
+    flushSync();
+    const nodeInspector = query('[data-memory-relationship-node-inspector="kael"]')!;
+    expect(nodeInspector.querySelector("[data-memory-relationship-node-standings]")?.textContent).toContain(
+        "Old sword instructors from the academy",
+    );
+    expect(nodeInspector.querySelector("[data-memory-relationship-unlinked]")?.textContent).toContain(
+        "Dockside Quartermaster",
+    );
+    expect(nodeInspector.querySelector("[data-memory-relationship-unlinked]")?.textContent).toContain(
+        language.structuredMemory.relationships.unlinkedBadge,
+    );
+    const nodeShifts = nodeInspector.querySelector("[data-memory-relationship-node-shifts]")!;
+    expect(nodeShifts.textContent).toContain(language.structuredMemory.relationships.shiftCount(3));
+    expect(nodeShifts.textContent).not.toContain("Serena");
+
+    // Opening the standing-only edge shows Current Standing and empty shifts notice.
+    standingEdge!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 12 }));
+    standingEdge!.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 12 }));
+    flushSync();
+    const pairInspector = query("[data-memory-relationship-pair-inspector]")!;
+    expect(pairInspector.querySelector("[data-memory-relationship-pair-standings]")?.textContent).toContain(
+        "Old sword instructors from the academy",
+    );
+    expect(pairInspector.querySelector("[data-memory-relationship-pair-shifts]")?.textContent).toContain(
+        language.structuredMemory.relationships.noShiftsForPair,
+    );
+
+    // Filtering minShifts to 1+ hides the standing-only edge cleanly.
+    const minShiftsSelect = query(
+        `select[aria-label="${language.structuredMemory.relationships.minShiftsLabel}"]`,
+    ) as HTMLSelectElement;
+    chooseOptionIndex(minShiftsSelect, 1);
+    expect(query('[data-relationship-edge-kind="standing"]')).toBeNull();
 });

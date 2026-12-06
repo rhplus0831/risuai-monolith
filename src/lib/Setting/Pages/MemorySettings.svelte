@@ -38,6 +38,7 @@
     } from "../../../../shared/memory.ts";
     import {
         normalizeStructuredMemorySettings,
+        defaultRelationshipStandingHardCap,
         resolveLaneTargets,
         STRUCTURED_MEMORY_ALGORITHM,
         STRUCTURED_MEMORY_CADENCES,
@@ -285,7 +286,12 @@
     }
 
     type AdvancedWriterField =
-        "writerTemperature" | "createConfidence" | "pageCandidates" | "heldAutoPromote" | "patchBatchEvents";
+        | "writerTemperature"
+        | "createConfidence"
+        | "pageCandidates"
+        | "heldAutoPromote"
+        | "patchBatchEvents"
+        | "relationshipStandingSoftChars";
 
     function updateAdvancedWriter(preset: HypaV3Settings, field: AdvancedWriterField, input: HTMLInputElement) {
         if (input.value.trim() === "") return;
@@ -872,6 +878,7 @@
     {@const text = language.structuredMemory.settings}
     {@const preset = currentHypaV3.settings}
     {@const structured = normalizeStructuredMemorySettings(preset.structured)}
+    {@const autoHardCap = defaultRelationshipStandingHardCap(structured.relationshipStandingSoftChars)}
 
     {@render sectionTitle("recording", text.sections.recording, true)}
     <span class="text-textcolor">{text.language}</span>
@@ -996,6 +1003,84 @@
                 />
                 <p class="text-xs text-textcolor2">
                     {text.advancedWriter.patchFlushImportantHelp(STRUCTURED_MEMORY_LIMITS.importantEventGrade)}
+                </p>
+            </div>
+            {@render advancedWriterInput(
+                preset,
+                structured,
+                "relationshipStandingSoftChars",
+                text.advancedWriter.relationshipStandingSoftChars,
+                STRUCTURED_MEMORY_LIMITS.relationshipStandingSoftMin,
+                STRUCTURED_MEMORY_LIMITS.relationshipStandingSoftMax,
+                10,
+                text.advancedWriter.relationshipStandingSoftCharsHelp,
+            )}
+            <div class="flex flex-col items-start gap-1">
+                <label for="structured-memory-relationshipStandingHardChars" class="text-textcolor"
+                    >{text.advancedWriter.relationshipStandingHardChars}</label
+                >
+                <input
+                    id="structured-memory-relationshipStandingHardChars"
+                    class="w-28 rounded-md border border-darkborderc bg-transparent px-2 py-1 text-textcolor focus:border-borderc"
+                    type="number"
+                    min={structured.relationshipStandingSoftChars}
+                    max={STRUCTURED_MEMORY_LIMITS.relationshipStandingHardMax}
+                    step={10}
+                    value={structured.relationshipStandingHardChars ?? ""}
+                    placeholder={String(autoHardCap)}
+                    data-structured-memory-relationship-hard-cap
+                    aria-describedby="structured-memory-relationshipStandingHardChars-help"
+                    oninput={({ currentTarget }) => {
+                        if (currentTarget.value.trim() === "") {
+                            preset.structured = normalizeStructuredMemorySettings({
+                                ...preset.structured,
+                                relationshipStandingHardChars: null,
+                            });
+                        } else if (
+                            Number.isInteger(currentTarget.valueAsNumber) &&
+                            currentTarget.valueAsNumber >= structured.relationshipStandingSoftChars &&
+                            currentTarget.valueAsNumber <= STRUCTURED_MEMORY_LIMITS.relationshipStandingHardMax
+                        ) {
+                            preset.structured = normalizeStructuredMemorySettings({
+                                ...preset.structured,
+                                relationshipStandingHardChars: currentTarget.valueAsNumber,
+                            });
+                        }
+                    }}
+                    onchange={({ currentTarget }) => {
+                        if (currentTarget.value.trim() === "") {
+                            preset.structured = normalizeStructuredMemorySettings({
+                                ...preset.structured,
+                                relationshipStandingHardChars: null,
+                            });
+                            currentTarget.value = "";
+                        } else if (Number.isFinite(currentTarget.valueAsNumber)) {
+                            const clamped = Math.max(
+                                structured.relationshipStandingSoftChars,
+                                Math.min(
+                                    STRUCTURED_MEMORY_LIMITS.relationshipStandingHardMax,
+                                    Math.round(currentTarget.valueAsNumber),
+                                ),
+                            );
+                            const next = normalizeStructuredMemorySettings({
+                                ...preset.structured,
+                                relationshipStandingHardChars: clamped,
+                            });
+                            preset.structured = next;
+                            currentTarget.value =
+                                next.relationshipStandingHardChars === null
+                                    ? ""
+                                    : String(next.relationshipStandingHardChars);
+                        } else {
+                            currentTarget.value =
+                                structured.relationshipStandingHardChars === null
+                                    ? ""
+                                    : String(structured.relationshipStandingHardChars);
+                        }
+                    }}
+                />
+                <p id="structured-memory-relationshipStandingHardChars-help" class="text-xs text-textcolor2">
+                    {text.advancedWriter.relationshipStandingHardCharsHelp(autoHardCap)}
                 </p>
             </div>
         </div>

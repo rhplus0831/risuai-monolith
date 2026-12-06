@@ -3280,6 +3280,10 @@ export const languageEnglish = {
             unknownPage: "references an unknown page",
         } as Record<string, string>,
         warningKinds: {
+            relationshipTooLong: "Relationship standing exceeds its length limit",
+            invalidRelationshipTarget: "Invalid relationship target",
+            tooManyRelationships: "Page reached its relationship limit",
+            duplicateRelationship: "Duplicate relationship target",
             malformed: "Malformed item skipped",
             aliasCollision: "New page alias matches an existing page — merge if they are the same subject",
             capped: "Items over the limit were skipped",
@@ -3317,6 +3321,16 @@ export const languageEnglish = {
             overBudget: "page too long to send to the model",
         } as Record<string, string>,
         relationships: {
+            allConnections: "All connections",
+            currentStanding: "Current standing",
+            relationshipShifts: "Relationship shifts",
+            unlinkedRelationships: "Unlinked relationships",
+            unlinkedBadge: "Unlinked",
+            legacyBadge: "Legacy",
+            standingEdgeLegend: "Current standing only",
+            shiftEdgeLegend: "Recorded shifts",
+            noShiftsForPair: "No recorded shifts for this pair.",
+            currentStandingBadge: "Current standing",
             list: "List",
             oneHop: "1-hop",
             network: "Full network",
@@ -3357,9 +3371,9 @@ export const languageEnglish = {
             zoomOut: "Zoom out",
             fit: "Fit to screen",
             rearrange: "Rearrange",
-            empty: "No relationship shifts yet.",
+            empty: "No relationships yet.",
             noMatches: "No relationships match these filters.",
-            selectHint: "Select a person or connection to inspect its history.",
+            selectHint: "Select a person or connection to inspect its current standing and history.",
             graphHelp:
                 "Drag a node to move it. Drag the background to pan; scroll to zoom. Tab to a node or connection and press Enter to select it.",
             oneHopHelp: "Select a counterpart to see history. Double-click to open their page.",
@@ -3623,6 +3637,26 @@ export const languageEnglish = {
             clearConfirm: "Permanently delete all dismissed candidates?",
         },
         pages: {
+            relationships: {
+                add: "+ Add relationship",
+                addTargetModePage: "Page",
+                addTargetModeName: "Name only",
+                targetPage: "Target page",
+                targetName: "Target name",
+                standing: "Current standing",
+                unlinked: "Unlinked",
+                linkToPage: "Link to page",
+                delete: "Delete",
+                deleteConfirm: (target: string) => `Delete the relationship with “${target}”?`,
+                releaseConfirm: (target: string) =>
+                    `Remove the “Edited by you” mark from the relationship with “${target}”? Future recordings may rewrite it, and a full rebuild will not preserve it.`,
+                longStandingWarning: (threshold: number) =>
+                    `Long standing (${threshold}+ characters). Consider shortening it.`,
+                noLinkablePages: "No available pages to link. You can enter a name instead.",
+                none: "No relationships yet.",
+                showAll: (count: number) => `Show all ${count} relationships`,
+                collapse: "Show fewer",
+            },
             compact: {
                 action: "Draft compaction",
                 running: "Drafting compaction…",
@@ -3702,11 +3736,12 @@ export const languageEnglish = {
             unsupported: {
                 keep: "Keep",
                 keepAll: "Keep all on page",
-                keepAllConfirm: (title: string) => `Keep all sections with missing evidence on “${title}”?`,
+                keepAllConfirm: (title: string) =>
+                    `Keep all sections and relationships with missing evidence on “${title}”?`,
                 preserve: "Preserve through full rebuild",
                 preserveDescription:
-                    "Marks kept sections as “Edited by you” so they survive full rebuilds and compaction.",
-                resolved: "All missing-evidence sections are resolved.",
+                    "Marks kept sections and relationships as “Edited by you” so they survive full rebuilds and compaction.",
+                resolved: "All sections and relationships with missing evidence are resolved.",
             },
             save: "Save",
             cancel: "Cancel",
@@ -4033,6 +4068,12 @@ export const languageEnglish = {
             language: "Recording language",
             languagePlaceholder: "Blank uses app language",
             advancedWriter: {
+                relationshipStandingSoftChars: "Relationship standing target length",
+                relationshipStandingSoftCharsHelp:
+                    "Guides the recording model's length for each relationship. Manual edits use a separate 4,000-character limit.",
+                relationshipStandingHardChars: "Relationship standing maximum length",
+                relationshipStandingHardCharsHelp: (autoCap: number) =>
+                    `Leave blank for the automatic limit (${autoCap} characters). Applies to recordings, not manual edits.`,
                 title: "Advanced recording settings",
                 writerTemperature: "Recording model temperature",
                 warning: "Caution",

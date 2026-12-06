@@ -89,8 +89,9 @@ their text.
 
 ### Lorebook export
 
-`exportToLore` appends an inactive entry to the chat's `localLore`. Its comment gives the contract with `setChatMeta`,
-`aliasSeeds`, the lore decorator parser, the read-only button, and the chat revision it writes outside the memory fence.
+`exportToLore` appends an inactive entry to the chat's `localLore` (including structured `page.relationships` formatted
+under the relationships heading). Its comment gives the contract with `setChatMeta`, `aliasSeeds`, the lore decorator
+parser, the read-only button, and the chat revision it writes outside the memory fence.
 
 ### The import route
 
@@ -112,8 +113,9 @@ their text.
 - The record holds the authoritative `trashedAt` and true type. `recordRow` derives the SQL type column, which `listing`
   uses to separate live and trashed pages without reading the bodies.
 - The tab holds a tool's form state per selected page, and the import report until another chat. The section, add,
-  rename, alias, split and new-page forms register as [editor drafts](../ui-theming.md#editor-drafts), so `select` asks
-  before leaving a changed form and a chat change keeps its text.
+  relationship edit/add, rename, alias, split and new-page forms register as
+  [editor drafts](../ui-theming.md#editor-drafts), so `select` asks before leaving a changed form and a chat change
+  keeps its text. Split allows moving `relationships` as a whole entry when structured relationships are present.
 
 ## Coupling
 

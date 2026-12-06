@@ -726,3 +726,46 @@ it("shows Failed on failed compact runs and keeps Recorded on normal runs", asyn
     expect(runHeader("record").textContent).toContain(log.results.recorded);
     expect(runHeader("record").textContent).not.toContain(log.results.done);
 });
+
+it("formats relationship target labels in applied changes and localizes relationship warnings in Log", async () => {
+    const contents = serveAdoptionContents();
+    contents.pages = [{ id: "alice", title: "Alice", type: "character", bytes: 1 }];
+    serveResponseAt(runsPath, () =>
+        round([
+            {
+                id: "rel-run",
+                kind: "record",
+                result: "recorded",
+                receipt: {
+                    pages: [
+                        {
+                            pageId: "alice",
+                            title: "Alice",
+                            created: false,
+                            sections: [
+                                {
+                                    heading: "relationships",
+                                    relationshipId: "r1",
+                                    relationshipTarget: "Bob",
+                                    historyId: "h1",
+                                    highlighted: "change",
+                                },
+                            ],
+                        },
+                    ],
+                    warnings: [
+                        { kind: "relationshipTooLong", pageId: "alice", heading: "relationships", detail: "Bob" },
+                        { kind: "duplicateRelationship", pageId: "alice", heading: "relationships" },
+                    ],
+                },
+            },
+        ]),
+    );
+    await open();
+    await chooseTab("log");
+    click("[data-memory-run] button[aria-expanded]");
+    const details = row();
+    expect(details.textContent).toContain(`${pages.headings.relationships} (Bob)`);
+    expect(details.textContent).toContain(warningKinds.relationshipTooLong);
+    expect(details.textContent).toContain(warningKinds.duplicateRelationship);
+});

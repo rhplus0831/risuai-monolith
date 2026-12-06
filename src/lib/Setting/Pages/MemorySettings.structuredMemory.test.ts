@@ -141,9 +141,15 @@ it("edits only consumed settings in the Structured Memory section and shares the
             selectWith("first"),
             control(text.language),
             control(text.cadence),
-            ...["writerTemperature", "createConfidence", "pageCandidates", "heldAutoPromote", "patchBatchEvents"].map(
-                (field) => target.querySelector(`#structured-memory-${field}`),
-            ),
+            ...[
+                "writerTemperature",
+                "createConfidence",
+                "pageCandidates",
+                "heldAutoPromote",
+                "patchBatchEvents",
+                "relationshipStandingSoftChars",
+                "relationshipStandingHardChars",
+            ].map((field) => target.querySelector(`#structured-memory-${field}`)),
             kindBox(text.advancedWriter.patchFlushImportant),
             ...(["patch", "compact", "chapter", "review"] as const).map(stageSelect),
             control(preset().budgetMode === "tokens" ? hypa.memoryBudgetTokensLabel : hypa.memoryTokensRatioLabel),
@@ -888,4 +894,45 @@ it("edits advanced writer settings with temperature warning and normalization", 
     commit(input("createConfidence"), "");
     expect(read().createConfidence).toBe(0.65);
     expect(input("createConfidence").value).toBe("0.65");
+});
+
+it("edits relationship Soft/Hard limits with dynamic auto-cap placeholder and nullable clearing", () => {
+    settings.ui.memoryAlgorithmType = "structuredMemory";
+    open();
+    const read = () => settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
+    const softInput = () => target.querySelector<HTMLInputElement>("#structured-memory-relationshipStandingSoftChars")!;
+    const hardInput = () => target.querySelector<HTMLInputElement>("#structured-memory-relationshipStandingHardChars")!;
+    const commit = (el: HTMLInputElement, value: string) => {
+        el.value = value;
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        flushSync();
+    };
+
+    expect(softInput().value).toBe("150");
+    expect(hardInput().value).toBe("");
+    expect(hardInput().placeholder).toBe("210");
+    expect(read().relationshipStandingHardChars).toBeNull();
+
+    // Changing Soft updates automatic Hard cap placeholder immediately while Hard is null.
+    change(softInput(), "300");
+    expect(read().relationshipStandingSoftChars).toBe(300);
+    expect(hardInput().placeholder).toBe("410");
+
+    // Explicit Hard below Soft is clamped to Soft on commit; clearing restores null + placeholder.
+    commit(hardInput(), "250");
+    expect(read().relationshipStandingHardChars).toBe(300);
+    expect(hardInput().value).toBe("300");
+
+    change(hardInput(), "450");
+    expect(read().relationshipStandingHardChars).toBe(450);
+
+    change(hardInput(), "");
+    expect(read().relationshipStandingHardChars).toBeNull();
+    expect(hardInput().value).toBe("");
+    expect(hardInput().placeholder).toBe("410");
+
+    // Technical ceiling clamp at 4000.
+    commit(hardInput(), "5000");
+    expect(read().relationshipStandingHardChars).toBe(4000);
+    expect(hardInput().value).toBe("4000");
 });

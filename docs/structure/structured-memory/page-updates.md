@@ -19,7 +19,7 @@
   `assembleBatchCompactPrompt`.
 - `server/src/prompt/memory/structured/writer.ts` owns orchestration: `pendingBatch`, `buildPatchPrompt`,
   `patchEvidence`, `compactChanges` and `flushPendingPatches`. `server/src/prompt/memory/structured/pages.ts` applies a
-  `PageStamp` through `changeSection`.
+  `PageStamp` through `changeSection` and `changeRelationship`.
 - `server/src/prompt/memory/structured/compactPreview.ts` owns `runMemoryCompactPreview`, a person's preview, which the
   [command runner](../server-generation.md#runtime-modules) dispatches. `pressMemoryCompactPreview` in
   `src/lib/Others/StructuredMemory/memoryRecordPress.ts` submits it; `previewCompact` and `applyCompact` in
@@ -74,8 +74,10 @@ builds fresh patch rows.
 
 `PATCH_FORMAT` shows the line op. The rules prefer it when a shown, undisputed character list section has at least three
 nonblank current lines and no `maxChars`. They ask for an upsert for identity, current state, disputed sections,
-sections with size guidance, empty slots and non-character pages. `MEMORY_DELTA_SLOTS` covers `condition`,
-`relationships`, `knowledge`, `goals`, `inventory` and `openContinuity`.
+sections with size guidance, empty slots and non-character pages. `MEMORY_DELTA_SLOTS` covers `condition`, `knowledge`,
+`goals`, `inventory` and `openContinuity` (`relationships` is patched per target as an upsert/delete via `targetPageId`
+or `targetName`, lazily converting legacy `relationships` sections and enforcing preset `relationshipStandingSoftChars`
+guidance and `resolveRelationshipStandingHardCap` ceilings with isolated `relationshipTooLong` warnings).
 
 `readDelta` reads a delta whole or drops it as `malformed`. See [the delta bounds](#state). `currentSectionLines` strips
 whole `(was: ...)` records, including balanced continuation lines, from submitted patch bodies and from the stored text
@@ -91,15 +93,16 @@ history rules. The run keeps the parsed delta and the page keeps the resulting b
 ### Compaction
 
 A dry application of returned patches finds targets through `compactionTargets`. A changed, eligible section over its
-budget gets a call aimed at 85% of that budget, rounded down. The module header owns eligibility and the single-answer
+budget gets a call aimed at 85% of that budget, rounded down. Per-target `relationships` receipt rows (`relationshipId`)
+and structured relationships are never automatically compacted. The module header owns eligibility and the single-answer
 rules. Compaction frames are code-owned and carry language, date rules and preset and owner instructions.
 
 `compactionChunks` groups targets in order up to `sectionBodyChars` (4,000) of bodies. One section takes the single
 frame. A larger chunk takes one batch frame with page id, type, title, heading, target length and body per section. The
-batch includes the relevant rules once per group. Only the character slots `knowledge` and `relationships` have
-specialized rules. `readBatchCompaction` takes the first item naming each target. The module header owns the batch
-warnings and when a chunk falls back to single calls. A failed call, including an empty response, warns for each target.
-A thrown failure propagates.
+batch includes the relevant rules once per group. Only the character slot `knowledge` has specialized compaction rules.
+`readBatchCompaction` takes the first item naming each target. The module header owns the batch warnings and when a
+chunk falls back to single calls. A failed call, including an empty response, warns for each target. A thrown failure
+propagates.
 
 `applyCompactions` applies a shorter answer through `changeSection` only if the closing attempt still changes the
 section to the same body and compaction is still allowed. A patch and its compaction have separate history entries in
@@ -180,7 +183,9 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
 - Keep row selection, prompt rules and admission aligned. `RULES` and `PATCH_RULES` govern the hand-off for `identity`,
   `currentState` and `condition`. The last two are present-only slots in `PRESENT_ONLY_SLOTS`.
 - Keep patch admission tied to the sections the call actually saw. A refusal cancels its page group except for
-  `sectionTooLong`, which refuses only that patch. The module header owns conflict and evidence rules.
+  `sectionTooLong` and isolated per-target relationship failures (`relationshipTooLong`, `invalidRelationshipTarget`,
+  `duplicateRelationship`, `tooManyRelationships`), which refuse only that patch. The module header owns conflict and
+  evidence rules.
 - Keep the successful flush run, pending-event settlement and page changes in the same memory write. Revision retries
   reuse the model answers.
 

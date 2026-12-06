@@ -2,13 +2,18 @@
     import { untrack } from "svelte";
     import { language } from "src/lang";
     import type { MemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
-    import type { StructuredMemoryRelationshipEvent } from "../../../../shared/structuredMemory.ts";
+    import type {
+        StructuredMemoryRelationshipEvent,
+        StructuredMemoryRelationshipStanding,
+    } from "../../../../shared/structuredMemory.ts";
     import {
         buildRelationshipGraph,
         computeScreenEdgePath,
         estimateLabelWidth,
         fitGraphView,
         groupPageShifts,
+        standingsForPage,
+        standingPreview,
         type GraphEdge,
         type GraphNode,
         type GraphView,
@@ -19,21 +24,24 @@
 
     let {
         events,
+        standings = [],
         resolveMeta,
         focusId,
         open,
     }: {
         events: readonly StructuredMemoryRelationshipEvent[];
+        standings?: readonly StructuredMemoryRelationshipStanding[];
         resolveMeta: ResolveRelationshipMeta;
         focusId?: string;
         open: (target: MemoryPanelTarget) => void;
     } = $props();
     const text = language.structuredMemory.relationships;
     const uid = $props.id();
+    const standingFlagKeys = ["disputed", "userCorrected", "unsupported"] as const;
     const control = "rounded-md border border-darkborderc bg-darkbg px-2 py-1 text-xs";
     let onlyCharacters = $state(false);
     let mutualOnly = $state(false);
-    let minShifts = $state(1);
+    let minShifts = $state(0);
     let allLabels = $state(false);
     let largeFont = $state(false);
     let query = $state("");
@@ -104,11 +112,31 @@
         })),
     );
 
+    const selectedStandings = $derived(standingsForPage(selectedNode ?? "", standings));
+    const fallbackTitles = $derived(
+        new Map(
+            standings.flatMap((s) =>
+                s.target.kind === "page" && s.target.fallbackName !== undefined
+                    ? [[s.target.pageId, s.target.fallbackName] as const]
+                    : [],
+            ),
+        ),
+    );
+    const pageLabel = (id: string) => resolveMeta(id)?.title ?? fallbackTitles.get(id) ?? id;
+    const targetLabel = (standing: StructuredMemoryRelationshipStanding) =>
+        standing.target.kind === "page" ? pageLabel(standing.target.pageId) : standing.target.name;
+    const pairFor = (from: string, to: string) =>
+        graph.pairs.find((p) => (p.a === from && p.b === to) || (p.a === to && p.b === from));
+    const edgeLabel = (edge: GraphEdge) =>
+        edge.latest
+            ? edge.latest.direction || text.noDirection
+            : standingPreview(edge.standing?.standing ?? "") || text.currentStandingBadge;
+
     function fit() {
         view = fitGraphView(graph, width, height);
     }
     $effect(() => {
-        const next = buildRelationshipGraph(events, resolveMeta, { onlyCharacters, mutualOnly, minShifts });
+        const next = buildRelationshipGraph(events, resolveMeta, { onlyCharacters, mutualOnly, minShifts, standings });
         layout;
         untrack(() => {
             graph = next;
@@ -268,7 +296,9 @@
     >
     <label class="flex items-center gap-1"><input type="checkbox" bind:checked={mutualOnly} />{text.mutualOnly}</label>
     <select class={control} aria-label={text.minShiftsLabel} bind:value={minShifts}>
-        {#each [1, 2, 3, 5, 10] as count}<option value={count}>{text.minShifts(count)}</option>{/each}
+        {#each [0, 1, 2, 3, 5, 10] as count}<option value={count}
+                >{count === 0 ? text.allConnections : text.minShifts(count)}</option
+            >{/each}
     </select>
     <label class="flex items-center gap-1"
         >{text.labels}
@@ -285,7 +315,18 @@
     <input type="search" class={control} placeholder={text.search} aria-label={text.search} bind:value={query} />
 </div>
 <div class="flex flex-wrap items-center justify-between gap-2">
-    <p class="text-xs text-textcolor2" role="status">{text.graphSummary(graph.nodes.length, graph.pairs.length)}</p>
+    <div class="flex flex-wrap items-center gap-3 text-xs text-textcolor2">
+        <p role="status">{text.graphSummary(graph.nodes.length, graph.pairs.length)}</p>
+        {#if graph.edges.some((edge) => edge.standingOnly)}
+            <span class="flex items-center gap-1"
+                ><span class="w-5 border-t border-[#8ba3c7]" aria-hidden="true"></span>{text.shiftEdgeLegend}</span
+            >
+            <span class="flex items-center gap-1"
+                ><span class="w-5 border-t border-dashed border-[#6fb7a8]" aria-hidden="true"
+                ></span>{text.standingEdgeLegend}</span
+            >
+        {/if}
+    </div>
     <div class="flex flex-wrap gap-1">
         <button type="button" class={control} aria-label={text.zoomIn} onclick={() => zoom(1.25)}>+</button>
         <button type="button" class={control} aria-label={text.zoomOut} onclick={() => zoom(0.8)}>−</button>
@@ -313,26 +354,40 @@
         onlostpointercapture={cancelPointer}
         data-memory-relationships-graph
     >
-        <defs
-            ><marker
+        <defs>
+            <marker
                 id={`${uid}-arrow`}
                 viewBox="0 0 10 10"
                 refX="8"
                 refY="5"
                 markerWidth="6"
                 markerHeight="6"
-                orient="auto"><path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#8ba3c7" /></marker
-            ></defs
-        >
+                orient="auto"
+            >
+                <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#8ba3c7" />
+            </marker>
+            <marker
+                id={`${uid}-standing-arrow`}
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto"
+            >
+                <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#6fb7a8" />
+            </marker>
+        </defs>
         <rect {width} {height} fill="transparent" />
         {#each edgePaths as { edge, path } (edge.key)}
             {@const active = edgeActive(edge)}
             <g
                 data-relationship-edge={edge.key}
+                data-relationship-edge-kind={edge.standingOnly ? "standing" : "shift"}
                 role="button"
                 tabindex="0"
                 class="cursor-pointer outline-none"
-                aria-label={`${edge.source.meta.title} → ${edge.target.meta.title}: ${edge.latest.direction || text.noDirection}`}
+                aria-label={`${edge.source.meta.title} → ${edge.target.meta.title}: ${edgeLabel(edge)}`}
                 aria-pressed={selectedPair === edge.pairKey}
                 onkeydown={(event) => activate(event, () => chooseEdge(edge))}
                 onpointerenter={() => (hoveredPair = edge.pairKey)}
@@ -343,10 +398,17 @@
                 <path
                     d={path.d}
                     fill="none"
-                    stroke={active ? (edge.target.id === activeNode ? "#fb923c" : "#60a5fa") : "#8ba3c7"}
+                    stroke={active
+                        ? edge.target.id === activeNode
+                            ? "#fb923c"
+                            : "#60a5fa"
+                        : edge.standingOnly
+                          ? "#6fb7a8"
+                          : "#8ba3c7"}
                     stroke-width={active ? 2.5 : 1.4}
                     opacity={active ? 1 : activeNode || activePair ? 0.12 : 0.55}
-                    marker-end={`url(#${uid}-arrow)`}
+                    stroke-dasharray={edge.standingOnly ? "5 4" : undefined}
+                    marker-end={edge.standingOnly ? `url(#${uid}-standing-arrow)` : `url(#${uid}-arrow)`}
                 />
                 <path d={path.d} fill="none" stroke="transparent" stroke-width="14" />
             </g>
@@ -397,7 +459,7 @@
         {/each}
         {#each edgePaths as { edge, path } (edge.key)}
             {#if allLabels || edgeActive(edge)}
-                {@const label = edge.latest.direction || text.noDirection}
+                {@const label = edgeLabel(edge)}
                 {@const labelWidth = estimateLabelWidth(label, edgeFontSize) + 16}
                 <g
                     transform={`translate(${path.lx}, ${path.ly})`}
@@ -429,7 +491,7 @@
     {#if !graph.nodes.length}<p
             class="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-textcolor2"
         >
-            {events.length ? text.noMatches : text.empty}
+            {events.length || standings.length ? text.noMatches : text.empty}
         </p>{/if}
 </div>
 {#if selected}
@@ -446,35 +508,116 @@
                 onclick={() => open({ tab: "pages", id: selected.id })}>{text.openPage}</button
             >
         </div>
-        <div class="flex flex-wrap gap-2">
-            {#each counterparties as group (group.other)}
-                <button
-                    type="button"
-                    class="rounded-full border border-darkborderc bg-darkbutton px-3 py-1 text-xs"
-                    onclick={() => {
-                        const id = selected.id;
-                        selectedPair =
-                            graph.pairs.find(
-                                (pair) =>
-                                    (pair.a === id && pair.b === group.other) ||
-                                    (pair.b === id && pair.a === group.other),
-                            )?.key ?? null;
-                        selectedNode = null;
-                    }}
-                >
-                    {group.meta.title} · {text.shiftCount(group.history.length)}
-                    {group.mutual ? "↔" : group.latestOut ? "→" : "←"}
-                </button>
-            {/each}
-        </div>
+        {#if selectedStandings.linkedOut.length || selectedStandings.linkedIn.length}
+            <section class="space-y-2" data-memory-relationship-node-standings>
+                <h4 class="text-xs font-semibold text-textcolor2">{text.currentStanding}</h4>
+                {#each [...selectedStandings.linkedOut, ...selectedStandings.linkedIn] as standing}
+                    {@const outgoing = standing.from === selected.id}
+                    {@const other =
+                        outgoing && standing.target.kind === "page" ? standing.target.pageId : standing.from}
+                    {@const standingPair = pairFor(selected.id, other)}
+                    <div class="space-y-1 break-words rounded-md border border-darkborderc p-2">
+                        {#if standingPair}
+                            <button
+                                type="button"
+                                class="text-xs underline decoration-dotted underline-offset-4"
+                                onclick={() => {
+                                    selectedPair = standingPair.key;
+                                    selectedNode = null;
+                                }}
+                            >
+                                {outgoing ? "→" : "←"}
+                                {pageLabel(other)}
+                            </button>
+                        {:else}
+                            <p class="text-xs">{outgoing ? "→" : "←"} {pageLabel(other)}</p>
+                        {/if}
+                        <p class="whitespace-pre-wrap text-sm">{standing.standing}</p>
+                        {@render standingFlags(standing)}
+                    </div>
+                {/each}
+            </section>
+        {/if}
+        {#if selectedStandings.unlinked.length}
+            <section class="space-y-2" data-memory-relationship-unlinked>
+                <h4 class="text-xs font-semibold text-textcolor2">{text.unlinkedRelationships}</h4>
+                {#each selectedStandings.unlinked as standing (standing.id)}
+                    <div class="space-y-1 break-words rounded-md border border-darkborderc p-2">
+                        <p class="text-xs">
+                            {targetLabel(standing)}
+                            <span class="rounded-sm bg-darkbutton px-1.5 text-textcolor2">{text.unlinkedBadge}</span>
+                        </p>
+                        <p class="whitespace-pre-wrap text-sm">{standing.standing}</p>
+                        {@render standingFlags(standing)}
+                    </div>
+                {/each}
+            </section>
+        {/if}
+        {#if counterparties.length}
+            <section class="space-y-2" data-memory-relationship-node-shifts>
+                <h4 class="text-xs font-semibold text-textcolor2">{text.relationshipShifts}</h4>
+                <div class="flex flex-wrap gap-2">
+                    {#each counterparties as group (group.other)}
+                        <button
+                            type="button"
+                            class="rounded-full border border-darkborderc bg-darkbutton px-3 py-1 text-xs"
+                            onclick={() => {
+                                selectedPair = pairFor(selected.id, group.other)?.key ?? null;
+                                selectedNode = null;
+                            }}
+                        >
+                            {pageLabel(group.other)} · {text.shiftCount(group.history.length)}
+                            {group.mutual ? "↔" : group.latestOut ? "→" : "←"}
+                        </button>
+                    {/each}
+                </div>
+            </section>
+        {/if}
     </aside>
 {:else if pair}
+    {@const firstShift = pair.shifts[0]}
+    {@const firstStanding = pair.standings[0]}
+    {@const titleFrom = firstShift?.from ?? firstStanding?.from ?? pair.a}
+    {@const titleTo = firstShift?.to ?? (firstStanding?.target.kind === "page" ? firstStanding.target.pageId : pair.b)}
     <aside class="min-w-0 space-y-3 rounded-lg border border-darkborderc p-3" data-memory-relationship-pair-inspector>
         <h3 class="break-words font-semibold">
-            {graph.nodeMap.get(pair.isMutual ? pair.a : pair.shifts[0].from)?.meta.title}
+            {pageLabel(pair.isMutual ? pair.a : titleFrom)}
             {pair.isMutual ? "↔" : "→"}
-            {graph.nodeMap.get(pair.isMutual ? pair.b : pair.shifts[0].to)?.meta.title}
+            {pageLabel(pair.isMutual ? pair.b : titleTo)}
         </h3>
-        <MemoryRelationshipHistory history={pair.shifts} {resolveMeta} {open} />
+        {#if pair.standings.length > 0}
+            <section class="space-y-2" data-memory-relationship-pair-standings>
+                <h4 class="text-xs font-semibold text-textcolor2">{text.currentStanding}</h4>
+                {#each pair.standings as standing}
+                    <div class="space-y-1 break-words rounded-md border border-darkborderc p-2">
+                        <p class="text-xs">{pageLabel(standing.from)} → {targetLabel(standing)}</p>
+                        <p class="whitespace-pre-wrap text-sm">{standing.standing}</p>
+                        {@render standingFlags(standing)}
+                    </div>
+                {/each}
+            </section>
+        {/if}
+        <section class="space-y-2" data-memory-relationship-pair-shifts>
+            <h4 class="text-xs font-semibold text-textcolor2">{text.relationshipShifts}</h4>
+            {#if pair.shifts.length > 0}
+                <MemoryRelationshipHistory history={pair.shifts} {resolveMeta} {open} />
+            {:else}
+                <p class="text-xs text-textcolor2">{text.noShiftsForPair}</p>
+            {/if}
+        </section>
     </aside>
 {:else}<p class="text-sm text-textcolor2">{text.selectHint}</p>{/if}
+
+{#snippet standingFlags(standing: StructuredMemoryRelationshipStanding)}
+    <div class="flex flex-wrap gap-1 text-xs text-textcolor2">
+        {#if standing.locked}<span class="rounded-sm bg-darkbutton px-1.5"
+                >{language.structuredMemory.pages.locked}</span
+            >{/if}
+        {#each standingFlagKeys as flag}
+            {#if standing[flag]}<span class="rounded-sm bg-darkbutton px-1.5"
+                    >{language.structuredMemory.pages.flags[flag]}</span
+                >{/if}
+        {/each}
+        {#if standing.legacy}<span class="rounded-sm bg-darkbutton px-1.5">{text.legacyBadge}</span>{/if}
+    </div>
+{/snippet}

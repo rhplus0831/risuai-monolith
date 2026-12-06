@@ -85,7 +85,8 @@ of the group: no walk reads them.
   removal that leaves the chat with no run, delete the rollup. The native snapshot walk validates and restores rollups.
 - `MEMORY_TABLE_COLUMNS` lists the columns of `memory_pages`, `memory_events`, `memory_threads` and `memory_runs`: `seq`
   autoincrement, `chatSeq`, `id`, listed fields, and `data`, the whole record as stored JSON, unique `(chatSeq, id)`.
-  Sections stay embedded in the page's row.
+  Sections and structured character `relationships` stay embedded in the page's row (`checkHealth` /
+  `readUnsupportedPages` scan both `$.sections` and `$.relationships` for `unsupported` entries).
 - `seq` is storage order, not message order; an update keeps it, because upserts never use `INSERT OR REPLACE`.
   `MEMORY_ROUND_INDEXES_SQL` and `createRecordSet` make the `(chatSeq, seq)` and partial run indexes on the live and
   staged tables at every open, outside the snapshot layout, so a cursor round sorts nothing. A new run kind changes the

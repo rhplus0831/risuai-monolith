@@ -142,8 +142,9 @@
     }
 
     /** A change's link: its page and section, as far as the receipt holds them. */
-    function changeLabel({ title, heading }: MemoryReceiptChange): string {
-        const section = heading === undefined ? "" : codeText(language.structuredMemory.pages.headings, heading);
+    function changeLabel({ title, heading, relationshipTarget }: MemoryReceiptChange): string {
+        const base = heading === undefined ? "" : codeText(language.structuredMemory.pages.headings, heading);
+        const section = heading === "relationships" && relationshipTarget ? `${base} (${relationshipTarget})` : base;
         return [title, section].filter((part) => part !== "").join(": ") || language.structuredMemory.receipt.newPage;
     }
 

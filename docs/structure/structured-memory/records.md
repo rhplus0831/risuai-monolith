@@ -48,6 +48,9 @@ ties rounds together.
   before body reads. It bounds display fields and resolves source positions against the current chat. The client
   `readStructuredMemoryRelationships` collects at one revision with cancellation and the memory-write deadline, then
   orders by descending source position (unknown last, reverse storage order on ties).
+- `/relationship-standings` pages live character pages' current relationship standings in storage order (including
+  read-only parsed lines from legacy `relationships` sections and both page-linked and name-only targets). The client
+  `readStructuredMemoryRelationshipStandings` collects all rounds at one revision.
 - Windowed reads keep a long chat's panel bounded. `/coverage` and `/story` take `direction` and `limit` (1 to 500,
   `windowOptions`) and then page events by `seq` through `readKindPage`; a windowed coverage round adds the unrecorded
   writer runs only at cursor 0. `/story?ids=` (up to 200) and `/threads?ids=` (up to 20) read by id (`requestedIds`).
@@ -123,9 +126,11 @@ Timeline sends `eventText` or `eventRelease`, both of which read only the event.
 the preview's, and needs a strictly shorter body, which skips the `sectionBodyChars` cap so an oversized imported
 section can shrink. The panel sends the preview's memory revision.
 
-`sectionKeep` also reads event statuses so it can drop retracted provenance when clearing `unsupported`. See
-`parseMemoryEdit` and `applyPageEdit` for the page and section edit rules, and [Limitations](#limitations) for what a
-rebuild or compaction keeps.
+`sectionKeep` also reads event statuses so it can drop retracted provenance when clearing `unsupported`. Character
+relationship entries accept `relationshipAdd`, `relationshipEdit`, `relationshipDelete`, `relationshipLock`,
+`relationshipKeep`, and `relationshipRelease`; adding or patching converts any legacy `relationships` section once so a
+character page holds only structured `MemoryPage.relationships`. See `parseMemoryEdit` and `applyPageEdit` for page,
+section, and relationship edit rules, and [Limitations](#limitations) for what a rebuild or compaction keeps.
 
 ### The revert route
 
@@ -193,6 +198,11 @@ counts bound text that holds headings, fences or `---`.
   `generationInfo.memory` is its copy, or what the send said ([Receipts](read.md#receipts)).
 - `MemoryEvent.storyTime` and `MemoryStoryDate` define the story time. Admission validates a `date`'s calendar values;
   existing records can omit it. `parseStoryDate`, `formatStoryDate` and `isStoryDate` define the shared contract.
+- `MemoryPage.relationships` holds optional per-target relationship entries (`MemoryRelationship`) on character pages
+  instead of a legacy `"relationships"` section; `MemoryPageHistoryEntry.relationshipId` and `relationshipBefore` track
+  per-relationship changes independently in history and revert.
+- `StructuredMemorySettings` carries `relationshipStandingSoftChars` and nullable `relationshipStandingHardChars` (auto
+  buffer via `defaultRelationshipStandingHardCap`).
 - The writer computes event and knowledge grades as the sum of their axes, omitting `grade` without axes. A page can
   hold a person's grade without axes. `applyPageEdit` sets `gradeByUser` with that choice and clears it with the grade.
 - A send's report is no record, but its codes are persisted: a character item's `slots` keep slot keys and

@@ -201,11 +201,19 @@ latest incoming/outgoing changes, filters, sorting, optional notes and expandabl
 precede show-all. `MemoryOneHop.svelte` offers a responsive neighborhood view with measured curves on wide screens and
 stacked clusters on mobile. Both link event history to Timeline and missing pages stay unlinked.
 
-`RelationshipsTab.svelte` reads contents and `/relationships`, aborting superseded reads and accepting only current chat
-replies. `MemoryRelationshipGraph.svelte` provides filters, node dragging, pan/zoom and node/pair inspectors.
-`relationshipGraph.ts` owns shared grouping, filtering, sorting and deterministic force layout. SVG projection uses
-screen pixels so font sizes and rounded direction pills remain constant during zoom; mutual directions take separate
-curved paths. Pointer selection remembers the down target through pointer capture. Page targets can preselect a node.
+`RelationshipsTab.svelte` reads contents, `/relationships`, and `/relationship-standings`, aborting superseded reads and
+accepting only current chat replies. `MemoryRelationshipGraph.svelte` provides filters (including minimum event shifts,
+which leaves current-standing-only pairs behind when set above 0), node dragging, pan/zoom and separated node/pair
+inspectors (Current standing vs Relationship shifts, plus unlinked name-only entries in the node inspector).
+`relationshipGraph.ts` owns shared grouping, filtering, sorting, `standingsForPage` and deterministic force layout. SVG
+projection uses screen pixels so font sizes and rounded direction pills remain constant during zoom; mutual directions
+take separate curved paths, and standing-only page pairs render as dashed edges without inflating shift counts. Pointer
+selection remembers the down target through pointer capture. Page targets can preselect a node.
+
+In `PagesTab.svelte`, character pages render `MemoryPage.relationships` as per-target rows in Read and Manage (plus
+target linking for `kind: "name"` rows, lock/delete/release controls, `unsupported` Keep/Revert resolution, and a
+non-blocking warning badge from `relationshipStandingWarningChars` without applying preset writer caps). Receipt lines
+(`MemoryReceiptLine.svelte`) and Log applied changes format `heading: "relationships"` with `relationshipTarget`.
 
 Timeline pages bounded coverage newest-first at one revision. A jump can keep paging until its event appears. Read
 fetches stories by loaded event id, keeps titles on failure and preserves valid dates without time text. Manage rereads
@@ -438,8 +446,10 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
   a year counts as within the past year of the story. See the
   [design review](../../reports/audits/plan-runner/structured-memory-story-dates-2026-11-18.md).
 - An `auto` character page adds at most one slot beyond `currentState`, `condition` and `relationships`: the best
-  scoring at `pageSimilarity`. With embeddings off, failed or not yet warmed it adds none and reports `cold`; `always`
-  shows every slot. Decision: Structured Memory Quality and Latency D4.
+  scoring at `pageSimilarity`. Structured `kind: "page"` relationships are filtered to `cast` membership (with no
+  single-line bypass) and `kind: "name"` entries to matches in the last `pageNameMessages` (8) messages. With embeddings
+  off, failed or not yet warmed it adds none and reports `cold`; `always` shows every slot. Decision: Structured Memory
+  Quality and Latency D4.
 
 ### Gotchas
 

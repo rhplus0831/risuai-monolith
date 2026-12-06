@@ -1,6 +1,7 @@
 import type {
     StructuredMemoryFindHit,
     StructuredMemoryRelationshipEvent,
+    StructuredMemoryRelationshipStanding,
 } from "../../../../shared/structuredMemory.ts";
 
 /** Both callers supply newest-first events; source positions take precedence over input order. */
@@ -127,14 +128,23 @@ export type GraphNode = {
     vx: number;
     vy: number;
 };
-export type GraphPair = { key: string; a: string; b: string; shifts: RelationshipShift[]; isMutual: boolean };
+export type GraphPair = {
+    key: string;
+    a: string;
+    b: string;
+    shifts: RelationshipShift[];
+    standings: StructuredMemoryRelationshipStanding[];
+    isMutual: boolean;
+};
 export type GraphEdge = {
     key: string;
     pairKey: string;
     source: GraphNode;
     target: GraphNode;
     shifts: RelationshipShift[];
-    latest: RelationshipShift;
+    latest: RelationshipShift | null;
+    standing: StructuredMemoryRelationshipStanding | null;
+    standingOnly: boolean;
     isMutual: boolean;
     /** Largest direction pill of this pair, measured at the large font size. */
     pairLabelWidth?: number;
@@ -156,36 +166,57 @@ export function buildRelationshipGraph(
     {
         onlyCharacters = false,
         mutualOnly = false,
-        minShifts = 1,
+        minShifts = 0,
+        standings = [],
     }: {
         onlyCharacters?: boolean;
         mutualOnly?: boolean;
         minShifts?: number;
+        standings?: readonly StructuredMemoryRelationshipStanding[];
     } = {},
 ): RelationshipGraph {
     const allPairs = new Map<string, GraphPair>();
     const directed = new Map<string, RelationshipShift[]>();
-    for (const shift of flattenShifts(events)) {
-        const key = pairKey(shift.from, shift.to);
+    const directedStandings = new Map<string, StructuredMemoryRelationshipStanding>();
+    const fallbackTitles = new Map<string, string>();
+    const getPair = (from: string, to: string) => {
+        const key = pairKey(from, to);
         let pair = allPairs.get(key);
         if (!pair) {
-            const [a, b] = [shift.from, shift.to].sort();
-            pair = { key, a, b, shifts: [], isMutual: false };
+            const [a, b] = [from, to].sort();
+            pair = { key, a, b, shifts: [], standings: [], isMutual: false };
             allPairs.set(key, pair);
         }
-        pair.shifts.push(shift);
+        return pair;
+    };
+    for (const shift of flattenShifts(events)) {
+        getPair(shift.from, shift.to).shifts.push(shift);
         const direction = edgeKey(shift.from, shift.to);
         const history = directed.get(direction) ?? [];
         history.push(shift);
         directed.set(direction, history);
     }
+    for (const standing of standings) {
+        if (standing.target.kind !== "page") continue;
+        const { pageId, fallbackName } = standing.target;
+        if (fallbackName !== undefined) fallbackTitles.set(pageId, fallbackName);
+        if (standing.from === pageId) continue;
+        getPair(standing.from, pageId).standings.push(standing);
+        directedStandings.set(edgeKey(standing.from, pageId), standing);
+    }
+    const hasDirection = (from: string, to: string) =>
+        directed.has(edgeKey(from, to)) || directedStandings.has(edgeKey(from, to));
+    const withFallback: ResolveRelationshipMeta = (id) =>
+        resolveMeta(id) ??
+        (fallbackTitles.has(id) ? { title: fallbackTitles.get(id)!, type: "", missing: true } : undefined);
     const pairs = [...allPairs.values()]
         .filter((pair) => {
-            pair.isMutual =
-                pair.a !== pair.b && directed.has(edgeKey(pair.a, pair.b)) && directed.has(edgeKey(pair.b, pair.a));
+            pair.isMutual = pair.a !== pair.b && hasDirection(pair.a, pair.b) && hasDirection(pair.b, pair.a);
             return (
                 (!mutualOnly || pair.isMutual) &&
-                pair.shifts.length >= Math.max(1, minShifts) &&
+                (minShifts > 0
+                    ? pair.shifts.length >= minShifts
+                    : pair.shifts.length > 0 || pair.standings.length > 0) &&
                 (!onlyCharacters || [pair.a, pair.b].every((id) => resolveMeta(id)?.type === "character"))
             );
         })
@@ -198,7 +229,7 @@ export function buildRelationshipGraph(
         const radius = 120 + (index % 3) * 35;
         return {
             id,
-            meta: relationshipMeta(id, resolveMeta),
+            meta: relationshipMeta(id, withFallback),
             degree: degrees.get(id) ?? 0,
             x: Math.cos(angle) * radius,
             y: Math.sin(angle) * radius,
@@ -217,22 +248,27 @@ export function buildRelationshipGraph(
                   ];
         const pairLabelWidth = Math.max(
             ...directions.map(([from, to]) => {
-                const label = directed.get(edgeKey(from, to))?.[0].direction;
+                const key = edgeKey(from, to);
+                const label =
+                    directed.get(key)?.[0].direction ?? standingPreview(directedStandings.get(key)?.standing ?? "");
                 return label ? estimateLabelWidth(label, 13.5) + 16 : 160;
             }),
         );
         return directions.flatMap(([from, to]): GraphEdge[] => {
             const key = edgeKey(from, to);
             const shifts = directed.get(key);
-            return shifts
+            const standing = directedStandings.get(key) ?? null;
+            return shifts?.length || standing !== null
                 ? [
                       {
                           key,
                           pairKey: pair.key,
                           source: nodeMap.get(from)!,
                           target: nodeMap.get(to)!,
-                          shifts,
-                          latest: shifts[0],
+                          shifts: shifts ?? [],
+                          latest: shifts?.[0] ?? null,
+                          standing,
+                          standingOnly: !shifts?.length && standing !== null,
                           isMutual: pair.isMutual,
                           pairLabelWidth,
                       },
@@ -338,7 +374,7 @@ export function computeScreenEdgePath(
         dy = ty - sy;
     const distance = Math.hypot(dx, dy) || 1;
     // Reversing source and target reverses this normal, separating mutual arcs and their labels.
-    const labelWidth = edge.pairLabelWidth ?? estimateLabelWidth(edge.latest.direction, 13.5) + 16;
+    const labelWidth = edge.pairLabelWidth ?? estimateLabelWidth(edge.latest?.direction ?? "", 13.5) + 16;
     // Clear the pill rectangles on at least one screen axis, including near-vertical edges.
     const clearX = (labelWidth + 12) / Math.max(0.001, Math.abs(dy / distance));
     const clearY = (13.5 + 10 + 12) / Math.max(0.001, Math.abs(dx / distance));
@@ -354,4 +390,20 @@ export function computeScreenEdgePath(
     const ex = tx - ((tx - mx) / targetDistance) * rTarget;
     const ey = ty - ((ty - my) / targetDistance) * rTarget;
     return { d: `M ${bx} ${by} Q ${mx} ${my} ${ex} ${ey}`, lx: (bx + 2 * mx + ex) / 4, ly: (by + 2 * my + ey) / 4 };
+}
+
+/** Current standings remain separate from event shift counts, including name-only entries. */
+export function standingsForPage(pageId: string, standings: readonly StructuredMemoryRelationshipStanding[]) {
+    return {
+        linkedOut: standings.filter((s) => s.from === pageId && s.target.kind === "page"),
+        linkedIn: standings.filter((s) => s.target.kind === "page" && s.target.pageId === pageId),
+        unlinked: standings.filter((s) => s.from === pageId && s.target.kind === "name"),
+    };
+}
+
+/** A plain-text label shared by graph layout and the visible standing pills. */
+export function standingPreview(standing: string): string {
+    const text = standing.replace(/\s+/g, " ").trim();
+    const chars = Array.from(text);
+    return chars.length > 20 ? `${chars.slice(0, 20).join("")}…` : text;
 }

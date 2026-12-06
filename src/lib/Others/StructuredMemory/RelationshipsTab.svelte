@@ -4,11 +4,13 @@
     import {
         readStructuredMemoryContents,
         readStructuredMemoryRelationships,
+        readStructuredMemoryRelationshipStandings,
         type MemoryPanelTabProps,
     } from "src/ts/process/structuredMemory.svelte";
     import type {
         StructuredMemoryContentsAnswer,
         StructuredMemoryRelationshipEvent,
+        StructuredMemoryRelationshipStanding,
     } from "../../../../shared/structuredMemory.ts";
     import { memoryReadFailureText } from "./memoryText";
     import MemoryRelationshipGraph from "./MemoryRelationshipGraph.svelte";
@@ -25,6 +27,7 @@
     } = $props();
     let contents = $state.raw<StructuredMemoryContentsAnswer | null>(null);
     let events = $state.raw<StructuredMemoryRelationshipEvent[] | null>(null);
+    let standings = $state.raw<StructuredMemoryRelationshipStanding[] | null>(null);
     let failure = $state<string | null>(null);
     let retry = $state(0);
     const pageMeta = $derived(new Map(contents?.pages.map(({ id, title, type }) => [id, { title, type }])));
@@ -39,17 +42,24 @@
             const publish = beginContentsRead?.(ref);
             contents = null;
             events = null;
+            standings = null;
             failure = null;
             void Promise.all([
                 readStructuredMemoryContents(ref, controller.signal),
                 readStructuredMemoryRelationships(ref, controller.signal),
-            ]).then(([metadata, relationships]) => {
+                readStructuredMemoryRelationshipStandings(ref, controller.signal),
+            ]).then(([metadata, relationships, currentStandings]) => {
                 if (controller.signal.aborted || ref.chaId !== chatRef.chaId || ref.chatId !== chatRef.chatId) return;
                 if (metadata.outcome === "ok") {
                     contents = metadata.value;
                     if (publish) publish(metadata.value);
                     else onContents?.(metadata.value, ref);
                 } else failure = memoryReadFailureText(metadata);
+                if (currentStandings.outcome === "ok") standings = currentStandings.value.standings;
+                else {
+                    standings = [];
+                    failure = memoryReadFailureText(currentStandings);
+                }
                 if (relationships.outcome === "ok") events = relationships.value.events;
                 else {
                     events = [];
@@ -70,6 +80,8 @@
             >
         </div>
     {/if}
-    {#if events === null}<p class="text-sm text-textcolor2" role="status">{language.structuredMemory.panel.loading}</p>
-    {:else}<MemoryRelationshipGraph {events} resolveMeta={(id) => pageMeta.get(id)} {focusId} {open} />{/if}
+    {#if events === null || standings === null}<p class="text-sm text-textcolor2" role="status">
+            {language.structuredMemory.panel.loading}
+        </p>
+    {:else}<MemoryRelationshipGraph {events} {standings} resolveMeta={(id) => pageMeta.get(id)} {focusId} {open} />{/if}
 </div>

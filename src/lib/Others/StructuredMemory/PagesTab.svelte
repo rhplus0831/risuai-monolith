@@ -72,6 +72,9 @@
         MEMORY_FIND_HITS_MAX,
         MEMORY_FIND_QUERY_CHARS,
         memoryThreadEnded,
+        relationshipTargetKey,
+        type MemoryRelationship,
+        type MemoryRelationshipTarget,
         storedMemoryGreeting,
         STRUCTURED_MEMORY_LIMITS,
         type MemoryContextMode,
@@ -163,11 +166,20 @@
     /** The rows a list renders at once; a long chat stays cheap behind "show more". */
     const ROWS_AT_ONCE = 200;
     const FLAGS = ["disputed", "unsupported", "userCorrected"] as const;
-    const { sectionBodyChars, gradeMax, labelChars, aliasesPerPage, importantEventGrade } = STRUCTURED_MEMORY_LIMITS;
+    const {
+        sectionBodyChars,
+        gradeMax,
+        labelChars,
+        aliasesPerPage,
+        importantEventGrade,
+        relationshipsPerPage,
+        relationshipStandingWarningChars,
+    } = STRUCTURED_MEMORY_LIMITS;
     /** The newest events a page's list shows before a person asks for all of them. */
     const RECENT_EVENTS = 5;
     /** The facts a page's knowledge list shows before a person asks for all of them. */
     const FACTS_AT_ONCE = 8;
+    const RELATIONSHIPS_AT_ONCE = 8;
     /** Read's section and block headings: smaller and dimmer than the text under them. */
     const LABEL = "text-xs font-semibold text-textcolor2";
     /** The section a character's every event replaces, which Read shows first and sets apart. */
@@ -231,6 +243,15 @@
     /** The open section editor, with the body it opened on. */
     let editor = $state.raw<{ heading: string; base: string } | null>(null);
     let draft = $state("");
+    let relEditor = $state.raw<{ id: string; baseStanding: string; baseTarget: MemoryRelationshipTarget } | null>(null);
+    let relDraftStanding = $state("");
+    let relLinkOpenId = $state<string | null>(null);
+    let relLinkPageId = $state("");
+    let relAddOpen = $state(false);
+    let relAddMode = $state<"page" | "name">("page");
+    let relAddPageId = $state("");
+    let relAddName = $state("");
+    let relAddStanding = $state("");
 
     let newNoteOpen = $state(false);
     let newNoteType = $state<MemoryCreatablePageType>("note");
@@ -272,6 +293,26 @@
                   label: `${panelText.pages}: ${editor.heading}`,
                   base: editor.base,
                   value: draft,
+              }
+            : null,
+    );
+    const relEditDraft = useEditorDraft(() =>
+        relEditor
+            ? {
+                  identity: draftIdentity(`relationship:${relEditor.id}`),
+                  label: `${panelText.pages}: ${relationshipTargetLabel(relEditor.baseTarget)}`,
+                  base: relEditor.baseStanding,
+                  value: relDraftStanding,
+              }
+            : null,
+    );
+    const relAddDraft = useEditorDraft(() =>
+        relAddOpen
+            ? {
+                  identity: draftIdentity("relationship-add"),
+                  label: panelText.pages,
+                  base: { mode: "page" as "page" | "name", pageId: "", name: "", standing: "" },
+                  value: { mode: relAddMode, pageId: relAddPageId, name: relAddName, standing: relAddStanding },
               }
             : null,
     );
@@ -326,7 +367,16 @@
             : null,
     );
     function preserveForms(conflict = false) {
-        for (const slot of [sectionDraft, renameDraft, aliasDraft, noteDraft, addDraft, splitDraft])
+        for (const slot of [
+            sectionDraft,
+            relEditDraft,
+            relAddDraft,
+            renameDraft,
+            aliasDraft,
+            noteDraft,
+            addDraft,
+            splitDraft,
+        ])
             slot.preserve(conflict);
     }
 
@@ -336,6 +386,7 @@
     let namingOpen = $state(false);
     let namingAll = $state(false);
     let knowledgeAll = $state(false);
+    let relationshipsAll = $state(false);
     /** Headings of the selected page whose "(was: ...)" lines Read is showing. */
     let wasOpen = $state<string[]>([]);
     let namingResult = $state.raw<StructuredMemoryFindResult | null>(null);
@@ -362,7 +413,7 @@
             : coverage,
     );
     const coverageEvents = $derived(new Map(reconciledCoverage?.events.map((event) => [event.id, event])));
-    const greetingEvents = (section: MemorySection) =>
+    const greetingEvents = (section: Pick<MemorySection, "provenance">) =>
         section.provenance.flatMap((id) => {
             const event = coverageEvents.get(id);
             return event && storedMemoryGreeting(event.greeting) ? [event] : [];
@@ -435,7 +486,13 @@
         for (let index = entries.length - 1; index >= 0; index--) {
             const entry = entries[index];
             const { heading, eventId, kind, revertedBy } = entry;
-            if (heading === null || revertedBy || kind === "revert" || newest.has(heading)) {
+            if (
+                entry.relationshipId !== undefined ||
+                heading === null ||
+                revertedBy ||
+                kind === "revert" ||
+                newest.has(heading)
+            ) {
                 continue;
             }
             newest.add(heading);
@@ -443,7 +500,9 @@
                 continue;
             }
             if (kind === "compact") {
-                const patch = entries.slice(0, index).findLast((earlier) => earlier.heading === heading);
+                const patch = entries
+                    .slice(0, index)
+                    .findLast((earlier) => earlier.relationshipId === undefined && earlier.heading === heading);
                 if (!patch || patch.kind === "compact" || patch.eventId !== eventId) {
                     continue;
                 }
@@ -455,7 +514,27 @@
         }
         return rows;
     });
+    const relationshipReverts = $derived.by(() => {
+        const statuses = new Map(contents?.events.map(({ id, status }) => [id, status]));
+        const flagged = new Set(copy?.data.relationships?.filter((rel) => rel.unsupported).map((rel) => rel.id));
+        const newest = new Set<string>();
+        const rows = new Map<string, MemoryPageHistoryRow>();
+        for (const entry of history) {
+            const { relationshipId, kind } = entry;
+            if (relationshipId === undefined || entry.reverted || kind === "revert" || newest.has(relationshipId))
+                continue;
+            newest.add(relationshipId);
+            const stored = copy?.data.history.find(({ id }) => id === entry.id);
+            const eventId = stored?.eventId;
+            if (kind === "edit" || eventId === undefined || !entry.revertable) continue;
+            const status = statuses.get(eventId);
+            if (status === "retracted" || (status === undefined && contents !== null && flagged.has(relationshipId)))
+                rows.set(relationshipId, entry);
+        }
+        return rows;
+    });
     const controlsOff = $derived(readOnly || sending || compacting !== null);
+    const actionsOff = $derived(controlsOff || editor !== null || relEditor !== null);
     const canCreateNote = $derived(only !== "unsupported" && contents !== null && contents.adoption.adoptable === 0);
     const sectionTextFits = (heading: string, body: string) =>
         heading.trim() !== "" &&
@@ -466,6 +545,21 @@
         newNoteTitle.trim() !== "" && newNoteTitle.length <= labelChars && sectionTextFits(newNoteHeading, newNoteBody),
     );
     const sectionAddFits = $derived(sectionTextFits(sectionAddHeading, sectionAddBody));
+    const relationshipStandingFits = (standing: string) =>
+        standing.trim() !== "" && standing.length <= sectionBodyChars;
+    const relAddTarget = $derived<MemoryRelationshipTarget>(
+        relAddMode === "page" ? { kind: "page", pageId: relAddPageId } : { kind: "name", name: relAddName.trim() },
+    );
+    const relAddFits = $derived(
+        copy !== null &&
+            relationshipStandingFits(relAddStanding) &&
+            (relAddTarget.kind === "page"
+                ? linkableRelationshipPages(copy.data).some(({ id }) => id === relAddTarget.pageId)
+                : relAddTarget.name !== "" && relAddTarget.name.length <= labelChars) &&
+            !(copy.data.relationships ?? []).some(
+                (rel) => relationshipTargetKey(rel.target) === relationshipTargetKey(relAddTarget),
+            ),
+    );
     const draftFits = $derived(draft.trim() !== "" && draft.length <= sectionBodyChars);
     const renameFits = $derived(
         renameTitle.trim() !== "" && renameTitle.length <= labelChars && renameTitle.trim() !== copy?.data.title,
@@ -485,7 +579,7 @@
     const splitFits = $derived(
         copy !== null &&
             splitHeadings.length > 0 &&
-            splitHeadings.length < copy.data.sections.length &&
+            splitHeadings.length < splittableHeadings(copy.data).length &&
             splitTitle.trim() !== "" &&
             splitTitle.length <= labelChars,
     );
@@ -497,6 +591,28 @@
             ) &&
             contents.adoption.adoptable === 0,
     );
+
+    function relationshipTargetLabel(target: MemoryRelationshipTarget): string {
+        return target.kind === "page"
+            ? (pageTitles.get(target.pageId) ?? target.fallbackName ?? target.pageId)
+            : target.name;
+    }
+
+    function linkableRelationshipPages(page: MemoryPage, excludeRelId?: string) {
+        const linked = new Set(
+            (page.relationships ?? []).flatMap((rel) =>
+                rel.id !== excludeRelId && rel.target.kind === "page" ? [rel.target.pageId] : [],
+            ),
+        );
+        return (contents?.pages ?? []).filter(({ id, type }) => type !== "scene" && id !== page.id && !linked.has(id));
+    }
+
+    function splittableHeadings(page: MemoryPage): string[] {
+        const headings = page.sections.map(({ heading }) => heading);
+        if (page.type === "character" && (page.relationships?.length ?? 0) > 0 && !headings.includes("relationships"))
+            headings.push("relationships");
+        return headings;
+    }
 
     const sameChat = (ref: ChatRef) => ref.chaId === chatRef.chaId && ref.chatId === chatRef.chatId;
 
@@ -584,7 +700,11 @@
 
     // Only a selected page with event provenance needs citation facts, once per refresh.
     $effect(() => {
-        if (copy?.data.sections.some((section) => section.provenance.length > 0) && coverageRead !== refresh) {
+        if (
+            (copy?.data.sections.some((section) => section.provenance.length > 0) ||
+                copy?.data.relationships?.some((rel) => rel.provenance.length > 0)) &&
+            coverageRead !== refresh
+        ) {
             untrack(() => void readCoverage());
         }
     });
@@ -622,6 +742,17 @@
         return opened !== null && page.sections.find(({ heading }) => heading === opened.heading)?.body !== opened.base;
     }
 
+    function relEditorOverrun(page: MemoryPage) {
+        const opened = relEditor;
+        if (!opened) return false;
+        const rel = page.relationships?.find(({ id }) => id === opened.id);
+        return (
+            !rel ||
+            rel.standing !== opened.baseStanding ||
+            relationshipTargetKey(rel.target) !== relationshipTargetKey(opened.baseTarget)
+        );
+    }
+
     /** Closes naming drafts whose stored bases no longer match, including a page moved to the trash. */
     function closeOverrunNaming(page: MemoryPage) {
         if (page.trashedAt !== undefined || page.type === "scene" || renameBase !== page.title) {
@@ -644,12 +775,18 @@
     function keepRecord(record: StructuredMemoryRecordAnswer<"pages">, noticed = false) {
         copy = record;
         closeOverrunNaming(record.data);
-        if (editorOverrun(record.data)) {
+        const sectionChanged = editorOverrun(record.data);
+        const relationshipChanged = relEditorOverrun(record.data);
+        if (sectionChanged) {
             sectionDraft.preserve(true);
             editor = null;
-            if (!noticed) {
-                alertError(memoryReadFailureText({ outcome: "refused", reason: "changed" }));
-            }
+        }
+        if (relationshipChanged) {
+            relEditDraft.preserve(true);
+            relEditor = null;
+        }
+        if ((sectionChanged || relationshipChanged) && !noticed) {
+            alertError(memoryReadFailureText({ outcome: "refused", reason: "changed" }));
         }
     }
 
@@ -773,7 +910,7 @@
             preserveForms();
             importReport = null;
             newNoteOpen = false;
-            sectionAddOpen = false;
+            resetTools();
         });
     });
 
@@ -787,6 +924,7 @@
             namingAll = false;
             knowledgeAll = false;
             wasOpen = [];
+            relationshipsAll = false;
             namingResult = null;
             namingFailure = null;
             namingRead = null;
@@ -808,6 +946,15 @@
     /** Forgets what the tools held of the page shown before. */
     function resetTools() {
         preserveForms();
+        relEditor = null;
+        relDraftStanding = "";
+        relLinkOpenId = null;
+        relLinkPageId = "";
+        relAddOpen = false;
+        relAddMode = "page";
+        relAddPageId = "";
+        relAddName = "";
+        relAddStanding = "";
         sectionAddOpen = false;
         sectionAddHeading = "";
         sectionAddBody = "";
@@ -944,7 +1091,16 @@
 
     /** Sends `edit` with `applied` as the copy meanwhile. A section's own success closes its editor. */
     function send(edit: StructuredMemoryEdit, applied: MemoryPage) {
-        const slot = edit.kind === "section" ? sectionDraft : edit.kind === "sectionAdd" ? addDraft : undefined;
+        const slot =
+            edit.kind === "section"
+                ? sectionDraft
+                : edit.kind === "sectionAdd"
+                  ? addDraft
+                  : edit.kind === "relationshipAdd"
+                    ? relAddDraft
+                    : edit.kind === "relationshipEdit" && edit.standing !== undefined
+                      ? relEditDraft
+                      : undefined;
         const submitted = slot?.submit();
         return sendChange(
             (ref, revision) => editStructuredMemory(ref, revision, edit),
@@ -962,6 +1118,27 @@
                 }
                 if (edit.kind === "sectionAdd" && cleared) {
                     sectionAddOpen = false;
+                }
+                if (edit.kind === "relationshipAdd" && cleared) {
+                    relAddOpen = false;
+                    relAddMode = "page";
+                    relAddPageId = "";
+                    relAddName = "";
+                    relAddStanding = "";
+                }
+                if (edit.kind === "relationshipEdit") {
+                    if (edit.standing !== undefined && cleared) relEditor = null;
+                    if (edit.target !== undefined) {
+                        relLinkOpenId = null;
+                        relLinkPageId = "";
+                    }
+                }
+                if (edit.kind === "relationshipDelete") {
+                    if (relEditor?.id === edit.relationshipId) {
+                        relEditDraft.preserve(true);
+                        relEditor = null;
+                    }
+                    if (relLinkOpenId === edit.relationshipId) relLinkOpenId = null;
                 }
                 // A new note may be saved before the contents reread finishes.
                 if (contents) {
@@ -985,7 +1162,7 @@
     }
 
     async function previewCompact(section: MemorySection) {
-        if (controlsOff || editor !== null || !copy || !canCompact(section)) return;
+        if (controlsOff || editor !== null || relEditor !== null || !copy || !canCompact(section)) return;
         const ref = chatRef;
         const pageId = copy.data.id;
         const revision = copy.revision;
@@ -1040,7 +1217,7 @@
 
     function applyCompact() {
         const held = compactPreview;
-        if (!held || !copy || controlsOff || editor !== null || !("body" in held.result)) return;
+        if (!held || !copy || controlsOff || editor !== null || relEditor !== null || !("body" in held.result)) return;
         const { result, allowUserCorrected } = held;
         const section = copy.data.sections.find(({ heading }) => heading === result.heading);
         if (copy.data.id !== result.pageId || !section || !canCompact(section) || compactChanged(result, section))
@@ -1093,33 +1270,42 @@
 
     /** One in-flight change for the whole sequence; each keep names the previous answer's revision. */
     async function keepAll() {
-        if (!copy || controlsOff) {
+        if (!copy || actionsOff) {
             return;
         }
         const ref = chatRef;
         const pageId = copy.data.id;
         if (
             !(await alertConfirm(unsupportedText.keepAllConfirm(copy.data.title))) ||
+            !mounted ||
             !sameChat(ref) ||
+            actionsOff ||
             copy?.data.id !== pageId
         ) {
             return;
         }
-        const headings = copy.data.sections.filter(({ unsupported }) => unsupported).map(({ heading }) => heading);
-        const keepThroughRebuild = preserve;
-        if (headings.length === 0) {
-            return;
-        }
+        const unsupportedSections = copy.data.sections.filter(({ unsupported }) => unsupported);
+        const unsupportedRelationships = (copy.data.relationships ?? []).filter(({ unsupported }) => unsupported);
+        const edits: StructuredMemoryEdit[] = [
+            ...unsupportedSections.map(({ heading }): StructuredMemoryEdit => ({
+                kind: "sectionKeep",
+                pageId,
+                heading,
+                preserve,
+            })),
+            ...unsupportedRelationships.map(({ id }): StructuredMemoryEdit => ({
+                kind: "relationshipKeep",
+                pageId,
+                relationshipId: id,
+                preserve,
+            })),
+        ];
+        if (edits.length === 0) return;
         void sendChange(
             async (ref, revision) => {
                 let answer: StructuredMemoryResult<StructuredMemoryEditAnswer>;
-                for (const heading of headings) {
-                    const result = await editStructuredMemory(ref, revision, {
-                        kind: "sectionKeep",
-                        pageId,
-                        heading,
-                        preserve: keepThroughRebuild,
-                    });
+                for (const edit of edits) {
+                    const result = await editStructuredMemory(ref, revision, edit);
                     if (result.outcome !== "ok") {
                         return result;
                     }
@@ -1315,6 +1501,105 @@
         );
     }
 
+    function startRelationshipEdit(rel: MemoryRelationship) {
+        if (actionsOff || inTrash) return;
+        relEditDraft.preserve();
+        relLinkOpenId = null;
+        relEditor = { id: rel.id, baseStanding: rel.standing, baseTarget: rel.target };
+        relDraftStanding = relEditDraft.restore() ?? rel.standing;
+    }
+
+    function saveRelationship() {
+        if (!copy || !relEditor || controlsOff || inTrash || !relationshipStandingFits(relDraftStanding)) return;
+        void send(
+            {
+                kind: "relationshipEdit",
+                pageId: copy.data.id,
+                relationshipId: relEditor.id,
+                standing: relDraftStanding,
+            },
+            copy.data,
+        );
+    }
+
+    function startRelationshipAdd(page: MemoryPage) {
+        if (actionsOff || inTrash) return;
+        relAddDraft.preserve();
+        relAddMode = linkableRelationshipPages(page).length ? "page" : "name";
+        relAddPageId = "";
+        relAddName = "";
+        relAddStanding = "";
+        relAddOpen = true;
+        const restored = relAddDraft.restore();
+        if (restored) {
+            relAddMode = restored.mode;
+            relAddPageId = restored.pageId;
+            relAddName = restored.name;
+            relAddStanding = restored.standing;
+        }
+        if (!linkableRelationshipPages(page).length) relAddMode = "name";
+    }
+
+    function addRelationship() {
+        if (
+            !copy ||
+            actionsOff ||
+            inTrash ||
+            only === "unsupported" ||
+            copy.data.type !== "character" ||
+            !relAddFits ||
+            (copy.data.relationships?.length ?? 0) >= relationshipsPerPage
+        )
+            return;
+        void send(
+            { kind: "relationshipAdd", pageId: copy.data.id, target: relAddTarget, standing: relAddStanding },
+            copy.data,
+        );
+    }
+
+    function linkRelationship(rel: MemoryRelationship) {
+        if (
+            !copy ||
+            actionsOff ||
+            inTrash ||
+            !linkableRelationshipPages(copy.data, rel.id).some(({ id }) => id === relLinkPageId)
+        )
+            return;
+        void send(
+            {
+                kind: "relationshipEdit",
+                pageId: copy.data.id,
+                relationshipId: rel.id,
+                target: { kind: "page", pageId: relLinkPageId },
+            },
+            copy.data,
+        );
+    }
+
+    async function confirmRelationshipAction(
+        rel: MemoryRelationship,
+        kind: "relationshipDelete" | "relationshipRelease",
+    ) {
+        if (!copy || actionsOff || inTrash) return;
+        const ref = chatRef;
+        const { id: pageId } = copy.data;
+        const label = relationshipTargetLabel(rel.target);
+        const confirm =
+            kind === "relationshipDelete"
+                ? text.relationships.deleteConfirm(label)
+                : text.relationships.releaseConfirm(label);
+        if (
+            !(await alertConfirm(confirm)) ||
+            !mounted ||
+            !sameChat(ref) ||
+            copy?.data.id !== pageId ||
+            actionsOff ||
+            inTrash
+        )
+            return;
+        void send({ kind, pageId, relationshipId: rel.id }, copy.data);
+    }
+
     function startRename(page: MemoryPage) {
         renameBase = page.title;
         renameTitle = renameDraft.restore() ?? page.title;
@@ -1479,6 +1764,15 @@
             return;
         }
         const body = page.sections.map(({ heading, body }) => `## ${codeText(text.headings, heading)}\n${body}`);
+        if (
+            page.type === "character" &&
+            (page.relationships?.length ?? 0) > 0 &&
+            !page.sections.some(({ heading }) => heading === "relationships")
+        ) {
+            body.push(
+                `## ${codeText(text.headings, "relationships")}\n${page.relationships!.map((rel) => `- ${relationshipTargetLabel(rel.target)}: ${rel.standing}`).join("\n")}`,
+            );
+        }
         const entry: loreBook = {
             key: [page.title, ...page.aliases].join(","),
             secondkey: "",
@@ -1634,14 +1928,14 @@
     }
 </script>
 
-{#snippet greetingSources(section: MemorySection)}
+{#snippet greetingSources(section: Pick<MemorySection, "provenance">)}
     {#each greetingEvents(section) as event (event.id)}
         <GreetingCitation
             {event}
             current={transcriptComplete && heldChat ? (greeting?.source ?? null) : undefined}
             {chatRef}
             revision={coverage!.revision}
-            readOnly={controlsOff || !transcriptComplete}
+            readOnly={actionsOff || inTrash || !transcriptComplete}
             {jump}
             {rebuild}
             refreshed={refreshGreeting}
@@ -1661,7 +1955,7 @@
                     <button
                         type="button"
                         class="px-1.5 rounded-sm bg-darkbutton text-textcolor2 enabled:hover:text-textcolor enabled:cursor-pointer"
-                        disabled={controlsOff}
+                        disabled={actionsOff}
                         title={text.release}
                         data-memory-flag={flag}
                         onclick={() => releaseSection(section.heading)}
@@ -1681,7 +1975,7 @@
             {:else}
                 <CheckInput
                     check={section.locked}
-                    disabled={controlsOff}
+                    disabled={actionsOff}
                     margin={false}
                     name={text.locked}
                     onChange={(locked) => setLock(section.heading, locked)}
@@ -1689,7 +1983,7 @@
                 <Button
                     size="sm"
                     styled="outlined"
-                    disabled={controlsOff || editor !== null}
+                    disabled={controlsOff || editor !== null || relEditor !== null}
                     onclick={() => startEdit(section)}
                 >
                     <span data-memory-section-edit>{text.edit}</span>
@@ -1698,14 +1992,14 @@
                 {#if only === "unsupported" && section.unsupported}
                     {@const entry = sectionReverts.get(section.heading)}
                     {#if entry}
-                        <Button size="sm" styled="outlined" disabled={controlsOff} onclick={() => revert(entry)}>
+                        <Button size="sm" styled="outlined" disabled={actionsOff} onclick={() => revert(entry)}>
                             <span data-memory-section-revert>{revertText.button}</span>
                         </Button>
                     {/if}
                     <Button
                         size="sm"
                         styled="outlined"
-                        disabled={controlsOff}
+                        disabled={actionsOff}
                         onclick={() => keepSection(section.heading)}
                     >
                         <span data-memory-section-keep>{unsupportedText.keep}</span>
@@ -1760,43 +2054,362 @@
                 {text.sceneLongField}
             </span>
         {/if}
-        {#if section.provenance.length > 0}
-            <div class="flex flex-wrap items-center gap-1">
-                <span class="text-textcolor2">{text.provenance}</span>
-                {#each section.provenance as id}
-                    <MemoryLinkButton
-                        label={eventTitles.get(id) ?? id}
-                        disabled={!eventTitles.has(id)}
-                        onclick={() => open({ tab: "timeline", id })}
-                        data-memory-provenance={id}
-                    />
-                {/each}
-            </div>
-        {/if}
-        {#if section.sources.length > 0 || greetingEvents(section).length > 0}
-            <div class="flex flex-wrap items-center gap-1">
-                <span class="text-textcolor2"
-                    >{greetingEvents(section).length > 0
-                        ? language.structuredMemory.greeting.sources
-                        : text.sources}</span
-                >
-                {@render greetingSources(section)}
-                {#each section.sources as { messageId }}
-                    {@const index = messageIndexes.get(messageId)}
-                    <MemoryLinkButton
-                        label={!transcriptComplete
-                            ? language.serverJob.chatLoading
-                            : index === undefined
-                              ? text.messageGone
-                              : `#${index}`}
-                        disabled={index === undefined}
-                        onclick={() => jump(messageId)}
-                        data-memory-source={messageId}
-                    />
-                {/each}
-            </div>
-        {/if}
+        {@render recordSources(section)}
     </section>
+{/snippet}
+
+{#snippet recordSources(section: MemorySection | MemoryRelationship)}
+    {#if section.provenance.length > 0}
+        <div class="flex flex-wrap items-center gap-1">
+            <span class="text-textcolor2">{text.provenance}</span>
+            {#each section.provenance as id}
+                <MemoryLinkButton
+                    label={eventTitles.get(id) ?? id}
+                    disabled={!eventTitles.has(id)}
+                    onclick={() => open({ tab: "timeline", id })}
+                    data-memory-provenance={id}
+                />
+            {/each}
+        </div>
+    {/if}
+    {#if section.sources.length > 0 || greetingEvents(section).length > 0}
+        <div class="flex flex-wrap items-center gap-1">
+            <span class="text-textcolor2"
+                >{greetingEvents(section).length > 0 ? language.structuredMemory.greeting.sources : text.sources}</span
+            >
+            {@render greetingSources(section)}
+            {#each section.sources as { messageId }}
+                {@const index = messageIndexes.get(messageId)}
+                <MemoryLinkButton
+                    label={!transcriptComplete
+                        ? language.serverJob.chatLoading
+                        : index === undefined
+                          ? text.messageGone
+                          : `#${index}`}
+                    disabled={index === undefined}
+                    onclick={() => jump(messageId)}
+                    data-memory-source={messageId}
+                />
+            {/each}
+        </div>
+    {/if}
+{/snippet}
+
+{#snippet relationshipTarget(target: MemoryRelationshipTarget)}
+    {#if target.kind === "page"}
+        <MemoryLinkButton
+            quiet
+            label={relationshipTargetLabel(target)}
+            disabled={sending || !pageTitles.has(target.pageId)}
+            onclick={() => (only === "unsupported" ? open({ tab: "pages", id: target.pageId }) : select(target.pageId))}
+        />
+    {:else}
+        <span class="break-words">{target.name}</span>
+        <span class="px-1.5 text-xs rounded-sm bg-darkbutton text-textcolor2">{text.relationships.unlinked}</span>
+    {/if}
+{/snippet}
+
+{#snippet relationshipFlags(rel: MemoryRelationship, manage = false)}
+    {#each FLAGS as flag (flag)}
+        {#if rel[flag] && flag === "userCorrected" && manage && !inTrash}
+            <button
+                type="button"
+                class="px-1.5 text-xs rounded-sm bg-darkbutton text-textcolor2 enabled:hover:text-textcolor"
+                disabled={actionsOff}
+                title={text.release}
+                data-memory-flag={flag}
+                onclick={() => confirmRelationshipAction(rel, "relationshipRelease")}>{text.flags[flag]}</button
+            >
+        {:else if rel[flag]}
+            <span class="px-1.5 text-xs rounded-sm bg-darkbutton text-textcolor2" data-memory-flag={flag}
+                >{text.flags[flag]}</span
+            >
+        {/if}
+    {/each}
+    {#if rel.locked && (!manage || inTrash)}
+        <span class="px-1.5 text-xs rounded-sm bg-darkbutton text-textcolor2">{text.locked}</span>
+    {/if}
+{/snippet}
+
+{#snippet relationshipLong(standing: string)}
+    {#if standing.length >= relationshipStandingWarningChars}
+        <span data-memory-relationship-long class="self-start px-1.5 text-xs rounded-sm bg-darkbutton text-textcolor2"
+            >{text.relationships.longStandingWarning(relationshipStandingWarningChars)}</span
+        >
+    {/if}
+{/snippet}
+
+{#snippet relationshipsRead(page: MemoryPage)}
+    {#if page.type === "character" && page.relationships && page.relationships.length > 0}
+        <section
+            class="flex flex-col max-w-2xl min-w-0 gap-3 break-words"
+            data-memory-relationships-read
+            data-memory-section="relationships"
+        >
+            <h3 class={LABEL}>{text.headings.relationships} · {page.relationships.length}</h3>
+            {#each relationshipsAll ? page.relationships : page.relationships.slice(0, RELATIONSHIPS_AT_ONCE) as rel (rel.id)}
+                <div class="flex flex-col min-w-0 gap-1" data-memory-relationship-row={rel.id}>
+                    <div class="flex flex-wrap items-center gap-2">
+                        {@render relationshipTarget(rel.target)}
+                        {@render relationshipFlags(rel)}
+                    </div>
+                    <p class="whitespace-pre-wrap" data-memory-relationship-standing>{rel.standing}</p>
+                </div>
+            {/each}
+            {#if page.relationships.length > RELATIONSHIPS_AT_ONCE}
+                <button
+                    type="button"
+                    class="self-start text-xs text-textcolor2 hover:text-textcolor"
+                    data-memory-relationships-all
+                    aria-expanded={relationshipsAll}
+                    onclick={() => (relationshipsAll = !relationshipsAll)}
+                >
+                    {relationshipsAll
+                        ? text.relationships.collapse
+                        : text.relationships.showAll(page.relationships.length)}
+                </button>
+            {/if}
+        </section>
+    {/if}
+{/snippet}
+
+{#snippet relationshipBlock(page: MemoryPage, rel: MemoryRelationship)}
+    <div
+        class="flex flex-col min-w-0 gap-1 p-2 border rounded-md border-darkborderc break-words"
+        data-memory-relationship-row={rel.id}
+    >
+        <div class="flex flex-wrap items-center gap-2">
+            {@render relationshipTarget(rel.target)}
+            {@render relationshipFlags(rel, true)}
+            {#if !inTrash}
+                <CheckInput
+                    check={rel.locked}
+                    disabled={actionsOff}
+                    margin={false}
+                    name={text.locked}
+                    onChange={(locked) =>
+                        send({ kind: "relationshipLock", pageId: page.id, relationshipId: rel.id, locked }, page)}
+                />
+                <Button size="sm" styled="outlined" disabled={actionsOff} onclick={() => startRelationshipEdit(rel)}>
+                    <span data-memory-relationship-edit>{text.edit}</span>
+                </Button>
+                {#if rel.target.kind === "name" && only !== "unsupported" && linkableRelationshipPages(page, rel.id).length > 0}
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={actionsOff}
+                        onclick={() => {
+                            relLinkOpenId = rel.id;
+                            relLinkPageId = "";
+                        }}
+                    >
+                        <span data-memory-relationship-link>{text.relationships.linkToPage}</span>
+                    </Button>
+                {/if}
+                {#if only !== "unsupported"}
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={actionsOff}
+                        onclick={() => confirmRelationshipAction(rel, "relationshipDelete")}
+                    >
+                        <span data-memory-relationship-delete>{text.relationships.delete}</span>
+                    </Button>
+                {:else if rel.unsupported}
+                    {@const entry = relationshipReverts.get(rel.id)}
+                    {#if entry}
+                        <Button size="sm" styled="outlined" disabled={actionsOff} onclick={() => revert(entry)}>
+                            <span data-memory-relationship-revert>{revertText.button}</span>
+                        </Button>
+                    {/if}
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={actionsOff}
+                        onclick={() =>
+                            send({ kind: "relationshipKeep", pageId: page.id, relationshipId: rel.id, preserve }, page)}
+                    >
+                        <span data-memory-relationship-keep>{unsupportedText.keep}</span>
+                    </Button>
+                {/if}
+            {/if}
+        </div>
+        {#if relEditor?.id === rel.id}
+            <div data-memory-relationship-text>
+                <TextAreaInput
+                    bind:value={relDraftStanding}
+                    readonly={controlsOff || inTrash}
+                    height="36"
+                    optimaizedInput={false}
+                    popupEditor={false}
+                    ariaLabel={text.relationships.standing}
+                />
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class={relDraftStanding.length > sectionBodyChars ? "text-draculared" : "text-textcolor2"}
+                    >{text.characters(relDraftStanding.length, sectionBodyChars)}</span
+                >
+                <div class="flex gap-2">
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={sending}
+                        onclick={() => {
+                            relEditDraft.discard();
+                            relEditor = null;
+                        }}><span data-memory-relationship-cancel>{text.cancel}</span></Button
+                    >
+                    <Button
+                        size="sm"
+                        disabled={controlsOff || inTrash || !relationshipStandingFits(relDraftStanding)}
+                        onclick={saveRelationship}><span data-memory-relationship-save>{text.save}</span></Button
+                    >
+                </div>
+            </div>
+        {:else}
+            <p class="whitespace-pre-wrap" data-memory-relationship-standing>{rel.standing}</p>
+        {/if}
+        {@render relationshipLong(relEditor?.id === rel.id ? relDraftStanding : rel.standing)}
+        {#if relLinkOpenId === rel.id && !inTrash && only !== "unsupported"}
+            <div class="flex flex-wrap items-center gap-2" data-memory-relationship-link-form>
+                <label class="flex flex-col gap-1">
+                    <span class="text-textcolor2">{text.relationships.targetPage}</span>
+                    <SelectInput size="sm" bind:value={relLinkPageId} disabled={actionsOff}>
+                        <OptionInput value="">{text.relationships.targetPage}</OptionInput>
+                        {#each linkableRelationshipPages(page, rel.id) as target (target.id)}<OptionInput
+                                value={target.id}>{target.title}</OptionInput
+                            >{/each}
+                    </SelectInput>
+                </label>
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={sending}
+                    onclick={() => {
+                        relLinkOpenId = null;
+                        relLinkPageId = "";
+                    }}>{text.cancel}</Button
+                >
+                <Button
+                    size="sm"
+                    disabled={actionsOff ||
+                        !linkableRelationshipPages(page, rel.id).some(({ id }) => id === relLinkPageId)}
+                    onclick={() => linkRelationship(rel)}>{text.save}</Button
+                >
+            </div>
+        {/if}
+        {@render recordSources(rel)}
+    </div>
+{/snippet}
+
+{#snippet relationshipsManage(page: MemoryPage)}
+    {#if page.type === "character" && (only !== "unsupported" || page.relationships?.some((rel) => rel.unsupported))}
+        {@const relationships =
+            only === "unsupported"
+                ? (page.relationships ?? []).filter((rel) => rel.unsupported)
+                : (page.relationships ?? [])}
+        <section class="flex flex-col min-w-0 gap-2" data-memory-relationships-manage>
+            <h3 class="font-semibold">{text.headings.relationships} · {relationships.length}</h3>
+            {#each relationships as rel (rel.id)}
+                {@render relationshipBlock(page, rel)}
+            {:else}
+                <p class="text-textcolor2">{text.relationships.none}</p>
+            {/each}
+            {#if !inTrash && only !== "unsupported" && (page.relationships?.length ?? 0) < relationshipsPerPage}
+                {#if relAddOpen}
+                    <div
+                        class="flex flex-col min-w-0 gap-2 rounded-md border border-darkborderc p-2"
+                        data-memory-relationship-add-form
+                    >
+                        <div class="flex flex-wrap items-center gap-3">
+                            {#if linkableRelationshipPages(page).length > 0}
+                                <label class="flex items-center gap-1"
+                                    ><input
+                                        type="radio"
+                                        bind:group={relAddMode}
+                                        value="page"
+                                        disabled={actionsOff}
+                                    />{text.relationships.addTargetModePage}</label
+                                >
+                            {/if}
+                            <label class="flex items-center gap-1"
+                                ><input type="radio" bind:group={relAddMode} value="name" disabled={actionsOff} />{text
+                                    .relationships.addTargetModeName}</label
+                            >
+                        </div>
+                        {#if linkableRelationshipPages(page).length === 0}<p class="text-xs text-textcolor2">
+                                {text.relationships.noLinkablePages}
+                            </p>{/if}
+                        {#if relAddMode === "page"}
+                            <label class="flex flex-col gap-1">
+                                <span class="text-textcolor2">{text.relationships.targetPage}</span>
+                                <SelectInput
+                                    size="sm"
+                                    bind:value={relAddPageId}
+                                    disabled={actionsOff}
+                                    data-memory-relationship-target-page
+                                >
+                                    <OptionInput value="">{text.relationships.targetPage}</OptionInput>
+                                    {#each linkableRelationshipPages(page) as target (target.id)}<OptionInput
+                                            value={target.id}>{target.title}</OptionInput
+                                        >{/each}
+                                </SelectInput>
+                            </label>
+                        {:else}
+                            <label class="flex flex-col gap-1">
+                                <span class="text-textcolor2">{text.relationships.targetName}</span>
+                                <input
+                                    class="rounded-md border border-darkborderc bg-transparent px-2 py-1"
+                                    bind:value={relAddName}
+                                    maxlength={labelChars}
+                                    disabled={actionsOff}
+                                    data-memory-relationship-target-name
+                                />
+                            </label>
+                        {/if}
+                        <div data-memory-relationship-text>
+                            <TextAreaInput
+                                bind:value={relAddStanding}
+                                readonly={actionsOff}
+                                height="36"
+                                optimaizedInput={false}
+                                popupEditor={false}
+                                ariaLabel={text.relationships.standing}
+                            />
+                        </div>
+                        <span class={relAddStanding.length > sectionBodyChars ? "text-draculared" : "text-textcolor2"}
+                            >{text.characters(relAddStanding.length, sectionBodyChars)}</span
+                        >
+                        {@render relationshipLong(relAddStanding)}
+                        <div class="flex justify-end gap-2">
+                            <Button
+                                size="sm"
+                                styled="outlined"
+                                disabled={sending}
+                                onclick={() => {
+                                    relAddDraft.discard();
+                                    relAddOpen = false;
+                                }}>{text.cancel}</Button
+                            >
+                            <Button size="sm" disabled={actionsOff || !relAddFits} onclick={addRelationship}
+                                ><span data-memory-relationship-add-save>{text.save}</span></Button
+                            >
+                        </div>
+                    </div>
+                {:else}
+                    <div>
+                        <Button
+                            size="sm"
+                            styled="outlined"
+                            disabled={actionsOff}
+                            onclick={() => startRelationshipAdd(page)}
+                            ><span data-memory-relationship-add>{text.relationships.add}</span></Button
+                        >
+                    </div>
+                {/if}
+            {/if}
+        </section>
+    {/if}
 {/snippet}
 
 {#snippet historyMarks(entry: MemoryPageHistoryRow)}
@@ -1841,12 +2454,16 @@
                     {/if}
                     <span class="flex flex-wrap min-w-0 gap-x-2 text-textcolor2">
                         <span>{summary}</span>
-                        <span>{codeText(text.headings, entry.heading)}</span>
+                        <span
+                            >{entry.relationshipId !== undefined && entry.relationshipTarget
+                                ? `${codeText(text.headings, "relationships")} (${relationshipTargetLabel(entry.relationshipTarget)})`
+                                : codeText(text.headings, entry.heading)}</span
+                        >
                         {@render historyMarks(entry)}
                     </span>
                 </button>
                 {#if entry.revertable && !inTrash}
-                    <Button size="sm" styled="outlined" disabled={controlsOff} onclick={() => revert(entry)}>
+                    <Button size="sm" styled="outlined" disabled={actionsOff} onclick={() => revert(entry)}>
                         <span data-memory-history-revert>{revertText.button}</span>
                     </Button>
                 {/if}
@@ -1945,13 +2562,13 @@
     {#if sectionAddOpen}
         <fieldset
             class="flex flex-col min-w-0 gap-2 p-2 border rounded-md border-darkborderc"
-            disabled={controlsOff}
+            disabled={actionsOff}
             data-memory-section-add-form
         >
             <legend>{toolText.addSection}</legend>
             <label class="flex flex-col min-w-0 gap-1" data-memory-section-add-heading>
                 <span class="text-textcolor2">{toolText.sectionHeading}</span>
-                <TextInput size="sm" bind:value={sectionAddHeading} disabled={controlsOff} fullwidth />
+                <TextInput size="sm" bind:value={sectionAddHeading} disabled={actionsOff} fullwidth />
             </label>
             <div data-memory-section-add-body>
                 <TextAreaInput
@@ -1972,7 +2589,7 @@
                 <Button
                     size="sm"
                     styled="outlined"
-                    disabled={controlsOff}
+                    disabled={actionsOff}
                     onclick={() => {
                         addDraft.discard();
                         sectionAddOpen = false;
@@ -1980,14 +2597,14 @@
                 >
                     <span data-memory-section-add-cancel>{text.cancel}</span>
                 </Button>
-                <Button size="sm" disabled={controlsOff || !sectionAddFits} onclick={addSection}>
+                <Button size="sm" disabled={actionsOff || !sectionAddFits} onclick={addSection}>
                     <span data-memory-section-add-save>{text.save}</span>
                 </Button>
             </div>
         </fieldset>
     {:else}
         <div>
-            <Button size="sm" styled="outlined" disabled={controlsOff} onclick={startSectionAdd}>
+            <Button size="sm" styled="outlined" disabled={actionsOff} onclick={startSectionAdd}>
                 <span data-memory-section-add>{toolText.addSection}</span>
             </Button>
         </div>
@@ -2110,7 +2727,7 @@
             <Button
                 size="sm"
                 styled="outlined"
-                disabled={controlsOff || page.sections.length < 2}
+                disabled={actionsOff || splittableHeadings(page).length < 2}
                 onclick={() => {
                     splitDraft.preserve();
                     splitOpen = !splitOpen;
@@ -2126,20 +2743,20 @@
             >
                 <span data-memory-split-open>{toolText.split}</span>
             </Button>
-            <Button size="sm" styled="outlined" disabled={controlsOff} onclick={trashPage}>
+            <Button size="sm" styled="outlined" disabled={actionsOff} onclick={trashPage}>
                 <span data-memory-trash>{toolText.delete}</span>
             </Button>
             {#if mergeTargets.length > 0}
                 <label class="flex items-center gap-1">
                     <span class="text-textcolor2">{toolText.mergeInto}</span>
-                    <SelectInput size="sm" bind:value={mergeTargetId} disabled={controlsOff} data-memory-merge-target>
+                    <SelectInput size="sm" bind:value={mergeTargetId} disabled={actionsOff} data-memory-merge-target>
                         <OptionInput value="">{toolText.mergeTarget}</OptionInput>
                         {#each mergeTargets as target (target.id)}
                             <OptionInput value={target.id}>{target.title}</OptionInput>
                         {/each}
                     </SelectInput>
                 </label>
-                <Button size="sm" styled="outlined" disabled={controlsOff || mergeTargetId === ""} onclick={mergePage}>
+                <Button size="sm" styled="outlined" disabled={actionsOff || mergeTargetId === ""} onclick={mergePage}>
                     <span data-memory-merge>{toolText.merge}</span>
                 </Button>
             {/if}
@@ -2149,11 +2766,11 @@
         <div class="flex flex-col gap-2 p-2 border rounded-md border-darkborderc" data-memory-split-form>
             <span class="text-textcolor2">{toolText.splitHeadings}</span>
             <div class="flex flex-wrap gap-3">
-                {#each page.sections as { heading } (heading)}
+                {#each splittableHeadings(page) as heading (heading)}
                     <span data-memory-split-heading={heading}>
                         <CheckInput
                             check={splitHeadings.includes(heading)}
-                            disabled={controlsOff}
+                            disabled={actionsOff}
                             margin={false}
                             name={codeText(text.headings, heading)}
                             onChange={(moved) => toggleSplitHeading(heading, moved)}
@@ -2168,7 +2785,7 @@
                         <span data-memory-split-alias={alias}>
                             <CheckInput
                                 check={splitAliases.includes(alias)}
-                                disabled={controlsOff}
+                                disabled={actionsOff}
                                 margin={false}
                                 name={alias}
                                 onChange={(moved) => toggleSplitAlias(alias, moved)}
@@ -2179,7 +2796,7 @@
             {/if}
             <label class="flex flex-col gap-1" data-memory-split-title>
                 <span class="text-textcolor2">{toolText.splitTitle}</span>
-                <TextInput size="sm" bind:value={splitTitle} disabled={controlsOff} />
+                <TextInput size="sm" bind:value={splitTitle} disabled={actionsOff} />
             </label>
             <div class="flex items-center justify-end gap-2">
                 <Button
@@ -2193,7 +2810,7 @@
                 >
                     <span data-memory-split-cancel>{text.cancel}</span>
                 </Button>
-                <Button size="sm" disabled={controlsOff || !splitFits} onclick={splitPage}>
+                <Button size="sm" disabled={actionsOff || !splitFits} onclick={splitPage}>
                     <span data-memory-split>{toolText.split}</span>
                 </Button>
             </div>
@@ -2379,7 +2996,7 @@
         <Button
             size="sm"
             styled="outlined"
-            disabled={controlsOff || editor !== null}
+            disabled={controlsOff || editor !== null || relEditor !== null}
             title={compactText.hint}
             onclick={() => previewCompact(section)}
         >
@@ -2414,7 +3031,11 @@
                 {#if "body" in result}
                     <Button
                         size="sm"
-                        disabled={controlsOff || editor !== null || changed || !canCompact(section)}
+                        disabled={controlsOff ||
+                            editor !== null ||
+                            relEditor !== null ||
+                            changed ||
+                            !canCompact(section)}
                         onclick={applyCompact}
                     >
                         <span data-memory-compact-apply>{compactText.apply}</span>
@@ -2527,9 +3148,11 @@
                         </button>
                     {/if}
                 </section>
-            {:else}
-                <p class="text-textcolor2">{text.noSections}</p>
             {/each}
+            {@render relationshipsRead(page)}
+            {#if readSections(page).length === 0 && (page.type !== "character" || !page.relationships?.length)}
+                <p class="text-textcolor2">{text.noSections}</p>
+            {/if}
             {@render pageMentions()}
         </div>
     {:else}
@@ -2546,7 +3169,7 @@
         {:else if page.type === "scene" && sceneBudget === null}
             <p class="text-sm text-textcolor2">{text.sceneCountUnavailable}</p>
         {/if}
-        {#if coverageFailure && page.sections.some((section) => section.provenance.length > 0)}
+        {#if coverageFailure && (page.sections.some((section) => section.provenance.length > 0) || page.relationships?.some((rel) => rel.provenance.length > 0))}
             <p role="alert" class="text-draculared">{coverageFailure}</p>
         {/if}
         {#if page.type !== "scene" && !inTrash}
@@ -2606,7 +3229,7 @@
             {@render pageTools(page)}
         {/if}
         {#if only === "unsupported"}
-            <Button size="sm" styled="outlined" disabled={controlsOff} onclick={keepAll}>
+            <Button size="sm" styled="outlined" disabled={actionsOff} onclick={keepAll}>
                 <span data-memory-keep-all>{unsupportedText.keepAll}</span>
             </Button>
         {/if}
@@ -2622,6 +3245,7 @@
                 {@render sectionBlock(section)}
             {/each}
         {/if}
+        {@render relationshipsManage(page)}
         <h3 class="font-semibold">{text.history}</h3>
         {#if history.length === 0}
             <p class="text-textcolor2">{text.noHistory}</p>

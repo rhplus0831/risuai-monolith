@@ -119,6 +119,9 @@ import {
     type StructuredMemoryStoryRound,
     type StructuredMemoryRelationshipEvent,
     type StructuredMemoryRelationshipsRound,
+    type MemoryRelationshipTarget,
+    type StructuredMemoryRelationshipStanding,
+    type StructuredMemoryRelationshipStandingsRound,
     type StructuredMemoryTestResult,
     type StructuredMemoryThreadReviewResult,
     type StructuredMemoryCompactPreviewResult,
@@ -385,6 +388,8 @@ export type MemoryReceiptChange = {
     pageId: string;
     title: string;
     heading?: string;
+    relationshipId?: string;
+    relationshipTarget?: string;
     historyId?: string;
     kind?: string;
 };
@@ -403,7 +408,9 @@ export type MemoryReceiptPageChange = {
     kind?: string;
     /** The first section diff to open from the page row. Without one, open the page itself. */
     historyId?: string;
-    sections: (Pick<MemoryReceiptChange, "historyId" | "kind"> & { heading: string })[];
+    sections: (Pick<MemoryReceiptChange, "historyId" | "kind" | "relationshipId" | "relationshipTarget"> & {
+        heading: string;
+    })[];
 };
 
 /** A receipt display copy; `action` is a possible press, never evidence that a window is admitted or due. */
@@ -482,7 +489,17 @@ function receiptChanges(pages: unknown): MemoryReceiptChange[] {
             const historyId = storedText(section.historyId);
             return heading === undefined || historyId === undefined
                 ? []
-                : [{ pageId, title, heading, historyId, ...present("kind", storedText(section.highlighted)) }];
+                : [
+                      {
+                          pageId,
+                          title,
+                          heading,
+                          historyId,
+                          ...present("kind", storedText(section.highlighted)),
+                          ...present("relationshipId", storedText(section.relationshipId) || undefined),
+                          ...present("relationshipTarget", storedText(section.relationshipTarget) || undefined),
+                      },
+                  ];
         });
         return page.created === true
             ? [{ pageId, title, ...present("kind", storedText(page.highlighted)) }, ...sections]
@@ -496,12 +513,16 @@ function receiptPageChanges(pages: unknown): MemoryReceiptPageChange[] {
         const pageId = storedText(page.pageId);
         if (!pageId) return [];
         const sections: MemoryReceiptPageChange["sections"] = [];
-        for (const { heading, historyId, highlighted } of storedItems(page.sections)) {
+        for (const { heading, historyId, highlighted, relationshipId, relationshipTarget } of storedItems(
+            page.sections,
+        )) {
             if (typeof heading !== "string") continue;
             sections.push({
                 heading,
                 ...present("historyId", storedText(historyId) || undefined),
                 ...present("kind", storedText(highlighted)),
+                ...present("relationshipId", storedText(relationshipId) || undefined),
+                ...present("relationshipTarget", storedText(relationshipTarget) || undefined),
             });
         }
         return [
@@ -910,6 +931,55 @@ function parseRelationshipsRound(body: AnswerBody, cursor: number): StructuredMe
                     storyTime: mention.storyTime,
                     grade: mention.grade,
                     shifts: mention.shifts,
+                },
+            ];
+        }),
+        next: next as number | null,
+    };
+}
+
+function parseRelationshipStandingsRound(
+    body: AnswerBody,
+    cursor: number,
+): StructuredMemoryRelationshipStandingsRound | null {
+    const { revision, standings, next } = body;
+    if (typeof revision !== "string" || !Array.isArray(standings) || !isForward(next, cursor)) return null;
+    return {
+        revision,
+        standings: storedItems(standings).flatMap((item): StructuredMemoryRelationshipStanding[] => {
+            if (
+                typeof item.from !== "string" ||
+                typeof item.id !== "string" ||
+                typeof item.standing !== "string" ||
+                !isNonnegativeCount(item.updatedAt) ||
+                !isPlainObject(item.target)
+            )
+                return [];
+            const updatedAt = item.updatedAt;
+            const raw = item.target;
+            let target: MemoryRelationshipTarget;
+            if (
+                raw.kind === "page" &&
+                typeof raw.pageId === "string" &&
+                raw.pageId !== "" &&
+                (raw.fallbackName === undefined || typeof raw.fallbackName === "string")
+            ) {
+                target = { kind: "page", pageId: raw.pageId, ...present("fallbackName", storedText(raw.fallbackName)) };
+            } else if (raw.kind === "name" && typeof raw.name === "string" && raw.name !== "") {
+                target = { kind: "name", name: raw.name };
+            } else return [];
+            return [
+                {
+                    from: item.from,
+                    id: item.id,
+                    standing: item.standing,
+                    updatedAt,
+                    target,
+                    ...(item.locked === true ? { locked: true as const } : {}),
+                    ...(item.userCorrected === true ? { userCorrected: true as const } : {}),
+                    ...(item.disputed === true ? { disputed: true as const } : {}),
+                    ...(item.unsupported === true ? { unsupported: true as const } : {}),
+                    ...(item.legacy === true ? { legacy: true as const } : {}),
                 },
             ];
         }),
@@ -1903,6 +1973,25 @@ export function readStructuredMemoryRelationships(
     });
 }
 
+/** Every current relationship standing at one revision, including unlinked names. */
+export function readStructuredMemoryRelationshipStandings(
+    ref: ChatRef,
+    signal?: AbortSignal,
+): Promise<StructuredMemoryResult<{ revision: string; standings: StructuredMemoryRelationshipStanding[] }>> {
+    return readAtOneRevision(async () => {
+        const standings: StructuredMemoryRelationshipStanding[] = [];
+        const read = await readRounds(
+            `${chatPath(ref)}/relationship-standings`,
+            parseRelationshipStandingsRound,
+            (round) => {
+                standings.push(...round.standings);
+            },
+            { deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS, signal },
+        );
+        return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, standings } } : read;
+    });
+}
+
 export type StructuredMemoryFindResult = { hits: StructuredMemoryFindHit[]; more: boolean };
 
 /**
@@ -2447,7 +2536,7 @@ export function buildStructuredMemoryLog(
  * A destination in the panel: an event, a page (optionally its history diff), or the Threads view.
  */
 export type MemoryPanelTarget =
-    | { tab: "timeline" | "pages"; id: string; historyId?: string }
+    | { tab: "timeline" | "pages"; id: string; historyId?: string; relationshipId?: string }
     | { tab: "threads"; id?: string; view?: "quiet"; review?: true }
     | { tab: "relationships"; id?: string };
 
@@ -3077,6 +3166,8 @@ export type MemoryPageHistoryRow = Pick<MemoryPageHistoryEntry, "id" | "heading"
     reverted: boolean;
     /** A writer's change of a section that is not undone yet. */
     revertable: boolean;
+    relationshipId?: string;
+    relationshipTarget?: MemoryRelationshipTarget;
 };
 
 /**
@@ -3086,20 +3177,58 @@ export type MemoryPageHistoryRow = Pick<MemoryPageHistoryEntry, "id" | "heading"
  */
 export function memoryPageHistoryView({
     sections,
+    relationships,
     history,
-}: Pick<MemoryPage, "sections" | "history">): MemoryPageHistoryRow[] {
+}: Pick<MemoryPage, "sections" | "relationships" | "history">): MemoryPageHistoryRow[] {
     const states = new Map<string, string | null>(sections.map(({ heading, body }) => [heading, body]));
-    return [...history].reverse().map(({ id, heading, kind, at, before, highlighted, revertedBy, eventId }) => {
-        const reverted = revertedBy !== undefined;
-        const row = { id, heading, kind, at, highlighted, reverted };
-        if (heading === null) {
-            return { ...row, before: null, after: null, revertable: false };
-        }
-        const after = states.get(heading) ?? null;
-        states.set(heading, before?.body ?? null);
-        const revertable = eventId !== undefined && kind !== "edit" && kind !== "revert" && !reverted;
-        return { ...row, before: before?.body ?? null, after, revertable };
-    });
+    const relStates = new Map<string, { standing: string | null; target?: MemoryRelationshipTarget }>(
+        (relationships ?? []).map(({ id, standing, target }) => [id, { standing, target }]),
+    );
+    return [...history]
+        .reverse()
+        .map(
+            ({
+                id,
+                heading,
+                kind,
+                at,
+                before,
+                relationshipId,
+                relationshipBefore,
+                highlighted,
+                revertedBy,
+                eventId,
+            }) => {
+                const reverted = revertedBy !== undefined;
+                const row = { id, heading, kind, at, highlighted, reverted };
+                if (relationshipId !== undefined) {
+                    const current = relStates.get(relationshipId);
+                    const after = current?.standing ?? null;
+                    const target = current?.target ?? relationshipBefore?.target;
+                    const beforeText = relationshipBefore?.standing ?? null;
+                    relStates.set(relationshipId, {
+                        standing: beforeText,
+                        target: relationshipBefore?.target ?? target,
+                    });
+                    const revertable = eventId !== undefined && kind !== "edit" && kind !== "revert" && !reverted;
+                    return {
+                        ...row,
+                        before: beforeText,
+                        after,
+                        revertable,
+                        relationshipId,
+                        ...present("relationshipTarget", target),
+                    };
+                }
+                if (heading === null) {
+                    return { ...row, before: null, after: null, revertable: false };
+                }
+                const after = states.get(heading) ?? null;
+                states.set(heading, before?.body ?? null);
+                const revertable = eventId !== undefined && kind !== "edit" && kind !== "revert" && !reverted;
+                return { ...row, before: before?.body ?? null, after, revertable };
+            },
+        );
 }
 
 /** One run of a diff, which the tab renders as a span. */
