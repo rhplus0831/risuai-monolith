@@ -4001,6 +4001,10 @@ export const languageKorean = {
             folds: (count: number) => `사용자 메시지 최대 ${count}개도 해당 답변 사건에 함께 연결합니다.`,
             cost: (calls: number, tokens: number) => memoryCostText(calls, tokens),
             costUnknown: "예상 비용을 계산할 수 없습니다.",
+            olderGroupingNote: (recentTurns: number, maxTurns: number, maxTokens: number) =>
+                recentTurns === 0
+                    ? `전체 구간을 최대 ${maxTurns}턴 또는 ${maxTokens.toLocaleString()}토큰씩 묶어 처리합니다.`
+                    : `최근 ${recentTurns}턴은 촘촘하게 유지하고, 이전 구간은 최대 ${maxTurns}턴 또는 ${maxTokens.toLocaleString()}토큰씩 묶어 처리합니다.`,
             nothing: "새로 기록할 턴이 없습니다.",
             confirmFreshEmpty:
                 "이 채팅의 메모리 기록을 전부 버릴까요?\n\n기록할 턴이 없어 모델 호출 없이 모든 문서·사건·스레드와 휴지통이 삭제됩니다. 이 작업은 되돌릴 수 없습니다.",
@@ -4091,6 +4095,17 @@ export const languageKorean = {
                 patchBatchEventsHelp:
                     "지정한 사건 수만큼 모였다가 한 번의 모델 호출로 문서를 업데이트합니다. 1이면 기록할 때마다 바로 반영합니다.",
                 patchFlushImportant: "중요 사건 시 즉시 업데이트",
+                rebuildCompactOlder: "재구축 시 이전 턴 묶어 처리",
+                rebuildCompactOlderHelp:
+                    "이전 구간을 더 크게 묶어 기록하여 재구축, 처음부터 다시 기록, 빈 구간 채우기를 빠르게 처리합니다. 새 작업을 시작할 때 적용됩니다.",
+                rebuildRecentTurns: "촘촘하게 기록할 최근 턴 수",
+                rebuildRecentTurnsHelp:
+                    "최근 구간은 기존처럼 1~2턴씩 기록합니다. 0으로 설정하면 전체 구간을 크게 묶어 처리합니다.",
+                rebuildOlderMaxTurns: "이전 구간 묶음당 최대 턴 수",
+                rebuildOlderMaxTurnsHelp: "한 번의 호출로 함께 기록할 이전 턴 수를 제한합니다.",
+                rebuildOlderMaxTokens: "이전 구간 묶음당 최대 예상 토큰",
+                rebuildOlderMaxTokensHelp:
+                    "메시지의 예상 토큰 수로 이전 구간의 묶음 크기를 제한합니다. 한 턴이 한도를 넘어도 나누지 않고 기록합니다.",
                 patchFlushImportantHelp: (grade: number) =>
                     `중요도 ${grade} 이상 사건이나 새 문서가 생기면 모으지 않고 바로 문서를 업데이트합니다.`,
             },

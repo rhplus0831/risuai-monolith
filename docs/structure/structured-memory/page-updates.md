@@ -12,14 +12,15 @@
 
 - `server/src/prompt/memory/structured/patches.ts` owns `mergePatchTargets`, `showTargets`, `parsePatches`,
   `currentSectionLines`, `applyPatches`, `commitPages` and `sectionTargetChars`.
-- `server/src/prompt/memory/structured/compact.ts` owns `compactionTargets`, `compactionChunks`, `readCompaction`,
-  `readBatchCompaction` and `applyCompactions`.
+- `server/src/prompt/memory/structured/compact.ts` owns `compactionTargets`, `stagedCompactionTargets`,
+  `compactionChunks`, `readCompaction`, `readBatchCompaction`, `applyCompactions` and `applyStandaloneCompactions`.
 - `server/src/prompt/memory/structured/prompts.ts` supplies `patchSlots`, `patchRulesFor`, `PATCH_FORMAT`,
   `PATCH_RULES`, `assemblePatchPrompt`, `compactRules`, `compactSlots`, `batchCompactSlots`, `assembleCompactPrompt` and
   `assembleBatchCompactPrompt`.
 - `server/src/prompt/memory/structured/writer.ts` owns orchestration: `pendingBatch`, `buildPatchPrompt`,
-  `patchEvidence`, `compactChanges` and `flushPendingPatches`. `server/src/prompt/memory/structured/pages.ts` applies a
-  `PageStamp` through `changeSection`, `changeEntry`, and `changeRelationship`.
+  `patchEvidence`, `compactChanges`, `compactStagedPages` and `flushPendingPatches`.
+  `server/src/prompt/memory/structured/pages.ts` applies a `PageStamp` through `changeSection`, `changeEntry`, and
+  `changeRelationship`.
 - `server/src/prompt/memory/structured/compactPreview.ts` owns `runMemoryCompactPreview`, a person's preview, which the
   [command runner](../server-generation.md#runtime-modules) dispatches. `pressMemoryCompactPreview` in
   `src/lib/Others/StructuredMemory/memoryRecordPress.ts` submits it; `previewCompact` and `applyCompact` in
@@ -42,6 +43,8 @@ targets and its own name more than `pendingPatchPages` distinct pages. A target 
 (`writablePage`). Events held only on trashed or `allLocked` pages neither count nor force a flush; settlement still
 considers every eligible event, so gone targets settle. With a threshold of 1, every eligible window flushes, including
 when the setting is restored to 1 with work waiting.
+
+Rebuild and fresh windows ignore `patchFlushImportant`, retaining the event-count and distinct-page limits.
 
 A window without targets leaves pending events alone. Historical windows and dry runs patch only their own targets. Dry
 runs skip compaction. A repeat keeps its event's pending field. See [writer settings](writer.md#state) for the controls.
@@ -108,6 +111,12 @@ A dry application of returned patches finds targets through `compactionTargets`.
 budget gets a call aimed at 85% of that budget, rounded down. Per-target `relationships` receipt rows (`relationshipId`)
 and entry receipt rows (`entryId`) are never automatically compacted. The module header owns eligibility and the
 single-answer rules. Compaction frames are code-owned and carry language, date rules and preset and owner instructions.
+
+During rebuild and fresh, inline compaction additionally requires more than `REBUILD_INLINE_COMPACT_CHARS` (3,400)
+characters. The final flush scans the post-patch staged pages, deduplicating targets and warnings. A separate
+`compactStagedPages` pass handles remaining eligible sections before the swap. `applyStandaloneCompactions` checks
+untouched sections against the requested body and trust marks; its empty evidence stamp preserves existing citations.
+See [the swap](rebuild.md#the-swap) for chaining and logging.
 
 `compactionChunks` groups targets in order up to `sectionBodyChars` (4,000) of bodies. One section takes the single
 frame. A larger chunk takes one batch frame with page id, type, title, heading, target length and body per section. The
@@ -228,8 +237,9 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
   Decision: Structured Memory Writer Cost D11.
 - Compaction starts over the full section budget and aims at 85%. A shorter answer can still end above budget. Decision:
   Structured Memory Writer Cost D12 (owner, 2026-11-30).
-- A section a failed or discarded compaction left long waits for its next change. So does one a readable batch answer
-  leaves out or does not shorten. Decision: Structured Memory D13, archive, and Structured Memory Writer Cost D13.
+- Outside rebuild completion, a section a failed or discarded compaction left long waits for its next change. So does
+  one a readable batch answer leaves out or does not shorten. Decision: Structured Memory D13, archive, and Structured
+  Memory Writer Cost D13.
 - An unreadable batch answer costs one extra call before the single calls for that chunk. Decision: Structured Memory
   Writer Cost D13 (owner, 2026-11-30).
 - While an event is pending its pages lack its changes, though a send still reads the event itself. Without an eligible

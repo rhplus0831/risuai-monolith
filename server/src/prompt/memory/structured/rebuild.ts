@@ -23,6 +23,7 @@ import {
     type StructuredMemoryCostAnswer,
     type StructuredMemoryCostMode,
     type StructuredMemoryRebuildMode,
+    type StructuredMemorySettings,
 } from "../../../../../shared/structuredMemory.ts";
 import type {
     MemoryChanges,
@@ -53,12 +54,11 @@ import {
     turnsOf,
     windowOf,
     type WriterCadence,
-    writerCadence,
     writerCeiling,
     type WriterCeiling,
     type WriterWindow,
 } from "./window.ts";
-import type { WriterMemory } from "./writer.ts";
+import { type WriterMemory, writerSettingsForDb } from "./writer.ts";
 
 /**
  * A chat's rebuild: its records made again from its transcript, a window at a time, into staged tables
@@ -142,7 +142,9 @@ function retractedMessages(events: readonly MemoryEvent[]): Set<string> {
  * With `omitUserMessages`, a turn with no reply left closes any pending group and gets its own window;
  * only turns with a reply group by `turns`. A reply `screening` keeps out of the writer's windows is
  * dropped before the turns are made, so the user message before it folds into the next turn. Empty when
- * there is nothing to do. The greeting changes no turn grouping: it joins the first rebuild/fresh window,
+ * there is nothing to do. Optional older grouping uses larger windows before the recent-turn boundary,
+ * capped by turns and readable UTF-8 bytes / 3. The greeting joins the first rebuild/fresh window,
+ * counting toward an older window's byte cap,
  * or precedes backfill windows alone. Reads the transcript once without hashing messages; the preview
  * uses the same entries and counts greeting text separately from messages.
  */
@@ -154,6 +156,7 @@ export function rebuildPlan({
     screening,
     omitUserMessages,
     greeting = null,
+    olderGrouping,
 }: {
     messages: readonly Message[];
     events: readonly MemoryEvent[];
@@ -162,6 +165,7 @@ export function rebuildPlan({
     screening: WriterCadence["screening"];
     omitUserMessages?: boolean;
     greeting?: WriterWindow["greeting"] | null;
+    olderGrouping?: { recentTurns: number; maxTurns: number; maxTokens: number };
 }): MemoryRebuildPlanEntry[] {
     const anchored = anchoredMessages(messages);
     return rebuildEntryPlan(
@@ -172,12 +176,31 @@ export function rebuildPlan({
             turns,
             omitUserMessages,
             greeting,
+            olderGrouping,
         },
         anchored.length > 0,
     ).map(({ entries, greeting }) => {
         const ids = entries.map(({ id }) => id);
         return greeting ? { ids, greeting: greeting.source } : ids;
     });
+}
+
+/** Only explicitly enabled settings opt into grouping; partial callers retain the legacy plan. */
+export function rebuildOlderGrouping(
+    settings: Partial<
+        Pick<
+            StructuredMemorySettings,
+            "rebuildCompactOlder" | "rebuildRecentTurns" | "rebuildOlderMaxTurns" | "rebuildOlderMaxTokens"
+        >
+    >,
+) {
+    return settings.rebuildCompactOlder === true
+        ? {
+              recentTurns: settings.rebuildRecentTurns ?? LIMITS.rebuildRecentTurns,
+              maxTurns: settings.rebuildOlderMaxTurns ?? LIMITS.rebuildOlderMaxTurns,
+              maxTokens: settings.rebuildOlderMaxTokens ?? LIMITS.rebuildOlderMaxTokens,
+          }
+        : undefined;
 }
 
 /** Confirmed turns shared by planning and folds, with stored positions and screened replies left out. */
@@ -200,57 +223,82 @@ function rebuildEntryPlan(
         turns,
         omitUserMessages,
         greeting,
+        olderGrouping,
     }: Omit<Parameters<typeof rebuildPlan>[0], "messages" | "screening">,
     hasAnchoredMessages: boolean,
-): { entries: ConfirmedMessage[]; greeting?: WriterWindow["greeting"] }[] {
+): { entries: ConfirmedMessage[]; greeting?: WriterWindow["greeting"]; older?: boolean }[] {
     const excluded =
         mode === "backfill"
             ? recordedMessages(events).messages
             : mode === "rebuild"
               ? retractedMessages(events)
               : new Set<string>();
+    const recentStart = olderGrouping ? Math.max(0, confirmed.length - olderGrouping.recentTurns) : 0;
     const open = confirmed
-        .map((turn) => turn.filter(({ id }) => !excluded.has(id)))
-        .filter((entries) => entries.length > 0);
-    const plan: ConfirmedMessage[][] = [];
+        .map((turn, i) => ({
+            older: olderGrouping !== undefined && i < recentStart,
+            entries: turn.filter(({ id }) => !excluded.has(id)),
+        }))
+        .filter(({ entries }) => entries.length > 0);
+    const greetingForFirst =
+        mode !== "backfill" &&
+        (mode === "fresh" ||
+            !recordedMessages(events.filter(({ status }) => status === "retracted")).greeting ||
+            recordedMessages(events.filter(({ status }) => status !== "retracted")).greeting)
+            ? greeting
+            : undefined;
+    const windows: { entries: ConfirmedMessage[]; greeting?: WriterWindow["greeting"]; older?: boolean }[] = [];
     let pending: ConfirmedMessage[] = [];
     let pendingTurns = 0;
+    let pendingBytes = 0;
+    let pendingOlder = false;
+    const flush = () => {
+        if (pending.length === 0) return;
+        windows.push({ entries: pending, ...(pendingOlder ? { older: true } : {}) });
+        pending = [];
+        pendingTurns = 0;
+        pendingBytes = 0;
+    };
     for (const turn of open) {
-        if (!turn.some(({ message }) => memoryWriterReads(message, { omitUserMessages }))) {
-            if (pending.length > 0) {
-                plan.push(pending);
-                pending = [];
-                pendingTurns = 0;
-            }
-            plan.push(turn);
+        const readable = turn.entries.filter(({ message }) => memoryWriterReads(message, { omitUserMessages }));
+        if (readable.length === 0) {
+            flush();
+            windows.push({ entries: turn.entries, ...(turn.older ? { older: true } : {}) });
             continue;
         }
-        pending.push(...turn);
-        if (++pendingTurns === turns) {
-            plan.push(pending);
-            pending = [];
-            pendingTurns = 0;
-        }
-    }
-    if (pending.length > 0) {
-        plan.push(pending);
-    }
-    const windows: { entries: ConfirmedMessage[]; greeting?: WriterWindow["greeting"] }[] = plan.map((entries) => ({
-        entries,
-    }));
-    if (greeting) {
-        if (mode === "backfill") {
-            if (hasAnchoredMessages && !recordedMessages(events).greeting) {
-                windows.unshift({ entries: [], greeting });
-            }
-        } else if (
-            windows.length > 0 &&
-            (mode === "fresh" ||
-                !recordedMessages(events.filter(({ status }) => status === "retracted")).greeting ||
-                recordedMessages(events.filter(({ status }) => status !== "retracted")).greeting)
+        if (pending.length > 0 && pendingOlder && !turn.older) flush();
+        const turnBytes = readable.reduce((bytes, { message }) => bytes + Buffer.byteLength(message.data, "utf8"), 0);
+        if (
+            turn.older &&
+            olderGrouping &&
+            pending.length > 0 &&
+            (pendingTurns >= olderGrouping.maxTurns ||
+                Math.ceil((pendingBytes + turnBytes) / 3) > olderGrouping.maxTokens)
         ) {
-            windows[0].greeting = greeting;
+            flush();
         }
+        if (pending.length === 0) {
+            pendingOlder = turn.older;
+            if (turn.older && windows.length === 0 && greetingForFirst) {
+                pendingBytes = Buffer.byteLength(greetingForFirst.text, "utf8");
+            }
+        }
+        pending.push(...turn.entries);
+        pendingTurns++;
+        pendingBytes += turnBytes;
+        if (
+            turn.older && olderGrouping
+                ? pendingTurns >= olderGrouping.maxTurns || Math.ceil(pendingBytes / 3) >= olderGrouping.maxTokens
+                : pendingTurns === turns
+        ) {
+            flush();
+        }
+    }
+    flush();
+    if (greeting && mode === "backfill" && hasAnchoredMessages && !recordedMessages(events).greeting) {
+        windows.unshift({ entries: [], greeting });
+    } else if (greetingForFirst && windows.length > 0) {
+        windows[0].greeting = greetingForFirst;
     }
     return windows;
 }
@@ -920,7 +968,9 @@ export function rebuildCost(
         return null;
     }
     // A route has no job scope, so what the preset screens or omits is read from the store.
-    const { screening, omitUserMessages } = store.memory.readWriterSettings(chat.memoryPresetId);
+    const settings = store.memory.readWriterSettings(chat.memoryPresetId);
+    const { screening, omitUserMessages } = settings;
+    const olderGrouping = rebuildOlderGrouping(settings);
     const greeting = writerGreeting(store.get(charactersKind, chaId)?.data as character | groupChat | undefined, chat);
     const listed = store.memory.readContents(chaId, chatId)?.events ?? [];
     const events = listed.flatMap(({ id }) => store.memory.readRecord(chaId, chatId, "events", id)?.data ?? []);
@@ -934,13 +984,15 @@ export function rebuildCost(
             turns,
             omitUserMessages,
             greeting,
+            olderGrouping,
         },
         anchored.length > 0,
     );
     let calls = 0;
     let messages = 0;
     let bytes = 0;
-    for (const { entries, greeting } of plan) {
+    let groupedOlder = false;
+    for (const { entries, greeting, older } of plan) {
         let read = !!greeting;
         if (greeting) bytes += Buffer.byteLength(greeting.text, "utf8");
         for (const { message } of entries) {
@@ -953,12 +1005,14 @@ export function rebuildCost(
         }
         if (read) {
             calls++;
+            if (olderGrouping && older) groupedOlder = true;
         }
     }
     return {
         calls,
         messages,
         estimatedTokens: memoryCostTokens(bytes, calls),
+        ...(groupedOlder ? { groupedOlder: true } : {}),
         ...(mode === "backfill" && omitUserMessages
             ? {
                   folds: [...backfillCandidates(confirmed, events, []).values()].reduce(
@@ -1097,7 +1151,8 @@ export async function runMemoryRebuild(
         }
         const { mode, turns } = command;
         const records = readRecordSet(store.memory, characterId, chatId);
-        const { screening, omitUserMessages } = writerCadence(scope.db);
+        const settings = writerSettingsForDb(scope.db);
+        const { screening, omitUserMessages } = settings;
         const plan = rebuildPlan({
             messages: scopeChat(scope)?.message ?? [],
             greeting: writerGreeting(owner, scopeChat(scope)),
@@ -1106,6 +1161,7 @@ export async function runMemoryRebuild(
             turns,
             screening,
             omitUserMessages,
+            olderGrouping: rebuildOlderGrouping(settings),
         });
         if (!records || plan.length === 0) {
             throw refusal("This chat has no turn to record");

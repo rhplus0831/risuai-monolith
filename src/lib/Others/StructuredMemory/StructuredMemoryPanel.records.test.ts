@@ -580,6 +580,29 @@ it("offers a language rebuild without starting it and confirms rebuild, start ov
     expect(query("[data-memory-rebuild-offer]")).toBeNull();
 });
 
+it("includes the older-turn grouping note in rebuild confirmations only when cost reports groupedOlder", async () => {
+    serveRebuildContents();
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url.includes("/cost?")) {
+            return Response.json({ calls: 4, messages: 16, estimatedTokens: 14000, groupedOlder: true });
+        }
+        return fetch(url, init, options);
+    });
+    const preset = settings.hypaV3Presets.items[0].settings.structured!;
+    preset.rebuildRecentTurns = 30;
+    preset.rebuildOlderMaxTurns = 5;
+    preset.rebuildOlderMaxTokens = 6000;
+    const confirm = vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
+    await open();
+    press('[data-memory-rebuild-action="fresh"]');
+    await settle();
+    const text = language.structuredMemory.rebuild;
+    expect(confirm).toHaveBeenLastCalledWith(
+        text.confirmFresh(`${text.cost(4, 14000)} ${text.olderGroupingNote(30, 5, 6000)}`),
+    );
+});
+
 it("keeps a rebuild abandoned when an unmounted Pages tab finishes its older read", async () => {
     const state = serveRebuildContents();
     state.rebuild = { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };

@@ -364,6 +364,15 @@ export const STRUCTURED_MEMORY_LIMITS = {
     pendingPatchTargets: 16,
     /** Distinct pages pending events may name before a flush. */
     pendingPatchPages: 16,
+    rebuildRecentTurns: 30,
+    rebuildRecentTurnsMin: 0,
+    rebuildRecentTurnsMax: 200,
+    rebuildOlderMaxTurns: 5,
+    rebuildOlderMaxTurnsMin: 2,
+    rebuildOlderMaxTurnsMax: 20,
+    rebuildOlderMaxTokens: 6000,
+    rebuildOlderMaxTokensMin: 500,
+    rebuildOlderMaxTokensMax: 64000,
     /** The default rewrite limit of one scene field; longer stored fields keep their length. */
     sceneFieldChars: 600,
     /** Failed runs in a row after which automatic recording pauses until the user resumes it. */
@@ -1365,6 +1374,11 @@ export interface StructuredMemorySettings {
     patchBatchEvents: number;
     /** Flush page updates for important events or a newly created page; defaults to true. */
     patchFlushImportant: boolean;
+    /** Group older turns into larger windows when planning a rebuild; defaults to true. */
+    rebuildCompactOlder: boolean;
+    rebuildRecentTurns: number;
+    rebuildOlderMaxTurns: number;
+    rebuildOlderMaxTokens: number;
     relationshipStandingSoftChars: number;
     /** Null selects the automatic hard cap derived from the soft target. */
     relationshipStandingHardChars: number | null;
@@ -1598,6 +1612,8 @@ export type StructuredMemoryCostAnswer = {
     calls: number;
     messages: number;
     estimatedTokens: number;
+    /** At least one readable window used the older-turn grouping policy. */
+    groupedOlder?: boolean;
     /**
      * Present only for a backfill with `omitUserMessages` on: uncited user messages whose replies a live
      * event with stored `status: "active"` cites, suppressed events included. Counted without hashing or
@@ -2892,6 +2908,13 @@ function integerIn(value: unknown, fallback: number, min: number, max = Infinity
     return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : fallback;
 }
 
+/** A finite number rounded down and clamped to the integer range; invalid values use the default. */
+function clampedIntegerIn(value: unknown, fallback: number, min: number, max: number): number {
+    return typeof value === "number" && Number.isFinite(value)
+        ? Math.max(min, Math.min(max, Math.floor(value)))
+        : fallback;
+}
+
 /** The non-empty strings of `value`; empty when it is not an array. */
 function textList(value: unknown): string[] {
     return Array.isArray(value) ? value.filter((entry) => typeof entry === "string" && entry !== "") : [];
@@ -2992,6 +3015,25 @@ export function normalizeStructuredMemorySettings(input: unknown): StructuredMem
         writerTemperature: hundredthsIn(source.writerTemperature, 0, limits.writerTemperatureMax),
         patchBatchEvents: integerIn(source.patchBatchEvents, 3, 1, 10),
         patchFlushImportant: typeof source.patchFlushImportant === "boolean" ? source.patchFlushImportant : true,
+        rebuildCompactOlder: typeof source.rebuildCompactOlder === "boolean" ? source.rebuildCompactOlder : true,
+        rebuildRecentTurns: clampedIntegerIn(
+            source.rebuildRecentTurns,
+            limits.rebuildRecentTurns,
+            limits.rebuildRecentTurnsMin,
+            limits.rebuildRecentTurnsMax,
+        ),
+        rebuildOlderMaxTurns: clampedIntegerIn(
+            source.rebuildOlderMaxTurns,
+            limits.rebuildOlderMaxTurns,
+            limits.rebuildOlderMaxTurnsMin,
+            limits.rebuildOlderMaxTurnsMax,
+        ),
+        rebuildOlderMaxTokens: clampedIntegerIn(
+            source.rebuildOlderMaxTokens,
+            limits.rebuildOlderMaxTokens,
+            limits.rebuildOlderMaxTokensMin,
+            limits.rebuildOlderMaxTokensMax,
+        ),
         relationshipStandingSoftChars: softChars,
         relationshipStandingHardChars:
             typeof hardChars === "number" &&

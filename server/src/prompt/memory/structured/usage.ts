@@ -175,23 +175,23 @@ export async function requestMemoryStage(
 
 export function auxiliaryRun({
     subject,
+    kind,
     trigger,
     stages,
     startedAt,
     durationMs,
     error,
 }: {
-    subject: MemoryRunSubject;
     trigger: MemoryRunTrigger;
     stages: MemoryStageUsage[];
     startedAt: number;
     durationMs: number;
     error?: string;
-}): MemoryRun {
+} & ({ subject: MemoryRunSubject; kind?: never } | { kind: "compact"; subject?: undefined })): MemoryRun {
     const last = stages.findLast(({ model }) => model !== undefined);
     return {
         id: randomUUID(),
-        kind: subject.kind,
+        kind: subject?.kind ?? kind,
         trigger,
         subject,
         startedAt,

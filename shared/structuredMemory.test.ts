@@ -795,6 +795,10 @@ it("normalizes advanced writer settings independently with clamping and rounding
         createConfidence: STRUCTURED_MEMORY_LIMITS.createConfidence,
         pageCandidates: STRUCTURED_MEMORY_LIMITS.pageCandidates,
         heldAutoPromote: 0,
+        rebuildCompactOlder: true,
+        rebuildRecentTurns: STRUCTURED_MEMORY_LIMITS.rebuildRecentTurns,
+        rebuildOlderMaxTurns: STRUCTURED_MEMORY_LIMITS.rebuildOlderMaxTurns,
+        rebuildOlderMaxTokens: STRUCTURED_MEMORY_LIMITS.rebuildOlderMaxTokens,
     });
     expect(
         normalizeStructuredMemorySettings({
@@ -802,12 +806,20 @@ it("normalizes advanced writer settings independently with clamping and rounding
             createConfidence: 0.624,
             pageCandidates: 12,
             heldAutoPromote: 3,
+            rebuildCompactOlder: false,
+            rebuildRecentTurns: 15.9,
+            rebuildOlderMaxTurns: 8.7,
+            rebuildOlderMaxTokens: 4500.8,
         }),
     ).toMatchObject({
         writerTemperature: 0.36,
         createConfidence: 0.62,
         pageCandidates: 12,
         heldAutoPromote: 3,
+        rebuildCompactOlder: false,
+        rebuildRecentTurns: 15,
+        rebuildOlderMaxTurns: 8,
+        rebuildOlderMaxTokens: 4500,
     });
     expect(
         normalizeStructuredMemorySettings({
@@ -815,12 +827,18 @@ it("normalizes advanced writer settings independently with clamping and rounding
             createConfidence: -1,
             pageCandidates: 99,
             heldAutoPromote: 1,
+            rebuildRecentTurns: -5,
+            rebuildOlderMaxTurns: 1,
+            rebuildOlderMaxTokens: 100,
         }),
     ).toMatchObject({
         writerTemperature: STRUCTURED_MEMORY_LIMITS.writerTemperatureMax,
         createConfidence: 0,
         pageCandidates: STRUCTURED_MEMORY_LIMITS.pageCandidates,
         heldAutoPromote: 2,
+        rebuildRecentTurns: STRUCTURED_MEMORY_LIMITS.rebuildRecentTurnsMin,
+        rebuildOlderMaxTurns: STRUCTURED_MEMORY_LIMITS.rebuildOlderMaxTurnsMin,
+        rebuildOlderMaxTokens: STRUCTURED_MEMORY_LIMITS.rebuildOlderMaxTokensMin,
     });
     expect(
         normalizeStructuredMemorySettings({
@@ -828,12 +846,31 @@ it("normalizes advanced writer settings independently with clamping and rounding
             createConfidence: "bad",
             pageCandidates: 0,
             heldAutoPromote: 99,
+            rebuildCompactOlder: "false",
+            rebuildRecentTurns: 999,
+            rebuildOlderMaxTurns: 99,
+            rebuildOlderMaxTokens: 999999,
         }),
     ).toMatchObject({
         writerTemperature: 0,
         createConfidence: STRUCTURED_MEMORY_LIMITS.createConfidence,
         pageCandidates: STRUCTURED_MEMORY_LIMITS.pageCandidates,
         heldAutoPromote: STRUCTURED_MEMORY_LIMITS.heldAutoPromoteMax,
+        rebuildCompactOlder: true,
+        rebuildRecentTurns: STRUCTURED_MEMORY_LIMITS.rebuildRecentTurnsMax,
+        rebuildOlderMaxTurns: STRUCTURED_MEMORY_LIMITS.rebuildOlderMaxTurnsMax,
+        rebuildOlderMaxTokens: STRUCTURED_MEMORY_LIMITS.rebuildOlderMaxTokensMax,
+    });
+    expect(
+        normalizeStructuredMemorySettings({
+            rebuildRecentTurns: Number.NaN,
+            rebuildOlderMaxTurns: "5",
+            rebuildOlderMaxTokens: Number.POSITIVE_INFINITY,
+        }),
+    ).toMatchObject({
+        rebuildRecentTurns: STRUCTURED_MEMORY_LIMITS.rebuildRecentTurns,
+        rebuildOlderMaxTurns: STRUCTURED_MEMORY_LIMITS.rebuildOlderMaxTurns,
+        rebuildOlderMaxTokens: STRUCTURED_MEMORY_LIMITS.rebuildOlderMaxTokens,
     });
 });
 

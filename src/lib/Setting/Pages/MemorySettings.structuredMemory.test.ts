@@ -147,10 +147,14 @@ it("edits only consumed settings in the Structured Memory section and shares the
                 "pageCandidates",
                 "heldAutoPromote",
                 "patchBatchEvents",
+                ...(preset().structured.rebuildCompactOlder
+                    ? ["rebuildRecentTurns", "rebuildOlderMaxTurns", "rebuildOlderMaxTokens"]
+                    : []),
                 "relationshipStandingSoftChars",
                 "relationshipStandingHardChars",
             ].map((field) => target.querySelector(`#structured-memory-${field}`)),
             kindBox(text.advancedWriter.patchFlushImportant),
+            kindBox(text.advancedWriter.rebuildCompactOlder),
             ...(["patch", "compact", "chapter", "review"] as const).map(stageSelect),
             control(preset().budgetMode === "tokens" ? hypa.memoryBudgetTokensLabel : hypa.memoryTokensRatioLabel),
             control(text.windowTurns),
@@ -594,6 +598,60 @@ it("writes page update batching only in the selected preset and keeps its event 
         expect(bounded).toBeLessThanOrEqual(10);
         assertPresets(bounded, false);
     }
+});
+
+it("edits older-turn rebuild grouping settings only in the selected preset and hides bounds when off", () => {
+    settings.ui.memoryAlgorithmType = "structuredMemory";
+    const first = settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
+    const second = settings.hypaV3Presets.items.find(({ id }) => id === "second")!.settings.structured;
+    first.rebuildCompactOlder = true;
+    first.rebuildRecentTurns = 30;
+    second.rebuildCompactOlder = true;
+    second.rebuildRecentTurns = 20;
+    second.rebuildOlderMaxTurns = 4;
+    second.rebuildOlderMaxTokens = 5000;
+    open();
+    change(selectWith("first"), "second");
+    const toggle = () =>
+        [...target.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].find((input) =>
+            input.closest("label")?.textContent?.includes(text.advancedWriter.rebuildCompactOlder),
+        )!;
+    const numInput = (field: string) => target.querySelector<HTMLInputElement>(`#structured-memory-${field}`);
+    expect(toggle().checked).toBe(true);
+    expect(numInput("rebuildRecentTurns")).toMatchObject({ type: "number", min: "0", max: "200", value: "20" });
+    expect(numInput("rebuildOlderMaxTurns")).toMatchObject({ type: "number", min: "2", max: "20", value: "4" });
+    expect(numInput("rebuildOlderMaxTokens")).toMatchObject({
+        type: "number",
+        min: "500",
+        max: "64000",
+        value: "5000",
+    });
+
+    change(numInput("rebuildRecentTurns")!, "45");
+    change(numInput("rebuildOlderMaxTurns")!, "7");
+    change(numInput("rebuildOlderMaxTokens")!, "8000");
+    expect(settings.hypaV3Presets.items).toMatchObject([
+        { id: "first", settings: { structured: { rebuildCompactOlder: true, rebuildRecentTurns: 30 } } },
+        {
+            id: "second",
+            settings: {
+                structured: {
+                    rebuildCompactOlder: true,
+                    rebuildRecentTurns: 45,
+                    rebuildOlderMaxTurns: 7,
+                    rebuildOlderMaxTokens: 8000,
+                },
+            },
+        },
+    ]);
+
+    toggle().click();
+    flushSync();
+    expect(toggle().checked).toBe(false);
+    expect(numInput("rebuildRecentTurns")).toBeNull();
+    expect(numInput("rebuildOlderMaxTurns")).toBeNull();
+    expect(numInput("rebuildOlderMaxTokens")).toBeNull();
+    expect(second.rebuildCompactOlder).toBe(false);
 });
 
 it("writes the thread reminder turns only in the selected preset, 0 included", () => {

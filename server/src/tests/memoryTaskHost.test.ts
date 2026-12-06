@@ -507,6 +507,10 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
     const changesOutsideRecording = {
         patchBatchEvents: 10,
         patchFlushImportant: false,
+        rebuildCompactOlder: false,
+        rebuildRecentTurns: 12,
+        rebuildOlderMaxTurns: 8,
+        rebuildOlderMaxTokens: 9000,
         highlightMode: "none",
         highlightKinds: [],
         highlightChangeGrade: 6,

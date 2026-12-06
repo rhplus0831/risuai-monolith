@@ -4138,6 +4138,10 @@ export const languageEnglish = {
                 `Also attaches up to ${count} user ${count === 1 ? "message" : "messages"} to existing reply events.`,
             cost: (calls: number, tokens: number) => memoryCostText(calls, tokens),
             costUnknown: "Estimated cost is unavailable.",
+            olderGroupingNote: (recentTurns: number, maxTurns: number, maxTokens: number) =>
+                recentTurns === 0
+                    ? `All turns group up to ${maxTurns} turns or ${maxTokens.toLocaleString()} tokens each.`
+                    : `Latest ${recentTurns} turns stay detailed; earlier turns group up to ${maxTurns} turns or ${maxTokens.toLocaleString()} tokens each.`,
             nothing: "No turns to record in this chat.",
             confirmFreshEmpty:
                 "Discard all memory records in this chat?\n\nThere are no turns to record, so no model call will run. Every page, event, thread (including your edits), and trash will be deleted. This cannot be undone.",
@@ -4217,6 +4221,17 @@ export const languageEnglish = {
                 patchFlushImportant: "Apply immediately for important updates",
                 patchFlushImportantHelp: (grade: number) =>
                     `Updates pages right away when an important event (grade ${grade}+) or a new page is recorded.`,
+                rebuildCompactOlder: "Group older turns during rebuilds",
+                rebuildCompactOlderHelp:
+                    "Speeds up Rebuild, Start over, and Fill gaps by recording older turns in larger groups. Applies when starting a new run.",
+                rebuildRecentTurns: "Recent turns to keep detailed",
+                rebuildRecentTurnsHelp:
+                    "Keeps the usual one- or two-turn groups for this many latest turns. Set 0 to group all turns.",
+                rebuildOlderMaxTurns: "Max older turns per group",
+                rebuildOlderMaxTurnsHelp: "Caps the number of older turns recorded together in one call.",
+                rebuildOlderMaxTokens: "Max estimated tokens per older group",
+                rebuildOlderMaxTokensHelp:
+                    "Limits older groups by estimated message tokens. A single longer turn is still recorded together.",
             },
             stageProfiles: {
                 title: "Model connections by step",

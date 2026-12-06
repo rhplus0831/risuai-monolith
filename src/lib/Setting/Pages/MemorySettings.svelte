@@ -291,6 +291,9 @@
         | "pageCandidates"
         | "heldAutoPromote"
         | "patchBatchEvents"
+        | "rebuildRecentTurns"
+        | "rebuildOlderMaxTurns"
+        | "rebuildOlderMaxTokens"
         | "relationshipStandingSoftChars";
 
     function updateAdvancedWriter(preset: HypaV3Settings, field: AdvancedWriterField, input: HTMLInputElement) {
@@ -1005,6 +1008,48 @@
                     {text.advancedWriter.patchFlushImportantHelp(STRUCTURED_MEMORY_LIMITS.importantEventGrade)}
                 </p>
             </div>
+            <div class="flex flex-col items-start gap-1">
+                <Check
+                    name={text.advancedWriter.rebuildCompactOlder}
+                    bind:check={
+                        () => structured.rebuildCompactOlder,
+                        (value) => setStructured(preset, (next) => (next.rebuildCompactOlder = value))
+                    }
+                />
+                <p class="text-xs text-textcolor2">{text.advancedWriter.rebuildCompactOlderHelp}</p>
+            </div>
+            {#if structured.rebuildCompactOlder}
+                {@render advancedWriterInput(
+                    preset,
+                    structured,
+                    "rebuildRecentTurns",
+                    text.advancedWriter.rebuildRecentTurns,
+                    STRUCTURED_MEMORY_LIMITS.rebuildRecentTurnsMin,
+                    STRUCTURED_MEMORY_LIMITS.rebuildRecentTurnsMax,
+                    1,
+                    text.advancedWriter.rebuildRecentTurnsHelp,
+                )}
+                {@render advancedWriterInput(
+                    preset,
+                    structured,
+                    "rebuildOlderMaxTurns",
+                    text.advancedWriter.rebuildOlderMaxTurns,
+                    STRUCTURED_MEMORY_LIMITS.rebuildOlderMaxTurnsMin,
+                    STRUCTURED_MEMORY_LIMITS.rebuildOlderMaxTurnsMax,
+                    1,
+                    text.advancedWriter.rebuildOlderMaxTurnsHelp,
+                )}
+                {@render advancedWriterInput(
+                    preset,
+                    structured,
+                    "rebuildOlderMaxTokens",
+                    text.advancedWriter.rebuildOlderMaxTokens,
+                    STRUCTURED_MEMORY_LIMITS.rebuildOlderMaxTokensMin,
+                    STRUCTURED_MEMORY_LIMITS.rebuildOlderMaxTokensMax,
+                    1,
+                    text.advancedWriter.rebuildOlderMaxTokensHelp,
+                )}
+            {/if}
             {@render advancedWriterInput(
                 preset,
                 structured,

@@ -19,6 +19,7 @@ import {
     type StructuredMemoryFlushResult,
     type MemoryReceipt,
     type MemoryRun,
+    type MemoryRunTrigger,
     type MemoryStageUsage,
     type MemoryThread,
     greetingCited,
@@ -55,12 +56,15 @@ import { adoptedEvents } from "./adopt.ts";
 import { admitAnalysis, type Admission, parseAnalysis } from "./analysis.ts";
 import {
     applyCompactions,
+    applyStandaloneCompactions,
     type Compaction,
     compactionChunks,
     type CompactionTarget,
     compactionTargets,
     readBatchCompaction,
     readCompaction,
+    REBUILD_INLINE_COMPACT_CHARS,
+    stagedCompactionTargets,
 } from "./compact.ts";
 import {
     type AliasSeed,
@@ -209,6 +213,9 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  */
 
 export { writerPaused };
+
+const isRebuildTrigger = (trigger: MemoryRunTrigger) =>
+    trigger === "rebuild" || trigger === "fresh" || trigger === "backfill";
 
 type WriterArg = Parameters<StructuredMemoryWriter>[0];
 type WriterContext = Pick<WriterArg, "host" | "scope"> & {
@@ -1075,14 +1082,16 @@ async function warmRecords(host: MemoryHost, event: MemoryEventWrite | undefined
 /** Compacts changed sections, leaving request accounting and failure handling with the caller. */
 async function compactChanges(
     arg: WriterContext,
-    written: Pick<ReturnType<typeof commitPages>, "pages" | "receipts">,
+    written: Pick<ReturnType<typeof commitPages>, "pages" | "receipts"> | ReturnType<typeof compactionTargets>,
     call: (prompt: FilledPrompt) => Promise<{ text: string } | { reason: string; error: string }>,
+    options?: { minChars?: number },
 ): Promise<{ compactions: Compaction[]; warnings: Warning[] }> {
     const { host } = arg;
     const language = writerLanguage(arg);
     const compactions: Compaction[] = [];
     const compactionWarnings: Warning[] = [];
-    const { targets, warnings: skipped } = compactionTargets(written.pages, written.receipts);
+    const { targets, warnings: skipped } =
+        "targets" in written ? written : compactionTargets(written.pages, written.receipts, options);
     compactionWarnings.push(...skipped);
     const compactSingle = async (target: CompactionTarget) => {
         const slots = compactSlots({ language, ownerInstructions: writerOwnerInstructions(arg), target });
@@ -1236,6 +1245,7 @@ export function createStructuredWriter(
         // Keep the planner's stored text intact; this run owns its expanded evidence.
         arg = { ...arg, window: { ...arg.window } };
         const { host, input, window } = arg;
+        const isRebuildRewrite = arg.trigger === "rebuild" || arg.trigger === "fresh";
         const { chaId, chatId } = input.chatRef;
         const frozenPages = new Set(arg.historical?.frozenPages);
         const analysisModel = resolveScopeMemoryModel(arg.scope);
@@ -1393,6 +1403,7 @@ export function createStructuredWriter(
             canDefer &&
             actionable.length + 1 < settings.patchBatchEvents &&
             !(
+                !isRebuildRewrite &&
                 settings.patchFlushImportant &&
                 ((first.admission.event.grade ?? -1) >= LIMITS.importantEventGrade || first.plan.created.length > 0)
             ) &&
@@ -1513,7 +1524,12 @@ export function createStructuredWriter(
                 return { outcome: "skipped", reason: "chatGone" };
             }
             const { written } = attempt(fresh, []);
-            const compacted = await compactChanges(arg, written, (prompt) => call(prompt, "compact").catch(hostFailed));
+            const compacted = await compactChanges(
+                arg,
+                written,
+                (prompt) => call(prompt, "compact").catch(hostFailed),
+                isRebuildRewrite ? { minChars: REBUILD_INLINE_COMPACT_CHARS } : undefined,
+            );
             compactions.push(...compacted.compactions);
             compactionWarnings.push(...compacted.warnings);
         }
@@ -1620,11 +1636,7 @@ export function createStructuredWriter(
         if (arg.dryRun) {
             return { outcome: "recorded" };
         }
-        const warmingError = await warmRecords(
-            host,
-            event!,
-            arg.trigger === "rebuild" || arg.trigger === "backfill" ? [] : sectionTexts,
-        );
+        const warmingError = await warmRecords(host, event!, isRebuildTrigger(arg.trigger) ? [] : sectionTexts);
         return warmingError === undefined ? { outcome: "recorded" } : { outcome: "recorded", warmingError };
     };
 }
@@ -1642,7 +1654,7 @@ type FlushNoop = { outcome: "flushed"; result: StructuredMemoryFlushResult };
 export async function flushPendingPatches(
     store: WriterStore,
     arg: FlushArg,
-    options: { now?: () => number } = {},
+    options: { now?: () => number; compactAllStaged?: boolean } = {},
 ): Promise<
     | { outcome: "flushed"; result: StructuredMemoryFlushResult }
     | { outcome: "failed"; error: string }
@@ -1800,7 +1812,29 @@ export async function flushPendingPatches(
             relationshipStandingHardChars,
             stamp,
         });
-        warnings.push(...applyCompactions({ changes, pages, compactions, stamp }));
+        const patched: Compaction[] = [];
+        const standalone: Compaction[] = [];
+        for (const compaction of compactions) {
+            const hasPatch = changes
+                .get(compaction.pageId)
+                ?.sections.some(
+                    (row) =>
+                        row.relationshipId === undefined &&
+                        row.entryId === undefined &&
+                        row.heading === compaction.heading,
+                );
+            (options.compactAllStaged && !hasPatch ? standalone : patched).push(compaction);
+        }
+        warnings.push(...applyCompactions({ changes, pages, compactions: patched, stamp }));
+        warnings.push(
+            ...applyStandaloneCompactions({
+                changes,
+                pages,
+                compactions: standalone,
+                // Untouched sections gain no evidence from this batch's events.
+                stamp: { ...stamp, eventId: "", sources: [], provenance: [], byPage: undefined },
+            }),
+        );
         const titles = new Map(
             [...pages.values(), ...[...changes.values()].map(({ page }) => page)]
                 .filter((page) => page.contextMode !== "never")
@@ -1815,15 +1849,28 @@ export async function flushPendingPatches(
     };
     let compactions: Compaction[] = [];
     let compactionWarnings: Warning[] = [];
-    if (patches.length > 0) {
+    if (patches.length > 0 || options.compactAllStaged) {
         const fresh = store.memory.readContents(chaId, chatId);
         if (!fresh) return { outcome: "skipped", reason: "chatGone" };
-        const compacted = await compactChanges(arg, attempt(fresh, []), (prompt) => call(prompt, "compact")).catch(
-            (error) => {
-                recordFailure("hostFailure", error, compactUsage);
-                throw error;
-            },
-        );
+        const attempted = attempt(fresh, []);
+        const selection = compactionTargets(attempted.pages, attempted.receipts);
+        if (options.compactAllStaged) {
+            const updated = new Map(attempted.pages.map((page) => [page.id, page]));
+            const staged = stagedCompactionTargets(
+                readPages(store, arg, fresh).map((page) => updated.get(page.id) ?? page),
+            );
+            const targetKey = ({ page, heading }: CompactionTarget) => JSON.stringify([page.id, heading]);
+            const seen = new Set(selection.targets.map(targetKey));
+            selection.targets.push(...staged.targets.filter((target) => !seen.has(targetKey(target))));
+            const warned = new Set(selection.warnings.map(({ pageId, heading }) => JSON.stringify([pageId, heading])));
+            selection.warnings.push(
+                ...staged.warnings.filter(({ pageId, heading }) => !warned.has(JSON.stringify([pageId, heading]))),
+            );
+        }
+        const compacted = await compactChanges(arg, selection, (prompt) => call(prompt, "compact")).catch((error) => {
+            recordFailure("hostFailure", error, compactUsage);
+            throw error;
+        });
         compactions = compacted.compactions;
         compactionWarnings = compacted.warnings;
     }
@@ -1872,4 +1919,131 @@ export async function flushPendingPatches(
     }
     if (signal.aborted) throw signal.reason;
     return { outcome: "flushed", result };
+}
+
+/** Finishes staged section compaction without a pending event batch; the caller owns the rebuild fence. */
+export async function compactStagedPages(
+    store: WriterStore,
+    arg: FlushArg,
+    options: { now?: () => number } = {},
+): Promise<
+    | { outcome: "compacted" }
+    | { outcome: "noop" }
+    | { outcome: "failed"; error: string }
+    | { outcome: "skipped"; reason: string }
+> {
+    const { host, input, signal } = arg;
+    const { chaId, chatId } = input.chatRef;
+    const now = options.now ?? Date.now;
+    const startedAt = now();
+    host.fence();
+    const contents = store.memory.readContents(chaId, chatId);
+    if (!contents) return { outcome: "skipped", reason: "chatGone" };
+    const selection = stagedCompactionTargets(readPages(store, arg, contents));
+    const { targets } = selection;
+    if (targets.length === 0) return { outcome: "noop" };
+    const compactUsage = stageUsage("compact");
+    const profileId = writerSettings(host).stageProfiles.compact;
+    const resolved = resolveScopeMemoryModel(arg.scope, profileId);
+    let requestError: string | undefined;
+    const compacted = await compactChanges(arg, selection, async (prompt) => {
+        if (requestError !== undefined) return { reason: "requestFailed", error: requestError };
+        const response = await requestMemoryStage(
+            {
+                ...arg,
+                host: {
+                    ...host,
+                    request: async (_messages, options) =>
+                        host.request(await writerRequestMessages(host, prompt, "compact", resolved), options),
+                },
+            },
+            prompt,
+            compactUsage,
+            resolved,
+            profileId,
+            now,
+        );
+        if (response.type === "success" && typeof response.result === "string" && response.result.trim()) {
+            return { text: response.result };
+        }
+        requestError = auxiliaryRunError(
+            host,
+            response.type === "fail"
+                ? response.result
+                : response.type === "success"
+                  ? "The model's answer is empty"
+                  : `Unexpected response type: ${response.type}`,
+        );
+        return { reason: "requestFailed", error: requestError };
+    });
+    if (requestError !== undefined) return { outcome: "failed", error: requestError };
+    let sectionTexts: string[] = [];
+    const answer = commitFresh(store, arg, contents.revision, (fresh) => {
+        const pages = new Map(readPages(store, arg, fresh).map((page) => [page.id, page]));
+        const changes: PageChanges = new Map();
+        const warnings = applyStandaloneCompactions({
+            changes,
+            pages,
+            compactions: compacted.compactions,
+            stamp: {
+                eventId: "",
+                sources: [],
+                provenance: [],
+                at: now(),
+                newId: randomUUID,
+                highlight: highlightRule(arg),
+            },
+        });
+        const target = targets.length === 1 ? targets[0] : undefined;
+        const applied =
+            target && changes.get(target.page.id)?.page.sections.find(({ heading }) => heading === target.heading);
+        const run = auxiliaryRun({
+            ...(target
+                ? {
+                      subject: {
+                          kind: "compact",
+                          pageId: target.page.id,
+                          title: target.page.title,
+                          heading: target.heading,
+                          fromChars: target.body.length,
+                          bodyChars: applied?.body.length,
+                      } as const,
+                  }
+                : { kind: "compact" as const }),
+            trigger: arg.trigger ?? "rebuild",
+            startedAt,
+            durationMs: now() - startedAt,
+            stages: [compactUsage],
+        });
+        const receipt: MemoryReceipt = {
+            state: "recorded",
+            runId: run.id,
+            pages: receiptPages(changes),
+            refused: [],
+            warnings: [...compacted.warnings, ...warnings],
+            unverified: [],
+            model: run.model,
+            inputTokens: run.inputTokens,
+            outputTokens: run.outputTokens,
+        };
+        const titles = new Map(
+            [...pages.values()]
+                .filter(({ contextMode }) => contextMode !== "never")
+                .map(({ id, title }) => [id, title]),
+        );
+        sectionTexts = changedSectionTexts(changes, titles);
+        return {
+            pages: [...changes.values()].map(({ page }) => page),
+            runs: [{ ...run, receipt, labels: collectRunLabels({ receipt }, fresh) }],
+        };
+    });
+    if (answer.outcome !== "committed") return answer;
+    try {
+        await warmRecords(host, undefined, sectionTexts);
+    } catch (error) {
+        if (signal.aborted) throw signal.reason ?? error;
+        if (!host.signal.aborted && !(error instanceof MemoryHostFailure)) throw error;
+    }
+    if (signal.aborted) throw signal.reason;
+    return { outcome: "compacted" };
 }

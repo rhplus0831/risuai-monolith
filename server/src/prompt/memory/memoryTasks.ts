@@ -92,6 +92,7 @@ import {
 import {
     chatAdoptionHold,
     chatSeeds,
+    compactStagedPages,
     commitWindow,
     createStructuredWriter,
     flushPendingPatches,
@@ -99,6 +100,7 @@ import {
     writerHostDeps,
     writerSettings,
 } from "./structured/writer.ts";
+import { stagedCompactionTargets } from "./structured/compact.ts";
 
 /**
  * The server's detached memory tasks, one service per server: work a finished job hands off for its
@@ -1549,6 +1551,7 @@ export function createMemoryTasks(deps: {
             endRunning(task, "skipped", { reason: "rebuildGone" });
             return;
         }
+        let flushedWithCompaction = false;
         if (pendingBatch(stagedStore, input.chatRef, staged).length > 0) {
             if (windows >= limits.maxWriterWindows || now() >= chainAt) {
                 continueRebuild();
@@ -1566,7 +1569,7 @@ export function createMemoryTasks(deps: {
                     signal: task.controller.signal,
                     commit: commitRebuildFlush(task, input),
                 },
-                { now },
+                { now, compactAllStaged: mode === "rebuild" || mode === "fresh" },
             );
             live(task);
             if (result.outcome === "skipped") {
@@ -1576,6 +1579,47 @@ export function createMemoryTasks(deps: {
             if (result.outcome === "failed") {
                 endRunning(task, "failed", { error: host.redact(result.error) });
                 return;
+            }
+            flushedWithCompaction = (mode === "rebuild" || mode === "fresh") && result.result.events.length > 0;
+            if (result.result.events.length > 0) windows++;
+        }
+        if ((mode === "rebuild" || mode === "fresh") && !flushedWithCompaction) {
+            const contents = stagedStore.memory.readContents(chaId, chatId);
+            if (!contents) {
+                endRunning(task, "skipped", { reason: "rebuildGone" });
+                return;
+            }
+            const pages = contents.pages.flatMap(
+                ({ id }) => stagedStore.memory.readRecord(chaId, chatId, "pages", id)?.data ?? [],
+            );
+            if (stagedCompactionTargets(pages).targets.length > 0) {
+                if (windows >= limits.maxWriterWindows || now() >= chainAt) {
+                    continueRebuild();
+                    return;
+                }
+                const result = await compactStagedPages(
+                    stagedStore,
+                    {
+                        scope,
+                        input,
+                        host,
+                        tokenizer,
+                        tokenPolicy: input.tokenPolicy,
+                        trigger: "rebuild",
+                        signal: task.controller.signal,
+                        commit: commitRebuildFlush(task, input),
+                    },
+                    { now },
+                );
+                live(task);
+                if (result.outcome === "skipped") {
+                    endRunning(task, "skipped", { reason: result.reason });
+                    return;
+                }
+                if (result.outcome === "failed") {
+                    endRunning(task, "failed", { error: host.redact(result.error) });
+                    return;
+                }
             }
         }
         swapRebuild(task, input, mode, scope);

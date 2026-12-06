@@ -20,6 +20,7 @@ import {
     memoryWorkCost,
     readRecordSet,
     rebuildChanges,
+    rebuildOlderGrouping,
     rebuildPlan,
     rebuildSeed,
     rebuildStore,
@@ -1483,4 +1484,202 @@ it("merges staged backfill facts and preserves locked/userCorrected fact ownersh
         }),
         expect.objectContaining({ id: "f-locked", fact: "Locked note", provenance: [], unsupported: true }),
     ]);
+});
+
+it("groups older turns by maxTurns and readable UTF-8 tokens while keeping recentTurns at cadence", async () => {
+    expect(rebuildOlderGrouping({})).toBeUndefined();
+    expect(rebuildOlderGrouping({ rebuildCompactOlder: false, rebuildRecentTurns: 10 })).toBeUndefined();
+    expect(
+        rebuildOlderGrouping({
+            rebuildCompactOlder: true,
+            rebuildRecentTurns: 15,
+            rebuildOlderMaxTurns: 4,
+            rebuildOlderMaxTokens: 2000,
+        }),
+    ).toEqual({ recentTurns: 15, maxTurns: 4, maxTokens: 2000 });
+
+    const turnMessages = (count: number, body = "ok"): Message[] =>
+        Array.from({ length: count }, (_, i) => [
+            { chatId: `u${i + 1}`, role: "user" as const, data: `ask ${i + 1}` },
+            { chatId: `a${i + 1}`, role: "char" as const, data: body },
+        ]).flat();
+
+    // 7 turns: recentTurns=2 leaves turns 1..5 in older zone, 6..7 in recent zone.
+    // Older zone splits 3 + 2 (never merging turn 5 with turn 6 across the boundary).
+    const seven = turnMessages(7);
+    expect(
+        rebuildPlan({
+            messages: seven,
+            events: [],
+            mode: "fresh",
+            turns: 1,
+            screening: NO_SCREENING,
+            olderGrouping: { recentTurns: 2, maxTurns: 3, maxTokens: 6000 },
+        }),
+    ).toEqual([
+        ["u1", "a1", "u2", "a2", "u3", "a3"],
+        ["u4", "a4", "u5", "a5"],
+        ["u6", "a6"],
+        ["u7", "a7"],
+    ]);
+
+    // Token limit cuts older groups early, while an oversized single turn stays intact.
+    // "uN" is 2 bytes, oversized reply is 300 bytes -> 101 tokens (> maxTokens 20).
+    const mixed: Message[] = [
+        { chatId: "u1", role: "user", data: "a".repeat(24) },
+        { chatId: "a1", role: "char", data: "b".repeat(24) }, // 48 bytes = 16 tokens
+        { chatId: "u2", role: "user", data: "c".repeat(24) },
+        { chatId: "a2", role: "char", data: "d".repeat(24) }, // +48 bytes => 32 tokens > 20 -> flush u1..a1 first
+        { chatId: "u3", role: "user", data: "e".repeat(90) },
+        { chatId: "a3", role: "char", data: "f".repeat(90) }, // 180 bytes = 60 tokens > 20 alone -> intact 1-turn window
+        { chatId: "u4", role: "user", data: "g".repeat(6) },
+        { chatId: "a4", role: "char", data: "h".repeat(6) }, // recentTurns=1 -> separate recent window
+    ];
+    expect(
+        rebuildPlan({
+            messages: mixed,
+            events: [],
+            mode: "rebuild",
+            turns: 1,
+            screening: NO_SCREENING,
+            olderGrouping: { recentTurns: 1, maxTurns: 5, maxTokens: 20 },
+        }),
+    ).toEqual([
+        ["u1", "a1"],
+        ["u2", "a2"],
+        ["u3", "a3"],
+        ["u4", "a4"],
+    ]);
+
+    // recentTurns=0 groups the entire chat; greeting bytes count toward the first older window.
+    const greeting = writerGreeting({ firstMessage: "g".repeat(45) }, { fmIndex: -1, message: [] })!; // 45 bytes = 15 tokens
+    expect(
+        rebuildPlan({
+            messages: mixed.slice(0, 4), // each turn 48 bytes (16 tokens); 15 + 16 = 31 > 20 -> greeting window stops at turn 1
+            events: [],
+            mode: "fresh",
+            turns: 1,
+            screening: NO_SCREENING,
+            greeting,
+            olderGrouping: { recentTurns: 0, maxTurns: 5, maxTokens: 20 },
+        }),
+    ).toEqual([{ ids: ["u1", "a1"], greeting: greeting.source }, ["u2", "a2"]]);
+
+    // Under omitUserMessages, a turn with only an uncovered user message stands alone in backfill and recent boundaries still align.
+    const backfillEvents = [
+        event("e1", ["a1"]),
+        event("e2", ["u2", "a2"]),
+        event("e3", ["u3", "a3"]),
+        event("e4", ["u4", "a4"]),
+    ];
+    expect(
+        rebuildPlan({
+            messages: turnMessages(4),
+            events: backfillEvents,
+            mode: "backfill",
+            turns: 1,
+            screening: NO_SCREENING,
+            omitUserMessages: true,
+            olderGrouping: { recentTurns: 1, maxTurns: 5, maxTokens: 6000 },
+        }),
+    ).toEqual([["u1"]]);
+
+    // Only readable assistant bytes count under omitUserMessages when grouping older turns.
+    expect(
+        rebuildPlan({
+            messages: [
+                { chatId: "u1", role: "user", data: "u".repeat(300) },
+                { chatId: "a1", role: "char", data: "a".repeat(12) }, // 4 tokens
+                { chatId: "u2", role: "user", data: "u".repeat(300) },
+                { chatId: "a2", role: "char", data: "b".repeat(12) }, // +4 = 8 tokens <= 10
+                { chatId: "u3", role: "user", data: "u".repeat(300) },
+                { chatId: "a3", role: "char", data: "c".repeat(12) }, // +4 = 12 tokens > 10
+            ],
+            events: [],
+            mode: "fresh",
+            turns: 1,
+            screening: NO_SCREENING,
+            omitUserMessages: true,
+            olderGrouping: { recentTurns: 0, maxTurns: 5, maxTokens: 10 },
+        }),
+    ).toEqual([
+        ["u1", "a1", "u2", "a2"],
+        ["u3", "a3"],
+    ]);
+
+    // rebuildCost reads preset settings, matches rebuildPlan calls, and sets groupedOlder only when older windows exist.
+    const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+    const store = createResourceStore({ file: ":memory:", kinds });
+    try {
+        store.put(CHARACTERS, "c", { chaId: "c", type: "character", name: "C" }, null);
+        const presetKind = kinds.get("hypaV3Presets")!;
+        const presetRecord = store.get(presetKind, "main")!;
+        const preset = createHypaV3Preset(
+            "Grouped",
+            {
+                structured: {
+                    rebuildCompactOlder: true,
+                    rebuildRecentTurns: 2,
+                    rebuildOlderMaxTurns: 3,
+                    rebuildOlderMaxTokens: 6000,
+                },
+            },
+            "grouped",
+        );
+        store.put(presetKind, "main", { items: [preset], selectedId: preset.id }, presetRecord.revision);
+        store.applyChanges({
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: null,
+                    ops: [
+                        {
+                            op: "create",
+                            chat: { id: "k", memoryPresetId: preset.id, message: seven },
+                        },
+                    ],
+                },
+            ],
+        });
+        expect(
+            await memoryWorkCost(store, { chaId: "c", chatId: "k" }, { mode: "fresh", turns: 1 }, CHARACTERS),
+        ).toEqual({
+            calls: 4,
+            messages: 14,
+            estimatedTokens: memoryCostTokens(
+                seven.reduce((sum, { data }) => sum + Buffer.byteLength(data, "utf8"), 0),
+                4,
+            ),
+            groupedOlder: true,
+        });
+        // When total turns <= rebuildRecentTurns, no older window exists so groupedOlder is omitted.
+        store.applyChanges({
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "short",
+                    baseRevision: null,
+                    ops: [
+                        {
+                            op: "create",
+                            chat: { id: "short", memoryPresetId: preset.id, message: turnMessages(2) },
+                        },
+                    ],
+                },
+            ],
+        });
+        expect(
+            await memoryWorkCost(store, { chaId: "c", chatId: "short" }, { mode: "fresh", turns: 1 }, CHARACTERS),
+        ).toEqual({
+            calls: 2,
+            messages: 4,
+            estimatedTokens: memoryCostTokens(
+                turnMessages(2).reduce((sum, { data }) => sum + Buffer.byteLength(data, "utf8"), 0),
+                2,
+            ),
+        });
+    } finally {
+        store.close();
+    }
 });

@@ -546,6 +546,7 @@ export function memorySettingsFingerprint(scope: JobScope): string {
  * `eventsPerGroup` sizes Timeline groups and chapters, `threadReminderTurns` is a display setting,
  * and `chapterAuto` and the chapter and review connections apply after recording.
  * `patchBatchEvents` and `patchFlushImportant` control when page updates run, without changing analysis input.
+ * Older-turn rebuild grouping settings affect only new plans, so they also stay outside the digest.
  * Edits to these settings keep queued runs current; leaving them unset preserves the digest too.
  * Stage profile ids stay out of settings; only named patch and compaction models add projections,
  * preserving unset digests.
@@ -562,6 +563,10 @@ function structuredMemoryFingerprint(scope: JobScope, preset: HypaV3Preset | und
         chapterAuto: _chapterAuto,
         patchBatchEvents: _patchBatchEvents,
         patchFlushImportant: _patchFlushImportant,
+        rebuildCompactOlder: _rebuildCompactOlder,
+        rebuildRecentTurns: _rebuildRecentTurns,
+        rebuildOlderMaxTurns: _rebuildOlderMaxTurns,
+        rebuildOlderMaxTokens: _rebuildOlderMaxTokens,
         stageProfiles,
         ...settings
     } = normalizeStructuredMemorySettings(preset?.settings?.structured);

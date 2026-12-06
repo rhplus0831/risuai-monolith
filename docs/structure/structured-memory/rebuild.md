@@ -66,9 +66,9 @@ A run is a persisted row, outliving tasks and processes. The Structured Memory w
    leave the cursor in place. `commitOfRebuild` checks the live adoption hold before `commitWindow`. The task service
    owns window ceilings, explicit advances for empty windows, chaining, and stops.
 4. Chaining reuses the task input, and `startChecks` stops it on a settings fingerprint mismatch. Resume uses current
-   settings with the stored plan. Staged windows use the normal
-   [batching rules](page-updates.md#deferring-page-updates). At the cursor's end, the task flushes eligible staged
-   events before the swap.
+   settings with the stored plan. Staged windows use the [batching rules](page-updates.md#deferring-page-updates), with
+   rebuild and fresh ignoring the important-event override. At the cursor's end, the task flushes eligible staged events
+   and finishes section compaction before the swap.
 
 `DELETE /api/memory/tasks/...` pauses the task and keeps the run. The panel's `abandonStructuredMemoryRebuild` calls
 bodyless `POST .../rebuild/abandon`; the route cancels the task and removes the run and staging in one synchronous step.
@@ -86,6 +86,12 @@ details, so its localized message names all three modes.
 chat and the owner before handing each entry to `rebuildWindow`. The writer's `commitWindow` checks the sources again,
 including the greeting. `rebuildPlan` and `rebuildWindow` own mode exclusions, grouping, and the window ceiling. The
 cost preview shares planning through `rebuildEntryPlan`.
+
+`rebuildOlderGrouping` enables larger older windows only when `rebuildCompactOlder` is explicitly true. Normalized
+settings enable it by default, keeping the latest 30 confirmed turns at the requested one- or two-turn cadence and
+grouping earlier turns up to 5 turns or 6,000 estimated tokens. The boundary precedes citation exclusions. Readable
+UTF-8 bytes divided by three, rounded up, supply the token cap; the first window includes any attached greeting.
+Unreadable turns stand alone, and a single oversized turn remains intact. Without grouping, planning is unchanged.
 
 A chat with `firstMessageDisabled` has no greeting: `memoryChatGreeting` returns null, so the plan, `rebuildWindow`'s
 check, `rebuildCost` and the swap's `hasCurrentGreeting` all read none ([records](records.md#invariants)). Message
@@ -144,6 +150,12 @@ swap if any staged event qualifies. When the window or time share is spent, it q
 `commitRebuildFlush` checks the rebuild fence, live chat, adoption hold, and staged revision. It saves the `flush` run
 with trigger `rebuild` alongside staged pages and events. The swap moves that row to the live Log. A failed flush stops
 the task with pending events available for resume and writes no flush row.
+
+For rebuild and fresh, an active flush also compacts other eligible over-budget staged sections. When no pending batch
+existed or the flush wrote nothing, a subsequent staged scan calls `compactStagedPages` if targets remain. It shares the
+flush's commit fence and task limits, logs an auxiliary `compact` run, and warms the final changed sections. With no
+eligible target it makes no call or write. Single-target runs name the section; multiple targets use receipt pages and
+warnings.
 
 `swapRebuild` rechecks the live hold, reads live records and their revision, builds `rebuildChanges`, then calls
 `store.memory.rebuild.swap`. `server/src/data/resourceStore.ts` wraps `server/src/data/memoryStore.ts`'s swap in one
@@ -206,6 +218,10 @@ and is also called in [the clear route](records.md#the-clear-route)'s write step
 `rebuildCost` includes the greeting's bytes in any window that cites it. Record now's `windowsCost` includes greeting
 bytes only for a greeting-only window. Both count such a window as one call and zero messages, so the confirmation
 includes a greeting repair's call.
+
+`groupedOlder` is present only when an older-zone window has readable messages or a greeting. The confirmation then
+shows the preset's grouping limits. These planning settings stay outside the settings fingerprint and affect new plans,
+leaving a persisted plan unchanged.
 
 A backfill preview with `omitUserMessages` on also returns possible `folds` from stored event status. The swap
 reconciles those targets against the chat. `pressMemoryRebuild` and `pressMemoryRecord` own confirmation thresholds and

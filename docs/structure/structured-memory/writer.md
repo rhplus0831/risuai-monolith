@@ -301,6 +301,9 @@ admits title and synopsis.
   invalid ids to `""`.
 - The advanced writer settings expose `patchBatchEvents` (integer 1–10, default 3) and `patchFlushImportant` (boolean,
   default true). See [deferring page updates](page-updates.md#deferring-page-updates) for their effects.
+- Older-turn rebuild grouping defaults on. Its recent-turn count defaults to 30 (0–200), group turn limit to 5 (2–20),
+  and estimated token limit to 6,000 (500–64,000); numeric values are floored and clamped. See
+  [the rebuild plan](rebuild.md#the-plan). All rebuild modes skip intermediate section vector warming.
 - See `normalizeStructuredMemorySettings` for defaults, `confirmedWindows` for the `cadenceTokens` and `cadenceRatio`
   thresholds, and `MemorySettings.svelte` for the mode-specific inputs. See [read settings](read.md#state) for lane
   targets and shares stored beside the writer settings.

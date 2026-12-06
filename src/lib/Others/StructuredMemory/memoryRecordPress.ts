@@ -289,7 +289,7 @@ async function pressMemoryClear(chatRef: ChatRef) {
  * calls or folds only shows the nothing-to-record toast, except for Start over, which then clears the
  * records the chat still holds (`pressMemoryClear`); folds alone ask without a model cost, and folds
  * alongside calls add their upper bound to the backfill cost. An unreadable preview asks with an unknown cost.
- * Windows hold one turn under the `everyTurn` cadence and two under any other.
+ * Recent windows hold one turn under the `everyTurn` cadence and two under any other; older turns may group.
  */
 export async function pressMemoryRebuild(
     owner: AnyClientCharacter,
@@ -297,7 +297,8 @@ export async function pressMemoryRebuild(
     mode: StructuredMemoryRebuildMode,
 ) {
     const text = language.structuredMemory.rebuild;
-    const turns = writerSettings(chatRef).cadence === "everyTurn" ? 1 : 2;
+    const s = writerSettings(chatRef);
+    const turns = s.cadence === "everyTurn" ? 1 : 2;
     const cost = await readStructuredMemoryCost(chatRef, { mode, turns });
     const folds = cost.outcome === "ok" ? (cost.value.folds ?? 0) : 0;
     if (cost.outcome === "ok" && cost.value.calls === 0 && folds === 0) {
@@ -309,6 +310,9 @@ export async function pressMemoryRebuild(
         return;
     }
     let costText = cost.outcome === "ok" ? text.cost(cost.value.calls, cost.value.estimatedTokens) : text.costUnknown;
+    if (cost.outcome === "ok" && cost.value.groupedOlder) {
+        costText += ` ${text.olderGroupingNote(s.rebuildRecentTurns, s.rebuildOlderMaxTurns, s.rebuildOlderMaxTokens)}`;
+    }
     if (mode === "backfill" && folds > 0) {
         costText += ` ${text.folds(folds)}`;
     }

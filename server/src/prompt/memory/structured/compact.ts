@@ -22,8 +22,9 @@ import {
  * event.
  *
  * - A section gets a call when a commit really changed it and left it past its type and slot's budget. One
- *   past its budget that the commit did not change gets none, so a section that cannot shrink is not
- *   asked again every window. Scene fields are rewritten directly, so nothing compacts the scene page.
+ *   past its budget that the commit did not change gets none during ordinary recording. Rebuilds defer
+ *   smaller sections to a final scan of staged pages. Scene fields are rewritten directly, so nothing
+ *   compacts the scene page.
  * - A compaction never overrides a person. A locked section gets no call, and neither does a
  *   `userCorrected` or `disputed` one, which is listed `compactionSkipped`: a person's words are not the
  *   model's to shrink, and a rewrite could silently settle a dispute that waits for review.
@@ -32,10 +33,10 @@ import {
  *   with no text is `compactionFailed`. A named batch item with unusable text, or any body not strictly
  *   shorter, is `compactionNotSmaller`; a missing item is `compactionFailed`. An unreadable batch has no
  *   per-target outcomes, so the writer retries singly. A shorter body need not reach the budget.
- * - The commit may run again on fresh records, so a compaction applies only on an attempt that itself
+ * - The commit may run again on fresh records, so a patched compaction applies only on an attempt that
  *   really changed the section, left it with exactly the body the call saw, and left it free of the
- *   marks above. Any other is dropped `compactionStale`. That attempt's patch already gave the section
- *   this event and window, under the same stamp, so `changeSection` adds no evidence it did not gain.
+ *   marks above. Standalone staged compactions require the same body and marks but no patch. Any stale
+ *   answer is dropped. Their caller supplies a stamp without new evidence.
  */
 
 /** A section that gets a compaction call, with the body the call sees. */
@@ -47,6 +48,8 @@ export type CompactionTarget = {
 
 /** A section's shorter body; `from` is the body the call saw. */
 export type Compaction = { pageId: string; heading: string; from: string; body: string };
+
+export const REBUILD_INLINE_COMPACT_CHARS = Math.floor(LIMITS.sectionBodyChars * 0.85);
 
 /** The compaction an answer gives, or the warning that lists why it gives none. */
 export type ReadCompaction = { ok: true; compaction: Compaction } | { ok: false; warning: Warning };
@@ -69,6 +72,7 @@ const mayCompact = ({ locked, userCorrected, disputed }: MemorySection) => !lock
 export function compactionTargets(
     pages: readonly MemoryPage[],
     receipts: MemoryReceipt["pages"],
+    options?: { minChars?: number },
 ): { targets: CompactionTarget[]; warnings: Warning[] } {
     const targets: CompactionTarget[] = [];
     const warnings: Warning[] = [];
@@ -84,11 +88,39 @@ export function compactionTargets(
                 .map((row) => row.heading),
         )) {
             const section = page.sections.find((entry) => entry.heading === heading);
-            if (!section || section.locked || !memorySectionOverBudget(type, heading, section.body)) {
+            if (
+                !section ||
+                section.locked ||
+                !memorySectionOverBudget(type, heading, section.body) ||
+                (options?.minChars !== undefined && section.body.length <= options.minChars)
+            ) {
                 continue;
             }
             if (mayCompact(section)) {
                 targets.push({ page: { id, type, title }, heading, body: section.body });
+            } else {
+                warnings.push(sectionWarning("compactionSkipped", page, heading));
+            }
+        }
+    }
+    return { targets, warnings };
+}
+
+/** All eligible over-budget staged sections, including those left untouched by the last patch. */
+export function stagedCompactionTargets(pages: readonly MemoryPage[]): {
+    targets: CompactionTarget[];
+    warnings: Warning[];
+} {
+    const targets: CompactionTarget[] = [];
+    const warnings: Warning[] = [];
+    for (const page of pages) {
+        if (page.type === "scene") continue;
+        const { id, type, title } = page;
+        for (const section of page.sections) {
+            const { heading, body } = section;
+            if (section.locked || !memorySectionOverBudget(type, heading, body)) continue;
+            if (mayCompact(section)) {
+                targets.push({ page: { id, type, title }, heading, body });
             } else {
                 warnings.push(sectionWarning("compactionSkipped", page, heading));
             }
@@ -187,6 +219,41 @@ export function applyCompactions(arg: {
         changeSection(changes, change.page, { heading, body, kind: "compact" }, stamp);
         const detail = `${change.page.title}: ${heading} (${from.length} → ${body.length})`;
         warnings.push({ ...sectionWarning("compacted", change.page, heading), detail });
+    }
+    return warnings;
+}
+
+/** Applies answers for untouched staged sections, preserving their existing evidence. */
+export function applyStandaloneCompactions(arg: {
+    changes: PageChanges;
+    pages: ReadonlyMap<string, MemoryPage>;
+    compactions: readonly Compaction[];
+    stamp: PageStamp;
+}): Warning[] {
+    const { changes, pages, stamp } = arg;
+    const warnings: Warning[] = [];
+    for (const { pageId, heading, from, body } of arg.compactions) {
+        // Patched sections belong to applyCompactions, including identical upserts and deletes.
+        if (
+            changes
+                .get(pageId)
+                ?.sections.some(
+                    (row) => row.relationshipId === undefined && row.entryId === undefined && row.heading === heading,
+                )
+        ) {
+            continue;
+        }
+        const page = changes.get(pageId)?.page ?? pages.get(pageId);
+        const section = page?.sections.find((entry) => entry.heading === heading);
+        if (!page || page.type === "scene" || !section || section.body !== from || !mayCompact(section)) {
+            warnings.push(sectionWarning("compactionStale", page ?? { id: pageId, title: pageId }, heading));
+            continue;
+        }
+        changeSection(changes, page, { heading, body, kind: "compact" }, stamp);
+        warnings.push({
+            ...sectionWarning("compacted", page, heading),
+            detail: `${page.title}: ${heading} (${from.length} → ${body.length})`,
+        });
     }
     return warnings;
 }

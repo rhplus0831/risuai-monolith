@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { coveredMessages, memoryChapterMark } from "../../../shared/structuredMemory.ts";
+import { MEMORY_SECTION_BUDGETS, coveredMessages, memoryChapterMark } from "../../../shared/structuredMemory.ts";
+import { REBUILD_INLINE_COMPACT_CHARS } from "../prompt/memory/structured/compact.ts";
 import { commitWindow, createStructuredWriter, flushPendingPatches } from "../prompt/memory/structured/writer.ts";
 import { createMemoryTaskHost } from "../prompt/memory/memoryTaskHost.ts";
 import { writerGreeting } from "../prompt/memory/structured/window.ts";
@@ -42,7 +43,7 @@ describe("structured memory tasks", () => {
     beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
     afterEach(() => vi.useRealTimers());
 
-    it.each(["rebuild", "backfill"] as const)(
+    it.each(["rebuild", "fresh", "backfill"] as const)(
         "defers changed section embeddings in %s writer windows while still warming recorded events",
         async (trigger) => {
             // Use the service's real host and commit path, with the historical window trigger supplied to the writer.
@@ -1173,5 +1174,220 @@ describe("structured memory tasks", () => {
         await t.service.drain();
         expect(contents(t)).toEqual(held);
         expect(t.chat("k1")?.message[2].generationInfo?.memory).toBeUndefined();
+    });
+
+    it.each(["rebuild", "fresh"] as const)(
+        "ignores patchFlushImportant during %s while still honoring patchBatchEvents",
+        async (mode) => {
+            const t = structuredHarness({
+                hypaSettings: { structured: { patchBatchEvents: 2, patchFlushImportant: true } },
+            });
+            const terminal = t.nextTerminal("k1");
+            expect(
+                t.service.rebuild(
+                    beginStagedRun(t, mode, [
+                        ["m1", "m2"],
+                        ["m3", "m4"],
+                    ]),
+                ).outcome,
+            ).toBe("queued");
+
+            // Window 1 creates a new page and has high grade (>= 6); normal live recording would flush immediately,
+            // but rebuild/fresh defers it until patchBatchEvents (2) is reached on Window 2.
+            (await nextPatch(t, 0, terminal)).answer(
+                JSON.stringify({
+                    ...analysis({ axes: { persistence: 2, change: 2, reach: 2 } }),
+                    pageCandidates: [
+                        { create: { type: "location", title: "Harbor" }, reason: "Arrived", confidence: 1 },
+                    ],
+                }),
+            );
+            const window2Analysis = await nextPatch(t, 1, terminal);
+            const harborId = t.store.memory.rebuild.staged
+                .readContents("c", "k1")!
+                .pages.find(({ title }) => title === "Harbor")!.id;
+            window2Analysis.answer(
+                JSON.stringify({
+                    ...analysis(),
+                    pageCandidates: [{ targetId: harborId, reason: "Gate opens", confidence: 1 }],
+                }),
+            );
+            const batchPatch = await nextPatch(t, 2, terminal);
+            batchPatch.answer(
+                JSON.stringify({
+                    patches: [{ pageId: harborId, heading: "overview", op: "upsert", body: "Harbor gate open" }],
+                }),
+            );
+            await finishRecording(t, terminal, 2);
+            expect(t.provider.requests).toHaveLength(3);
+            expect(pageRecords(t).find(({ id }) => id === harborId)?.sections[0].body).toBe("Harbor gate open");
+        },
+    );
+
+    it("defers routine compaction during rebuild and compacts untouched staged sections once before swap", async () => {
+        const t = structuredHarness({
+            hypaSettings: { structured: { patchBatchEvents: 1, patchFlushImportant: false } },
+        });
+        const harbor = { ...memoryRecords(["harbor"], "Harbor").pages[0], reshaped: true as const };
+        harbor.sections[0] = {
+            ...harbor.sections[0],
+            heading: "overview",
+            body: "x".repeat(MEMORY_SECTION_BUDGETS.location + 50),
+        };
+        writeMemory(t.store, "c", "k1", { pages: [harbor] });
+
+        const terminal = t.nextTerminal("k1");
+        expect(t.service.rebuild(beginStagedRun(t, "rebuild", [["m1", "m2"]])).outcome).toBe("queued");
+
+        // Analysis + patch on window 1: patch keeps section between budget (1200) and REBUILD_INLINE_COMPACT_CHARS (3400),
+        // so inline compaction is skipped during the window and handled once by compactStagedPages before swap.
+        const overBudgetBody = "y".repeat(MEMORY_SECTION_BUDGETS.location + 200);
+        expect(overBudgetBody.length).toBeLessThanOrEqual(REBUILD_INLINE_COMPACT_CHARS);
+        (await nextPatch(t, 0, terminal)).answer(
+            JSON.stringify({
+                ...analysis(),
+                pageCandidates: [{ targetId: "harbor", reason: "Expanded harbor", confidence: 1 }],
+            }),
+        );
+        (await nextPatch(t, 1, terminal)).answer(
+            JSON.stringify({
+                patches: [{ pageId: "harbor", heading: "overview", op: "upsert", body: overBudgetBody }],
+            }),
+        );
+        const preSwapCompact = await nextPatch(t, 2, terminal);
+        expect(preSwapCompact.rawBody).toContain(overBudgetBody);
+        preSwapCompact.answer(JSON.stringify({ body: "Compact harbor overview" }));
+        await finishRecording(t, terminal, 1);
+
+        expect(t.provider.requests).toHaveLength(3);
+        const saved = pageRecords(t).find(({ id }) => id === "harbor")!;
+        expect(saved.sections[0].body).toBe("Compact harbor overview");
+        expect(contents(t).runs.map(({ kind }) => kind ?? "record")).toEqual(["record", "compact"]);
+        expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual([
+            "Cara promises to return.",
+            "Harbor: overview\nCompact harbor overview",
+        ]);
+    });
+
+    it("compacts all staged pages in the final flush and skips compactStagedPages even if a section stays over budget", async () => {
+        const t = structuredHarness({
+            hypaSettings: { structured: { patchBatchEvents: 3, patchFlushImportant: false } },
+        });
+        const harbor = { ...memoryRecords(["harbor"], "Harbor").pages[0], reshaped: true as const };
+        harbor.sections[0] = {
+            ...harbor.sections[0],
+            heading: "overview",
+            body: "a".repeat(MEMORY_SECTION_BUDGETS.location + 100),
+        };
+        const dock = { ...memoryRecords(["dock"], "Dock").pages[0], reshaped: true as const };
+        dock.sections[0] = {
+            ...dock.sections[0],
+            heading: "overview",
+            body: "b".repeat(MEMORY_SECTION_BUDGETS.location + 100),
+        };
+        writeMemory(t.store, "c", "k1", { pages: [harbor, dock] });
+
+        const terminal = t.nextTerminal("k1");
+        expect(
+            t.service.rebuild(
+                beginStagedRun(t, "rebuild", [
+                    ["m1", "m2"],
+                    ["m3", "m4"],
+                ]),
+            ).outcome,
+        ).toBe("queued");
+
+        // Window 1 and Window 2 both defer patches; final flush patches harbor and batch-compacts harbor + untouched dock.
+        (await nextPatch(t, 0, terminal)).answer(
+            JSON.stringify({
+                ...analysis(),
+                pageCandidates: [{ targetId: "harbor", reason: "Harbor note", confidence: 1 }],
+            }),
+        );
+        (await nextPatch(t, 1, terminal)).answer(
+            JSON.stringify({
+                ...analysis(),
+                pageCandidates: [{ targetId: "harbor", reason: "Harbor follow-up", confidence: 1 }],
+            }),
+        );
+        // Final pre-swap flush patch touches only harbor, while dock is also over budget on staged pages.
+        (await nextPatch(t, 2, terminal)).answer(
+            JSON.stringify({
+                patches: [
+                    {
+                        pageId: "harbor",
+                        heading: "overview",
+                        op: "upsert",
+                        body: "c".repeat(MEMORY_SECTION_BUDGETS.location + 150),
+                    },
+                ],
+            }),
+        );
+        // Batch compaction returns a shorter body for harbor, and a non-smaller body for dock (so dock remains over budget).
+        // rebuildWork must NOT re-call compactStagedPages afterward.
+        (await nextPatch(t, 3, terminal)).answer(
+            JSON.stringify({
+                compactions: [
+                    { pageId: "harbor", heading: "overview", body: "Compact harbor" },
+                    { pageId: "dock", heading: "overview", body: "d".repeat(MEMORY_SECTION_BUDGETS.location + 150) },
+                ],
+            }),
+        );
+        await finishRecording(t, terminal, 2);
+        expect(t.provider.requests).toHaveLength(4);
+        const pagesById = new Map(pageRecords(t).map((p) => [p.id, p]));
+        expect(pagesById.get("harbor")?.sections[0].body).toBe("Compact harbor");
+        expect(pagesById.get("dock")?.sections[0].body).toBe("b".repeat(MEMORY_SECTION_BUDGETS.location + 100));
+        expect(contents(t).runs.map(({ kind }) => kind ?? "record")).toEqual(["record", "record", "flush"]);
+    });
+
+    it("compacts runaway sections inline above REBUILD_INLINE_COMPACT_CHARS and chains pre-swap compactStagedPages on window cap", async () => {
+        const t = structuredHarness({
+            hypaSettings: { structured: { patchBatchEvents: 1, patchFlushImportant: false } },
+            limits: { maxWriterWindows: 1 },
+        });
+        const harbor = { ...memoryRecords(["harbor"], "Harbor").pages[0], reshaped: true as const };
+        harbor.sections[0].heading = "overview";
+        const dock = { ...memoryRecords(["dock"], "Dock").pages[0], reshaped: true as const };
+        dock.sections[0] = {
+            ...dock.sections[0],
+            heading: "overview",
+            body: "d".repeat(MEMORY_SECTION_BUDGETS.location + 100),
+        };
+        writeMemory(t.store, "c", "k1", { pages: [harbor, dock] });
+
+        const chained = t.nextTerminal("k1");
+        expect(t.service.rebuild(beginStagedRun(t, "rebuild", [["m1", "m2"]])).outcome).toBe("queued");
+
+        // Window 1 updates harbor past REBUILD_INLINE_COMPACT_CHARS -> inline compaction runs immediately.
+        // maxWriterWindows=1 is spent by window 1, so pre-swap compactStagedPages for dock chains to the next task.
+        (await nextPatch(t, 0, chained)).answer(
+            JSON.stringify({
+                ...analysis(),
+                pageCandidates: [{ targetId: "harbor", reason: "Runaway harbor", confidence: 1 }],
+            }),
+        );
+        (await nextPatch(t, 1, chained)).answer(
+            JSON.stringify({
+                patches: [
+                    {
+                        pageId: "harbor",
+                        heading: "overview",
+                        op: "upsert",
+                        body: "r".repeat(REBUILD_INLINE_COMPACT_CHARS + 50),
+                    },
+                ],
+            }),
+        );
+        (await nextPatch(t, 2, chained)).answer(JSON.stringify({ body: "Trimmed harbor" }));
+        expect((await chained).status).toMatchObject({ state: "done", reason: "rebuildContinues" });
+
+        const final = t.nextTerminal("k1");
+        (await nextPatch(t, 3, final)).answer(JSON.stringify({ body: "Trimmed dock" }));
+        expect((await final).status).toMatchObject({ state: "done", reason: "rebuilt", done: 1, total: 1 });
+        await t.service.drain();
+        const pagesById = new Map(pageRecords(t).map((p) => [p.id, p]));
+        expect(pagesById.get("harbor")?.sections[0].body).toBe("Trimmed harbor");
+        expect(pagesById.get("dock")?.sections[0].body).toBe("Trimmed dock");
     });
 });
