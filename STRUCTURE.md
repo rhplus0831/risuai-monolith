@@ -25,12 +25,9 @@ server.
    guide section per area you make a statement about. The one-guide rule applies to edits.
 2. Check a behavior where it is consumed. Passing a manifest, hook list, flag, or option only shows what was supplied.
    Read the consumer on the path in question before stating what the value changes.
-3. Separate what you read from what you inferred. Put `file:line` only next to the sentence it directly proves. Under a
-   **Not verified** heading, list every other assumption the answer relies on and the check that would settle it.
-4. When listing paths across areas, verify each entry your recommendation relies on at its consumer, or list it under
-   **Not verified**.
-5. Verify any **Not verified** item before relying on it for a recommendation, or state explicitly that the
-   recommendation is conditional on that item.
+3. Separate what you read from what you inferred. Put `file:line` only next to the sentence it directly proves.
+4. Verify each path or behavior a recommendation relies on at its consumer. If an assumption could not be checked, state
+   briefly in context that the recommendation is conditional on it.
 
 ## Repository-Wide Invariants
 
