@@ -930,6 +930,104 @@ it("joins find rounds at one revision, charging stored bytes even for nonmatchin
     expect(await answer(await s.request(continuation), 409)).toEqual({ error: expect.any(String), revision: changed });
 });
 
+it("searches structured page relationships by standing, live target title, and fallback name while keeping relationshipId", async () => {
+    const tabPath = "../../../src/ts/process/structuredMemory.svelte.ts";
+    const epochPath = "../../../src/ts/storage/resourceClient.ts";
+    const { findStructuredMemory } = (await import(/* @vite-ignore */ tabPath)) as {
+        findStructuredMemory: (
+            ref: { chaId: string; chatId: string },
+            query: { q: string },
+        ) => Promise<{ outcome: string; value: { hits: StructuredMemoryFindHit[]; more: boolean } }>;
+    };
+    const { setResourceEpoch } = (await import(/* @vite-ignore */ epochPath)) as {
+        setResourceEpoch: (epoch: string) => void;
+    };
+    const s = await server();
+    const ada: MemoryPage = {
+        ...page("ada", "Watchman"),
+        type: "character",
+        title: "Ada",
+        sections: [{ ...page("ada", "Watchman").sections[0], heading: "identity" }],
+        relationships: [
+            {
+                id: "rel-page",
+                target: { kind: "page", pageId: "ben", fallbackName: "Old Ben" },
+                standing: "Shares the silver cipher key.",
+                locked: false,
+                updatedAt: 10,
+                provenance: [],
+                sources: [],
+            },
+            {
+                id: "rel-npc",
+                target: { kind: "name", name: "Dockmaster" },
+                standing: "Owes three gold coins.",
+                locked: false,
+                updatedAt: 11,
+                provenance: [],
+                sources: [],
+            },
+        ],
+    };
+    const ben: MemoryPage = {
+        ...page("ben", "Harbor captain"),
+        type: "character",
+        title: "Captain Ben",
+        sections: [{ ...page("ben", "Harbor captain").sections[0], heading: "identity" }],
+    };
+    const revision = s.write({ pages: [ada, ben] });
+
+    const byStanding = await answer(await s.request(`${base}/find?q=cipher`));
+    expect(byStanding).toEqual({
+        revision,
+        hits: [
+            {
+                kind: "page",
+                id: "ada",
+                title: "Ada",
+                heading: "relationships",
+                excerpt: "Captain Ben: Shares the silver cipher key.",
+                relationshipId: "rel-page",
+            },
+        ],
+        next: null,
+    });
+
+    const byLiveTitle = await answer(await s.request(`${base}/find?${new URLSearchParams({ q: "Captain Ben" })}`));
+    expect(byLiveTitle.hits).toContainEqual({
+        kind: "page",
+        id: "ada",
+        title: "Ada",
+        heading: "relationships",
+        excerpt: "Captain Ben: Shares the silver cipher key.",
+        relationshipId: "rel-page",
+    });
+
+    pageLookupFetch.mockImplementation((url) => s.request(url));
+    setResourceEpoch(s.epoch);
+    try {
+        const clientResult = await findStructuredMemory({ chaId: characterId, chatId }, { q: "Dockmaster" });
+        if (clientResult.outcome !== "ok") throw new Error(JSON.stringify(clientResult));
+        expect(clientResult.value).toEqual({
+            revision,
+            hits: [
+                {
+                    kind: "page",
+                    id: "ada",
+                    title: "Ada",
+                    heading: "relationships",
+                    excerpt: "Dockmaster: Owes three gold coins.",
+                    relationshipId: "rel-npc",
+                },
+            ],
+            more: false,
+        });
+    } finally {
+        setResourceEpoch("");
+        pageLookupFetch.mockReset();
+    }
+});
+
 it("returns an empty story round for a cursor past the end", async () => {
     const s = await server();
     const revision = s.write({ events: [event("only")] });

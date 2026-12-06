@@ -14,6 +14,7 @@ import {
     type MemoryPageHistoryEntry,
     type MemoryPageType,
     type MemoryReceipt,
+    type MemoryRelationship,
     type MemorySceneDraft,
     type MemorySection,
     type MemorySource,
@@ -587,6 +588,21 @@ export function sectionVectorText(
     { heading, body }: Pick<MemorySection, "heading" | "body">,
 ): string {
     return `${title}: ${heading}\n${body}`.trim();
+}
+
+export function relationshipTargetLabel(
+    target: MemoryRelationship["target"],
+    titles: ReadonlyMap<string, string>,
+): string {
+    return target.kind === "page" ? (titles.get(target.pageId) ?? target.fallbackName ?? target.pageId) : target.name;
+}
+
+export function relationshipVectorText(
+    { title }: Pick<MemoryPage, "title">,
+    relationship: Pick<MemoryRelationship, "target" | "standing">,
+    titles: ReadonlyMap<string, string>,
+): string {
+    return `${title}: relationships - ${relationshipTargetLabel(relationship.target, titles)}: ${relationship.standing}`.trim();
 }
 
 /** The hash receipts and compaction previews keep of a section's body. */

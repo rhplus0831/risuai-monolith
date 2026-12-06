@@ -8,6 +8,7 @@ import {
     flowEventLine,
     flowLine,
     itemTag,
+    pageLine,
     preflightMemoryCard,
     threadLine,
 } from "./card.ts";
@@ -895,5 +896,24 @@ describe("structured memory card", () => {
             tokens: 0,
             items: [],
         });
+    });
+
+    it("renders structured relationships with per-entry disputed markers flattened on a single page line", () => {
+        const rendered = pageLine(
+            { id: "ada", title: "Ada" },
+            {
+                present: [],
+                sections: [{ heading: "currentState", body: "At the gate", disputed: false }],
+                relationships: [
+                    { label: "Ben", standing: "Trusted ally" },
+                    { label: "Gatekeeper", standing: "Suspects\nhim", disputed: true },
+                ],
+                knowledge: [{ fact: "The key is silver", stance: "knows" }],
+                unaware: [],
+            },
+        );
+        expect(rendered).toBe(
+            '[m:ada] Ada | currentState: At the gate | relationships: - Ben: Trusted ally - Gatekeeper (disputed): Suspects him | knows: "The key is silver"',
+        );
     });
 });

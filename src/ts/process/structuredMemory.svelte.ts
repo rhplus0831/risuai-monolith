@@ -930,7 +930,14 @@ function parseFindRound(body: AnswerBody, cursor: number): StructuredMemoryFindR
             }
             const common = { id: hit.id, title: storedText(hit.title) ?? "", excerpt: storedText(hit.excerpt) ?? "" };
             if (hit.kind === "page") {
-                return [{ kind: "page", ...common, heading: storedText(hit.heading) ?? null }];
+                return [
+                    {
+                        kind: "page",
+                        ...common,
+                        heading: storedText(hit.heading) ?? null,
+                        ...(typeof hit.relationshipId === "string" ? { relationshipId: hit.relationshipId } : {}),
+                    },
+                ];
             }
             if (hit.kind === "event") {
                 return [

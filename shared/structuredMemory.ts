@@ -1657,7 +1657,7 @@ export type StructuredMemoryPageMention = {
  * is plain.
  */
 export type StructuredMemoryFindHit =
-    | { kind: "page"; id: string; title: string; heading: string | null; excerpt: string }
+    | { kind: "page"; id: string; title: string; heading: string | null; excerpt: string; relationshipId?: string }
     | {
           kind: "event";
           id: string;

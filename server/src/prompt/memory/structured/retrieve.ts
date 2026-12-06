@@ -16,6 +16,7 @@ import {
     memoryEventHasReadableFields,
     type MemoryKnowledge,
     type MemoryPage,
+    type MemoryRelationship,
     type MemorySection,
     type MemoryStoryDate,
     type MemoryThread,
@@ -39,11 +40,18 @@ import {
     flowEventLine,
     flowLine,
     type PageKnowledge,
+    type PageLineRelationship,
     pageLine,
     threadLine,
 } from "./card.ts";
 import { type ExcludedItem, itemKey, type Lane, type LaneCandidate, type RawWindow, type ReadEntry } from "./lanes.ts";
-import { namesKey, pageNamedInTexts, sectionVectorText } from "./pages.ts";
+import {
+    namesKey,
+    pageNamedInTexts,
+    relationshipTargetLabel,
+    relationshipVectorText,
+    sectionVectorText,
+} from "./pages.ts";
 
 /**
  * What a send's lanes offer the card, from the records and the prompt's own entries.
@@ -245,6 +253,7 @@ type PageReading = {
     stage: ReadonlySet<string>;
     /** Visible pages on stage, found by name or link, or always required; similarity alone adds none. */
     cast: ReadonlySet<string>;
+    recentTexts: readonly string[];
     facts: readonly KnownFact[];
 };
 
@@ -774,6 +783,17 @@ function unawareFacts(page: MemoryPage, { facts, titles, stage }: PageReading): 
 const shownSections = ({ sections }: Pick<MemoryPage, "sections">) =>
     sections.filter(({ suppressed, body }) => !suppressed && body.trim() !== "");
 
+const shownRelationships = ({ relationships }: Pick<MemoryPage, "relationships">) =>
+    (relationships ?? []).filter(({ suppressed, standing }) => !suppressed && standing.trim() !== "");
+
+function filterStructuredRelationships(page: MemoryPage, reading: PageReading): MemoryRelationship[] {
+    return shownRelationships(page).filter(({ target }) =>
+        target.kind === "page"
+            ? target.pageId !== page.id && reading.cast.has(target.pageId)
+            : pageNamedInTexts({ title: target.name, aliases: [] }, reading.recentTexts),
+    );
+}
+
 /**
  * Record texts shared by retrieval and background warming. The caller orders events by newest place;
  * pages prefer on-stage, named and linked pages, then newest sections. The caller supplies which
@@ -785,13 +805,29 @@ export function recordVectorTexts(
     found: ReadonlyMap<string, PageMatch> = new Map(),
 ): { events: string[]; pages: string[] } {
     const scene = records.pages.find(({ type }) => type === "scene");
-    const sections = lanes.pages
+    const titles = new Map(
+        records.pages.filter(({ contextMode }) => contextMode !== "never").map(({ id, title }) => [id, title]),
+    );
+    const items = lanes.pages
         ? records.pages
               .filter((page) => page !== scene && page.contextMode !== "always" && page.contextMode !== "never")
-              .flatMap((page) => shownSections(page).map((section) => ({ page, section })))
+              .flatMap((page) => [
+                  ...shownSections(page).map((section) => ({
+                      page,
+                      text: sectionVectorText(page, section),
+                      updatedAt: section.updatedAt,
+                  })),
+                  ...(page.type === "character" && page.relationships !== undefined
+                      ? shownRelationships(page).map((rel) => ({
+                            page,
+                            text: relationshipVectorText(page, rel, titles),
+                            updatedAt: rel.updatedAt,
+                        }))
+                      : []),
+              ])
         : [];
     const priority = (page: MemoryPage) => PAGE_MATCHES.indexOf(found.get(page.id) ?? "similarity");
-    sections.sort((a, b) => priority(a.page) - priority(b.page) || b.section.updatedAt - a.section.updatedAt);
+    items.sort((a, b) => priority(a.page) - priority(b.page) || b.updatedAt - a.updatedAt);
     return {
         events: lanes.events
             ? [
@@ -802,7 +838,7 @@ export function recordVectorTexts(
                   ),
               ]
             : [],
-        pages: [...new Set(sections.map(({ page, section }) => sectionVectorText(page, section)))],
+        pages: [...new Set(items.map(({ text }) => text))],
     };
 }
 
@@ -861,10 +897,23 @@ function characterSlots(
     page: MemoryPage,
     rendered: readonly MemorySection[],
     best: ReadonlyMap<string, number> | null,
+    renderedRelationships: readonly MemoryRelationship[] = [],
 ): NonNullable<MemoryManifestItem["slots"]> {
     const included: CharacterSectionSlot[] = [];
     const omitted: Partial<Record<CharacterSectionSlot, MemorySlotOmissionReason>> = {};
     for (const slot of CHARACTER_SECTION_SLOTS) {
+        if (slot === "relationships" && page.relationships !== undefined) {
+            if (renderedRelationships.length > 0) {
+                included.push("relationships");
+                continue;
+            }
+            const stored = page.relationships;
+            const unsuppressed = stored.filter(({ suppressed }) => !suppressed);
+            const shown = unsuppressed.filter(({ standing }) => standing.trim() !== "");
+            if (stored.length > 0 && unsuppressed.length === 0) continue;
+            omitted.relationships = shown.length === 0 ? "empty" : "filtered";
+            continue;
+        }
         if (rendered.some(({ heading }) => heading === slot)) {
             included.push(slot);
             continue;
@@ -893,7 +942,17 @@ function shownLine(
     present: readonly string[] = [],
     best: ReadonlyMap<string, number> | null = null,
 ): ShownPage | null {
-    if (page.type === "character") {
+    let renderedRelationships: MemoryRelationship[] = [];
+    let relationships: PageLineRelationship[] = [];
+    if (page.type === "character" && page.relationships !== undefined) {
+        sections = sections.filter(({ heading }) => heading !== "relationships");
+        renderedRelationships = filterStructuredRelationships(page, reading);
+        relationships = renderedRelationships.map((rel) => ({
+            label: relationshipTargetLabel(rel.target, reading.titles),
+            standing: rel.standing,
+            ...(rel.disputed ? { disputed: true } : {}),
+        }));
+    } else if (page.type === "character") {
         sections = sections.flatMap((section) => {
             if (section.heading !== "relationships") return [section];
             const body = relationshipBody(section.body, page, reading);
@@ -903,10 +962,12 @@ function shownLine(
     const onStage = reading.stage.has(page.id);
     const knowledge = onStage ? pageKnowledge(page, reading) : [];
     const unaware = onStage && page.type === "character" ? unawareFacts(page, reading) : [];
-    return present.length + sections.length + knowledge.length + unaware.length > 0
+    return present.length + sections.length + relationships.length + knowledge.length + unaware.length > 0
         ? {
-              line: pageLine(page, { present, sections, knowledge, unaware }),
-              ...(page.type === "character" ? { slots: characterSlots(page, sections, best) } : {}),
+              line: pageLine(page, { present, sections, relationships, knowledge, unaware }),
+              ...(page.type === "character"
+                  ? { slots: characterSlots(page, sections, best, renderedRelationships) }
+                  : {}),
           }
         : null;
 }
@@ -942,14 +1003,8 @@ function requiredPages(reading: PageReading): LaneOffer {
 /** The pages found on stage or by name, and those one link from them, by id. */
 function foundPages(
     { visible, stage }: Pick<PageReading, "visible" | "stage">,
-    entries: readonly ReadEntry[],
+    texts: readonly string[],
 ): Map<string, PageMatch> {
-    // Keep the last pageNameMessages texts; `pageNamedInTexts` scans them all.
-    const texts = entries
-        .filter(hasText)
-        .slice(-RETRIEVAL_LIMITS.pageNameMessages)
-        .map(({ text }) => text);
-
     const found = new Map<string, PageMatch>();
     for (const page of visible) {
         if (stage.has(page.id)) {
@@ -992,17 +1047,31 @@ async function relatedPages(
     }
 
     const best = await embeddings.best(
-        auto.flatMap((page) => shownSections(page).map((section) => sectionVectorText(page, section))),
+        auto.flatMap((page) => [
+            ...shownSections(page).map((section) => sectionVectorText(page, section)),
+            ...(page.type === "character" && page.relationships !== undefined
+                ? shownRelationships(page).map((rel) => relationshipVectorText(page, rel, reading.titles))
+                : []),
+        ]),
     );
     const ranked: RankedPage[] = [];
     for (const page of auto) {
         const shown = shownSections(page);
-        const similarity = Math.max(0, ...shown.map((section) => best?.get(sectionVectorText(page, section)) ?? 0));
+        const shownRels = page.type === "character" && page.relationships !== undefined ? shownRelationships(page) : [];
+        const similarity = Math.max(
+            0,
+            ...shown.map((section) => best?.get(sectionVectorText(page, section)) ?? 0),
+            ...shownRels.map((rel) => best?.get(relationshipVectorText(page, rel, reading.titles)) ?? 0),
+        );
         const match = found.get(page.id) ?? (similarity >= RETRIEVAL_LIMITS.pageSimilarity ? "similarity" : null);
         const rendered =
             match && shownLine(reading, page, relatedSections(page, matchedExtraHeading(page, best)), [], best);
         if (match && rendered) {
-            const updatedAt = Math.max(0, ...shown.map((section) => section.updatedAt));
+            const updatedAt = Math.max(
+                0,
+                ...shown.map((section) => section.updatedAt),
+                ...shownRels.map((rel) => rel.updatedAt),
+            );
             ranked.push({ page, match, updatedAt, similarity, ...rendered });
         } else {
             excluded.push(leaveOut(page, "not-relevant"));
@@ -1131,7 +1200,12 @@ export async function prepareRetrieval(input: RetrievalInput) {
     );
     const scene = pages.find(({ type }) => type === "scene");
     const visible = pages.filter((page) => page !== scene && page.contextMode !== "never");
-    const found = foundPages({ visible, stage }, entries);
+    // Keep the last pageNameMessages texts; `pageNamedInTexts` scans them all.
+    const recentTexts = entries
+        .filter(hasText)
+        .slice(-RETRIEVAL_LIMITS.pageNameMessages)
+        .map(({ text }) => text);
+    const found = foundPages({ visible, stage }, recentTexts);
     const reading: PageReading = {
         pages,
         scene,
@@ -1143,6 +1217,7 @@ export async function prepareRetrieval(input: RetrievalInput) {
                 .filter(({ id, contextMode }) => stage.has(id) || found.has(id) || contextMode === "always")
                 .map(({ id }) => id),
         ),
+        recentTexts,
         facts: knownFacts(events, positions, greetingIndex),
     };
     const required = requiredPages(reading);

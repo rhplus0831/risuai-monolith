@@ -75,11 +75,14 @@ export type RequiredOverLimit = {
 /** A knowledge item on a page's line. `privateTo` is a secret's knowers by title, the holder first. */
 export type PageKnowledge = Pick<MemoryKnowledge, "fact" | "stance"> & { privateTo?: readonly string[] };
 
+export type PageLineRelationship = { label: string; standing: string; disputed?: boolean };
+
 /** What a page's line says after its title, in this order. */
 export type PageLineParts = {
     /** The scene's attendance, by title. */
     present: readonly string[];
     sections: readonly Pick<MemorySection, "heading" | "body" | "disputed">[];
+    relationships?: readonly PageLineRelationship[];
     knowledge: readonly PageKnowledge[];
     /** The secrets of others that a character does not know. */
     unaware: readonly string[];
@@ -176,11 +179,16 @@ function knowledgeClause({ fact, stance, privateTo: [holder, ...others] = [] }: 
  */
 export function pageLine(
     { id, title }: Pick<MemoryPage, "id" | "title">,
-    { present, sections, knowledge, unaware }: PageLineParts,
+    { present, sections, relationships, knowledge, unaware }: PageLineParts,
 ): string {
     const clauses = [
         ...(present.length > 0 ? [`present: ${present.join(", ")}`] : []),
         ...sections.map(({ heading, body, disputed }) => `${heading}${disputed ? " (disputed)" : ""}: ${body}`),
+        ...(relationships && relationships.length > 0
+            ? [
+                  `relationships: ${relationships.map(({ label, standing, disputed }) => `- ${label}${disputed ? " (disputed)" : ""}: ${standing}`).join("\n")}`,
+              ]
+            : []),
         ...knowledge.map(knowledgeClause),
         ...(unaware.length > 0 ? [`does not know: ${unaware.map((fact) => `"${fact}"`).join("; ")}`] : []),
     ];

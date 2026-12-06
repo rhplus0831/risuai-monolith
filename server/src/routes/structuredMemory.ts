@@ -531,7 +531,12 @@ function findExcerpt(value: unknown, query: string): string | null {
 }
 
 /** Title and aliases share one hit; each matching section adds one, bounded even for restored pages. */
-function findPageHits(id: string, page: unknown, query: string): StructuredMemoryFindHit[] {
+function findPageHits(
+    id: string,
+    page: unknown,
+    query: string,
+    pageTitles: ReadonlyMap<string, string>,
+): StructuredMemoryFindHit[] {
     if (!isPlainObject(page)) {
         return [];
     }
@@ -553,6 +558,37 @@ function findPageHits(id: string, page: unknown, query: string): StructuredMemor
             hits.push({ kind: "page", id, title, heading: findTextWindow(section.heading), excerpt });
             if (hits.length === MEMORY_FIND_HITS_MAX) {
                 break;
+            }
+        }
+    }
+    if (hits.length < MEMORY_FIND_HITS_MAX && Array.isArray(page.relationships)) {
+        for (const rel of page.relationships) {
+            if (!isPlainObject(rel) || !isPlainObject(rel.target) || typeof rel.standing !== "string") {
+                continue;
+            }
+            let label: string;
+            if (rel.target.kind === "page" && typeof rel.target.pageId === "string") {
+                label =
+                    pageTitles.get(rel.target.pageId) ??
+                    (typeof rel.target.fallbackName === "string" ? rel.target.fallbackName : rel.target.pageId);
+            } else if (rel.target.kind === "name" && typeof rel.target.name === "string") {
+                label = rel.target.name;
+            } else {
+                continue;
+            }
+            const excerpt = findExcerpt(`${label}: ${rel.standing}`, query);
+            if (excerpt !== null) {
+                hits.push({
+                    kind: "page",
+                    id,
+                    title,
+                    heading: "relationships",
+                    excerpt,
+                    ...(typeof rel.id === "string" ? { relationshipId: rel.id } : {}),
+                });
+                if (hits.length === MEMORY_FIND_HITS_MAX) {
+                    break;
+                }
             }
         }
     }
@@ -1386,6 +1422,7 @@ export function registerStructuredMemoryRoutes(
                 chatId,
                 "q" in query ? ["pages", "events"] : ["events", "threads"],
             )!;
+            const pageTitles = "q" in query ? new Map(contents.pages.map(({ id, title }) => [id, title])) : undefined;
             const listed = [
                 ...contents.pages.map(({ id, bytes }) => ({ kind: "pages", id, bytes }) as const),
                 ...contents.events
@@ -1413,7 +1450,7 @@ export function registerStructuredMemoryRoutes(
                             ? findThreadHits(id, record, query.page)
                             : []
                         : kind === "pages" && "q" in query
-                          ? findPageHits(id, record, query.q)
+                          ? findPageHits(id, record, query.q, pageTitles!)
                           : findEventHits(id, record, query, positions)),
                 );
                 if (hits.length >= MEMORY_FIND_HITS_MAX) {
