@@ -11,6 +11,7 @@ import {
     MEMORY_GREETING_EVIDENCE_ID,
     normalizeStructuredMemorySettings,
     type MemoryEvent,
+    type MemoryFact,
     type MemoryKnowledge,
     type MemoryPage,
     type MemorySection,
@@ -65,6 +66,23 @@ const fact = (pageId: string, text: string, fields: Partial<MemoryKnowledge> = {
     fact: text,
     stance: "knows",
     quote: text,
+    ...fields,
+});
+const memoryFact = (
+    id: string,
+    text: string,
+    holders: MemoryFact["holders"],
+    fields: Partial<MemoryFact> = {},
+): MemoryFact => ({
+    id,
+    fact: text,
+    visibility: "common",
+    holders,
+    quote: text,
+    provenance: ["memory"],
+    sources: [],
+    locked: false,
+    updatedAt: 1,
     ...fields,
 });
 const pageSettings = () => settings({ laneTargets: { flow: 0, pages: 1000, events: 0, evidence: 0, threads: 0 } });
@@ -1148,7 +1166,6 @@ describe("structured memory retrieval", () => {
                     identity: "not-matched",
                     condition: "empty",
                     relationships: "filtered",
-                    knowledge: "empty",
                     ...(chosen !== "inventory" ? { inventory: "not-matched" } : {}),
                     ...(chosen !== "goals" ? { goals: "not-matched" } : {}),
                 },
@@ -1156,7 +1173,7 @@ describe("structured memory retrieval", () => {
         },
     );
 
-    it("includes a directly matched stored knowledge section", async () => {
+    it("ignores legacy stored character knowledge sections while matching non-character custom knowledge headings", async () => {
         const h = harness();
         const result = await retrieveLanes(
             h.host,
@@ -1164,17 +1181,26 @@ describe("structured memory retrieval", () => {
                 events: [],
                 settings: pageSettings(),
                 pages: [
-                    page("Ada", { type: "character", sections: [section("knowledge", "The vault opens at dawn")] }),
+                    page("Ada", {
+                        type: "character",
+                        sections: [
+                            section("currentState", "At the gate"),
+                            section("knowledge", "The vault opens at dawn"),
+                        ],
+                    }),
+                    page("Harbor", { type: "location", sections: [section("knowledge", "The vault opens at dawn")] }),
                 ],
             }),
         );
-        expect(items(result, "pages")).toMatchObject([
-            {
-                id: "Ada",
-                line: "[m:Ada] Ada | knowledge: The vault opens at dawn",
-                slots: { included: ["knowledge"] },
-            },
-        ]);
+        expect(items(result, "pages").find(({ id }) => id === "Ada")).toMatchObject({
+            id: "Ada",
+            line: "[m:Ada] Ada | currentState: At the gate",
+            slots: { included: ["currentState"] },
+        });
+        expect(items(result, "pages").find(({ id }) => id === "Harbor")).toMatchObject({
+            id: "Harbor",
+            line: "[m:Harbor] Harbor | knowledge: The vault opens at dawn",
+        });
     });
 
     it.each(["disabled", "failed", "unwarmed"] as const)(
@@ -1421,7 +1447,7 @@ describe("structured memory retrieval", () => {
         expect(card.volatile).not.toContain("[m:Unrelated]");
     });
 
-    it("shows on-stage knowledge once per fact with its stance and private holders from active unsuppressed events", async () => {
+    it("shows on-stage active unsuppressed facts with stance and private holders", async () => {
         const h = harness((text) => (text.includes(": ") ? [0, 1] : [1, 0]));
         const result = await retrieveLanes(
             h.host,
@@ -1429,19 +1455,23 @@ describe("structured memory retrieval", () => {
                 stage: ["Ada", "Ben"],
                 settings: pageSettings(),
                 pages: [page("Ada", { type: "character" }), page("Ben", { type: "character" }), page("Offstage")],
-                events: [
-                    event("old", ["old"], { knowledge: [fact("Ada", "The gate opens", { stance: "believes" })] }),
-                    event("new", ["query"], {
-                        knowledge: [
-                            fact("Ada", " The  gate\nopens "),
-                            fact("Ada", "The key is copper", { stance: "believes", knowers: ["Ben"] }),
-                            fact("Ben", "Rain is coming"),
-                            fact("Offstage", "Unseen common fact"),
+                events: [event("stale", ["old"], { status: "stale", knowledge: [fact("Ada", "Stale claim")] })],
+                facts: [
+                    memoryFact("f-gate", "The gate opens", [{ pageId: "Ada", stance: "knows" }]),
+                    memoryFact(
+                        "f-key",
+                        "The key is copper",
+                        [
+                            { pageId: "Ada", stance: "believes" },
+                            { pageId: "Ben", stance: "knows" },
                         ],
+                        { visibility: "secret" },
+                    ),
+                    memoryFact("f-rain", "Rain is coming", [{ pageId: "Ben", stance: "knows" }]),
+                    memoryFact("f-offstage", "Unseen common fact", [{ pageId: "Offstage", stance: "knows" }]),
+                    memoryFact("f-suppressed", "Suppressed claim", [{ pageId: "Ada", stance: "knows" }], {
+                        suppressed: true,
                     }),
-                    event("stale", ["old"], { status: "stale", knowledge: [fact("Ada", "Stale claim")] }),
-                    event("retracted", ["old"], { status: "retracted", knowledge: [fact("Ada", "Retracted claim")] }),
-                    event("suppressed", ["old"], { suppressed: true, knowledge: [fact("Ada", "Suppressed claim")] }),
                 ],
             }),
         );
@@ -1454,10 +1484,10 @@ describe("structured memory retrieval", () => {
             .map(({ line }) => line)
             .join("\n");
         expect(text).toContain('knows: "Rain is coming"');
-        expect(text).not.toMatch(/Stale claim|Retracted claim|Suppressed claim|Unseen common fact/);
+        expect(text).not.toMatch(/Stale claim|Suppressed claim|Unseen common fact/);
     });
 
-    it("unions knowers across whitespace-equivalent facts and never denies a fact with a public record", async () => {
+    it("denies unknown secret facts while omitting common or known facts from does not know", async () => {
         const h = harness((text) => (text.includes(": ") ? [0, 1] : [1, 0]));
         const result = await retrieveLanes(
             h.host,
@@ -1465,21 +1495,28 @@ describe("structured memory retrieval", () => {
                 stage: ["Ada", "Ben"],
                 settings: pageSettings(),
                 pages: [page("Ada", { type: "character" }), page("Ben", { type: "character" }), page("Cara")],
-                events: [
-                    event("first", ["old"], {
-                        knowledge: [
-                            fact("Ben", "Hidden door", { knowers: [] }),
-                            fact("Ben", "Shared route", { knowers: [] }),
-                            fact("Ben", "Public news", { knowers: [] }),
-                            fact("Ben", "Still secret", { knowers: [] }),
+                events: [],
+                facts: [
+                    memoryFact(
+                        "f-door",
+                        "Hidden door",
+                        [
+                            { pageId: "Ben", stance: "knows" },
+                            { pageId: "Ada", stance: "knows" },
                         ],
-                    }),
-                    event("later", ["query"], {
-                        knowledge: [
-                            fact("Ada", " Hidden\n door ", { knowers: [] }),
-                            fact("Cara", "Shared   route", { knowers: ["Ada"] }),
-                            fact("Cara", "Public news"),
-                        ],
+                        { visibility: "secret" },
+                    ),
+                    memoryFact("f-route", "Shared route", [
+                        { pageId: "Ben", stance: "knows" },
+                        { pageId: "Cara", stance: "knows" },
+                        { pageId: "Ada", stance: "knows" },
+                    ]),
+                    memoryFact("f-news", "Public news", [
+                        { pageId: "Ben", stance: "knows" },
+                        { pageId: "Cara", stance: "knows" },
+                    ]),
+                    memoryFact("f-secret", "Still secret", [{ pageId: "Ben", stance: "knows" }], {
+                        visibility: "secret",
                     }),
                 ],
             }),
@@ -1500,13 +1537,18 @@ describe("structured memory retrieval", () => {
                 stage: ["Ada", "Ben"],
                 settings: pageSettings(),
                 pages: [page("Ada", { type: "character" }), page("Ben", { type: "character" }), page("Remote")],
-                events: [
-                    event("onstage", ["old"], { knowledge: [fact("Ben", "Old stage secret", { knowers: [] })] }),
-                    event("remote", ["query"], {
-                        knowledge: Array.from({ length: RETRIEVAL_LIMITS.unawarePerCharacter + 2 }, (_, i) =>
-                            fact("Remote", `Remote secret ${i}`, { knowers: [] }),
-                        ),
+                events: [],
+                facts: [
+                    memoryFact("f-stage", "Old stage secret", [{ pageId: "Ben", stance: "knows" }], {
+                        visibility: "secret",
+                        updatedAt: 1,
                     }),
+                    ...Array.from({ length: RETRIEVAL_LIMITS.unawarePerCharacter + 2 }, (_, i) =>
+                        memoryFact(`f-remote-${i}`, `Remote secret ${i}`, [{ pageId: "Remote", stance: "knows" }], {
+                            visibility: "secret",
+                            updatedAt: 10 + i,
+                        }),
+                    ),
                 ],
             }),
         );
@@ -1539,12 +1581,19 @@ describe("structured memory retrieval", () => {
                         page("Veiled", { contextMode: "never", links: ["BehindVeil"] }),
                         page("BehindVeil"),
                     ],
-                    events: [
-                        event("knowledge", ["query"], {
-                            knowledge: [
-                                fact("Ada", "Shared secret", { knowers: ["Veiled"] }),
-                                fact("Veiled", "Only hidden holder", { knowers: [] }),
+                    events: [],
+                    facts: [
+                        memoryFact(
+                            "f-shared",
+                            "Shared secret",
+                            [
+                                { pageId: "Ada", stance: "knows" },
+                                { pageId: "Veiled", stance: "knows" },
                             ],
+                            { visibility: "secret" },
+                        ),
+                        memoryFact("f-veiled", "Only hidden holder", [{ pageId: "Veiled", stance: "knows" }], {
+                            visibility: "secret",
                         }),
                     ],
                 }),

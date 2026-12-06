@@ -11,27 +11,27 @@ it.each([
     const sections = headings.map((heading) => ({ ...pages[0].sections[0], heading }));
     const location = { pages: [{ ...pages[0], sections }], events, threads };
     const character = { ...location, pages: [{ ...location.pages[0], type: "character" }] };
-    expect(parseRestoredRecords(location)).toStrictEqual(location);
+    expect(parseRestoredRecords(location)).toStrictEqual({ ...location, facts: [] });
     expect(parseRestoredRecords(character)).toBeNull();
 
     const valid = {
         ...character,
         pages: [{ ...character.pages[0], sections: [sections[0], { ...sections[1], heading: "knowledge" }] }],
     };
-    expect(parseRestoredRecords(valid)).toStrictEqual(valid);
+    expect(parseRestoredRecords(valid)).toStrictEqual({ ...valid, facts: [] });
 });
 
 it("restores events with or without pending page patches and refuses malformed targets", () => {
     const { pages, events, threads } = memoryRecords(["saved"]);
     const legacy = { pages, events, threads };
-    expect(parseRestoredRecords(legacy)).toStrictEqual(legacy);
+    expect(parseRestoredRecords(legacy)).toStrictEqual({ ...legacy, facts: [] });
     const valid = {
         ...legacy,
         events: [
             { ...events[0], pendingPatch: { targets: [{ pageId: "harbor", reason: "Arrival" }, { pageId: "scene" }] } },
         ],
     };
-    expect(parseRestoredRecords(valid)).toStrictEqual(valid);
+    expect(parseRestoredRecords(valid)).toStrictEqual({ ...valid, facts: [] });
     for (const pendingPatch of [
         null,
         {},
@@ -53,7 +53,7 @@ it.each([
 ])("restores an event with $name", ({ storyTime }) => {
     const { pages, events, threads } = memoryRecords(["saved"]);
     const records = { pages, events: [{ ...events[0], storyTime }], threads };
-    expect(parseRestoredRecords(records)).toStrictEqual(records);
+    expect(parseRestoredRecords(records)).toStrictEqual({ ...records, facts: [] });
 });
 
 it.each([
@@ -76,7 +76,7 @@ it("restores threads with disabled reminders and valid reminder anchors", () => 
             { ...threads[1], reminder: { from: "absent/문" } },
         ],
     };
-    expect(parseRestoredRecords(records)).toStrictEqual(records);
+    expect(parseRestoredRecords(records)).toStrictEqual({ ...records, facts: [] });
 });
 
 it("refuses to restore a thread with an invalid reminder anchor", () => {
@@ -86,7 +86,7 @@ it("refuses to restore a thread with an invalid reminder anchor", () => {
 
 it("restores a thread without a reminder field", () => {
     const { pages, events, threads } = memoryRecords(["saved"]);
-    expect(parseRestoredRecords({ pages, events, threads })).toStrictEqual({ pages, events, threads });
+    expect(parseRestoredRecords({ pages, events, threads })).toStrictEqual({ pages, events, facts: [], threads });
 });
 
 it("keeps genuine records beyond writer limits whole, removing only runs and source lifecycle fields", () => {
@@ -97,7 +97,7 @@ it("keeps genuine records beyond writer limits whole, removing only runs and sou
     events[0].openThreads.close = Array.from({ length: 16 }, (_, index) => `closed-${index}`);
     events[0].sources = [{ messageId: "lost", hash: null, index: null }];
     events[0].keptState = "kept-state";
-    const expected = structuredClone({ pages, events, threads });
+    const expected = structuredClone({ pages, events, facts: [], threads });
     const body = {
         pages,
         events: [{ ...events[0], createdRevision: 87, rerecord: true }],
@@ -114,7 +114,7 @@ it("preserves a true personal naming mark and refuses false or string marks", ()
         events,
         threads,
     };
-    expect(parseRestoredRecords(records)).toEqual(records);
+    expect(parseRestoredRecords(records)).toEqual({ ...records, facts: [] });
     for (const namedByUser of [false, "true"]) {
         expect(
             parseRestoredRecords({ ...records, pages: [{ ...records.pages[0], namedByUser }] }),
@@ -217,11 +217,11 @@ it("validates every optional history snapshot mark as a boolean while preserving
 it("restores greeting citations and kept citations only in their stored shape", () => {
     const { pages, events, threads } = memoryRecords(["saved"]);
     const legacy = { pages, events, threads };
-    expect(parseRestoredRecords(legacy)).toEqual(legacy);
+    expect(parseRestoredRecords(legacy)).toEqual({ ...legacy, facts: [] });
     const greeting = { fmIndex: -1, hash: "v3:original" };
     const greetingKept = { fmIndex: 0, hash: "v3:kept" };
     const valid = { ...legacy, events: [{ ...events[0], greeting, greetingKept }] };
-    expect(parseRestoredRecords(valid)).toEqual(valid);
+    expect(parseRestoredRecords(valid)).toEqual({ ...valid, facts: [] });
     for (const field of ["greeting", "greetingKept"]) {
         for (const value of [null, { fmIndex: "0", hash: "v3:x" }, { fmIndex: 0, hash: false }, { fmIndex: 0 }]) {
             expect(
@@ -285,6 +285,7 @@ it("restores structured page relationships and relationship history while enforc
     expect(parseRestoredRecords({ pages: [validRelPage], events, threads })).toStrictEqual({
         pages: [validRelPage],
         events,
+        facts: [],
         threads,
     });
 
@@ -296,6 +297,7 @@ it("restores structured page relationships and relationship history while enforc
     expect(parseRestoredRecords({ pages: [legacyChar], events, threads })).toStrictEqual({
         pages: [legacyChar],
         events,
+        facts: [],
         threads,
     });
 
@@ -354,4 +356,38 @@ it("still restores records carrying legacy extra metadata fields", () => {
         pages: [{ ...records.pages[0], retrieval: { keywords: ["gate"] } }],
     };
     expect(parseRestoredRecords(withExtra)?.pages[0]).toMatchObject({ id: "saved", title: "Saved 한글 😀" });
+});
+
+it("restores valid facts and rejects blank or duplicate holder pageIds", () => {
+    const { pages, events, threads } = memoryRecords(["saved"]);
+    const validFact = {
+        id: "f1",
+        fact: "Harbor gate closes at curfew",
+        visibility: "secret" as const,
+        subjectPageId: "saved",
+        holders: [{ pageId: "ada", stance: "knows" as const, sinceEventId: "saved" }],
+        quote: "Curfew closes the harbor gate.",
+        provenance: ["saved"],
+        sources: [],
+        locked: false,
+        updatedAt: 5,
+    };
+    expect(parseRestoredRecords({ pages, events, threads, facts: [validFact] })).toStrictEqual({
+        pages,
+        events,
+        threads,
+        facts: [validFact],
+    });
+    for (const holders of [
+        [{ pageId: "   ", stance: "knows" as const }],
+        [
+            { pageId: "ada", stance: "knows" as const },
+            { pageId: "ada", stance: "believes" as const },
+        ],
+    ]) {
+        expect(
+            parseRestoredRecords({ pages, events, threads, facts: [{ ...validFact, holders }] }),
+            JSON.stringify(holders),
+        ).toBeNull();
+    }
 });

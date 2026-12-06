@@ -12,6 +12,7 @@ import type { HypaV3Settings } from "../../../../../shared/memory.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import {
     type MemoryEvent,
+    type MemoryFact,
     type MemoryEventsStatus,
     type MemoryGreetingSource,
     type MemoryManifestItem,
@@ -90,6 +91,8 @@ function requiredOverCap(card: RequiredOverLimit, pages: readonly MemoryPage[], 
 export type MemoryRecords = {
     /** Every event, in any status. */
     events: MemoryEvent[];
+    /** Older callers may omit facts; readMemoryRecords always supplies the collection. */
+    facts?: MemoryFact[];
     /** The threads not ended. */
     threads: MemoryThread[];
     /** Every page, in stored order. */
@@ -189,10 +192,10 @@ export function readMemoryRecords(
     store: Pick<ResourceStore, "memory" | "chatMeta">,
     chaId: string,
     chatId: string,
-): MemoryRecords {
+): MemoryRecords & { facts: MemoryFact[] } {
     const contents = store.memory.readContents(chaId, chatId, {
         kinds: [],
-        bodies: ["pages", "events", "threads"],
+        bodies: ["pages", "events", "threads", "facts"],
         promptOnly: true,
         writerStatus: true,
     });
@@ -200,6 +203,7 @@ export function readMemoryRecords(
     const pages = (contents?.bodies?.pages ?? []).filter((page) => page.trashedAt === undefined);
     const events = contents?.bodies?.events ?? [];
     const threads = contents?.bodies?.threads ?? [];
+    const facts = contents?.bodies?.facts ?? [];
     // The omitted listings also guarded adoption. Ended threads are absent from prompt bodies,
     // but still prevent adoption when no other memory remains.
     const adoptionHeld =
@@ -207,10 +211,12 @@ export function readMemoryRecords(
         pages.length === 0 &&
         events.length === 0 &&
         threads.length === 0 &&
+        facts.length === 0 &&
         chatAdoptionHold(store, chaId, chatId, contents) > 0 &&
         store.memory.countKind(chaId, chatId, "threads") === 0;
     return {
         events: events.filter(memoryEventHasReadableFields),
+        facts,
         threads: threads.filter(({ state }) => !memoryThreadEnded(state)),
         pages,
         stage: pages.find(({ type }) => type === "scene")?.participants ?? [],
@@ -293,7 +299,7 @@ function cardEntries(
  */
 export async function selectMemory(
     input: MemorySelectionInput,
-    records: Pick<MemoryRecords, "events" | "threads" | "pages" | "stage">,
+    records: Pick<MemoryRecords, "events" | "threads" | "pages" | "facts" | "stage">,
 ): Promise<MemorySelection> {
     const { host, settings, tokenizer, chats, historyStart, entries, maxContextTokens, continueMessageId } = input;
     const structured = normalizeStructuredMemorySettings(settings.structured);
@@ -310,6 +316,7 @@ export async function selectMemory(
         events,
         threads: records.threads,
         pages: records.pages,
+        facts: records.facts ?? [],
         entries,
         window,
         stage: records.stage,

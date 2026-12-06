@@ -182,7 +182,6 @@ describe("the context report", () => {
                     currentState: "empty",
                     condition: "empty",
                     relationships: "empty",
-                    knowledge: "empty",
                     goals: "empty",
                     openContinuity: "empty",
                 },

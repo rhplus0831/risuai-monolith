@@ -694,3 +694,57 @@ it("parses and admits scene.placePageId against live, newly created, and scene p
         detail: "scene.placePageId",
     });
 });
+
+it("rejects the scene page as a fact holder or subject and preserves omitted visibility on knowledge drafts", () => {
+    const parsed = parseAnalysis(
+        JSON.stringify(
+            draft({
+                knowledge: [
+                    { pageId: "scene", fact: "Scene cannot hold", stance: "knows", quote: "At dawn." },
+                    {
+                        pageId: "cara",
+                        fact: "Secret omitted stays omitted",
+                        stance: "knows",
+                        subjectPageId: "scene",
+                        knowers: ["scene", "cara"],
+                        quote: "At dawn.",
+                    },
+                    {
+                        pageId: "cara",
+                        fact: "Explicit common reveal",
+                        stance: "knows",
+                        visibility: "common",
+                        quote: "At dawn.",
+                    },
+                ],
+            }),
+        ),
+    );
+    if (!parsed.ok) throw new Error(parsed.error);
+    const message: Message = { chatId: "m0", role: "char", data: "At dawn." };
+    const admitted = admitAnalysis({
+        draft: parsed.analysis.event,
+        warnings: parsed.warnings,
+        window: { messages: [message], sources: [{ messageId: "m0", index: 0, hash: messageSourceHash(message) }] },
+        messages: [message],
+        runId: "run",
+        pages: new Set(["cara", "scene"]),
+        sceneId: "scene",
+        threads: new Map(),
+        lastEvent: null,
+        newId: () => "event",
+    });
+
+    expect(admitted.unverified).toEqual([{ kind: "knowledge", text: "At dawn.", reason: "unknownPage" }]);
+    expect(admitted.warnings).toEqual(
+        expect.arrayContaining([
+            { kind: "unknownPage", pageId: "scene", detail: "knowledge.subjectPageId" },
+            { kind: "unknownPage", pageId: "scene", detail: "knowledge.knowers" },
+        ]),
+    );
+    expect(admitted.event.knowledge).toHaveLength(2);
+    expect(admitted.event.knowledge[0].subjectPageId).toBeUndefined();
+    expect(admitted.event.knowledge[0].visibility).toBeUndefined();
+    expect(admitted.event.knowledge[0].knowers).toEqual(["cara"]);
+    expect(admitted.event.knowledge[1].visibility).toBe("common");
+});

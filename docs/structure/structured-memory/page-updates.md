@@ -74,9 +74,9 @@ builds fresh patch rows.
 
 `PATCH_FORMAT` shows the line op. The rules prefer it when a shown, undisputed character list section has at least three
 nonblank current lines and no `maxChars`. They ask for an upsert for identity, current state, disputed sections,
-sections with size guidance, empty slots and non-character pages. `MEMORY_DELTA_SLOTS` covers `condition`, `knowledge`,
-`goals`, `inventory` and `openContinuity` (`relationships` is patched per target as an upsert/delete via `targetPageId`
-or `targetName`, lazily converting legacy `relationships` sections and enforcing preset `relationshipStandingSoftChars`
+sections with size guidance, empty slots and non-character pages. `MEMORY_DELTA_SLOTS` covers `condition`, `goals`,
+`inventory` and `openContinuity` (`relationships` is patched per target as an upsert/delete via `targetPageId` or
+`targetName`, lazily converting legacy `relationships` sections and enforcing preset `relationshipStandingSoftChars`
 guidance and `resolveRelationshipStandingHardCap` ceilings with isolated `relationshipTooLong` warnings).
 
 `readDelta` reads a delta whole or drops it as `malformed`. See [the delta bounds](#state). `currentSectionLines` strips
@@ -99,7 +99,7 @@ rules. Compaction frames are code-owned and carry language, date rules and prese
 
 `compactionChunks` groups targets in order up to `sectionBodyChars` (4,000) of bodies. One section takes the single
 frame. A larger chunk takes one batch frame with page id, type, title, heading, target length and body per section. The
-batch includes the relevant rules once per group. Only the character slot `knowledge` has specialized compaction rules.
+batch includes `COMPACT_GENERAL_RULES` once; all eligible sections share uniform factual compaction rules.
 `readBatchCompaction` takes the first item naming each target. The module header owns the batch warnings and when a
 chunk falls back to single calls. A failed call, including an empty response, warns for each target. A thrown failure
 propagates.

@@ -1270,6 +1270,8 @@
                                 onclick={() => {
                                     if (hit.kind === "page") {
                                         open({ tab: "pages", id: hit.id });
+                                    } else if (hit.kind === "fact") {
+                                        open({ tab: "facts", id: hit.id });
                                     } else {
                                         clearSearch();
                                         reveal(hit.id, "focus");
@@ -1278,7 +1280,10 @@
                                 data-memory-find-kind={hit.kind}
                                 data-memory-find-id={hit.id}
                             >
-                                <span class="font-semibold">{hit.title}</span>
+                                <span class="font-semibold">{hit.kind === "fact" ? hit.fact : hit.title}</span>
+                                {#if hit.kind === "fact"}<span class="text-xs text-textcolor2"
+                                        >{language.structuredMemory.facts.visibilities[hit.visibility]}</span
+                                    >{/if}
                                 {#if hit.kind === "page" && hit.heading !== null}
                                     <span class="text-textcolor2">{codeText(pagesText.headings, hit.heading)}</span>
                                 {/if}

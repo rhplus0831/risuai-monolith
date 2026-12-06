@@ -12,8 +12,8 @@
 ## Files
 
 - `shared/structuredMemory.ts` defines persisted record shapes (`MemoryEvent`, `MemoryPage`, `MemoryThread`,
-  `MemoryRun`), their limits (`STRUCTURED_MEMORY_LIMITS`), evidence (`MemorySource`, `MemoryGreetingSource`) and the
-  tab/server routes under `STRUCTURED_MEMORY_PATH`.
+  `MemoryFact`, `MemoryRun`), their limits (`STRUCTURED_MEMORY_LIMITS`), evidence (`MemorySource`,
+  `MemoryGreetingSource`) and the tab/server routes under `STRUCTURED_MEMORY_PATH`.
 - `server/src/data/memoryStore.ts` supplies the reads behind the routes: `readContents`, `readRecord`, `readKindPage`,
   `summarizeRuns` and `prepareRunSummary`. The tables, writes and chapters are [store](store.md#files)'s.
 - `server/src/routes/structuredMemory.ts` owns `registerStructuredMemoryRoutes`, `roundOf`, and `savedSceneBudget`.
@@ -51,6 +51,8 @@ ties rounds together.
 - `/relationship-standings` pages live character pages' current relationship standings in storage order (including
   read-only parsed lines from legacy `relationships` sections and both page-linked and name-only targets). The client
   `readStructuredMemoryRelationshipStandings` collects all rounds at one revision.
+- `/facts` pages stored `MemoryFact` records in storage order by `seq` cursor (or up to 20 explicit `ids=`), charging
+  stored bytes; the client `readStructuredMemoryFacts` reads all rounds at one revision.
 - Windowed reads keep a long chat's panel bounded. `/coverage` and `/story` take `direction` and `limit` (1 to 500,
   `windowOptions`) and then page events by `seq` through `readKindPage`; a windowed coverage round adds the unrecorded
   writer runs only at cursor 0. `/story?ids=` (up to 200) and `/threads?ids=` (up to 20) read by id (`requestedIds`).
@@ -79,8 +81,9 @@ ties rounds together.
 - `readStructuredMemoryHealth` calls `POST /health` for [the badge](read.md#the-health-badge). The route header owns the
   charge, the prefix the tab resumes, and `"unavailable"`, which contents also answers over the round budget.
   `StructuredMemoryHealthFacts` owns the fields: `lastRunFailed` is `writerFailing`, the rule a send's `writerState`
-  reports `failed` by, and the store omits a zero `pendingPatches`. The tab's `isHealthFacts` accepts it absent or a
-  nonnegative integer, and the panel reads an absent count as 0, the value `NO_HEALTH` holds.
+  reports `failed` by, and the store omits zero optional counters such as `pendingPatches` and `unsupportedFacts`. The
+  tab's `isHealthFacts` accepts them absent or nonnegative integers, and the panel reads absent counts as 0, the value
+  `NO_HEALTH` holds.
 - Timeline's edits, removals and reads, chapter reads and checks, and record-now estimates use
   `CHAT_MEMORY_WRITE_DEADLINE_MS`; panel callers opt into it for coverage rounds. Chapter generation and remakes use a
   [server job](writer.md#the-chapter-call). `readAnswer` starts the deadline after sign-in, covers the response body and
@@ -89,8 +92,8 @@ ties rounds together.
 ### The edit route
 
 The panel calls `editStructuredMemory` with the revision of its read and one `StructuredMemoryEdit`. The route header
-defines the request, body cap and refusals; `parseMemoryEdit`, `applyPageEdit`, `applyThreadEdit`, `applyEventText`, and
-`applyEventRelease` own admission and the changes to stored records.
+defines the request, body cap and refusals; `parseMemoryEdit`, `applyPageEdit`, `applyThreadEdit`, `applyFactEdit`,
+`applyEventText`, and `applyEventRelease` own admission and the changes to stored records.
 
 Every structured-memory mutation checks the restore maintenance gate after body reads, in the same synchronous step as
 the mutation, and refuses with the resource routes' 503 and `Retry-After` while maintenance is active.
@@ -132,8 +135,10 @@ creatable non-character pages; `sectionDelete` removes a non-scene section with 
 and `page` edits also allow `placePageId` on `scene` and explicit `links` on live non-scene pages. Character
 relationship entries accept `relationshipAdd`, `relationshipEdit`, `relationshipDelete`, `relationshipLock`,
 `relationshipKeep`, and `relationshipRelease`; adding or patching converts any legacy `relationships` section once so a
-character page holds only structured `MemoryPage.relationships`. See `parseMemoryEdit` and `applyPageEdit` for page,
-section, and relationship edit rules, and [Limitations](#limitations) for what a rebuild or compaction keeps.
+character page holds only structured `MemoryPage.relationships`. Structured knowledge entries accept `factAdd` (held
+while `chatAdoptionHold` waits), `factEdit`, `factDelete`, `factLock`, `factKeep`, `factRelease`, and `factSuppress`.
+See `parseMemoryEdit`, `applyPageEdit`, and `applyFactEdit` for rule bounds, and [Limitations](#limitations) for what a
+rebuild or compaction keeps.
 
 ### The revert route
 
@@ -182,19 +187,21 @@ target is empty. Chapter rows and `memory_state` are outside that check. Its ste
 
 ### The Markdown package
 
-`buildStructuredMemoryPackage` collects the contents and thread rounds at one revision, then renders and zips for
-`downloadFile`. The builder's comment defines retries and the file set. The package takes live pages only.
-`renderMemoryPage`, `renderMemoryTimeline`, `renderMemoryThreads` and `memoryPagePath` define the format and ordering.
-See `StructuredMemoryResult` and `refusalOf` for failures and epoch handling.
+`buildStructuredMemoryPackage` collects contents, thread rounds, and fact rounds at one revision, then renders and zips
+for `downloadFile`. The builder's comment defines retries and the file set (`timeline.md`, `threads.md`, `facts.md` at
+`MEMORY_PACKAGE_VERSION` 3, plus live pages). `renderMemoryPage`, `renderMemoryTimeline`, `renderMemoryThreads`,
+`renderMemoryFacts`, and `memoryPagePath` define the format and ordering. See `StructuredMemoryResult` and `refusalOf`
+for failures and epoch handling.
 
 [Package import](pages.md#the-import-route) reads those files back on the server. Metadata is authoritative, and line
 counts bound text that holds headings, fences or `---`.
 
 ## State
 
-- A chat's records are events, pages, threads and runs. An event can cite transcript messages, the chat's eligible
-  greeting, or both. A recorded window has a receipt on its run. [Writer commits](writer.md#the-writer-task) also copy
-  the receipt to eligible assistant messages.
+- A chat's records are events, pages, threads, facts and runs. An event can cite transcript messages, the chat's
+  eligible greeting, or both. A recorded window has a receipt on its run. [Writer commits](writer.md#the-writer-task)
+  also copy the receipt to eligible assistant messages. `MemoryFact` stores extracted or user-authored knowledge items
+  with `visibility` (`"common"` or `"secret"`), optional `subjectPageId`, `holders`, `suppressed`, and evidence.
 - `MemoryEventDraft` is what the writer returns; `MemoryEvent` adds what code owns (id, sources, status, grade, repeat
   count). `MemoryRun.analysis` keeps the bounded draft before evidence checks and deduplication, so the log shows what
   the model said even when `eventId` names something else. `MemoryRun.receipt` holds what the run listed; a message's
@@ -299,7 +306,8 @@ counts bound text that holds headings, fences or `---`.
   the tab's rendered files through that parser. It cannot use `testSupport.ts`: a `src/` test puts its imports under the
   root `tsconfig.json`, where the server routes do not type-check.
 - `server/src/prompt/memory/structured/edits.test.ts` drives the edit rules with plain records. See
-  `structuredMemoryRoutes*.test.ts` for the real fence and restore maintenance harnesses.
+  `structuredMemoryRoutes*.test.ts` (`structuredMemoryRoutes.facts.test.ts` for `/facts`, `/find`, `/edits` `fact*`,
+  `/clear` and merge fact remapping) for the real fence and restore maintenance harnesses.
 - `src/lib/Others/StructuredMemory/TimelineTab.test.ts` controls edit and reread timing with scripted route replies and
   fake timers. See [read](read.md#tests) for the panel and [lifecycle](lifecycle.md#tests) for the adoption flow.
 - Focused command: `pnpm --silent test:agent structuredMemory edits TimelineTab`. No dedicated `slow` or `e2e` cases.

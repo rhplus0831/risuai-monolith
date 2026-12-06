@@ -589,12 +589,12 @@ describe("structured memory tasks", () => {
         const page = memoryRecords(["cara"], "Cara").pages[0];
         page.type = "character";
         page.sections = [
-            { ...page.sections[0], heading: "knowledge", body: "- Mira: sister\n- Oren: friend\n- Ada: captain" },
+            { ...page.sections[0], heading: "condition", body: "- Mira: sister\n- Oren: friend\n- Ada: captain" },
         ];
         const { terminal, patchRequest } = await beginPagePatch(t, [page]);
         const delta = {
             pageId: "cara",
-            heading: "knowledge",
+            heading: "condition",
             op: "delta",
             delta: { replace: [{ match: "- Oren:", line: "- Oren: ally" }], add: ["- Lin: guide"] },
         };
@@ -604,7 +604,7 @@ describe("structured memory tasks", () => {
         expect(runRecord(t).patches).toEqual([delta]);
         expect(pageRecords(t).find(({ id }) => id === "cara")!.sections).toEqual([
             expect.objectContaining({
-                heading: "knowledge",
+                heading: "condition",
                 body: "- Mira: sister\n- Oren: ally\n- Ada: captain\n- Lin: guide",
             }),
         ]);
@@ -1165,7 +1165,13 @@ describe("structured memory tasks", () => {
             { pageId: harborId, section: "Gate", before: "closed", after: "open", quote: "The gate opens." },
         ]);
         expect(admitted.knowledge).toEqual([
-            { pageId: "cara", fact: "Harbor opened", stance: "knows", knowers: [harborId], quote: "The gate opens." },
+            {
+                pageId: "cara",
+                fact: "Harbor opened",
+                stance: "knows",
+                knowers: ["cara", harborId],
+                quote: "The gate opens.",
+            },
         ]);
         expect(patchText).not.toContain("Fabricated fact");
         expect(patchText).not.toContain("A quote never spoken");
@@ -1233,6 +1239,7 @@ describe("structured memory tasks", () => {
         expect(t.embeddings.bodies.flatMap(({ input }) => input)).toEqual([
             "Cara promises to return.",
             "Harbor: Gate\nThe gate is open.",
+            "Harbor opened",
         ]);
     });
 

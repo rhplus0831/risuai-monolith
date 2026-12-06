@@ -30,6 +30,7 @@
         messages: "bg-primary-500",
         sections: "bg-secondary-500",
         events: "bg-meter-memory",
+        facts: "bg-warning-500",
     };
 </script>
 

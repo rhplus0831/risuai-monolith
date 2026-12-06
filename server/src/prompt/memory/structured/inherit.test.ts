@@ -596,3 +596,68 @@ it("rewinds structured relationships per relationshipId, maps dropped target pag
     }).pages!.find(({ id }) => id === "scene")!;
     expect(branchScene.placePageId).toBeUndefined();
 });
+
+it("drops post-branch holder acquisitions unless protected or re-granted by crossing events and flags orphaned facts", () => {
+    const sourceMessages = [message("m0", "Crossing"), message("m1", "Later branch")];
+    const crossing = {
+        ...event("e0", [anchor(sourceMessages[0], 0)]),
+        knowledge: [
+            { pageId: "ada", fact: "Shared secret", stance: "believes" as const, knowers: [], quote: "Crossing" },
+        ],
+    };
+    const behind = {
+        ...event("e1", [anchor(sourceMessages[1], 1)]),
+        knowledge: [
+            { pageId: "ben", fact: "Shared secret", stance: "knows" as const, knowers: [], quote: "Later branch" },
+        ],
+    };
+    const ada = page("ada");
+    const ben = page("ben");
+    const unprotected = {
+        id: "f-unprotected",
+        fact: "Shared secret",
+        visibility: "secret" as const,
+        holders: [
+            { pageId: "ada", stance: "knows" as const, sinceEventId: "e1" },
+            { pageId: "ben", stance: "knows" as const, sinceEventId: "e1" },
+        ],
+        quote: "Crossing",
+        provenance: ["e0", "e1"],
+        sources: crossing.sources,
+        locked: false,
+        updatedAt: 2,
+    };
+    const protectedFact = {
+        ...unprotected,
+        id: "f-locked",
+        locked: true,
+        provenance: ["e1"],
+    };
+
+    const result = inheritedRecords({
+        pages: [ada, ben],
+        events: [crossing, behind],
+        threads: [],
+        facts: [unprotected, protectedFact],
+        sourceMessages,
+        messages: sourceMessages.slice(0, 1),
+        hashOf,
+    });
+    expect(result.facts).toEqual([
+        {
+            ...unprotected,
+            holders: [{ pageId: "ada", stance: "believes", sinceEventId: "e0" }],
+            provenance: ["e0"],
+            unsupported: true,
+        },
+        {
+            ...protectedFact,
+            holders: [
+                { pageId: "ada", stance: "knows" },
+                { pageId: "ben", stance: "knows" },
+            ],
+            provenance: [],
+            unsupported: true,
+        },
+    ]);
+});

@@ -10,6 +10,7 @@ import {
     isSealedHypaV3Data,
     memoryAnchorState,
     type MemoryEvent,
+    type MemoryFact,
     type MemoryPage,
     type MemorySource,
 } from "../../../shared/structuredMemory.ts";
@@ -26,7 +27,7 @@ import { checkMemoryRow, memoryRowClaims, messageSourceHash } from "./memoryStor
 import type { ResourceBatchOperation, ResourceStore } from "./resourceStore.ts";
 import type { MaintenanceGate } from "./snapshots.ts";
 
-const memoryKinds = ["pages", "events", "threads"] as const;
+const memoryKinds = ["pages", "events", "threads", "facts"] as const;
 type MemoryKind = (typeof memoryKinds)[number];
 type Manifest = Record<MemoryKind, string[]>;
 
@@ -98,6 +99,7 @@ export function openCapture(file: string, id: string) {
         )
             throw new CaptureRefusal("corrupt");
         const dependencies = validHistoryDependencies(manifest.dependencies) ? manifest.dependencies : undefined;
+        if (manifest.facts === undefined) manifest.facts = [];
         for (const kind of memoryKinds) hashes(manifest[kind]);
         const memory = manifest as Manifest;
         let closed = false;
@@ -240,7 +242,7 @@ export async function restoreCapture(
     delete chat.activeStreamingDisplayOptimizationMode;
     if (chat.memos !== undefined && chatMemosError(chat.memos) !== null) delete chat.memos;
     if (isSealedHypaV3Data(chat.hypaV3Data)) delete chat.hypaV3Data;
-    const texts: Record<MemoryKind | "runs", string[]> = { pages: [], events: [], threads: [], runs: [] };
+    const texts: Record<MemoryKind | "runs", string[]> = { pages: [], events: [], threads: [], facts: [], runs: [] };
     let memoryOutcome: ChatHistoryRestoreAnswer["memoryOutcome"] = hasMemory ? "restored" : "none";
     const skipMemory = () => {
         for (const kind of memoryKinds) texts[kind].length = 0;
@@ -250,7 +252,7 @@ export async function restoreCapture(
         const claims = memoryRowClaims();
         for await (const page of capture.records(kind, signal)) {
             if (memoryOutcome === "skipped") continue;
-            const parsed = parseRestoredRecords({ pages: [], events: [], threads: [], [kind]: page });
+            const parsed = parseRestoredRecords({ pages: [], events: [], threads: [], facts: [], [kind]: page });
             if (!parsed) {
                 memoryOutcome = skipMemory();
                 continue;
@@ -447,6 +449,7 @@ export async function restoreCapture(
                 pendingPatch: { targets: { reason: true } },
             },
             threads: { title: true },
+            facts: { fact: true, quote: true },
         };
         try {
             for (const kind of memoryKinds) {
@@ -461,6 +464,8 @@ export async function restoreCapture(
                             event.keptState === memoryAnchorState(event.sources, originalMessages, messageSourceHash);
                         repairSources(event.sources);
                         if (kept) event.keptState = memoryAnchorState(event.sources, chat.message, messageSourceHash);
+                    } else if (kind === "facts") {
+                        repairSources((record as MemoryFact).sources);
                     } else if (kind === "pages") {
                         const page = record as MemoryPage;
                         for (const section of page.sections) repairSources(section.sources);

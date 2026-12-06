@@ -2,6 +2,8 @@ import type { Message } from "../../../../../shared/database.ts";
 import {
     type MemoryAnchoredSource,
     type MemoryEvent,
+    type MemoryFact,
+    type MemoryFactHolder,
     type MemoryPage,
     type MemoryPageHistoryEntry,
     type MemoryRelationship,
@@ -16,6 +18,7 @@ import {
 } from "../../../../../shared/structuredMemory.ts";
 import type { MemoryChanges, MemoryEventWrite } from "../../../data/memoryStore.ts";
 import { historyTargetKey, revertedRelationship } from "./pages.ts";
+import { factKey } from "./facts.ts";
 
 /**
  * What a chat copied or branched from another starts with, without any I/O: the source chat's records as
@@ -52,6 +55,7 @@ export type MemoryInheritance<M> = {
     pages: readonly MemoryPage[];
     events: readonly MemoryEvent[];
     threads: readonly MemoryThread[];
+    facts?: readonly MemoryFact[];
     sourceMessages: readonly M[];
     /** The new chat's messages. */
     messages: readonly M[];
@@ -311,6 +315,30 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
     const kept = new Set(rewound.map(({ id }) => id));
     const dropped = new Set(pages.flatMap(({ id }) => (kept.has(id) ? [] : [id])));
     const droppedTitles = new Map(pages.filter(({ id }) => dropped.has(id)).map(({ id, title }) => [id, title]));
+    const factPages = new Set(rewound.filter(({ type }) => type !== "scene").map(({ id }) => id));
+    const eventPosition = (event: MemoryEventWrite) =>
+        event.sources.length === 0 ? -1 : Math.min(...event.sources.map(({ index }) => index ?? Infinity));
+    const acquisitions = standingEvents.toSorted((a, b) => eventPosition(a) - eventPosition(b));
+    const crossingHolders = (fact: MemoryFact): Map<string, MemoryFactHolder> => {
+        const holders = new Map<string, MemoryFactHolder>();
+        for (const event of acquisitions) {
+            for (const item of event.knowledge) {
+                if (
+                    !factPages.has(item.pageId) ||
+                    (item.factId !== fact.id && factKey(item.fact) !== factKey(fact.fact))
+                )
+                    continue;
+                for (const pageId of [item.pageId, ...(item.knowers ?? [])]) {
+                    if (!factPages.has(pageId)) continue;
+                    const stance = pageId === item.pageId ? item.stance : "knows";
+                    const kept = holders.get(pageId);
+                    if (!kept) holders.set(pageId, { pageId, stance, sinceEventId: event.id });
+                    else if (stance === "knows") kept.stance = "knows";
+                }
+            }
+        }
+        return holders;
+    };
 
     /** `content` with only the evidence that crossed. */
     const withEvidence = <T extends Pick<MemorySectionContent, "provenance" | "sources">>(content: T): T => ({
@@ -384,6 +412,39 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
             };
         }),
         events: crossing,
+        facts: (arg.facts ?? [])
+            .filter(
+                (fact) =>
+                    fact.locked ||
+                    fact.userCorrected ||
+                    fact.provenance.length === 0 ||
+                    !fact.provenance.every((id) => behind.has(id)),
+            )
+            .map((fact) => {
+                const inherited = withEvidence(fact);
+                if (inherited.subjectPageId && dropped.has(inherited.subjectPageId)) delete inherited.subjectPageId;
+                const granted = crossingHolders(fact);
+                inherited.holders = fact.holders
+                    .filter(({ pageId }) => !dropped.has(pageId))
+                    .flatMap(({ sinceEventId, ...holder }) => {
+                        if (sinceEventId && behind.has(sinceEventId) && !fact.locked && !fact.userCorrected) {
+                            return granted.get(holder.pageId) ?? [];
+                        }
+                        return [
+                            {
+                                ...holder,
+                                ...(sinceEventId && crossingIds.has(sinceEventId) ? { sinceEventId } : {}),
+                            },
+                        ];
+                    });
+                if (
+                    fact.provenance.length > 0 &&
+                    (!inherited.provenance.some((id) => standing.has(id)) ||
+                        fact.provenance.some((id) => behind.has(id)))
+                )
+                    inherited.unsupported = true;
+                return inherited;
+            }),
         threads: threads.flatMap((thread) => {
             const { closedBy, ...open } = thread;
             if (thread.openedBy !== undefined && behind.has(thread.openedBy)) {

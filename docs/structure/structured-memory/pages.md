@@ -81,9 +81,10 @@ own.
 `mergedPages` and `splitPages` leave heading blockers for [the revert route](records.md#the-revert-route). See
 `revertChange` for refusals. `withHistory` drops oldest first, so a blocker outlives what it blocks.
 
-`remappedEvent` rewrites stored event references on merge, including pending targets, and `mergedPages` also remaps
-`scene.placePageId` when merging the linked location. Its comment owns what stays as stored and which reason wins when
-two pending targets coincide. Historical runs keep their original references.
+`remappedEvent` rewrites stored event references on merge, including pending targets; `remapFactsOnMerge` remaps
+`MemoryFact` `subjectPageId` and `holders`, and `mergedPages` also remaps `scene.placePageId` when merging the linked
+location. Its comment owns what stays as stored and which reason wins when two pending targets coincide. Historical runs
+keep their original references.
 
 `reshaped` outlives history on a merge target and both split pages. See `seededPage` in
 `server/src/prompt/memory/structured/rebuild.ts` for the seed and [Limitations](#limitations) for how a branch treats
@@ -102,7 +103,8 @@ parser, the read-only button, and the chat revision it writes outside the memory
    client sends Markdown to `POST STRUCTURED_MEMORY_PATH/:characterId/:chatId/import`, where the server applies its
    configured `restoreBodyBytes` to the JSON request, including escaping and file paths.
 2. `parseMemoryPackage` owns the grammar, per-record validation, and refusal list. The route returns that list in
-   `StructuredMemoryImportAnswer`. The parser admits pages as live and uses `parseRestoredRecords` in `restore.ts`.
+   `StructuredMemoryImportAnswer`. It reads `facts.md` (`MEMORY_PACKAGE_VERSION` 3) while accepting older v1/v2 packages
+   without `facts.md`. The parser admits pages as live and uses `parseRestoredRecords` in `restore.ts`.
 3. Parsing, epoch, fence, maintenance and empty-target checks, and the write at the tab's revision share one synchronous
    step. A chat with any rows or a pending `chatAdoptionHold`, or files with no admitted records, gets
    `imported: false`. The route header explains why add-only import is refused.
@@ -140,8 +142,8 @@ parser, the read-only button, and the chat revision it writes outside the memory
   scene even during a snapshot walk.
 - `toolEntry` in `pages.ts` owns the eventless history shape. Notes and added sections reuse `create` and `edit` because
   older chat-file readers check the closed list of kinds.
-- The route commits the merge's page, event, and thread remapping together. `mergedPages` defines which references and
-  logs it leaves as written, including what happens when the source is restored.
+- The route commits the merge's page, event, thread, and fact remapping together. `mergedPages` defines which references
+  and logs it leaves as written, including what happens when the source is restored.
 - Purge, merge, and split capture the chat before confirmation and carry it through `runTool`/`sendChange`; navigation
   never redirects the request to another chat.
 

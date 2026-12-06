@@ -240,6 +240,14 @@ export const MEMORY_TABLES_SQL = `
         data TEXT NOT NULL,
         UNIQUE (chatSeq, id)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS memory_facts (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        visibility TEXT NOT NULL,
+        data TEXT NOT NULL,
+        UNIQUE (chatSeq, id)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS memory_runs (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
@@ -300,6 +308,14 @@ const MEMORY_REBUILD_TABLES_SQL = `
         id TEXT NOT NULL,
         title TEXT NOT NULL,
         state TEXT NOT NULL,
+        data TEXT NOT NULL,
+        UNIQUE (chatSeq, id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS memory_staged_facts (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        chatSeq INTEGER NOT NULL REFERENCES chats (seq) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        visibility TEXT NOT NULL,
         data TEXT NOT NULL,
         UNIQUE (chatSeq, id)
     ) STRICT;
@@ -413,6 +429,7 @@ const MEMORY_ROUND_INDEXES_SQL = `
     CREATE INDEX IF NOT EXISTS memory_events_chat_seq ON memory_events (chatSeq, seq);
     CREATE INDEX IF NOT EXISTS memory_runs_chat_seq ON memory_runs (chatSeq, seq);
     CREATE INDEX IF NOT EXISTS memory_threads_chat_seq ON memory_threads (chatSeq, seq);
+    CREATE INDEX IF NOT EXISTS memory_facts_chat_seq ON memory_facts (chatSeq, seq);
 `;
 
 /**

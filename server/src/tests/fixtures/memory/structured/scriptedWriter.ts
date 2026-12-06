@@ -178,7 +178,7 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
         }
         const user = messages.find(({ role }) => role === "user")?.content ?? "";
         const cast = rows<CastRow>(slice(user, "Pages:\n", "\n\nScene:\n"));
-        const threads = rows<ThreadRow>(slice(user, "Open threads:\n", "\n\nBefore these messages:\n"));
+        const threads = rows<ThreadRow>(slice(user, "Open threads:\n", "\n\nKnown facts:\n"));
         // The story quotes its messages verbatim, so the tags between their sentences are left out.
         const recorded = slice(user, "Messages to record:\n", null).replace(QUOTE_TAG_MARK, "");
         const ids = [...recorded.matchAll(/^\[m:([^\]]+)\] /gm)].map((match) => match[1]);

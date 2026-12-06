@@ -267,8 +267,8 @@ async function pressMemoryClear(chatRef: ChatRef) {
         }
         return;
     }
-    const { revision, pages, trash, events, threads } = contents.value;
-    if (pages.length + trash.length + events.length + threads.length === 0) {
+    const { revision, pages, trash, events, threads, facts } = contents.value;
+    if (pages.length + trash.length + events.length + threads.length + facts.length === 0) {
         alertToast(text.nothing);
         return;
     }

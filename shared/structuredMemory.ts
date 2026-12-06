@@ -67,6 +67,10 @@ export type MemoryThreadState = (typeof MEMORY_THREAD_STATES)[number];
 export const MEMORY_KNOWLEDGE_STANCES = ["knows", "believes"] as const;
 export type MemoryKnowledgeStance = (typeof MEMORY_KNOWLEDGE_STANCES)[number];
 
+export const MEMORY_FACT_VISIBILITIES = ["common", "secret"] as const;
+export type MemoryFactVisibility = (typeof MEMORY_FACT_VISIBILITIES)[number];
+export type MemoryFactHolder = { pageId: string; stance: MemoryKnowledgeStance; sinceEventId?: string };
+
 /** Why an event's sources no longer match the chat. */
 export const MEMORY_STALE_REASONS = ["changed", "missing", "inserted", "moved"] as const;
 export type MemoryStaleReason = (typeof MEMORY_STALE_REASONS)[number];
@@ -120,6 +124,7 @@ export const MEMORY_INPUT_BREAKDOWN_BUCKETS = [
     "messages",
     "sections",
     "events",
+    "facts",
 ] as const;
 export type MemoryInputBreakdownBucket = (typeof MEMORY_INPUT_BREAKDOWN_BUCKETS)[number];
 export type MemoryInputBreakdown = Partial<Record<MemoryInputBreakdownBucket, number>> & { estimated?: true };
@@ -210,7 +215,6 @@ export const CHARACTER_SECTION_SLOTS = [
     "currentState",
     "condition",
     "relationships",
-    "knowledge",
     "goals",
     "inventory",
     "openContinuity",
@@ -220,7 +224,6 @@ export type CharacterSectionSlot = (typeof CHARACTER_SECTION_SLOTS)[number];
 /** Character sections whose individual lines a delta may change. */
 export const MEMORY_DELTA_SLOTS = [
     "condition",
-    "knowledge",
     "goals",
     "inventory",
     "openContinuity",
@@ -231,6 +234,8 @@ export const STRUCTURED_MEMORY_LIMITS = {
     keyLinesPerEvent: 5,
     stateChangesPerEvent: 8,
     knowledgePerEvent: 8,
+    promptFacts: 40,
+    factsPerChat: 256,
     relationshipShiftsPerEvent: 8,
     /** Each of an event's thread lists: added, closed, and moved. */
     threadsPerEvent: 8,
@@ -364,9 +369,7 @@ export const MEMORY_SECTION_BUDGETS = {
 } as const satisfies Record<MemoryPageType, number>;
 
 /** Character slots with tighter compaction budgets than their page type, in `body.length`. */
-export const MEMORY_CHARACTER_SLOT_BUDGETS = {
-    knowledge: 1000,
-} as const satisfies Partial<Record<CharacterSectionSlot, number>>;
+export const MEMORY_CHARACTER_SLOT_BUDGETS = {} as const satisfies Partial<Record<CharacterSectionSlot, number>>;
 
 /** The scene field's soft limit, a character slot's budget, or the page type's budget. */
 export function memorySectionBudget(type: MemoryPageType, heading: string, currentLength = 0): number {
@@ -480,8 +483,27 @@ export interface MemoryTrustFlags {
     userCorrected?: boolean;
 }
 
+export interface MemoryFact extends MemoryTrustFlags {
+    id: string;
+    fact: string;
+    visibility: MemoryFactVisibility;
+    subjectPageId?: string;
+    holders: MemoryFactHolder[];
+    quote: string;
+    axes?: MemoryAxes;
+    grade?: number;
+    provenance: string[];
+    sources: MemorySource[];
+    locked: boolean;
+    updatedAt: number;
+    unsupported?: boolean;
+}
+
 /** One fact as the writer returns it; it carries no grade because code owns grades. */
 export interface MemoryKnowledgeDraft {
+    factId?: string;
+    visibility?: MemoryFactVisibility;
+    subjectPageId?: string;
     pageId: string;
     fact: string;
     stance: MemoryKnowledgeStance;
@@ -1283,7 +1305,7 @@ export interface StructuredMemorySettings {
 export type StructuredMemoryStage = keyof StructuredMemorySettings["stageProfiles"];
 
 /** The kinds of record the read routes address by id. */
-export const MEMORY_RECORD_KINDS = ["pages", "events", "threads", "runs"] as const;
+export const MEMORY_RECORD_KINDS = ["pages", "events", "threads", "runs", "facts"] as const;
 export type StructuredMemoryRecordKind = (typeof MEMORY_RECORD_KINDS)[number];
 
 /** The record each kind addresses. */
@@ -1292,6 +1314,7 @@ export type StructuredMemoryRecordOf = {
     events: MemoryEvent;
     threads: MemoryThread;
     runs: MemoryRun;
+    facts: MemoryFact;
 };
 
 /** Listed fields and stored bytes; event rows also carry a mark derived from their JSON in SQLite. */
@@ -1309,6 +1332,7 @@ export type StructuredMemoryContents = {
     trash: StructuredMemoryContentsRow<MemoryPage, "id" | "title">[];
     events: (StructuredMemoryContentsRow<MemoryEvent, "id" | "title" | "status"> & { pendingPatch?: true })[];
     threads: StructuredMemoryContentsRow<MemoryThread, "id" | "title" | "state">[];
+    facts: (StructuredMemoryContentsRow<MemoryFact, "id" | "visibility"> & { fact?: string })[];
     runs: (StructuredMemoryContentsRow<MemoryRun, "id" | "result"> & { kind?: Exclude<MemoryRunKind, "record"> })[];
 };
 
@@ -1350,6 +1374,7 @@ export type StructuredMemoryHealthFacts = {
     /** Active events with pending page updates; absent means 0, and a zero count is omitted by the store. */
     pendingPatches?: number;
     unsupportedSections: number;
+    unsupportedFacts?: number;
     overBudgetSections: number;
 };
 
@@ -1691,7 +1716,16 @@ export type StructuredMemoryFindHit =
           excerpt: string;
           mention?: StructuredMemoryPageMention;
       }
-    | { kind: "thread"; id: string; title: string; state: MemoryThreadState };
+    | { kind: "thread"; id: string; title: string; state: MemoryThreadState }
+    | {
+          kind: "fact";
+          id: string;
+          fact: string;
+          visibility: MemoryFactVisibility;
+          subjectPageId?: string;
+          holders: MemoryFactHolder[];
+          excerpt: string;
+      };
 
 /**
  * A find round's cursor walks live pages then non-retracted events for text, or non-retracted events
@@ -1725,6 +1759,26 @@ export type StructuredMemoryFindRound = {
  * event to start from.
  */
 export type StructuredMemoryEdit =
+    | {
+          kind: "factAdd";
+          fact: string;
+          visibility: MemoryFactVisibility;
+          subjectPageId?: string;
+          holders: { pageId: string; stance: MemoryKnowledgeStance }[];
+      }
+    | {
+          kind: "factEdit";
+          factId: string;
+          fact?: string;
+          visibility?: MemoryFactVisibility;
+          subjectPageId?: string | null;
+          holders?: { pageId: string; stance: MemoryKnowledgeStance }[];
+      }
+    | { kind: "factDelete"; factId: string }
+    | { kind: "factLock"; factId: string; locked: boolean }
+    | { kind: "factKeep"; factId: string; preserve: boolean }
+    | { kind: "factRelease"; factId: string }
+    | { kind: "factSuppress"; factId: string; suppressed: boolean }
     | { kind: "section"; pageId: string; heading: string; body: string }
     | { kind: "sectionAdd"; pageId: string; heading: string; body: string }
     | { kind: "sectionDelete"; pageId: string; heading: string }
@@ -1778,6 +1832,7 @@ export type StructuredMemoryEditAnswer = { revision: string } & (
     | { kind: "pages"; data: MemoryPage }
     | { kind: "threads"; data: MemoryThread }
     | { kind: "events"; data: MemoryEvent }
+    | { kind: "facts"; data: MemoryFact | null }
 );
 
 /**
@@ -1822,7 +1877,7 @@ export type StructuredMemoryPageTool =
 export type StructuredMemoryPageToolAnswer = { revision: string; data: MemoryPage | null };
 
 /** The version the package's `timeline.md` and `threads.md` name; a package before `threads.md` is 1. */
-export const MEMORY_PACKAGE_VERSION = 2;
+export const MEMORY_PACKAGE_VERSION = 3;
 
 /** One file of a Markdown package as the import route takes it: its path in the zip, and its text. */
 export type StructuredMemoryImportFile = { path: string; text: string };
@@ -1854,7 +1909,7 @@ export type StructuredMemoryImportRefusal = { file: string; reason: MemoryImport
  */
 export type StructuredMemoryImportAnswer = {
     revision: string;
-    imported: { pages: number; events: number; threads: number } | false;
+    imported: { pages: number; events: number; threads: number; facts: number } | false;
     refusals: StructuredMemoryImportRefusal[];
 };
 
@@ -1917,8 +1972,20 @@ export type StructuredMemoryThreadsRound = {
     rebuild: StructuredMemoryRebuild | null;
 };
 
+export type StructuredMemoryFactsRound = {
+    revision: string;
+    facts: MemoryFact[];
+    next: number | null;
+    rebuild: StructuredMemoryRebuild | null;
+};
+
 /** What a chat file holds of a chat's memory. Never a run: a run holds a whole prompt, and a file can be passed on. */
-export type StructuredMemoryFileRecords = { pages: MemoryPage[]; events: MemoryEvent[]; threads: MemoryThread[] };
+export type StructuredMemoryFileRecords = {
+    pages: MemoryPage[];
+    events: MemoryEvent[];
+    threads: MemoryThread[];
+    facts?: MemoryFact[];
+};
 
 /**
  * One chat's entry in the optional `structuredMemory` list of an exported `risuChat` or `risuAllChats` file.

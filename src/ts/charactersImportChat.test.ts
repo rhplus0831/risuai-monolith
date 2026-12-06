@@ -845,7 +845,9 @@ function memoryRead(records: StructuredMemoryFileRecords, route: string, runs: u
             ? { revision: "r", pages: records.pages, events: records.events, next: null }
             : route === "threads"
               ? { revision: "r", threads: records.threads, next: null }
-              : { revision: "r", ...records, runs },
+              : route === "facts"
+                ? { revision: "r", facts: records.facts ?? [], next: null }
+                : { revision: "r", facts: [], ...records, runs },
     );
 }
 
@@ -1045,7 +1047,7 @@ it("exports all chats with an entry for pages, events or threads, stripping rece
     }));
     serveMemory(b, (chatId, route) =>
         memoryRead(
-            entries.find((entry) => entry.chatId === chatId) ?? { pages: [], events: [], threads: [] },
+            entries.find((entry) => entry.chatId === chatId) ?? { pages: [], events: [], threads: [], facts: [] },
             route,
             chatId === "runs" ? [{ id: "private-run", input: "PRIVATE PROMPT" }] : [],
         ),
@@ -1176,7 +1178,7 @@ it("keeps all imported chats and reports refused, unrestored and oversized recor
     await b.sync.flushResources();
     await vi.advanceTimersByTimeAsync(0);
     expect(requests).toHaveLength(4);
-    expect(requests.at(-1)!.body).toEqual(fileRecords("Healthy"));
+    expect(requests.at(-1)!.body).toEqual({ ...fileRecords("Healthy"), facts: [] });
     const imported = b.chatsOf(b.alpha).slice(0, 4);
     expect(imported.map((chat) => chat.name)).toEqual(inputs.map((chat) => chat.name));
     for (const chat of imported) expect(b.fake.chat(b.alpha, chat.id)!.data.name).toBe(chat.name);
@@ -1349,7 +1351,17 @@ it("exports a trash-only chat in JSON and warns that HTML omits its Structured M
                 ? { revision: "r", pages: [trash], events: [], next: null }
                 : route === "threads"
                   ? { revision: "r", threads: [], next: null }
-                  : { revision: "r", pages: [], trash: [{ id: trash.id }], events: [], threads: [], runs: [] },
+                  : route === "facts"
+                    ? { revision: "r", facts: [], next: null }
+                    : {
+                          revision: "r",
+                          pages: [],
+                          trash: [{ id: trash.id }],
+                          events: [],
+                          threads: [],
+                          facts: [],
+                          runs: [],
+                      },
         ),
     );
     alerts.select.mockResolvedValueOnce("0");
@@ -1378,13 +1390,16 @@ it("explains in Korean that an HTML export omits Structured Memory records", asy
                     ? { revision: "r", pages: records.pages, events: records.events, next: null }
                     : route === "threads"
                       ? { revision: "r", threads: [], next: null }
-                      : {
-                            revision: "r",
-                            pages: records.pages.map(({ id }) => ({ id })),
-                            events: [],
-                            threads: [],
-                            runs: [],
-                        },
+                      : route === "facts"
+                        ? { revision: "r", facts: [], next: null }
+                        : {
+                              revision: "r",
+                              pages: records.pages.map(({ id }) => ({ id })),
+                              events: [],
+                              threads: [],
+                              facts: [],
+                              runs: [],
+                          },
             ),
         );
         alerts.select.mockResolvedValueOnce("2").mockResolvedValueOnce("1").mockResolvedValueOnce("0");

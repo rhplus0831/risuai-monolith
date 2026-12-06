@@ -11,6 +11,7 @@ import {
     MEMORY_THREAD_STATES,
     type CharacterSectionSlot,
     type MemoryPage,
+    type MemoryFact,
     type MemoryStoryDate,
     type MemoryThread,
     formatStoryDate,
@@ -66,6 +67,7 @@ export const ANALYSIS_SLOT_NAMES = [
     "cast",
     "scene",
     "threads",
+    "facts",
     "previous",
     "messages",
 ] as const;
@@ -80,7 +82,7 @@ export const REQUIRED_SLOT_NAMES = {
 } as const satisfies Record<"analysis" | "patch", readonly string[]>;
 
 /** The prompt's named inputs. */
-export type AnalysisSlots = Record<(typeof ANALYSIS_SLOT_NAMES)[number], string>;
+export type AnalysisSlots = Record<Exclude<(typeof ANALYSIS_SLOT_NAMES)[number], "facts">, string> & { facts?: string };
 
 /** The patch prompt's named inputs. */
 export type PatchSlots = Record<(typeof PATCH_SLOT_NAMES)[number], string>;
@@ -108,6 +110,8 @@ export type AnalysisInput = {
     threads: readonly MemoryThread[];
     /** The open threads left out, which the slot states so the model knows the list is not all of them. */
     moreThreads?: number;
+    facts?: readonly MemoryFact[];
+    moreFacts?: number;
     /** The last recorded event's title. */
     previousTitle: string | undefined;
     /** The chat's stored messages. */
@@ -159,7 +163,7 @@ const FORMAT = (
   "storyTime": { "text": "when this happens in the story, or empty", "date": "YYYY-MM-DD, or MM-DD with no year stated; only a date the messages state" },
   "keyLines": [{ "speaker": "speaker label", "text": "quote" }],
   "stateChanges": [{ "pageId": "page id", "section": "what changed", "before": "old value", "after": "new value", "quote": "quote" }],
-  "knowledge": [{ "pageId": "page id of who learned it", "fact": "the fact", "stance": "${MEMORY_KNOWLEDGE_STANCES.join(" or ")}", "quote": "quote", "knowers": ["page id, only on a secret"], "axes": { "persistence": 0, "change": 0, "reach": 0 } }],
+  "knowledge": [{ "pageId": "page id of who learned it", "fact": "the fact, or empty when reusing factId", "factId": "optional known fact id", "visibility": "common or secret, optional", "subjectPageId": "optional page this fact is about", "stance": "${MEMORY_KNOWLEDGE_STANCES.join(" or ")}", "quote": "quote", "knowers": ["page id, only on a secret"], "axes": { "persistence": 0, "change": 0, "reach": 0 } }],
   "relationshipShifts": [{ "from": "page id", "to": "page id", "direction": "how it moved", "note": "why" }],
   "openThreads": {
     "add": [{ "title": "a new promise or open question", "who": ["page id"] }],
@@ -184,6 +188,8 @@ const RELATIVE_DAY_WORDING =
 const RELATIVE_DAY_RULE = `- A summary, a fact, and a page's text are read long after they are written: ${RELATIVE_DAY_WORDING} Name the date when the event has one, otherwise the time of day or what it followed.`;
 
 const RULES = `Rules:
+- Reuse a listed factId for an existing fact to add knowers, upgrade "believes" to "knows", or promote "secret" to "common". Never invent a factId. A reused fact may leave fact empty.
+- Set visibility to "secret" for knowledge limited to particular holders, listing their page ids in knowers; use "common" for public knowledge. subjectPageId names the page the fact is about, which may differ from who learned it.
 - A key line's text and every "quote" is preferably a tag reference ("@q3", "@s12"), or a verbatim copy. A "quote" can also use "@k2" for this answer's second key line. Under "Messages to record", [q3] / [s12] stand before the segments they name and are not part of the text: leave marks out of copies. An @q reference gives speech without its quotation marks.
 - A copy is verbatim from one message under "Messages to record", at most ${LIMITS.keyLineChars} characters: never reworded, never joined across messages or across an [Image] mark, never taken from the context.
 - Page and thread ids come only from the lists shown. Never invent an id: a lasting subject with no listed page gets a "create" in pageCandidates, and its exact title stands in for its id in this answer. Leave out the rest.
@@ -254,8 +260,6 @@ function renderPatchRules(
             `- currentState holds what is true of the character right now: where they are, what they are doing, how they feel. An upsert replaces it with the present state and keeps nothing that has passed. The state of their body and the values the story tracks for them are condition, not currentState.`,
         keep("condition") &&
             `- condition holds the state of the character's body (health, injuries, fatigue, a lasting physical change) and the values the story tracks for them (HP, MP, a level, a stat, a gauge, a counter), one short line each, - <name>: <current value>. It outlasts the scene: an upsert repeats every line the event leaves unchanged, replaces a changed line with its present value, and removes a line only when the event shows it no longer applies. What the character carries or owns, money included, is inventory, and a debt or a promise is openContinuity, not condition.`,
-        keep("knowledge") &&
-            `- knowledge holds only facts the character will act on later, one short line each, and need not repeat the event's knowledge items, which are already recorded.`,
         keep("relationships") &&
             `- relationships are per-target entries under a character's relationships list: patch one target per patch with heading "relationships", op "upsert" or "delete", and targetPageId (for a live non-scene page other than the character) or targetName (only to update or delete an already listed unlinked target; never create a new targetName). Keep each standing focused on current standing in at most ${relationshipStandingSoftChars} characters; never write "(was: ...)" lines in a standing, and leave locked or omitted entries untouched.`,
         keep("goals") &&
@@ -306,7 +310,6 @@ function patchRulesFor(rows: readonly PatchRow[], several: boolean, relationship
         identity: editable.has("identity"),
         currentState: editable.has("currentState"),
         condition: editable.has("condition"),
-        knowledge: editable.has("knowledge"),
         relationships: characters.some((row) => row.relationships !== undefined),
         goals: editable.has("goals"),
         inventory: editable.has("inventory"),
@@ -345,21 +348,13 @@ const BATCH_COMPACT_FORMAT = `Answer with one JSON object and nothing else:
 { "compactions": [{ "pageId": "the section's pageId", "heading": "the section's heading", "body": "the section's whole shorter text" }] }
 Return one item per section. Copy each section's pageId and heading exactly.`;
 
-const COMPACT_KNOWLEDGE_RULES = `- Keep secrets, facts other characters do not know, and facts that still change what the character will do, and add nothing.
-- Drop facts the story has moved past and details a broader fact already implies; each fact remains on the timeline.
-- Keep one fact per line.`;
 const COMPACT_GENERAL_RULES = `- Keep every fact that is still true and each current value, and add nothing.
 - Drop repetition and superseded "(was: ...)" lines first.`;
 const COMPACT_DATE_RULE = `- Keep the dates the section names and ${RELATIVE_DAY_WORDING}`;
 
-function compactRuleKind(type: MemoryPage["type"], heading: string): "knowledge" | "general" {
-    return type === "character" && heading === "knowledge" ? "knowledge" : "general";
-}
-
-/** Compaction aims below the section's budget, with specific rules for character knowledge. */
+/** Compaction aims below the section's budget. */
 function compactRules(type: MemoryPage["type"], heading: string): string {
-    const kind = compactRuleKind(type, heading);
-    const rules = kind === "knowledge" ? COMPACT_KNOWLEDGE_RULES : COMPACT_GENERAL_RULES;
+    const rules = COMPACT_GENERAL_RULES;
     const budget = memorySectionBudget(type, heading);
     return `Rules:\n${rules}\n${COMPACT_DATE_RULE}\n- Aim for at most ${sectionTargetChars(budget)} characters.`;
 }
@@ -396,6 +391,9 @@ Scene:
 
 Open threads:
 {{slot::threads}}
+
+Known facts:
+{{slot::facts}}
 
 Before these messages:
 {{slot::previous}}
@@ -545,8 +543,17 @@ export const messageEntryLabel = (messageId: string) => `[m:${messageId}] `;
  * The scene slot starts with each field's rewrite limit. The rules optionally guide key-line selection
  * and end with the owner's own instructions.
  */
-export function analysisSlots(input: AnalysisInput): AnalysisSlots {
+export function analysisSlots(input: AnalysisInput): Required<AnalysisSlots> {
     const tags = input.tags ?? quoteTags(input.window, input);
+    const titles = new Map(input.cast.map(({ id, title }) => [id, title]));
+    const factsSlot =
+        [
+            ...(input.facts ?? []).map(
+                (fact) =>
+                    `[${fact.id}] (${fact.visibility}) ${fact.subjectPageId ? `[about: ${titles.get(fact.subjectPageId) ?? fact.subjectPageId}] ` : ""}${fact.fact} — knowers: ${fact.holders.map((holder) => `${titles.get(holder.pageId) ?? holder.pageId}${holder.stance === "believes" ? "(believes)" : ""}`).join(", ")}`,
+            ),
+            ...(input.moreFacts ? [`(${input.moreFacts} more facts not listed)`] : []),
+        ].join("\n") || NONE;
     return {
         format: FORMAT(input.pageCandidatesLimit),
         rules: withOwnerInstructions(
@@ -561,6 +568,7 @@ export function analysisSlots(input: AnalysisInput): AnalysisSlots {
                 ...input.threads.map(({ id, title, who, state }) => JSON.stringify({ id, title, who, state })),
                 ...(input.moreThreads ? [`(${input.moreThreads} more open threads are not listed)`] : []),
             ].join("\n") || NONE,
+        facts: factsSlot,
         previous: previousSlot(input),
         messages: [
             ...(tags.greeting !== undefined ? [greetingEntry(input.greetingSpeaker ?? "", tags.greeting)] : []),
@@ -621,18 +629,9 @@ export function compactSlots({ language, ownerInstructions, target }: CompactInp
     };
 }
 
-/** Each rule set names the sections it governs and appears only when the chunk needs it. */
+/** Every section shares the same preservation rules and its own target length. */
 export function batchCompactSlots({ language, ownerInstructions, targets }: BatchCompactInput): BatchCompactSlots {
-    const kinds = new Set(targets.map(({ page: { type }, heading }) => compactRuleKind(type, heading)));
-    const rules = ["Rules for every section:", COMPACT_DATE_RULE];
-    if (kinds.has("knowledge")) {
-        rules.push(`For character pages' "knowledge" sections:\n${COMPACT_KNOWLEDGE_RULES}`);
-    }
-    if (kinds.has("general")) {
-        rules.push(
-            `For all sections on non-character pages and all other headings on character pages:\n${COMPACT_GENERAL_RULES}`,
-        );
-    }
+    const rules = ["Rules for every section:", COMPACT_DATE_RULE, COMPACT_GENERAL_RULES];
     rules.push("- For every section, aim for at most its targetChars characters.");
     return {
         format: BATCH_COMPACT_FORMAT,
@@ -836,7 +835,12 @@ export function assembleAnalysisPrompt(
     instructions: string,
     slots: AnalysisSlots,
 ): FilledPrompt {
-    return assembleWriterPrompt(host, analysisFrame(instructions), slots, "language");
+    return assembleWriterPrompt(
+        host,
+        analysisFrame(instructions),
+        { ...slots, facts: slots.facts ?? NONE },
+        "language",
+    );
 }
 
 /** The default patch call, with target-varying rule suffixes after the leading system block. */

@@ -86,10 +86,12 @@ const MEMORY_TABLES = [
     "memory_events",
     "memory_threads",
     "memory_runs",
+    "memory_facts",
     "memory_staged_pages",
     "memory_staged_events",
     "memory_staged_threads",
     "memory_staged_runs",
+    "memory_staged_facts",
 ];
 const CHECKPOINT_TABLES = ["chatCheckpoints", "checkpointPages", "checkpointPageRefs"];
 /** The chat history's text the mark and the re-check read whole, each under its metrics table name. */
@@ -695,7 +697,7 @@ export function createAssetLifecycle(
                 );
             }
             for (const table of MEMORY_TABLES) {
-                const titled = !table.endsWith("runs");
+                const titled = !table.endsWith("runs") && !table.endsWith("facts");
                 await rows(
                     table,
                     titled ? "title, data" : "data",
@@ -761,14 +763,15 @@ export function createAssetLifecycle(
                                         !isPlainObject(value) ||
                                         !MEMORY_RECORD_KINDS.every(
                                             (kind) =>
-                                                Array.isArray(value[kind]) &&
-                                                value[kind].every((item: unknown) => typeof item === "string"),
+                                                (kind === "facts" && value[kind] === undefined) ||
+                                                (Array.isArray(value[kind]) &&
+                                                    value[kind].every((item: unknown) => typeof item === "string")),
                                         )
                                     ) {
                                         throw new Error("Invalid memory manifest");
                                     }
                                     for (const kind of MEMORY_RECORD_KINDS) {
-                                        for (const chunk of value[kind] as string[]) {
+                                        for (const chunk of (value[kind] ?? []) as string[]) {
                                             chunks.add(chunk);
                                         }
                                     }

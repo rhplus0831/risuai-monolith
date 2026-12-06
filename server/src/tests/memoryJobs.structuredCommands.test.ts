@@ -866,7 +866,7 @@ describe("structured memory job hand-offs", () => {
                         warnings: [expect.objectContaining({ kind: "lockedSection" })],
                         slots: {
                             analysis: {
-                                unquoted: ["format", "rules", "language", "cast", "threads", "previous"],
+                                unquoted: ["format", "rules", "language", "cast", "threads", "facts", "previous"],
                                 unknown: ["typo"],
                             },
                             patch: { unquoted: ["format", "rules", "language"], unknown: [] },

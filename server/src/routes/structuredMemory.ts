@@ -23,6 +23,9 @@ import {
     memoryEventAdoptedLineage,
     MEMORY_HEALTH_ROUND_BYTES,
     MEMORY_KNOWLEDGE_STANCES,
+    MEMORY_FACT_VISIBILITIES,
+    type MemoryFactHolder,
+    type StructuredMemoryFactsRound,
     MEMORY_RECORD_KINDS,
     MEMORY_REVISION_CHATS_MAX,
     MEMORY_RUNS_ROUND_ROWS,
@@ -100,6 +103,8 @@ import { adoptedEvents } from "../prompt/memory/structured/adopt.ts";
 import { chapterUnits } from "../prompt/memory/structured/chapters.ts";
 import {
     addedThread,
+    addedFact,
+    applyFactEdit,
     applyEventRepair,
     applyEventRelease,
     applyEventText,
@@ -273,7 +278,7 @@ async function savedSceneBudget(
         if (!isModelDescriptor(model) || model.id !== scope.db.aiModel) return undefined;
         admitProviderModels(scope, [{ name: model.id.slice("pluginmodel:::".length), model }]);
     }
-    const listed = store.memory.readKinds(characterId, chatId, ["pages", "events"]);
+    const listed = store.memory.readKinds(characterId, chatId, ["pages", "events", "facts"]);
     if (!listed?.pages.some(({ id }) => id === scene.id)) return undefined;
     const pages: MemoryPage[] = [];
     for (const { id } of listed.pages) {
@@ -298,6 +303,7 @@ async function savedSceneBudget(
     const { required } = await prepareRetrieval({
         pages,
         events: reconcileEvents(events, chat.message),
+        facts: listed.facts.flatMap(({ id }) => store.memory.readRecord(characterId, chatId, "facts", id)?.data ?? []),
         entries,
         stage: scene.participants ?? [],
         threads: [],
@@ -334,7 +340,7 @@ function parseImportFiles(value: unknown): StructuredMemoryImportFile[] | null {
 
 /** Whether a chat's contents list a row of any kind, the trash and the runs included. */
 function holdsRows(contents: MemoryContents): boolean {
-    return [contents.pages, contents.trash, contents.events, contents.threads, contents.runs].some(
+    return [contents.pages, contents.trash, contents.events, contents.threads, contents.runs, contents.facts].some(
         ({ length }) => length > 0,
     );
 }
@@ -653,6 +659,45 @@ function pageMention(event: Record<string, unknown>, pageId: string): Structured
     return { grade: Number.isSafeInteger(event.grade) ? (event.grade as number) : null, storyTime, knowledge, shifts };
 }
 
+function findFactHits(id: string, fact: unknown, query: { q: string } | { page: string }): StructuredMemoryFindHit[] {
+    if (!isPlainObject(fact) || typeof fact.fact !== "string" || !Array.isArray(fact.holders)) return [];
+    const visibility = MEMORY_FACT_VISIBILITIES.find((known) => known === fact.visibility);
+    if (!visibility) return [];
+    const holders = fact.holders.flatMap((holder): MemoryFactHolder[] => {
+        if (!isPlainObject(holder) || typeof holder.pageId !== "string") return [];
+        const stance = MEMORY_KNOWLEDGE_STANCES.find((known) => known === holder.stance);
+        return stance
+            ? [
+                  {
+                      pageId: holder.pageId,
+                      stance,
+                      ...(typeof holder.sinceEventId === "string" ? { sinceEventId: holder.sinceEventId } : {}),
+                  },
+              ]
+            : [];
+    });
+    const subjectPageId = typeof fact.subjectPageId === "string" ? fact.subjectPageId : undefined;
+    const excerpt =
+        "q" in query
+            ? findExcerpt(fact.fact, query.q)
+            : subjectPageId === query.page || holders.some(({ pageId }) => pageId === query.page)
+              ? findTextWindow(fact.fact)
+              : null;
+    return excerpt === null
+        ? []
+        : [
+              {
+                  kind: "fact",
+                  id,
+                  fact: fact.fact,
+                  visibility,
+                  holders,
+                  ...(subjectPageId ? { subjectPageId } : {}),
+                  excerpt,
+              },
+          ];
+}
+
 /** A thread hit when its `who` names the page. */
 function findThreadHits(id: string, thread: unknown, pageId: string): StructuredMemoryFindHit[] {
     if (!isPlainObject(thread) || !Array.isArray(thread.who) || !thread.who.includes(pageId)) {
@@ -709,7 +754,8 @@ function findEventHits(
 }
 
 /** The id of the record `edit` addresses. */
-function editedRecordId(edit: Exclude<StructuredMemoryEdit, { kind: "threadAdd" }>): string {
+function editedRecordId(edit: Exclude<StructuredMemoryEdit, { kind: "threadAdd" | "factAdd" }>): string {
+    if ("factId" in edit) return edit.factId;
     switch (edit.kind) {
         case "thread":
             return edit.threadId;
@@ -1494,7 +1540,7 @@ export function registerStructuredMemoryRoutes(
             const contents = store.memory.readKinds(
                 characterId,
                 chatId,
-                "q" in query ? ["pages", "events"] : ["events", "threads"],
+                "q" in query ? ["pages", "events", "facts"] : ["events", "threads", "facts"],
             )!;
             const pageTitles = "q" in query ? new Map(contents.pages.map(({ id, title }) => [id, title])) : undefined;
             const listed = [
@@ -1503,6 +1549,7 @@ export function registerStructuredMemoryRoutes(
                     .filter(({ status }) => status !== "retracted")
                     .map(({ id, bytes }) => ({ kind: "events", id, bytes }) as const),
                 ...contents.threads.map(({ id, bytes }) => ({ kind: "threads", id, bytes }) as const),
+                ...contents.facts.map(({ id, bytes }) => ({ kind: "facts", id, bytes }) as const),
             ];
             // Recording indexes survive prefix deletions; page recency follows the messages still here.
             const positions = "page" in query ? new Map<string, number>() : undefined;
@@ -1519,13 +1566,15 @@ export function registerStructuredMemoryRoutes(
                 const { kind, id } = round.rows[index];
                 const record = read(kind, id);
                 hits.push(
-                    ...(kind === "threads"
-                        ? "page" in query
-                            ? findThreadHits(id, record, query.page)
-                            : []
-                        : kind === "pages" && "q" in query
-                          ? findPageHits(id, record, query.q, pageTitles!)
-                          : findEventHits(id, record, query, positions)),
+                    ...(kind === "facts"
+                        ? findFactHits(id, record, query)
+                        : kind === "threads"
+                          ? "page" in query
+                              ? findThreadHits(id, record, query.page)
+                              : []
+                          : kind === "pages" && "q" in query
+                            ? findPageHits(id, record, query.q, pageTitles!)
+                            : findEventHits(id, record, query, positions)),
                 );
                 if (hits.length >= MEMORY_FIND_HITS_MAX) {
                     const following = cursor + index + 1;
@@ -1607,6 +1656,32 @@ export function registerStructuredMemoryRoutes(
                 next,
                 rebuild,
             } satisfies StructuredMemoryThreadsRound;
+        });
+    });
+
+    app.get(`${STRUCTURED_MEMORY_PATH}/:characterId/:chatId/facts`, limiter, authenticated, (c) => {
+        const ids = requestedIds(c, 20);
+        if (ids === null) return c.json({ error: "ids must contain 1 to 20 fact ids" }, 400);
+        return answerRound(c, ({ characterId, chatId, revision, cursor, read }) => {
+            const rebuild = store.memory.rebuild.status(characterId, chatId);
+            if (ids) {
+                const facts = ids.flatMap((id) => {
+                    const record = store.memory.readRecord(characterId, chatId, "facts", id);
+                    return record ? [record.data] : [];
+                });
+                return { revision, facts, next: null, rebuild } satisfies StructuredMemoryFactsRound;
+            }
+            const { rows, next } = store.memory.readKindPage(characterId, chatId, "facts", {
+                cursor,
+                direction: "asc",
+                byteBudget: packageRoundBytes,
+            })!;
+            return {
+                revision,
+                facts: rows.map(({ id }) => read("facts", id)),
+                next,
+                rebuild,
+            } satisfies StructuredMemoryFactsRound;
         });
     });
 
@@ -1830,7 +1905,10 @@ export function registerStructuredMemoryRoutes(
         }
         const edit = parseMemoryEdit(read.body.edit);
         // A `threadAdd` names no record of its own, and `parseMemoryEdit` checked the ids in its `who`.
-        if (!edit || (edit.kind !== "threadAdd" && !isValidResourceId(editedRecordId(edit)))) {
+        if (
+            !edit ||
+            (edit.kind !== "threadAdd" && edit.kind !== "factAdd" && !isValidResourceId(editedRecordId(edit)))
+        ) {
             return c.json({ error: "edit is not a valid memory edit" }, 400);
         }
         const epoch = c.req.header(RESOURCE_EPOCH_HEADER);
@@ -1847,6 +1925,44 @@ export function registerStructuredMemoryRoutes(
         const options = { epoch, baseRevision: revision };
         try {
             maintenance.assertOpen();
+            if (edit.kind === "factAdd" || "factId" in edit) {
+                const contents = store.memory.readContents(characterId, chatId);
+                if (!contents) return gone();
+                const stamp = { now: Date.now(), newId: randomUUID };
+                if (edit.kind === "factAdd") {
+                    if (chatAdoptionHold(store, characterId, chatId, contents) > 0)
+                        return c.json(
+                            { error: "Choose whether to adopt the HypaV3 summaries before adding a fact" },
+                            400,
+                        );
+                    const added = addedFact(edit, contents.pages, contents.facts.length, stamp);
+                    const written = store.memory.write(characterId, chatId, options, { facts: [added] });
+                    return compressedJson(c, {
+                        revision: written,
+                        kind: "facts",
+                        data: added,
+                    } satisfies StructuredMemoryEditAnswer);
+                }
+                const stored = store.memory.readRecord(characterId, chatId, "facts", edit.factId);
+                if (!stored) return gone();
+                if (edit.kind === "factDelete") {
+                    const written = store.memory.write(characterId, chatId, options, {
+                        remove: { facts: [edit.factId] },
+                    });
+                    return compressedJson(c, {
+                        revision: written,
+                        kind: "facts",
+                        data: null,
+                    } satisfies StructuredMemoryEditAnswer);
+                }
+                const edited = applyFactEdit(stored.data, edit, stamp, contents.events, contents.pages);
+                const written = store.memory.write(characterId, chatId, options, edited ? { facts: [edited] } : {});
+                return compressedJson(c, {
+                    revision: written,
+                    kind: "facts",
+                    data: edited ?? stored.data,
+                } satisfies StructuredMemoryEditAnswer);
+            }
             if (edit.kind === "threadAdd") {
                 const contents = store.memory.readContents(characterId, chatId);
                 if (!contents) {
@@ -2178,7 +2294,7 @@ export function registerStructuredMemoryRoutes(
             // Empty unless the source declined: a change set naming nothing writes nothing.
             const declined = source.adoptionDeclined ? { adoptionDeclined: source.adoptionDeclined } : {};
             const options = { epoch, baseRevision: revision };
-            if ([source.pages, source.events, source.threads].every(({ length }) => length === 0)) {
+            if ([source.pages, source.events, source.threads, source.facts].every(({ length }) => length === 0)) {
                 return compressedJson(c, {
                     revision: store.memory.write(characterId, chatId, options, declined),
                     inherited: false,
@@ -2193,6 +2309,7 @@ export function registerStructuredMemoryRoutes(
                 pages: source.pages.map(({ id }) => listedRecord(characterId, sourceChatId, "pages", id)),
                 events: source.events.map(({ id }) => listedRecord(characterId, sourceChatId, "events", id)),
                 threads: source.threads.map(({ id }) => listedRecord(characterId, sourceChatId, "threads", id)),
+                facts: source.facts.map(({ id }) => listedRecord(characterId, sourceChatId, "facts", id)),
                 sourceMessages: sourceChat.message,
                 messages: chat.message,
                 hashOf: messageSourceHash,
@@ -2205,7 +2322,7 @@ export function registerStructuredMemoryRoutes(
             );
             return compressedJson(c, {
                 revision: writtenRevision,
-                inherited: [changes.pages, changes.events, changes.threads].some((list) => list?.length),
+                inherited: [changes.pages, changes.events, changes.threads, changes.facts].some((list) => list?.length),
             } satisfies StructuredMemoryInheritAnswer);
         } catch (error) {
             return storeErrorResponse(c, error);
@@ -2245,13 +2362,13 @@ export function registerStructuredMemoryRoutes(
                     return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
                 }
                 const { revision } = contents;
-                const { pages, events, threads } = records;
-                if (holdsRows(contents) || [pages, events, threads].every(({ length }) => length === 0)) {
+                const { pages, events, threads, facts } = records;
+                if (holdsRows(contents) || [pages, events, threads, facts].every(({ length }) => length === 0)) {
                     return compressedJson(c, { revision, restored: false } satisfies StructuredMemoryRestoreAnswer);
                 }
                 const options = { epoch, baseRevision: revision };
                 return compressedJson(c, {
-                    revision: store.memory.write(characterId, chatId, options, { pages, events, threads }),
+                    revision: store.memory.write(characterId, chatId, options, { pages, events, threads, facts }),
                     restored: true,
                 } satisfies StructuredMemoryRestoreAnswer);
             } catch (error) {
@@ -2311,6 +2428,7 @@ export function registerStructuredMemoryRoutes(
                 }
                 const { changes, shown, flag } = applyPageTool(
                     {
+                        facts: () => contents.facts.map(({ id }) => listedRecord(characterId, chatId, "facts", id)),
                         page: (id) => store.memory.readRecord(characterId, chatId, "pages", id)?.data,
                         pages: () => contents.pages.map(({ id }) => listedRecord(characterId, chatId, "pages", id)),
                         events: () => contents.events.map(({ id }) => listedRecord(characterId, chatId, "events", id)),
@@ -2471,11 +2589,11 @@ export function registerStructuredMemoryRoutes(
                 if (!contents) {
                     return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
                 }
-                const { pages, events, threads } = records;
+                const { pages, events, threads, facts } = records;
                 if (
                     holdsRows(contents) ||
                     chatAdoptionHold(store, characterId, chatId, contents) > 0 ||
-                    [pages, events, threads].every(({ length }) => length === 0)
+                    [pages, events, threads, facts].every(({ length }) => length === 0)
                 ) {
                     return compressedJson(c, {
                         revision: contents.revision,
@@ -2485,7 +2603,12 @@ export function registerStructuredMemoryRoutes(
                 }
                 return compressedJson(c, {
                     revision: store.memory.write(characterId, chatId, { epoch, baseRevision: revision }, records),
-                    imported: { pages: pages.length, events: events.length, threads: threads.length },
+                    imported: {
+                        pages: pages.length,
+                        events: events.length,
+                        threads: threads.length,
+                        facts: facts.length,
+                    },
                     refusals,
                 } satisfies StructuredMemoryImportAnswer);
             } catch (error) {
@@ -2710,14 +2833,16 @@ export function registerStructuredMemoryRoutes(
                 pages: [...contents.pages, ...contents.trash].map(({ id }) => id),
                 events: contents.events.map(({ id }) => id),
                 threads: contents.threads.map(({ id }) => id),
+                facts: contents.facts.map(({ id }) => id),
             };
             const cleared =
                 remove.pages.length +
                     remove.events.length +
                     remove.threads.length +
+                    remove.facts.length +
                     (contents.heldCandidates?.length ?? 0) >
                 0;
-            const emptied = { ...contents, pages: [], events: [], threads: [] };
+            const emptied = { ...contents, pages: [], events: [], threads: [], facts: [] };
             const declines = cleared && chatAdoptionHold(store, characterId, chatId, emptied) > 0;
             return compressedJson(c, {
                 revision: store.memory.write(

@@ -6,6 +6,7 @@ import {
     greetingCited,
     memoryCostTokens,
     type MemoryEvent,
+    type MemoryFact,
     memoryEventAdoptedLineage,
     type MemoryPage,
     type MemoryRelationship,
@@ -34,6 +35,7 @@ import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import { MEMORY_TASK_LIMITS } from "../memoryTasks.ts";
 import { type AliasSeed, pruneHeldCandidates, prunePageHistory } from "./pages.ts";
+import { factKey, mergeFactEvidence, mergeFactHolders } from "./facts.ts";
 import { admitRecord, RECORD_REFUSALS } from "./recordJob.ts";
 import { reconcileEvents } from "./reconcile.ts";
 import {
@@ -90,7 +92,14 @@ import type { WriterMemory } from "./writer.ts";
  */
 
 /** A chat's pages, events, and threads, whole. */
-export type MemoryRecordSet = { pages: MemoryPage[]; events: MemoryEvent[]; threads: MemoryThread[] };
+export type MemoryRecordSet = {
+    pages: MemoryPage[];
+    events: MemoryEvent[];
+    threads: MemoryThread[];
+    facts: MemoryFact[];
+};
+
+type RebuildRecords = Omit<MemoryRecordSet, "facts"> & { facts?: readonly MemoryFact[] };
 
 /** Every record `memory` holds of a chat but its runs, with the contents listing them; null without any. */
 export function readRecordSet(
@@ -105,6 +114,7 @@ export function readRecordSet(
             pages: contents.pages.flatMap(({ id }) => memory.readRecord(chaId, chatId, "pages", id)?.data ?? []),
             events: contents.events.flatMap(({ id }) => memory.readRecord(chaId, chatId, "events", id)?.data ?? []),
             threads: contents.threads.flatMap(({ id }) => memory.readRecord(chaId, chatId, "threads", id)?.data ?? []),
+            facts: contents.facts.flatMap(({ id }) => memory.readRecord(chaId, chatId, "facts", id)?.data ?? []),
         }
     );
 }
@@ -389,19 +399,27 @@ function seededPage(page: MemoryPage, namedByThread: boolean): MemoryPage | null
  */
 export function rebuildSeed(
     mode: StructuredMemoryRebuildMode,
-    { pages, threads }: Pick<MemoryRecordSet, "pages" | "threads">,
-): Pick<MemoryChanges, "pages" | "threads"> {
+    { pages, threads, facts = [] }: Pick<RebuildRecords, "pages" | "threads" | "facts">,
+): Pick<MemoryChanges, "pages" | "threads" | "facts"> {
     if (mode === "backfill") {
-        return { pages };
+        return { pages, facts: [] };
     }
     if (mode === "fresh") {
-        return { pages: [], threads: [] };
+        return { pages: [], threads: [], facts: [] };
     }
     const retainedThreads = threads.filter(({ openedBy }) => openedBy === undefined);
-    const namedPages = new Set(retainedThreads.flatMap(({ who }) => who));
+    const retainedFacts = facts.filter((fact) => fact.locked || fact.userCorrected || fact.provenance.length === 0);
+    const namedPages = new Set([
+        ...retainedThreads.flatMap(({ who }) => who),
+        ...retainedFacts.flatMap((fact) => [
+            ...fact.holders.map(({ pageId }) => pageId),
+            ...(fact.subjectPageId ? [fact.subjectPageId] : []),
+        ]),
+    ]);
     return {
         pages: pages.flatMap((page) => seededPage(page, namedPages.has(page.id)) ?? []),
         threads: retainedThreads,
+        facts: retainedFacts,
     };
 }
 
@@ -538,6 +556,96 @@ function swappedEvent(
     };
 }
 
+/** Historical extractions add evidence and holders without replacing a live fact's wording or marks. */
+function backfilledFacts(
+    live: readonly MemoryFact[],
+    staged: readonly MemoryFact[],
+    standing: ReadonlySet<string>,
+): MemoryFact[] {
+    const current = new Map(live.map((fact) => [fact.id, fact]));
+    const changed = new Map<string, MemoryFact>();
+    for (const fact of staged) {
+        const existing =
+            current.get(fact.id) ?? [...current.values()].find((entry) => factKey(entry.fact) === factKey(fact.fact));
+        if (!existing) {
+            current.set(fact.id, fact);
+            changed.set(fact.id, fact);
+            continue;
+        }
+        if (existing.locked) continue;
+        const merged: MemoryFact = {
+            ...existing,
+            ...mergeFactEvidence(existing, fact),
+            holders: mergeFactHolders(existing.holders, fact.holders),
+            visibility: fact.visibility === "common" ? "common" : existing.visibility,
+            updatedAt: Math.max(existing.updatedAt, fact.updatedAt),
+        };
+        if (merged.unsupported && merged.provenance.some((id) => standing.has(id))) {
+            delete merged.unsupported;
+        }
+        current.set(merged.id, merged);
+        changed.set(merged.id, merged);
+    }
+    return [...changed.values()];
+}
+
+/** Keep protected content alongside newly extracted evidence, dropping citations to replaced events. */
+function rebuiltFacts(
+    live: readonly MemoryFact[],
+    staged: readonly MemoryFact[],
+    removedEvents: ReadonlySet<string>,
+    standing: ReadonlySet<string>,
+): Map<string, MemoryFact> {
+    const facts = new Map(staged.map((fact) => [fact.id, fact]));
+    const lostEvidence = new Set(
+        [...live, ...staged].filter((fact) => fact.provenance.some((id) => removedEvents.has(id))).map(({ id }) => id),
+    );
+    const survivingEvidence = (fact: MemoryFact) => ({
+        provenance: fact.provenance.filter((id) => !removedEvents.has(id)),
+        sources: fact.sources,
+    });
+    for (const fact of live) {
+        if (!fact.locked && !fact.userCorrected) continue;
+        const written = facts.get(fact.id);
+        if (!written) {
+            facts.set(fact.id, fact);
+            continue;
+        }
+        const evidence = mergeFactEvidence(survivingEvidence(fact), survivingEvidence(written));
+        if (fact.locked) {
+            facts.set(fact.id, { ...fact, ...evidence });
+        } else {
+            const { subjectPageId, pinned, suppressed, userCorrected, ...updated } = written;
+            facts.set(fact.id, {
+                ...updated,
+                ...evidence,
+                fact: fact.fact,
+                ...(fact.subjectPageId !== undefined ? { subjectPageId: fact.subjectPageId } : {}),
+                ...(fact.pinned !== undefined ? { pinned: fact.pinned } : {}),
+                ...(fact.suppressed !== undefined ? { suppressed: fact.suppressed } : {}),
+                userCorrected: fact.userCorrected,
+                locked: fact.locked,
+                holders: mergeFactHolders(fact.holders, written.holders),
+            });
+        }
+    }
+    for (const [id, fact] of facts) {
+        const provenance = fact.provenance.filter((eventId) => !removedEvents.has(eventId));
+        facts.set(id, {
+            ...fact,
+            provenance,
+            holders: fact.holders.map(({ sinceEventId, ...holder }) => ({
+                ...holder,
+                ...(sinceEventId !== undefined && !removedEvents.has(sinceEventId) ? { sinceEventId } : {}),
+            })),
+            ...(lostEvidence.has(id) && !provenance.some((eventId) => standing.has(eventId))
+                ? { unsupported: true }
+                : {}),
+        });
+    }
+    return facts;
+}
+
 /**
  * What the swap writes of `staged` over `live`, or null for a run with no staged event and no backfill
  * fold. Rebuild and fresh modes ignore folds. Called in the swap's synchronous step, so each list is
@@ -572,8 +680,8 @@ function swappedEvent(
  */
 export function rebuildChanges(
     mode: StructuredMemoryRebuildMode,
-    live: MemoryRecordSet & { contents?: Pick<MemoryContents, "trash" | "heldCandidates"> },
-    staged: MemoryRecordSet,
+    live: RebuildRecords & { contents?: Pick<MemoryContents, "trash" | "heldCandidates"> },
+    staged: RebuildRecords,
     folds: readonly MemoryEvent[] = [],
     hasCurrentGreeting = true,
     seeds: readonly AliasSeed[] = [],
@@ -589,12 +697,17 @@ export function rebuildChanges(
     };
     if (mode === "backfill") {
         const addedPages = staged.pages.filter(({ id }) => !livePages.has(id));
+        const standing = new Set(
+            [...live.events, ...staged.events].filter(({ status }) => status !== "retracted").map(({ id }) => id),
+        );
+        const facts = backfilledFacts(live.facts ?? [], staged.facts ?? [], standing);
         return {
             events: [
                 ...staged.events.map((event) => swappedEvent(event, [])),
                 ...folds.map(({ createdRevision, ...event }): MemoryEventWrite => event),
             ],
             pages: addedPages,
+            ...(facts.length > 0 ? { facts } : {}),
             ...heldChanges([...live.pages, ...addedPages]),
         };
     }
@@ -604,11 +717,13 @@ export function rebuildChanges(
             events: staged.events.map(({ createdRevision, ...event }) => ({ ...event, ...lineage })),
             pages: staged.pages,
             threads: staged.threads,
+            facts: [...(staged.facts ?? [])],
             ...(held.length ? { heldCandidates: [] } : {}),
             remove: {
                 events: live.events.map(({ id }) => id),
                 pages: [...live.pages, ...(live.contents?.trash ?? [])].map(({ id }) => id),
                 threads: live.threads.map(({ id }) => id),
+                facts: (live.facts ?? []).map(({ id }) => id),
             },
         };
     }
@@ -634,6 +749,13 @@ export function rebuildChanges(
     }
     const stagedPages = new Set(staged.pages.map(({ id }) => id));
     const stagedThreads = new Set(staged.threads.map(({ id }) => id));
+    const removedEvents = new Set(replaced.map(({ id }) => id));
+    const standing = new Set(
+        [...live.events.filter(({ id }) => !removedEvents.has(id)), ...staged.events]
+            .filter(({ status }) => status !== "retracted")
+            .map(({ id }) => id),
+    );
+    const facts = rebuiltFacts(live.facts ?? [], staged.facts ?? [], removedEvents, standing);
     const pages = staged.pages.map((page) => {
         const stored = livePages.get(page.id);
         return stored ? withMarkedSections(page, stored) : page;
@@ -651,10 +773,12 @@ export function rebuildChanges(
         pages,
         ...heldChanges(pages),
         threads: staged.threads,
+        facts: [...facts.values()],
         remove: {
             events: replaced.map(({ id }) => id),
             pages: live.pages.flatMap(({ id }) => (stagedPages.has(id) ? [] : [id])),
             threads: live.threads.flatMap(({ id }) => (stagedThreads.has(id) ? [] : [id])),
+            facts: (live.facts ?? []).flatMap(({ id }) => (facts.has(id) ? [] : [id])),
         },
     };
 }

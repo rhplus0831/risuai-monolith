@@ -26,7 +26,7 @@ import type {
 import type { Chat, Message } from "../../../shared/database.ts";
 import { normalizeCandidateFields } from "../../../shared/rerollCandidates.ts";
 import { isValidResourceId, type InlayResource, RESOURCE_KIND } from "../../../shared/resources.ts";
-import type { MemoryEvent, MemoryPage, MemoryThread } from "../../../shared/structuredMemory.ts";
+import type { MemoryEvent, MemoryPage, MemoryThread, MemoryFact } from "../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { COUNT_USER_TURNS_SQL } from "./chatStore.ts";
 import { isAssetStorageKey } from "../routes/storage.ts";
@@ -110,7 +110,7 @@ import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
 export const SCHEMA_VERSION = 1;
 
 /** The memory record kinds a capture holds: those a chat file carries. */
-export const CAPTURED_MEMORY_KINDS = ["pages", "events", "threads"] as const;
+export const CAPTURED_MEMORY_KINDS = ["pages", "events", "threads", "facts"] as const;
 type CapturedMemoryKind = (typeof CAPTURED_MEMORY_KINDS)[number];
 
 /** A capture's memory: each captured kind's chunk page hashes, in order. */
@@ -645,8 +645,10 @@ function parseManifest(text: string | undefined): HistoryMemoryManifest | undefi
             (key) => CAPTURED_MEMORY_KINDS.includes(key as CapturedMemoryKind) || key === "dependencies",
         ) &&
         (value.dependencies === undefined || validHistoryDependencies(value.dependencies)) &&
-        CAPTURED_MEMORY_KINDS.every((kind) => isHashes(value[kind]))
-        ? (value as HistoryMemoryManifest)
+        CAPTURED_MEMORY_KINDS.every((kind) =>
+            isHashes(kind === "facts" && value[kind] === undefined ? [] : value[kind]),
+        )
+        ? ({ ...value, facts: value.facts ?? [] } as HistoryMemoryManifest)
         : undefined;
 }
 
@@ -1404,7 +1406,7 @@ export function createChatHistoryStore(options: {
             for (const field of fields.keys()) findInlays(field);
             const manifest = JSON.parse(staged.get(memory)!.text) as HistoryMemoryManifest;
             for (const kind of CAPTURED_MEMORY_KINDS) {
-                for (const hash of manifest[kind]) {
+                for (const hash of manifest[kind] ?? []) {
                     const text = staged.get(hash)!.text;
                     if (!text.includes("{{inlay") && !text.includes("\\u")) continue;
                     // Chunk rows are JSON strings. Decode both layers so escaped line breaks
@@ -1432,7 +1434,7 @@ export function createChatHistoryStore(options: {
                 ...pages,
                 ...fields.values(),
                 memory,
-                ...CAPTURED_MEMORY_KINDS.flatMap((kind) => manifest[kind]),
+                ...CAPTURED_MEMORY_KINDS.flatMap((kind) => manifest[kind] ?? []),
             ])
                 refs.add(hash);
             const contentHash = captureContentHash({ pages, fields, memory, memoryRows });
@@ -1626,7 +1628,7 @@ export function createChatHistoryStore(options: {
         const records = Object.fromEntries(
             CAPTURED_MEMORY_KINDS.map((kind) => [
                 kind,
-                listOf(manifest[kind]).flatMap((hash) =>
+                listOf(kind === "facts" && manifest[kind] === undefined ? [] : manifest[kind]).flatMap((hash) =>
                     listOf(readPage(hash)).map((text) => {
                         if (typeof text !== "string") {
                             throw new CorruptCapture();
@@ -1639,11 +1641,11 @@ export function createChatHistoryStore(options: {
                     }),
                 ),
             ]),
-        ) as unknown as { pages: MemoryPage[]; events: MemoryEvent[]; threads: MemoryThread[] };
+        ) as unknown as { pages: MemoryPage[]; events: MemoryEvent[]; threads: MemoryThread[]; facts: MemoryFact[] };
 
         const data = Object.fromEntries([...entries, ["message", message]]) as unknown as Chat;
         const fileChatId = typeof data.id === "string" ? data.id : row.chatId;
-        const held = records.pages.length + records.events.length + records.threads.length > 0;
+        const held = records.pages.length + records.events.length + records.threads.length + records.facts.length > 0;
         return {
             type: "risuChat",
             ver: 2,

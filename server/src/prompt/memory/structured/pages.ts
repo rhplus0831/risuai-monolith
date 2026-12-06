@@ -1,3 +1,4 @@
+import { remapFactsOnMerge } from "./facts.ts";
 import { createHash } from "node:crypto";
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
 import type { Message } from "../../../../../shared/database.ts";
@@ -12,6 +13,7 @@ import {
     type MemoryHistoryChangeKind,
     type MemoryHistorySnapshot,
     type MemoryPage,
+    type MemoryFact,
     type MemoryPageCandidate,
     type MemoryPageHistoryEntry,
     type MemoryPageType,
@@ -277,7 +279,8 @@ function tiedNames(key: string, seeds: readonly AliasSeed[]): Set<string> {
 }
 
 /** A page's newest word on its subject: a character's `currentState`, else the section changed last. */
-function lastState({ sections }: MemoryPage): string {
+function lastState({ sections, type }: MemoryPage): string {
+    if (type === "character") sections = sections.filter(({ heading }) => heading !== "knowledge");
     const section =
         sections.find(({ heading }) => heading === "currentState") ??
         sections.toSorted((a, b) => b.updatedAt - a.updatedAt)[0];
@@ -304,15 +307,18 @@ function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow
         aliases: aliases.slice(0, LIMITS.aliasesPerPage).map((alias) => clampText(alias, LIMITS.labelChars)),
         lastState: clampText(lastState(page), LIMITS.promptPageStateChars),
         ...(relationships.length ? { relationships } : {}),
-        sections: sections.slice(0, LIMITS.sectionsPerPage).map(({ heading, body }) => ({
-            heading: clampText(heading, LIMITS.labelChars),
-            summary: clampText(
-                body,
-                type === "character" && heading === "identity"
-                    ? LIMITS.promptIdentitySummaryChars
-                    : LIMITS.promptSectionSummaryChars,
-            ),
-        })),
+        sections: sections
+            .filter(({ heading }) => type !== "character" || heading !== "knowledge")
+            .slice(0, LIMITS.sectionsPerPage)
+            .map(({ heading, body }) => ({
+                heading: clampText(heading, LIMITS.labelChars),
+                summary: clampText(
+                    body,
+                    type === "character" && heading === "identity"
+                        ? LIMITS.promptIdentitySummaryChars
+                        : LIMITS.promptSectionSummaryChars,
+                ),
+            })),
     };
 }
 
@@ -1337,6 +1343,7 @@ export function pageToolIds(tool: StructuredMemoryPageTool): string[] {
  * by id, trashed ones included; `pages` are the live pages.
  */
 export type PageToolRecords = {
+    facts?: () => MemoryFact[];
     page(id: string): MemoryPage | undefined;
     pages(): readonly MemoryPage[];
     events(): readonly MemoryEvent[];
@@ -1348,7 +1355,7 @@ export type PageToolRecords = {
  * `flag` names the pages whose sections the route checks for standing evidence afterwards.
  */
 export type PageToolResult = {
-    changes: Pick<MemoryChanges, "pages" | "events" | "threads" | "remove">;
+    changes: Pick<MemoryChanges, "pages" | "events" | "threads" | "facts" | "remove">;
     shown: MemoryPage | null;
     flag: string[];
 };
@@ -1422,6 +1429,7 @@ function remappedEvent(event: MemoryEvent, from: string, to: string): MemoryEven
         mapped.knowledge = remapMembers(knowledge, (item) => ({
             ...item,
             ...(item.pageId === from ? { pageId: one(item.pageId) } : {}),
+            ...(item.subjectPageId === from ? { subjectPageId: one(item.subjectPageId) } : {}),
             ...(Array.isArray(item.knowers) ? { knowers: list(item.knowers) } : {}),
         }));
     }
@@ -1751,9 +1759,11 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
             });
         }
     }
+    const facts = remapFactsOnMerge(records.facts?.() ?? [], sourceId, targetId, stamp.now);
     return {
         changes: {
             pages,
+            ...(facts.length > 0 ? { facts } : {}),
             events: records.events().flatMap((event) => remappedEvent(event, sourceId, targetId) ?? []),
             threads: records.threads().flatMap((thread) => {
                 const who = remappedIds(thread.who, sourceId, targetId);

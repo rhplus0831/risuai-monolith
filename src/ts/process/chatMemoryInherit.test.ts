@@ -227,7 +227,7 @@ it.each(["acknowledged", "still queued"])(
         await vi.advanceTimersByTimeAsync(1);
         expect(authFetch).toHaveBeenCalledExactlyOnceWith(
             `/api/memory/structured/character%2F%EB%AC%B8/${encodeURIComponent(created.id!)}/restore`,
-            expect.objectContaining({ method: "POST", body: JSON.stringify(records) }),
+            expect.objectContaining({ method: "POST", body: JSON.stringify({ ...records, facts: [] }) }),
         );
         expect(new Headers(authFetch.mock.calls[0][1]?.headers).get(RESOURCE_EPOCH_HEADER)).toBe("epoch");
         expect(m.chat.findChat({ chaId: source.chaId, chatId: created.id! })?.message).toEqual(input.message);

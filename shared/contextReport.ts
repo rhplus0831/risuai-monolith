@@ -564,13 +564,20 @@ function isMemoryItems(value: unknown): boolean {
     );
 }
 
-/** Text-free character slots; unknown fields on the container remain forward-compatible. */
+/** Text-free character slots; retains legacy `"knowledge"` for stored reports while remaining forward-compatible. */
+const STORED_CHARACTER_SECTION_SLOTS = [...CHARACTER_SECTION_SLOTS, "knowledge"] as const;
+type StoredCharacterSectionSlot = (typeof STORED_CHARACTER_SECTION_SLOTS)[number];
+
 function isMemorySlots(value: unknown): boolean {
     if (!isRecord(value) || !Array.isArray(value.included)) return false;
-    const included = new Set<CharacterSectionSlot>();
+    const included = new Set<StoredCharacterSectionSlot>();
     for (let index = 0; index < value.included.length; index++) {
         const slot: unknown = value.included[index];
-        if (!Object.hasOwn(value.included, index) || !oneOf(CHARACTER_SECTION_SLOTS, slot) || included.has(slot)) {
+        if (
+            !Object.hasOwn(value.included, index) ||
+            !oneOf(STORED_CHARACTER_SECTION_SLOTS, slot) ||
+            included.has(slot)
+        ) {
             return false;
         }
         included.add(slot);
@@ -580,7 +587,7 @@ function isMemorySlots(value: unknown): boolean {
         (isRecord(value.omitted) &&
             Object.entries(value.omitted).every(
                 ([slot, reason]) =>
-                    oneOf(CHARACTER_SECTION_SLOTS, slot) &&
+                    oneOf(STORED_CHARACTER_SECTION_SLOTS, slot) &&
                     !included.has(slot) &&
                     oneOf(MEMORY_SLOT_OMISSION_REASONS, reason),
             ))

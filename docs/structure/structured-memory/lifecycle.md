@@ -105,9 +105,10 @@ server's transcript, so a bounded client window cannot make a cited message look
 
 ### A checkpoint
 
-A checkpoint stores all four record kinds, including runs, as chunks named by `CheckpointMemoryManifest`; the checkpoint
-store header owns the chunk format and reuse. New checkpoints write a manifest even when empty. A legacy checkpoint
-without one leaves memory and its revision alone on load.
+A checkpoint stores all five record kinds (`pages`, `events`, `threads`, `facts`, `runs`), as chunks named by
+`CheckpointMemoryManifest`; the checkpoint store header owns the chunk format and reuse. Legacy four-kind manifests
+lacking `facts` restore the four kinds and clear `memory_facts`. New checkpoints write a manifest even when empty. A
+legacy checkpoint without a manifest leaves memory and its revision alone on load.
 
 `checkpointService.load` captures a safety checkpoint, replaces the chat and restores memory through one `applyChanges`
 transaction. `tx.restoreMemory` moves the memory revision once even for an empty capture. A future `createdRevision` can

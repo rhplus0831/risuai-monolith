@@ -364,7 +364,7 @@ describe("structured memory evaluation", () => {
                 }),
             });
         const analysisFrame = "You keep the memory of a long roleplay.";
-        const window = `Pages:\n(none)\n\nScene:\n(none)\n\nOpen threads:\n(none)\n\nBefore these messages:\n(none)\n\nMessages to record:\n[m:${entry.userId}] user: ${entry.user}\n[m:${entry.charId}] assistant: ${entry.char}`;
+        const window = `Pages:\n(none)\n\nScene:\n(none)\n\nOpen threads:\n(none)\n\nKnown facts:\n(none)\n\nBefore these messages:\n(none)\n\nMessages to record:\n[m:${entry.userId}] user: ${entry.user}\n[m:${entry.charId}] assistant: ${entry.char}`;
         await expect(request(analysisFrame, window.replace(entry.char, "wrong text"))).rejects.toBeInstanceOf(
             ScriptedRequestMismatch,
         );
@@ -375,7 +375,7 @@ describe("structured memory evaluation", () => {
         const patchFrame = "You keep the pages of a long roleplay's memory. Update them";
         const target = entry.patches[0];
         target.sections = [
-            { heading: "knowledge", op: "replace", text: "abcdefgh" },
+            { heading: "condition", op: "replace", text: "abcdefgh" },
             { heading: "goals", op: "replace", text: "one\ntwo\nthree\nfour\nfive\nsix" },
         ];
         const page = { id: "p", type: target.type, title: target.title, sections: [], notShown: [] };
@@ -397,8 +397,8 @@ describe("structured memory evaluation", () => {
                 pageId: "p",
                 type: target.type,
                 title: target.title,
-                heading: "knowledge",
-                targetChars: 850,
+                heading: "condition",
+                targetChars: 1360,
                 body: "efgh",
             },
             {
@@ -420,7 +420,7 @@ describe("structured memory evaluation", () => {
         expect(chat.calls.map(({ kind }) => kind)).toEqual(["analysis", "patch", "compaction", "compaction"]);
         expect(JSON.parse(chat.calls[3].answer)).toEqual({
             compactions: [
-                { pageId: "p", heading: "knowledge", body: "gh" },
+                { pageId: "p", heading: "condition", body: "gh" },
                 { pageId: "p", heading: "goals", body: "two\nthree\nfour\nfive\nsix" },
             ],
         });

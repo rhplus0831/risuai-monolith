@@ -14,7 +14,7 @@ import {
     type MemoryEvent,
     memoryEventCovers,
     memoryEventHasReadableFields,
-    type MemoryKnowledge,
+    type MemoryFact,
     type MemoryPage,
     type MemoryRelationship,
     type MemorySection,
@@ -44,6 +44,7 @@ import {
     pageLine,
     threadLine,
 } from "./card.ts";
+import { factVectorText, promptFacts } from "./facts.ts";
 import { type ExcludedItem, itemKey, type Lane, type LaneCandidate, type RawWindow, type ReadEntry } from "./lanes.ts";
 import {
     namesKey,
@@ -196,6 +197,7 @@ const WORD_RUN = /[\p{L}\p{M}\p{N}]{2,}/gu;
 type RetrievalHost = Pick<MemoryHost, "db" | "embeddings" | "fence" | "recoverLocalModelFailure">;
 
 type RetrievalInput = {
+    facts?: readonly MemoryFact[];
     events: readonly MemoryEvent[];
     threads: readonly MemoryThread[];
     /** Every page, in stored order. */
@@ -235,12 +237,6 @@ type RankedEvent = PlacedEvent & { reason: string; score: number };
 
 type SendEmbeddings = ReturnType<typeof sendEmbeddings>;
 
-/** One stored knowledge item. `place` is its event's, -1 with none, and `stored` counts in storage order. */
-type FactRecord = { item: MemoryKnowledge; place: number; stored: number };
-
-/** What every record of one fact says together. `secret` is that each gave `knowers`; `records` are newest first. */
-type KnownFact = { text: string; knowers: Set<string>; secret: boolean; records: FactRecord[] };
-
 /** What both page lanes read of a send's pages. */
 type PageReading = {
     /** Every page, in stored order. */
@@ -254,7 +250,7 @@ type PageReading = {
     /** Visible pages on stage, found by name or link, or always required; similarity alone adds none. */
     cast: ReadonlySet<string>;
     recentTexts: readonly string[];
-    facts: readonly KnownFact[];
+    facts: readonly MemoryFact[];
 };
 
 /** A rendered page and its text-free stored-section breakdown. */
@@ -302,8 +298,6 @@ export function lexicalTerms(text: string): Set<string> {
 const hasText = ({ text }: ReadEntry) => text.trim() !== "";
 
 const byId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-
-const newestRecord = (a: FactRecord, b: FactRecord) => b.place - a.place || b.stored - a.stored;
 
 /** The share of `ids` on `stage`; 0 with no ids, as on a record written before its chat had pages. */
 function stageShare(ids: readonly string[], stage: ReadonlySet<string>): number {
@@ -704,79 +698,75 @@ function threadItems(
     return { items: items.slice(0, RETRIEVAL_LIMITS.threadCandidates), excluded };
 }
 
-/**
- * Every fact of the events that cover their messages, its records newest first: by place, an event with
- * no place last, then storage order reversed.
- */
-function knownFacts(
-    events: readonly MemoryEvent[],
-    positions: ReadonlyMap<string, number>,
-    greetingIndex: number,
-): KnownFact[] {
-    const facts = new Map<string, KnownFact>();
-    let stored = 0;
-    for (const event of events.filter(memoryEventCovers)) {
-        const place = Math.max(
-            storedMemoryGreeting(event.greeting) ? greetingIndex : -1,
-            ...event.sources.flatMap((source) =>
-                isPlainObject(source) ? (positions.get(source.messageId) ?? -1) : [],
-            ),
-        );
-        for (const item of event.knowledge) {
-            const text = flattened(item.fact);
-            if (text === "") {
-                continue;
+/** Common subject facts and on-stage holders' knowledge; unassigned common facts belong to the scene. */
+function pageKnowledge(
+    page: MemoryPage,
+    reading: PageReading,
+    best: ReadonlyMap<string, number> | null,
+): PageKnowledge[] {
+    const similarity = (fact: MemoryFact) => best?.get(factVectorText(fact, reading.titles)) ?? 0;
+    return reading.facts
+        .filter((fact) => {
+            if (page.type === "scene") {
+                const subjectPage = fact.subjectPageId
+                    ? reading.pages.find(({ id }) => id === fact.subjectPageId)
+                    : undefined;
+                return (
+                    fact.visibility === "common" &&
+                    fact.holders.length === 0 &&
+                    (!fact.subjectPageId ||
+                        (!reading.cast.has(fact.subjectPageId) && subjectPage?.contextMode !== "never"))
+                );
             }
-            const fact: KnownFact = facts.get(text) ?? { text, knowers: new Set(), secret: true, records: [] };
-            facts.set(text, fact);
-            for (const id of [item.pageId, ...(item.knowers ?? [])]) {
-                fact.knowers.add(id);
-            }
-            fact.secret &&= item.knowers !== undefined;
-            fact.records.push({ item, place, stored: stored++ });
-        }
-    }
-    const listed = [...facts.values()];
-    for (const { records } of listed) {
-        records.sort(newestRecord);
-    }
-    return listed;
+            const held = fact.holders.some(({ pageId }) => pageId === page.id);
+            return held ? reading.stage.has(page.id) : fact.visibility === "common" && fact.subjectPageId === page.id;
+        })
+        .toSorted(
+            (a, b) =>
+                Number(!!b.pinned) - Number(!!a.pinned) ||
+                similarity(b) - similarity(a) ||
+                b.updatedAt - a.updatedAt ||
+                byId(a.id, b.id),
+        )
+        .slice(0, RETRIEVAL_LIMITS.knowledgePerPage)
+        .map((fact) => ({
+            fact: fact.fact,
+            stance: fact.holders.find(({ pageId }) => pageId === page.id)?.stance ?? "common",
+            ...(fact.visibility === "secret"
+                ? {
+                      privateTo: [
+                          page.title,
+                          ...fact.holders.flatMap(({ pageId }) =>
+                              pageId === page.id ? [] : (reading.titles.get(pageId) ?? []),
+                          ),
+                      ],
+                  }
+                : {}),
+        }));
 }
 
-/**
- * The newest facts of `page`, one each, with the stance of its own newest record of the fact. That
- * record's `knowers` label the fact private even where another record leaves them out, which only keeps
- * the fact out of denials.
- */
-function pageKnowledge(page: MemoryPage, { facts, titles }: PageReading): PageKnowledge[] {
-    const own = facts.flatMap((fact) => {
-        const record = fact.records.find(({ item }) => item.pageId === page.id);
-        return record ? [{ fact, record }] : [];
-    });
-    own.sort((a, b) => newestRecord(a.record, b.record));
-    return own.slice(0, RETRIEVAL_LIMITS.knowledgePerPage).map(({ fact, record: { item } }) => {
-        const others = [...fact.knowers].flatMap((id) => (id === page.id ? [] : (titles.get(id) ?? [])));
-        return {
-            fact: fact.text,
-            stance: item.stance,
-            ...(item.knowers ? { privateTo: [page.title, ...others] } : {}),
-        };
-    });
-}
-
-/**
- * The secrets `page` is no knower of, among those held by a page a line may name: held on stage first,
- * then newest.
- */
-function unawareFacts(page: MemoryPage, { facts, titles, stage }: PageReading): string[] {
-    const secrets = facts.flatMap((fact) => {
-        const holders = fact.records.map(({ item }) => item.pageId).filter((id) => titles.has(id));
-        return fact.secret && !fact.knowers.has(page.id) && holders.length > 0
-            ? [{ fact, onStage: holders.some((id) => stage.has(id)) }]
-            : [];
-    });
-    secrets.sort((a, b) => Number(b.onStage) - Number(a.onStage) || newestRecord(a.fact.records[0], b.fact.records[0]));
-    return secrets.slice(0, RETRIEVAL_LIMITS.unawarePerCharacter).map(({ fact }) => fact.text);
+/** Only secrets with a visible holder can describe what an on-stage character does not know. */
+function unawareFacts(page: MemoryPage, reading: PageReading, best: ReadonlyMap<string, number> | null): string[] {
+    const similarity = (fact: MemoryFact) => best?.get(factVectorText(fact, reading.titles)) ?? 0;
+    const onStage = (fact: MemoryFact) =>
+        Number(fact.holders.some(({ pageId }) => reading.titles.has(pageId) && reading.stage.has(pageId)));
+    return reading.facts
+        .filter(
+            (fact) =>
+                fact.visibility === "secret" &&
+                !fact.holders.some(({ pageId }) => pageId === page.id) &&
+                fact.holders.some(({ pageId }) => reading.titles.has(pageId)),
+        )
+        .toSorted(
+            (a, b) =>
+                onStage(b) - onStage(a) ||
+                Number(b.subjectPageId === page.id) - Number(a.subjectPageId === page.id) ||
+                similarity(b) - similarity(a) ||
+                b.updatedAt - a.updatedAt ||
+                byId(a.id, b.id),
+        )
+        .slice(0, RETRIEVAL_LIMITS.unawarePerCharacter)
+        .map((fact) => fact.fact);
 }
 
 /** The sections of `page` that can show: a suppressed one never does, and a blank one has nothing to. */
@@ -800,7 +790,7 @@ function filterStructuredRelationships(page: MemoryPage, reading: PageReading): 
  * embedding lanes are enabled. No lexical shortlist is used.
  */
 export function recordVectorTexts(
-    records: { events: readonly MemoryEvent[]; pages: readonly MemoryPage[] },
+    records: { events: readonly MemoryEvent[]; pages: readonly MemoryPage[]; facts?: readonly MemoryFact[] },
     lanes: { events: boolean; pages: boolean },
     found: ReadonlyMap<string, PageMatch> = new Map(),
 ): { events: string[]; pages: string[] } {
@@ -838,7 +828,18 @@ export function recordVectorTexts(
                   ),
               ]
             : [],
-        pages: [...new Set(items.map(({ text }) => text))],
+        pages: [
+            ...new Set([
+                ...(lanes.pages
+                    ? promptFacts(
+                          (records.facts ?? []).filter((fact) => fact.fact.trim()),
+                          new Set(scene?.participants ?? []),
+                          Infinity,
+                      ).listed.map((fact) => factVectorText(fact, titles))
+                    : []),
+                ...items.map(({ text }) => text),
+            ]),
+        ],
     };
 }
 
@@ -942,6 +943,7 @@ function shownLine(
     present: readonly string[] = [],
     best: ReadonlyMap<string, number> | null = null,
 ): ShownPage | null {
+    if (page.type === "character") sections = sections.filter(({ heading }) => heading !== "knowledge");
     let renderedRelationships: MemoryRelationship[] = [];
     let relationships: PageLineRelationship[] = [];
     if (page.type === "character" && page.relationships !== undefined) {
@@ -960,8 +962,8 @@ function shownLine(
         });
     }
     const onStage = reading.stage.has(page.id);
-    const knowledge = onStage ? pageKnowledge(page, reading) : [];
-    const unaware = onStage && page.type === "character" ? unawareFacts(page, reading) : [];
+    const knowledge = pageKnowledge(page, reading, best);
+    const unaware = onStage && page.type === "character" ? unawareFacts(page, reading, best) : [];
     return present.length + sections.length + relationships.length + knowledge.length + unaware.length > 0
         ? {
               line: pageLine(page, { present, sections, relationships, knowledge, unaware }),
@@ -973,13 +975,13 @@ function shownLine(
 }
 
 /** The required lane: the scene, then the `always` pages in stored order. */
-function requiredPages(reading: PageReading): LaneOffer {
+function requiredPages(reading: PageReading, best: ReadonlyMap<string, number> | null = null): LaneOffer {
     const { pages, scene, titles } = reading;
     const items: LaneCandidate[] = [];
     const excluded: ExcludedItem[] = [];
     const offer = (page: MemoryPage, reason: string, present?: readonly string[]) => {
         const { id } = page;
-        const shown = shownLine(reading, page, shownSections(page), present);
+        const shown = shownLine(reading, page, shownSections(page), present, best);
         if (shown === null) {
             excluded.push({ id, kind: "page", lane: "required", reason: "not-relevant" });
         } else {
@@ -1054,14 +1056,15 @@ async function relatedPages(
         return { items: [], excluded: [...excluded, ...auto.map((page) => leaveOut(page, "not-relevant"))] };
     }
 
-    const best = await embeddings.best(
-        auto.flatMap((page) => [
+    const best = await embeddings.best([
+        ...reading.facts.map((fact) => factVectorText(fact, reading.titles)),
+        ...auto.flatMap((page) => [
             ...shownSections(page).map((section) => sectionVectorText(page, section)),
             ...(page.type === "character" && page.relationships !== undefined
                 ? shownRelationships(page).map((rel) => relationshipVectorText(page, rel, reading.titles))
                 : []),
         ]),
-    );
+    ]);
     const ranked: RankedPage[] = [];
     for (const page of auto) {
         const shown = shownSections(page);
@@ -1234,7 +1237,7 @@ export async function prepareRetrieval(input: RetrievalInput) {
                 .map(({ id }) => id),
         ),
         recentTexts,
-        facts: knownFacts(events, positions, greetingIndex),
+        facts: (input.facts ?? []).filter((fact) => !fact.suppressed && fact.fact.trim() !== ""),
     };
     const required = requiredPages(reading);
     const lanes: Lane<LaneCandidate>[] = [
@@ -1264,7 +1267,7 @@ export async function retrieveLanes(
     options: { prepared?: Awaited<ReturnType<typeof prepareRetrieval>>; embeddings?: boolean } = {},
 ): Promise<RetrievedLanes> {
     const prepared = options.prepared ?? (await prepareRetrieval(input));
-    const { stage, excluded, leaveOut, placed, storyDate, query, eligible, reading, found, required } = prepared;
+    const { stage, excluded, leaveOut, placed, storyDate, query, eligible, reading, found } = prepared;
     const { threads, entries, window, settings, targets } = input;
     const embeddings = sendEmbeddings(
         host,
@@ -1276,6 +1279,7 @@ export async function retrieveLanes(
             {
                 events: eligible.toSorted((a, b) => b.place - a.place).map(({ event }) => event),
                 pages: input.pages,
+                facts: reading.facts,
             },
             { events: targets.events > 0, pages: targets.pages > 0 },
             found,
@@ -1301,6 +1305,8 @@ export async function retrieveLanes(
     const openThreads = threadItems(threads, stage, targets.threads);
 
     const related = await relatedPages(reading, found, targets.pages, embeddings);
+    const factBest = await embeddings.best(reading.facts.map((fact) => factVectorText(fact, reading.titles)));
+    const required = requiredPages(reading, factBest);
     return {
         lanes: [
             { lane: "required", target: settings.requiredCap, items: required.items },

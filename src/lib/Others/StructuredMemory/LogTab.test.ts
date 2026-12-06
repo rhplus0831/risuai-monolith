@@ -348,7 +348,8 @@ it("renders stage usage and normalized prompt slots with reactive custom model n
         expect(slots[index].textContent).toContain(log.slotTokens(5));
     }
     const widths = [...analysis.querySelectorAll<HTMLElement>("[data-memory-slot-bar] span")];
-    expect(widths.map((bucket) => bucket.style.width)).toEqual(Array(8).fill("12.5%"));
+    const pct = `${100 / MEMORY_INPUT_BREAKDOWN_BUCKETS.length}%`;
+    expect(widths.map((bucket) => bucket.style.width)).toEqual(Array(MEMORY_INPUT_BREAKDOWN_BUCKETS.length).fill(pct));
     expect(analysis.textContent).not.toContain(log.estimated);
     const compact = details.querySelector('[data-memory-token-stage="compact"]')!;
     expect(compact.textContent).toContain(log.estimated);

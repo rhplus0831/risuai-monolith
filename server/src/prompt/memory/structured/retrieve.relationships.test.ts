@@ -124,7 +124,6 @@ describe("structured character relationships retrieval", () => {
                 identity: "empty",
                 condition: "empty",
                 relationships: "filtered",
-                knowledge: "empty",
                 goals: "empty",
                 inventory: "empty",
                 openContinuity: "empty",

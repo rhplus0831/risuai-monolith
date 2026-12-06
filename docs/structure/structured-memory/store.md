@@ -58,11 +58,12 @@ write when rows change and leaves the memory revision unchanged. See `createChap
 ### Memory tables
 
 The tables sit in `data/resources.sqlite`, keyed by the chat's incarnation `chats.seq` with `ON DELETE CASCADE`, so a
-deleted and recreated chat inherits nothing. Routes still address a chat by `(characterId, chatId)`. The four record
-tables and `memory_state` are created when missing without a version change. They form an optional snapshot group, like
-the [checkpoint tables](../server-resources.md#checkpoint-tables). A snapshot from before them restores with none, a
-partial group is refused, and a full one is checked and restored. [A rebuild's staged tables](rebuild.md#state) are not
-of the group: no walk reads them.
+deleted and recreated chat inherits nothing. Routes still address a chat by `(characterId, chatId)`. The five record
+tables (`memory_pages`, `memory_events`, `memory_threads`, `memory_facts`, `memory_runs`) and `memory_state` are created
+when missing without a version change. The four core record tables and `memory_state` form the required snapshot group,
+while `memory_facts` forms an optional snapshot group (`walkMemoryFacts`) so older snapshots lacking it restore cleanly
+with empty facts; a partial group is refused. [A rebuild's staged tables](rebuild.md#state) are not of the group: no
+walk reads them.
 
 - `memory_state` (`chatSeq` primary key, `revision`, `adoptionDeclined`, `heldCandidates`) stores the chat's memory
   revision, [a person's decline](lifecycle.md#the-adoption-choice), and a bounded JSON list of held candidates. A change
@@ -83,10 +84,11 @@ of the group: no walk reads them.
   writer runs, `retryable` or `active` runs, and ids in chat metadata or a `pendingPatch.runId`.
 - Writes with runs, `appendRun`, a prompt prune and `replace` run the receipt prune. `replace`, and a clear or run
   removal that leaves the chat with no run, delete the rollup. The native snapshot walk validates and restores rollups.
-- `MEMORY_TABLE_COLUMNS` lists the columns of `memory_pages`, `memory_events`, `memory_threads` and `memory_runs`: `seq`
-  autoincrement, `chatSeq`, `id`, listed fields, and `data`, the whole record as stored JSON, unique `(chatSeq, id)`.
-  Sections and structured character `relationships` stay embedded in the page's row (`checkHealth` /
-  `readUnsupportedPages` scan both `$.sections` and `$.relationships` for `unsupported` entries).
+- `MEMORY_TABLE_COLUMNS` lists the columns of `memory_pages`, `memory_events`, `memory_threads`, `memory_facts` and
+  `memory_runs`: `seq` autoincrement, `chatSeq`, `id`, listed fields, and `data`, the whole record as stored JSON,
+  unique `(chatSeq, id)`. Sections and structured character `relationships` stay embedded in the page's row
+  (`checkHealth` / `readUnsupportedPages` scan `$.sections` and `$.relationships` for `unsupported` entries, and
+  `readHealth` counts `unsupportedFacts` on `memory_facts`).
 - `seq` is storage order, not message order; an update keeps it, because upserts never use `INSERT OR REPLACE`.
   `MEMORY_ROUND_INDEXES_SQL` and `createRecordSet` make the `(chatSeq, seq)` and partial run indexes on the live and
   staged tables at every open, outside the snapshot layout, so a cursor round sorts nothing. A new run kind changes the

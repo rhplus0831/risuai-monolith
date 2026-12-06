@@ -24,6 +24,7 @@
         /** A credential field, including when its text is visible: withhold plugin key events. */
         secret?: boolean;
         list?: string;
+        maxlength?: number;
     }
 
     let {
@@ -44,6 +45,7 @@
         hideText = false,
         secret = false,
         list = undefined,
+        maxlength = undefined,
     }: Props = $props();
 </script>
 
@@ -75,6 +77,7 @@
         type="password"
         data-plugin-secret={secret ? "" : undefined}
         bind:value
+        {maxlength}
         {disabled}
         {oninput}
         {onchange}
@@ -106,6 +109,7 @@
         type="text"
         data-plugin-secret={secret ? "" : undefined}
         bind:value
+        {maxlength}
         {disabled}
         {oninput}
         {onchange}

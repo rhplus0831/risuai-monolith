@@ -1,3 +1,4 @@
+import { flagUnsupportedFacts } from "./facts.ts";
 import type { Message } from "../../../../../shared/database.ts";
 import type { MemoryChatRef } from "../../../../../shared/jobs.ts";
 import {
@@ -124,13 +125,24 @@ export function withUnsupportedSections(
         [...stored, ...written.values()].filter(({ trashedAt }) => trashedAt === undefined),
         events,
     );
-    if (flagged.length === 0) {
-        return changes;
-    }
+    const writtenFacts = new Map((changes.facts ?? []).map((fact) => [fact.id, fact]));
+    const removedFacts = new Set(changes.remove?.facts);
+    const storedFacts = contents.facts.flatMap(({ id }) =>
+        writtenFacts.has(id) || removedFacts.has(id)
+            ? []
+            : (store.memory.readRecord(chaId, chatId, "facts", id)?.data ?? []),
+    );
+    const flaggedFacts = flagUnsupportedFacts([...storedFacts, ...writtenFacts.values()], events);
+    if (flagged.length === 0 && flaggedFacts.length === 0) return changes;
+    for (const fact of flaggedFacts) writtenFacts.set(fact.id, fact);
     for (const page of flagged) {
         written.set(page.id, page);
     }
-    return { ...changes, pages: [...written.values()] };
+    return {
+        ...changes,
+        ...(flagged.length > 0 ? { pages: [...written.values()] } : {}),
+        ...(flaggedFacts.length > 0 ? { facts: [...writtenFacts.values()] } : {}),
+    };
 }
 
 /**
@@ -359,6 +371,25 @@ export function removeRetractedEvents(
               ]
             : [];
     });
+    const facts = contents.facts.flatMap(({ id }) => {
+        const fact = store.memory.readRecord(chaId, chatId, "facts", id)?.data;
+        if (
+            !fact ||
+            (!fact.provenance.some((id) => removing.has(id)) &&
+                !fact.holders.some(({ sinceEventId }) => sinceEventId && removing.has(sinceEventId)))
+        )
+            return [];
+        return [
+            {
+                ...fact,
+                provenance: fact.provenance.filter((id) => !removing.has(id)),
+                holders: fact.holders.map(({ sinceEventId, ...holder }) => ({
+                    ...holder,
+                    ...(sinceEventId && !removing.has(sinceEventId) ? { sinceEventId } : {}),
+                })),
+            },
+        ];
+    });
     const lineage = (id: string) => {
         const event = store.memory.readRecord(chaId, chatId, "events", id)?.data;
         return event !== undefined && memoryEventAdoptedLineage(event);
@@ -371,6 +402,7 @@ export function removeRetractedEvents(
     return {
         changes: {
             remove: { events: [...removing] },
+            ...(facts.length > 0 ? { facts } : {}),
             ...(pages.length > 0 ? { pages } : {}),
             ...(heir ? { events: [{ ...heir, adoptedSummaries: true }] } : {}),
         },

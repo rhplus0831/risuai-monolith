@@ -26,6 +26,7 @@ const DATA_SLOTS = new Map<string, DataBucket>([
     ["cast", "cast"],
     ["scene", "scene"],
     ["threads", "threads"],
+    ["facts", "facts"],
     ["previous", "previous"],
     ["messages", "messages"],
     ["page", "sections"],

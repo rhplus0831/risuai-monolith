@@ -372,6 +372,7 @@ describe("chat checkpoints", () => {
                 trash: [],
                 events: [],
                 threads: [],
+                facts: [],
                 runs: [],
             });
             expect(store.memory.readContents("c", "k")!.revision).not.toBe(oldRevision);
@@ -404,6 +405,7 @@ describe("chat checkpoints", () => {
                 pages: [expect.any(String), expect.any(String)],
                 events: [expect.any(String)],
                 threads: [expect.any(String)],
+                facts: [],
                 runs: [expect.any(String)],
             });
             for (const kind of memoryKinds) {
@@ -660,7 +662,13 @@ describe("chat checkpoints", () => {
                 Object.entries(expectedFields).map(([key, value]) => [key, sha256(JSON.stringify(value))]),
             ),
         );
-        expect(JSON.parse(content[memoryManifest])).toEqual({ pages: [], events: [], threads: [], runs: [] });
+        expect(JSON.parse(content[memoryManifest])).toEqual({
+            pages: [],
+            events: [],
+            threads: [],
+            facts: [],
+            runs: [],
+        });
         for (const [key, value] of Object.entries(expectedFields)) {
             expect(content[record.fields[key]]).toBe(JSON.stringify(value));
         }
@@ -1060,4 +1068,64 @@ describe("legacy candidate fields in named checkpoints", () => {
             { ...m("r", "Saved reply", "char"), scriptstateCheckpoint: { before: null } },
         ]);
     });
+});
+
+it("round-trips structured facts across checkpoints and clears facts when loading a legacy four-kind manifest", () => {
+    const { store, db, file } = fileStore();
+    seed(store, { name: "K", note: "", localLore: [], message: [m("u1", "Hello", "user")] });
+    const fact = {
+        id: "f1",
+        fact: "Gate opens at dawn",
+        visibility: "common" as const,
+        holders: [],
+        quote: "Gate opens at dawn",
+        provenance: [],
+        sources: [],
+        locked: false,
+        updatedAt: 10,
+    };
+    const initial = { ...memoryRecords(["u1"]), facts: [fact] };
+    writeMemory(store, "c", "k", initial);
+    const saved = save(store, "With facts");
+
+    writeMemory(store, "c", "k", {
+        facts: [{ ...fact, id: "f2", fact: "After checkpoint" }],
+        remove: { pages: [], events: [], threads: [], facts: ["f1"], runs: [] },
+    });
+    expect(loadCheckpoint(store, saved.id).status).toBe(200);
+    expect(store.memory.readRecord("c", "k", "facts", "f1")?.data).toEqual(fact);
+    expect(store.memory.readRecord("c", "k", "facts", "f2")).toBeNull();
+
+    // Rewrite the saved manifest into a legacy four-kind manifest (without facts) and verify facts clear on load.
+    const oldManifestHash = checkpoint(db, saved.id).fields.structuredMemoryRecords;
+    const oldManifest = JSON.parse(pages(db)[oldManifestHash]) as Record<string, string[]>;
+    const legacyManifestText = JSON.stringify({
+        pages: oldManifest.pages,
+        events: oldManifest.events,
+        threads: oldManifest.threads,
+        runs: oldManifest.runs,
+    });
+    const legacyHash = sha256(legacyManifestText);
+    const writer = new DatabaseSync(file);
+    try {
+        writer
+            .prepare("INSERT OR IGNORE INTO checkpointPages (hash, text) VALUES (?, ?)")
+            .run(legacyHash, legacyManifestText);
+        const row = writer.prepare("SELECT fields FROM chatCheckpoints WHERE id = ?").get(saved.id) as {
+            fields: string;
+        };
+        const fields = { ...(JSON.parse(row.fields) as Record<string, string>), structuredMemoryRecords: legacyHash };
+        writer.prepare("UPDATE chatCheckpoints SET fields = ? WHERE id = ?").run(JSON.stringify(fields), saved.id);
+        writer
+            .prepare(
+                "INSERT OR IGNORE INTO checkpointPageRefs (checkpointSeq, hash) SELECT seq, ? FROM chatCheckpoints WHERE id = ?",
+            )
+            .run(legacyHash, saved.id);
+    } finally {
+        writer.close();
+    }
+    writeMemory(store, "c", "k", { facts: [{ ...fact, id: "f3", fact: "Newer fact" }] });
+    expect(loadCheckpoint(store, saved.id).status).toBe(200);
+    expect(store.memory.readContents("c", "k")!.facts).toEqual([]);
+    expect(db.prepare("SELECT id FROM memory_facts").all()).toEqual([]);
 });

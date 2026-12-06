@@ -336,7 +336,7 @@ export function analysisSlotSizes(call: Pick<ScriptedCall, "messages">): {
     return {
         cast: between("Pages:\n", "\n\nScene:\n"),
         scene: between("Scene:\n", "\n\nOpen threads:\n"),
-        threads: between("Open threads:\n", "\n\nBefore these messages:\n"),
+        threads: between("Open threads:\n", "\n\nKnown facts:\n"),
         previous: between("Before these messages:\n", "\n\nMessages to record:\n"),
         messages: between("Messages to record:\n", null),
     };

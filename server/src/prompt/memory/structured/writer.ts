@@ -104,6 +104,7 @@ import {
     promptThreads,
     sceneTakenBackLines,
 } from "./prompts.ts";
+import { applyEventFacts, factVectorText, promptFacts } from "./facts.ts";
 import { quoteTags, type QuoteTags } from "./quoteTags.ts";
 import { reconcileEvents } from "./reconcile.ts";
 import { eventVectorTexts } from "./retrieve.ts";
@@ -350,8 +351,8 @@ export function writerHostDeps(deps: MemoryTaskHostDeps, db: JobScope["db"]): Me
  * reaches it, so a chat with records costs nothing.
  */
 export function adoptionHold(contents: MemoryContents, hypaV3Data: () => unknown): number {
-    const { pages, events, threads, adoptionDeclined } = contents;
-    if (adoptionDeclined || [pages, events, threads].some(({ length }) => length > 0)) {
+    const { pages, events, threads, facts, adoptionDeclined } = contents;
+    if (adoptionDeclined || [pages, events, threads, facts].some(({ length }) => length > 0)) {
         return 0;
     }
     return adoptedEvents({ data: hypaV3Data(), messages: [], hashOf: () => "", newId: () => "" }).length;
@@ -537,6 +538,10 @@ function buildPrompt(
         .filter(({ state }) => !memoryThreadEnded(state))
         .flatMap(({ id }) => store.memory.readRecord(chaId, chatId, "threads", id)?.data ?? []);
     const { listed: threads, more: moreThreads } = promptThreads(open, new Set(scene?.participants ?? []));
+    const liveFacts = contents.facts.flatMap(
+        ({ id }) => store.memory.readRecord(chaId, chatId, "facts", id)?.data ?? [],
+    );
+    const { listed: facts, more: moreFacts } = promptFacts(liveFacts, new Set(scene?.participants ?? []));
     const slots = analysisSlots({
         language: writerLanguage(arg),
         pageCandidatesLimit: settings.pageCandidates,
@@ -550,6 +555,8 @@ function buildPrompt(
         scene,
         threads,
         moreThreads,
+        facts,
+        moreFacts,
         previousTitle: contents.events.findLast(({ status }) => status === "active")?.title,
         messages: chat?.message ?? [],
         window,
@@ -717,7 +724,7 @@ export function commitWindow(
     ) {
         return { outcome: "refused", reason: "windowChanged" };
     }
-    const contents = store.memory.readContents(chaId, chatId, { kinds: ["pages", "events", "threads"] });
+    const contents = store.memory.readContents(chaId, chatId, { kinds: ["pages", "events", "threads", "facts"] });
     if (contents && adoptionHold(contents, () => stored.hypaV3Data) > 0) {
         return { outcome: "refused", reason: "windowChanged" };
     }
@@ -1534,7 +1541,27 @@ export function createStructuredWriter(
                 };
             }
             ({ event } = admission);
-            sectionTexts = written.vectorTexts;
+            const liveFacts = fresh.facts.flatMap(
+                ({ id }) => store.memory.readRecord(chaId, chatId, "facts", id)?.data ?? [],
+            );
+            const factChanges =
+                !admission.repeated && admission.event.knowledge.length > 0
+                    ? applyEventFacts({
+                          facts: liveFacts,
+                          event: admission.event,
+                          livePages: new Set(
+                              [...pages, ...plan.created].filter(({ type }) => type !== "scene").map(({ id }) => id),
+                          ),
+                          now: now(),
+                          newId: randomUUID,
+                      })
+                    : { changed: [], warnings: [] };
+            const titles = new Map(
+                [...pages, ...plan.created]
+                    .filter(({ contextMode }) => contextMode !== "never")
+                    .map(({ id, title }) => [id, title]),
+            );
+            sectionTexts = [...written.vectorTexts, ...factChanges.changed.map((fact) => factVectorText(fact, titles))];
             const receipt: MemoryReceipt = {
                 state: "recorded",
                 runId: run.id,
@@ -1542,7 +1569,13 @@ export function createStructuredWriter(
                 pages: written.receipts,
                 refused: [...plan.refused, ...shown.refused],
                 unverified: admission.unverified,
-                warnings: [...admission.warnings, ...patchWarnings, ...compactionWarnings, ...written.warnings],
+                warnings: [
+                    ...admission.warnings,
+                    ...patchWarnings,
+                    ...compactionWarnings,
+                    ...written.warnings,
+                    ...factChanges.warnings,
+                ],
                 model: run.model,
                 inputTokens: run.inputTokens,
                 outputTokens: run.outputTokens,
@@ -1572,6 +1605,7 @@ export function createStructuredWriter(
             return {
                 events: [admission.event, ...settlePendingTargets(earlier, fresh, shown.seen)],
                 threads: admission.threads,
+                ...(factChanges.changed.length > 0 ? { facts: factChanges.changed } : {}),
                 pages: written.pages,
                 runs: [recorded],
                 ...(heldCandidates !== current ? { heldCandidates } : {}),

@@ -3,6 +3,10 @@ import { isValidResourceId } from "../../../../../shared/resources.ts";
 import {
     CHARACTER_SECTION_SLOTS,
     MEMORY_CONTEXT_MODES,
+    MEMORY_FACT_VISIBILITIES,
+    MEMORY_KNOWLEDGE_STANCES,
+    type MemoryFact,
+    type MemoryFactHolder,
     MEMORY_THREAD_STATES,
     memoryAnchorState,
     storedMemoryGreeting,
@@ -63,10 +67,9 @@ import { bodyHash, prunePageHistory, relationshipSnapshot, sectionSnapshot } fro
  */
 
 /** An edit addressed to a page, including section additions, excluding thread and event controls. */
-type PageEdit = Exclude<
-    StructuredMemoryEdit,
-    { kind: "thread" | "threadAdd" | "event" | "eventText" | "eventRelease" }
->;
+type PageEdit = Extract<StructuredMemoryEdit, { pageId: string }>;
+type FactAdd = Extract<StructuredMemoryEdit, { kind: "factAdd" }>;
+export type FactEdit = Extract<StructuredMemoryEdit, { factId: string }>;
 
 type ThreadEdit = Extract<StructuredMemoryEdit, { kind: "thread" }>;
 
@@ -163,6 +166,68 @@ export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
         return null;
     }
     const { kind, pageId, heading } = value;
+    if (kind === "factAdd" || kind === "factEdit") {
+        const fact = value.fact === undefined ? undefined : typeof value.fact === "string" ? value.fact.trim() : "";
+        const visibility = MEMORY_FACT_VISIBILITIES.find((entry) => entry === value.visibility);
+        const { subjectPageId, holders, factId } = value;
+        if (
+            (fact !== undefined && (!fact || fact.length > LIMITS.factChars)) ||
+            (value.visibility !== undefined && !visibility) ||
+            (subjectPageId !== undefined && subjectPageId !== null && !validPageReference(subjectPageId)) ||
+            (holders !== undefined &&
+                (!Array.isArray(holders) ||
+                    holders.length > LIMITS.pageRefsPerItem ||
+                    !holders.every(
+                        (holder) =>
+                            isPlainObject(holder) &&
+                            isValidResourceId(holder.pageId) &&
+                            MEMORY_KNOWLEDGE_STANCES.some((stance) => stance === holder.stance),
+                    ) ||
+                    new Set(holders.map((holder) => holder.pageId)).size !== holders.length))
+        )
+            return null;
+        const checkedHolders = (holders as MemoryFactHolder[] | undefined)?.map(({ pageId, stance }) => ({
+            pageId,
+            stance,
+        }));
+        if (kind === "factAdd")
+            return fact && visibility && checkedHolders && subjectPageId !== null
+                ? {
+                      kind,
+                      fact,
+                      visibility,
+                      holders: checkedHolders,
+                      ...(typeof subjectPageId === "string" ? { subjectPageId } : {}),
+                  }
+                : null;
+        if (
+            !isValidResourceId(factId) ||
+            [fact, visibility, subjectPageId, holders].every((field) => field === undefined)
+        )
+            return null;
+        return {
+            kind,
+            factId,
+            ...(fact === undefined ? {} : { fact }),
+            ...(visibility ? { visibility } : {}),
+            ...(subjectPageId === undefined ? {} : { subjectPageId: subjectPageId as string | null }),
+            ...(checkedHolders ? { holders: checkedHolders } : {}),
+        };
+    }
+    if (
+        kind === "factDelete" ||
+        kind === "factLock" ||
+        kind === "factKeep" ||
+        kind === "factRelease" ||
+        kind === "factSuppress"
+    ) {
+        const { factId, locked, preserve, suppressed } = value;
+        if (!isValidResourceId(factId)) return null;
+        if (kind === "factLock") return typeof locked === "boolean" ? { kind, factId, locked } : null;
+        if (kind === "factKeep") return typeof preserve === "boolean" ? { kind, factId, preserve } : null;
+        if (kind === "factSuppress") return typeof suppressed === "boolean" ? { kind, factId, suppressed } : null;
+        return { kind, factId };
+    }
     if (kind === "thread") {
         const { threadId, reminder } = value;
         const state = MEMORY_THREAD_STATES.find((entry) => entry === value.state);
@@ -911,4 +976,86 @@ export function flagUnsupportedSections(
               ]
             : [],
     );
+}
+
+function assertFactPages(
+    subjectPageId: string | null | undefined,
+    holders: readonly Pick<MemoryFactHolder, "pageId">[] | undefined,
+    pages: readonly Pick<MemoryPage, "id" | "type">[],
+): void {
+    const live = new Set(pages.filter(({ type }) => type !== "scene").map(({ id }) => id));
+    if ((subjectPageId && !live.has(subjectPageId)) || holders?.some(({ pageId }) => !live.has(pageId)))
+        throw new MemoryEditRefusal("invalid", "A fact names only live pages other than the scene");
+}
+
+export function addedFact(
+    edit: FactAdd,
+    pages: readonly Pick<MemoryPage, "id" | "type">[],
+    count: number,
+    stamp: EditStamp,
+): MemoryFact {
+    if (count >= LIMITS.factsPerChat)
+        throw new MemoryEditRefusal("invalid", `A chat holds at most ${LIMITS.factsPerChat} facts`);
+    assertFactPages(edit.subjectPageId, edit.holders, pages);
+    return {
+        id: stamp.newId(),
+        fact: edit.fact,
+        visibility: edit.visibility,
+        ...(edit.subjectPageId ? { subjectPageId: edit.subjectPageId } : {}),
+        holders: edit.holders,
+        quote: "",
+        provenance: [],
+        sources: [],
+        locked: false,
+        userCorrected: true,
+        updatedAt: stamp.now,
+    };
+}
+
+export function applyFactEdit(
+    fact: MemoryFact,
+    edit: Exclude<FactEdit, { kind: "factDelete" }>,
+    stamp: EditStamp,
+    events: readonly Pick<MemoryEvent, "id" | "status">[],
+    pages: readonly Pick<MemoryPage, "id" | "type">[],
+): MemoryFact | null {
+    const next = { ...fact };
+    switch (edit.kind) {
+        case "factEdit":
+            assertFactPages(edit.subjectPageId, edit.holders, pages);
+            if (edit.fact !== undefined) next.fact = edit.fact;
+            if (edit.visibility !== undefined) next.visibility = edit.visibility;
+            if (edit.subjectPageId === null) delete next.subjectPageId;
+            else if (edit.subjectPageId !== undefined) next.subjectPageId = edit.subjectPageId;
+            if (edit.holders !== undefined)
+                next.holders = edit.holders.map((holder) => {
+                    const sinceEventId = fact.holders.find(({ pageId }) => pageId === holder.pageId)?.sinceEventId;
+                    return { ...holder, ...(sinceEventId ? { sinceEventId } : {}) };
+                });
+            next.userCorrected = true;
+            break;
+        case "factLock":
+            if (fact.locked === edit.locked) return null;
+            next.locked = edit.locked;
+            break;
+        case "factSuppress":
+            if (!!fact.suppressed === edit.suppressed) return null;
+            if (edit.suppressed) next.suppressed = true;
+            else delete next.suppressed;
+            break;
+        case "factKeep": {
+            if (!fact.unsupported) return null;
+            delete next.unsupported;
+            const standing = new Set(events.filter(({ status }) => status !== "retracted").map(({ id }) => id));
+            next.provenance = fact.provenance.filter((id) => standing.has(id));
+            if (edit.preserve) next.userCorrected = true;
+            break;
+        }
+        case "factRelease":
+            if (!fact.userCorrected) return null;
+            delete next.userCorrected;
+            break;
+    }
+    next.updatedAt = stamp.now;
+    return next;
 }

@@ -32,8 +32,10 @@
   repairs across Coverage, Timeline and Pages.
 - `src/lib/Others/StructuredMemory/CoverageTab.svelte`: message coverage view; `reconciled`, `coverage`, `countedChats`.
 - `src/lib/Others/StructuredMemory/PreviewTab.svelte`: preview view; `run`.
-- `src/lib/Others/StructuredMemory/PagesTab.svelte`: page reader and editor, search and flagged sections; `readRecord`,
-  `sendChange`, `openAskedEntry`, `sectionReverts`.
+- `src/lib/Others/StructuredMemory/PagesTab.svelte`: page reader, editor, search, per-page facts, and flagged sections;
+  `readRecord`, `sendChange`, `openAskedEntry`, `sectionReverts`.
+- `src/lib/Others/StructuredMemory/FactsTab.svelte` & `MemoryFactHolders.svelte`: knowledge fact manager, filters, and
+  holders editor.
 - `src/lib/Others/StructuredMemory/UnsupportedTab.svelte`: the Evidence missing tab, `PagesTab` under
   `only="unsupported"`.
 - `src/lib/Others/StructuredMemory/TimelineTab.svelte`: event Read and Manage views, Read's text search, the check
@@ -89,10 +91,10 @@ selected records and in-hand repair marks. The stage reports `due`. After final 
 `handOffMemory` in `server/src/prompt/runner.ts` checks freshness and due work or a waiting manual start. See
 [Threads](threads.md#prompt-visibility-and-quiet-turns) for `on-hold` exclusions and the quiet list.
 
-`readBudget` derives targets from the applied maximum. See `resolveLaneTargets` in `shared/structuredMemory.ts` for the
-`auto` shares, which need not add to 100%, and `manual` targets. `flowItems` and `spendLanes` own the contiguous recent
-timeline, title-only flow at zero flow target, and full-event deduplication across flow and events. Warming lanes follow
-`structuredMemoryEmbeddingLanes`.
+`readBudget` derives targets from the applied maximum (`resolveLaneTargets`). `flowItems`, `spendLanes`, and
+`pageKnowledge` render recent timeline/events and structured `MemoryFact` records (showing on-stage/subject facts while
+hiding `suppressed` facts and `contextMode === "never"` subjects/holders; unassigned common facts fall back to `scene`).
+Warming lanes follow `structuredMemoryEmbeddingLanes`.
 
 The `retrieve.ts` header owns the story date and its distance labels (`prepareRetrieval`, `storyDateDistance`). The
 default `volatileBeforeLastUser` puts all lanes and the anchor in the volatile part. The rule header alone stays in the
@@ -143,13 +145,11 @@ current name, then the saved one, with a localized label for missing custom mode
 
 ### The memory panel
 
-`hypaV3ModalOpen` mounts the panel for Structured Memory. It starts on Pages unless `takeMemoryPanelTarget` names a tab.
-Tabs load on selection and key state by chat. `beginContentsRead` sequences panel, Pages, Relationships, Threads and
-Held replies. Display's `structuredMemoryModalWidth` controls the panel's maximum width, clamped to the shared range;
-page prose stays constrained while relationship views use the available width. Concurrent `readStructuredMemoryContents`
-reads share a request by chat, epoch and settled write count. The last departing reader aborts it
-([read routes](records.md#the-read-routes)). Preview runs on demand and ignores stale answers. Other tabs abort reads on
-teardown or chat change. `chatEntry(ref)` supplies preset settings.
+`hypaV3ModalOpen` mounts the panel. It starts on Pages unless `takeMemoryPanelTarget` names a tab (`Pages`, `Facts`,
+`Relationships`, `Threads`, `Held` sequence `beginContentsRead`). Display's `structuredMemoryModalWidth` bounds panel
+width; concurrent `readStructuredMemoryContents` share a request by chat/epoch/write count, last departing reader
+aborts. Preview runs on demand and ignores stale answers. Other tabs abort on teardown/chat change; `chatEntry(ref)`
+supplies preset settings.
 
 The panel and HypaV3 modal use `memoryTranscriptGate` to pin the chat while mounted and call `ensureFullChatLoaded`.
 `chatWindow` must hold the transcript and metadata. The gate checks live residency since paging can re-window a pinned
@@ -192,9 +192,9 @@ failure still returns the record.
 - Pages and Timeline Read call `findStructuredMemory` through `memoryTextSearch`, which checks chat, refresh and trimmed
   draft before installing results. Hits open Pages or open or reveal an event in Timeline. See
   [read routes](records.md#the-read-routes) for bounds.
-- `/find?page=...` joins knowledge, relationship changes, threads and events. Read requests it on selection and Manage
-  on event disclosure. The server sorts by current message position before capping. `PagesTab.svelte` rejects stale
-  answers and displays recent and important events.
+- `/find?page=...` joins knowledge facts, relationship shifts, threads and events. `PagesTab.svelte` shows per-page
+  facts, navigates `kind: "fact"` hits to `FactsTab`, and rejects stale answers. `FactsTab.svelte` manages
+  `factAdd`/`factEdit`/ `factLock`/`factSuppress`/`factKeep`/`factRelease`/`factDelete`.
 
 `MemoryPageShifts.svelte` groups the already-loaded page mention events by counterparty without more requests. It shows
 latest incoming/outgoing changes, filters, sorting, optional notes and expandable chronological history. Six rows
@@ -361,10 +361,10 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 - `structuredMemoryRoutes*.test.ts` uses a second connection to poison a stored run body that a route must skip.
   `structuredMemory.test.ts` covers tab adapters and revision restarts. `StructuredMemoryPanel*.test.ts` mounts the
   panel and App with fake timers and scripted `authFetch`; `TimelineTab.test.ts` drives the Timeline request bounds.
-- `LogTab.test.ts` covers loaded-row filters, summaries, token usage, and title resolution.
-  `StructuredMemoryPanel.threads.test.ts` covers tab filters and review. `MemoryReceiptLine.svelte.test.ts` covers
-  receipts. `ContextMeter.memory.svelte.test.ts` covers memory in the meter. Health uses `memoryStore.test.ts`,
-  `structuredMemoryRoutes*.test.ts`, and `chatStatus.test.ts`.
+- `structured/facts.test.ts` covers `applyEventFacts`, `promptFacts`, and holderless fact retrieval. `LogTab.test.ts`,
+  `StructuredMemoryPanel.facts.test.ts`, `StructuredMemoryPanel.threads.test.ts`, `MemoryReceiptLine.svelte.test.ts`,
+  `ContextMeter.memory.svelte.test.ts`, `memoryStore.test.ts`, `structuredMemoryRoutes*.test.ts`, and
+  `chatStatus.test.ts` cover panel tabs, receipts, meter, and health.
 - `MemorySettings.structuredMemory.test.ts` checks the preset control allowlist. Selection and openers are covered in
   `shared/tests/chatMemory.test.ts`, `ChatMemoryPanel.test.ts`, `DefaultChatScreen.controls.test.ts` and
   `CharConfig.emotions.test.ts`. Fine-tuning uses `prompts.test.ts` and `StructuredMemoryPrompts.test.ts`;

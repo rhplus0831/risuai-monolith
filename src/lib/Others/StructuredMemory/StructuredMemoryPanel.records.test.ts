@@ -94,6 +94,7 @@ function serveRebuildContents() {
         trash: [],
         events: [],
         threads: [],
+        facts: [],
         runs: [],
         adoption: { adoptable: 0, declined: false, resettable: false },
         rebuild: null,

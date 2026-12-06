@@ -2543,13 +2543,15 @@ export function createResourceStore(options: {
                 "memory_events",
                 "memory_threads",
                 "memory_runs",
+                "memory_facts",
                 "memory_staged_pages",
                 "memory_staged_events",
                 "memory_staged_threads",
                 "memory_staged_runs",
+                "memory_staged_facts",
             ]) {
                 columns.push([table, "data", true]);
-                if (!table.endsWith("runs")) columns.push([table, "title", false]);
+                if (!table.endsWith("runs") && !table.endsWith("facts")) columns.push([table, "title", false]);
             }
             for (const [table, column, json] of columns) {
                 const needles = [...new Set([...filter.needles, ...(json ? ["\\u", "\\/"] : [])])];
@@ -4089,6 +4091,7 @@ export function createResourceStore(options: {
                     "memory_staged_events",
                     "memory_staged_threads",
                     "memory_staged_runs",
+                    "memory_staged_facts",
                     "memory_rebuilds",
                 ]) {
                     db.exec(`DELETE FROM main.${table}`);

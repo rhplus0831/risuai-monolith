@@ -305,7 +305,8 @@ it("ignores folds in rebuild and fresh swaps even when nothing was staged", () =
             events: [written],
             pages: [],
             threads: [],
-            remove: { events: mode === "fresh" ? ["adopted"] : [], pages: [], threads: [] },
+            facts: [],
+            remove: { events: mode === "fresh" ? ["adopted"] : [], pages: [], threads: [], facts: [] },
         });
     }
 });
@@ -628,7 +629,7 @@ it("seeds nothing for a fresh rebuild and its swap removes every live record and
         ],
         contents: { trash: [{ id: "binned", title: "Binned", bytes: 1 }] },
     };
-    expect(rebuildSeed("fresh", live)).toEqual({ pages: [], threads: [] });
+    expect(rebuildSeed("fresh", live)).toEqual({ pages: [], threads: [], facts: [] });
     const staged = {
         pages: [{ ...base, id: "written" }],
         threads: [{ id: "opened", title: "Writer's thread", state: "open" as const, who: [], openedBy: "new" }],
@@ -639,7 +640,13 @@ it("seeds nothing for a fresh rebuild and its swap removes every live record and
         events: [{ ...memoryRecords(["new"]).events[0], sources: staged.events[0].sources }],
         pages: staged.pages,
         threads: staged.threads,
-        remove: { events: ["pinned", "retracted"], pages: ["place", "ordinary", "binned"], threads: ["personal"] },
+        facts: [],
+        remove: {
+            events: ["pinned", "retracted"],
+            pages: ["place", "ordinary", "binned"],
+            threads: ["personal"],
+            facts: [],
+        },
     });
     expect(rebuildChanges("fresh", live, { ...staged, events: [] })).toBeNull();
     const adopted = { ...live, events: [event("summary", [], { writerRun: ADOPTED_WRITER_RUN, status: "retracted" })] };
@@ -699,7 +706,7 @@ it("keeps a page marked only by personal naming through a rebuild seed and swap 
     const live = { pages: [named], threads: [], events: [] };
     const expected = { ...named, sections: [], history: [], links: [] };
     const seed = rebuildSeed("rebuild", live);
-    expect(seed).toEqual({ pages: [expected], threads: [] });
+    expect(seed).toEqual({ pages: [expected], threads: [], facts: [] });
     // A completed window is required for a swap, even when the writer never mentions this page.
     const events = [event("new", ["u1", "a1"])];
     const changes = rebuildChanges("rebuild", live, { pages: seed.pages!, threads: seed.threads!, events });
@@ -708,7 +715,7 @@ it("keeps a page marked only by personal naming through a rebuild seed and swap 
     expect(changes?.remove?.pages).toEqual([]);
 
     const fresh = rebuildSeed("fresh", live);
-    expect(fresh).toEqual({ pages: [], threads: [] });
+    expect(fresh).toEqual({ pages: [], threads: [], facts: [] });
     const reset = rebuildChanges("fresh", live, { pages: fresh.pages!, threads: fresh.threads!, events });
     expect(reset).not.toBeNull();
     expect(reset?.pages).toEqual([]);
@@ -779,7 +786,7 @@ it("keeps personal sections and history, chosen pages and threads, and carries e
         events: [event("new", ["u1", "a1"])],
     };
     const changes = rebuildChanges("rebuild", live, staged)!;
-    expect(changes.remove).toEqual({ events: ["replace"], pages: ["ordinary"], threads: ["automatic"] });
+    expect(changes.remove).toEqual({ events: ["replace"], pages: ["ordinary"], threads: ["automatic"], facts: [] });
     expect(changes.events).toEqual([
         {
             ...memoryRecords(["new"]).events[0],
@@ -839,7 +846,7 @@ it("keeps live page ids named by retained threads through the rebuild seed and s
         { ...scene, sections: [], history: [], links: [], participants: [] },
     ];
     const seed = rebuildSeed("rebuild", live);
-    expect(seed).toEqual({ pages: expectedPages, threads: [threads[0]] });
+    expect(seed).toEqual({ pages: expectedPages, threads: [threads[0]], facts: [] });
 
     const changes = rebuildChanges("rebuild", live, {
         pages: seed.pages!,
@@ -848,8 +855,8 @@ it("keeps live page ids named by retained threads through the rebuild seed and s
     });
     expect(changes?.pages).toEqual(expectedPages);
     expect(changes?.threads).toEqual([threads[0]]);
-    expect(changes?.remove).toEqual({ events: [], pages: ["writer-place"], threads: ["automatic"] });
-    expect(rebuildSeed("backfill", live)).toEqual({ pages: live.pages });
+    expect(changes?.remove).toEqual({ events: [], pages: ["writer-place"], threads: ["automatic"], facts: [] });
+    expect(rebuildSeed("backfill", live)).toEqual({ pages: live.pages, facts: [] });
 });
 
 it("seeds every unmarked section and history entry of merged and split pages", () => {
@@ -870,7 +877,7 @@ it("seeds every unmarked section and history entry of merged and split pages", (
             },
         ],
     }));
-    expect(rebuildSeed("rebuild", { pages: [base, ...pages], threads: [] })).toEqual({ pages, threads: [] });
+    expect(rebuildSeed("rebuild", { pages: [base, ...pages], threads: [] })).toEqual({ pages, threads: [], facts: [] });
 });
 
 it("screens rebuild and backfill plans and rechecks edited replies when building each window", () => {
@@ -1380,4 +1387,100 @@ it("seeds only marked structured relationships (or all when reshaped) and restor
         { id: "r-corr", standing: "User corrected" },
     ]);
     expect(swappedAda.history.map(({ id }) => id)).toEqual(["h-locked", "h-staged-new"]);
+});
+
+it("merges staged backfill facts and preserves locked/userCorrected fact ownership across rebuild swaps", () => {
+    const liveShared = {
+        id: "f-backfill",
+        fact: "Harbor bridge closed",
+        visibility: "secret" as const,
+        subjectPageId: "harbor",
+        holders: [{ pageId: "ada", stance: "believes" as const, sinceEventId: "e1" }],
+        quote: "Bridge closed",
+        provenance: ["e1"],
+        sources: [],
+        locked: false,
+        updatedAt: 1,
+        unsupported: true,
+    };
+    const backfilled = rebuildChanges(
+        "backfill",
+        { pages: [], threads: [], events: [event("e1", ["u1", "a1"])], facts: [liveShared] },
+        {
+            pages: [],
+            threads: [],
+            events: [event("s2", ["u2", "a2"])],
+            facts: [
+                {
+                    ...liveShared,
+                    id: "f-staged",
+                    visibility: "common",
+                    holders: [{ pageId: "ada", stance: "knows", sinceEventId: "s2" }],
+                    provenance: ["s2"],
+                    updatedAt: 5,
+                },
+                {
+                    ...liveShared,
+                    id: "f-added",
+                    fact: "New backfill truth",
+                    provenance: ["s2"],
+                },
+            ],
+        },
+    )!;
+    expect(backfilled.facts).toEqual([
+        {
+            id: "f-backfill",
+            fact: "Harbor bridge closed",
+            visibility: "common",
+            subjectPageId: "harbor",
+            holders: [{ pageId: "ada", stance: "knows", sinceEventId: "e1" }],
+            quote: "Bridge closed",
+            provenance: ["e1", "s2"],
+            sources: [],
+            locked: false,
+            updatedAt: 5,
+        },
+        expect.objectContaining({ id: "f-added", fact: "New backfill truth" }),
+    ]);
+
+    const lockedFact = { ...liveShared, id: "f-locked", fact: "Locked note", locked: true, provenance: ["e1"] };
+    const correctedFact = {
+        ...liveShared,
+        id: "f-corr",
+        fact: "Manual phrasing",
+        userCorrected: true as const,
+        provenance: ["e1"],
+    };
+    const rebuilt = rebuildChanges(
+        "rebuild",
+        { pages: [], threads: [], events: [event("e1", ["u1", "a1"])], facts: [lockedFact, correctedFact] },
+        {
+            pages: [],
+            threads: [],
+            events: [event("s1", ["u1", "a1"])],
+            facts: [
+                {
+                    ...correctedFact,
+                    id: "f-corr",
+                    fact: "Rewritten phrasing",
+                    provenance: ["s1"],
+                    holders: [{ pageId: "ben", stance: "knows", sinceEventId: "s1" }],
+                },
+            ],
+        },
+    )!;
+    expect(rebuilt.facts).toEqual([
+        expect.objectContaining({
+            id: "f-corr",
+            fact: "Manual phrasing",
+            userCorrected: true,
+            provenance: ["s1"],
+            holders: [
+                { pageId: "ada", stance: "believes" },
+                { pageId: "ben", stance: "knows", sinceEventId: "s1" },
+            ],
+        }),
+        expect.objectContaining({ id: "f-locked", fact: "Locked note", provenance: [], unsupported: true }),
+    ]);
 });

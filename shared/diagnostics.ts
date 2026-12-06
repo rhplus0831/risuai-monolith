@@ -435,6 +435,7 @@ export const ROUTE_TEMPLATES = [
     "/api/memory/structured/:characterId/:chatId/runs",
     "/api/memory/structured/:characterId/:chatId/runs/:runId",
     "/api/memory/structured/:characterId/:chatId/threads",
+    "/api/memory/structured/:characterId/:chatId/facts",
     "/api/memory/structured/:characterId/:chatId/projection",
     "/api/memory/structured/:characterId/:chatId/records/:kind/:id",
     "/api/memory/structured/:characterId/:chatId/edits",

@@ -207,8 +207,8 @@ it("targets character sections only above their full slot budgets and ignores re
     const page = memoryRecords(["Ada"], "Ada").pages[0];
     page.type = "character";
     page.sections = [
-        { heading: "knowledge", length: 1001 },
-        { heading: "goals", length: 1600 },
+        { heading: "goals", length: 1601 },
+        { heading: "condition", length: 1600 },
     ].map(({ heading, length }) => ({
         ...page.sections[0],
         heading,
@@ -244,6 +244,6 @@ it("targets character sections only above their full slot budgets and ignores re
             },
         ],
     );
-    expect(result.targets.map(({ heading }) => heading)).toEqual(["knowledge"]);
+    expect(result.targets.map(({ heading }) => heading)).toEqual(["goals"]);
     expect(result.warnings).toEqual([]);
 });

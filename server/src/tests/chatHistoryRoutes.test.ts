@@ -366,7 +366,7 @@ it("reads a dated capture as an importable chat file with its structured memory 
     });
     await expect(validateChatInput(read.data)).resolves.toBeUndefined();
     expect(read.structuredMemory).toMatchObject([{ chatId: active.chatId }]);
-    expect(parseRestoredRecords(read.structuredMemory![0])).toEqual({ pages, events, threads });
+    expect(parseRestoredRecords(read.structuredMemory![0])).toEqual({ pages, events, facts: [], threads });
 });
 
 it("sets and clears a capture pin and deletes pinned captures in each of the four scopes", async () => {

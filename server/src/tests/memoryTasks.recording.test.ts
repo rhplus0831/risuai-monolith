@@ -1214,7 +1214,9 @@ describe("structured memory tasks", () => {
             { kind: "knowledge", text: "I shall return.", reason: "quoteNotFound" },
             { kind: "knowledge", text: "Only yesterday.", reason: "quoteNotFound" },
         ]);
-        expect(t.embeddings.bodies).toEqual([{ input: ["A return is promised.", "I will return."] }]);
+        expect(t.embeddings.bodies).toEqual([
+            { input: ["A return is promised.", "I will return.", "A return is promised"] },
+        ]);
         const env = t.hostDeps.embeddings.forJob({
             db: t.jobScope("k1").db,
             supaMemoryKey: MEMORY_KEY,
@@ -1772,5 +1774,66 @@ describe("structured memory tasks", () => {
             expect(contents(t)).toEqual(before);
             expect(t.service.status(ref("k1"))).toEqual(status);
         }
+    });
+
+    it("excludes contextMode=never subject page titles when warming saved fact vectors", async () => {
+        const t = structuredHarness();
+        t.write("k1", [{ op: "setText", id: "m4", text: "I will return." }]);
+        const cara = { ...memoryRecords(["cara"], "Cara").pages[0], type: "character" as const };
+        const veiled = {
+            ...memoryRecords(["veiled"], "Veiled Vault").pages[0],
+            type: "location" as const,
+            contextMode: "never" as const,
+        };
+        const harbor = {
+            ...memoryRecords(["harbor"], "Harbor").pages[0],
+            type: "location" as const,
+            contextMode: "auto" as const,
+        };
+        writeMemory(t.store, "c", "k1", {
+            events: [
+                event(
+                    "earlier",
+                    t
+                        .chat("k1")!
+                        .message.slice(0, 2)
+                        .map((message, index) => ({
+                            messageId: message.chatId!,
+                            index,
+                            hash: messageSourceHash(message),
+                        })),
+                ),
+            ],
+            pages: [cara, veiled, harbor],
+        });
+        const { request, terminal } = await beginAnalysis(t, writerInput(t, "m5"));
+        request.answer(
+            JSON.stringify(
+                analysis({
+                    summary: "A promise at dusk.",
+                    knowledge: [
+                        {
+                            pageId: "cara",
+                            fact: "Hidden subject fact",
+                            subjectPageId: "veiled",
+                            stance: "knows",
+                            quote: "I will return.",
+                        },
+                        {
+                            pageId: "cara",
+                            fact: "Visible subject fact",
+                            subjectPageId: "harbor",
+                            stance: "knows",
+                            quote: "I will return.",
+                        },
+                    ],
+                }),
+            ),
+        );
+        expect((await terminal).status).toMatchObject({ state: "done" });
+        await t.service.drain();
+        expect(t.embeddings.bodies).toEqual([
+            { input: ["A promise at dusk.", "Hidden subject fact", "Harbor — Visible subject fact"] },
+        ]);
     });
 });

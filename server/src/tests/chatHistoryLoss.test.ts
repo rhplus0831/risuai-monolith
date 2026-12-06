@@ -198,7 +198,7 @@ it.each([
     expect(readCapture(history, saved[0].id)).toMatchObject({ memoryRows: true });
     expect(readCapture(history, saved[0].id).envelope).toEqual({
         ...envelope(chat()),
-        structuredMemory: [{ chatId: "k", pages: [page], events: [], threads: [] }],
+        structuredMemory: [{ chatId: "k", pages: [page], events: [], threads: [], facts: [] }],
     });
     expect(readCapture(history, original.id).envelope).toEqual(envelope(chat()));
     if (!operation.startsWith("character deletion")) {

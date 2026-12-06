@@ -586,7 +586,10 @@ export function createCheckpointTables(
             }
             const manifest = readPage(fields[CHECKPOINT_MEMORY_FIELD]) as CheckpointMemoryManifest;
             const texts = Object.fromEntries(
-                MEMORY_RECORD_KINDS.map((kind) => [kind, manifest[kind].flatMap((hash) => readPage(hash) as string[])]),
+                MEMORY_RECORD_KINDS.map((kind) => [
+                    kind,
+                    (manifest[kind] ?? []).flatMap((hash) => readPage(hash) as string[]),
+                ]),
             ) as Record<MemoryRecordKind, string[]>;
             return { captured: true, texts };
         },
@@ -716,15 +719,15 @@ function checkMemoryManifest(text: string, hash: string, pageHashes: ReadonlySet
     const manifest = snapshotJson(text, `memory manifest ${hash}`);
     if (
         !isPlainObject(manifest) ||
-        Object.keys(manifest).length !== MEMORY_RECORD_KINDS.length ||
+        Object.keys(manifest).some((kind) => !(MEMORY_RECORD_KINDS as readonly string[]).includes(kind)) ||
         !MEMORY_RECORD_KINDS.every((kind) => {
-            const chunks = manifest[kind];
+            const chunks = kind === "facts" && manifest[kind] === undefined ? [] : manifest[kind];
             return Array.isArray(chunks) && chunks.every((chunk) => typeof chunk === "string");
         })
     ) {
         throw new ResourceValidationError(`memory manifest ${hash} must list chunk hashes by record kind`);
     }
-    const checked = manifest as CheckpointMemoryManifest;
+    const checked = { ...manifest, facts: manifest.facts ?? [] } as CheckpointMemoryManifest;
     for (const chunk of Object.values(checked).flat()) {
         if (!pageHashes.has(chunk)) {
             throw new ResourceValidationError(`memory manifest ${hash}: no such checkpointPages hash ${chunk}`);

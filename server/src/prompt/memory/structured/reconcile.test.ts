@@ -929,3 +929,36 @@ it("rewinds tail relationship changes per relationshipId and strips removed retr
     writeMemory(store, "c", "k", removed.changes);
     expect(store.memory.readRecord("c", "k", "pages", "ada")!.data.relationships![0].provenance).toEqual(["e1"]);
 });
+
+it("does not rewrite provenance to the replacement event on retireRerecorded facts and flags orphaned facts unsupported", () => {
+    const store = messageStore([{ chatId: "m0", role: "user", data: "Hello" }]);
+    const oldEvent = {
+        ...memoryRecords(["old-ev"]).events[0],
+        rerecord: true,
+        sources: [{ messageId: "m0", index: 0, hash: "h0" }],
+    };
+    const recordedEvent = {
+        ...memoryRecords(["new-ev"]).events[0],
+        sources: [{ messageId: "m0", index: 0, hash: "h0" }],
+    };
+    const existingFact = {
+        id: "f-old",
+        fact: "Harbor curfew at midnight",
+        visibility: "common" as const,
+        holders: [],
+        quote: "Curfew starts at midnight.",
+        provenance: ["old-ev"],
+        sources: [],
+        locked: false,
+        updatedAt: 1,
+    };
+    writeMemory(store, "c", "k", { events: [oldEvent], facts: [existingFact] });
+    const changes = retireRerecorded(
+        store,
+        { chaId: "c", chatId: "k" },
+        { rerecords: "old-ev" },
+        { events: [recordedEvent] },
+    )!;
+    expect(changes.facts).toEqual([{ ...existingFact, unsupported: true }]);
+    expect(changes.facts![0].provenance).toEqual(["old-ev"]);
+});

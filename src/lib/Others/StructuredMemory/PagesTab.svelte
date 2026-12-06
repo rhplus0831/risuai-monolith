@@ -42,6 +42,7 @@
         memoryTextDiff,
         memoryTextSearch,
         readStructuredMemoryContents,
+        readStructuredMemoryFacts,
         readStructuredMemoryRecord,
         revertStructuredMemoryChange,
         structuredMemoryPageTool,
@@ -80,6 +81,12 @@
         type MemoryContextMode,
         type MemoryCreatablePageType,
         type MemoryPage,
+        type MemoryFact,
+        type MemoryFactHolder,
+        type MemoryFactVisibility,
+        type MemoryKnowledgeStance,
+        MEMORY_FACT_VISIBILITIES,
+        MEMORY_KNOWLEDGE_STANCES,
         type MemorySection,
         type StructuredMemoryContentsAnswer,
         type StructuredMemoryCompactPreviewResult,
@@ -91,6 +98,7 @@
     } from "../../../../shared/structuredMemory.ts";
     import { pressMemoryCompactPreview } from "./memoryRecordPress";
     import GreetingCitation from "./GreetingCitation.svelte";
+    import MemoryFactHolders from "./MemoryFactHolders.svelte";
     import MemoryLinkButton from "./MemoryLinkButton.svelte";
     import { codeText, memoryReadFailureText } from "./memoryText";
 
@@ -190,6 +198,8 @@
     const LORE_INACTIVE = "@@dont_activate";
 
     const text = language.structuredMemory.pages;
+    const factText = language.structuredMemory.facts;
+    const pageFactText = text.facts;
     const toolText = text.tools;
     const compactText = text.compact;
     const panelText = language.structuredMemory.panel;
@@ -208,11 +218,29 @@
         coverageController?.abort();
         recordController?.abort();
         namingController?.abort();
+        factsController?.abort();
+        factsRead++;
     });
     let coverage = $state.raw<StructuredMemoryCoverage | null>(null);
     let coverageFailure = $state<string | null>(null);
     let coverageController: AbortController | undefined;
     let coverageRead: number | null = null;
+
+    let structuredFacts = $state.raw<MemoryFact[]>([]);
+    let factsRevision = $state<string | null>(null);
+    let factsFailure = $state<string | null>(null);
+    let factsController: AbortController | undefined;
+    let factsRead = 0;
+    let factsRequestKey = "";
+    type PageFactFields = {
+        fact: string;
+        visibility: MemoryFactVisibility;
+        stance: MemoryKnowledgeStance;
+        holders: Pick<MemoryFactHolder, "pageId" | "stance">[];
+    };
+    const blankPageFact = (): PageFactFields => ({ fact: "", visibility: "common", stance: "knows", holders: [] });
+    let pageFactOpen = $state(false);
+    let pageFactFields = $state<PageFactFields>(blankPageFact());
 
     let selectedId = $state<string | null>(null);
     let view = $state<string | number>("read");
@@ -287,6 +315,16 @@
         lifetime: draftLifetime,
         field: `${page ?? "new"}:${field}`,
     });
+    const pageFactDraft = useEditorDraft(() =>
+        pageFactOpen
+            ? {
+                  identity: draftIdentity("fact-add"),
+                  label: pageFactText.add,
+                  base: blankPageFact(),
+                  value: { ...pageFactFields, holders: pageFactFields.holders.map((holder) => ({ ...holder })) },
+              }
+            : null,
+    );
     const sectionDraft = useEditorDraft(() =>
         editor
             ? {
@@ -370,6 +408,7 @@
     function preserveForms(conflict = false) {
         for (const slot of [
             sectionDraft,
+            pageFactDraft,
             relEditDraft,
             relAddDraft,
             renameDraft,
@@ -588,6 +627,32 @@
     );
     /** The copy is a page in the trash: read-only, with Restore and Delete forever alone. */
     const inTrash = $derived(copy?.data.trashedAt !== undefined);
+    const factPages = $derived((contents?.pages ?? []).filter(({ type }) => type !== "scene"));
+    const selectedFacts = $derived(
+        structuredFacts.filter(
+            (fact) => fact.subjectPageId === selectedId || fact.holders.some(({ pageId }) => pageId === selectedId),
+        ),
+    );
+    const factActionsOff = $derived(
+        actionsOff ||
+            inTrash ||
+            only === "unsupported" ||
+            !contents ||
+            factsRevision !== contents.revision ||
+            factsFailure !== null ||
+            failure !== null,
+    );
+    const canAddFact = $derived(
+        !!contents &&
+            contents.adoption.adoptable === 0 &&
+            structuredFacts.length < STRUCTURED_MEMORY_LIMITS.factsPerChat,
+    );
+    const pageFactFits = $derived(
+        pageFactFields.fact.trim() !== "" &&
+            pageFactFields.fact.length <= STRUCTURED_MEMORY_LIMITS.factChars &&
+            pageFactFields.holders.length <= STRUCTURED_MEMORY_LIMITS.pageRefsPerItem &&
+            pageFactFields.holders.every(({ pageId }) => factPages.some(({ id }) => id === pageId)),
+    );
     const effectiveView = $derived(only === "unsupported" || inTrash ? "manage" : view);
     /** The live pages the copy can merge into: its type, not itself. */
     const mergeTargets = $derived(
@@ -603,7 +668,7 @@
     /** The chat holds nothing the tab knows of and waits for no choice, which is what an import takes. */
     const canImport = $derived(
         contents !== null &&
-            [contents.pages, contents.trash, contents.events, contents.threads, contents.runs].every(
+            [contents.pages, contents.trash, contents.events, contents.threads, contents.runs, contents.facts].every(
                 ({ length }) => length === 0,
             ) &&
             contents.adoption.adoptable === 0,
@@ -751,6 +816,136 @@
         } else {
             failure = memoryReadFailureText(result);
         }
+    }
+
+    async function readPageFacts() {
+        if (!mounted || !contents) return;
+        const ref = { ...chatRef };
+        const revision = contents.revision;
+        const number = ++factsRead;
+        const atRefresh = refresh;
+        factsController?.abort();
+        const controller = new AbortController();
+        factsController = controller;
+        structuredFacts = [];
+        factsRevision = null;
+        factsFailure = null;
+        if (contents.facts.length === 0) {
+            factsRevision = revision;
+            return;
+        }
+        const result = await readStructuredMemoryFacts(ref, { revision, signal: controller.signal });
+        if (
+            !mounted ||
+            controller.signal.aborted ||
+            number !== factsRead ||
+            !sameChat(ref) ||
+            contents?.revision !== revision ||
+            refresh !== atRefresh
+        )
+            return;
+        if (result.outcome === "ok") {
+            structuredFacts = result.value.facts;
+            factsRevision = result.value.revision;
+        } else {
+            factsFailure = memoryReadFailureText(result);
+            if (result.outcome === "refused" && result.reason === "changed") void readContents();
+        }
+    }
+
+    $effect(() => {
+        const key = `${chatRef.chaId}\u0000${chatRef.chatId}\u0000${contents?.revision ?? ""}\u0000${refresh}`;
+        untrack(() => {
+            if (key === factsRequestKey) return;
+            factsRequestKey = key;
+            factsController?.abort();
+            factsRead++;
+            structuredFacts = [];
+            factsRevision = null;
+            factsFailure = null;
+            if (contents) void readPageFacts();
+        });
+    });
+
+    async function changePageFact(edit: Extract<StructuredMemoryEdit, { factId: string } | { kind: "factAdd" }>) {
+        if (!copy || !contents || factActionsOff || (edit.kind === "factAdd" && !canAddFact)) return;
+        const ref = { ...chatRef };
+        const pageId = copy.data.id;
+        const selection = previewSelection;
+        const before = contents;
+        const submitted = edit.kind === "factAdd" ? pageFactDraft.submit() : undefined;
+        sending = true;
+        factsRevision = null;
+        contentsController?.abort();
+        recordController?.abort();
+        factsController?.abort();
+        factsRead++;
+        const result = await editStructuredMemory(ref, before.revision, edit);
+        if (!mounted || !sameChat(ref)) return;
+        contentsController?.abort();
+        recordController?.abort();
+        factsController?.abort();
+        factsRead++;
+        if (result.outcome === "ok" && result.value.kind === "facts") {
+            const { data, revision } = result.value;
+            structuredFacts = data
+                ? [...structuredFacts.filter(({ id }) => id !== data.id), data]
+                : structuredFacts.filter(({ id }) => !("factId" in edit) || id !== edit.factId);
+            contents = { ...before, revision };
+            factsRevision = revision;
+            if (copy?.data.id === pageId && previewSelection === selection) {
+                copy = { ...copy, revision };
+                if (edit.kind === "factAdd" && pageFactDraft.saved(submitted)) pageFactOpen = false;
+            }
+        } else if (result.outcome === "ok") {
+            alertError(panelText.readFailed(factText.changed));
+        } else if (result.outcome === "failed" || result.reason !== "epoch") {
+            alertError(memoryReadFailureText(result));
+        }
+        // A timed-out write may have committed, so its revision must be read before another mutation.
+        factsRequestKey = "";
+        await readContents();
+        if (!mounted || !sameChat(ref)) return;
+        sending = false;
+        if (selectedId) void readRecord(selectedId);
+    }
+
+    function startPageFact() {
+        if (factActionsOff || !canAddFact) return;
+        pageFactOpen = true;
+        pageFactFields = pageFactDraft.restore() ?? blankPageFact();
+    }
+
+    function addPageFact() {
+        if (!copy || !pageFactFits || factActionsOff || !canAddFact) return;
+        const page = copy.data;
+        void changePageFact({
+            kind: "factAdd",
+            fact: pageFactFields.fact.trim(),
+            visibility: pageFactFields.visibility,
+            ...(page.type !== "character" ? { subjectPageId: page.id } : {}),
+            holders:
+                page.type === "character"
+                    ? [{ pageId: page.id, stance: pageFactFields.stance }]
+                    : pageFactFields.holders.map((holder) => ({ ...holder })),
+        });
+    }
+
+    async function deletePageFact(fact: MemoryFact) {
+        if (!copy || factActionsOff) return;
+        const ref = { ...chatRef };
+        const pageId = copy.data.id;
+        const selection = previewSelection;
+        if (
+            !(await alertConfirm(pageFactText.deleteConfirm(fact.fact))) ||
+            !mounted ||
+            !sameChat(ref) ||
+            copy?.data.id !== pageId ||
+            previewSelection !== selection ||
+            factActionsOff
+        )
+            return;
+        await changePageFact({ kind: "factDelete", factId: fact.id });
     }
 
     /** Whether `page` no longer holds the body the open editor opened on. */
@@ -963,6 +1158,8 @@
     /** Forgets what the tools held of the page shown before. */
     function resetTools() {
         preserveForms();
+        pageFactOpen = false;
+        pageFactFields = blankPageFact();
         relEditor = null;
         relDraftStanding = "";
         relLinkOpenId = null;
@@ -2967,6 +3164,167 @@
     </div>
 {/snippet}
 
+{#snippet pageFacts(page: MemoryPage)}
+    <section class="flex min-w-0 max-w-2xl flex-col gap-2 break-words" data-memory-page-facts>
+        <h3 class={LABEL}>{pageFactText.title} · {selectedFacts.length}</h3>
+        {#if factsFailure}
+            <p role="alert" class="text-draculared">{factsFailure}</p>
+            <Button size="sm" styled="outlined" disabled={sending} onclick={() => readPageFacts()}
+                >{factText.retry}</Button
+            >
+        {:else if factsRevision !== contents?.revision}
+            <p class="text-textcolor2">{panelText.loading}</p>
+        {:else}
+            <ul class="flex min-w-0 flex-col divide-y divide-darkborderc border-t border-darkborderc">
+                {#each selectedFacts as fact (fact.id)}
+                    {@const holder = fact.holders.find(({ pageId }) => pageId === page.id)}
+                    <li class="flex min-w-0 flex-col gap-2 py-2" data-memory-page-fact-item={fact.id}>
+                        <p class="whitespace-pre-wrap">{fact.fact}</p>
+                        <div class="flex min-w-0 flex-wrap items-center gap-1 text-xs text-textcolor2">
+                            <span class="rounded-sm bg-darkbutton px-1.5">{factText.visibilities[fact.visibility]}</span
+                            >
+                            {#if holder}<span class="rounded-sm bg-darkbutton px-1.5"
+                                    >{factText.stances[holder.stance]}</span
+                                >{/if}
+                            {#if fact.subjectPageId === page.id}<span>{pageFactText.about}</span>{/if}
+                            {#if fact.locked}<span>{factText.badges.locked}</span>{/if}
+                            {#if fact.userCorrected}<span>{factText.badges.userCorrected}</span>{/if}
+                            {#if fact.suppressed}<span>{factText.badges.suppressed}</span>{/if}
+                            {#if fact.unsupported}<span>{factText.badges.unsupported}</span>{/if}
+                        </div>
+                        {#if fact.visibility === "secret" && fact.holders.some(({ pageId }) => pageId !== page.id)}
+                            <div class="flex min-w-0 flex-wrap items-center gap-1 text-xs text-textcolor2">
+                                <span>{factText.holders}:</span>
+                                {#each fact.holders.filter(({ pageId }) => pageId !== page.id) as other, index (`${other.pageId}:${index}`)}
+                                    {#if pageTitles.has(other.pageId)}
+                                        <MemoryLinkButton
+                                            label={pageTitles.get(other.pageId)!}
+                                            quiet
+                                            disabled={sending}
+                                            onclick={() => open({ tab: "pages", id: other.pageId })}
+                                        />
+                                    {:else}<span>{factText.missingPage(other.pageId)}</span>{/if}
+                                    {#if other.stance === "believes"}<span>({factText.stances.believes})</span>{/if}
+                                {/each}
+                            </div>
+                        {/if}
+                        <div class="flex flex-wrap gap-2">
+                            <Button
+                                size="sm"
+                                styled="outlined"
+                                disabled={sending}
+                                onclick={() => open({ tab: "facts", id: fact.id })}>{pageFactText.openInFacts}</Button
+                            >
+                            {#if !inTrash && only !== "unsupported"}
+                                {#if fact.visibility === "secret"}<Button
+                                        size="sm"
+                                        styled="outlined"
+                                        disabled={factActionsOff}
+                                        onclick={() =>
+                                            changePageFact({ kind: "factEdit", factId: fact.id, visibility: "common" })}
+                                        ><span data-memory-page-fact-reveal>{pageFactText.reveal}</span></Button
+                                    >{/if}
+                                <Button
+                                    size="sm"
+                                    styled="outlined"
+                                    disabled={factActionsOff}
+                                    onclick={() =>
+                                        changePageFact({ kind: "factLock", factId: fact.id, locked: !fact.locked })}
+                                    >{fact.locked ? factText.unlock : factText.lock}</Button
+                                >
+                                <Button
+                                    size="sm"
+                                    styled="outlined"
+                                    disabled={factActionsOff}
+                                    onclick={() => deletePageFact(fact)}
+                                    ><span data-memory-page-fact-delete>{factText.delete}</span></Button
+                                >
+                            {/if}
+                        </div>
+                    </li>
+                {:else}<li class="py-2 text-textcolor2">{pageFactText.empty}</li>{/each}
+            </ul>
+        {/if}
+        {#if !inTrash && only !== "unsupported"}
+            {#if pageFactOpen}
+                <fieldset
+                    class="flex min-w-0 flex-col gap-2 rounded-md border border-darkborderc p-2"
+                    disabled={factActionsOff || !canAddFact}
+                    data-memory-page-fact-add
+                >
+                    <legend>{pageFactText.add}</legend>
+                    <label class="flex min-w-0 flex-col gap-1">
+                        <span class="text-textcolor2">{pageFactText.fact}</span>
+                        <TextInput
+                            size="sm"
+                            bind:value={pageFactFields.fact}
+                            maxlength={STRUCTURED_MEMORY_LIMITS.factChars}
+                            disabled={factActionsOff}
+                            fullwidth
+                        />
+                    </label>
+                    <span class="text-xs text-textcolor2">
+                        {factText.characters(pageFactFields.fact.length, STRUCTURED_MEMORY_LIMITS.factChars)}
+                    </span>
+                    <div class="flex flex-wrap gap-2">
+                        <label class="flex flex-col gap-1"
+                            ><span class="text-textcolor2">{pageFactText.visibility}</span>
+                            <SelectInput size="sm" bind:value={pageFactFields.visibility} disabled={factActionsOff}
+                                >{#each MEMORY_FACT_VISIBILITIES as visibility}<OptionInput value={visibility}
+                                        >{factText.visibilities[visibility]}</OptionInput
+                                    >{/each}</SelectInput
+                            >
+                        </label>
+                        {#if page.type === "character"}
+                            <label class="flex flex-col gap-1"
+                                ><span class="text-textcolor2">{pageFactText.stance}</span>
+                                <SelectInput size="sm" bind:value={pageFactFields.stance} disabled={factActionsOff}
+                                    >{#each MEMORY_KNOWLEDGE_STANCES as stance}<OptionInput value={stance}
+                                            >{factText.stances[stance]}</OptionInput
+                                        >{/each}</SelectInput
+                                >
+                            </label>
+                        {/if}
+                    </div>
+                    {#if page.type !== "character"}<MemoryFactHolders
+                            bind:value={pageFactFields.holders}
+                            pages={factPages}
+                            disabled={factActionsOff}
+                        />{/if}
+                    <div class="flex justify-end gap-2">
+                        <Button
+                            size="sm"
+                            styled="outlined"
+                            disabled={sending}
+                            onclick={() => {
+                                pageFactDraft.discard();
+                                pageFactOpen = false;
+                            }}>{factText.cancel}</Button
+                        >
+                        <Button
+                            size="sm"
+                            disabled={factActionsOff || !canAddFact || !pageFactFits}
+                            onclick={addPageFact}><span data-memory-page-fact-add-save>{pageFactText.add}</span></Button
+                        >
+                    </div>
+                </fieldset>
+            {:else}
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    className="self-start"
+                    disabled={factActionsOff || !canAddFact}
+                    onclick={startPageFact}><span data-memory-page-fact-add-open>{pageFactText.add}</span></Button
+                >
+            {/if}
+            {#if contents?.adoption.adoptable}<p class="text-xs text-textcolor2">{factText.addHeld}</p>{/if}
+            {#if structuredFacts.length >= STRUCTURED_MEMORY_LIMITS.factsPerChat}<p class="text-xs text-textcolor2">
+                    {factText.limitReached(STRUCTURED_MEMORY_LIMITS.factsPerChat)}
+                </p>{/if}
+        {/if}
+    </section>
+{/snippet}
+
 {#snippet pageMentions()}
     {#if namingFailure !== null}
         <p role="alert" class="text-draculared" data-memory-page-events-failure>{namingFailure}</p>
@@ -3228,6 +3586,7 @@
             {#if readSections(page).length === 0 && (page.type !== "character" || !page.relationships?.length) && !(page.type === "scene" && page.placePageId)}
                 <p class="text-textcolor2">{text.noSections}</p>
             {/if}
+            {#if page.type !== "scene"}{@render pageFacts(page)}{/if}
             {@render pageMentions()}
         </div>
     {:else}
@@ -3337,6 +3696,7 @@
             {/each}
         {/if}
         {@render relationshipsManage(page)}
+        {#if page.type !== "scene"}{@render pageFacts(page)}{/if}
         <h3 class="font-semibold">{text.history}</h3>
         {#if history.length === 0}
             <p class="text-textcolor2">{text.noHistory}</p>
@@ -3409,11 +3769,16 @@
                             class="flex flex-col w-full min-w-0 gap-1 px-2 py-1 text-left transition-colors rounded-md break-words hover:bg-selected disabled:cursor-not-allowed"
                             disabled={sending}
                             onclick={() =>
-                                hit.kind === "page" ? select(hit.id) : open({ tab: "timeline", id: hit.id })}
+                                hit.kind === "page"
+                                    ? select(hit.id)
+                                    : open({ tab: hit.kind === "fact" ? "facts" : "timeline", id: hit.id })}
                             data-memory-find-kind={hit.kind}
                             data-memory-find-id={hit.id}
                         >
-                            <span class="font-semibold">{hit.title}</span>
+                            <span class="font-semibold">{hit.kind === "fact" ? hit.fact : hit.title}</span>
+                            {#if hit.kind === "fact"}<span class="text-xs text-textcolor2"
+                                    >{language.structuredMemory.facts.visibilities[hit.visibility]}</span
+                                >{/if}
                             {#if hit.kind === "page" && hit.heading !== null}
                                 <span class="text-textcolor2">{codeText(text.headings, hit.heading)}</span>
                             {/if}

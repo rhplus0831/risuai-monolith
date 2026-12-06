@@ -3,6 +3,9 @@ import {
     CHARACTER_SECTION_SLOTS,
     isStoryDate,
     MEMORY_CONTEXT_MODES,
+    MEMORY_FACT_VISIBILITIES,
+    type MemoryFact,
+    type MemoryFactHolder,
     storedMemoryGreeting,
     MEMORY_EVENT_STATUSES,
     MEMORY_HISTORY_CHANGE_KINDS,
@@ -50,7 +53,7 @@ import type { MemoryChanges, MemoryEventWrite } from "../../../data/memoryStore.
  */
 
 /** The records a request holds, ready for `store.memory.write`: no run and no removal. */
-export type RestoredRecords = Required<Pick<MemoryChanges, "pages" | "events" | "threads">>;
+export type RestoredRecords = Required<Pick<MemoryChanges, "pages" | "events" | "threads" | "facts">>;
 
 /** Whether a value has the shape of one field. */
 type Check = (value: unknown) => boolean;
@@ -209,10 +212,50 @@ const isPage: Check = (value) => {
         const ids = page.relationships.map(({ id }) => id);
         if (new Set(ids).size !== ids.length || headings.includes("relationships")) return false;
     }
-    return headings.every(oneOf(CHARACTER_SECTION_SLOTS)) && new Set(headings).size === headings.length;
+    return (
+        headings.every(oneOf([...CHARACTER_SECTION_SLOTS, "knowledge"])) && new Set(headings).size === headings.length
+    );
+};
+
+const isFactShape = shaped<MemoryFact>({
+    id: isText,
+    fact: isText,
+    visibility: oneOf(MEMORY_FACT_VISIBILITIES),
+    subjectPageId: optional(isText),
+    holders: listOf(
+        shaped<MemoryFactHolder>({
+            pageId: isText,
+            stance: oneOf(MEMORY_KNOWLEDGE_STANCES),
+            sinceEventId: optional(isText),
+        }),
+    ),
+    quote: isText,
+    axes: optional(isAxes),
+    grade: optional(isNumber),
+    provenance: isTexts,
+    sources: listOf(isSource),
+    locked: isFlag,
+    updatedAt: isNumber,
+    unsupported: optional(isFlag),
+    pinned: optional(isFlag),
+    suppressed: optional(isFlag),
+    userCorrected: optional(isFlag),
+});
+
+const isFact: Check = (value) => {
+    if (!isFactShape(value)) return false;
+    const fact = value as MemoryFact;
+    return (
+        fact.id.trim() !== "" &&
+        fact.holders.every(({ pageId }) => pageId.trim() !== "") &&
+        new Set(fact.holders.map(({ pageId }) => pageId)).size === fact.holders.length
+    );
 };
 
 const isKnowledge = shaped<MemoryKnowledge>({
+    factId: optional(isText),
+    visibility: optional(oneOf(MEMORY_FACT_VISIBILITIES)),
+    subjectPageId: optional(isText),
     pageId: isText,
     fact: isText,
     stance: oneOf(MEMORY_KNOWLEDGE_STANCES),
@@ -317,13 +360,14 @@ export function parseRestoredRecords(body: unknown): RestoredRecords | null {
     if (!isPlainObject(body)) {
         return null;
     }
-    const { pages, events, threads } = body;
-    if (!listOf(isPage)(pages) || !listOf(isEvent)(events) || !listOf(isThread)(threads)) {
+    const { pages, events, threads, facts = [] } = body;
+    if (!listOf(isPage)(pages) || !listOf(isEvent)(events) || !listOf(isThread)(threads) || !listOf(isFact)(facts)) {
         return null;
     }
     return {
         pages: pages as MemoryPage[],
         events: (events as MemoryEvent[]).map(({ createdRevision, rerecord, ...event }): MemoryEventWrite => event),
         threads: threads as MemoryThread[],
+        facts: facts as MemoryFact[],
     };
 }

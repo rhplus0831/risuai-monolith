@@ -7,6 +7,7 @@ import {
     STRUCTURED_MEMORY_LIMITS,
     isWriterRun,
     sealHypaV3Data,
+    type MemoryFact,
     type MemoryPage,
     type MemoryRun,
 } from "../../../shared/structuredMemory.ts";
@@ -42,8 +43,16 @@ import { installSnapshot } from "./stagedRestore.ts";
 
 const { fileStore, stores } = createMemoryStoreHarness();
 
-const emptyContents = (revision: string) => ({ revision, pages: [], trash: [], events: [], threads: [], runs: [] });
-const removal = (ids: string[]) => ({ pages: ids, events: ids, threads: ids, runs: ids });
+const emptyContents = (revision: string) => ({
+    revision,
+    pages: [],
+    trash: [],
+    events: [],
+    threads: [],
+    facts: [],
+    runs: [],
+});
+const removal = (ids: string[]) => ({ pages: ids, events: ids, threads: ids, facts: ids, runs: ids });
 
 function expectConflict(action: () => unknown, current: string | null) {
     let caught: unknown;
@@ -58,10 +67,12 @@ function expectConflict(action: () => unknown, current: string | null) {
 
 const dropMemoryTables = [
     ...tables,
+    "memory_facts",
     "memory_rebuilds",
     "memory_staged_pages",
     "memory_staged_events",
     "memory_staged_threads",
+    "memory_staged_facts",
     "memory_staged_runs",
     "memory_event_sources",
     "memory_staged_event_sources",
@@ -464,6 +475,7 @@ it("selects contents without body columns and reads bodies by id with the curren
         trash: [],
         events: [{ id: "z", title: "Opening z", status: "retracted", bytes: bytes.events }],
         threads: [{ id: "z", title: input.threads[0].title, state: "paused", bytes: bytes.threads }],
+        facts: [],
         runs: [{ id: "z", result: "failed", bytes: bytes.runs }],
     });
     const listedRows = selected.filter((row) => "bytes" in row);
@@ -1649,4 +1661,38 @@ it("replaces legacy writer indexes once and excludes compact runs from writer qu
     stores.push(twice);
     expect(writerIndexes()).toEqual(indexes);
     expect(db.prepare("PRAGMA schema_version").get()).toEqual(schemaVersion);
+});
+
+it("restores a legacy four-table memory snapshot lacking memory_facts tables and counts unsupportedFacts in health", async () => {
+    const { store, db, dir } = fileStore();
+    seed(store);
+    const fact = (id: string, extra: Partial<MemoryFact> = {}): MemoryFact => ({
+        id,
+        fact: `Fact ${id}`,
+        visibility: "common",
+        holders: [],
+        quote: `Fact ${id}`,
+        provenance: ["z"],
+        sources: [],
+        locked: false,
+        updatedAt: 1,
+        ...extra,
+    });
+    const rev1 = write(store, contents(store).revision, { ...records(["z"]), facts: [fact("supported")] });
+    const snapshot = path.join(dir, "legacy-snapshot.sqlite");
+    await store.backupTo(snapshot);
+    editFile(snapshot, "DROP TABLE memory_facts; DROP TABLE memory_staged_facts;");
+
+    const restoredEpoch = await installSnapshot(store, snapshot, kinds);
+    expect(store.epoch()).toBe(restoredEpoch);
+    expect(contents(store).facts).toEqual([]);
+    expect(store.memory.readRecord("c", "k", "pages", "z")).not.toBeNull();
+    expect(store.memory.readHealth([{ characterId: "c", chatId: "k" }])[0]).not.toHaveProperty("unsupportedFacts");
+
+    const rev2 = write(store, contents(store).revision, {
+        facts: [fact("supported"), fact("orphan", { unsupported: true })],
+    });
+    expect(rev2).not.toBe(rev1);
+    expect(store.memory.readHealth([{ characterId: "c", chatId: "k" }])[0]).toMatchObject({ unsupportedFacts: 1 });
+    expect(store.memory.readRecord("c", "k", "facts", "orphan")?.data.unsupported).toBe(true);
 });

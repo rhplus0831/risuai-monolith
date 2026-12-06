@@ -7,6 +7,7 @@ import { MAX_READ_RESPONSE_BYTES } from "../../../shared/resources.ts";
 import {
     MEMORY_CHARACTER_SLOT_BUDGETS,
     MEMORY_EVENT_STATUSES,
+    MEMORY_FACT_VISIBILITIES,
     MEMORY_HEALTH_ROUND_BYTES,
     MEMORY_PAGE_TYPES,
     MEMORY_RECORD_KINDS,
@@ -34,6 +35,7 @@ import {
 import type {
     MemoryChapter,
     MemoryEvent,
+    MemoryFact,
     MemoryGreetingSource,
     MemoryHeldCandidate,
     MemoryManifest,
@@ -121,7 +123,8 @@ export type MemoryChanges = {
     events?: MemoryEventWrite[];
     threads?: MemoryThread[];
     runs?: MemoryRun[];
-    remove?: { pages?: string[]; events?: string[]; threads?: string[]; runs?: string[] };
+    facts?: MemoryFact[];
+    remove?: { pages?: string[]; events?: string[]; threads?: string[]; runs?: string[]; facts?: string[] };
     adoptionDeclined?: true;
     heldCandidates?: MemoryHeldCandidate[];
 };
@@ -180,6 +183,13 @@ type MemoryTable = {
 };
 
 const MEMORY_TABLES: Record<MemoryRecordKind, MemoryTable> = {
+    facts: {
+        table: "memory_facts",
+        titled: false,
+        statusColumn: "visibility",
+        statusValues: MEMORY_FACT_VISIBILITIES,
+        stamped: false,
+    },
     pages: {
         table: "memory_pages",
         titled: true,
@@ -220,6 +230,7 @@ export const MEMORY_RECORD_TABLES: Readonly<Record<MemoryRecordKind, string>> = 
     events: MEMORY_TABLES.events.table,
     threads: MEMORY_TABLES.threads.table,
     runs: MEMORY_TABLES.runs.table,
+    facts: MEMORY_TABLES.facts.table,
 });
 
 /** The tables a rebuild stages its records in, which differ from the live ones in their names alone. */
@@ -232,6 +243,7 @@ const MEMORY_STAGED_TABLES: Record<MemoryRecordKind, MemoryTable> = {
     },
     threads: { ...MEMORY_TABLES.threads, table: "memory_staged_threads" },
     runs: { ...MEMORY_TABLES.runs, table: "memory_staged_runs" },
+    facts: { ...MEMORY_TABLES.facts, table: "memory_staged_facts" },
 };
 
 /** Column names of the memory tables, in `PRAGMA table_xinfo` order (snapshot layout check). */
@@ -304,6 +316,10 @@ function prepareTable(db: DatabaseSync, description: MemoryTable) {
         description === MEMORY_TABLES.runs || description === MEMORY_STAGED_TABLES.runs
             ? ", CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END AS kind"
             : "";
+    const fact =
+        description === MEMORY_TABLES.facts || description === MEMORY_STAGED_TABLES.facts
+            ? ", CASE WHEN json_valid(data) THEN json_extract(data, '$.fact') END AS fact"
+            : "";
     // An update leaves `id` and `createdRevision` as the row has them.
     const updates = writtenColumns(description)
         .filter((column) => column !== "id" && column !== "createdRevision")
@@ -312,7 +328,7 @@ function prepareTable(db: DatabaseSync, description: MemoryTable) {
         // `octet_length` takes the size from the row's header. Events and runs also read their JSON
         // for pending marks and run kinds; text SQLite cannot parse leaves those fields absent.
         selectContents: db.prepare(
-            `SELECT ${listed.join(", ")}, octet_length(data) AS bytes${pendingPatch}${kind} FROM ${table} WHERE chatSeq = ? ORDER BY seq`,
+            `SELECT ${listed.join(", ")}, octet_length(data) AS bytes${pendingPatch}${kind}${fact} FROM ${table} WHERE chatSeq = ? ORDER BY seq`,
         ),
         // Live and staged record tables have (chatSeq, seq) indexes for storage-order reads without
         // a temp sort, installed at every open by createRecordSet.
@@ -674,6 +690,7 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
         events: prepareTable(db, descriptions.events),
         threads: prepareTable(db, descriptions.threads),
         runs: prepareTable(db, descriptions.runs),
+        facts: prepareTable(db, descriptions.facts),
     };
 
     /**
@@ -919,6 +936,17 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
                 threads: (kinds.includes("threads")
                     ? tables.threads.selectContents.all(seq)
                     : []) as MemoryContents["threads"],
+                facts: (
+                    (kinds.includes("facts") ? tables.facts.selectContents.all(seq) : []) as (Omit<
+                        MemoryContents["facts"][number],
+                        "fact"
+                    > & { fact: unknown })[]
+                ).map(({ id, visibility, bytes, fact }) => ({
+                    id,
+                    visibility,
+                    bytes,
+                    ...(typeof fact === "string" ? { fact } : {}),
+                })),
                 runs: runs.map(({ kind, ...row }) => {
                     const known = listedRunKind(kind);
                     return { ...row, ...(known ? { kind: known } : {}) };
@@ -1339,11 +1367,14 @@ export function createMemoryTables(
         .join(" ");
     const budgetCases = Object.entries(MEMORY_SECTION_BUDGETS)
         .map(([type, budget]) =>
-            type === "character"
+            type === "character" && slotBudgetCases
                 ? `WHEN '${type}' THEN CASE s.value ->> '$.heading' ${slotBudgetCases} ELSE ${budget} END`
                 : `WHEN '${type}' THEN ${budget}`,
         )
         .join(" ");
+    const countUnsupportedFacts = db.prepare(
+        "SELECT COUNT(*) AS count FROM memory_facts WHERE chatSeq = ? AND CASE WHEN json_valid(data) THEN json_extract(data, '$.unsupported') = 1 ELSE 0 END",
+    );
     const countSectionFlags = db.prepare(
         "SELECT COALESCE(SUM(s.value ->> '$.unsupported' = 1), 0) AS unsupported, " +
             `COALESCE(SUM(length(s.value ->> '$.body') > CASE p.type ${budgetCases} ELSE 0 END), 0) AS overBudget ` +
@@ -1370,7 +1401,8 @@ export function createMemoryTables(
         `SELECT (SELECT COALESCE(SUM(octet_length(data)), 0) FROM ${MEMORY_TABLES.pages.table} ` +
             `WHERE chatSeq = ? AND type != '${TRASHED_PAGE_COLUMN}') + ` +
             `(SELECT COALESCE(SUM(octet_length(data)), 0) FROM ${MEMORY_TABLES.events.table} WHERE chatSeq = ?) + ` +
-            `(SELECT COALESCE(SUM(octet_length(data)), 0) FROM ${MEMORY_TABLES.runs.table} WHERE chatSeq = ?) AS bytes`,
+            `(SELECT COALESCE(SUM(octet_length(data)), 0) FROM ${MEMORY_TABLES.runs.table} WHERE chatSeq = ?) + ` +
+            `(SELECT COALESCE(SUM(octet_length(data)), 0) FROM ${MEMORY_TABLES.facts.table} WHERE chatSeq = ?) AS bytes`,
     );
     const selectRun = db.prepare(
         "SELECT mode, revision, sourceReplaced, cursor, total, reason, error FROM memory_rebuilds WHERE chatSeq = ?",
@@ -1592,7 +1624,8 @@ export function createMemoryTables(
                 ...live.listing(
                     chat.seq,
                     options?.citing,
-                    options?.kinds ?? (options?.writerStatus ? ["pages", "events", "threads"] : MEMORY_RECORD_KINDS),
+                    options?.kinds ??
+                        (options?.writerStatus ? ["pages", "events", "threads", "facts"] : MEMORY_RECORD_KINDS),
                 ),
                 ...(options?.writerStatus ? { runs: live.writerStatus(chat.seq) } : {}),
                 ...(options?.bodies ? { bodies: live.bodies(chat.seq, options.bodies, options.promptOnly) } : {}),
@@ -1634,7 +1667,7 @@ export function createMemoryTables(
         readKindPage(
             characterId: string,
             chatId: string,
-            kind: "events" | "runs" | "threads",
+            kind: "events" | "runs" | "threads" | "facts",
             { cursor, direction, byteBudget, rowCap = Infinity }: MemoryPageOptions,
         ): MemoryContentsPage | null {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
@@ -1740,7 +1773,7 @@ export function createMemoryTables(
                     facts.push(null);
                     continue;
                 }
-                const { bytes } = sumChatHealthBytes.get(chat.seq, chat.seq, chat.seq) as { bytes: number };
+                const { bytes } = sumChatHealthBytes.get(chat.seq, chat.seq, chat.seq, chat.seq) as { bytes: number };
                 if (bytes > budgetBytes) {
                     facts.push("unavailable");
                     continue;
@@ -1754,12 +1787,14 @@ export function createMemoryTables(
                 const relationshipUnsupported = countRelationshipUnsupported.get(chat.seq) as { unsupported: number };
                 const runs = live.writerStatus(chat.seq);
                 const pendingPatches = count(countPendingPatches);
+                const unsupportedFacts = count(countUnsupportedFacts);
                 facts.push({
                     paused: writerPaused(runs),
                     lastRunFailed: writerFailing(runs),
                     storedStale: count(countStaleEvents),
                     pendingRepairs: count(countPendingRepairs),
                     ...(pendingPatches > 0 ? { pendingPatches } : {}),
+                    ...(unsupportedFacts > 0 ? { unsupportedFacts } : {}),
                     unsupportedSections: sections.unsupported + relationshipUnsupported.unsupported,
                     overBudgetSections: sections.overBudget,
                 });
@@ -1916,7 +1951,7 @@ export function createMemoryTables(
             const revision = nextRevision(revisionOf(chat.seq), 1);
             const prepared = MEMORY_RECORD_KINDS.map((kind) => {
                 const claims = memoryRowClaims();
-                const rows = texts[kind].map((text, index) =>
+                const rows = (kind === "facts" ? (texts.facts ?? []) : texts[kind]).map((text, index) =>
                     checkMemoryRow(`${MEMORY_TABLES[kind].table} row ${index + 1}`, kind, text, claims, revision),
                 );
                 return { kind, rows };
@@ -1950,7 +1985,7 @@ export function createMemoryTables(
                 characterId: string,
                 chatId: string,
                 { mode, plan }: { mode: StructuredMemoryRebuildMode; plan: readonly MemoryRebuildPlanEntry[] },
-                seed: Pick<MemoryChanges, "pages" | "threads">,
+                seed: Pick<MemoryChanges, "pages" | "threads" | "facts">,
             ): void {
                 const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
                 if (!chat) {
@@ -2186,6 +2221,40 @@ function walkMemoryChapters(
     }
 }
 
+function walkMemoryFacts(
+    source: DatabaseSync,
+    chatIds: ReadonlyMap<number, string>,
+    revisions: ReadonlyMap<number, number>,
+    sink: MemorySnapshotSink,
+    signal?: AbortSignal,
+): void {
+    if (!snapshotTableGroup(source, "memory facts", { memory_facts: [["seq", "chatSeq", "id", "visibility", "data"]] }))
+        return;
+    const claimsByChat = new Map<number, MemoryRowClaims>();
+    let lastSeq = 0;
+    for (const [row, number] of snapshotRows(
+        source,
+        "SELECT seq, chatSeq, data FROM memory_facts ORDER BY seq",
+        "memory_facts: cannot read memory rows",
+        signal,
+    )) {
+        const where = `memory_facts row ${number}`;
+        const { seq, chatSeq, data } = row;
+        if (!isPositiveSafeInteger(seq) || seq <= lastSeq)
+            throw new ResourceValidationError(`${where}: invalid or duplicate seq`);
+        lastSeq = seq;
+        if (typeof chatSeq !== "number" || !chatIds.has(chatSeq) || !revisions.has(chatSeq))
+            throw new ResourceValidationError(`${where}: no such chat or memory_state row`);
+        if (typeof data !== "string") throw new ResourceValidationError(`${where}: data is not text`);
+        let claims = claimsByChat.get(chatSeq);
+        if (!claims) {
+            claims = memoryRowClaims();
+            claimsByChat.set(chatSeq, claims);
+        }
+        sink.record("facts", chatSeq, checkMemoryRow(where, "facts", data, claims, revisions.get(chatSeq)!));
+    }
+}
+
 /**
  * Reads optional chapters, then the memory table group, `memory_state` and each record table by `seq`, one
  * row at a time, checking each so that a crafted file is a refusal and never a constraint failure of the
@@ -2262,6 +2331,7 @@ export function walkMemorySnapshot(
     const stateColumns = memoryStateLayout(source);
     walkMemoryChapters(source, chatIds, sink, signal);
     if (!stateColumns) {
+        walkMemoryFacts(source, chatIds, new Map(), sink, signal);
         return;
     }
     const declined = stateColumns.includes("adoptionDeclined") ? "adoptionDeclined" : "0 AS adoptionDeclined";
@@ -2289,7 +2359,8 @@ export function walkMemorySnapshot(
         sink.state({ chatSeq, revision, adoptionDeclined, heldCandidates: checkedHeldText(row.heldCandidates, where) });
     }
 
-    for (const kind of MEMORY_RECORD_KINDS) {
+    walkMemoryFacts(source, chatIds, revisions, sink, signal);
+    for (const kind of ["pages", "events", "threads", "runs"] as const) {
         const { table } = MEMORY_TABLES[kind];
         const claimsByChat = new Map<number, MemoryRowClaims>();
         let lastSeq = 0;
@@ -2342,6 +2413,7 @@ export function createMemoryStagingSink(db: DatabaseSync): MemorySnapshotSink {
         events: db.prepare(insertRecordSql(MEMORY_TABLES.events)),
         threads: db.prepare(insertRecordSql(MEMORY_TABLES.threads)),
         runs: db.prepare(insertRecordSql(MEMORY_TABLES.runs)),
+        facts: db.prepare(insertRecordSql(MEMORY_TABLES.facts)),
     };
     return {
         rollup(chatSeq, data) {

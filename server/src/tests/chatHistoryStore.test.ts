@@ -402,6 +402,7 @@ describe("chat history store", () => {
                     pages: records.pages,
                     events: records.events.map((event) => ({ ...event, createdRevision: 1 })),
                     threads: records.threads,
+                    facts: [],
                 },
             ],
         });
@@ -611,7 +612,7 @@ describe("chat history store", () => {
         ] as const) {
             expect(read(history, saved.capture.id).envelope).toEqual({
                 ...envelope(data),
-                structuredMemory: [{ chatId: "k", pages: [page], events: [], threads: [] }],
+                structuredMemory: [{ chatId: "k", pages: [page], events: [], threads: [], facts: [] }],
             });
         }
     });

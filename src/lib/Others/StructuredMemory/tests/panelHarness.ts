@@ -213,6 +213,7 @@ export function serveMemory(
                 ],
                 events: eventIndex,
                 threads: [{ id: "t", title: "A promise", state: state.thread.state, bytes: 100 }],
+                facts: [],
                 runs: state.runs,
                 health: {
                     paused: writerPaused(state.runs as MemoryRun[]),
@@ -235,13 +236,25 @@ export function serveMemory(
         if (url.endsWith("/records/events/event"))
             return Response.json({ revision: state.revision, data: state.event });
         if (url === chaptersRoute) return Response.json({ revision: state.revision, chapters: [] });
+        if (url.startsWith("/api/memory/structured/c/k/facts"))
+            return Response.json({ revision: state.revision, facts: [], next: null, rebuild: null });
         if (url.startsWith(storyRoute + "?ids=")) return storyAnswer(state.revision, [state.event]);
         return fetch(url, init, options);
     });
     return state;
 }
 export async function chooseTab(
-    name: "pages" | "relationships" | "held" | "timeline" | "threads" | "coverage" | "preview" | "log" | "settings",
+    name:
+        | "pages"
+        | "relationships"
+        | "facts"
+        | "held"
+        | "timeline"
+        | "threads"
+        | "coverage"
+        | "preview"
+        | "log"
+        | "settings",
 ) {
     // A label can carry a count, as "Threads (2)" does.
     const label = language.structuredMemory.panel[name];
@@ -379,6 +392,7 @@ export function serveAdoptionContents() {
         trash: [],
         events: [],
         threads: [],
+        facts: [],
         runs: [{ id: "failed", result: "failed", bytes: 100 }],
         adoption: { adoptable: 1, declined: false, resettable: false },
         rebuild: null,
@@ -466,6 +480,7 @@ export function serveUnsupported() {
             trash: state.trash.map(({ id, title }) => ({ id, title, bytes: 100 })),
             events,
             threads: [],
+            facts: [],
             runs: [],
             adoption: { adoptable: 0, declined: false, resettable: false },
             rebuild: null,

@@ -76,6 +76,12 @@
     <h3 class="font-semibold">{text.knowledge}</h3>
     {#each event.knowledge as item}
         <p>{@render entityLink(item.pageId, "page")}{` (${codeText(text.stances, item.stance)}): ${item.fact}`}</p>
+        {#if item.visibility === "secret" || item.knowers.length > 0}
+            <span class="self-start rounded-sm bg-darkbutton px-1.5 text-xs text-textcolor2">{text.secret}</span>
+        {/if}
+        {#if item.subjectPageId}
+            <p>{text.about}: {@render entityLink(item.subjectPageId, "page")}</p>
+        {/if}
         {#if item.knowers.length > 0}
             <p>{text.knowers}: {@render pages(item.knowers)}</p>
         {/if}

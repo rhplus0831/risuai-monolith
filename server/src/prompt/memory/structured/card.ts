@@ -73,7 +73,10 @@ export type RequiredOverLimit = {
 };
 
 /** A knowledge item on a page's line. `privateTo` is a secret's knowers by title, the holder first. */
-export type PageKnowledge = Pick<MemoryKnowledge, "fact" | "stance"> & { privateTo?: readonly string[] };
+export type PageKnowledge = Pick<MemoryKnowledge, "fact"> & {
+    stance: MemoryKnowledge["stance"] | "common";
+    privateTo?: readonly string[];
+};
 
 export type PageLineRelationship = { label: string; standing: string; disputed?: boolean };
 
@@ -170,7 +173,7 @@ export function threadLine({ id, title, state }: Pick<MemoryThread, "id" | "titl
 
 function knowledgeClause({ fact, stance, privateTo: [holder, ...others] = [] }: PageKnowledge): string {
     const also = others.length > 0 ? `, also known to ${others.join(", ")}` : "";
-    return `${stance}: "${fact}"${holder === undefined ? "" : ` (private to ${holder}${also})`}`;
+    return `${stance === "common" ? "fact" : stance}: "${fact}"${holder === undefined ? "" : ` (private to ${holder}${also})`}`;
 }
 
 /**

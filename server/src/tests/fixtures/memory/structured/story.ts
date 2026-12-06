@@ -931,7 +931,6 @@ function turnOf(
                 quote: key,
                 knowers: [A],
             });
-            page(A, "character", { heading: "knowledge", op: "append", text: lines.hidKnowledge(slots) });
             page(I, "item", { heading: "whereabouts", op: "replace", text: lines.hiddenAt(slots) });
             world.held.delete(I);
             visit();
@@ -975,8 +974,6 @@ function turnOf(
             for (const who of [A, B]) {
                 analysis.knowledge.push({ pageId: who, fact, stance: "knows", quote: key, knowers: [A, B] });
             }
-            page(A, "character", { heading: "knowledge", op: "append", text: lines.knowsSecret(slots) });
-            page(B, "character", { heading: "knowledge", op: "append", text: lines.knowsSecret({ ...slots, B: A }) });
             page(I, "item", { heading: "whereabouts", op: "replace", text: lines.buried(slots) });
             break;
         }

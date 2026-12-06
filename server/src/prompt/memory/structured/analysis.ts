@@ -2,6 +2,7 @@ import { truncateCheckpointText as clampText } from "../../../../../shared/chatC
 import type { Message } from "../../../../../shared/database.ts";
 import {
     MEMORY_KNOWLEDGE_STANCES,
+    MEMORY_FACT_VISIBILITIES,
     MEMORY_PAGE_TYPES,
     MEMORY_THREAD_STATES,
     type MemoryAnalysisResult,
@@ -203,10 +204,24 @@ function readKnowledge(
     if (!stance || (knowers != null && !Array.isArray(knowers))) {
         return undefined;
     }
+    const factId = typeof value.factId === "string" ? clampText(value.factId.trim(), LIMITS.idChars) : undefined;
+    const subjectPageId =
+        typeof value.subjectPageId === "string" ? clampText(value.subjectPageId.trim(), LIMITS.idChars) : undefined;
+    const visibility = MEMORY_FACT_VISIBILITIES.find((entry) => entry === value.visibility);
+    if (
+        (value.factId !== undefined && typeof value.factId !== "string") ||
+        (value.subjectPageId !== undefined && typeof value.subjectPageId !== "string") ||
+        (value.visibility !== undefined && !visibility) ||
+        (!factId && !strings.fact.trim())
+    )
+        return undefined;
     const axes = readAxes(value.axes);
     return {
         ...strings,
         stance,
+        ...(factId ? { factId } : {}),
+        ...(subjectPageId ? { subjectPageId } : {}),
+        ...(visibility ? { visibility } : {}),
         ...(Array.isArray(knowers) ? { knowers: readIds("knowledge.knowers", knowers, warnings) } : {}),
         ...(axes ? { axes } : {}),
     };
@@ -697,15 +712,37 @@ export function admitAnalysis(arg: {
         return quote === undefined ? [] : [{ ...item, quote, pageId: pageOf(item.pageId)! }];
     });
     const knowledge = draft.knowledge.flatMap((item): MemoryKnowledge[] => {
+        const pageId = pageOf(item.pageId);
+        if (arg.sceneId !== undefined && pageId === arg.sceneId) {
+            unverified.push({ kind: "knowledge", text: item.quote, reason: "unknownPage" });
+            return [];
+        }
         const quote = verified("knowledge", item.quote, item.pageId);
         if (quote === undefined) return [];
         const grade = memoryGrade(item.axes);
+        const { knowers, subjectPageId: subject, factId, visibility, ...rest } = item;
+        let subjectPageId = subject && named(subject, "knowledge.subjectPageId") ? pageOf(subject) : undefined;
+        if (subjectPageId !== undefined && subjectPageId === arg.sceneId) {
+            warnings.push({ kind: "unknownPage", pageId: subject, detail: "knowledge.subjectPageId" });
+            subjectPageId = undefined;
+        }
+        const resolvedKnowers =
+            knowers === undefined
+                ? undefined
+                : existingPages([item.pageId, ...knowers], "knowledge.knowers").filter((id) => {
+                      if (id !== arg.sceneId) return true;
+                      warnings.push({ kind: "unknownPage", pageId: id, detail: "knowledge.knowers" });
+                      return false;
+                  });
         return [
             {
-                ...item,
+                ...rest,
                 quote,
-                pageId: pageOf(item.pageId)!,
-                ...(item.knowers ? { knowers: existingPages(item.knowers, "knowledge.knowers") } : {}),
+                pageId: pageId!,
+                ...(factId?.trim() ? { factId } : {}),
+                ...(visibility !== undefined ? { visibility } : {}),
+                ...(subjectPageId ? { subjectPageId } : {}),
+                ...(visibility !== "common" && resolvedKnowers !== undefined ? { knowers: resolvedKnowers } : {}),
                 ...(grade !== undefined ? { grade } : {}),
             },
         ];

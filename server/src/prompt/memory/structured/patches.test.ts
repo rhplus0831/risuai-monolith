@@ -169,7 +169,7 @@ it("shows whole sections within the patch budget and marks omitted headings", ()
 
 it("shows the full section budget starting at 85 percent", () => {
     for (const [type, heading, budget] of [
-        ["character", "knowledge", 1000],
+        ["character", "condition", 1600],
         ["character", "goals", 1600],
         ["location", "knowledge", 1200],
         ["faction", "Members", 1200],

@@ -90,6 +90,7 @@ it("reports each populated slot in the default analysis frame", () => {
         ...analysisSlots(analysisInput),
         cast: "Ada",
         threads: "Find the letter",
+        facts: "The key is hidden.",
         previous: "Ada left yesterday.",
         messages: "Ada returned.",
     };
@@ -306,7 +307,6 @@ const characterSlotRules = [
     },
     { heading: "currentState", openings: ["- currentState holds"] },
     { heading: "condition", openings: ["- condition holds"] },
-    { heading: "knowledge", openings: ["- knowledge holds"] },
     { heading: "relationships", openings: ["- relationships are"] },
     { heading: "goals", openings: ["- goals holds"] },
     { heading: "inventory", openings: ["- inventory holds"] },
@@ -692,7 +692,7 @@ it("expands named slots once after ChatML and CBS parse the frame and instructio
     expect(messages[0].content).toContain("JSON format");
     expect(messages[0].content).toContain("Write all text but quotes and ids in this language: Korean");
     expect(messages[2].content).toBe(
-        `Pages:\nCast names\n\nScene:\nAt the inn\n\nOpen threads:\nOpen promise\n\nBefore these messages:\nEarlier context\n\nMessages to record:\n${literal}`,
+        `Pages:\nCast names\n\nScene:\nAt the inn\n\nOpen threads:\nOpen promise\n\nKnown facts:\n(none)\n\nBefore these messages:\nEarlier context\n\nMessages to record:\n${literal}`,
     );
 });
 
@@ -798,7 +798,7 @@ it("carries each batch section once with its target length, shared instructions,
         selectedCharID: -1,
     });
     const targets: CompactionTarget[] = [
-        { page: { id: "ada", type: "character", title: "Ada" }, heading: "knowledge", body: "The key is hidden." },
+        { page: { id: "ada", type: "character", title: "Ada" }, heading: "condition", body: "The key is hidden." },
         { page: { id: "ada", type: "character", title: "Ada" }, heading: "goals", body: "- Find the key" },
         {
             page: { id: "harbor", type: "location", title: "Harbor" },
@@ -833,8 +833,8 @@ it("carries each batch section once with its target length, shared instructions,
             pageId: "ada",
             type: "character",
             title: "Ada",
-            heading: "knowledge",
-            targetChars: 850,
+            heading: "condition",
+            targetChars: 1360,
             body: "The key is hidden.",
         },
         {
@@ -864,30 +864,25 @@ it("carries each batch section once with its target length, shared instructions,
     }
 });
 
-it("includes knowledge batch compaction rule once only when knowledge is present", () => {
+it("includes general factual compaction rules uniformly across batch compaction targets", () => {
     for (const headings of [
-        ["knowledge", "knowledge"],
         ["relationships", "relationships"],
-        ["knowledge", "relationships", "knowledge", "relationships"],
         ["goals", "condition"],
+        ["condition", "relationships"],
     ]) {
         const slots = batchCompactSlots({
             language: "English",
             targets: headings.map((heading, index) => ({
                 page: { id: `character-${index}`, type: "character", title: `Character ${index}` },
                 heading,
-                body: `Facts for character ${index}`,
+                body: `State for character ${index}`,
             })),
         });
         const text = assembleBatchCompactPrompt({ parseChatML: (text) => parseChatML(text, (text) => text) }, "", slots)
             .formated.map(({ content }) => content)
             .join("\n");
-        for (const excerpt of ["Keep secrets", "each fact remains on the timeline", "Keep one fact per line"]) {
-            expect(text.split(excerpt), headings.join(", ")).toHaveLength(headings.includes("knowledge") ? 2 : 1);
-        }
-        expect(text.includes("Keep every fact that is still true")).toBe(
-            headings.some((heading) => heading !== "knowledge"),
-        );
+        expect(text).toContain("Keep every fact that is still true");
+        expect(text).not.toContain("Keep secrets");
     }
 });
 
@@ -951,7 +946,7 @@ it("reserves patch space for taken-back text before bodies and tells the writer 
     ).toBeLessThanOrEqual(LIMITS.promptPatchChars);
     expect(slots.rules).toContain("change it only when the event contradicts them");
     expect(slots.rules).toContain("do not write that text again");
-    for (const slot of ["identity", "currentState", "knowledge", "goals", "inventory", "openContinuity"]) {
+    for (const slot of ["identity", "currentState", "goals", "inventory", "openContinuity"]) {
         expect(slots.rules, slot).toMatch(new RegExp(`^- ${slot} holds `, "m"));
     }
     expect(slots.rules).toMatch(/^- relationships are per-target entries /m);
@@ -1050,7 +1045,7 @@ it("checks custom slots after CBS and fills quoted data without evaluating it ag
     );
     expect(frame).toMatchObject({
         ok: true,
-        unquoted: ["format", "rules", "language", "cast", "threads", "previous"],
+        unquoted: ["format", "rules", "language", "cast", "threads", "facts", "previous"],
         unknown: ["typo"],
     });
     if (!frame.ok) throw new Error(frame.error);
@@ -1082,49 +1077,26 @@ it("checks custom slots after CBS and fills quoted data without evaluating it ag
     }
 });
 
-it("compacts knowledge by its slot rules while keeping other slots factual", () => {
-    const rules = (heading: string) =>
+it("uses uniform factual compaction rules and slot budgets across character and location pages", () => {
+    const rules = (type: "character" | "location", heading: string) =>
         compactSlots({
             language: "English",
             target: {
-                page: { id: "Ada", type: "character", title: "Ada" },
+                page: { id: type, type, title: type },
                 heading,
                 body: "Long text",
             },
         }).rules;
-    const knowledge = rules("knowledge");
-    expect(knowledge).toContain("at most 850 characters");
-    expect(knowledge).toContain("each fact remains on the timeline");
-    expect(knowledge).not.toContain("Keep every fact that is still true");
-    const goals = rules("goals");
-    expect(goals).toContain("at most 1360 characters");
-    expect(goals).toContain("Keep every fact that is still true");
-    const generalRelationships = rules("relationships");
-    expect(generalRelationships).toContain("at most 1360 characters");
-    expect(generalRelationships).toContain("Keep every fact that is still true");
-});
-
-it("applies character knowledge compaction rules only to character pages", () => {
-    const language = "English";
-    const target = (type: "character" | "location", heading: string): CompactionTarget => ({
-        page: { id: type, type, title: type },
-        heading,
-        body: "The ferry leaves from the old pier.",
-    });
-    const headings = ["knowledge", "goals"];
-    const place = headings.map((heading) => target("location", heading));
-    const character = headings.map((heading) => target("character", heading));
-    const general = "Keep every fact that is still true";
-    for (const section of place) {
-        const { rules } = compactSlots({ language, target: section });
-        expect(rules).toContain(general);
-        expect(rules).not.toContain("Keep secrets");
+    for (const heading of ["goals", "relationships", "condition"]) {
+        const text = rules("character", heading);
+        expect(text).toContain("at most 1360 characters");
+        expect(text).toContain("Keep every fact that is still true");
+        expect(text).not.toContain("Keep secrets");
     }
-    const { rules } = batchCompactSlots({ language, targets: [...place, ...character] });
-    expect(rules).toContain(
-        `For all sections on non-character pages and all other headings on character pages:\n- ${general}`,
-    );
-    expect(rules).toContain('For character pages\' "knowledge" sections:\n- Keep secrets');
+    const location = rules("location", "Gate");
+    expect(location).toContain("at most 1020 characters");
+    expect(location).toContain("Keep every fact that is still true");
+    expect(location).not.toContain("Keep secrets");
 });
 
 it("lists open threads about who is on stage before older ones and states how many are left out", () => {
@@ -1200,7 +1172,7 @@ it("names delta and its add, replace and remove shape in the patch format", () =
 
 it("offers the delta rule for every eligible character slot with at least three current lines", () => {
     const event = memoryRecords(["event"]).events[0];
-    for (const heading of ["condition", "knowledge", "goals", "inventory", "openContinuity"]) {
+    for (const heading of ["condition", "goals", "inventory", "openContinuity"]) {
         const row: PatchRow = {
             id: "ada",
             type: "character",
@@ -1230,14 +1202,14 @@ it("omits the delta rule unless one shown section is an editable unbounded undis
         { name: "no rows", rows: [] },
         {
             name: "two lines",
-            rows: [{ ...character, sections: [{ heading: "knowledge", body: "- First: one\n- Second: two" }] }],
+            rows: [{ ...character, sections: [{ heading: "condition", body: "- First: one\n- Second: two" }] }],
         },
         {
             name: "blanks and a single-line was record",
             rows: [
                 {
                     ...character,
-                    sections: [{ heading: "knowledge", body: "- First: one\n\n- Second: two\n(was: old)\n  " }],
+                    sections: [{ heading: "condition", body: "- First: one\n\n- Second: two\n(was: old)\n  " }],
                 },
             ],
         },
@@ -1247,7 +1219,7 @@ it("omits the delta rule unless one shown section is an editable unbounded undis
                 {
                     ...character,
                     sections: [
-                        { heading: "knowledge", body: "- First: one\n- Second: two\n(was: - Old: one\n- Older: two)" },
+                        { heading: "condition", body: "- First: one\n- Second: two\n(was: - Old: one\n- Older: two)" },
                     ],
                 },
             ],

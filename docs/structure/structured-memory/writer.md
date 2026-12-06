@@ -35,6 +35,8 @@
   `admitAnalysis`.
 - `server/src/prompt/memory/structured/pages.ts`: writer page planning and changes; `castSlice`, `planPages`,
   `aliasSeeds`, `newScenePage`, `changeSection`, `rewriteScene`, `sectionVectorText`, `changedSectionTexts`.
+- `server/src/prompt/memory/structured/facts.ts`: extracted `MemoryFact` lifecycle; `applyEventFacts`, `promptFacts`,
+  `factVectorText`, `flagUnsupportedFacts`, `remapFactsOnMerge`.
 - `server/src/prompt/memory/structured/writer.ts`: run lifecycle and guarded writes; `createStructuredWriter`,
   `openRun`, `replayedInput`, `commitWindow`, `writerRequestDb`, `writerHostDeps`, `writerSettings`, `writerLanguage`,
   `adoptionHold`, `chatAdoptionHold`, re-exported `writerPaused`.
@@ -221,7 +223,8 @@ check. `RELATIVE_DAY_WORDING` and [compaction rules](page-updates.md#compaction)
 instructions. On repeat, `admitAnalysis` keeps standing time text and replaces the date if the new date is valid.
 
 See `castSlice`, `changeSection`, and `addLinks` for cast relationship summaries, evidence, and page links (skipping
-redundant `page.links` writes on characters with structured `relationships`), and
+redundant `page.links` writes on characters with structured `relationships`), `promptFacts` / `applyEventFacts` for the
+optional `facts` analysis slot and `MemoryFact` upsert/dedup/warming (`factVectorText`), and
 [thread visibility](threads.md#prompt-visibility-and-quiet-turns) for `promptThreads` and holds. `planPages` can create
 a page with a supplied alias suggesting a same-kind duplicate. `aliasCollision` names both pages for merge. On repeat,
 `commitPages` maintains the scene and `planPages` refuses candidates. Analysis format and parser use preset
@@ -366,8 +369,8 @@ admits title and synopsis.
 - The server settings and storage checks are in `normalizeCollections.test.ts`, `memoryTaskHost.test.ts` (real job
   scope), `upstreamExport.test.ts`, `memoryStore.test.ts`, and `restoreStage.test.ts`.
 - The tests beside `window.ts` use a fake tokenizer. `prompts.test.ts` parses with the real CBS evaluator;
-  `chapters.test.ts` uses a scripted host and a real store. Analysis, quotes and pages have focused tests beside their
-  implementations. See [page updates tests](page-updates.md#tests) for patches and compaction.
+  `chapters.test.ts` uses a scripted host and a real store. Analysis, quotes, pages, and `facts.test.ts` have focused
+  tests beside their implementations. See [page updates tests](page-updates.md#tests) for patches and compaction.
 - `server/src/tests/memoryTasks*.test.ts` covers the writer lifecycle. It uses an injected `structuredWriter` to control
   window outcomes and the real writer with a scripted provider to check stored results. `memoryJobs*.test.ts` uses
   `createFakeMemoryTasks` for the hand-off and a real stack for command jobs. `assemble*.test.ts` covers send selection

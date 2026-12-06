@@ -199,6 +199,7 @@ it("lists only this chat's metadata and reads every record kind exactly as store
         trashBytes: 0,
         events: [{ id: e.id, title: e.title, status: e.status, bytes: bytes(e) }],
         threads: [{ id: thread.id, title: thread.title, state: thread.state, bytes: bytes(thread) }],
+        facts: [],
         runs: [{ id: run.id, result: run.result, bytes: bytes(run) }],
         adoption: { adoptable: 0, declined: false, resettable: false },
         rebuild: null,
@@ -1626,11 +1627,14 @@ it("charges event and run bytes for health caps and stops a prefix before event 
     ]);
 });
 
-it("counts character knowledge by its slot budget in health reads", async () => {
+it("counts character sections by their slot budget and flags legacy short knowledge under character budget in health reads", async () => {
     const s = await server();
-    const p = page("Ada", "x".repeat(1100));
+    const p = page("Ada", "x".repeat(1650));
     p.type = "character";
-    p.sections = ["knowledge", "goals"].map((heading) => ({ ...p.sections[0], heading }));
+    p.sections = [
+        { ...p.sections[0], heading: "goals", body: "x".repeat(1650) },
+        { ...p.sections[0], heading: "knowledge", body: "x".repeat(1100) },
+    ];
     s.write({ pages: [p] });
     const result = await answer(await s.json("/api/memory/structured/health", { chats: [{ characterId, chatId }] }));
     expect(result.health[0].overBudgetSections).toBe(1);

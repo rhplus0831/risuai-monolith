@@ -23,6 +23,11 @@ import {
     MEMORY_HEALTH_CHATS_MAX,
     MEMORY_INPUT_BREAKDOWN_BUCKETS,
     MEMORY_KNOWLEDGE_STANCES,
+    MEMORY_FACT_VISIBILITIES,
+    type MemoryFact,
+    type MemoryFactHolder,
+    type MemoryFactVisibility,
+    type StructuredMemoryFactsRound,
     MEMORY_PACKAGE_VERSION,
     MEMORY_PAGE_TYPES,
     MEMORY_RESTORE_BODY_BYTES,
@@ -228,7 +233,7 @@ export type StructuredMemoryStory = Omit<StructuredMemoryStoryRound, "next">;
  * What an export takes of the chat's memory, read at one revision. `rows` says whether the chat holds a
  * row of any kind, which the lists alone cannot: a chat with only failed runs can hold paused receipts.
  */
-export type StructuredMemoryFileRead = StructuredMemoryFileRecords & { rows: boolean };
+export type StructuredMemoryFileRead = StructuredMemoryFileRecords & { rows: boolean; facts: MemoryFact[] };
 
 /** Whole reads in all, the first included, before a chat whose memory keeps changing is refused. */
 const WHOLE_READ_ATTEMPTS = 3;
@@ -780,6 +785,7 @@ function isHealthFacts(value: unknown): value is StructuredMemoryHealthFacts {
             (typeof value.pendingPatches === "number" &&
                 Number.isInteger(value.pendingPatches) &&
                 value.pendingPatches >= 0)) &&
+        (value.unsupportedFacts === undefined || isNonnegativeCount(value.unsupportedFacts)) &&
         [value.storedStale, value.pendingRepairs, value.unsupportedSections, value.overBudgetSections].every(
             (count) => storedCount(count) !== undefined,
         )
@@ -793,13 +799,13 @@ function isHealthFacts(value: unknown): value is StructuredMemoryHealthFacts {
  * Missing scan availability and pending-target status stay absent, so older answers do not invent counts.
  */
 function parseContents(body: AnswerBody): StructuredMemoryContentsAnswer | null {
-    const { revision, pages, events, threads, runs, trash = [], adoption = NO_ADOPTION } = body;
+    const { revision, pages, events, threads, runs, trash = [], facts = [], adoption = NO_ADOPTION } = body;
     const { rebuild = null, recordedLanguage = null, health = NO_HEALTH } = body;
     const { unsupportedPages = [] } = body;
     const { unsupportedPagesUnavailable, pendingPatchStatus, trashBytes } = body;
     const { writerBlockingReason } = body;
     return typeof revision === "string" &&
-        [pages, trash, events, threads, runs].every((list) => Array.isArray(list)) &&
+        [pages, trash, events, threads, runs, facts].every((list) => Array.isArray(list)) &&
         (trashBytes === undefined || isNonnegativeCount(trashBytes)) &&
         isAdoption(adoption) &&
         (rebuild === null || isRebuild(rebuild)) &&
@@ -819,6 +825,7 @@ function parseContents(body: AnswerBody): StructuredMemoryContentsAnswer | null 
         ? ({
               ...body,
               trash,
+              facts,
               adoption,
               rebuild,
               recordedLanguage,
@@ -1019,6 +1026,33 @@ function parseFindRound(body: AnswerBody, cursor: number): StructuredMemoryFindR
                     },
                 ];
             }
+            if (hit.kind === "fact") {
+                const visibility = MEMORY_FACT_VISIBILITIES.find((known) => known === hit.visibility);
+                if (!visibility || typeof hit.fact !== "string" || !Array.isArray(hit.holders)) return [];
+                const holders = storedItems(hit.holders).flatMap((holder): MemoryFactHolder[] => {
+                    const stance = MEMORY_KNOWLEDGE_STANCES.find((known) => known === holder.stance);
+                    return typeof holder.pageId === "string" && stance
+                        ? [
+                              {
+                                  pageId: holder.pageId,
+                                  stance,
+                                  ...present("sinceEventId", storedText(holder.sinceEventId)),
+                              },
+                          ]
+                        : [];
+                });
+                return [
+                    {
+                        kind: "fact",
+                        id: hit.id,
+                        fact: hit.fact,
+                        visibility,
+                        holders,
+                        excerpt: common.excerpt,
+                        ...present("subjectPageId", storedText(hit.subjectPageId)),
+                    },
+                ];
+            }
             const state = MEMORY_THREAD_STATES.find((known) => known === hit.state);
             if (hit.kind === "thread" && state !== undefined) {
                 return [{ kind: "thread", id: hit.id, title: common.title, state }];
@@ -1044,11 +1078,26 @@ function parseThreadsRound(body: AnswerBody, cursor: number): StructuredMemoryTh
         : null;
 }
 
+function parseFactsRound(body: AnswerBody, cursor: number): StructuredMemoryFactsRound | null {
+    const { revision, facts, next, rebuild = null } = body;
+    return typeof revision === "string" &&
+        Array.isArray(facts) &&
+        isForward(next, cursor) &&
+        (rebuild === null || isRebuild(rebuild))
+        ? {
+              revision,
+              facts: facts as MemoryFact[],
+              next: next as number | null,
+              rebuild: rebuild as StructuredMemoryRebuild | null,
+          }
+        : null;
+}
+
 function parseEditAnswer(body: AnswerBody): StructuredMemoryEditAnswer | null {
     const { revision, kind, data } = body;
     return typeof revision === "string" &&
-        (kind === "pages" || kind === "threads" || kind === "events") &&
-        isPlainObject(data)
+        (kind === "pages" || kind === "threads" || kind === "events" || kind === "facts") &&
+        (isPlainObject(data) || (kind === "facts" && data === null))
         ? (body as StructuredMemoryEditAnswer)
         : null;
 }
@@ -1102,9 +1151,17 @@ function parseImportAnswer(body: AnswerBody): StructuredMemoryImportAnswer | nul
     const counted =
         imported === false ||
         (isPlainObject(imported) &&
-            [imported.pages, imported.events, imported.threads].every((count) => storedCount(count) !== undefined));
+            [imported.pages, imported.events, imported.threads, imported.facts ?? 0].every(
+                (count) => storedCount(count) !== undefined,
+            ));
     return typeof revision === "string" && counted && Array.isArray(refusals)
-        ? (body as StructuredMemoryImportAnswer)
+        ? ({
+              ...body,
+              imported:
+                  imported === false
+                      ? false
+                      : { ...(imported as object), facts: (imported as Record<string, unknown>).facts ?? 0 },
+          } as StructuredMemoryImportAnswer)
         : null;
 }
 
@@ -1577,13 +1634,13 @@ export function inheritStructuredMemory(
  */
 export function restoreStructuredMemory(
     ref: ChatRef,
-    { pages, events, threads }: StructuredMemoryFileRecords,
+    { pages, events, threads, facts = [] }: StructuredMemoryFileRecords,
 ): Promise<StructuredMemoryResult<StructuredMemoryRestoreAnswer>> {
     return readAnswer(`${chatPath(ref)}/restore`, parseRestoreAnswer, restoreRefusalOf, {
         method: "POST",
         deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS,
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ pages, events, threads }),
+        body: JSON.stringify({ pages, events, threads, facts }),
     });
 }
 
@@ -1853,6 +1910,45 @@ export async function readThreads(
     return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, threads, rebuild } } : read;
 }
 
+export async function readFacts(
+    ref: ChatRef,
+    options?: RoundsOptions & { ids?: readonly string[] },
+): Promise<StructuredMemoryResult<Omit<StructuredMemoryFactsRound, "next">>> {
+    if (options?.ids !== undefined) {
+        const { ids, revision, signal, deadlineMs } = options;
+        if (!ids.length) return { outcome: "ok", value: { revision: revision ?? "", facts: [], rebuild: null } };
+        const params = new URLSearchParams({ ids: ids.join(",") });
+        if (revision !== undefined) params.set("revision", revision);
+        return readAnswer(
+            `${chatPath(ref)}/facts?${params}`,
+            (body) => (body.next === null ? parseFactsRound(body, 0) : null),
+            roundRefusalOf,
+            { signal, deadlineMs },
+        );
+    }
+    const facts: MemoryFact[] = [];
+    let rebuild: StructuredMemoryRebuild | null = null;
+    const read = await readRounds(
+        `${chatPath(ref)}/facts`,
+        parseFactsRound,
+        (round) => {
+            rebuild = round.rebuild;
+            for (const fact of round.facts) {
+                facts.push(fact);
+            }
+        },
+        options,
+    );
+    return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, facts, rebuild } } : read;
+}
+
+export function readStructuredMemoryFacts(
+    ref: ChatRef,
+    options?: RoundsOptions & { ids?: readonly string[] },
+): Promise<StructuredMemoryResult<Omit<StructuredMemoryFactsRound, "next">>> {
+    return options?.revision !== undefined ? readFacts(ref, options) : readAtOneRevision(() => readFacts(ref, options));
+}
+
 /**
  * What the chat's events and unrecorded runs say of its messages, read whole at one revision. A change
  * of the chat's memory during the read restarts it with nothing kept, and a chat that keeps changing is
@@ -2031,10 +2127,13 @@ export function findStructuredMemory(
             const events = hits
                 .filter((hit) => hit.kind === "event")
                 .sort((a, b) => (b.sourceIndex ?? -Infinity) - (a.sourceIndex ?? -Infinity));
-            more = events.length > MEMORY_FIND_HITS_MAX;
+            more =
+                events.length > MEMORY_FIND_HITS_MAX ||
+                hits.filter((hit) => hit.kind === "fact").length > MEMORY_FIND_HITS_MAX;
             hits = [
                 ...events.slice(0, MEMORY_FIND_HITS_MAX),
                 ...hits.filter((hit) => hit.kind === "thread").slice(-MEMORY_FIND_HITS_MAX),
+                ...hits.filter((hit) => hit.kind === "fact").slice(-MEMORY_FIND_HITS_MAX),
             ];
         }
         return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, hits, more } } : read;
@@ -2167,15 +2266,15 @@ export async function readStructuredMemoryFile(
             readAtOneRevision(async () => {
                 const contents = await readAnswer(chatPath(ref), parseContents, refusalOf, { signal });
                 if (contents.outcome === "refused" && contents.reason === "chatGone" && !showedRecords) {
-                    return { outcome: "ok", value: { rows: false, pages: [], events: [], threads: [] } };
+                    return { outcome: "ok", value: { rows: false, pages: [], events: [], threads: [], facts: [] } };
                 }
                 if (contents.outcome !== "ok") {
                     return contents;
                 }
-                const { revision, pages, trash, events, threads, runs } = contents.value;
-                if (pages.length + trash.length + events.length + threads.length === 0) {
+                const { revision, pages, trash, events, threads, runs, facts } = contents.value;
+                if (pages.length + trash.length + events.length + threads.length + facts.length === 0) {
                     const rows = runs.length > 0 || trash.length > 0;
-                    return { outcome: "ok", value: { rows, pages: [], events: [], threads: [] } };
+                    return { outcome: "ok", value: { rows, pages: [], events: [], threads: [], facts: [] } };
                 }
                 showedRecords = true;
                 const packaged = await readPackage(ref, { revision, signal, includeTrash: true });
@@ -2186,6 +2285,8 @@ export async function readStructuredMemoryFile(
                 if (threaded.outcome !== "ok") {
                     return threaded;
                 }
+                const factRead = await readFacts(ref, { revision, signal });
+                if (factRead.outcome !== "ok") return factRead;
                 return {
                     outcome: "ok",
                     value: {
@@ -2193,6 +2294,7 @@ export async function readStructuredMemoryFile(
                         pages: packaged.value.pages,
                         events: packaged.value.events,
                         threads: threaded.value.threads,
+                        facts: factRead.value.facts,
                     },
                 };
             }),
@@ -2225,8 +2327,8 @@ export function exportChatMemory(
     if (read.outcome !== "ok") {
         return { entry: null, failed: true };
     }
-    const { rows, pages, events, threads } = read.value;
-    const records = pages.length + events.length + threads.length > 0;
+    const { rows, pages, events, threads, facts = [] } = read.value;
+    const records = pages.length + events.length + threads.length + facts.length > 0;
     if (rows) {
         for (const { generationInfo, candidates } of chat.message) {
             delete generationInfo?.memory;
@@ -2235,7 +2337,10 @@ export function exportChatMemory(
             }
         }
     }
-    return { entry: records ? { chatId: chat.id, pages, events, threads } : null, failed: false };
+    return {
+        entry: records ? { chatId: chat.id, pages, events, threads, ...(facts.length > 0 ? { facts } : {}) } : null,
+        failed: false,
+    };
 }
 
 /**
@@ -2455,6 +2560,14 @@ export function renderMemoryThreads(threads: readonly MemoryThread[], revision: 
     return fileText(lines);
 }
 
+export function renderMemoryFacts(facts: readonly MemoryFact[], revision: string): string {
+    const lines = [...packageHeader(revision)];
+    for (const fact of facts) {
+        lines.push(`## ${collapsed(fact.fact)}`, "", "```yaml", ...metadataLines(fact, []), "```", "");
+    }
+    return fileText(lines);
+}
+
 /** A chat's id as a file name's part: a resource id may hold what a file name cannot. */
 function chatFilePart(ref: ChatRef): string {
     return encodeURIComponent(ref.chatId).replace(/%/g, "_");
@@ -2464,10 +2577,12 @@ function zipPackage(
     ref: ChatRef,
     { revision, pages, events }: PackageRead,
     threads: readonly MemoryThread[],
+    facts: readonly MemoryFact[],
 ): { name: string; bytes: Uint8Array } {
     const files: Zippable = {
         "timeline.md": strToU8(renderMemoryTimeline(events, revision)),
         "threads.md": strToU8(renderMemoryThreads(threads, revision)),
+        "facts.md": strToU8(renderMemoryFacts(facts, revision)),
     };
     for (const page of pages) {
         files[memoryPagePath(page)] = strToU8(renderMemoryPage(page));
@@ -2491,9 +2606,11 @@ export function buildStructuredMemoryPackage(
             return read;
         }
         const threads = await readThreads(ref, { revision: read.value.revision });
-        return threads.outcome === "ok"
-            ? { outcome: "ok", value: zipPackage(ref, read.value, threads.value.threads) }
-            : threads;
+        if (threads.outcome !== "ok") return threads;
+        const facts = await readFacts(ref, { revision: read.value.revision });
+        return facts.outcome === "ok"
+            ? { outcome: "ok", value: zipPackage(ref, read.value, threads.value.threads, facts.value.facts) }
+            : facts;
     });
 }
 
@@ -2538,7 +2655,8 @@ export function buildStructuredMemoryLog(
 export type MemoryPanelTarget =
     | { tab: "timeline" | "pages"; id: string; historyId?: string; relationshipId?: string }
     | { tab: "threads"; id?: string; view?: "quiet"; review?: true }
-    | { tab: "relationships"; id?: string };
+    | { tab: "relationships"; id?: string }
+    | { tab: "facts"; id?: string };
 
 /** What a press asked of a panel that was not mounted yet, for the chat it was pressed in. */
 let pendingPanelTarget: { ref: ChatRef; target: MemoryPanelTarget } | null = null;
@@ -3413,6 +3531,9 @@ export type MemoryRunEventView = {
         unverified: boolean;
     }[];
     knowledge: {
+        factId?: string;
+        visibility?: MemoryFactVisibility;
+        subjectPageId?: string;
         pageId: string;
         fact: string;
         stance: string;
@@ -3602,6 +3723,12 @@ function runEventView(event: Record<string, unknown>, unverified: ReadonlySet<st
             unverified: unverified.has(quoteKey("stateChange", text(change.quote))),
         })),
         knowledge: storedItems(event.knowledge).map((item) => ({
+            ...present("factId", storedText(item.factId)),
+            ...present("subjectPageId", storedText(item.subjectPageId)),
+            ...present(
+                "visibility",
+                MEMORY_FACT_VISIBILITIES.find((known) => known === item.visibility),
+            ),
             pageId: text(item.pageId),
             fact: text(item.fact),
             stance: text(item.stance),

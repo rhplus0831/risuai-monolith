@@ -7,6 +7,7 @@
     const tabLoaders = {
         pages: lazyComponent(() => import("./PagesTab.svelte")),
         relationships: lazyComponent(() => import("./RelationshipsTab.svelte")),
+        facts: lazyComponent(() => import("./FactsTab.svelte")),
         held: lazyComponent(() => import("./HeldTab.svelte")),
         timeline: lazyComponent(() => import("./TimelineTab.svelte")),
         threads: lazyComponent(() => import("./ThreadsTab.svelte")),
@@ -146,6 +147,7 @@
     const TABS: { value: keyof typeof tabLoaders; label: string }[] = [
         { value: "pages", label: text.pages },
         { value: "relationships", label: text.relationships },
+        { value: "facts", label: text.facts },
         { value: "held", label: text.held },
         { value: "timeline", label: text.timeline },
         { value: "threads", label: text.threads },
@@ -185,6 +187,7 @@
                               ? text.unsupported
                               : `${text.unsupported} (${unsupportedSections})`,
                 };
+            if (entry.value === "facts" && factsCount > 0) return { ...entry, label: `${text.facts} (${factsCount})` };
             if (entry.value === "threads" && unresolvedThreads > 0)
                 return { ...entry, label: `${text.threads} (${unresolvedThreads})` };
             if (entry.value === "held" && heldCount > 0) return { ...entry, label: `${text.held} (${heldCount})` };
@@ -233,6 +236,8 @@
         unsupportedPagesUnavailable: boolean;
         unresolvedThreads: number;
         heldCount: number;
+        factsCount: number;
+        unsupportedFacts: number;
         adoptable: number;
         resettable: boolean;
         rebuild: StructuredMemoryRebuild | null;
@@ -249,6 +254,8 @@
     const unsupportedPages = $derived(heldFacts?.unsupportedPages ?? null);
     const unsupportedPagesUnavailable = $derived(heldFacts?.unsupportedPagesUnavailable ?? false);
     const unresolvedThreads = $derived(heldFacts?.unresolvedThreads ?? 0);
+    const factsCount = $derived(heldFacts?.factsCount ?? 0);
+    const unsupportedFacts = $derived(heldFacts?.unsupportedFacts ?? 0);
     const heldCount = $derived(heldFacts?.heldCount ?? 0);
     const pendingPatches = $derived(heldFacts?.pendingPatches ?? 0);
     const pendingPatchStatus = $derived(heldFacts?.pendingPatchStatus);
@@ -332,6 +339,8 @@
             unsupportedPages: value.unsupportedPages.length,
             unsupportedPagesUnavailable: value.unsupportedPagesUnavailable === true,
             unresolvedThreads: value.threads.filter(({ state }) => memoryThreadGroup(state) === "unresolved").length,
+            factsCount: value.facts.length,
+            unsupportedFacts: value.health === "unavailable" ? 0 : (value.health.unsupportedFacts ?? 0),
             heldCount: value.heldCandidates?.filter(({ dismissed }) => !dismissed).length ?? 0,
             adoptable: value.adoption.adoptable,
             resettable: value.adoption.resettable,
@@ -714,6 +723,17 @@
                     label={text.sections}
                 />
             </div>
+
+            {#if unsupportedFacts > 0}
+                <button
+                    type="button"
+                    class="self-start text-xs text-warning-500 underline decoration-dotted underline-offset-4"
+                    onclick={() => open({ tab: "facts" })}
+                    data-memory-unsupported-facts
+                >
+                    {language.structuredMemory.facts.unsupportedCount(unsupportedFacts)}
+                </button>
+            {/if}
 
             {#if !transcript.complete}
                 {@const detail = transcript.failure}

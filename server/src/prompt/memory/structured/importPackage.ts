@@ -2,6 +2,7 @@ import { MAX_READ_RESPONSE_BYTES } from "../../../../../shared/resources.ts";
 import {
     MEMORY_PACKAGE_VERSION,
     type MemoryPage,
+    type MemoryFact,
     type MemoryThread,
     type StructuredMemoryImportFile,
     type StructuredMemoryImportRefusal,
@@ -42,6 +43,7 @@ class UnreadableFile extends Error {}
 const TIMELINE = "timeline.md";
 
 const THREADS = "threads.md";
+const FACTS = "facts.md";
 
 const PAGE_PATH = /^pages\/[^/]+\/[^/]+\.md$/;
 
@@ -171,7 +173,7 @@ function readPage(text: string): Record<string, unknown> {
 }
 
 /** One `## title` entry with a `yaml` fence: its metadata, with the fence and the line after it consumed. */
-function fencedEntry(reader: Reader): Record<string, unknown> {
+function fencedEntry(reader: Reader, headingField: "title" | "fact" = "title"): Record<string, unknown> {
     const line = reader.peek();
     const place = `line ${reader.at + 1}`;
     if (line === undefined || !line.startsWith("## ")) {
@@ -182,8 +184,8 @@ function fencedEntry(reader: Reader): Record<string, unknown> {
     reader.expect("```yaml", "the entry's yaml fence");
     const fields = reader.metadata("```");
     reader.expect("", "an empty line after the fence");
-    if (`## ${collapsed(typeof fields.title === "string" ? fields.title : "")}` !== line) {
-        throw new UnreadableFile(`${place}: the heading is not the entry's title`);
+    if (`## ${collapsed(typeof fields[headingField] === "string" ? (fields[headingField] as string) : "")}` !== line) {
+        throw new UnreadableFile(`${place}: the heading is not the entry's ${headingField}`);
     }
     return fields;
 }
@@ -239,19 +241,22 @@ function readTimeline(text: string): { version: number | "newer"; events: Timeli
 }
 
 /** The threads file's version and threads, each its fence's fields. */
-function readThreads(text: string): { version: number | "newer"; threads: Record<string, unknown>[] } {
+function readThreads(
+    text: string,
+    headingField: "title" | "fact" = "title",
+): { version: number | "newer"; threads: Record<string, unknown>[] } {
     const reader = new Reader(text);
     const version = packageVersion(header(reader));
     const threads: Record<string, unknown>[] = [];
     while (reader.at < reader.lines.length - 1) {
-        threads.push(fencedEntry(reader));
+        threads.push(fencedEntry(reader, headingField));
     }
     reader.end();
     return { version, threads };
 }
 
 /** The ids each kind has taken, and whether a scene page has, across the package. */
-type Taken = { pages: Set<string>; events: Set<string>; threads: Set<string>; scene: boolean };
+type Taken = { pages: Set<string>; events: Set<string>; threads: Set<string>; facts: Set<string>; scene: boolean };
 
 /**
  * `record` of `kind` as the store would take it, or the refusal it would make: an id that is no resource
@@ -263,7 +268,7 @@ function admitted(
     kind: keyof RestoredRecords,
     record: Record<string, unknown>,
     taken: Taken,
-): MemoryPage | MemoryEventWrite | MemoryThread | Omit<StructuredMemoryImportRefusal, "file"> {
+): MemoryPage | MemoryEventWrite | MemoryThread | MemoryFact | Omit<StructuredMemoryImportRefusal, "file"> {
     if (kind === "pages") {
         const { trashedAt, ...live } = record;
         record = live;
@@ -288,7 +293,7 @@ function admitted(
     if (Buffer.byteLength(text, "utf8") > MAX_READ_RESPONSE_BYTES) {
         return { reason: "tooLarge", detail: id };
     }
-    const checked = parseRestoredRecords({ pages: [], events: [], threads: [], [kind]: [record] });
+    const checked = parseRestoredRecords({ pages: [], events: [], threads: [], facts: [], [kind]: [record] });
     if (!checked) {
         return { reason: "shape" };
     }
@@ -310,8 +315,8 @@ function admitted(
  */
 export function parseMemoryPackage(files: readonly StructuredMemoryImportFile[]): ParsedMemoryPackage {
     const refusals: StructuredMemoryImportRefusal[] = [];
-    const records: RestoredRecords = { pages: [], events: [], threads: [] };
-    const taken: Taken = { pages: new Set(), events: new Set(), threads: new Set(), scene: false };
+    const records: RestoredRecords = { pages: [], events: [], threads: [], facts: [] };
+    const taken: Taken = { pages: new Set(), events: new Set(), threads: new Set(), facts: new Set(), scene: false };
     const refuse = (file: string, refusal: Omit<StructuredMemoryImportRefusal, "file">) =>
         refusals.push({ file, ...refusal });
     const read = <T>(file: string, parse: () => T): T | undefined => {
@@ -336,11 +341,14 @@ export function parseMemoryPackage(files: readonly StructuredMemoryImportFile[])
 
     let timeline: ReturnType<typeof readTimeline> | undefined;
     let threads: ReturnType<typeof readThreads> | undefined;
+    let facts: ReturnType<typeof readThreads> | undefined;
     for (const { path, text } of files) {
         if (path === TIMELINE) {
             timeline = read(path, () => readTimeline(text));
         } else if (path === THREADS) {
             threads = read(path, () => readThreads(text));
+        } else if (path === FACTS) {
+            facts = read(path, () => readThreads(text, "fact"));
         } else if (PAGE_PATH.test(path)) {
             const page = read(path, () => readPage(text));
             if (page) {
@@ -351,6 +359,11 @@ export function parseMemoryPackage(files: readonly StructuredMemoryImportFile[])
         }
     }
 
+    if (facts?.version === "newer") {
+        refuse(FACTS, { reason: "newerVersion" });
+        facts = undefined;
+    }
+    for (const fact of facts?.threads ?? []) admit(FACTS, "facts", fact);
     if (threads?.version === "newer") {
         refuse(THREADS, { reason: "newerVersion" });
         threads = undefined;

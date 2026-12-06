@@ -13,6 +13,7 @@ import {
     type MemoryChapter,
     type StructuredMemoryCoverageEvent,
     type MemoryEvent,
+    type MemoryFact,
     type MemoryPage,
     type MemorySource,
     type MemoryThread,
@@ -385,6 +386,7 @@ const round = (revision: string, pages: MemoryPage[], events: MemoryEvent[], nex
     Response.json({ revision, pages, events, next });
 const NO_SCREENING = { refusal: [], format: [] };
 const noThreads = (revision: string) => Response.json({ revision, threads: [], next: null });
+const noFacts = (revision: string) => Response.json({ revision, facts: [], next: null });
 
 it("reads well-shaped chapters with their revision and posts the selected chapter ids for removal", async () => {
     const first = { id: "arrival", title: "Arrival", synopsis: "They dock.", events: [{ id: "boat", mark: "a" }] };
@@ -557,7 +559,8 @@ function deferredResponse() {
     return { promise, resolve };
 }
 
-const contentsAnswer = (revision: string) => Response.json({ revision, pages: [], events: [], threads: [], runs: [] });
+const contentsAnswer = (revision: string) =>
+    Response.json({ revision, pages: [], events: [], threads: [], facts: [], runs: [] });
 
 it("lets one contents consumer abort without cancelling the shared read", async () => {
     vi.useFakeTimers();
@@ -713,6 +716,7 @@ const { parseMemoryPackage } = (await import(/* @vite-ignore */ importPackagePat
     parseMemoryPackage: (files: readonly StructuredMemoryImportFile[]) => {
         pages: MemoryPage[];
         events: Omit<MemoryEvent, "createdRevision">[];
+        facts: MemoryFact[];
         threads: MemoryThread[];
         refusals: StructuredMemoryImportRefusal[];
     };
@@ -746,6 +750,7 @@ it("reads with encoded ids and the epoch header and zips every round into Markdo
         .mockResolvedValueOnce(round(revision, [pages[1]], [], 2))
         .mockResolvedValueOnce(round(revision, [], [e], null))
         .mockResolvedValueOnce(noThreads(revision))
+        .mockResolvedValueOnce(noFacts(revision))
         .mockResolvedValueOnce(Response.json({ error: "Record not found", reason: "recordGone" }, { status: 404 }))
         .mockResolvedValueOnce(Response.json({ error: "Chat not found", reason: "chatGone" }, { status: 404 }));
     expect(await readStructuredMemoryContents(ref)).toMatchObject({
@@ -757,12 +762,13 @@ it("reads with encoded ids and the epoch header and zips every round into Markdo
         value: { revision, data: pages[0] },
     });
     const files = await packageFiles();
-    expect(Object.keys(files)).toHaveLength(4);
+    expect(Object.keys(files)).toHaveLength(5);
     const parsed = parseMemoryPackage(Object.entries(files).map(([path, text]) => ({ path, text })));
     const { createdRevision, ...exportedEvent } = e;
     expect(parsed).toEqual({
         pages: pages.map((page) => ({ ...page, history: [] })),
         events: [exportedEvent],
+        facts: [],
         threads: [],
         refusals: [],
     });
@@ -778,6 +784,7 @@ it("reads with encoded ids and the epoch header and zips every round into Markdo
         `${base}/package?cursor=1&revision=${encodeURIComponent(revision)}`,
         `${base}/package?cursor=2&revision=${encodeURIComponent(revision)}`,
         `${base}/threads?cursor=0&revision=${encodeURIComponent(revision)}`,
+        `${base}/facts?cursor=0&revision=${encodeURIComponent(revision)}`,
     ]);
     for (const [, init] of authFetch.mock.calls) {
         expect(new Headers(init?.headers).get(RESOURCE_EPOCH_HEADER)).toBe("epoch");
@@ -798,7 +805,8 @@ it("exports a timeline event whose stored row has no sources or summary", async 
     const { sources, summary, ...sparse } = event("arrival");
     authFetch
         .mockResolvedValueOnce(Response.json({ revision, pages: [], events: [sparse], next: null }))
-        .mockResolvedValueOnce(noThreads(revision));
+        .mockResolvedValueOnce(noThreads(revision))
+        .mockResolvedValueOnce(noFacts(revision));
 
     const files = await packageFiles();
 
@@ -817,11 +825,12 @@ it("round trips stored thread reminder answers through a downloaded Markdown pac
         ];
         authFetch
             .mockResolvedValueOnce(round(revision, [], [], null))
-            .mockResolvedValueOnce(Response.json({ revision, threads, next: null }));
+            .mockResolvedValueOnce(Response.json({ revision, threads, next: null }))
+            .mockResolvedValueOnce(noFacts(revision));
 
         const files = await packageFiles();
         const parsed = parseMemoryPackage(Object.entries(files).map(([path, text]) => ({ path, text })));
-        expect(parsed).toStrictEqual({ pages: [], events: [], threads, refusals: [] });
+        expect(parsed).toStrictEqual({ pages: [], events: [], facts: [], threads, refusals: [] });
     } finally {
         vi.useRealTimers();
     }
@@ -835,14 +844,16 @@ it("discards partial pages and events on revision changes and can complete the t
         .mockResolvedValueOnce(Response.json({ revision: "epoch:1:3" }, { status: 409 }))
         .mockResolvedValueOnce(round("epoch:1:3", [page("current")], [], 1))
         .mockResolvedValueOnce(round("epoch:1:3", [], [event("current")], null))
-        .mockResolvedValueOnce(noThreads("epoch:1:3"));
+        .mockResolvedValueOnce(noThreads("epoch:1:3"))
+        .mockResolvedValueOnce(noFacts("epoch:1:3"));
     const files = await packageFiles();
-    expect(Object.keys(files)).toHaveLength(3);
+    expect(Object.keys(files)).toHaveLength(4);
     const parsed = parseMemoryPackage(Object.entries(files).map(([path, text]) => ({ path, text })));
     const { createdRevision, ...exportedEvent } = event("current");
     expect(parsed).toEqual({
         pages: [{ ...page("current"), history: [] }],
         events: [exportedEvent],
+        facts: [],
         threads: [],
         refusals: [],
     });
@@ -856,6 +867,7 @@ it("discards partial pages and events on revision changes and can complete the t
         `${base}/package`,
         `${base}/package?cursor=1&revision=epoch%3A1%3A3`,
         `${base}/threads?cursor=0&revision=epoch%3A1%3A3`,
+        `${base}/facts?cursor=0&revision=epoch%3A1%3A3`,
     ]);
 });
 
@@ -905,6 +917,7 @@ it("round trips personal page naming, section bodies and summaries containing de
     expect(parsed).toEqual({
         pages: [{ ...p, history: [] }],
         events: events.map(({ createdRevision, ...event }) => event),
+        facts: [],
         threads: [],
         refusals: [],
     });
@@ -929,6 +942,7 @@ it("round trips event key lines and quotes resembling metadata and fences withou
     expect(parsed).toEqual({
         pages: [],
         events: [quoted, next].map(({ createdRevision, ...event }) => event),
+        facts: [],
         threads,
         refusals: [],
     });
@@ -1640,6 +1654,7 @@ it("reads whole chat files across package and thread rounds, restarting both at 
                 pages: [{ id: "page" }],
                 events: [{ id: "event" }],
                 threads: [{ id: "thread" }],
+                facts: [],
                 runs: [{ id: "private-run" }],
             });
         const threads = [
@@ -1659,10 +1674,11 @@ it("reads whole chat files across package and thread rounds, restarting both at 
             .mockResolvedValueOnce(round("new", [p], [], 1))
             .mockResolvedValueOnce(round("new", [], [e], null))
             .mockResolvedValueOnce(Response.json({ revision: "new", threads: [threads[0]], next: 1 }))
-            .mockResolvedValueOnce(Response.json({ revision: "new", threads: [threads[1]], next: null }));
+            .mockResolvedValueOnce(Response.json({ revision: "new", threads: [threads[1]], next: null }))
+            .mockResolvedValueOnce(noFacts("new"));
         expect(await readStructuredMemoryFile(ref)).toEqual({
             outcome: "ok",
-            value: { rows: true, pages: [p], events: [e], threads },
+            value: { rows: true, pages: [p], events: [e], threads, facts: [] },
         });
         expect(authFetch.mock.calls.map(([url]) => url)).toEqual([
             base,
@@ -1674,6 +1690,7 @@ it("reads whole chat files across package and thread rounds, restarting both at 
             `${base}/package?includeTrash=1&cursor=1&revision=new`,
             `${base}/threads?cursor=0&revision=new`,
             `${base}/threads?cursor=1&revision=new`,
+            `${base}/facts?cursor=0&revision=new`,
         ]);
     } finally {
         vi.useRealTimers();
@@ -1684,12 +1701,12 @@ it("refuses a changing or vanished chat file without partial records, but treats
     vi.useFakeTimers();
     try {
         const contents = () =>
-            Response.json({ revision: "r", pages: [{ id: "p" }], events: [], threads: [], runs: [] });
+            Response.json({ revision: "r", pages: [{ id: "p" }], events: [], threads: [], facts: [], runs: [] });
         const gone = () => Response.json({ reason: "chatGone" }, { status: 404 });
         authFetch.mockResolvedValueOnce(gone());
         expect(await readStructuredMemoryFile(ref)).toEqual({
             outcome: "ok",
-            value: { rows: false, pages: [], events: [], threads: [] },
+            value: { rows: false, pages: [], events: [], threads: [], facts: [] },
         });
         for (const disappearsAfterRestart of [false, true]) {
             authFetch
@@ -1892,14 +1909,15 @@ it("renders the literal import fixtures with exact bodies, whitespace headings a
         { path: "timeline.md", text: renderMemoryTimeline([e], "r") },
         { path: "threads.md", text: renderMemoryThreads(threads, "r") },
     ];
-    expect(files[1].text).toContain("packageVersion: 2\n");
-    expect(files[2].text).toContain("packageVersion: 2\n");
+    expect(files[1].text).toContain("packageVersion: 3\n");
+    expect(files[2].text).toContain("packageVersion: 3\n");
     const fixture = new URL("../../../server/src/tests/fixtures/memoryPackage.json", import.meta.url);
     expect(files).toEqual(JSON.parse(readFileSync(fixture, "utf8")));
     const { createdRevision, ...exportedEvent } = e;
     expect(parseMemoryPackage(files)).toEqual({
         pages: [{ ...p, history: [] }],
         events: [exportedEvent],
+        facts: [],
         threads,
         refusals: [],
     });
@@ -1939,7 +1957,7 @@ it("sends page tools and unzipped package files with the displayed revision and 
         outcome: "ok",
         value: {
             revision: "imported",
-            imported: { pages: 0, events: 1, threads: 1 },
+            imported: { pages: 0, events: 1, facts: 0, threads: 1 },
             refusals: [{ file: "bad.md", reason: "unreadable" }],
         },
     });
