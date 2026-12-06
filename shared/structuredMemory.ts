@@ -1632,6 +1632,25 @@ export type StructuredMemoryRelationshipsRound = {
     next: number | null;
 };
 
+export type StructuredMemoryRelationshipStanding = {
+    from: string;
+    id: string;
+    target: MemoryRelationshipTarget;
+    standing: string;
+    updatedAt: number;
+    locked?: true;
+    userCorrected?: true;
+    disputed?: true;
+    unsupported?: true;
+    legacy?: true;
+};
+
+export type StructuredMemoryRelationshipStandingsRound = {
+    revision: string;
+    standings: StructuredMemoryRelationshipStanding[];
+    next: number | null;
+};
+
 /** Bounds for text queries, each hit's display fields, and a collected find result. */
 export const MEMORY_FIND_QUERY_CHARS = 100;
 export const MEMORY_FIND_EXCERPT_CHARS = 160;
@@ -1712,6 +1731,18 @@ export type StructuredMemoryEdit =
     | { kind: "sectionLock"; pageId: string; heading: string; locked: boolean }
     | { kind: "sectionKeep"; pageId: string; heading: string; preserve: boolean }
     | { kind: "sectionRelease"; pageId: string; heading: string }
+    | { kind: "relationshipAdd"; pageId: string; target: MemoryRelationshipTarget; standing: string }
+    | {
+          kind: "relationshipEdit";
+          pageId: string;
+          relationshipId: string;
+          standing?: string;
+          target?: MemoryRelationshipTarget;
+      }
+    | { kind: "relationshipDelete"; pageId: string; relationshipId: string }
+    | { kind: "relationshipLock"; pageId: string; relationshipId: string; locked: boolean }
+    | { kind: "relationshipKeep"; pageId: string; relationshipId: string; preserve: boolean }
+    | { kind: "relationshipRelease"; pageId: string; relationshipId: string }
     | { kind: "page"; pageId: string; contextMode?: MemoryContextMode; grade?: number | null }
     | {
           kind: "thread";

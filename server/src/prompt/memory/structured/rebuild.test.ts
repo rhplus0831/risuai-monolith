@@ -1236,3 +1236,148 @@ it("joins all overlapping corrections in storage order without marking an uncorr
     expect(changes.events![1]).toMatchObject({ title: untouched.title, summary: untouched.summary });
     expect(changes.events![1]).not.toHaveProperty("userCorrected");
 });
+
+it("seeds only marked structured relationships (or all when reshaped) and restores marked relationships over staged pages", () => {
+    const unmarkedRel = {
+        id: "r-unmarked",
+        target: { kind: "name" as const, name: "Passerby" },
+        standing: "Fleeting",
+        locked: false,
+        updatedAt: 1,
+        provenance: [],
+        sources: [],
+    };
+    const lockedRel = {
+        id: "r-locked",
+        target: { kind: "page" as const, pageId: "ben", fallbackName: "Ben" },
+        standing: "Locked ally",
+        locked: true,
+        updatedAt: 2,
+        provenance: ["e1"],
+        sources: [],
+    };
+    const correctedRel = {
+        id: "r-corr",
+        target: { kind: "name" as const, name: "Gatekeeper" },
+        standing: "User corrected",
+        locked: false,
+        userCorrected: true as const,
+        updatedAt: 3,
+        provenance: [],
+        sources: [],
+    };
+    const liveAda: MemoryPage = {
+        ...memoryRecords(["ada"]).pages[0],
+        type: "character",
+        sections: [{ heading: "identity", body: "Watchman", provenance: [], sources: [], locked: false, updatedAt: 1 }],
+        relationships: [unmarkedRel, lockedRel, correctedRel],
+        history: [
+            {
+                id: "h-unmarked",
+                heading: "relationships",
+                before: null,
+                relationshipId: "r-unmarked",
+                relationshipBefore: null,
+                kind: "create",
+                highlighted: false,
+                at: 1,
+            },
+            {
+                id: "h-locked",
+                heading: "relationships",
+                before: null,
+                relationshipId: "r-locked",
+                relationshipBefore: null,
+                kind: "create",
+                highlighted: false,
+                at: 2,
+            },
+        ],
+    };
+
+    const seeded = rebuildSeed("rebuild", { pages: [liveAda], threads: [] }).pages![0];
+    expect(seeded.relationships?.map(({ id }) => id)).toEqual(["r-locked", "r-corr"]);
+    expect(seeded.history.map(({ id }) => id)).toEqual(["h-locked"]);
+
+    const reshapedSeed = rebuildSeed("rebuild", { pages: [{ ...liveAda, reshaped: true }], threads: [] }).pages![0];
+    expect(reshapedSeed.relationships?.map(({ id }) => id)).toEqual(["r-unmarked", "r-locked", "r-corr"]);
+
+    // Swap merges marked live relationships back over a staged page and drops any legacy relationships section.
+    const stagedAda: MemoryPage = {
+        ...liveAda,
+        sections: [
+            {
+                heading: "identity",
+                body: "Rebuilt identity",
+                provenance: ["s1"],
+                sources: [],
+                locked: false,
+                updatedAt: 10,
+            },
+            {
+                heading: "relationships",
+                body: "- Ben: Stale legacy",
+                provenance: ["s1"],
+                sources: [],
+                locked: false,
+                updatedAt: 10,
+            },
+        ],
+        relationships: [
+            {
+                id: "staged-ben",
+                target: { kind: "page", pageId: "ben", fallbackName: "Ben" },
+                standing: "Rebuilt Ben",
+                locked: false,
+                updatedAt: 10,
+                provenance: ["s1"],
+                sources: [],
+            },
+            {
+                id: "staged-new",
+                target: { kind: "name", name: "NewNPC" },
+                standing: "Rebuilt NPC",
+                locked: false,
+                updatedAt: 10,
+                provenance: ["s1"],
+                sources: [],
+            },
+        ],
+        history: [
+            {
+                id: "h-staged-ben",
+                heading: "relationships",
+                before: null,
+                relationshipId: "staged-ben",
+                relationshipBefore: null,
+                kind: "create",
+                highlighted: false,
+                at: 10,
+            },
+            {
+                id: "h-staged-new",
+                heading: "relationships",
+                before: null,
+                relationshipId: "staged-new",
+                relationshipBefore: null,
+                kind: "create",
+                highlighted: false,
+                at: 10,
+            },
+        ],
+    };
+    const stagedEvent = event("s1", ["u1", "a1"]);
+    const swapped = rebuildChanges(
+        "rebuild",
+        { pages: [liveAda], threads: [], events: [event("e1", ["u1", "a1"])] },
+        { pages: [stagedAda], threads: [], events: [stagedEvent] },
+    )!;
+    const swappedAda = swapped.pages!.find(({ id }) => id === "ada")!;
+    expect(swappedAda.sections.map(({ heading }) => heading)).toEqual(["identity"]);
+    expect(swappedAda.relationships?.map(({ id, standing }) => ({ id, standing }))).toEqual([
+        { id: "r-locked", standing: "Locked ally" },
+        { id: "staged-new", standing: "Rebuilt NPC" },
+        { id: "r-corr", standing: "User corrected" },
+    ]);
+    expect(swappedAda.history.map(({ id }) => id)).toEqual(["h-locked", "h-staged-new"]);
+});

@@ -5,6 +5,7 @@ import {
     reconcileMemoryEvents,
     type MemoryEvent,
     type MemoryPage,
+    type MemoryRelationship,
     type MemorySource,
     type MemoryThread,
 } from "../../../../../shared/structuredMemory.ts";
@@ -451,4 +452,122 @@ it("preserves a shared batch across a branch and rewinds a later pure-behind cha
         { id: "existing", body: "Before batch" },
     ]);
     expect(pages).toEqual(before);
+});
+
+it("rewinds structured relationships per relationshipId, maps dropped target pages to names, and flags behind provenance", () => {
+    const sourceMessages = ["m0", "m1", "m2"].map((id) => message(id, id));
+    const events = sourceMessages.map((m, i) => event(m.chatId!, [anchor(m, i)]));
+    const [e0, e1, e2] = events;
+    const droppedPage: MemoryPage = {
+        ...page("dropped"),
+        type: "character",
+        title: "Ghost",
+        sections: [
+            {
+                heading: "identity",
+                body: "Created behind",
+                provenance: ["m1"],
+                sources: e1.sources,
+                locked: false,
+                updatedAt: 2,
+            },
+        ],
+        history: [
+            { id: "h-drop", heading: null, before: null, kind: "create", highlighted: false, eventId: "m1", at: 2 },
+        ],
+    };
+    const relA: MemoryRelationship = {
+        id: "rel-a",
+        target: { kind: "page", pageId: "dropped", fallbackName: "Ghost" },
+        standing: "Knows secret",
+        locked: false,
+        updatedAt: 1,
+        provenance: ["m0"],
+        sources: e0.sources,
+    };
+    const relB: MemoryRelationship = {
+        id: "rel-b",
+        target: { kind: "name", name: "Guard" },
+        standing: "After m2",
+        locked: false,
+        updatedAt: 3,
+        provenance: ["m2"],
+        sources: e2.sources,
+    };
+    const ada: MemoryPage = {
+        ...page("ada"),
+        type: "character",
+        title: "Ada",
+        sections: [
+            {
+                heading: "identity",
+                body: "Keeper",
+                provenance: ["m0"],
+                sources: e0.sources,
+                locked: false,
+                updatedAt: 1,
+            },
+        ],
+        relationships: [relA, relB],
+        history: [
+            {
+                id: "h-b-create",
+                heading: "relationships",
+                before: null,
+                relationshipId: "rel-b",
+                relationshipBefore: null,
+                kind: "create",
+                highlighted: false,
+                eventId: "m2",
+                at: 3,
+            },
+            {
+                id: "h-a-edit",
+                heading: "relationships",
+                before: null,
+                relationshipId: "rel-a",
+                relationshipBefore: {
+                    target: { kind: "page", pageId: "dropped", fallbackName: "Ghost" },
+                    standing: "Old standing",
+                    provenance: ["m0"],
+                    sources: e0.sources,
+                },
+                kind: "edit",
+                highlighted: false,
+                at: 4,
+            },
+        ],
+    };
+
+    const result = inheritedRecords({
+        pages: [ada, droppedPage],
+        events,
+        threads: [],
+        sourceMessages,
+        messages: sourceMessages.slice(0, 1),
+        hashOf,
+    });
+    const inheritedAda = result.pages!.find(({ id }) => id === "ada")!;
+    // rel-b created by behind event m2 was rewound away; rel-a stayed and converted dropped pageId -> name.
+    expect(inheritedAda.relationships).toEqual([
+        {
+            ...relA,
+            target: { kind: "name", name: "Ghost" },
+        },
+    ]);
+    // History entry's relationshipBefore evidence was filtered too.
+    expect(inheritedAda.history.map(({ id }) => id)).toEqual(["h-a-edit"]);
+    expect(inheritedAda.history[0].relationshipBefore?.sources).toEqual(e0.sources);
+
+    // On a reshaped page, relationships are not rewound and behind provenance flags unsupported.
+    const reshapedResult = inheritedRecords({
+        pages: [{ ...ada, reshaped: true }, droppedPage],
+        events,
+        threads: [],
+        sourceMessages,
+        messages: sourceMessages.slice(0, 1),
+        hashOf,
+    });
+    const reshapedAda = reshapedResult.pages!.find(({ id }) => id === "ada")!;
+    expect(reshapedAda.relationships?.find(({ id }) => id === "rel-b")?.unsupported).toBe(true);
 });

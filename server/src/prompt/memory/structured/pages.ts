@@ -5,6 +5,8 @@ import {
     CHARACTER_SECTION_SLOTS,
     MEMORY_CREATABLE_PAGE_TYPES,
     compareHeldCandidatePriority,
+    convertLegacyRelationshipsSection,
+    relationshipTargetKey,
     type MemoryEvent,
     type MemoryHeldCandidate,
     type MemoryHistoryChangeKind,
@@ -15,6 +17,7 @@ import {
     type MemoryPageType,
     type MemoryReceipt,
     type MemoryRelationship,
+    type MemoryRelationshipHistorySnapshot,
     type MemorySceneDraft,
     type MemorySection,
     type MemorySource,
@@ -632,6 +635,21 @@ function sectionSnapshot(section: MemorySection): MemoryHistorySnapshot {
     return { body, provenance, sources, ...Object.fromEntries(marks) };
 }
 
+/** Distinguishes relationship history from a legacy section with the same heading. */
+export function historyTargetKey(entry: Pick<MemoryPageHistoryEntry, "heading" | "relationshipId">): string | null {
+    return entry.relationshipId !== undefined
+        ? `rel:${entry.relationshipId}`
+        : entry.heading !== null
+          ? `sec:${entry.heading}`
+          : null;
+}
+
+export function relationshipSnapshot(rel: MemoryRelationship): MemoryRelationshipHistorySnapshot {
+    const { target, standing, provenance, sources } = rel;
+    const marks = SNAPSHOT_MARKS.filter((mark) => rel[mark]).map((mark) => [mark, true]);
+    return { target, standing, provenance, sources, ...Object.fromEntries(marks) };
+}
+
 /**
  * Whether `stamp`'s rule highlights a change of `kind` on `page`. Under `important` a listed kind is, and
  * a `change` only from the rule's grade, the higher of the event's and the page's, an absent one counting
@@ -919,6 +937,31 @@ function revertedSection(
     };
 }
 
+/** Restores relationship content and its marks while retaining the person's live controls. */
+export function revertedRelationship(
+    id: string,
+    before: MemoryRelationshipHistorySnapshot,
+    live: MemoryRelationship | undefined,
+    at: number,
+): MemoryRelationship {
+    const { target, standing, provenance, sources, userCorrected, disputed, unsupported } = before;
+    const { pinned, suppressed } = live ?? before;
+    return {
+        id,
+        target,
+        standing,
+        provenance,
+        sources,
+        locked: live?.locked ?? false,
+        updatedAt: at,
+        ...(pinned ? { pinned } : {}),
+        ...(suppressed ? { suppressed } : {}),
+        ...(userCorrected ? { userCorrected } : {}),
+        ...(disputed ? { disputed } : {}),
+        ...(unsupported ? { unsupported } : {}),
+    };
+}
+
 /**
  * Undoes the writer's change `historyId` names in `page`, the page as stored: the page to store and the
  * event that made the change, or null for one a person already undid. A `MemoryRevertRefusal` says why it
@@ -943,13 +986,22 @@ export function revertChange(
         throw new MemoryRevertRefusal("gone", "The page's history no longer holds this change");
     }
     const { heading, eventId, kind } = target;
-    if (heading === null || eventId === undefined || kind === "edit" || kind === "revert") {
+    if (
+        (target.relationshipId === undefined && heading === null) ||
+        eventId === undefined ||
+        kind === "edit" ||
+        kind === "revert"
+    ) {
         throw new MemoryRevertRefusal("invalid", "Only a writer's change of a section can be reverted");
     }
     if (target.revertedBy) {
         return null;
     }
-    const entries = page.history.filter((entry) => entry.heading === heading);
+    const entries = page.history.filter((entry) =>
+        target.relationshipId !== undefined
+            ? entry.relationshipId === target.relationshipId
+            : entry.relationshipId === undefined && entry.heading === heading,
+    );
     const group = revertGroup(entries, target);
     if (!group) {
         throw new MemoryRevertRefusal("superseded", "The change this one shortened is no longer in the history");
@@ -958,6 +1010,39 @@ export function revertChange(
     if (later.some((entry) => !entry.revertedBy && entry.kind !== "revert")) {
         throw new MemoryRevertRefusal("superseded", "A later change of this section stands on this one");
     }
+    if (target.relationshipId !== undefined) {
+        const relationships = page.relationships ?? [];
+        const live = relationships.find(({ id }) => id === target.relationshipId);
+        const before = group[0].relationshipBefore ?? null;
+        if (before && !live && relationships.length >= LIMITS.relationshipsPerPage) {
+            throw new MemoryRevertRefusal("invalid", "The page has no room for this relationship");
+        }
+        const restored = before && revertedRelationship(target.relationshipId, before, live, now);
+        const written = restored
+            ? live
+                ? relationships.map((rel) => (rel === live ? restored : rel))
+                : [...relationships, restored]
+            : relationships.filter((rel) => rel !== live);
+        const entry: MemoryPageHistoryEntry = {
+            id: newId(),
+            heading: "relationships",
+            before: null,
+            relationshipId: target.relationshipId,
+            relationshipBefore: live ? relationshipSnapshot(live) : null,
+            kind: "revert",
+            highlighted: false,
+            at: now,
+        };
+        const history = page.history.map((stored) =>
+            group.includes(stored) ? { ...stored, revertedBy: "user" as const } : stored,
+        );
+        return {
+            page: { ...page, relationships: written, history: [...history, entry].slice(-LIMITS.pageHistoryEntries) },
+            eventId,
+        };
+    }
+    if (heading === null)
+        throw new MemoryRevertRefusal("invalid", "Only a writer's change of a section can be reverted");
     const live = page.sections.find((section) => section.heading === heading);
     const { before } = group[0];
     if (before && !live && page.sections.length >= LIMITS.sectionsPerPage) {
@@ -1307,6 +1392,64 @@ function joinedSection(target: MemorySection, source: MemorySection, at: number)
     };
 }
 
+/** Joins evidence and marks while giving a sole protected standing precedence over a conflict. */
+function joinedRelationship(target: MemoryRelationship, source: MemoryRelationship, at: number): MemoryRelationship {
+    const targetProtected = target.locked || !!target.userCorrected;
+    const sourceProtected = source.locked || !!source.userCorrected;
+    const equal = target.standing === source.standing;
+    const protectedSide =
+        !equal && targetProtected !== sourceProtected ? (targetProtected ? target : source) : undefined;
+    const standing = equal
+        ? target.standing
+        : (protectedSide?.standing ?? `${target.standing}\n[disputed] ${source.standing}`);
+    if (standing.length > LIMITS.sectionBodyChars) {
+        throw new MemoryPageToolRefusal(
+            "invalid",
+            `The joined relationship would be longer than ${LIMITS.sectionBodyChars} characters`,
+        );
+    }
+    const [older, newer] = target.updatedAt <= source.updatedAt ? [target, source] : [source, target];
+    const marks = SNAPSHOT_MARKS.filter((mark) => mark !== "userCorrected" && mark !== "disputed");
+    const userCorrected = protectedSide ? protectedSide.userCorrected : target.userCorrected || source.userCorrected;
+    const disputed = !protectedSide && (!equal || target.disputed || source.disputed);
+    return {
+        id: target.id,
+        target: target.target,
+        standing,
+        locked: equal && (target.locked || source.locked),
+        updatedAt: at,
+        provenance: newestEvidence(older.provenance, newer.provenance, (id) => id),
+        sources: newestEvidence(older.sources, newer.sources, ({ messageId }) => messageId),
+        ...Object.fromEntries(marks.filter((mark) => target[mark] || source[mark]).map((mark) => [mark, true])),
+        ...(userCorrected ? { userCorrected: true } : {}),
+        ...(disputed ? { disputed: true } : {}),
+    };
+}
+
+function relationshipToolEntry(
+    stamp: EditStamp,
+    id: string,
+    before: MemoryRelationship | null,
+    kind: "merge" | "split",
+): MemoryPageHistoryEntry {
+    return {
+        ...toolEntry(stamp, "relationships", null, kind),
+        relationshipId: id,
+        relationshipBefore: before ? relationshipSnapshot(before) : null,
+    };
+}
+
+function remappedRelationship(
+    rel: MemoryRelationship,
+    sourceId: string,
+    targetId: string,
+    title: string,
+): MemoryRelationship {
+    return rel.target.kind === "page" && rel.target.pageId === sourceId
+        ? { ...rel, target: { kind: "page", pageId: targetId, fallbackName: title } }
+        : rel;
+}
+
 /**
  * `source` merged into `target`, both live pages of one type that is not the scene. The target takes the source's title
  * and aliases as aliases, its links, its keywords, the later `lastUsed`, and its grade only when the target has none;
@@ -1319,15 +1462,24 @@ function joinedSection(target: MemorySection, source: MemorySection, at: number)
  * sections and history.
  */
 function mergedPages(records: PageToolRecords, sourceId: string, targetId: string, stamp: EditStamp): PageToolResult {
-    const source = livePage(records, sourceId, "merged");
-    const target = livePage(records, targetId, "merged into");
+    const originalSource = livePage(records, sourceId, "merged");
+    let source = originalSource;
+    let target = livePage(records, targetId, "merged into");
     if (source.type !== target.type) {
         throw new MemoryPageToolRefusal("invalid", "Only pages of one type can be merged");
+    }
+    const structuredRelationships =
+        source.type === "character" && (source.relationships !== undefined || target.relationships !== undefined);
+    if (structuredRelationships) {
+        const livePages = records.pages();
+        source = convertLegacyRelationshipsSection(source, livePages, stamp.newId);
+        target = convertLegacyRelationshipsSection(target, livePages, stamp.newId);
     }
     const entries: MemoryPageHistoryEntry[] = [];
     const joined = new Map<string, MemorySection>();
     const moved: MemorySection[] = [];
     for (const section of source.sections) {
+        if (structuredRelationships && section.heading === "relationships") continue;
         const own = target.sections.find(({ heading }) => heading === section.heading);
         if (own) {
             joined.set(own.heading, joinedSection(own, section, stamp.now));
@@ -1337,18 +1489,56 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
             entries.push(toolEntry(stamp, section.heading, null, "merge"));
         }
     }
-    const sections = [...target.sections.map((section) => joined.get(section.heading) ?? section), ...moved];
+    const sections = [
+        ...target.sections
+            .filter((section) => !structuredRelationships || section.heading !== "relationships")
+            .map((section) => joined.get(section.heading) ?? section),
+        ...moved,
+    ];
     if (sections.length > LIMITS.sectionsPerPage) {
         throw new MemoryPageToolRefusal(
             "invalid",
             `The merged page would have more than ${LIMITS.sectionsPerPage} sections`,
         );
     }
+    const relationships: MemoryRelationship[] = [];
+    if (structuredRelationships) {
+        for (const rel of target.relationships ?? []) {
+            const mapped = remappedRelationship(rel, sourceId, targetId, target.title);
+            if (mapped.target.kind === "page" && mapped.target.pageId === targetId) {
+                entries.push(relationshipToolEntry(stamp, rel.id, rel, "merge"));
+            } else {
+                relationships.push(mapped);
+            }
+        }
+        for (const rel of source.relationships ?? []) {
+            const mapped = remappedRelationship(rel, sourceId, targetId, target.title);
+            if (mapped.target.kind === "page" && mapped.target.pageId === targetId) continue;
+            const index = relationships.findIndex(
+                (own) => relationshipTargetKey(own.target) === relationshipTargetKey(mapped.target),
+            );
+            const own = relationships[index];
+            if (own) {
+                relationships[index] = joinedRelationship(own, mapped, stamp.now);
+                entries.push(relationshipToolEntry(stamp, own.id, own, "merge"));
+            } else {
+                relationships.push(mapped);
+                entries.push(relationshipToolEntry(stamp, mapped.id, null, "merge"));
+            }
+        }
+        if (relationships.length > LIMITS.relationshipsPerPage) {
+            throw new MemoryPageToolRefusal(
+                "invalid",
+                `The merged page would have more than ${LIMITS.relationshipsPerPage} relationships`,
+            );
+        }
+    }
     const lastUsed = Math.max(target.retrieval.lastUsed ?? -Infinity, source.retrieval.lastUsed ?? -Infinity);
     const merged: MemoryPage = {
         ...target,
         aliases: withAliases(target, [source.title, ...source.aliases]),
         sections,
+        ...(structuredRelationships ? { relationships } : {}),
         links: [...new Set([...target.links, ...source.links].map((id) => (id === sourceId ? targetId : id)))].filter(
             (id) => id !== targetId,
         ),
@@ -1362,15 +1552,39 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
         history: withHistory(target, entries),
         reshaped: true,
     };
-    const pages: MemoryPage[] = [merged, { ...source, trashedAt: stamp.now }];
+    const pages: MemoryPage[] = [merged, { ...originalSource, trashedAt: stamp.now }];
     for (const page of records.pages()) {
-        if (page.id === sourceId || page.id === targetId) {
+        if (page.id === sourceId || page.id === targetId || trashed(page)) {
             continue;
         }
         const links = remappedIds(page.links, sourceId, targetId);
         const participants = page.participants && remappedIds(page.participants, sourceId, targetId);
-        if (links || participants) {
-            pages.push({ ...page, ...(links ? { links } : {}), ...(participants ? { participants } : {}) });
+        const redirected = page.relationships?.filter(
+            (rel) => rel.target.kind === "page" && rel.target.pageId === sourceId,
+        );
+        let relationships: MemoryRelationship[] | undefined;
+        if (redirected?.length) {
+            relationships = page.relationships!.filter((rel) => !redirected.includes(rel));
+            for (const rel of redirected) {
+                const mapped = remappedRelationship(rel, sourceId, targetId, merged.title);
+                const index = relationships.findIndex(
+                    (own) => relationshipTargetKey(own.target) === relationshipTargetKey(mapped.target),
+                );
+                if (index === -1) relationships.push(mapped);
+                else
+                    relationships[index] = {
+                        ...joinedRelationship(relationships[index], mapped, stamp.now),
+                        target: mapped.target,
+                    };
+            }
+        }
+        if (links || participants || relationships) {
+            pages.push({
+                ...page,
+                ...(links ? { links } : {}),
+                ...(participants ? { participants } : {}),
+                ...(relationships ? { relationships } : {}),
+            });
         }
     }
     return {
@@ -1402,10 +1616,17 @@ function splitPages(
 ): PageToolResult {
     const page = livePage(records, pageId, "split");
     const movedHeadings = new Set(headings);
-    if (movedHeadings.size !== headings.length || !headings.every((h) => page.sections.some((s) => s.heading === h))) {
+    const hasRelationships = page.type === "character" && (page.relationships?.length ?? 0) > 0;
+    const moveRelationships = hasRelationships && movedHeadings.has("relationships");
+    if (
+        movedHeadings.size !== headings.length ||
+        !headings.every(
+            (h) => (hasRelationships && h === "relationships") || page.sections.some((s) => s.heading === h),
+        )
+    ) {
         throw new MemoryPageToolRefusal("invalid", "The headings to move must each be a section of the page, once");
     }
-    if (movedHeadings.size >= page.sections.length) {
+    if (movedHeadings.size >= page.sections.length + (hasRelationships ? 1 : 0)) {
         throw new MemoryPageToolRefusal("invalid", "A split leaves at least one section on the page");
     }
     const movedAliases = new Set(aliases);
@@ -1430,6 +1651,7 @@ function splitPages(
         aliases: page.aliases.filter((alias) => movedAliases.has(alias)),
         contextMode: page.contextMode,
         sections,
+        ...(moveRelationships ? { relationships: page.relationships } : {}),
         ...(page.grade !== undefined ? { grade: page.grade, ...(page.gradeByUser ? { gradeByUser: true } : {}) } : {}),
         history: [toolEntry(stamp, null, null, "split")],
         reshaped: true,
@@ -1438,10 +1660,13 @@ function splitPages(
         ...page,
         aliases: keptAliases,
         sections: page.sections.filter(({ heading }) => !movedHeadings.has(heading)),
-        history: withHistory(
-            page,
-            sections.map((section) => toolEntry(stamp, section.heading, sectionSnapshot(section), "split")),
-        ),
+        ...(moveRelationships ? { relationships: [] } : {}),
+        history: withHistory(page, [
+            ...sections.map((section) => toolEntry(stamp, section.heading, sectionSnapshot(section), "split")),
+            ...(moveRelationships
+                ? page.relationships!.map((rel) => relationshipToolEntry(stamp, rel.id, rel, "split"))
+                : []),
+        ]),
         reshaped: true,
     };
     return { changes: { pages: [remaining, created] }, shown: created, flag: [] };

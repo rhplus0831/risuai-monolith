@@ -922,3 +922,222 @@ it("round-trips a kept greeting through edits and coverage and refuses a moved o
         data: kept.data,
     });
 });
+
+it("handles relationship edits, relationship reverts, and paginated relationship-standings with legacy fallback", async () => {
+    const s = await server({ routeLimits: { memoryPackageRoundBytes: 1 } });
+    const ada: MemoryPage = {
+        ...page("ada", "Watchman"),
+        type: "character",
+        title: "Ada",
+        sections: [
+            { heading: "identity", body: "Watchman", provenance: [], sources: [], locked: false, updatedAt: 1 },
+            {
+                heading: "relationships",
+                body: "- Ben: Old friend",
+                provenance: ["e0"],
+                sources: [],
+                locked: false,
+                updatedAt: 2,
+            },
+        ],
+    };
+    const ben: MemoryPage = {
+        ...page("ben", "Captain"),
+        type: "character",
+        title: "Captain Ben",
+        aliases: ["Ben"],
+        sections: [{ heading: "identity", body: "Captain", provenance: [], sources: [], locked: false, updatedAt: 1 }],
+    };
+    const legacyChar: MemoryPage = {
+        ...page("legacy-char", "Guard"),
+        type: "character",
+        title: "Cora",
+        sections: [
+            {
+                heading: "relationships",
+                body: "- Captain Ben: Respects him\n- Gatekeeper: Neutral",
+                provenance: [],
+                sources: [],
+                locked: true,
+                updatedAt: 9,
+            },
+        ],
+    };
+    const retractedEvent = { ...event("e0"), status: "retracted" as const };
+    let revision = s.write({ pages: [ada, ben, legacyChar], events: [retractedEvent] });
+
+    // 1. Add NPC relationship (also lazily converts ada's legacy section using live aliases).
+    const addedRes = await answer(
+        await s.json(`${base}/edits`, {
+            revision,
+            edit: {
+                kind: "relationshipAdd",
+                pageId: "ada",
+                target: { kind: "name", name: "Dockmaster" },
+                standing: "Owes coin",
+            },
+        }),
+    );
+    revision = addedRes.revision;
+    expect(addedRes.data.sections.map(({ heading }: { heading: string }) => heading)).toEqual(["identity"]);
+    expect(addedRes.data.relationships).toHaveLength(2);
+    const [benRel, npcRel] = addedRes.data.relationships;
+    expect(benRel.target).toEqual({ kind: "page", pageId: "ben", fallbackName: "Captain Ben" });
+
+    // 2. Edit NPC relationship standing and link it to ben? No, link a new name target or update standing; also test linking to a third char.
+    const editedRes = await answer(
+        await s.json(`${base}/edits`, {
+            revision,
+            edit: {
+                kind: "relationshipEdit",
+                pageId: "ada",
+                relationshipId: npcRel.id,
+                standing: "Paid off the coin",
+                target: { kind: "page", pageId: "legacy-char" },
+            },
+        }),
+    );
+    revision = editedRes.revision;
+    expect(editedRes.data.relationships[1]).toMatchObject({
+        target: { kind: "page", pageId: "legacy-char", fallbackName: "Cora" },
+        standing: "Paid off the coin",
+        userCorrected: true,
+    });
+
+    // 3. Lock, Release, Keep (after setting unsupported), and Delete
+    const lockedRes = await answer(
+        await s.json(`${base}/edits`, {
+            revision,
+            edit: { kind: "relationshipLock", pageId: "ada", relationshipId: npcRel.id, locked: true },
+        }),
+    );
+    revision = lockedRes.revision;
+    expect(lockedRes.data.relationships[1].locked).toBe(true);
+
+    const releasedRes = await answer(
+        await s.json(`${base}/edits`, {
+            revision,
+            edit: { kind: "relationshipRelease", pageId: "ada", relationshipId: npcRel.id },
+        }),
+    );
+    revision = releasedRes.revision;
+    expect(releasedRes.data.relationships[1].userCorrected).toBeUndefined();
+
+    // Mark benRel unsupported via store write (simulating retracted provenance) and test relationshipKeep.
+    const storedAda = s.store.memory.readRecord(characterId, chatId, "pages", "ada")!.data;
+    revision = s.write({
+        pages: [
+            {
+                ...storedAda,
+                relationships: storedAda.relationships!.map((r, i) => (i === 0 ? { ...r, unsupported: true } : r)),
+            },
+        ],
+    });
+    const keptRes = await answer(
+        await s.json(`${base}/edits`, {
+            revision,
+            edit: { kind: "relationshipKeep", pageId: "ada", relationshipId: benRel.id, preserve: true },
+        }),
+    );
+    revision = keptRes.revision;
+    expect(keptRes.data.relationships[0].unsupported).toBeUndefined();
+    expect(keptRes.data.relationships[0].provenance).toEqual([]);
+    expect(keptRes.data.relationships[0].userCorrected).toBe(true);
+
+    // 4. Paginated /relationship-standings returns structured rows for ada and legacy parsed rows for legacy-char.
+    const round1 = await answer(await s.request(`${base}/relationship-standings`));
+    expect(round1).toEqual({
+        revision,
+        standings: [
+            {
+                from: "ada",
+                id: benRel.id,
+                target: { kind: "page", pageId: "ben", fallbackName: "Captain Ben" },
+                standing: "Old friend",
+                updatedAt: 2,
+                userCorrected: true,
+            },
+            {
+                from: "ada",
+                id: npcRel.id,
+                target: { kind: "page", pageId: "legacy-char", fallbackName: "Cora" },
+                standing: "Paid off the coin",
+                updatedAt: expect.any(Number),
+                locked: true,
+            },
+        ],
+        next: 1,
+    });
+    const round2 = await answer(
+        await s.request(
+            `${base}/relationship-standings?${new URLSearchParams({ cursor: String(round1.next), revision })}`,
+        ),
+    );
+    expect(round2).toEqual({ revision, standings: [], next: 2 });
+    const round3 = await answer(
+        await s.request(
+            `${base}/relationship-standings?${new URLSearchParams({ cursor: String(round2.next), revision })}`,
+        ),
+    );
+    expect(round3).toEqual({
+        revision,
+        standings: [
+            {
+                from: "legacy-char",
+                id: "legacy:legacy-char:0",
+                target: { kind: "page", pageId: "ben", fallbackName: "Captain Ben" },
+                standing: "Respects him",
+                legacy: true,
+                updatedAt: 9,
+                locked: true,
+            },
+            {
+                from: "legacy-char",
+                id: "legacy:legacy-char:1",
+                target: { kind: "name", name: "Gatekeeper" },
+                standing: "Neutral",
+                legacy: true,
+                updatedAt: 9,
+                locked: true,
+            },
+        ],
+        next: null,
+    });
+
+    // 5. Delete relationship and revert a writer relationship change via /revert.
+    const deletedRes = await answer(
+        await s.json(`${base}/edits`, {
+            revision,
+            edit: { kind: "relationshipDelete", pageId: "ada", relationshipId: npcRel.id },
+        }),
+    );
+    revision = deletedRes.revision;
+    expect(deletedRes.data.relationships).toHaveLength(1);
+
+    const writerRelPage: MemoryPage = {
+        ...s.store.memory.readRecord(characterId, chatId, "pages", "ada")!.data,
+        history: [
+            {
+                id: "writer-rel-hist",
+                heading: "relationships",
+                before: null,
+                relationshipId: benRel.id,
+                relationshipBefore: {
+                    target: { kind: "page", pageId: "ben", fallbackName: "Captain Ben" },
+                    standing: "Acquaintance",
+                    provenance: [],
+                    sources: [],
+                },
+                kind: "change",
+                highlighted: false,
+                eventId: "e0",
+                at: 10,
+            },
+        ],
+    };
+    revision = s.write({ pages: [writerRelPage] });
+    const reverted = await answer(
+        await s.json(`${base}/revert`, { revision, pageId: "ada", historyId: "writer-rel-hist" }),
+    );
+    expect(reverted.data.relationships[0].standing).toBe("Acquaintance");
+});

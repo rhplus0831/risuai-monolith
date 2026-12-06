@@ -19,6 +19,7 @@ import {
     applyPageEdit,
     addedThread,
     applyThreadEdit,
+    flagUnsupportedSections,
     MemoryEditRefusal,
     parseMemoryEdit,
 } from "./edits.ts";
@@ -603,4 +604,237 @@ it("adds an open thread with no opening event and refuses unknown pages, the sce
     for (const state of ["done", "cancelled"] as const) {
         expect(addedThread(add, pages, [{ title: "The sealed letter", state }], stamp).id, state).toBe("made");
     }
+});
+
+it("parses and applies relationshipAdd, Edit, Lock, Keep, Release, and Delete with lazy conversion and flagUnsupportedSections", () => {
+    const legacyChar: MemoryPage = {
+        id: "ada",
+        type: "character",
+        title: "Ada",
+        aliases: [],
+        contextMode: "auto",
+        sections: [
+            { heading: "identity", body: "Watchman", provenance: [], sources: [], locked: false, updatedAt: 1 },
+            {
+                heading: "relationships",
+                body: "- Ben: Rival",
+                provenance: ["e0"],
+                sources: [],
+                locked: false,
+                updatedAt: 2,
+            },
+        ],
+        links: [],
+        retrieval: { keywords: [] },
+        history: [],
+    };
+    const ben: MemoryPage = {
+        id: "ben",
+        type: "character",
+        title: "Captain Ben",
+        aliases: ["Ben"],
+        contextMode: "auto",
+        sections: [],
+        links: [],
+        retrieval: { keywords: [] },
+        history: [],
+    };
+    const scene: MemoryPage = { ...ben, id: "scene", type: "scene", title: "Scene", aliases: [] };
+    const livePages = [legacyChar, ben, scene];
+
+    // Validations on parseMemoryEdit
+    expect(
+        parseMemoryEdit({
+            kind: "relationshipAdd",
+            pageId: "ada",
+            target: { kind: "name", name: "  Gatekeeper  " },
+            standing: "x".repeat(STRUCTURED_MEMORY_LIMITS.sectionBodyChars),
+        }),
+    ).toEqual({
+        kind: "relationshipAdd",
+        pageId: "ada",
+        target: { kind: "name", name: "Gatekeeper" },
+        standing: "x".repeat(STRUCTURED_MEMORY_LIMITS.sectionBodyChars),
+    });
+    for (const bad of [
+        { kind: "relationshipAdd", pageId: "ada", target: { kind: "page", pageId: "" }, standing: "Ally" },
+        { kind: "relationshipAdd", pageId: "ada", target: { kind: "name", name: "  " }, standing: "Ally" },
+        { kind: "relationshipAdd", pageId: "ada", target: { kind: "name", name: "NPC" }, standing: "   " },
+        {
+            kind: "relationshipAdd",
+            pageId: "ada",
+            target: { kind: "name", name: "NPC" },
+            standing: "x".repeat(STRUCTURED_MEMORY_LIMITS.sectionBodyChars + 1),
+        },
+        { kind: "relationshipEdit", pageId: "ada", relationshipId: "r1" },
+        { kind: "relationshipLock", pageId: "ada", relationshipId: "r1", locked: "yes" },
+        { kind: "relationshipKeep", pageId: "ada", relationshipId: "r1", preserve: "yes" },
+    ]) {
+        expect(parseMemoryEdit(bad), JSON.stringify(bad)).toBeNull();
+    }
+
+    let seq = 0;
+    const relStamp = { now: 100, newId: () => `id-${++seq}` };
+
+    // relationshipAdd lazily converts the legacy relationships section and allows up to 4,000 chars.
+    const longStanding = "y".repeat(2500);
+    const added = applyPageEdit(
+        legacyChar,
+        {
+            kind: "relationshipAdd",
+            pageId: "ada",
+            target: { kind: "name", name: "Gatekeeper" },
+            standing: longStanding,
+        },
+        relStamp,
+        [],
+        livePages,
+    )!;
+    expect(added.sections.map((s) => s.heading)).toEqual(["identity"]);
+    expect(added.relationships).toHaveLength(2);
+    expect(added.relationships![0]).toMatchObject({
+        target: { kind: "page", pageId: "ben", fallbackName: "Captain Ben" },
+        standing: "Rival",
+    });
+    expect(added.relationships![1]).toMatchObject({
+        target: { kind: "name", name: "Gatekeeper" },
+        standing: longStanding,
+        userCorrected: true,
+        locked: false,
+    });
+    expect(added.history.at(-1)).toMatchObject({
+        heading: "relationships",
+        before: null,
+        relationshipId: added.relationships![1].id,
+        relationshipBefore: null,
+        kind: "edit",
+    });
+
+    // Duplicate target, self target, scene target, non-character page, and capacity cap are refused.
+    expect(() =>
+        applyPageEdit(
+            added,
+            { kind: "relationshipAdd", pageId: "ada", target: { kind: "page", pageId: "ben" }, standing: "Dup" },
+            relStamp,
+            [],
+            livePages,
+        ),
+    ).toThrow(expect.objectContaining({ reason: "invalid" }));
+    for (const badTarget of [
+        { kind: "page" as const, pageId: "ada" },
+        { kind: "page" as const, pageId: "scene" },
+        { kind: "page" as const, pageId: "missing" },
+    ]) {
+        expect(() =>
+            applyPageEdit(
+                added,
+                { kind: "relationshipAdd", pageId: "ada", target: badTarget, standing: "Bad" },
+                relStamp,
+                [],
+                livePages,
+            ),
+        ).toThrow(expect.objectContaining({ reason: "invalid" }));
+    }
+    expect(() =>
+        applyPageEdit(
+            page,
+            { kind: "relationshipAdd", pageId: "p", target: { kind: "name", name: "NPC" }, standing: "Nope" },
+            relStamp,
+            [],
+            livePages,
+        ),
+    ).toThrow(expect.objectContaining({ reason: "invalid" }));
+    const fullPage: MemoryPage = {
+        ...added,
+        relationships: Array.from({ length: STRUCTURED_MEMORY_LIMITS.relationshipsPerPage }, (_, i) => ({
+            id: `r-${i}`,
+            target: { kind: "name", name: `NPC ${i}` },
+            standing: "S",
+            locked: false,
+            updatedAt: 1,
+            provenance: [],
+            sources: [],
+        })),
+    };
+    expect(() =>
+        applyPageEdit(
+            fullPage,
+            { kind: "relationshipAdd", pageId: "ada", target: { kind: "name", name: "Overflow" }, standing: "Nope" },
+            relStamp,
+            [],
+            livePages,
+        ),
+    ).toThrow(expect.objectContaining({ reason: "invalid" }));
+
+    // relationshipEdit updates standing, links name -> page, clears disputed, and records history.
+    const npcId = added.relationships![1].id;
+    const disputedPage: MemoryPage = {
+        ...added,
+        relationships: added.relationships!.map((r) => (r.id === npcId ? { ...r, disputed: true } : r)),
+    };
+    const edited = applyPageEdit(
+        disputedPage,
+        { kind: "relationshipEdit", pageId: "ada", relationshipId: npcId, standing: "Trusted guard" },
+        relStamp,
+        [],
+        livePages,
+    )!;
+    expect(edited.relationships![1].standing).toBe("Trusted guard");
+    expect(edited.relationships![1].disputed).toBeUndefined();
+    expect(edited.history.at(-1)?.relationshipBefore?.disputed).toBe(true);
+    expect(
+        applyPageEdit(
+            edited,
+            { kind: "relationshipEdit", pageId: "ada", relationshipId: npcId, standing: "Trusted guard" },
+            relStamp,
+            [],
+            livePages,
+        ),
+    ).toBeNull();
+
+    // Lock, flagUnsupportedSections, Keep, Release, Delete
+    const locked = applyPageEdit(
+        edited,
+        { kind: "relationshipLock", pageId: "ada", relationshipId: npcId, locked: true },
+        relStamp,
+    )!;
+    expect(locked.relationships![1].locked).toBe(true);
+    expect(
+        applyPageEdit(
+            locked,
+            { kind: "relationshipLock", pageId: "ada", relationshipId: npcId, locked: true },
+            relStamp,
+        ),
+    ).toBeNull();
+
+    const withProv: MemoryPage = {
+        ...locked,
+        relationships: locked.relationships!.map((r) => (r.id === npcId ? { ...r, provenance: ["e-dead"] } : r)),
+    };
+    const [flagged] = flagUnsupportedSections([withProv], [{ id: "e-dead", status: "retracted" }]);
+    expect(flagged.relationships![1].unsupported).toBe(true);
+
+    const released = applyPageEdit(
+        flagged,
+        { kind: "relationshipRelease", pageId: "ada", relationshipId: npcId },
+        relStamp,
+    )!;
+    expect(released.relationships![1].userCorrected).toBeUndefined();
+    const kept = applyPageEdit(
+        released,
+        { kind: "relationshipKeep", pageId: "ada", relationshipId: npcId, preserve: true },
+        relStamp,
+        [{ id: "e-dead", status: "retracted" }],
+    )!;
+    expect(kept.relationships![1].unsupported).toBeUndefined();
+    expect(kept.relationships![1].provenance).toEqual([]);
+    expect(kept.relationships![1].userCorrected).toBe(true);
+
+    const deleted = applyPageEdit(
+        kept,
+        { kind: "relationshipDelete", pageId: "ada", relationshipId: npcId },
+        relStamp,
+    )!;
+    expect(deleted.relationships).toHaveLength(1);
+    expect(deleted.history.at(-1)?.relationshipBefore?.standing).toBe("Trusted guard");
 });

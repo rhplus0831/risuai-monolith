@@ -8,6 +8,8 @@ import {
     type MemoryEvent,
     memoryEventAdoptedLineage,
     type MemoryPage,
+    type MemoryRelationship,
+    relationshipTargetKey,
     memoryScreenReason,
     memoryWriterReads,
     type MemorySection,
@@ -330,6 +332,9 @@ export function backfillFolds({
 const sectionMarked = ({ locked, pinned, suppressed, userCorrected }: MemorySection) =>
     locked || !!pinned || !!suppressed || !!userCorrected;
 
+const relationshipMarked = ({ locked, pinned, suppressed, userCorrected }: MemoryRelationship) =>
+    locked || !!pinned || !!suppressed || !!userCorrected;
+
 /**
  * What a rebuild keeps of `page` at its start, or null when nothing of it is a person's and no retained
  * thread names it: its identity, its marked sections whole, those headings' history, and no links, and of
@@ -343,21 +348,33 @@ const sectionMarked = ({ locked, pinned, suppressed, userCorrected }: MemorySect
  */
 function seededPage(page: MemoryPage, namedByThread: boolean): MemoryPage | null {
     const sections = page.reshaped ? page.sections : page.sections.filter(sectionMarked);
+    const relationships =
+        page.relationships === undefined
+            ? undefined
+            : page.reshaped
+              ? page.relationships
+              : page.relationships.filter(relationshipMarked);
     const chosen =
         page.type !== "scene" &&
         (page.gradeByUser === true || page.contextMode !== "auto" || page.namedByUser === true);
-    if (sections.length === 0 && !chosen && !page.reshaped && !namedByThread) {
+    if (sections.length === 0 && (relationships?.length ?? 0) === 0 && !chosen && !page.reshaped && !namedByThread) {
         return null;
     }
     const headings = new Set(sections.map(({ heading }) => heading));
-    const { participants, ...identity } = page;
+    const keptRelIds = new Set(relationships?.map(({ id }) => id));
+    const { participants, relationships: originalRelationships, ...identity } = page;
     return {
         ...identity,
         sections,
+        ...(relationships !== undefined ? { relationships } : {}),
         links: [],
         history: page.reshaped
             ? page.history
-            : page.history.filter(({ heading }) => heading !== null && headings.has(heading)),
+            : page.history.filter(({ heading, relationshipId }) =>
+                  relationshipId === undefined
+                      ? heading !== null && headings.has(heading)
+                      : keptRelIds.has(relationshipId),
+              ),
         ...(page.type === "scene" ? { participants: [] } : {}),
     };
 }
@@ -443,19 +460,43 @@ const sourceIds = ({ sources }: Pick<MemoryEvent, "sources">) =>
 /** `staged` with its sections a person marked on `live` put back whole, each with that heading's history. */
 function withMarkedSections(staged: MemoryPage, live: MemoryPage): MemoryPage {
     const marked = new Map(live.sections.filter(sectionMarked).map((section) => [section.heading, section]));
-    if (marked.size === 0) {
+    const markedRelationships = live.relationships?.filter(relationshipMarked) ?? [];
+    if (marked.size === 0 && markedRelationships.length === 0) {
         return staged;
     }
+    const keptRelIds = new Set(markedRelationships.map(({ id }) => id));
+    const replacedRelIds = new Set(keptRelIds);
+    const restoredRelIds = new Set<string>();
+    const relationships = (staged.relationships ?? []).flatMap((rel) => {
+        const markedRel = markedRelationships.find(
+            (own) => own.id === rel.id || relationshipTargetKey(own.target) === relationshipTargetKey(rel.target),
+        );
+        if (!markedRel) return [rel];
+        replacedRelIds.add(rel.id);
+        if (restoredRelIds.has(markedRel.id)) return [];
+        restoredRelIds.add(markedRel.id);
+        return [markedRel];
+    });
+    relationships.push(...markedRelationships.filter(({ id }) => !restoredRelIds.has(id)));
+    if (markedRelationships.length > 0) marked.delete("relationships");
     const written = new Set(staged.sections.map(({ heading }) => heading));
     return {
         ...staged,
         sections: [
             ...staged.sections.map((section) => marked.get(section.heading) ?? section),
             ...[...marked.values()].filter(({ heading }) => !written.has(heading)),
-        ],
+        ].filter(({ heading }) => markedRelationships.length === 0 || heading !== "relationships"),
+        ...(staged.relationships !== undefined || markedRelationships.length > 0 ? { relationships } : {}),
         history: [
-            ...live.history.filter(({ heading }) => heading !== null && marked.has(heading)),
-            ...staged.history.filter(({ heading }) => heading === null || !marked.has(heading)),
+            ...live.history.filter(({ heading, relationshipId }) =>
+                relationshipId === undefined ? heading !== null && marked.has(heading) : keptRelIds.has(relationshipId),
+            ),
+            ...staged.history.filter(({ heading, relationshipId }) =>
+                relationshipId === undefined
+                    ? (heading === null || !marked.has(heading)) &&
+                      (markedRelationships.length === 0 || heading !== "relationships")
+                    : !replacedRelIds.has(relationshipId),
+            ),
         ].slice(-LIMITS.pageHistoryEntries),
     };
 }

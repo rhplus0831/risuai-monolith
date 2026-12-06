@@ -18,6 +18,7 @@ import {
     unmarkedRepairGaps,
     reconcileEvents,
     reconcileMessageChanges,
+    removeRetractedEvents,
     retireRerecorded,
     withRetractedEvidence,
 } from "./reconcile.ts";
@@ -834,3 +835,97 @@ it.each(["rewritten", "removed"])(
         expect(events[0].status).toBe("active");
     },
 );
+
+it("rewinds tail relationship changes per relationshipId and strips removed retracted provenance from relationships", () => {
+    const msgs: Message[] = [
+        { chatId: "u1", role: "user", data: "hi" },
+        { chatId: "a1", role: "char", data: "m1" },
+        { chatId: "u2", role: "user", data: "next" },
+        { chatId: "a2", role: "char", data: "m2" },
+    ];
+    const store = messageStore(msgs);
+    const e1 = {
+        ...memoryRecords(["e1"]).events[0],
+        sources: [{ messageId: "a1", index: 1, hash: messageSourceHash(msgs[1]) }],
+    };
+    const e2 = {
+        ...memoryRecords(["e2"]).events[0],
+        sources: [{ messageId: "a2", index: 3, hash: messageSourceHash(msgs[3]) }],
+    };
+    const ada: MemoryPage = {
+        ...memoryRecords(["ada"]).pages[0],
+        type: "character",
+        sections: [
+            { heading: "identity", body: "Scout", provenance: ["e1"], sources: [], locked: false, updatedAt: 1 },
+        ],
+        relationships: [
+            {
+                id: "rel-keep",
+                target: { kind: "name", name: "Ben" },
+                standing: "Still true",
+                locked: false,
+                updatedAt: 1,
+                provenance: ["e1", "e-dead"],
+                sources: [],
+            },
+            {
+                id: "rel-tail",
+                target: { kind: "name", name: "Cora" },
+                standing: "After e2",
+                locked: false,
+                updatedAt: 2,
+                provenance: ["e2"],
+                sources: [],
+            },
+        ],
+        history: [
+            {
+                id: "h-tail",
+                heading: "relationships",
+                before: null,
+                relationshipId: "rel-tail",
+                relationshipBefore: {
+                    target: { kind: "name", name: "Cora" },
+                    standing: "Before e2",
+                    provenance: ["e1"],
+                    sources: [],
+                },
+                kind: "change",
+                highlighted: false,
+                eventId: "e2",
+                at: 2,
+            },
+        ],
+    };
+    const dead = { ...memoryRecords(["e-dead"]).events[0], status: "retracted" as const, sources: [] };
+    writeMemory(store, "c", "k", { pages: [ada], events: [e1, dead, e2] });
+
+    // Confirmed delete of u2/a2 rewinds only rel-tail, leaving rel-keep untouched.
+    store.applyChanges({
+        chats: [
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: store.chatRevision("c", "k"),
+                ops: [{ op: "remove", ids: ["u2", "a2"] }],
+            },
+        ],
+    });
+    reconcileMessageChanges(store, {
+        epoch: store.epoch(),
+        characterId: "c",
+        id: "k",
+        rewritten: [],
+        retracted: ["u2", "a2"],
+    });
+    const afterRewind = store.memory.readRecord("c", "k", "pages", "ada")!.data;
+    expect(afterRewind.relationships).toEqual([
+        expect.objectContaining({ id: "rel-keep", standing: "Still true" }),
+        expect.objectContaining({ id: "rel-tail", standing: "Before e2", provenance: ["e1"] }),
+    ]);
+
+    // Removing retracted event e-dead strips its id from rel-keep provenance.
+    const removed = removeRetractedEvents(store, { chaId: "c", chatId: "k" }, ["e-dead"])!;
+    writeMemory(store, "c", "k", removed.changes);
+    expect(store.memory.readRecord("c", "k", "pages", "ada")!.data.relationships![0].provenance).toEqual(["e1"]);
+});

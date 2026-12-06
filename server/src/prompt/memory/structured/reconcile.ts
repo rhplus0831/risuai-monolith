@@ -18,6 +18,7 @@ import { type MemoryChanges, type MemoryEventWrite, messageSourceHash } from "..
 import type { MessagesChanged, ResourceStore } from "../../../data/resourceStore.ts";
 import { applyEventRepair, flagUnsupportedSections, MemoryEditRefusal } from "./edits.ts";
 import { historyIntroducesEvents, rewindPageHeadings } from "./inherit.ts";
+import { historyTargetKey } from "./pages.ts";
 import type { WriterCadence, WriterWindow } from "./window.ts";
 import type { WriterMemory } from "./writer.ts";
 
@@ -335,7 +336,10 @@ export function removeRetractedEvents(
     }
     const pages = contents.pages.flatMap(({ id }) => {
         const page = store.memory.readRecord(chaId, chatId, "pages", id)?.data;
-        return page?.sections.some(({ provenance }) => provenance.some((eventId) => removing.has(eventId)))
+        return page &&
+            [...page.sections, ...(page.relationships ?? [])].some(({ provenance }) =>
+                provenance.some((eventId) => removing.has(eventId)),
+            )
             ? [
                   {
                       ...page,
@@ -343,6 +347,14 @@ export function removeRetractedEvents(
                           ...section,
                           provenance: section.provenance.filter((eventId) => !removing.has(eventId)),
                       })),
+                      ...(page.relationships === undefined
+                          ? {}
+                          : {
+                                relationships: page.relationships.map((rel) => ({
+                                    ...rel,
+                                    provenance: rel.provenance.filter((eventId) => !removing.has(eventId)),
+                                })),
+                            }),
                   },
               ]
             : [];
@@ -548,41 +560,46 @@ function withDeletedTailRewound(
             const cuts = new Map<string, MemoryPageHistoryEntry>();
             const blocked = new Set<string>();
             for (const entry of page.history) {
-                const { heading } = entry;
-                if (heading === null) {
+                const key = historyTargetKey(entry);
+                if (key === null) {
                     continue;
                 }
                 if (
                     entry.eventId !== undefined &&
-                    !cuts.has(heading) &&
+                    !cuts.has(key) &&
                     !historyIntroducesEvents(page, entry, standing) &&
                     (tail.has(entry.eventId) ||
                         (previousTail.has(entry.eventId) && historyIntroducesEvents(page, entry, tail)))
                 ) {
                     // A previously shared batch can rewind once its last surviving contributor is deleted.
-                    cuts.set(heading, entry);
+                    cuts.set(key, entry);
                 }
-                if (cuts.has(heading) && !writerTail(entry)) {
-                    blocked.add(heading);
+                if (cuts.has(key) && !writerTail(entry)) {
+                    blocked.add(key);
                 }
             }
             for (const heading of blocked) {
                 cuts.delete(heading);
             }
             const rewound = cuts.size > 0 ? rewindPageHeadings(page, cuts) : page;
-            const hasTailSection =
-                rewound.sections.some(({ provenance }) => provenance.some((id) => tail.has(id))) ||
-                page.sections.some(({ provenance }) => provenance.some((id) => tail.has(id)));
+            const hasTailSection = [
+                ...rewound.sections,
+                ...(rewound.relationships ?? []),
+                ...page.sections,
+                ...(page.relationships ?? []),
+            ].some(({ provenance }) => provenance.some((id) => tail.has(id)));
             if (
                 page.type !== "scene" &&
                 page.history.some(
                     (entry) =>
-                        entry.heading === null &&
+                        historyTargetKey(entry) === null &&
                         entry.kind === "create" &&
                         writerTail(entry) &&
                         (tail.has(entry.eventId!) || hasTailSection),
                 ) &&
-                !rewound.sections.some(({ provenance }) => provenance.some((id) => standing.has(id)))
+                ![...rewound.sections, ...(rewound.relationships ?? [])].some(({ provenance }) =>
+                    provenance.some((id) => standing.has(id)),
+                )
             ) {
                 return [{ ...page, trashedAt: now }];
             }

@@ -31,6 +31,7 @@ import {
     STRUCTURED_MEMORY_PATH,
     STRUCTURED_MEMORY_REBUILD_MODES,
     storedMemorySources,
+    parseLegacyRelationshipLines,
     type MemoryEvent,
     type MemoryPage,
     type StructuredMemoryAbandonAnswer,
@@ -76,6 +77,8 @@ import {
     type StructuredMemoryStoryRound,
     type StructuredMemoryRelationshipEvent,
     type StructuredMemoryRelationshipsRound,
+    type StructuredMemoryRelationshipStanding,
+    type StructuredMemoryRelationshipStandingsRound,
     type StructuredMemoryThreadsRound,
     type StructuredMemoryTrashPruneAnswer,
 } from "../../../shared/structuredMemory.ts";
@@ -105,6 +108,7 @@ import {
     flagUnsupportedSections,
     MemoryEditRefusal,
     parseMemoryEdit,
+    parseRelationshipTarget,
 } from "../prompt/memory/structured/edits.ts";
 import { parseMemoryPackage } from "../prompt/memory/structured/importPackage.ts";
 import { inheritedRecords } from "../prompt/memory/structured/inherit.ts";
@@ -1401,6 +1405,74 @@ export function registerStructuredMemoryRoutes(
         });
     });
 
+    app.get(`${STRUCTURED_MEMORY_PATH}/:characterId/:chatId/relationship-standings`, limiter, authenticated, (c) => {
+        return answerRound(c, ({ characterId, chatId, revision, cursor, read }) => {
+            const contents = store.memory.readKinds(characterId, chatId, ["pages"])!;
+            const round = roundOf(
+                contents.pages.filter(({ type }) => type === "character"),
+                cursor,
+                packageRoundBytes,
+            );
+            const standings: StructuredMemoryRelationshipStanding[] = [];
+            const livePages = contents.pages.map(({ id, title }) => ({ id, title, aliases: [] }));
+            const marks = (
+                entry: Pick<MemoryPage["sections"][number], "locked" | "userCorrected" | "disputed" | "unsupported">,
+            ) => ({
+                ...(entry.locked ? { locked: true as const } : {}),
+                ...(entry.userCorrected ? { userCorrected: true as const } : {}),
+                ...(entry.disputed ? { disputed: true as const } : {}),
+                ...(entry.unsupported ? { unsupported: true as const } : {}),
+            });
+            for (const { id } of round.rows) {
+                const page = read("pages", id);
+                if (Array.isArray(page.relationships)) {
+                    for (const rel of page.relationships) {
+                        if (
+                            !isPlainObject(rel) ||
+                            rel.suppressed ||
+                            typeof rel.id !== "string" ||
+                            typeof rel.standing !== "string" ||
+                            rel.standing.trim() === ""
+                        )
+                            continue;
+                        const target = parseRelationshipTarget(rel.target);
+                        if (!target) continue;
+                        standings.push({
+                            from: id,
+                            id: rel.id,
+                            target,
+                            standing: findTextWindow(rel.standing, 0, STRUCTURED_MEMORY_LIMITS.sectionBodyChars),
+                            updatedAt: rel.updatedAt,
+                            ...marks(rel),
+                        });
+                    }
+                } else {
+                    const section = (Array.isArray(page.sections) ? page.sections : []).find(
+                        (section) =>
+                            isPlainObject(section) &&
+                            section.heading === "relationships" &&
+                            !section.suppressed &&
+                            typeof section.body === "string" &&
+                            section.body.trim() !== "",
+                    );
+                    if (!section) continue;
+                    parseLegacyRelationshipLines(section.body, livePages, id).forEach(({ target, standing }, index) => {
+                        standings.push({
+                            from: id,
+                            id: `legacy:${id}:${index}`,
+                            target,
+                            standing,
+                            legacy: true,
+                            updatedAt: section.updatedAt,
+                            ...marks(section),
+                        });
+                    });
+                }
+            }
+            return { revision, standings, next: round.next } satisfies StructuredMemoryRelationshipStandingsRound;
+        });
+    });
+
     app.get(`${STRUCTURED_MEMORY_PATH}/:characterId/:chatId/find`, limiter, authenticated, (c) => {
         const q = c.req.query("q");
         const page = c.req.query("page");
@@ -1871,8 +1943,23 @@ export function registerStructuredMemoryRoutes(
             if (stored.data.trashedAt !== undefined) {
                 return c.json({ error: REFUSAL_TEXT.trashed }, 400);
             }
-            const events = edit.kind === "sectionKeep" ? store.memory.readContents(characterId, chatId)!.events : [];
-            const edited = applyPageEdit(stored.data, edit, { now: Date.now(), newId: randomUUID }, events);
+            const events =
+                edit.kind === "sectionKeep" || edit.kind === "relationshipKeep"
+                    ? store.memory.readContents(characterId, chatId)!.events
+                    : [];
+            let livePages: Pick<MemoryPage, "id" | "type" | "title" | "aliases">[] = [];
+            if (edit.kind === "relationshipAdd" || edit.kind === "relationshipEdit") {
+                const contents = store.memory.readContents(characterId, chatId)!;
+                livePages =
+                    edit.kind === "relationshipAdd" &&
+                    stored.data.relationships === undefined &&
+                    stored.data.sections.some(({ heading }) => heading === "relationships")
+                        ? contents.pages.flatMap(
+                              ({ id }) => store.memory.readRecord(characterId, chatId, "pages", id)?.data ?? [],
+                          )
+                        : contents.pages.map(({ id, type, title }) => ({ id, type, title, aliases: [] }));
+            }
+            const edited = applyPageEdit(stored.data, edit, { now: Date.now(), newId: randomUUID }, events, livePages);
             const written = store.memory.write(characterId, chatId, options, edited ? { pages: [edited] } : {});
             return compressedJson(c, {
                 revision: written,

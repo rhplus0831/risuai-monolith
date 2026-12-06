@@ -17,12 +17,14 @@ import {
     applyPageTool,
     castSlice,
     MemoryPageToolRefusal,
+    MemoryRevertRefusal,
     type PageChanges,
     pageNamedInTexts,
     pageToolIds,
     parseMemoryPageTool,
     planPages,
     promoteHeldCandidate,
+    revertChange,
     updateHeldCandidates,
     type PageToolRecords,
 } from "./pages.ts";
@@ -1043,4 +1045,261 @@ it("applies preset writerTemperature in hundredths and respects custom pageCandi
         expect(parsed.analysis.pageCandidates).toHaveLength(12);
         expect(parsed.warnings).toEqual([]);
     }
+});
+
+it("reverts writer relationship changes independently per relationshipId", () => {
+    const relPage: MemoryPage = {
+        ...page("ada"),
+        type: "character",
+        sections: [],
+        relationships: [
+            {
+                id: "rel-a",
+                target: { kind: "page", pageId: "ben", fallbackName: "Ben" },
+                standing: "Ally now",
+                locked: true,
+                updatedAt: 20,
+                provenance: ["e2"],
+                sources: [],
+            },
+            {
+                id: "rel-b",
+                target: { kind: "name", name: "Guard" },
+                standing: "Friendly",
+                locked: false,
+                updatedAt: 30,
+                provenance: ["e3"],
+                sources: [],
+            },
+        ],
+        history: [
+            {
+                id: "h-a",
+                heading: "relationships",
+                before: null,
+                relationshipId: "rel-a",
+                relationshipBefore: {
+                    target: { kind: "page", pageId: "ben", fallbackName: "Ben" },
+                    standing: "Suspicious",
+                    provenance: ["e1"],
+                    sources: [],
+                },
+                kind: "change",
+                highlighted: false,
+                eventId: "e2",
+                at: 20,
+            },
+            {
+                id: "h-b",
+                heading: "relationships",
+                before: null,
+                relationshipId: "rel-b",
+                relationshipBefore: null,
+                kind: "create",
+                highlighted: false,
+                eventId: "e3",
+                at: 30,
+            },
+        ],
+    };
+
+    // h-b on a different relationshipId must NOT supersede h-a on rel-a.
+    const revertedA = revertChange(relPage, "h-a", { now: 50, newId: () => "rev-1" })!;
+    expect(revertedA.eventId).toBe("e2");
+    expect(revertedA.page.relationships![0]).toMatchObject({
+        id: "rel-a",
+        standing: "Suspicious",
+        locked: true,
+        provenance: ["e1"],
+    });
+    expect(revertedA.page.history.find((h) => h.id === "h-a")?.revertedBy).toBe("user");
+    expect(revertedA.page.history.at(-1)).toMatchObject({
+        id: "rev-1",
+        relationshipId: "rel-a",
+        kind: "revert",
+        relationshipBefore: expect.objectContaining({ standing: "Ally now" }),
+    });
+
+    // Reverting creation (relationshipBefore: null) removes the relationship.
+    const revertedB = revertChange(revertedA.page, "h-b", { now: 60, newId: () => "rev-2" })!;
+    expect(revertedB.page.relationships?.map(({ id }) => id)).toEqual(["rel-a"]);
+
+    // Later non-reverted entry on the same relationshipId refuses as superseded.
+    const supersededPage: MemoryPage = {
+        ...relPage,
+        history: [
+            relPage.history[0],
+            {
+                id: "h-a2",
+                heading: "relationships",
+                before: null,
+                relationshipId: "rel-a",
+                relationshipBefore: {
+                    target: { kind: "page", pageId: "ben", fallbackName: "Ben" },
+                    standing: "Ally now",
+                    provenance: ["e2"],
+                    sources: [],
+                },
+                kind: "edit",
+                highlighted: false,
+                at: 40,
+            },
+        ],
+    };
+    expect(() => revertChange(supersededPage, "h-a", { now: 50, newId: () => "x" })).toThrow(
+        expect.objectContaining({ reason: "superseded", constructor: MemoryRevertRefusal }),
+    );
+});
+
+it("merges structured and legacy character relationships, resolves collisions, remaps targets, and splits relationships", () => {
+    const source: MemoryPage = {
+        ...page("src"),
+        type: "character",
+        title: "Old Ada",
+        sections: [
+            { heading: "identity", body: "Scout", provenance: [], sources: [], locked: false, updatedAt: 1 },
+            {
+                heading: "relationships",
+                body: "- Ben: Untrustworthy\n- Cora: New friend\n- New Ada: Self",
+                provenance: ["e1"],
+                sources: [],
+                locked: false,
+                updatedAt: 2,
+            },
+        ],
+    };
+    const target: MemoryPage = {
+        ...page("tgt"),
+        type: "character",
+        title: "New Ada",
+        sections: [{ heading: "identity", body: "Scout", provenance: [], sources: [], locked: false, updatedAt: 1 }],
+        relationships: [
+            {
+                id: "t-ben",
+                target: { kind: "page", pageId: "ben", fallbackName: "Ben" },
+                standing: "Trusted",
+                locked: false,
+                userCorrected: true,
+                updatedAt: 5,
+                provenance: ["e2"],
+                sources: [],
+            },
+            {
+                id: "t-src",
+                target: { kind: "page", pageId: "src", fallbackName: "Old Ada" },
+                standing: "Mirror",
+                locked: false,
+                updatedAt: 5,
+                provenance: [],
+                sources: [],
+            },
+            {
+                id: "t-dax",
+                target: { kind: "page", pageId: "dax", fallbackName: "Dax" },
+                standing: "Acquaintance",
+                locked: false,
+                updatedAt: 5,
+                provenance: [],
+                sources: [],
+            },
+        ],
+    };
+    const ben = { ...page("ben"), type: "character" as const, title: "Ben", sections: [] };
+    const cora = { ...page("cora"), type: "character" as const, title: "Cora", sections: [] };
+    const dax: MemoryPage = {
+        ...page("dax"),
+        type: "character",
+        title: "Dax",
+        sections: [],
+        relationships: [
+            {
+                id: "d-src",
+                target: { kind: "page", pageId: "src", fallbackName: "Old Ada" },
+                standing: "Rival",
+                locked: false,
+                updatedAt: 3,
+                provenance: ["e3"],
+                sources: [],
+            },
+            {
+                id: "d-tgt",
+                target: { kind: "page", pageId: "tgt", fallbackName: "New Ada" },
+                standing: "Ally",
+                locked: false,
+                updatedAt: 4,
+                provenance: ["e4"],
+                sources: [],
+            },
+        ],
+    };
+    let seq = 0;
+    const allPages = [source, target, ben, cora, dax];
+    const records: PageToolRecords = {
+        page: (id) => allPages.find((p) => p.id === id),
+        pages: () => allPages,
+        events: () => [],
+        threads: () => [],
+    };
+    const merged = applyPageTool(
+        records,
+        { kind: "merge", sourceId: "src", targetId: "tgt" },
+        { now: 100, newId: () => `tool-${++seq}` },
+    );
+    const mergedTarget = merged.changes.pages!.find(({ id }) => id === "tgt")!;
+    // Single-source invariant: no legacy "relationships" section survives alongside structured array.
+    expect(mergedTarget.sections.some(({ heading }) => heading === "relationships")).toBe(false);
+    // Protected standing on Ben wins; self-links are dropped; Cora is moved as page target.
+    expect(
+        mergedTarget.relationships?.map((r) => ({
+            target: r.target,
+            standing: r.standing,
+            userCorrected: r.userCorrected,
+        })),
+    ).toEqual([
+        { target: { kind: "page", pageId: "ben", fallbackName: "Ben" }, standing: "Trusted", userCorrected: true },
+        {
+            target: { kind: "page", pageId: "dax", fallbackName: "Dax" },
+            standing: "Acquaintance",
+            userCorrected: undefined,
+        },
+        {
+            target: { kind: "page", pageId: "cora", fallbackName: "Cora" },
+            standing: "New friend",
+            userCorrected: undefined,
+        },
+    ]);
+    // Third-party page targeting source remaps and joins colliding target relationship as disputed.
+    const remappedDax = merged.changes.pages!.find(({ id }) => id === "dax")!;
+    expect(remappedDax.relationships).toEqual([
+        expect.objectContaining({
+            target: { kind: "page", pageId: "tgt", fallbackName: "New Ada" },
+            standing: "Ally\n[disputed] Rival",
+            disputed: true,
+        }),
+    ]);
+
+    // Split moves the relationships slot cleanly and refuses moving everything.
+    const splitRecords: PageToolRecords = {
+        page: (id) => (id === mergedTarget.id ? mergedTarget : undefined),
+        pages: () => [mergedTarget],
+        events: () => [],
+        threads: () => [],
+    };
+    const split = applyPageTool(
+        splitRecords,
+        { kind: "split", pageId: "tgt", headings: ["relationships"], aliases: [], title: "Split Ada" },
+        { now: 200, newId: () => `split-${++seq}` },
+    );
+    const remaining = split.changes.pages!.find(({ id }) => id === "tgt")!;
+    const created = split.shown!;
+    expect(remaining.relationships).toEqual([]);
+    expect(created.relationships).toEqual(mergedTarget.relationships);
+    expect(remaining.history.filter((h) => h.kind === "split" && h.relationshipId)).toHaveLength(3);
+    expect(() =>
+        applyPageTool(
+            splitRecords,
+            { kind: "split", pageId: "tgt", headings: ["identity", "relationships"], aliases: [], title: "All" },
+            { now: 200, newId: () => "unused" },
+        ),
+    ).toThrow(expect.objectContaining({ reason: "invalid" }));
 });

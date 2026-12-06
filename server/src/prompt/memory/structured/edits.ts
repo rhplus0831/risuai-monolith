@@ -6,10 +6,14 @@ import {
     memoryAnchorState,
     storedMemoryGreeting,
     greetingCited,
+    convertLegacyRelationshipsSection,
+    relationshipTargetKey,
     type MemoryGreetingSource,
     type MemoryEvent,
     type MemoryPage,
     type MemoryPageHistoryEntry,
+    type MemoryRelationship,
+    type MemoryRelationshipTarget,
     memoryRerecordTarget,
     type MemorySection,
     type MemoryThread,
@@ -19,7 +23,7 @@ import {
     type StructuredMemoryEdit,
 } from "../../../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
-import { bodyHash } from "./pages.ts";
+import { bodyHash, relationshipSnapshot } from "./pages.ts";
 
 /**
  * What a person's edit does to a record, without any I/O: what is kept of a request's edit, and what
@@ -98,6 +102,33 @@ function validGrade(value: unknown): value is number | null {
 function parseThreadTitle(value: unknown): string | null {
     const title = typeof value === "string" ? value.trim() : "";
     return title !== "" && title.length <= LIMITS.threadTitleChars ? title : null;
+}
+
+/** A closed relationship target, shared by manual edits and bounded read projections. */
+export function parseRelationshipTarget(value: unknown): MemoryRelationshipTarget | null {
+    if (!isPlainObject(value)) return null;
+    if (value.kind === "page") {
+        const { pageId, fallbackName } = value;
+        return typeof pageId === "string" &&
+            pageId.trim() !== "" &&
+            pageId.length <= LIMITS.idChars &&
+            (fallbackName === undefined ||
+                (typeof fallbackName === "string" && fallbackName.length <= LIMITS.labelChars)) &&
+            value.name === undefined
+            ? { kind: "page", pageId, ...(fallbackName === undefined ? {} : { fallbackName }) }
+            : null;
+    }
+    if (value.kind === "name") {
+        const { name } = value;
+        return typeof name === "string" &&
+            name.trim() !== "" &&
+            name.trim().length <= LIMITS.labelChars &&
+            value.pageId === undefined &&
+            value.fallbackName === undefined
+            ? { kind: "name", name: name.trim() }
+            : null;
+    }
+    return null;
 }
 
 /**
@@ -194,6 +225,45 @@ export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
     if (typeof pageId !== "string") {
         return null;
     }
+    if (kind === "relationshipAdd" || kind === "relationshipEdit") {
+        const { standing, relationshipId } = value;
+        const target = value.target === undefined ? undefined : parseRelationshipTarget(value.target);
+        if (
+            target === null ||
+            (standing !== undefined &&
+                (typeof standing !== "string" || standing.trim() === "" || standing.length > LIMITS.sectionBodyChars))
+        ) {
+            return null;
+        }
+        if (kind === "relationshipAdd") {
+            return target !== undefined && typeof standing === "string" ? { kind, pageId, target, standing } : null;
+        }
+        return typeof relationshipId === "string" &&
+            relationshipId.trim() !== "" &&
+            (standing !== undefined || target !== undefined)
+            ? {
+                  kind,
+                  pageId,
+                  relationshipId,
+                  ...(standing === undefined ? {} : { standing }),
+                  ...(target === undefined ? {} : { target }),
+              }
+            : null;
+    }
+    if (
+        kind === "relationshipDelete" ||
+        kind === "relationshipLock" ||
+        kind === "relationshipKeep" ||
+        kind === "relationshipRelease"
+    ) {
+        const { relationshipId, locked, preserve } = value;
+        if (typeof relationshipId !== "string" || relationshipId.trim() === "") return null;
+        if (kind === "relationshipLock")
+            return typeof locked === "boolean" ? { kind, pageId, relationshipId, locked } : null;
+        if (kind === "relationshipKeep")
+            return typeof preserve === "boolean" ? { kind, pageId, relationshipId, preserve } : null;
+        return { kind, pageId, relationshipId };
+    }
     if ((kind === "section" || kind === "sectionAdd") && typeof heading === "string") {
         if (kind === "sectionAdd" && (heading.trim() === "" || heading.trim().length > LIMITS.labelChars)) {
             return null;
@@ -256,6 +326,56 @@ function sectionOf(page: MemoryPage, heading: string): MemorySection {
 
 const withSection = (page: MemoryPage, section: MemorySection, written: MemorySection): MemorySection[] =>
     page.sections.map((entry) => (entry === section ? written : entry));
+
+function resolvedRelationshipTarget(
+    page: MemoryPage,
+    target: MemoryRelationshipTarget,
+    livePages: readonly Pick<MemoryPage, "id" | "type" | "title" | "aliases">[],
+): MemoryRelationshipTarget {
+    if (page.type !== "character") {
+        throw new MemoryEditRefusal("invalid", "Only character pages have relationships");
+    }
+    if (target.kind === "name") return { kind: "name", name: target.name.trim() };
+    const liveTarget = livePages.find(({ id, type }) => id === target.pageId && id !== page.id && type !== "scene");
+    if (!liveTarget) throw new MemoryEditRefusal("invalid", "The relationship must target another live non-scene page");
+    return { kind: "page", pageId: target.pageId, fallbackName: liveTarget.title };
+}
+
+function relationshipOf(page: MemoryPage, relationshipId: string): MemoryRelationship {
+    const rel = page.relationships?.find(({ id }) => id === relationshipId);
+    if (!rel) throw new MemoryEditRefusal("sectionGone", "The page has no such relationship");
+    return rel;
+}
+
+const withRelationship = (page: MemoryPage, rel: MemoryRelationship, written: MemoryRelationship): MemoryPage => ({
+    ...page,
+    relationships: page.relationships!.map((entry) => (entry === rel ? written : entry)),
+});
+
+function relationshipEditHistory(
+    page: MemoryPage,
+    relationshipId: string,
+    before: MemoryRelationship | null,
+    stamp: EditStamp,
+): MemoryPageHistoryEntry[] {
+    const entry: MemoryPageHistoryEntry = {
+        id: stamp.newId(),
+        heading: "relationships",
+        before: null,
+        relationshipId,
+        relationshipBefore: before ? relationshipSnapshot(before) : null,
+        kind: "edit",
+        highlighted: false,
+        at: stamp.now,
+    };
+    return [...page.history, entry].slice(-LIMITS.pageHistoryEntries);
+}
+
+function sameRelationshipTarget(a: MemoryRelationshipTarget, b: MemoryRelationshipTarget): boolean {
+    return a.kind === "page"
+        ? b.kind === "page" && a.pageId === b.pageId && a.fallbackName === b.fallbackName
+        : b.kind === "name" && a.name === b.name;
+}
 
 function editBody(
     page: MemoryPage,
@@ -402,8 +522,96 @@ export function applyPageEdit(
     edit: PageEdit,
     stamp: EditStamp,
     events: readonly Pick<MemoryEvent, "id" | "status">[] = [],
+    livePages: readonly Pick<MemoryPage, "id" | "type" | "title" | "aliases">[] = [],
 ): MemoryPage | null {
     switch (edit.kind) {
+        case "relationshipAdd": {
+            const target = resolvedRelationshipTarget(page, edit.target, livePages);
+            page = convertLegacyRelationshipsSection(page, livePages, stamp.newId);
+            const relationships = page.relationships ?? [];
+            if (
+                relationships.length >= LIMITS.relationshipsPerPage ||
+                relationships.some((rel) => relationshipTargetKey(rel.target) === relationshipTargetKey(target))
+            ) {
+                throw new MemoryEditRefusal(
+                    "invalid",
+                    "The page has no room for this relationship or already has its target",
+                );
+            }
+            const added: MemoryRelationship = {
+                id: stamp.newId(),
+                target,
+                standing: edit.standing,
+                locked: false,
+                userCorrected: true,
+                updatedAt: stamp.now,
+                provenance: [],
+                sources: [],
+            };
+            return {
+                ...page,
+                relationships: [...relationships, added],
+                history: relationshipEditHistory(page, added.id, null, stamp),
+            };
+        }
+        case "relationshipEdit": {
+            if (page.type !== "character")
+                throw new MemoryEditRefusal("invalid", "Only character pages have relationships");
+            const before = relationshipOf(page, edit.relationshipId);
+            const target =
+                edit.target === undefined ? before.target : resolvedRelationshipTarget(page, edit.target, livePages);
+            const standing = edit.standing ?? before.standing;
+            if (
+                edit.target !== undefined &&
+                page.relationships!.some(
+                    (rel) => rel !== before && relationshipTargetKey(rel.target) === relationshipTargetKey(target),
+                )
+            ) {
+                throw new MemoryEditRefusal("invalid", "The page already has a relationship with that target");
+            }
+            if (standing === before.standing && sameRelationshipTarget(target, before.target)) return null;
+            const written: MemoryRelationship = {
+                ...before,
+                target,
+                standing,
+                userCorrected: true,
+                updatedAt: stamp.now,
+            };
+            delete written.disputed;
+            return {
+                ...withRelationship(page, before, written),
+                history: relationshipEditHistory(page, before.id, before, stamp),
+            };
+        }
+        case "relationshipDelete": {
+            const before = relationshipOf(page, edit.relationshipId);
+            return {
+                ...page,
+                relationships: page.relationships!.filter((rel) => rel !== before),
+                history: relationshipEditHistory(page, before.id, before, stamp),
+            };
+        }
+        case "relationshipLock": {
+            const rel = relationshipOf(page, edit.relationshipId);
+            return rel.locked === edit.locked ? null : withRelationship(page, rel, { ...rel, locked: edit.locked });
+        }
+        case "relationshipKeep": {
+            const rel = relationshipOf(page, edit.relationshipId);
+            if (!rel.unsupported) return null;
+            const retracted = new Set(events.filter(({ status }) => status === "retracted").map(({ id }) => id));
+            const { unsupported, ...kept } = rel;
+            return withRelationship(page, rel, {
+                ...kept,
+                provenance: rel.provenance.filter((id) => !retracted.has(id)),
+                ...(edit.preserve ? { userCorrected: true } : {}),
+            });
+        }
+        case "relationshipRelease": {
+            const rel = relationshipOf(page, edit.relationshipId);
+            if (!rel.userCorrected) return null;
+            const { userCorrected, ...released } = rel;
+            return withRelationship(page, rel, released);
+        }
         case "section":
             return editBody(page, edit.heading, edit.body, stamp);
         case "sectionCompact": {
@@ -593,16 +801,23 @@ export function flagUnsupportedSections(
     events: readonly Pick<MemoryEvent, "id" | "status">[],
 ): MemoryPage[] {
     const retracted = new Set(events.flatMap(({ id, status }) => (status === "retracted" ? [id] : [])));
-    const unsupported = ({ provenance, unsupported: flagged }: MemorySection) =>
+    const unsupported = ({ provenance, unsupported: flagged }: Pick<MemorySection, "provenance" | "unsupported">) =>
         !flagged && provenance.length > 0 && provenance.every((id) => retracted.has(id));
     return pages.flatMap((page) =>
-        page.sections.some(unsupported)
+        page.sections.some(unsupported) || page.relationships?.some(unsupported)
             ? [
                   {
                       ...page,
                       sections: page.sections.map((section) =>
                           unsupported(section) ? { ...section, unsupported: true } : section,
                       ),
+                      ...(page.relationships === undefined
+                          ? {}
+                          : {
+                                relationships: page.relationships.map((rel) =>
+                                    unsupported(rel) ? { ...rel, unsupported: true } : rel,
+                                ),
+                            }),
                   },
               ]
             : [],

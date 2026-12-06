@@ -179,3 +179,56 @@ it("round trips rendered pages, timeline and threads verbatim and drops legacy t
         refusals: [{ file: "threads.md", reason: "missingThreads" }],
     });
 });
+
+it("round trips structured character relationships through renderMemoryPage and rejects dual-source pages", async () => {
+    const clientModule = "../../../../../src/ts/process/structuredMemory.svelte.ts";
+    const { renderMemoryPage } = await import(clientModule);
+    const charPage = {
+        id: "ada",
+        type: "character" as const,
+        title: "Ada",
+        aliases: [],
+        contextMode: "auto" as const,
+        links: [],
+        retrieval: { keywords: [] },
+        sections: [{ heading: "identity", body: "Watchman", provenance: [], sources: [], locked: false, updatedAt: 1 }],
+        relationships: [
+            {
+                id: "rel-1",
+                target: { kind: "page" as const, pageId: "ben", fallbackName: "Ben" },
+                standing: "Trusted partner",
+                locked: false,
+                updatedAt: 5,
+                provenance: [],
+                sources: [],
+                userCorrected: true as const,
+            },
+        ],
+        history: [],
+    };
+    const rendered = renderMemoryPage(charPage);
+    expect(parseMemoryPackage([{ path: "pages/character/ada.md", text: rendered }])).toStrictEqual({
+        pages: [charPage],
+        events: [],
+        threads: [],
+        refusals: [],
+    });
+
+    const dualSource = renderMemoryPage({
+        ...charPage,
+        sections: [
+            ...charPage.sections,
+            {
+                heading: "relationships",
+                body: "- Ben: Duplicate",
+                provenance: [],
+                sources: [],
+                locked: false,
+                updatedAt: 2,
+            },
+        ],
+    });
+    const refused = parseMemoryPackage([{ path: "pages/character/ada.md", text: dualSource }]);
+    expect(refused.pages).toEqual([]);
+    expect(refused.refusals).toEqual([expect.objectContaining({ file: "pages/character/ada.md", reason: "shape" })]);
+});
