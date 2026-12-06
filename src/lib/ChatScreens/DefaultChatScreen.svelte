@@ -107,6 +107,7 @@
     import {
         alertInput,
         alertClear,
+        alertConfirm,
         type alertData,
         alertError,
         alertNormal,
@@ -1029,7 +1030,9 @@
      * `button-icon-send` class, so the send hotkey opens the setup too, and the composers are read-only.
      * The send text is `composerSendText`, which appends the queued
      * `{{inlayed::id}}` tags; an empty one (Continue included) appends "*says nothing*" only with
-     * `useSayNothing` on and when the last message is not the user's. Consuming the
+     * `useSayNothing` on and when the last message is not the user's. An empty Send asks first
+     * (`sayNothingConfirm`), after the plugin refusal and before anything is consumed; a yes runs the
+     * send again from the top with `sayNothingConfirmed`, while the same chat is still shown. Consuming the
      * input clears the chat's bundle history, and nothing awaits between it and the send's admission.
      *
      * The send asks to stop over the lore budget (`sendChatMain`'s `askLoreStop`). A stop opens the dialog
@@ -1037,7 +1040,7 @@
      * text went back to the composer shows the job's message as an alert instead. The repeat sends the same
      * input under the same `userMessageId` and a new request id, and never reads the composer again.
      */
-    async function sendMain(continueResponse: boolean) {
+    async function sendMain(continueResponse: boolean, sayNothingConfirmed = false) {
         // The chat this send writes to, captured before any await; everything after an await
         // resolves it again by id (and stops when it is gone).
         const ref = currentChatRef();
@@ -1145,6 +1148,14 @@
         if (pluginRefusal) {
             alertError(pluginRefusal);
             return;
+        }
+        // An empty Send that would post the placeholder asks first. The chat can change while the dialog is
+        // open, so a yes starts over and rechecks everything; Continue never asks.
+        if (saysNothing && !continueResponse && !sayNothingConfirmed) {
+            if (!(await alertConfirm(language.sayNothingConfirm))) return;
+            if (chatOwnerToken(ref.chaId) !== owner || displayGeneration !== display || chatKey !== key || !chatShown)
+                return;
+            return sendMain(continueResponse, true);
         }
         // The job runs the input stage and appends the user message.
         let serverInput: SendDraft | null = null;

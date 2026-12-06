@@ -1289,6 +1289,7 @@ export const languageKorean = {
     newGoogleTranslateExperimental: "새 Google 번역 (실험적)",
     waifuWidth2: "Waifu 캐릭터 크기",
     sayNothing: "빈 메시지 전송 시 'say nothing' 자동 입력",
+    sayNothingConfirm: "'*says nothing*'을 보낼까요?\n\n입력한 내용이 없습니다.",
     regexScript: "정규식 스크립트",
     type: "타입",
     editInput: "입력문 수정",

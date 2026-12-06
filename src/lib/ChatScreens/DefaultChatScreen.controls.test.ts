@@ -1165,6 +1165,66 @@ it("loads the authoritative tail before an empty send checks useSayNothing", asy
     expect(io.alertError).not.toHaveBeenCalled();
 });
 
+it("asks before an empty Send posts *says nothing* and sends it only on yes", async () => {
+    const ui = await mountComposer();
+    const chat = await import("src/ts/storage/chatStore.svelte");
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    settings.ui.useSayNothing = true;
+    const ref = { chaId: "c", chatId: "a" };
+    const send = vi
+        .spyOn(await import("src/ts/process/index.svelte"), "sendChat")
+        .mockImplementation(async (_index, options) => {
+            options?.onEnd?.({ settled: true, outcome: "started", requestUncertain: false, blockedChats: [] });
+            return true;
+        });
+    const sendButton = ui.target.querySelector(".button-icon-send");
+    ui.click(sendButton);
+    await until(() => io.confirm.mock.calls.length === 1);
+    expect(io.confirm).toHaveBeenCalledWith(language.sayNothingConfirm);
+    await drive(Promise.resolve());
+    expect(send).not.toHaveBeenCalled();
+    expect(chat.findChat(ref)?.message.map((message) => message.chatId)).toEqual(["a-user", "a-answer"]);
+
+    io.confirm.mockResolvedValueOnce(true);
+    ui.click(sendButton);
+    await until(() => send.mock.calls.length === 1);
+    // The yes starts the send over without asking again.
+    expect(io.confirm).toHaveBeenCalledTimes(2);
+    expect(chat.findChat(ref)?.message.map((message) => [message.role, message.data])).toEqual([
+        ["user", "earlier question"],
+        ["char", "earlier answer"],
+        ["user", "*says nothing*"],
+    ]);
+    expect(send.mock.calls[0][1]).toMatchObject({ target: ref });
+    expect(io.alertError).not.toHaveBeenCalled();
+});
+
+it("sends Continue and an empty Send after the user's message without asking about *says nothing*", async () => {
+    const ui = await mountComposer();
+    const chat = await import("src/ts/storage/chatStore.svelte");
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    settings.ui.useSayNothing = true;
+    const ref = { chaId: "c", chatId: "a" };
+    const send = vi
+        .spyOn(await import("src/ts/process/index.svelte"), "sendChat")
+        .mockImplementation(async (_index, options) => {
+            options?.onEnd?.({ settled: true, outcome: "started", requestUncertain: false, blockedChats: [] });
+            return true;
+        });
+    ui.menu();
+    ui.click(ui.menuItem(language.continueResponse));
+    await until(() => send.mock.calls.length === 1);
+    expect(send.mock.calls[0][1]).toMatchObject({ target: ref, continue: true });
+    expect(chat.findChat(ref)?.message.at(-1)).toMatchObject({ role: "user", data: "*says nothing*" });
+
+    await until(() => ui.target.querySelector(".button-icon-send") !== null);
+    ui.click(ui.target.querySelector(".button-icon-send"));
+    await until(() => send.mock.calls.length === 2);
+    expect(chat.findChat(ref)?.message).toHaveLength(3);
+    expect(io.confirm).not.toHaveBeenCalled();
+    expect(io.alertError).not.toHaveBeenCalled();
+});
+
 it("leaves the composer untouched and sends nothing when the historical tail cannot load", async () => {
     const { ui, chat, ref, resolve } = await historicalComposer();
     const send = vi.spyOn(await import("src/ts/process/index.svelte"), "sendChat").mockResolvedValue(true);

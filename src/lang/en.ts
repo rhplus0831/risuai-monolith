@@ -1347,6 +1347,7 @@ export const languageEnglish = {
     newGoogleTranslateExperimental: "New Google Translate Experimental",
     waifuWidth2: "Waifu Character Size",
     sayNothing: "Input 'say nothing' when no string inputed",
+    sayNothingConfirm: "Send '*says nothing*'?\n\nThe message box is empty.",
     regexScript: "Regex Script",
     type: "Type",
     editInput: "Modify Input",
