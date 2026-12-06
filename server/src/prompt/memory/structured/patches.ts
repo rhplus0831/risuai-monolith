@@ -11,26 +11,36 @@ import {
     type MemoryPageType,
     type MemoryPatch,
     type MemoryReceipt,
+    type MemoryRelationship,
+    type MemoryRelationshipTarget,
     type MemorySection,
     memorySectionBudget,
+    parseLegacyRelationshipLines,
+    relationshipTargetKey,
+    resolveRelationshipStandingHardCap,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
 } from "../../../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
+import type { MemoryEventWrite } from "../../../data/memoryStore.ts";
 import { type Admission, answerJson, readConfidence, readList } from "./analysis.ts";
 import { applyCompactions, type Compaction } from "./compact.ts";
 import {
     addLinks,
     addPage,
     changedSectionTexts,
+    changeRelationship,
     changeSection,
     DISPUTED_LINE,
     disputedStanding,
     newScenePage,
+    pageNamedInTexts,
     type PageChanges,
     type PagePlan,
     type PageStamp,
     PROMPT_TAKEN_BACK,
     receiptPages,
+    relationshipTargetLabel,
+    relationshipWarning,
     revertEntries,
     rewriteScene,
     sectionWarning,
@@ -41,9 +51,9 @@ import {
  * The patch call's rules, without any I/O: what it shows of its pages, what is kept of its answer, and
  * what that makes of the pages as they stand at the commit.
  *
- * - A refusal other than `sectionTooLong` cancels the page's group, so a fact moved between two sections
+ * - A refusal other than `sectionTooLong` or `relationshipTooLong` cancels the page's group, so a fact moved between two sections
  *   cannot lose one half of the move. Its warning names the cause and valid patches read `pageRefused`.
- *   An oversized section refuses only its patch, so the page's other sections can keep updating.
+ *   Oversized text refuses only its patch, so the page's other sections and relationships can keep updating.
  *   Other pages still apply and the event commits: one page's refusal is no failure of the run.
  * - What the call showed is compared with the fresh page, by existence as well as by body, for every
  *   heading a patch names: a section deleted during the call cannot come back as new, and one added
@@ -63,6 +73,9 @@ import {
  * - A patch may replace a `userCorrected` section: only a lock refuses it. The call shows the mark and its
  *   rules ask for a contradiction, and what such a patch does to the mark is `changeSection`'s.
  * - `maxChars` guides an upsert of a shown section near or past its budget. Admission uses `sectionBodyChars`.
+ * - Character relationships are per-target upserts or deletes, never deltas. Only relevant targets reach
+ *   the prompt; omitted and locked targets stay unseen. A new target must name a live non-scene page
+ *   other than the character. Standing text uses its own hard cap and never appends a `(was: ...)` line.
  * - A page with no editable section and no room for a legal new one is refused `allLocked` before it
  *   spends any prompt budget. If every target is refused, no patch call is needed; the event still commits.
  * - What a person took back of a kept target reaches the call, so a reverted change is not proposed again.
@@ -78,7 +91,17 @@ type PatchRowSection =
     | { heading: string; empty: true };
 
 /** What a person took back of a page: a section's text, or `deleted` for a deletion they undid. */
-type PatchRowTakenBack = { heading: string; text: string } | { heading: string; deleted: true };
+type PatchRowTakenBack =
+    | { heading: string; text: string }
+    | { heading: string; deleted: true }
+    | { heading: "relationships"; targetPageId?: string; targetName?: string; text: string }
+    | { heading: "relationships"; targetPageId?: string; targetName?: string; deleted: true };
+
+export type PatchRowRelationship =
+    | { targetPageId: string; targetTitle: string; standing: string; userCorrected?: true; disputed?: true }
+    | { targetName: string; standing: string; userCorrected?: true; disputed?: true }
+    | { targetPageId: string; targetTitle: string; locked: true; excerpt?: string }
+    | { targetName: string; locked: true; excerpt?: string };
 
 /** A page as the patch call lists it. */
 export type PatchRow = {
@@ -88,6 +111,8 @@ export type PatchRow = {
     /** The analysis call's note of what changes on the page, at most `factChars` like its own clamp. */
     reason?: string;
     sections: PatchRowSection[];
+    relationships?: PatchRowRelationship[];
+    relationshipsNotShown?: ({ targetPageId: string; targetTitle: string } | { targetName: string })[];
     /** The editable sections past the call's budget, by heading. */
     notShown: string[];
     /** The newest of what a person took back of the page, when there is any. */
@@ -99,6 +124,8 @@ export type ShownPages = {
     rows: PatchRow[];
     /** By page id then heading, the editable body shown; null for locked sections and omitted bodies. */
     seen: ReadonlyMap<string, ReadonlyMap<string, string | null>>;
+    /** By page id then target key, the shown standing; null for locked, filtered or omitted entries. */
+    seenRelationships?: ReadonlyMap<string, ReadonlyMap<string, string | null>>;
     /** Targets with no writable section or legal addition, or with editable bodies none of which fit. */
     refused: MemoryReceipt["refused"];
 };
@@ -106,18 +133,79 @@ export type ShownPages = {
 /** The patches and what bounding them cut, or why the answer cannot be used. */
 export type ParsedPatches = { ok: true; patches: MemoryPatch[]; warnings: Warning[] } | { ok: false; error: string };
 
+export type ShowTargetsContext = {
+    pages?: readonly MemoryPage[];
+    events?: readonly Pick<
+        MemoryEventWrite,
+        "title" | "summary" | "participants" | "keyLines" | "stateChanges" | "knowledge" | "relationshipShifts"
+    >[];
+    texts?: readonly string[];
+};
+
 /** A patch's effect once it is admitted: a null `body` removes the section. */
 type SectionEdit = { heading: string; body: string | null; kind: MemoryHistoryChangeKind; disputed?: boolean };
 
+type GroupEdit =
+    | ({ isRelationship: false } & SectionEdit)
+    | {
+          isRelationship: true;
+          target: MemoryRelationshipTarget;
+          standing: string | null;
+          kind: MemoryHistoryChangeKind;
+          disputed?: boolean;
+      };
+
+const CHARACTER_PATCH_SECTION_SLOTS = CHARACTER_SECTION_SLOTS.filter((slot) => slot !== "relationships");
+
 /** Whether a target has an editable section or can add one under `resolveGroup`'s rules. */
 export function writablePage(page: MemoryPage): boolean {
+    if (page.type !== "character") {
+        return (
+            page.sections.length === 0 ||
+            page.sections.some(({ locked }) => !locked) ||
+            page.sections.length < LIMITS.sectionsPerPage
+        );
+    }
     return (
-        page.sections.length === 0 ||
         page.sections.some(({ locked }) => !locked) ||
+        page.relationships?.some(({ locked }) => !locked) === true ||
+        (page.sections.length === 0 && (page.relationships?.length ?? 0) === 0) ||
         (page.sections.length < LIMITS.sectionsPerPage &&
-            (page.type !== "character" ||
-                CHARACTER_SECTION_SLOTS.some((slot) => !page.sections.some(({ heading }) => heading === slot))))
+            CHARACTER_PATCH_SECTION_SLOTS.some((slot) => !page.sections.some(({ heading }) => heading === slot))) ||
+        (page.relationships !== undefined
+            ? page.relationships.length < LIMITS.relationshipsPerPage
+            : !page.sections.some(({ heading }) => heading === "relationships"))
     );
+}
+
+type EffectiveRelationship = Pick<MemoryRelationship, "target" | "standing" | "locked" | "userCorrected" | "disputed">;
+
+/** Legacy unlocked sections expose the same target entries that the first relationship write will convert. */
+function effectivePageRelationships(
+    page: MemoryPage,
+    livePages: readonly Pick<MemoryPage, "id" | "title" | "aliases">[],
+): {
+    entries: readonly EffectiveRelationship[];
+    legacyLocked: boolean;
+} | null {
+    if (page.type !== "character") return null;
+    if (page.relationships !== undefined) return { entries: page.relationships, legacyLocked: false };
+    const legacy = page.sections.find(({ heading }) => heading === "relationships");
+    if (legacy?.locked) return { entries: [], legacyLocked: true };
+    return {
+        entries: legacy
+            ? parseLegacyRelationshipLines(legacy.body, livePages, page.id)
+                  .slice(0, LIMITS.relationshipsPerPage)
+                  .map(({ target, standing }) => ({
+                      target,
+                      standing,
+                      locked: false,
+                      userCorrected: legacy.userCorrected,
+                      disputed: legacy.disputed,
+                  }))
+            : [],
+        legacyLocked: false,
+    };
 }
 
 /** A pending target can apply only to a live non-scene page that accepts a section edit or addition. */
@@ -174,11 +262,60 @@ export function mergePatchTargets(
  * Locked sections use the remaining room for excerpts of at most `promptSectionSummaryChars`, or just
  * their headings if an excerpt does not fit; their `seen` entries are always null. Rows keep page section
  * order, then empty character slots. A page with no editable sections but room for a legal addition
- * stays in the list.
+ * stays in the list. Character relationships use the same budget after sections, filtered to targets
+ * named by the events or mentioned in context; without events, every target is relevant. Unlocked
+ * legacy relationship sections expose virtual targets until a relationship patch converts them.
  */
-export function showTargets(targets: PagePlan["targets"]): ShownPages {
+export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsContext): ShownPages {
     const rows: PatchRow[] = [];
     const seen = new Map<string, Map<string, string | null>>();
+    const seenRelationships = new Map<string, Map<string, string | null>>();
+    const livePageMap = new Map(
+        [...(context?.pages ?? []), ...targets.map(({ page }) => page)]
+            .filter((page) => page.trashedAt === undefined && page.type !== "scene")
+            .map((page) => [page.id, page]),
+    );
+    const livePages = [...livePageMap.values()];
+    const titles = new Map(livePages.map(({ id, title }) => [id, title]));
+    const relevantPageIds = new Set([
+        ...(context?.events ?? []).flatMap((event) => [
+            ...event.participants,
+            ...event.relationshipShifts.flatMap(({ from, to }) => [from, to]),
+            ...event.stateChanges.map(({ pageId }) => pageId),
+            ...event.knowledge.flatMap(({ pageId, knowers }) => [pageId, ...(knowers ?? [])]),
+        ]),
+        ...targets.map(({ page }) => page.id),
+    ]);
+    const eventTexts = (context?.events ?? []).flatMap((event) => [
+        event.title,
+        event.summary,
+        ...event.keyLines.map(({ text }) => text),
+        ...event.stateChanges.flatMap(({ before, after, quote }) => [before, after, quote]),
+        ...event.knowledge.map(({ fact }) => fact),
+        ...event.relationshipShifts.flatMap(({ direction, note }) => [direction, note]),
+    ]);
+    const relationshipStates = new Map(
+        targets.map(({ page, candidate }) => {
+            const state = effectivePageRelationships(page, livePages);
+            const mentionTexts = [...eventTexts, candidate.reason, ...(context?.texts ?? [])];
+            const relevant =
+                state?.entries.filter(({ target }) => {
+                    if (context?.events === undefined) return true;
+                    return target.kind === "page"
+                        ? relevantPageIds.has(target.pageId) ||
+                              pageNamedInTexts(
+                                  livePageMap.get(target.pageId) ?? { title: target.fallbackName ?? "", aliases: [] },
+                                  mentionTexts,
+                              )
+                        : pageNamedInTexts({ title: target.name, aliases: [] }, mentionTexts);
+                }) ?? [];
+            return [page.id, state && { ...state, relevant }] as const;
+        }),
+    );
+    const targetFields = (target: MemoryRelationshipTarget) =>
+        target.kind === "page"
+            ? { targetPageId: target.pageId, targetTitle: relationshipTargetLabel(target, titles) }
+            : { targetName: target.name };
     const refused: MemoryReceipt["refused"] = [];
     const writable = targets.filter(({ page, candidate }) => {
         if (writablePage(page)) return true;
@@ -191,7 +328,40 @@ export function showTargets(targets: PagePlan["targets"]): ShownPages {
         const listed = revertEntries(page).slice(0, PROMPT_TAKEN_BACK);
         takenBack.set(
             page.id,
-            listed.flatMap(({ heading, before }): PatchRowTakenBack[] => {
+            listed.flatMap((entry): PatchRowTakenBack[] => {
+                const { heading, before } = entry;
+                if (entry.relationshipId !== undefined) {
+                    const target =
+                        entry.relationshipBefore?.target ??
+                        page.relationships?.find((rel) => rel.id === entry.relationshipId)?.target ??
+                        page.history.findLast(
+                            (history) => history.relationshipId === entry.relationshipId && history.relationshipBefore,
+                        )?.relationshipBefore?.target;
+                    const fields =
+                        target?.kind === "page"
+                            ? { targetPageId: target.pageId }
+                            : target?.kind === "name"
+                              ? { targetName: target.name }
+                              : {};
+                    const text = entry.relationshipBefore
+                        ? clampText(entry.relationshipBefore.standing, LIMITS.promptSectionSummaryChars)
+                        : null;
+                    const charge =
+                        heading.length +
+                        (target?.kind === "page"
+                            ? target.pageId.length
+                            : target?.kind === "name"
+                              ? target.name.length
+                              : 0) +
+                        (text?.length ?? 0);
+                    if (charge > room) return [];
+                    room -= charge;
+                    return [
+                        text === null
+                            ? { heading: "relationships", ...fields, deleted: true }
+                            : { heading: "relationships", ...fields, text },
+                    ];
+                }
                 const shown = clampText(heading, LIMITS.labelChars);
                 const text = before && clampText(before.body, LIMITS.promptSectionSummaryChars);
                 const charge = shown.length + (text?.length ?? 0);
@@ -205,9 +375,15 @@ export function showTargets(targets: PagePlan["targets"]): ShownPages {
     }
     for (const { page, candidate } of writable) {
         const headings = new Map<string, string | null>();
+        const relState = relationshipStates.get(page.id);
+        const seenRels = new Map<string, string | null>();
+        if (relState && !relState.legacyLocked) {
+            for (const entry of relState.entries) seenRels.set(relationshipTargetKey(entry.target), null);
+        }
         let editable = 0;
         let shown = 0;
         for (const { heading, body, locked } of page.sections) {
+            if (relState && !relState.legacyLocked && heading === "relationships") continue;
             headings.set(heading, null);
             if (locked) continue;
             editable++;
@@ -217,11 +393,23 @@ export function showTargets(targets: PagePlan["targets"]): ShownPages {
                 shown++;
             }
         }
+        if (relState && !relState.legacyLocked) {
+            for (const entry of relState.relevant) {
+                if (entry.locked) continue;
+                editable++;
+                if (entry.standing.length <= room) {
+                    room -= entry.standing.length;
+                    seenRels.set(relationshipTargetKey(entry.target), entry.standing);
+                    shown++;
+                }
+            }
+        }
         if (editable > 0 && shown === 0) {
             refused.push({ candidate, refusal: "overBudget" });
             continue;
         }
         seen.set(page.id, headings);
+        if (relState && !relState.legacyLocked) seenRelationships.set(page.id, seenRels);
     }
     const reasons = new Map<string, string>();
     for (const { page, candidate } of writable) {
@@ -235,9 +423,11 @@ export function showTargets(targets: PagePlan["targets"]): ShownPages {
         const { id, type, title } = page;
         const headings = seen.get(id);
         if (!headings) continue;
+        const relState = relationshipStates.get(id);
         const sections: PatchRowSection[] = [];
         const notShown: string[] = [];
         for (const { heading, body, locked, userCorrected, disputed } of page.sections) {
+            if (relState && !relState.legacyLocked && heading === "relationships") continue;
             if (locked) {
                 const excerpt = clampText(body, LIMITS.promptSectionSummaryChars);
                 if (excerpt.length <= room) {
@@ -261,23 +451,48 @@ export function showTargets(targets: PagePlan["targets"]): ShownPages {
                 notShown.push(heading);
             }
         }
-        const slots: readonly string[] = type === "character" ? CHARACTER_SECTION_SLOTS : [];
+        const slots: readonly string[] = type === "character" ? CHARACTER_PATCH_SECTION_SLOTS : [];
         for (const heading of slots.filter((slot) => !headings.has(slot))) {
             sections.push({ heading, empty: true });
         }
         const taken = takenBack.get(id) ?? [];
         const reason = reasons.get(id);
+        const relationships: PatchRowRelationship[] = [];
+        const relationshipsNotShown: NonNullable<PatchRow["relationshipsNotShown"]> = [];
+        if (relState && !relState.legacyLocked) {
+            const seenRels = seenRelationships.get(id)!;
+            for (const entry of relState.relevant) {
+                const fields = targetFields(entry.target);
+                if (entry.locked) {
+                    const excerpt = clampText(entry.standing, LIMITS.promptSectionSummaryChars);
+                    const fits = excerpt.length <= room;
+                    if (fits) room -= excerpt.length;
+                    relationships.push({ ...fields, locked: true, ...(fits ? { excerpt } : {}) });
+                } else if (seenRels.get(relationshipTargetKey(entry.target)) === entry.standing) {
+                    relationships.push({
+                        ...fields,
+                        standing: entry.standing,
+                        ...(entry.userCorrected ? { userCorrected: true } : {}),
+                        ...(entry.disputed ? { disputed: true } : {}),
+                    });
+                } else {
+                    relationshipsNotShown.push(fields);
+                }
+            }
+        }
         rows.push({
             id,
             type,
             title,
             ...(reason ? { reason } : {}),
             sections,
+            ...(relState && !relState.legacyLocked ? { relationships } : {}),
+            ...(relationshipsNotShown.length > 0 ? { relationshipsNotShown } : {}),
             notShown,
             ...(taken.length > 0 ? { takenBack: taken } : {}),
         });
     }
-    return { rows, seen, refused };
+    return { rows, seen, seenRelationships, refused };
 }
 
 const collapsedLine = (text: string): string => text.replace(/\s+/g, " ").trim();
@@ -332,11 +547,33 @@ function readPatch(value: unknown): MemoryPatch | undefined {
     if (!isPlainObject(value)) {
         return undefined;
     }
-    const { pageId, heading, body, was } = value;
+    const { pageId, heading, was } = value;
     const op = MEMORY_PATCH_OPS.find((entry) => entry === value.op);
     if (typeof pageId !== "string" || typeof heading !== "string" || heading.trim() === "" || !op) {
         return undefined;
     }
+    let targetPageId: string | undefined;
+    let targetName: string | undefined;
+    if ("targetPageId" in value && value.targetPageId !== undefined) {
+        if (typeof value.targetPageId !== "string" || value.targetPageId.trim() === "") return undefined;
+        targetPageId = clampText(value.targetPageId.trim(), LIMITS.idChars);
+    }
+    if ("targetName" in value && value.targetName !== undefined) {
+        if (typeof value.targetName !== "string" || value.targetName.trim() === "") return undefined;
+        targetName = clampText(value.targetName.trim(), LIMITS.labelChars);
+    }
+    if (targetPageId !== undefined && targetName !== undefined) return undefined;
+    if (
+        (targetPageId !== undefined || targetName !== undefined) &&
+        (heading.trim() !== "relationships" || op === "delta")
+    )
+        return undefined;
+    const rawBody =
+        typeof value.body === "string"
+            ? value.body
+            : heading.trim() === "relationships" && typeof value.standing === "string"
+              ? value.standing
+              : undefined;
     const conflict = MEMORY_PATCH_CONFLICTS.find((entry) => entry === value.conflict);
     const confidence = readConfidence(value.confidence);
     const delta = op === "delta" ? readDelta(value.delta) : undefined;
@@ -345,11 +582,13 @@ function readPatch(value: unknown): MemoryPatch | undefined {
         pageId: clampText(pageId, LIMITS.idChars),
         heading: clampText(heading.trim(), LIMITS.labelChars),
         op,
+        ...(targetPageId ? { targetPageId } : {}),
+        ...(targetName ? { targetName } : {}),
         // A run keeps this, so it is bounded, but a body too long must still read as too long
         // (`resolveGroup`), even where the cut would split a surrogate pair and lose a unit. The
         // "(was: ...)" lines go first, so the cut never hides what admission would have accepted whole.
-        ...(op !== "delta" && typeof body === "string"
-            ? { body: clampText(withoutWasLines(body), LIMITS.sectionBodyChars + 2) }
+        ...(op !== "delta" && rawBody !== undefined
+            ? { body: clampText(withoutWasLines(rawBody), LIMITS.sectionBodyChars + 2) }
             : {}),
         ...(delta ? { delta } : {}),
         ...(conflict ? { conflict } : {}),
@@ -498,13 +737,97 @@ function resolveGroup(
     page: MemoryPage,
     group: readonly MemoryPatch[],
     shown: ReadonlyMap<string, string | null>,
-): (SectionEdit | string)[] {
-    const slots: readonly string[] = CHARACTER_SECTION_SLOTS;
+    seenRels: ReadonlyMap<string, string | null>,
+    livePageMap: ReadonlyMap<string, MemoryPage>,
+    relationshipHardCap: number,
+): (GroupEdit | string)[] {
+    const slots: readonly string[] = CHARACTER_PATCH_SECTION_SLOTS;
     const handled = new Set<string>();
+    const handledRelKeys = new Set<string>();
+    const relState = effectivePageRelationships(page, [...livePageMap.values()]);
+    const effectiveRels = relState?.entries ?? [];
     // Deletes make room for additions in any order; oversized additions consume no room.
-    let sections = page.sections.length - group.filter(({ op }) => op === "delete").length;
+    let sections =
+        page.sections.length -
+        group.filter(
+            ({ heading, op }) => op === "delete" && !(page.type === "character" && heading === "relationships"),
+        ).length;
+    let relCount =
+        effectiveRels.length -
+        group.filter((patch) => {
+            if (patch.heading !== "relationships" || patch.op !== "delete") return false;
+            const target: MemoryRelationshipTarget | undefined =
+                patch.targetPageId !== undefined
+                    ? { kind: "page", pageId: patch.targetPageId }
+                    : patch.targetName !== undefined
+                      ? { kind: "name", name: patch.targetName }
+                      : undefined;
+            return (
+                target !== undefined &&
+                effectiveRels.some(
+                    (entry) =>
+                        !entry.locked &&
+                        relationshipTargetKey(entry.target) === relationshipTargetKey(target) &&
+                        seenRels.get(relationshipTargetKey(target)) === entry.standing,
+                )
+            );
+        }).length;
     return group.map((patch) => {
         const { heading, op } = patch;
+        if (page.type === "character" && heading === "relationships") {
+            if (relState?.legacyLocked) return "lockedSection";
+            if (op === "delta") return "deltaMismatch";
+            if ((patch.targetPageId !== undefined) === (patch.targetName !== undefined))
+                return "invalidRelationshipTarget";
+            if (patch.targetPageId === page.id) return "invalidRelationshipTarget";
+            const requestedTarget: MemoryRelationshipTarget =
+                patch.targetPageId !== undefined
+                    ? { kind: "page", pageId: patch.targetPageId }
+                    : { kind: "name", name: patch.targetName! };
+            const key = relationshipTargetKey(requestedTarget);
+            const existing = effectiveRels.find((entry) => relationshipTargetKey(entry.target) === key);
+            let target = requestedTarget;
+            if (target.kind === "page") {
+                const fallbackName =
+                    livePageMap.get(target.pageId)?.title ??
+                    (existing?.target.kind === "page" ? existing.target.fallbackName : undefined);
+                target = { ...target, ...(fallbackName ? { fallbackName } : {}) };
+            } else if (existing) {
+                target = existing.target;
+            }
+            if (handledRelKeys.has(key)) return "duplicateRelationship";
+            handledRelKeys.add(key);
+            if (existing?.locked) return "lockedSection";
+            if (existing ? seenRels.get(key) !== existing.standing : seenRels.has(key) || op === "delete")
+                return "unseenSection";
+            if (!existing && (target.kind === "name" || !livePageMap.has(target.pageId)))
+                return "invalidRelationshipTarget";
+            if (op === "delete")
+                return { isRelationship: true, target: existing!.target, standing: null, kind: "delete" };
+            if (!existing && relCount + 1 > LIMITS.relationshipsPerPage) return "tooManyRelationships";
+            const rawStanding = patch.body ?? "";
+            const standing = withoutWasLines(rawStanding);
+            if (standing === "") return "emptyBody";
+            if (rawStanding.length > relationshipHardCap) return "relationshipTooLong";
+            if (existing) {
+                const disputed =
+                    patch.conflict === "contradiction" && (patch.confidence ?? 0) < LIMITS.contradictionConfidence;
+                const joined = disputed
+                    ? `${disputedStanding(existing.standing)}\n${DISPUTED_LINE} ${standing}`
+                    : standing;
+                if (joined.length > LIMITS.sectionBodyChars) return "relationshipTooLong";
+                return {
+                    isRelationship: true,
+                    target,
+                    standing: joined,
+                    kind: patch.conflict === "contradiction" ? "contradiction" : "change",
+                    ...(disputed ? { disputed } : {}),
+                };
+            }
+            relCount++;
+            return { isRelationship: true, target, standing, kind: "create" };
+        }
+        if (patch.targetPageId !== undefined || patch.targetName !== undefined) return "invalidRelationshipTarget";
         const section = page.sections.find((entry) => entry.heading === heading);
         if (section?.locked) {
             return "lockedSection";
@@ -517,7 +840,7 @@ function resolveGroup(
         }
         handled.add(heading);
         if (op === "delete") {
-            return { heading, body: null, kind: "delete" };
+            return { isRelationship: false, heading, body: null, kind: "delete" };
         }
         let deltaBody: string | undefined;
         if (op === "delta") {
@@ -554,17 +877,38 @@ function resolveGroup(
         // A character's currentState and condition hold present values alone (`PATCH_RULES`), so they keep
         // no replaced value.
         const keepsWas = !(page.type === "character" && PRESENT_ONLY_SLOTS.has(heading));
-        return section ? upsertOver(section, patch, body, keepsWas) : { heading, body, kind: "create" };
+        const edit = section ? upsertOver(section, patch, body, keepsWas) : { heading, body, kind: "create" as const };
+        return typeof edit === "string" ? edit : { isRelationship: false, ...edit };
     });
 }
 
-/** Whether `edits` leave a page that had sections with no section that has text. */
-function emptiesPage(page: MemoryPage, edits: readonly SectionEdit[]): boolean {
-    const removed = new Set(edits.flatMap(({ heading, body }) => (body === null ? [heading] : [])));
+/** A relationship conversion removes the legacy section; either standing relationships or section text keep a page. */
+function emptiesPage(page: MemoryPage, edits: readonly GroupEdit[], livePages: readonly MemoryPage[]): boolean {
+    const converting =
+        page.type === "character" && page.relationships === undefined && edits.some((edit) => edit.isRelationship);
+    const sections = new Map(
+        page.sections
+            .filter(({ heading }) => !(converting && heading === "relationships"))
+            .map(({ heading, body }) => [heading, body]),
+    );
+    const relationships = new Set(
+        (effectivePageRelationships(page, livePages)?.entries ?? []).map(({ target }) => relationshipTargetKey(target)),
+    );
+    for (const edit of edits) {
+        if (edit.isRelationship) {
+            const key = relationshipTargetKey(edit.target);
+            if (edit.standing === null) relationships.delete(key);
+            else relationships.add(key);
+        } else if (edit.body === null) {
+            sections.delete(edit.heading);
+        } else {
+            sections.set(edit.heading, edit.body);
+        }
+    }
     return (
-        page.sections.length > 0 &&
-        edits.every(({ body }) => body === null) &&
-        page.sections.every(({ heading, body }) => removed.has(heading) || body.trim() === "")
+        (page.sections.length > 0 || (page.relationships?.length ?? 0) > 0) &&
+        ![...sections.values()].some((body) => body.trim() !== "") &&
+        relationships.size === 0
     );
 }
 
@@ -577,7 +921,11 @@ function emptiesPage(page: MemoryPage, edits: readonly SectionEdit[]): boolean {
  * - `unseenSection`: an existing body was not shown or changed since, a section was added or deleted
  *   since it was shown, or a delete names no section.
  * - `duplicateHeading`: the group names the same heading twice.
- * - `notASlot`: adds to a character outside `CHARACTER_SECTION_SLOTS`.
+ * - `notASlot`: adds a character section outside `CHARACTER_PATCH_SECTION_SLOTS`.
+ * - `invalidRelationshipTarget`: a relationship lacks one valid target, targets itself, or creates an
+ *   unlinked target or a link to a page that is not live and non-scene.
+ * - `duplicateRelationship`: the group names the same relationship target twice.
+ * - `tooManyRelationships`: additions exceed `relationshipsPerPage` after valid deletes make room.
  * - `tooManySections`: additions exceed `sectionsPerPage`, after this group's deletes make room.
  * - `emptyBody`: an upsert is blank, or holds nothing but "(was: ...)" lines.
  * - `deltaMismatch`: a delta needs an existing, undisputed character list section with current text,
@@ -586,8 +934,9 @@ function emptiesPage(page: MemoryPage, edits: readonly SectionEdit[]): boolean {
  * - `sectionTooLong`: the answered body, its "(was: ...)" lines gone, a delta's result, or the joined body exceeds
  *   `sectionBodyChars`; nothing is cut to fit, and a trim never brings a cut body under the limit.
  *
- * `sectionTooLong` refuses only its patch. Every other refusal cancels its page's whole group; otherwise
- * valid patches read `pageRefused`. If the remaining edits would empty a page that had sections, those
+ * `sectionTooLong` and `relationshipTooLong` refuse only their patch. The latter checks the standing's
+ * hard cap and a disputed join's storage limit. Every other refusal cancels its page's whole group; otherwise
+ * valid patches read `pageRefused`. If the remaining edits would empty a page that had sections or relationships, those
  * edits read `emptiesPage`. Other pages and the event still commit.
  * A delta becomes a whole body and follows the same upsert path. An upsert of existing text is `change`,
  * or `contradiction` for that conflict. At or above
@@ -603,9 +952,36 @@ export function applyPatches(arg: {
     pages: ReadonlyMap<string, MemoryPage>;
     patches: readonly MemoryPatch[];
     seen: ShownPages["seen"];
+    seenRelationships?: ShownPages["seenRelationships"];
+    relationshipStandingHardChars?: number;
     stamp: PageStamp;
 }): Warning[] {
     const { changes, pages, seen, stamp } = arg;
+    const livePageMap = new Map(pages);
+    for (const { page } of changes.values()) livePageMap.set(page.id, page);
+    for (const [id, page] of livePageMap) {
+        if (page.trashedAt !== undefined || page.type === "scene") livePageMap.delete(id);
+    }
+    const livePages = [...livePageMap.values()];
+    const titles = new Map(livePages.map(({ id, title }) => [id, title]));
+    const relationshipHardCap =
+        arg.relationshipStandingHardChars ??
+        resolveRelationshipStandingHardCap(LIMITS.relationshipStandingSoftChars, null);
+    const patchWarning = (
+        kind: string,
+        page: Pick<MemoryPage, "id" | "title"> & Partial<Pick<MemoryPage, "type">>,
+        patch: MemoryPatch,
+    ) => {
+        const label =
+            patch.targetPageId !== undefined
+                ? (titles.get(patch.targetPageId) ?? patch.targetPageId)
+                : patch.targetName;
+        return (patch.heading === "relationships" && page.type === "character") ||
+            patch.targetPageId ||
+            patch.targetName
+            ? relationshipWarning(kind, page, label)
+            : sectionWarning(kind, page, patch.heading);
+    };
     const groups = new Map<string, MemoryPatch[]>();
     for (const patch of arg.patches) {
         groups.set(patch.pageId, [...(groups.get(patch.pageId) ?? []), patch]);
@@ -616,32 +992,57 @@ export function applyPatches(arg: {
         const shown = seen.get(pageId);
         if (!page || !shown) {
             const named = page ?? { id: pageId, title: pageId };
-            warnings.push(...group.map(({ heading }) => sectionWarning("unseenPage", named, heading)));
+            warnings.push(...group.map((patch) => patchWarning("unseenPage", named, patch)));
             continue;
         }
-        const outcomes = resolveGroup(page, group, shown);
+        const outcomes = resolveGroup(
+            page,
+            group,
+            shown,
+            arg.seenRelationships?.get(page.id) ?? new Map(),
+            livePageMap,
+            relationshipHardCap,
+        );
         const edits = outcomes.filter((outcome) => typeof outcome !== "string");
-        if (outcomes.some((outcome) => typeof outcome === "string" && outcome !== "sectionTooLong")) {
+        if (
+            outcomes.some(
+                (outcome) =>
+                    typeof outcome === "string" && outcome !== "sectionTooLong" && outcome !== "relationshipTooLong",
+            )
+        ) {
             warnings.push(
-                ...group.map(({ heading }, index) => {
+                ...group.map((patch, index) => {
                     const outcome = outcomes[index];
-                    return sectionWarning(typeof outcome === "string" ? outcome : "pageRefused", page, heading);
+                    return patchWarning(typeof outcome === "string" ? outcome : "pageRefused", page, patch);
                 }),
             );
         } else {
             outcomes.forEach((outcome, index) => {
                 if (typeof outcome === "string") {
-                    warnings.push(sectionWarning(outcome, page, group[index].heading));
+                    warnings.push(patchWarning(outcome, page, group[index]));
                 }
             });
-            if (emptiesPage(page, edits)) {
-                warnings.push(...edits.map(({ heading }) => sectionWarning("emptiesPage", page, heading)));
+            if (emptiesPage(page, edits, livePages)) {
+                warnings.push(
+                    ...edits.map((edit) =>
+                        edit.isRelationship
+                            ? relationshipWarning("emptiesPage", page, relationshipTargetLabel(edit.target, titles))
+                            : sectionWarning("emptiesPage", page, edit.heading),
+                    ),
+                );
                 continue;
             }
             for (const edit of edits) {
-                changeSection(changes, changes.get(pageId)?.page ?? page, edit, stamp);
-                if (edit.disputed) {
-                    warnings.push(sectionWarning("disputed", page, edit.heading));
+                const currentPage = changes.get(pageId)?.page ?? page;
+                if (edit.isRelationship) {
+                    changeRelationship(changes, currentPage, edit, stamp, livePages, titles);
+                    if (edit.disputed)
+                        warnings.push(
+                            relationshipWarning("disputed", page, relationshipTargetLabel(edit.target, titles)),
+                        );
+                } else {
+                    changeSection(changes, currentPage, edit, stamp);
+                    if (edit.disputed) warnings.push(sectionWarning("disputed", page, edit.heading));
                 }
             }
         }
@@ -665,6 +1066,8 @@ export function commitPages(arg: {
     admission: Pick<Admission, "event" | "repeated" | "scene">;
     patches: readonly MemoryPatch[];
     seen: ShownPages["seen"];
+    seenRelationships?: ShownPages["seenRelationships"];
+    relationshipStandingHardChars?: number;
     /** The shorter bodies the run's compaction calls gave. */
     compactions: readonly Compaction[];
     /** The id of a scene page made now, the same on every attempt of a run. */
@@ -679,7 +1082,15 @@ export function commitPages(arg: {
     }
     const scene = arg.pages.find(({ type }) => type === "scene") ?? addPage(changes, newScenePage(arg.sceneId), stamp);
     const seen = admission.repeated ? new Map() : arg.seen;
-    const warnings = applyPatches({ changes, pages, patches, seen, stamp });
+    const warnings = applyPatches({
+        changes,
+        pages,
+        patches,
+        seen,
+        stamp,
+        seenRelationships: arg.seenRelationships,
+        relationshipStandingHardChars: arg.relationshipStandingHardChars,
+    });
     warnings.push(...applyCompactions({ changes, pages, compactions, stamp }));
     if (!admission.repeated) {
         addLinks(
@@ -691,10 +1102,13 @@ export function commitPages(arg: {
     if (admission.scene) {
         warnings.push(...rewriteScene(changes, changes.get(scene.id)?.page ?? scene, admission.scene, stamp));
     }
+    const titles = new Map(
+        [...pages.values(), ...[...changes.values()].map(({ page }) => page)].map(({ id, title }) => [id, title]),
+    );
     return {
         pages: [...changes.values()].map(({ page }) => page),
         receipts: receiptPages(changes),
         warnings,
-        vectorTexts: changedSectionTexts(changes),
+        vectorTexts: changedSectionTexts(changes, titles),
     };
 }

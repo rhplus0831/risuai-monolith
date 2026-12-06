@@ -605,6 +605,80 @@ describe("structured memory tasks", () => {
             expect(writerFailing(contents(t).runs)).toBe(false);
         });
 
+        it("flushes structured relationships with soft/hard caps, zero compaction, labels, and vector warming", async () => {
+            const t = batched({
+                relationshipStandingSoftChars: 80,
+                relationshipStandingHardChars: 130,
+            });
+            const [cara] = memoryRecords(["cara"], "Cara").pages;
+            cara.type = "character";
+            cara.sections = [{ ...cara.sections[0], heading: "identity", body: "Courier" }];
+            const [mira] = memoryRecords(["mira"], "Mira").pages;
+            mira.type = "character";
+            mira.sections = [{ ...mira.sections[0], heading: "identity", body: "Navigator" }];
+            const earlier = pending(t, "voyage", [0, 1], [cara.id, mira.id]);
+            writeMemory(t.store, "c", "k1", { pages: [cara, mira], events: [earlier] });
+
+            const finished = flush(t);
+            const request = await flushRequest(t, finished, 0);
+            expect(JSON.stringify(request.body)).toContain("in at most 80 characters");
+            request.answer(
+                JSON.stringify({
+                    patches: [
+                        {
+                            pageId: "cara",
+                            heading: "relationships",
+                            targetPageId: "mira",
+                            op: "upsert",
+                            body: "Trusted navigator on deck.",
+                        },
+                        {
+                            pageId: "cara",
+                            heading: "goals",
+                            op: "upsert",
+                            body: "- Deliver the ledger.",
+                        },
+                        {
+                            pageId: "mira",
+                            heading: "relationships",
+                            targetPageId: "cara",
+                            op: "upsert",
+                            body: "x".repeat(131),
+                        },
+                    ],
+                }),
+            );
+            const flushed = await finished;
+            expect(flushed).toMatchObject({
+                outcome: "flushed",
+                result: {
+                    kind: "memoryFlush",
+                    warnings: [
+                        expect.objectContaining({
+                            kind: "relationshipTooLong",
+                            pageId: "mira",
+                            heading: "relationships",
+                        }),
+                    ],
+                },
+            });
+            expect(t.provider.requests).toHaveLength(1);
+            expect(runRecord(t)).toMatchObject({
+                kind: "flush",
+                labels: { cara: "Cara", mira: "Mira" },
+                usage: { stages: [{ stage: "patch", calls: 1 }] },
+            });
+            expect(pageRecords(t).find(({ id }) => id === "cara")!.relationships).toEqual([
+                expect.objectContaining({
+                    target: { kind: "page", pageId: "mira", fallbackName: "Mira" },
+                    standing: "Trusted navigator on deck.",
+                }),
+            ]);
+            expect(t.embeddings.bodies.flatMap(({ input }) => input)).toContain(
+                "Cara: relationships - Mira: Trusted navigator on deck.",
+            );
+        });
+
         it.each(["edited", "retracted"] as const)(
             "refuses a standalone flush when a participating event is %s during the call",
             async (change) => {

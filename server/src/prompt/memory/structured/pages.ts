@@ -18,6 +18,7 @@ import {
     type MemoryReceipt,
     type MemoryRelationship,
     type MemoryRelationshipHistorySnapshot,
+    type MemoryRelationshipTarget,
     type MemorySceneDraft,
     type MemorySection,
     type MemorySource,
@@ -618,6 +619,21 @@ export function sectionWarning(kind: string, page: Pick<MemoryPage, "id" | "titl
     return { kind, pageId: page.id, heading, detail: `${page.title}: ${heading}` };
 }
 
+export function relationshipWarning(
+    kind: string,
+    page: Pick<MemoryPage, "id" | "title">,
+    targetLabel?: string,
+): Warning {
+    return targetLabel?.trim()
+        ? {
+              kind,
+              pageId: page.id,
+              heading: "relationships",
+              detail: `${page.title}: relationships (${targetLabel.trim()})`,
+          }
+        : sectionWarning(kind, page, "relationships");
+}
+
 /** `before` and `added`, each key once at its newest place, keeping the newest `sectionEvidence`. */
 function newestEvidence<T>(before: readonly T[], added: readonly T[], key: (item: T) => string): T[] {
     const kept = new Map<string, T>();
@@ -764,6 +780,84 @@ export function changeSection(
     ]);
 }
 
+/** Writes one relationship, retaining its history, evidence and marks independently of other targets. */
+export function changeRelationship(
+    changes: PageChanges,
+    page: MemoryPage,
+    edit: {
+        target: MemoryRelationshipTarget;
+        standing: string | null;
+        kind: MemoryHistoryChangeKind;
+        disputed?: boolean;
+    },
+    stamp: PageStamp,
+    livePages: readonly Pick<MemoryPage, "id" | "title" | "aliases">[],
+    titles: ReadonlyMap<string, string>,
+): void {
+    const evidence = page.type === "scene" ? undefined : stamp.byPage?.get(page.id);
+    if (evidence) stamp = { ...stamp, ...evidence };
+    if (page.type === "character" && page.relationships === undefined) {
+        page = page.sections.some(({ heading }) => heading === "relationships")
+            ? convertLegacyRelationshipsSection(page, livePages, stamp.newId)
+            : { ...page, relationships: [] };
+    }
+    const before = page.relationships!.find(
+        (rel) => relationshipTargetKey(rel.target) === relationshipTargetKey(edit.target),
+    );
+    const sameText = edit.standing === before?.standing;
+    const replacesCorrection = !!before?.userCorrected && !edit.disputed && !sameText;
+    const relationshipId = before?.id ?? stamp.newId();
+    const entry: MemoryPageHistoryEntry = {
+        id: stamp.newId(),
+        heading: "relationships",
+        before: null,
+        relationshipId,
+        relationshipBefore: before ? relationshipSnapshot(before) : null,
+        kind: edit.kind,
+        highlighted: replacesCorrection || (!sameText && ruleHighlights(stamp, edit.kind, page)),
+        eventId: stamp.eventId,
+        at: stamp.at,
+    };
+    const history = [...page.history, entry].slice(-LIMITS.pageHistoryEntries);
+    let relationships = page.relationships!.filter((rel) => rel !== before);
+    if (edit.standing !== null) {
+        const kept = before && (sameText || edit.disputed || edit.kind === "compact") ? before : undefined;
+        const written: MemoryRelationship = {
+            locked: false,
+            ...before,
+            id: relationshipId,
+            target: edit.target,
+            standing: edit.standing,
+            provenance: newestEvidence(kept?.provenance ?? [], stamp.provenance ?? [stamp.eventId], (id) => id),
+            sources: newestEvidence(kept?.sources ?? [], stamp.sources, ({ messageId }) => messageId),
+            updatedAt: stamp.at,
+        };
+        delete written.unsupported;
+        delete written.disputed;
+        if (edit.disputed || (before?.disputed && (sameText || holdsDisputedLine(edit.standing)))) {
+            written.disputed = true;
+        }
+        if (replacesCorrection) delete written.userCorrected;
+        relationships = before
+            ? page.relationships!.map((rel) => (rel === before ? written : rel))
+            : [...page.relationships!, written];
+    }
+    putPage(changes, { ...page, relationships, history }, [
+        {
+            heading: "relationships",
+            relationshipId,
+            relationshipTarget: clampText(
+                relationshipTargetLabel(before?.target ?? edit.target, titles),
+                LIMITS.labelChars,
+            ),
+            ...(before ? { beforeHash: bodyHash(before.standing) } : {}),
+            ...(edit.standing !== null ? { afterHash: bodyHash(edit.standing) } : {}),
+            historyId: entry.id,
+            ...(entry.highlighted ? { highlighted: edit.kind } : {}),
+        },
+    ]);
+}
+
 /**
  * Gives each shift's `from` page a link to its `to` page, which nothing else fills, as the newest of its
  * links: a page keeps the newest `pageRefsPerItem`, and a shift to a page already linked moves that link
@@ -878,15 +972,26 @@ export function receiptPages(changes: PageChanges): MemoryReceipt["pages"] {
     }));
 }
 
-/** The text of every section `changes` wrote and left standing; the scene's take no vectors. */
-export function changedSectionTexts(changes: PageChanges): string[] {
+/** Text for the sections and relationships `changes` wrote and left standing; scenes take no vectors. */
+export function changedSectionTexts(changes: PageChanges, titles?: ReadonlyMap<string, string>): string[] {
+    const resolvedTitles = new Map(titles ?? []);
+    for (const { page } of changes.values()) resolvedTitles.set(page.id, page.title);
     return [...changes.values()].flatMap(({ page, sections }) => {
-        const headings = new Set(sections.map(({ heading }) => heading));
-        return page.type === "scene"
-            ? []
-            : page.sections
-                  .filter(({ heading }) => headings.has(heading))
-                  .map((section) => sectionVectorText(page, section));
+        if (page.type === "scene") return [];
+        const headings = new Set(
+            sections.filter((row) => row.relationshipId === undefined).map(({ heading }) => heading),
+        );
+        const relationships = new Set(
+            sections.filter((row) => row.relationshipId !== undefined).map(({ relationshipId }) => relationshipId),
+        );
+        return [
+            ...page.sections
+                .filter(({ heading }) => headings.has(heading))
+                .map((section) => sectionVectorText(page, section)),
+            ...(page.relationships ?? [])
+                .filter(({ id }) => relationships.has(id))
+                .map((rel) => relationshipVectorText(page, rel, resolvedTitles)),
+        ];
     });
 }
 

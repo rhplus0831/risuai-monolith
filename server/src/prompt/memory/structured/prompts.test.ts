@@ -307,7 +307,7 @@ const characterSlotRules = [
     { heading: "currentState", openings: ["- currentState holds"] },
     { heading: "condition", openings: ["- condition holds"] },
     { heading: "knowledge", openings: ["- knowledge holds"] },
-    { heading: "relationships", openings: ["- relationships is"] },
+    { heading: "relationships", openings: ["- relationships are"] },
     { heading: "goals", openings: ["- goals holds"] },
     { heading: "inventory", openings: ["- inventory holds"] },
     { heading: "openContinuity", openings: ["- openContinuity holds"] },
@@ -413,7 +413,7 @@ it.each([
     },
 );
 
-it.each(characterSlotRules)(
+it.each(characterSlotRules.filter(({ heading }) => heading !== "relationships"))(
     "includes $heading rules only for editable or empty character sections",
     ({ heading, openings }) => {
         const character: PatchRow = { ...locationPatchRow, type: "character" };
@@ -462,8 +462,28 @@ function rowsNeedingEveryRule(): PatchRow[] {
     const section = character.sections[0];
     character.type = "character";
     character.sections = characterSlotRules
-        .filter(({ heading }) => heading !== "inventory")
+        .filter(({ heading }) => heading !== "inventory" && heading !== "relationships")
         .map(({ heading }) => ({ ...section, heading, body: "A fact\nA second fact\nA third fact" }));
+    character.relationships = [
+        {
+            id: "rel-locked",
+            target: { kind: "name", name: "Oren" },
+            standing: "Old friend",
+            locked: true,
+            updatedAt: 1,
+            provenance: [],
+            sources: [],
+        },
+        {
+            id: "rel-shown",
+            target: { kind: "name", name: "Mira" },
+            standing: "Ally",
+            locked: false,
+            updatedAt: 1,
+            provenance: [],
+            sources: [],
+        },
+    ];
     character.sections[0].disputed = true;
     character.sections[1].userCorrected = true;
     character.history = [
@@ -779,7 +799,7 @@ it("carries each batch section once with its target length, shared instructions,
     });
     const targets: CompactionTarget[] = [
         { page: { id: "ada", type: "character", title: "Ada" }, heading: "knowledge", body: "The key is hidden." },
-        { page: { id: "ada", type: "character", title: "Ada" }, heading: "relationships", body: "- Bea: trusted" },
+        { page: { id: "ada", type: "character", title: "Ada" }, heading: "goals", body: "- Find the key" },
         {
             page: { id: "harbor", type: "location", title: "Harbor" },
             heading: "Gate",
@@ -821,9 +841,9 @@ it("carries each batch section once with its target length, shared instructions,
             pageId: "ada",
             type: "character",
             title: "Ada",
-            heading: "relationships",
-            targetChars: 1020,
-            body: "- Bea: trusted",
+            heading: "goals",
+            targetChars: 1360,
+            body: "- Find the key",
         },
         {
             pageId: "harbor",
@@ -844,7 +864,7 @@ it("carries each batch section once with its target length, shared instructions,
     }
 });
 
-it("includes each specialized batch rule once only when its heading is present", () => {
+it("includes knowledge batch compaction rule once only when knowledge is present", () => {
     for (const headings of [
         ["knowledge", "knowledge"],
         ["relationships", "relationships"],
@@ -865,10 +885,9 @@ it("includes each specialized batch rule once only when its heading is present",
         for (const excerpt of ["Keep secrets", "each fact remains on the timeline", "Keep one fact per line"]) {
             expect(text.split(excerpt), headings.join(", ")).toHaveLength(headings.includes("knowledge") ? 2 : 1);
         }
-        for (const excerpt of ["one line per other character", "dropping how it changed and why"]) {
-            expect(text.split(excerpt), headings.join(", ")).toHaveLength(headings.includes("relationships") ? 2 : 1);
-        }
-        expect(text.includes("Keep every fact that is still true")).toBe(headings.includes("goals"));
+        expect(text.includes("Keep every fact that is still true")).toBe(
+            headings.some((heading) => heading !== "knowledge"),
+        );
     }
 });
 
@@ -932,17 +951,10 @@ it("reserves patch space for taken-back text before bodies and tells the writer 
     ).toBeLessThanOrEqual(LIMITS.promptPatchChars);
     expect(slots.rules).toContain("change it only when the event contradicts them");
     expect(slots.rules).toContain("do not write that text again");
-    for (const slot of [
-        "identity",
-        "currentState",
-        "knowledge",
-        "relationships",
-        "goals",
-        "inventory",
-        "openContinuity",
-    ]) {
-        expect(slots.rules, slot).toMatch(new RegExp(`^- ${slot} (holds|is) `, "m"));
+    for (const slot of ["identity", "currentState", "knowledge", "goals", "inventory", "openContinuity"]) {
+        expect(slots.rules, slot).toMatch(new RegExp(`^- ${slot} holds `, "m"));
     }
+    expect(slots.rules).toMatch(/^- relationships are per-target entries /m);
     expect(slots.rules).toContain("never write one into a body");
     expect(slots.rules).toContain('A section marked disputed holds two values, the second on a "[disputed]" line');
     expect(slots.rules).toMatch(/^- A page's "reason" is .*not itself evidence/m);
@@ -1070,7 +1082,7 @@ it("checks custom slots after CBS and fills quoted data without evaluating it ag
     }
 });
 
-it("compacts knowledge and relationships by their slot rules while keeping other slots factual", () => {
+it("compacts knowledge by its slot rules while keeping other slots factual", () => {
     const rules = (heading: string) =>
         compactSlots({
             language: "English",
@@ -1084,38 +1096,35 @@ it("compacts knowledge and relationships by their slot rules while keeping other
     expect(knowledge).toContain("at most 850 characters");
     expect(knowledge).toContain("each fact remains on the timeline");
     expect(knowledge).not.toContain("Keep every fact that is still true");
-    const relationships = rules("relationships");
-    expect(relationships).toContain("at most 1020 characters");
-    expect(relationships).toContain("one line per other character");
-    expect(relationships).not.toContain("Keep every fact that is still true");
     const goals = rules("goals");
     expect(goals).toContain("at most 1360 characters");
     expect(goals).toContain("Keep every fact that is still true");
-    expect(goals).not.toContain("one line per other character");
+    const generalRelationships = rules("relationships");
+    expect(generalRelationships).toContain("at most 1360 characters");
+    expect(generalRelationships).toContain("Keep every fact that is still true");
 });
 
-it("applies character compaction rules only to character pages with the same headings", () => {
+it("applies character knowledge compaction rules only to character pages", () => {
     const language = "English";
     const target = (type: "character" | "location", heading: string): CompactionTarget => ({
         page: { id: type, type, title: type },
         heading,
         body: "The ferry leaves from the old pier.",
     });
-    const headings = ["knowledge", "relationships"];
+    const headings = ["knowledge", "goals"];
     const place = headings.map((heading) => target("location", heading));
     const character = headings.map((heading) => target("character", heading));
     const general = "Keep every fact that is still true";
     for (const section of place) {
         const { rules } = compactSlots({ language, target: section });
         expect(rules).toContain(general);
-        expect(rules).not.toMatch(/Keep secrets|one line per other character/);
+        expect(rules).not.toContain("Keep secrets");
     }
     const { rules } = batchCompactSlots({ language, targets: [...place, ...character] });
     expect(rules).toContain(
         `For all sections on non-character pages and all other headings on character pages:\n- ${general}`,
     );
     expect(rules).toContain('For character pages\' "knowledge" sections:\n- Keep secrets');
-    expect(rules).toContain('For character pages\' "relationships" sections:\n- Keep one line per other character');
 });
 
 it("lists open threads about who is on stage before older ones and states how many are left out", () => {
@@ -1191,7 +1200,7 @@ it("names delta and its add, replace and remove shape in the patch format", () =
 
 it("offers the delta rule for every eligible character slot with at least three current lines", () => {
     const event = memoryRecords(["event"]).events[0];
-    for (const heading of ["condition", "relationships", "knowledge", "goals", "inventory", "openContinuity"]) {
+    for (const heading of ["condition", "knowledge", "goals", "inventory", "openContinuity"]) {
         const row: PatchRow = {
             id: "ada",
             type: "character",
@@ -1240,6 +1249,15 @@ it("omits the delta rule unless one shown section is an editable unbounded undis
                     sections: [
                         { heading: "knowledge", body: "- First: one\n- Second: two\n(was: - Old: one\n- Older: two)" },
                     ],
+                },
+            ],
+        },
+        {
+            name: "a character relationships list",
+            rows: [
+                {
+                    ...character,
+                    relationships: [{ targetName: "Mira", standing: "Sister" }],
                 },
             ],
         },
@@ -1306,4 +1324,64 @@ it("keeps a single patch event unwrapped and orders a batch oldest first with la
         `${single.rules}\n- Events are ordered oldest first; a later event overrides an earlier one.\n\nInstructions for this roleplay's memory, which add to the rules above and never change the answer's format:\nPreserve names.`,
     );
     expect({ ...batch, previous: single.previous, rules: single.rules }).toEqual(single);
+});
+
+it("applies custom relationshipStandingSoftChars and triggers relationship patch rules from structured rows", () => {
+    const event = memoryRecords(["event"]).events[0];
+    const character: PatchRow = { id: "ada", type: "character", title: "Ada", sections: [], notShown: [] };
+    const cases: { name: string; row: PatchRow; openings: string[]; protection?: string }[] = [
+        {
+            name: "structured relationships with custom soft cap",
+            row: { ...character, relationships: [{ targetPageId: "mira", targetTitle: "Mira", standing: "Ally" }] },
+            openings: ["- A character page uses only the headings it lists", "- relationships are per-target entries"],
+        },
+        {
+            name: "locked relationship entry",
+            row: {
+                ...character,
+                relationships: [{ targetPageId: "mira", targetTitle: "Mira", locked: true, excerpt: "Ally" }],
+            },
+            openings: ["- A character page uses only the headings it lists", "- relationships are per-target entries"],
+            protection: lockedPatchRule,
+        },
+        {
+            name: "omitted relationship entry",
+            row: {
+                ...character,
+                relationships: [],
+                relationshipsNotShown: [{ targetName: "Oren" }],
+            },
+            openings: ["- A character page uses only the headings it lists", "- relationships are per-target entries"],
+            protection: notShownPatchRule,
+        },
+        {
+            name: "disputed and userCorrected relationship entries",
+            row: {
+                ...character,
+                relationships: [
+                    { targetName: "Mira", standing: "Sister\n[disputed] Stranger", disputed: true },
+                    { targetName: "Oren", standing: "Rival", userCorrected: true },
+                ],
+            },
+            openings: [
+                "- A character page uses only the headings it lists",
+                "- relationships are per-target entries",
+                "- A section marked disputed",
+                "- A section marked userCorrected",
+            ],
+        },
+    ];
+    for (const testCase of cases) {
+        expect(patchSlots({ language: "English", rows: [testCase.row], event }).rules, testCase.name).toBe(
+            expectedPatchRules(testCase.openings, testCase.protection),
+        );
+    }
+    const customSoft = patchSlots({
+        language: "English",
+        rows: [cases[0].row],
+        event,
+        relationshipStandingSoftChars: 320,
+    }).rules;
+    expect(customSoft).toContain("in at most 320 characters");
+    expect(customSoft).not.toContain("in at most 150 characters");
 });

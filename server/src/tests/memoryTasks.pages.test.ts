@@ -589,12 +589,12 @@ describe("structured memory tasks", () => {
         const page = memoryRecords(["cara"], "Cara").pages[0];
         page.type = "character";
         page.sections = [
-            { ...page.sections[0], heading: "relationships", body: "- Mira: sister\n- Oren: friend\n- Ada: captain" },
+            { ...page.sections[0], heading: "knowledge", body: "- Mira: sister\n- Oren: friend\n- Ada: captain" },
         ];
         const { terminal, patchRequest } = await beginPagePatch(t, [page]);
         const delta = {
             pageId: "cara",
-            heading: "relationships",
+            heading: "knowledge",
             op: "delta",
             delta: { replace: [{ match: "- Oren:", line: "- Oren: ally" }], add: ["- Lin: guide"] },
         };
@@ -604,10 +604,108 @@ describe("structured memory tasks", () => {
         expect(runRecord(t).patches).toEqual([delta]);
         expect(pageRecords(t).find(({ id }) => id === "cara")!.sections).toEqual([
             expect.objectContaining({
-                heading: "relationships",
+                heading: "knowledge",
                 body: "- Mira: sister\n- Oren: ally\n- Ada: captain\n- Lin: guide",
             }),
         ]);
+    });
+
+    it("records per-target relationships with custom soft/hard caps, zero compaction, labels, and vector warming", async () => {
+        const t = structuredHarness({
+            hypaSettings: {
+                structured: {
+                    relationshipStandingSoftChars: 90,
+                    relationshipStandingHardChars: 140,
+                },
+            },
+        });
+        const [cara] = memoryRecords(["cara"], "Cara").pages;
+        cara.type = "character";
+        cara.sections = [{ ...cara.sections[0], heading: "identity", body: "Cara is a courier." }];
+        cara.relationships = [
+            {
+                id: "rel-oren",
+                target: { kind: "name", name: "Oren" },
+                standing: "Harbor informant.",
+                locked: false,
+                updatedAt: 1,
+                provenance: ["e0"],
+                sources: [],
+            },
+        ];
+        const [mira] = memoryRecords(["mira"], "Mira").pages;
+        mira.type = "character";
+        mira.sections = [{ ...mira.sections[0], heading: "identity", body: "Mira is a navigator." }];
+        const { terminal, patchRequest } = await beginPagePatch(t, [cara, mira]);
+        const promptText = JSON.stringify(patchRequest.body);
+        expect(promptText).toContain("in at most 90 characters");
+        expect(promptText).not.toContain("Harbor informant.");
+
+        // One valid relationship + one sibling section + one oversized relationship above 140-char hard cap.
+        patchRequest.answer(
+            JSON.stringify({
+                patches: [
+                    {
+                        pageId: "cara",
+                        heading: "relationships",
+                        targetPageId: "mira",
+                        op: "upsert",
+                        body: "Trusted navigator.",
+                    },
+                    {
+                        pageId: "cara",
+                        heading: "goals",
+                        op: "upsert",
+                        body: "- Deliver the sealed letter.",
+                    },
+                    {
+                        pageId: "mira",
+                        heading: "relationships",
+                        targetPageId: "cara",
+                        op: "upsert",
+                        body: "x".repeat(141),
+                    },
+                ],
+            }),
+        );
+        await finishRecording(t, terminal);
+        const run = runRecord(t);
+        expect(run.result).toBe("recorded");
+        expect(run.usage?.stages.map(({ stage }) => stage)).toEqual(["analysis", "patch"]);
+        expect(run.labels).toMatchObject({ cara: "Cara", mira: "Mira" });
+        expect(run.receipt?.warnings).toContainEqual(
+            expect.objectContaining({
+                kind: "relationshipTooLong",
+                pageId: "mira",
+                heading: "relationships",
+            }),
+        );
+        expect(run.receipt?.pages).toContainEqual(
+            expect.objectContaining({
+                pageId: "cara",
+                sections: expect.arrayContaining([
+                    expect.objectContaining({
+                        heading: "relationships",
+                        relationshipTarget: "Mira",
+                    }),
+                    expect.objectContaining({ heading: "goals" }),
+                ]),
+            }),
+        );
+        const savedCara = pageRecords(t).find(({ id }) => id === "cara")!;
+        expect(savedCara.relationships).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ target: { kind: "name", name: "Oren" }, standing: "Harbor informant." }),
+                expect.objectContaining({
+                    target: { kind: "page", pageId: "mira", fallbackName: "Mira" },
+                    standing: "Trusted navigator.",
+                }),
+            ]),
+        );
+        expect(pageRecords(t).find(({ id }) => id === "mira")!.relationships ?? []).toEqual([]);
+        expect(t.embeddings.bodies.flatMap(({ input }) => input)).toContain(
+            "Cara: relationships - Mira: Trusted navigator.",
+        );
     });
 
     it("compacts each overflowing section in the recording commit and warms only its final body", async () => {

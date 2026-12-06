@@ -136,6 +136,13 @@ type PatchRow = {
     type: MemoryPageType;
     title: string;
     sections: { heading: string; body?: string; empty?: true; locked?: true }[];
+    relationships?: {
+        targetPageId?: string;
+        targetTitle?: string;
+        targetName?: string;
+        standing?: string;
+        locked?: true;
+    }[];
     notShown: string[];
 };
 type PatchEvent = { title: string; summary: string; storyTime?: { text: string } };
@@ -159,6 +166,8 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
     const analyzed = new Map<number, TurnScript>();
     /** The newest turn in the last patch call, for its subsequent compaction calls. */
     let patching: number | undefined;
+    /** Known page ids by title and alias across analyzed casts and patch rows. */
+    const knownPageIds = new Map<string, string>();
     /** The last body the script answered for each page section, which a compaction call must show. */
     const bodies = new Map<string, string>();
     const counts = { unresolvedCloses: 0 };
@@ -190,8 +199,10 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
         const byTitle = new Map<string, string>();
         for (const { id, title, aliases } of cast) {
             byTitle.set(title, id);
+            knownPageIds.set(title, id);
             for (const alias of aliases) {
                 byTitle.set(alias, id);
+                knownPageIds.set(alias, id);
             }
         }
         const plan = turn.analysis;
@@ -283,13 +294,40 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
             return turn;
         });
         if (batch.length === 0) throw new ScriptedRequestMismatch("A patch batch has no events");
-        const patches: { pageId: string; heading: string; op: "upsert"; body: string }[] = [];
+        for (const row of shown) {
+            knownPageIds.set(row.title, row.id);
+        }
+        const patches: {
+            pageId: string;
+            heading: string;
+            targetPageId?: string;
+            op: "upsert";
+            body: string;
+        }[] = [];
         for (const row of shown) {
             const originals = new Map(row.sections.map(({ heading, body }) => [heading, body ?? ""]));
+            const originalRels = new Map(
+                (row.relationships ?? []).flatMap((rel) =>
+                    rel.targetPageId && !rel.locked ? [[rel.targetPageId, rel.standing ?? ""]] : [],
+                ),
+            );
+            const lockedRels = new Set(
+                (row.relationships ?? []).flatMap((rel) => (rel.targetPageId && rel.locked ? [rel.targetPageId] : [])),
+            );
             const changes = new Map<string, string>();
+            const relChanges = new Map<string, string>();
             for (const { heading, op, text } of batch.flatMap(
                 (turn) => turn.patches.find(({ title }) => title === row.title)?.sections ?? [],
             )) {
+                if (row.type === "character" && heading === "relationships") {
+                    const sep = text.indexOf(": ");
+                    const otherTitle = sep === -1 ? "" : text.slice(0, sep);
+                    const standing = sep === -1 ? text : text.slice(sep + 2);
+                    const targetPageId = knownPageIds.get(otherTitle);
+                    if (!targetPageId || targetPageId === row.id || lockedRels.has(targetPageId)) continue;
+                    relChanges.set(targetPageId, standing);
+                    continue;
+                }
                 if (row.notShown.includes(heading) || row.sections.some((s) => s.heading === heading && s.locked)) {
                     continue;
                 }
@@ -318,6 +356,10 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
                 if (body.trim() === "" || body === (originals.get(heading) ?? "")) continue;
                 patches.push({ pageId: row.id, heading, op: "upsert", body });
                 bodies.set(key(row.title, heading), body);
+            }
+            for (const [targetPageId, body] of relChanges) {
+                if (body.trim() === "" || body === (originalRels.get(targetPageId) ?? "")) continue;
+                patches.push({ pageId: row.id, heading: "relationships", targetPageId, op: "upsert", body });
             }
         }
         patching = lastTurn;

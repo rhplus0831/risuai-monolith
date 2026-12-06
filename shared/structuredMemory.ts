@@ -220,7 +220,6 @@ export type CharacterSectionSlot = (typeof CHARACTER_SECTION_SLOTS)[number];
 /** Character sections whose individual lines a delta may change. */
 export const MEMORY_DELTA_SLOTS = [
     "condition",
-    "relationships",
     "knowledge",
     "goals",
     "inventory",
@@ -365,7 +364,6 @@ export const MEMORY_SECTION_BUDGETS = {
 /** Character slots with tighter compaction budgets than their page type, in `body.length`. */
 export const MEMORY_CHARACTER_SLOT_BUDGETS = {
     knowledge: 1000,
-    relationships: 1200,
 } as const satisfies Partial<Record<CharacterSectionSlot, number>>;
 
 /** The scene field's soft limit, a character slot's budget, or the page type's budget. */
@@ -834,8 +832,12 @@ export interface MemoryPatch {
     pageId: string;
     heading: string;
     op: MemoryPatchOp;
-    /** The section's whole new text, on an upsert. */
+    /** The section's whole new text, or a relationship's standing, on an upsert. */
     body?: string;
+    /** Target page id for a character's `relationships` patch. */
+    targetPageId?: string;
+    /** Existing unlinked target name for a character's `relationships` patch. */
+    targetName?: string;
     /** Line changes on a delta; matches address the section before any change. */
     delta?: { add?: string[]; replace?: { match: string; line: string }[]; remove?: string[] };
     conflict?: MemoryPatchConflict;
@@ -1118,6 +1120,8 @@ export interface MemoryReceipt {
         highlighted?: MemoryHistoryChangeKind;
         sections: {
             heading: string;
+            relationshipId?: string;
+            relationshipTarget?: string;
             beforeHash?: string;
             afterHash?: string;
             /** The page history entry a revert from the receipt addresses. */

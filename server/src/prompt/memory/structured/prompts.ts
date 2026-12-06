@@ -127,6 +127,7 @@ export type PatchInput = {
     /** The owner's own instructions, which end the rules slot. */
     ownerInstructions?: string;
     rows: readonly PatchRow[];
+    relationshipStandingSoftChars?: number;
     /** The event as admitted, so nothing unverified reaches a page. */
     event: MemoryEventWrite;
     /** Pending events with at least one target in `rows`, in storage order before `event`. */
@@ -201,7 +202,8 @@ const KEY_LINE_GUIDANCE_RULE =
     "- Choose as key lines the ones that carry a decision, a promise, a revealed fact, or a feeling; leave out greetings and filler.";
 
 const PATCH_FORMAT = `Answer with one JSON object and nothing else:
-{ "patches": [{ "pageId": "page id", "heading": "section heading", "op": "${MEMORY_PATCH_OPS.join(" or ")}", "body": "the section's whole new text, on an upsert", "delta": { "add": ["new line"], "replace": [{ "match": "existing line or its - <name>: start", "line": "replacement line" }], "remove": ["existing line or its - <name>: start"] }, "conflict": "${MEMORY_PATCH_CONFLICTS.join(" or ")}, when it replaces a value", "was": "the value it replaces, without its \\"(was: ...)\\" line", "confidence": 0.9 }] }
+{ "patches": [{ "pageId": "page id", "heading": "section heading", "targetPageId": "target page id, on relationships", "targetName": "listed target name, only for an existing unlinked relationship", "op": "${MEMORY_PATCH_OPS.join(" or ")}", "body": "the section's whole new text, on an upsert", "delta": { "add": ["new line"], "replace": [{ "match": "existing line or its - <name>: start", "line": "replacement line" }], "remove": ["existing line or its - <name>: start"] }, "conflict": "${MEMORY_PATCH_CONFLICTS.join(" or ")}, when it replaces a value", "was": "the value it replaces, without its \\"(was: ...)\\" line", "confidence": 0.9 }] }
+For a character's relationships, omit delta and name one target per patch with targetPageId or an already-listed targetName.
 Use delta only on a delta op, omitting unused lists: at most ${LIMITS.deltaLinesPerPatch} entries per list, ${LIMITS.deltaLineChars} characters per line or match, and ${LIMITS.sectionBodyChars} characters in total. For match and remove, copy an existing line as shown, or its - <name>: start; a start is used only when no line matches exactly and must name one line. Code drops a (was: ...) line itself, so match and remove never name one. A delta never empties a section; delete does.
 At most ${LIMITS.patchesPerCall} patches, each body at most ${LIMITS.sectionBodyChars} characters. With nothing to change, answer { "patches": [] }.`;
 
@@ -222,7 +224,10 @@ type PatchRuleCondition =
 const PATCH_STABLE_END = `- A "(was: ...)" line is code's record of the value a change replaced: never write one into a body, which holds only what is true now.`;
 
 /** The full rules and each call's selection share this order and wording. */
-function renderPatchRules(keep: (condition: PatchRuleCondition) => boolean): string {
+function renderPatchRules(
+    keep: (condition: PatchRuleCondition) => boolean,
+    relationshipStandingSoftChars: number = LIMITS.relationshipStandingSoftChars,
+): string {
     return [
         `Rules:`,
         `- Change only what the event establishes, on the pages listed. A section you do not name stays as it is.`,
@@ -252,7 +257,7 @@ function renderPatchRules(keep: (condition: PatchRuleCondition) => boolean): str
         keep("knowledge") &&
             `- knowledge holds only facts the character will act on later, one short line each, and need not repeat the event's knowledge items, which are already recorded.`,
         keep("relationships") &&
-            `- relationships is one line per other character, - <name>: <current standing>, and a change replaces that character's line instead of adding another.`,
+            `- relationships are per-target entries under a character's relationships list: patch one target per patch with heading "relationships", op "upsert" or "delete", and targetPageId (for a live non-scene page other than the character) or targetName (only to update or delete an already listed unlinked target; never create a new targetName). Keep each standing focused on current standing in at most ${relationshipStandingSoftChars} characters; never write "(was: ...)" lines in a standing, and leave locked or omitted entries untouched.`,
         keep("goals") &&
             `- goals holds what the character is pursuing, one short line each; remove a goal once it is reached or given up.`,
         keep("inventory") &&
@@ -280,7 +285,7 @@ function renderPatchRules(keep: (condition: PatchRuleCondition) => boolean): str
 const PATCH_RULES = renderPatchRules(() => true);
 
 /** Row-specific rules, with later events winning in a batch; deltas need three lines without size guidance. */
-function patchRulesFor(rows: readonly PatchRow[], several: boolean): string {
+function patchRulesFor(rows: readonly PatchRow[], several: boolean, relationshipStandingSoftChars?: number): string {
     const characters = rows.filter((row) => row.type === "character");
     const sections = rows.flatMap((row) => row.sections);
     const editable = new Set(
@@ -289,8 +294,12 @@ function patchRulesFor(rows: readonly PatchRow[], several: boolean): string {
         ),
     );
     const conditions: Record<PatchRuleCondition, boolean> = {
-        locked: sections.some((section) => "locked" in section),
-        notShown: rows.some((row) => row.notShown.length > 0),
+        locked: rows.some(
+            (row) =>
+                row.sections.some((section) => "locked" in section) ||
+                (row.relationships?.some((rel) => "locked" in rel) ?? false),
+        ),
+        notShown: rows.some((row) => row.notShown.length > 0 || (row.relationshipsNotShown?.length ?? 0) > 0),
         reason: rows.some((row) => row.reason !== undefined),
         character: characters.length > 0,
         nonCharacter: rows.some((row) => row.type !== "character"),
@@ -298,12 +307,20 @@ function patchRulesFor(rows: readonly PatchRow[], several: boolean): string {
         currentState: editable.has("currentState"),
         condition: editable.has("condition"),
         knowledge: editable.has("knowledge"),
-        relationships: editable.has("relationships"),
+        relationships: characters.some((row) => row.relationships !== undefined),
         goals: editable.has("goals"),
         inventory: editable.has("inventory"),
         openContinuity: editable.has("openContinuity"),
-        disputed: sections.some((section) => "disputed" in section && section.disputed === true),
-        userCorrected: sections.some((section) => "userCorrected" in section && section.userCorrected === true),
+        disputed: rows.some(
+            (row) =>
+                row.sections.some((section) => "disputed" in section && section.disputed === true) ||
+                (row.relationships?.some((rel) => "disputed" in rel && rel.disputed === true) ?? false),
+        ),
+        userCorrected: rows.some(
+            (row) =>
+                row.sections.some((section) => "userCorrected" in section && section.userCorrected === true) ||
+                (row.relationships?.some((rel) => "userCorrected" in rel && rel.userCorrected === true) ?? false),
+        ),
         maxChars: sections.some((section) => "maxChars" in section && section.maxChars !== undefined),
         delta: characters.some((row) =>
             row.sections.some(
@@ -317,7 +334,7 @@ function patchRulesFor(rows: readonly PatchRow[], several: boolean): string {
         ),
         takenBack: rows.some((row) => row.takenBack !== undefined),
     };
-    const rules = renderPatchRules((condition) => conditions[condition]);
+    const rules = renderPatchRules((condition) => conditions[condition], relationshipStandingSoftChars);
     return several ? `${rules}\n- Events are ordered oldest first; a later event overrides an earlier one.` : rules;
 }
 
@@ -331,25 +348,18 @@ Return one item per section. Copy each section's pageId and heading exactly.`;
 const COMPACT_KNOWLEDGE_RULES = `- Keep secrets, facts other characters do not know, and facts that still change what the character will do, and add nothing.
 - Drop facts the story has moved past and details a broader fact already implies; each fact remains on the timeline.
 - Keep one fact per line.`;
-const COMPACT_RELATIONSHIPS_RULES = `- Keep one line per other character in the form - <name>: <current standing>.
-- Keep only the current standing, dropping how it changed and why (the timeline keeps that) and every "(was: ...)" line, and add nothing.`;
 const COMPACT_GENERAL_RULES = `- Keep every fact that is still true and each current value, and add nothing.
 - Drop repetition and superseded "(was: ...)" lines first.`;
 const COMPACT_DATE_RULE = `- Keep the dates the section names and ${RELATIVE_DAY_WORDING}`;
 
-function compactRuleKind(type: MemoryPage["type"], heading: string): "knowledge" | "relationships" | "general" {
-    return type === "character" && (heading === "knowledge" || heading === "relationships") ? heading : "general";
+function compactRuleKind(type: MemoryPage["type"], heading: string): "knowledge" | "general" {
+    return type === "character" && heading === "knowledge" ? "knowledge" : "general";
 }
 
-/** Compaction aims below the section's budget, with specific rules for two character slots. */
+/** Compaction aims below the section's budget, with specific rules for character knowledge. */
 function compactRules(type: MemoryPage["type"], heading: string): string {
     const kind = compactRuleKind(type, heading);
-    const rules =
-        kind === "knowledge"
-            ? COMPACT_KNOWLEDGE_RULES
-            : kind === "relationships"
-              ? COMPACT_RELATIONSHIPS_RULES
-              : COMPACT_GENERAL_RULES;
+    const rules = kind === "knowledge" ? COMPACT_KNOWLEDGE_RULES : COMPACT_GENERAL_RULES;
     const budget = memorySectionBudget(type, heading);
     return `Rules:\n${rules}\n${COMPACT_DATE_RULE}\n- Aim for at most ${sectionTargetChars(budget)} characters.`;
 }
@@ -563,7 +573,14 @@ export function analysisSlots(input: AnalysisInput): AnalysisSlots {
 }
 
 /** The slot values of one patch call. */
-export function patchSlots({ language, ownerInstructions, rows, event, earlier = [] }: PatchInput): PatchSlots {
+export function patchSlots({
+    language,
+    ownerInstructions,
+    rows,
+    event,
+    earlier = [],
+    relationshipStandingSoftChars,
+}: PatchInput): PatchSlots {
     const events = [...earlier, event].map(
         ({ title, summary, participants, storyTime, keyLines, stateChanges, knowledge, relationshipShifts }) => ({
             title,
@@ -578,7 +595,10 @@ export function patchSlots({ language, ownerInstructions, rows, event, earlier =
     );
     return {
         format: PATCH_FORMAT,
-        rules: withOwnerInstructions(patchRulesFor(rows, events.length > 1), ownerInstructions),
+        rules: withOwnerInstructions(
+            patchRulesFor(rows, events.length > 1, relationshipStandingSoftChars),
+            ownerInstructions,
+        ),
         language: clampText(language, LIMITS.labelChars),
         cast: rows.map((row) => JSON.stringify(row)).join("\n"),
         previous: JSON.stringify(events.length === 1 ? events[0] : { events }),
@@ -604,9 +624,6 @@ export function batchCompactSlots({ language, ownerInstructions, targets }: Batc
     const rules = ["Rules for every section:", COMPACT_DATE_RULE];
     if (kinds.has("knowledge")) {
         rules.push(`For character pages' "knowledge" sections:\n${COMPACT_KNOWLEDGE_RULES}`);
-    }
-    if (kinds.has("relationships")) {
-        rules.push(`For character pages' "relationships" sections:\n${COMPACT_RELATIONSHIPS_RULES}`);
     }
     if (kinds.has("general")) {
         rules.push(

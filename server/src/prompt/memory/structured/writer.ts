@@ -27,6 +27,7 @@ import {
     memoryThreadEnded,
     memoryWriterReads,
     normalizeStructuredMemorySettings,
+    resolveRelationshipStandingHardCap,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
     structuredMemoryEmbeddingLanes,
     structuredMemoryHighlightOverride,
@@ -285,7 +286,7 @@ type OpenedRun = {
     cacheableSystemPrefix?: true;
     analysisInput: StageInput;
     revision: string;
-    quoteTags: ReadonlyMap<string, string>;
+    quoteTags: QuoteTags;
     analysis?: MemoryAnalysisResult;
 };
 
@@ -887,7 +888,7 @@ async function openRun(
                 cacheableSystemPrefix: built.cacheableSystemPrefix,
                 analysisInput: analysisUsage,
                 revision: answer.revision,
-                quoteTags: tags.values,
+                quoteTags: tags,
                 analysis: replayed?.analysis,
             };
         }
@@ -1160,6 +1161,7 @@ function buildPatchPrompt(
     const slots = patchSlots({
         language: writerLanguage(arg),
         ownerInstructions: writerOwnerInstructions(arg),
+        relationshipStandingSoftChars: settings.relationshipStandingSoftChars,
         ...patch,
     });
     if (settings.fineTuning) {
@@ -1340,7 +1342,7 @@ export function createStructuredWriter(
                 ? answered
                 : parseAnalysis(answered.text, pages.find(({ type }) => type === "scene") ?? null, {
                       pageCandidatesLimit: writerSettings(host).pageCandidates,
-                      quoteTags: opened.quoteTags,
+                      quoteTags: opened.quoteTags.values,
                   });
         if (!parsed.ok) {
             return fail(parsed.reason, parsed.error, "text" in answered ? answered.text : undefined, "analysis");
@@ -1396,6 +1398,14 @@ export function createStructuredWriter(
                       pages,
                       first.plan.targets,
                   ),
+            {
+                pages: [...pages, ...first.plan.created],
+                events: [...earlier, first.admission.event],
+                texts: [
+                    ...(opened.quoteTags.greeting !== undefined ? [opened.quoteTags.greeting] : []),
+                    ...opened.quoteTags.messages.filter((text): text is string => text !== undefined),
+                ],
+            },
         );
         let patchWarnings: Warning[] = [];
         if (shown.rows.length > 0) {
@@ -1464,6 +1474,10 @@ export function createStructuredWriter(
                     },
                 ]);
             }
+            const relationshipStandingHardChars = resolveRelationshipStandingHardCap(
+                settings.relationshipStandingSoftChars,
+                settings.relationshipStandingHardChars,
+            );
             const written = commitPages({
                 pages,
                 frozenPages,
@@ -1471,6 +1485,8 @@ export function createStructuredWriter(
                 admission,
                 patches: run.patches ?? [],
                 seen: shown.seen,
+                seenRelationships: shown.seenRelationships,
+                relationshipStandingHardChars,
                 compactions,
                 sceneId,
                 stamp,
@@ -1613,18 +1629,25 @@ export async function flushPendingPatches(
     };
     const newest = events.at(-1);
     if (!newest) return { outcome: "flushed", result };
+    const livePages = readPages(store, arg, contents);
     const shown = showTargets(
         mergePatchTargets(
             events.map((event) => event.pendingPatch),
-            readPages(store, arg, contents),
+            livePages,
         ),
+        { pages: livePages, events },
     );
     result.refused = shown.refused;
     const noOp: FlushNoop = { outcome: "flushed", result: { ...result } };
     const noChange = (fresh: MemoryContents) =>
         shown.rows.length === 0 && isDeepStrictEqual(settlePendingTargets(events, fresh, shown.seen), events);
     if (noChange(contents)) return noOp;
-    const { stageProfiles, fineTuning } = writerSettings(host);
+    const settings = writerSettings(host);
+    const { stageProfiles, fineTuning } = settings;
+    const relationshipStandingHardChars = resolveRelationshipStandingHardCap(
+        settings.relationshipStandingSoftChars,
+        settings.relationshipStandingHardChars,
+    );
     const patchUsage = stageUsage("patch");
     const compactUsage = stageUsage("compact");
     const eventTitles = events.slice(0, 8).map(({ title }) => clampText(storedText(title), LIMITS.eventTitleChars));
@@ -1727,13 +1750,24 @@ export async function flushPendingPatches(
             newId: randomUUID,
             highlight: highlightRule(arg),
         };
-        const warnings = applyPatches({ changes, pages, patches, seen: shown.seen, stamp });
+        const warnings = applyPatches({
+            changes,
+            pages,
+            patches,
+            seen: shown.seen,
+            seenRelationships: shown.seenRelationships,
+            relationshipStandingHardChars,
+            stamp,
+        });
         warnings.push(...applyCompactions({ changes, pages, compactions, stamp }));
+        const titles = new Map(
+            [...pages.values(), ...[...changes.values()].map(({ page }) => page)].map(({ id, title }) => [id, title]),
+        );
         return {
             pages: [...changes.values()].map(({ page }) => page),
             receipts: receiptPages(changes),
             warnings,
-            vectorTexts: changedSectionTexts(changes),
+            vectorTexts: changedSectionTexts(changes, titles),
         };
     };
     let compactions: Compaction[] = [];

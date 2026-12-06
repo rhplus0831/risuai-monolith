@@ -203,25 +203,44 @@ it("drops a compaction when the fresh attempt no longer changes or permits its s
     }
 });
 
-it("targets character sections only above their full slot budgets", () => {
+it("targets character sections only above their full slot budgets and ignores relationship receipts", () => {
     const page = memoryRecords(["Ada"], "Ada").pages[0];
     page.type = "character";
     page.sections = [
         { heading: "knowledge", length: 1001 },
-        { heading: "relationships", length: 1200 },
-        { heading: "goals", length: 1361 },
+        { heading: "goals", length: 1600 },
     ].map(({ heading, length }) => ({
         ...page.sections[0],
         heading,
         body: "x".repeat(length),
     }));
+    page.relationships = [
+        {
+            id: "rel-1",
+            target: { kind: "name", name: "Mira" },
+            standing: "x".repeat(LIMITS.sectionBodyChars),
+            locked: false,
+            updatedAt: 1,
+            provenance: ["event"],
+            sources: [],
+        },
+    ];
     const result = compactionTargets(
         [page],
         [
             {
                 pageId: page.id,
                 created: false,
-                sections: page.sections.map(({ heading }) => ({ heading, beforeHash: "old", afterHash: "new" })),
+                sections: [
+                    ...page.sections.map(({ heading }) => ({ heading, beforeHash: "old", afterHash: "new" })),
+                    {
+                        heading: "relationships",
+                        relationshipId: "rel-1",
+                        relationshipTarget: "Mira",
+                        beforeHash: "old",
+                        afterHash: "new",
+                    },
+                ],
             },
         ],
     );

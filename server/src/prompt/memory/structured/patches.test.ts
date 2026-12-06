@@ -170,7 +170,6 @@ it("shows whole sections within the patch budget and marks omitted headings", ()
 it("shows the full section budget starting at 85 percent", () => {
     for (const [type, heading, budget] of [
         ["character", "knowledge", 1000],
-        ["character", "relationships", 1200],
         ["character", "goals", 1600],
         ["location", "knowledge", 1200],
         ["faction", "Members", 1200],
@@ -205,7 +204,7 @@ it("shows no maxChars for scene, corrected, disputed, locked, empty, or omitted 
         type: "character",
         sections: [
             { ...section("knowledge", "k".repeat(LIMITS.sectionBodyChars)), userCorrected: true },
-            { ...section("relationships", "r".repeat(LIMITS.sectionBodyChars)), disputed: true },
+            { ...section("openContinuity", "r".repeat(LIMITS.sectionBodyChars)), disputed: true },
             { ...section("identity", "i".repeat(1600)), locked: true },
             section("goals", "g".repeat(LIMITS.sectionBodyChars)),
         ],
@@ -216,7 +215,7 @@ it("shows no maxChars for scene, corrected, disputed, locked, empty, or omitted 
 
     expect(rows[0].sections.map(({ heading }) => heading)).toEqual(["state"]);
     expect(rows[1].sections.map(({ heading }) => heading)).toEqual(
-        expect.arrayContaining(["knowledge", "relationships", "identity", "condition"]),
+        expect.arrayContaining(["knowledge", "openContinuity", "identity", "condition"]),
     );
     expect(rows[1].notShown).toEqual(["goals"]);
     expect(
@@ -946,7 +945,7 @@ it("keeps one (was: ...) line across replacements, refuses a body of was lines, 
 });
 
 const listBody = "- Mira: sister\n- Oren: friend\n- Debt: unpaid";
-const characterList = (body = listBody, heading = "relationships"): MemoryPage => ({
+const characterList = (body = listBody, heading = "goals"): MemoryPage => ({
     ...page(),
     type: "character",
     sections: [section(heading, body), section("identity", "A sailor")].filter(
@@ -955,7 +954,7 @@ const characterList = (body = listBody, heading = "relationships"): MemoryPage =
 });
 const deltaPatch = (delta: NonNullable<MemoryPatch["delta"]>, fields: Partial<MemoryPatch> = {}): MemoryPatch => ({
     pageId: "bad",
-    heading: "relationships",
+    heading: "goals",
     op: "delta",
     delta,
     ...fields,
@@ -988,7 +987,7 @@ it("reads bounded delta texts without a body and strips was lines only from text
         patches: [
             {
                 pageId: "bad",
-                heading: "relationships",
+                heading: "goals",
                 op: "delta",
                 delta: {
                     add: ["- New:   fact", "a".repeat(300)],
@@ -1128,7 +1127,7 @@ it.each([
             }),
         ).toEqual([]);
         expect(changes.get("bad")!.page.sections.map(({ heading, body }) => ({ heading, body }))).toEqual([
-            { heading: "relationships", body: expected },
+            { heading: "goals", body: expected },
             { heading: "identity", body: "A sailor" },
         ]);
     },
@@ -1178,9 +1177,9 @@ it.each([
     disputed?: boolean;
     changed?: boolean;
 }[])("refuses a delta for $name and the page's other patches while another page applies", (row) => {
-    const heading = row.heading ?? "relationships";
+    const heading = row.heading ?? "goals";
     const bad = characterList(row.body, heading);
-    bad.sections.push(section("goals", "- Find a crew"));
+    bad.sections.push(section("openContinuity", "- Find a crew"));
     if (row.location) bad.type = "location";
     if (row.empty) bad.sections = bad.sections.filter((entry) => entry.heading !== heading);
     if (row.disputed) bad.sections[0].disputed = true;
@@ -1196,7 +1195,7 @@ it.each([
         pages: new Map([bad, good].map((page) => [page.id, page])),
         patches: readPatches([
             deltaPatch(row.delta ?? { add: ["- Ada: captain"] }, { heading }),
-            patch("goals", { body: "- Sail home" }),
+            patch("openContinuity", { body: "- Sail home" }),
             patch("Gate", { pageId: "good", body: "Open" }),
         ]).patches,
         seen,
@@ -1204,7 +1203,7 @@ it.each([
     });
     expect(warnings).toEqual([
         expect.objectContaining({ kind: row.reason ?? "deltaMismatch", pageId: "bad", heading }),
-        expect.objectContaining({ kind: "pageRefused", pageId: "bad", heading: "goals" }),
+        expect.objectContaining({ kind: "pageRefused", pageId: "bad", heading: "openContinuity" }),
     ]);
     expect(changes.has("bad")).toBe(false);
     expect(bad).toEqual(before);
@@ -1254,7 +1253,7 @@ it.each(["result", "was record", "disputed join"] as const)(
             stamp: stamp(),
         });
         expect(warnings).toEqual([
-            expect.objectContaining({ kind: "sectionTooLong", pageId: "bad", heading: "relationships" }),
+            expect.objectContaining({ kind: "sectionTooLong", pageId: "bad", heading: "goals" }),
         ]);
         expect(changes.get("bad")!.page.sections).toEqual([
             before.sections[0],
@@ -1308,7 +1307,7 @@ it.each([
 }[])(
     "commits a delta with $name like an upsert and reverts its history to the original body",
     ({ name, fields, body, corrected, disputed, kind }) => {
-        const heading = fields.heading ?? "relationships";
+        const heading = fields.heading ?? "goals";
         const before = characterList("- Mira: sister", heading);
         before.sections[0].userCorrected = true;
         const result = commitPages({

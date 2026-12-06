@@ -254,7 +254,10 @@ export function collectRunLabels(
         for (const { threadId } of event.openThreads.transitions) threadIds.add(threadId);
         for (const { targetId } of pageCandidates) addPage(targetId);
     }
-    for (const { pageId } of patches ?? []) addPage(pageId);
+    for (const { pageId, targetPageId } of patches ?? []) {
+        addPage(pageId);
+        addPage(targetPageId);
+    }
     for (const { candidate } of receipt?.refused ?? []) addPage(candidate.targetId);
     for (const { pageId, detail, kind } of receipt?.warnings ?? []) {
         addPage(pageId);

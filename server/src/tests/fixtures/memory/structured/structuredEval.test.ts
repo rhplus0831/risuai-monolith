@@ -377,7 +377,7 @@ describe("structured memory evaluation", () => {
         const target = entry.patches[0];
         target.sections = [
             { heading: "knowledge", op: "replace", text: "abcdefgh" },
-            { heading: "relationships", op: "replace", text: "one\ntwo\nthree\nfour\nfive\nsix" },
+            { heading: "goals", op: "replace", text: "one\ntwo\nthree\nfour\nfive\nsix" },
         ];
         const page = { id: "p", type: target.type, title: target.title, sections: [], notShown: [] };
         const patchRequest = `Pages:\n${JSON.stringify(page)}\n\nEvent:\n${JSON.stringify({ title: entry.analysis.title, summary: entry.analysis.summary })}`;
@@ -406,8 +406,8 @@ describe("structured memory evaluation", () => {
                 pageId: "p",
                 type: target.type,
                 title: target.title,
-                heading: "relationships",
-                targetChars: 1020,
+                heading: "goals",
+                targetChars: 1360,
                 body: "one\ntwo\nthree\nfour\nfive\nsix",
             },
         ];
@@ -422,7 +422,7 @@ describe("structured memory evaluation", () => {
         expect(JSON.parse(chat.calls[3].answer)).toEqual({
             compactions: [
                 { pageId: "p", heading: "knowledge", body: "gh" },
-                { pageId: "p", heading: "relationships", body: "two\nthree\nfour\nfive\nsix" },
+                { pageId: "p", heading: "goals", body: "two\nthree\nfour\nfive\nsix" },
             ],
         });
 
