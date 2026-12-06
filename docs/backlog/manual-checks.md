@@ -8,7 +8,16 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 
 ## Phones: Android Chrome and the installed PWA
 
-No open checks.
+- **Per-Device Plugin Off**. On a phone that sends through a remote host, with a plugin that registers a before-request replacer and its own settings entry installed on both, turn the plugin off on the phone. The host still lists and runs it; the phone's settings no longer show the plugin's own entry, and the phone's next page load starts without the plugin's iframe.
+- **Per-Device Plugin Off**. With a replacer plugin off on a phone that sends through a remote host, a Send with text from the phone is generated on the host with the replacer applied.
+- **Per-Device Plugin Off**. With a plugin off on a phone that sends through a remote host, an empty Send and a reroll of a two-reply tail are refused with the message and leave the chat unchanged; a one-reply reroll goes through the host.
+- **Per-Device Plugin Off**. With a plugin off on a phone that sends through a remote host, stop the host: a Send from the phone shows the relay's reason and the extra line, and creates no reply.
+- **Per-Device Plugin Off**. With a plugin off on a phone, a prompt preview there shows the note with the plugin's name.
+- **Per-Device Plugin Off**. With a plugin off on a phone, a Lua button that only sets a variable works there; one that calls `LLM` reports the failure message.
+- **Per-Device Plugin Off**. With a plugin off on a phone, "Load until reload" brings the plugin's settings entry back; a page reload removes it again and the list still has the plugin off.
+- **Per-Device Plugin Off**. On the desktop, mark a plugin that is off on a phone "Also needed for auxiliary requests". On the phone, an Iris question and an OOC question are each refused with the message, and after a reply the suggestion area shows the one-line note in place of suggestions. Clear the switch: they run again.
+- **Per-Device Plugin Off**. Turn "accept handoffs" on at a phone that has a plugin off: the phone does not appear as a handoff target on the desktop.
+- **Per-Device Plugin Off**. Turn a plugin off in one tab of the phone's browser: a second tab of the same browser follows the list change without a manual reload once its plugin work is idle.
 
 ## iOS Safari and the Home Screen app
 

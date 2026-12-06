@@ -340,3 +340,10 @@ Left by the run: the plan's Limitations; the owner kept the job socket and recov
 - Feed recovery for a detached older window still reads the whole chat (`chatRefreshWindow` in `src/ts/storage/chatStore.svelte.ts` gives it no window), because a `messageId` window centers on its message instead of starting there.
 - A tail refresh reads the held rows plus 80 (`chatRefreshWindow`), so when another tab appends more than 80 rows at once the oldest held rows leave the window until the reader scrolls back.
 - Client CBS outside the `Chat.svelte` display pre-pass and async `ParseMarkdown` still reads only the held rows: synchronous editor token estimates (`expandTokenCountText` in `src/ts/tokenizer.ts`, for `CharConfig` and `PromptPresetSettings`), `edittrans` with its `cbs` flag (`src/ts/translator/translator.ts`), GUI HTML, and `BackgroundDom`.
+
+## Per-Device Plugin Off
+
+Left by the run: two of the plan's Limitations, accepted by the owner on 2026-12-06, for which the plan named a fix.
+
+- A plugin loaded for now counts as ready once its startup settles, whatever the outcome (`loadPluginForNow` in `src/ts/plugins/devicePlugins.ts`). One whose hooks did not register (it threw before registering, or registers from a timer or an unawaited call) leaves a job this device starts with a hook missing and no withheld flag, and nothing says so. A fix would compare a job's manifest with what each plugin is expected to register, which no plugin declares today.
+- `pluginsWithheld` is taken when a job is created (`registeredHooks` in `src/ts/network/jobChannel.ts`). A job that outlives a load for now, or one running while a plugin is turned off here, goes on without that plugin's hooks; a callback for a category another loaded plugin registers then runs without the first plugin's hook and with no warning. A fix would freeze per-plugin membership in the job manifest.
