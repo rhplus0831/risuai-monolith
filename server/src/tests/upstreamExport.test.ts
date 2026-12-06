@@ -122,6 +122,24 @@ describe("buildUpstreamDatabase: presets and the root", () => {
 });
 
 describe("buildUpstreamDatabase: settings", () => {
+    it("strips and reports per-device send keys while retaining sendWithEnter", async () => {
+        const snapshot = await snapshotOf((w) =>
+            w.put(SECTION_KIND.ui, "main", {
+                sendKeyDesktop: "ctrlEnter",
+                sendKeyMobile: "buttonOnly",
+                sendWithEnter: false,
+            }),
+        );
+        const { db, report } = exportOf(snapshot);
+        expect(db.sendWithEnter).toBe(false);
+        expect.soft(db).not.toHaveProperty("sendKeyDesktop");
+        expect.soft(db).not.toHaveProperty("sendKeyMobile");
+        expect(excluded(report, "metatron-settings")).toMatchObject({
+            count: 2,
+            examples: ["sendKeyDesktop", "sendKeyMobile"],
+        });
+    });
+
     it.each([
         ["contextMeter", false],
         ["contextMeterTurnUnit", "message"],

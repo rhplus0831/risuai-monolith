@@ -8,6 +8,11 @@ it("collapses whitespace before bounding the message preview and marks truncatio
     expect(formatChatMessagePreview("x".repeat(121))).toBe("x".repeat(119) + "…");
 });
 
+it("truncates the message preview before a split surrogate pair", () => {
+    expect(formatChatMessagePreview("Hi😀 there", 4)).toBe("Hi…");
+    expect(formatChatMessagePreview("Hi😀 there", 5)).toBe("Hi😀…");
+});
+
 it.each([null, undefined, { data: "hello" }, 42, "", "\n \t"])("omits the preview for %j", (data) => {
     expect(formatChatMessagePreview(data)).toBeUndefined();
 });

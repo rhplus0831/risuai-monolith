@@ -202,6 +202,27 @@ describe("snapshots", () => {
         return tokens;
     }
 
+    it("repairs a null greeting flag during snapshot recovery while refusing it in a live chat write", async () => {
+        const dir = tempDir();
+        const store = fileStore(dir);
+        const { chat: revision } = seed(store);
+        const before = chat(store, "k")!;
+        expect(() =>
+            store.applyChanges({
+                chats: [group("k", revision, [{ op: "meta", set: { firstMessageDisabled: null } }])],
+            }),
+        ).toThrow(/firstMessageDisabled.*boolean/);
+        expect(chat(store, "k")).toEqual(before);
+
+        const file = tamper(
+            await snapshotOf(dir, store),
+            `UPDATE chats SET meta = json_set(meta, '$.firstMessageDisabled', NULL) WHERE id = 'k'`,
+            "legacy-greeting.sqlite",
+        );
+        await installSnapshot(store, file, kinds);
+        expect(chat(store, "k")?.data).toEqual(before.data);
+    });
+
     it("reads back every chat table, validated and with positions compacted, and restores it under a new epoch with fences intact", async () => {
         const dir = tempDir();
         const feed = createChangeFeed();

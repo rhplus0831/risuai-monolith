@@ -5,7 +5,7 @@ import type { LlmRequestEvent } from "../../../shared/llm/request.ts";
 import { NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import type { GenerationRunner } from "../jobs/generationJobs.ts";
 import type { Tokenizers } from "../prompt/tokenizers/index.ts";
-import { createResourceTestClient, type TestServerOptions } from "./testSupport.ts";
+import { createResourceTestClient, type ResourceTestClient, type TestServerOptions } from "./testSupport.ts";
 
 vi.mock("../prompt/tokenizers/workerHost.ts", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../prompt/tokenizers/workerHost.ts")>()),
@@ -27,6 +27,7 @@ async function setup(
     oocLog: Chat["oocLog"],
     options?: TestServerOptions,
     providerSettings?: Partial<Pick<Database, "useStreaming" | "requestRetrys" | "minResponseLengthModel">>,
+    chatIds = ["chat"],
 ) {
     const client = await createResourceTestClient(options);
     onTestFinished(() => client.close());
@@ -76,30 +77,28 @@ async function setup(
                 data: { chaId: "owner", name: "Mira", type: "character", firstMessage: "" },
             },
         ],
-        chats: [
-            {
-                characterId: "owner",
-                chatId: "chat",
-                baseRevision: null,
-                ops: [
-                    {
-                        op: "create",
-                        chat: {
-                            id: "chat",
-                            name: "Story",
-                            promptPresetId: ids.presetId,
-                            modelPresetId: ids.modelPresetId,
-                            bindedPersona: ids.personaId,
-                            oocLog,
-                            message: [
-                                { chatId: "anchor", role: "user", data: atAnchor },
-                                { chatId: "later", role: "char", data: "Story after the anchor." },
-                            ],
-                        },
+        chats: chatIds.map((chatId) => ({
+            characterId: "owner",
+            chatId,
+            baseRevision: null,
+            ops: [
+                {
+                    op: "create",
+                    chat: {
+                        id: chatId,
+                        name: "Story",
+                        promptPresetId: ids.presetId,
+                        modelPresetId: ids.modelPresetId,
+                        bindedPersona: ids.personaId,
+                        oocLog,
+                        message: [
+                            { chatId: "anchor", role: "user", data: atAnchor },
+                            { chatId: "later", role: "char", data: "Story after the anchor." },
+                        ],
                     },
-                ],
-            },
-        ],
+                },
+            ],
+        })),
     });
     expect(seeded.status, await seeded.text()).toBe(200);
 
@@ -252,5 +251,73 @@ it("rejects another answer while the chat's prompt assembly is held", async () =
     } finally {
         release();
         await first;
+    }
+});
+
+function holdAnswerStreams(client: ResourceTestClient) {
+    const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const start = vi.spyOn(client.context.llmRequests, "start").mockImplementation(() => {
+        const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+                streams.push(controller);
+                controller.enqueue(new TextEncoder().encode('data: {"type":"accepted"}\n\n'));
+            },
+        });
+        return { ok: true, id: `answer-${streams.length}`, stream };
+    });
+    onTestFinished(() => start.mockRestore());
+    return { streams, start };
+}
+
+it.each(["EOF", "cancellation"])("holds the chat's OOC slot until SSE %s", async (finish) => {
+    const { client, post } = await setup(log());
+    const { streams, start } = holdAnswerStreams(client);
+    const first = await post();
+    expect(first.status).toBe(200);
+    expect(first.headers.get("content-type")).toContain("text/event-stream");
+    try {
+        const second = await post();
+        if (second.status === 200) await second.body?.cancel();
+        expect(second.status).toBe(409);
+        expect(await second.json()).toEqual({ error: "chatBusy", code: "chatBusy" });
+        expect(start).toHaveBeenCalledTimes(1);
+    } finally {
+        if (finish === "EOF") {
+            streams[0].close();
+            expect(await first.text()).toContain('"type":"accepted"');
+        } else {
+            await first.body?.cancel();
+        }
+    }
+    const next = await post();
+    expect(next.status).toBe(200);
+    await next.body?.cancel();
+});
+
+it("limits concurrent OOC streams across server contexts and admits another chat after cancellation", async () => {
+    const chatIds = Array.from({ length: 8 }, (_, i) => `chat-${i}`);
+    const first = await setup(log(), undefined, undefined, chatIds);
+    const other = await setup(log());
+    holdAnswerStreams(first.client);
+    const { start } = holdAnswerStreams(other.client);
+    const answers: Response[] = [];
+    try {
+        for (const chatId of chatIds) {
+            const response = await first.post({ chatId });
+            answers.push(response);
+            expect(response.status).toBe(200);
+        }
+        const overflow = await other.post();
+        if (overflow.status === 200) await overflow.body?.cancel();
+        expect(overflow.status).toBe(429);
+        expect(await overflow.json()).toEqual({ error: "Too many OOC answers are in progress" });
+        expect(start).not.toHaveBeenCalled();
+
+        await answers.pop()!.body?.cancel();
+        const accepted = await other.post();
+        answers.push(accepted);
+        expect(accepted.status).toBe(200);
+    } finally {
+        await Promise.all(answers.map((response) => response.body?.cancel()));
     }
 });

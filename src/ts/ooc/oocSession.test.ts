@@ -949,6 +949,40 @@ describe("server OOC transport", () => {
 const partialDrafts = () => Object.keys(localStorage).filter((key) => key.startsWith("risu:ooc-partial:"));
 
 describe("OOC answer recovery", () => {
+    it("clears the recovered partial and its stopped error when the saved OOC answer hydrates", async () => {
+        const { setResourceEpoch } = await import("../storage/resourceClient");
+        setResourceEpoch(chatEpoch);
+        const id = "recovering";
+        const key = `risu:ooc-partial:${chatEpoch}:${JSON.stringify([ref.chaId, ref.chatId])}:${id}`;
+        localStorage.setItem(key, JSON.stringify({ exchangeId: id, text: "Partial answer", time: Date.now() }));
+
+        expect(m.ooc.readOocState(ref)).toMatchObject({
+            busy: false,
+            streamingText: "Partial answer",
+            streamingExchangeId: id,
+            error: { kind: "stopped", exchangeId: id },
+        });
+        expect(stored().oocLog).toBeUndefined();
+        expect(
+            m.chat.hydrateChat({
+                characterId: ref.chaId,
+                id: ref.chatId,
+                revision: `${chatEpoch}:1:2`,
+                data: { ...plain(stored()), oocLog: { [id]: { ...exchange(id), answer: "Saved answer" } } },
+            }),
+        ).toBe(true);
+        await settle();
+
+        expect(log()[id].answer).toBe("Saved answer");
+        expect.soft(m.ooc.readOocState(ref)).toMatchObject({
+            busy: false,
+            streamingText: "",
+            streamingExchangeId: null,
+            error: null,
+        });
+        expect(localStorage.getItem(key)).toBeNull();
+    });
+
     it.each(["preview", "request"] as const)(
         "keeps all 200 saved exchanges on %s failure and prunes only with the retry answer",
         async (stage) => {

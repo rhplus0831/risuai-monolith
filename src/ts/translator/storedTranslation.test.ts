@@ -2,6 +2,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat, MessageTranslation } from "../../../shared/database.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
+import { pluginFixture } from "../plugins/tests/pluginsMock";
 import { warmModules } from "../storage/tests/mutationStoresHarness";
 
 // The tab side of the stored translation: `requestStoredTranslation` against a real chat module and
@@ -44,6 +45,9 @@ vi.mock("../process/modules", () => ({
 }));
 vi.mock("../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text) }));
 vi.mock("../globalApi.svelte", async () => (await import("../tests/globalApiMock")).createGlobalApiMock());
+vi.mock("../plugins/plugins.svelte", async () =>
+    (await import("../plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
 
 import { language } from "src/lang";
 
@@ -224,6 +228,44 @@ describe("heldMessage", () => {
 });
 
 describe("requestStoredTranslation: before the request", () => {
+    it.each(["before starting", "before dispatch"] as const)(
+        "refuses stored translation %s when a required plugin is withheld and keeps the saved translation readable",
+        async (stage) => {
+            const translation = tr("Saved translation", "A");
+            const { stored, settings, held } = await boot({ translation });
+            const { setPluginOffHere } = await import("../plugins/devicePlugins");
+            const name = "translation-notes";
+            settings.plugins = [pluginFixture(name, { neededForAuxRequests: true })];
+            const flush = vi.fn(async () => ({ discarded: [], refused: [] }));
+            hoisted.flush.run = flush;
+            const dispatched = vi.fn();
+            answerWith(async ({ options }) => {
+                if (stage === "before dispatch") await setPluginOffHere(name, true);
+                options?.beforeDispatch?.();
+                dispatched();
+                return json(500, { error: "Request reached the server" });
+            });
+            try {
+                if (stage === "before starting") await setPluginOffHere(name, true);
+                const work = stored.requestStoredTranslation(ref, "a", { force: true });
+                if (stage === "before starting") expect.soft(stored.isStoredTranslationPending(ref, "a")).toBe(false);
+                await expect(work).resolves.toBe(false);
+
+                expect.soft(dispatched).not.toHaveBeenCalled();
+                expect(fetchCalls).toHaveLength(stage === "before starting" ? 0 : 1);
+                expect(flush).toHaveBeenCalledTimes(stage === "before starting" ? 0 : 1);
+                expect(hoisted.alerts.error).toHaveBeenCalledExactlyOnceWith(
+                    language.devicePlugins.auxRequestRefused(name, 1),
+                );
+                expect(stored.isStoredTranslationPending(ref, "a")).toBe(false);
+                expect(stored.freshTranslation(held()!)).toEqual(translation);
+            } finally {
+                await setPluginOffHere(name, false);
+                localStorage.removeItem("risu-plugins-off-here");
+            }
+        },
+    );
+
     it("stops with translationNoContext when the chat has no complete display context, saving and sending nothing", async () => {
         const { stored } = await boot({ persona: false });
         const flush = vi.fn(async () => ({ discarded: [], refused: [] }));

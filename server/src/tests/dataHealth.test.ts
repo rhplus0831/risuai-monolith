@@ -12,6 +12,12 @@ const scanPath = "/api/storage/health/scan";
 const repairPath = "/api/storage/health/repair";
 const repair = { actions: ["remove_orphan_chats", "repair_chat_orders"] };
 
+function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => (resolve = done));
+    return { promise, resolve };
+}
+
 async function fixture(onTestFinished: (cleanup: () => void | Promise<void>) => void, free = Number.MAX_SAFE_INTEGER) {
     const capture = vi.spyOn(changeFeed, "createChangeFeed");
     onTestFinished(() => capture.mockRestore());
@@ -277,6 +283,86 @@ it("refuses repair when a concurrent write lands while creating the safety snaps
             (frame) => frame.type === "change" && frame.changes.resources.some((r) => r.kind === "pluginStorage"),
         ),
     ).toBe(false);
+});
+
+it("refuses a concurrent repair without scheduling a second safety snapshot", async ({ onTestFinished }) => {
+    const { server, db } = await fixture(onTestFinished);
+    seedFindings(db, server.savePath);
+    const entered = deferred();
+    const release = deferred();
+    const snapshotNow = server.context.snapshots.snapshotNow.bind(server.context.snapshots);
+    const snapshot = vi.spyOn(server.context.snapshots, "snapshotNow").mockImplementationOnce(async (options) => {
+        entered.resolve();
+        await release.promise;
+        return snapshotNow(options);
+    });
+    onTestFinished(() => snapshot.mockRestore());
+
+    const first = server.json(repairPath, repair);
+    try {
+        await entered.promise;
+        const second = await server.json(repairPath, repair);
+        expect.soft(second.status).toBe(409);
+        expect.soft(await second.json()).toEqual({ error: "Another data health repair is already running" });
+        expect(snapshot).toHaveBeenCalledTimes(1);
+    } finally {
+        release.resolve();
+        await first;
+    }
+    expect((await first).status).toBe(200);
+    expect(await server.context.snapshots.list()).toHaveLength(1);
+});
+
+it("cancels an aborted repair while its safety snapshot is queued", async ({ onTestFinished }) => {
+    const { server, db } = await fixture(onTestFinished);
+    seedFindings(db, server.savePath);
+    const before = contents(db);
+    const queued = deferred();
+    const release = deferred();
+    const blocking = server.context.snapshots.exclusive(() => release.promise);
+    const snapshotNow = server.context.snapshots.snapshotNow.bind(server.context.snapshots);
+    const snapshot = vi.spyOn(server.context.snapshots, "snapshotNow").mockImplementation((options) => {
+        const pending = snapshotNow(options);
+        queued.resolve();
+        return pending;
+    });
+    onTestFinished(() => snapshot.mockRestore());
+    const controller = new AbortController();
+    const pending = server.json(repairPath, repair, { signal: controller.signal });
+    try {
+        await queued.promise;
+        controller.abort();
+    } finally {
+        release.resolve();
+        await blocking;
+    }
+    const response = await pending;
+    expect.soft(response.status).toBe(400);
+    expect.soft(await response.json()).toEqual({ error: "The repair request was aborted" });
+    expect.soft(await server.context.snapshots.list()).toEqual([]);
+    expect(contents(db)).toEqual(before);
+});
+
+it("cancels an aborted repair before mutating rows even after the safety snapshot finishes", async ({
+    onTestFinished,
+}) => {
+    const { server, db } = await fixture(onTestFinished);
+    seedFindings(db, server.savePath);
+    const before = contents(db);
+    const controller = new AbortController();
+    const snapshotNow = server.context.snapshots.snapshotNow.bind(server.context.snapshots);
+    const snapshot = vi.spyOn(server.context.snapshots, "snapshotNow").mockImplementationOnce(async (options) => {
+        const saved = await snapshotNow(options);
+        controller.abort();
+        return saved;
+    });
+    onTestFinished(() => snapshot.mockRestore());
+
+    const response = await server.json(repairPath, repair, { signal: controller.signal });
+    expect.soft(response.status).toBe(400);
+    expect.soft(await response.json()).toEqual({ error: "The repair request was aborted" });
+    expect(await server.context.snapshots.list()).toHaveLength(1);
+    expect(contents(db)).toEqual(before);
 });
 
 it("rolls back the whole repair and publishes nothing if a later selected action fails", async ({ onTestFinished }) => {

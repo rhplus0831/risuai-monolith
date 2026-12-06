@@ -2,7 +2,7 @@ import fc from "fast-check";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { InlayResource } from "../../../../../shared/resources.ts";
 import { ASSET_LEASE_MS } from "../../../../../shared/assetLifecycle.ts";
-import { FakeResourceServer } from "../../../storage/tests/fakeResourceServer";
+import { deferred, FakeResourceServer } from "../../../storage/tests/fakeResourceServer";
 import { warmModules } from "../../../storage/tests/mutationStoresHarness";
 import type { InlayAsset } from "../inlays";
 
@@ -156,6 +156,43 @@ describe("unsent inlay claim owners", () => {
 
     beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] }));
     afterEach(() => vi.clearAllTimers());
+
+    test("renews other inlays during a stalled metadata read and retries the stalled claim after its deadline", async () => {
+        await write("stalled");
+        await write("independent");
+        I.holdInlayClaims("composer", ["stalled", "independent"]);
+        await vi.advanceTimersByTimeAsync(0);
+        const initial = { stalled: reads("stalled"), independent: reads("independent") };
+        const firstRead = deferred<Response>();
+        let stalledResponse!: Promise<Response>;
+        let stalledSignal: AbortSignal | null | undefined;
+        server.current = {
+            fetch: (path: string, init?: RequestInit) => {
+                const response = fake.fetch(path, init);
+                if (path.endsWith("/inlays/stalled") && !stalledResponse) {
+                    stalledResponse = response;
+                    stalledSignal = init?.signal;
+                    return firstRead.promise;
+                }
+                return response;
+            },
+        };
+
+        try {
+            await halfLease();
+            expect(reads("stalled")).toBe(initial.stalled + 1);
+            expect.soft(reads("independent")).toBe(initial.independent + 1);
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect.soft(stalledSignal?.aborted).toBe(true);
+            await halfLease();
+            expect(reads("stalled")).toBe(initial.stalled + 2);
+            expect(reads("independent")).toBe(initial.independent + 2);
+        } finally {
+            I.releaseInlayClaims("composer");
+            firstRead.resolve(await stalledResponse);
+            await vi.advanceTimersByTimeAsync(0);
+        }
+    });
 
     test("renews once per id while any owner remains, but unowned writes expire within one lease", async () => {
         await write("shared");

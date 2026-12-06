@@ -692,6 +692,30 @@ describe("durable composers", () => {
         expect(snapshot(first)).toEqual({ input: "", translate: "", files: [] });
     });
 
+    it("journals a newer composer separately when handing off an older submission", async () => {
+        const editor = composer();
+        editor.switchTo(a);
+        editor.input = "Submitted";
+        editor.draft = "Submitted revision";
+        editor.translate = "Submitted translation";
+        editor.addFile("submitted-file");
+        const submitted = { ...snapshot(editor), draft: editor.draft };
+        editor.input = "New draft";
+        editor.draft = "Edited revision";
+        editor.translate = "New translation";
+        editor.files = ["new-file"];
+        const newer = { ...snapshot(editor), draft: editor.draft };
+
+        editor.beginSend(a, { snapshot: submitted, userMessageId: "submitted-message" });
+        await vi.advanceTimersByTimeAsync(500);
+
+        expect(await drive(journal.readComposerSend(a))).toMatchObject({
+            ...submitted,
+            userMessageId: "submitted-message",
+        });
+        expect(await drive(journal.readComposer(a))).toMatchObject(newer);
+    });
+
     it("keeps a draft typed again during a send, without that send's id, when the send lands", async () => {
         const ref = { chaId: "c", chatId: "a" };
         const drafts = createSendDrafts();

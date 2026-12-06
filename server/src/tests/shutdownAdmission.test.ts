@@ -1,13 +1,14 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { normalizeCharacter } from "../../../shared/characters.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import type { TokenizerWorkerCall } from "../prompt/tokenizers/worker.ts";
 import * as workerHost from "../prompt/tokenizers/workerHost.ts";
+import { resolveStorageKey } from "../routes/storage.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import {
     createResourceTestClient,
@@ -224,6 +225,69 @@ function deferred<T = void>() {
     });
     return { promise, resolve, reject };
 }
+
+describe("shutdown admission for transform, file write, and credentialed proxy routes", () => {
+    const key = "assets/shutdown.bin";
+    const cases: { route: string; headers: Record<string, string> }[] = [
+        { route: "/api/transform", headers: { "content-type": "application/json" } },
+        { route: "/api/write", headers: { "file-path": Buffer.from(key).toString("hex") } },
+        {
+            route: "/proxy",
+            headers: {
+                "risu-aux-op": "openai-tts",
+                "risu-url": encodeURIComponent("https://api.openai.com/v1/audio/speech"),
+            },
+        },
+    ];
+    it.each(cases)(
+        "refuses $route during shutdown before and after reading the request body",
+        async ({ route, headers }) => {
+            const s = await createResourceTestClient();
+            servers.push(s);
+            if (route === "/proxy") {
+                const { revision } = (await (await s.get("llmSecrets", "main")).json()) as { revision: string };
+                const saved = await s.json(
+                    "/api/llm-secrets/openAIKey",
+                    { value: "fixture-key", baseRevision: revision },
+                    { method: "PUT" },
+                );
+                expect(saved.status).toBe(200);
+            }
+            const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("audio"));
+            onTestFinished(() => upstream.mockRestore());
+            const reading = deferred();
+            const release = deferred();
+            const body = new ReadableStream<Uint8Array>(
+                {
+                    async pull(controller) {
+                        reading.resolve();
+                        await release.promise;
+                        controller.enqueue(new TextEncoder().encode("{}"));
+                        controller.close();
+                    },
+                },
+                { highWaterMark: 0 },
+            );
+            const pending = s.request(route, { method: "POST", headers, body, duplex: "half" } as RequestInit);
+            try {
+                await reading.promise;
+                s.context.beginShutdown();
+                const refused = await s.request(route, { method: "POST", headers, body: "{}" });
+                release.resolve();
+                for (const response of [refused, await pending]) {
+                    expect.soft(response.status).toBe(503);
+                    expect.soft(response.headers.get("retry-after")).toBe("5");
+                    expect.soft(response.headers.get("cache-control")).toBe("no-store");
+                }
+                expect(upstream).not.toHaveBeenCalled();
+                expect(existsSync(resolveStorageKey(s.savePath, key)!)).toBe(false);
+            } finally {
+                release.resolve();
+                await pending;
+            }
+        },
+    );
+});
 
 describe("shutdown admission for auth and push writes", () => {
     it.each([

@@ -39,7 +39,8 @@ describe("greetingIndex and greetingText", () => {
 });
 
 describe("the CBS greeting reads", () => {
-    function parse(fmIndex: unknown, text: string) {
+    const message = { role: "user", data: "An actual message" };
+    function parse(fmIndex: unknown, text: string, firstMessageDisabled = false) {
         const db = {
             characters: [
                 {
@@ -48,12 +49,12 @@ describe("the CBS greeting reads", () => {
                     name: "C",
                     ...character,
                     chatPage: 0,
-                    chats: [{ id: "k", message: [], fmIndex, scriptstate: {} }],
+                    chats: [{ id: "k", message: [message], fmIndex, firstMessageDisabled, scriptstate: {} }],
                 },
             ],
             personas: [],
         } as unknown as Database;
-        return createCbsEvaluator(createNodeCbsHost(db, { selectedCharID: 0 })).risuChatParser(text);
+        return createCbsEvaluator(createNodeCbsHost(db, { selectedCharID: 0 })).risuChatParser(text, { chatID: 0 });
     }
 
     it("previouscharchat and history answer the chosen greeting, and the first message for an index out of range", () => {
@@ -63,5 +64,14 @@ describe("the CBS greeting reads", () => {
             expect(parse(index, "{{previouscharchat}}"), String(index)).toBe("main");
             expect(parse(index, "{{history}}"), String(index)).toContain("main");
         }
+    });
+
+    it.each([
+        ["previouscharchat", ""],
+        ["previoususerchat", ""],
+        ["history", JSON.stringify([JSON.stringify(message)])],
+    ])("omits the disabled chat greeting from %s", (name, expected) => {
+        expect(parse(1, `{{${name}}}`, true)).toBe(expected);
+        expect(parse(1, `{{${name}}}`)).toContain("alt1");
     });
 });

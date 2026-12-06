@@ -1,13 +1,20 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createServerContext } from "../app.ts";
-import { isLoopbackHost, parseAssetClockOffset, readListenConfig } from "../listenConfig.ts";
+import { isLoopbackHost, parseAssetClockOffset, parsePasswordSeed, readListenConfig } from "../listenConfig.ts";
 import { TEST_INDEX_HTML } from "./testSupport.ts";
 
 const ROOT = "/srv/risu";
+
+it("refuses a password seed for the empty password after trimming and case normalization", () => {
+    const digest = createHash("sha256").update("").digest("hex");
+    expect.soft(() => parsePasswordSeed(digest)).toThrow(/RISU_PASSWORD_SHA256.*must not be empty/);
+    expect(() => parsePasswordSeed(` ${digest.toUpperCase()}\n`)).toThrow(/RISU_PASSWORD_SHA256.*must not be empty/);
+});
 
 describe("readListenConfig", () => {
     it("defaults to port 6001, every interface, rootDir/save, and no bypass", () => {

@@ -124,6 +124,22 @@ describe("buildUpstreamDatabase: credentials", () => {
         expect(converted(report, "named-key-to-field")).toBeUndefined();
     });
 
+    it("strips custom-model header parameters from a keys-off export and preserves other lines", async () => {
+        const safeLines = ["temperature=0.5", "", "max_tokens=100"];
+        const params = ["header::Authorization=fixture-value", ...safeLines, "HeAdEr::X-Custom=fixture-token"].join(
+            "\n",
+        );
+        const snapshot = await snapshotOf((w) => {
+            w.put(COLLECTION_KIND.customModels, "main", [
+                { id: "xcustom:::m1", internalId: "m1", name: "Custom M1", url: "https://custom.example/v1", params },
+            ]);
+        });
+        expect(exportOf(snapshot, { includeSecrets: false }).db.customModels).toMatchObject([
+            { name: "Custom M1", params: safeLines.join("\n") },
+        ]);
+        expect(exportOf(snapshot, { includeSecrets: true }).db.customModels).toMatchObject([{ params }]);
+    });
+
     it("with includeSecrets places the stored keys where upstream reads them (positive control)", async () => {
         const snapshot = await snapshotOf();
         const { db, report } = exportOf(snapshot, { includeSecrets: true });

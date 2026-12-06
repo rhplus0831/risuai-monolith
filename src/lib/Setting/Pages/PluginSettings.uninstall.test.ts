@@ -1,14 +1,18 @@
 import { flushSync, mount, unmount } from "svelte";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { language } from "src/lang";
 import { alertConfirmWithCheckbox, alertError } from "src/ts/alert";
 import { installBootRecords } from "src/ts/bootstrap";
 import { loadPlugins, type RisuPlugin } from "src/ts/plugins/plugins.svelte";
 import { resetPluginPermissions } from "src/ts/plugins/apiV3/runtime";
 import { readKinds, setResourceEpoch } from "src/ts/storage/resourceClient";
+import * as pluginStorage from "src/ts/storage/pluginStorageStore.svelte";
 import * as resourceSync from "src/ts/storage/resourceSync.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
+import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
+import { pluginFixture } from "src/ts/plugins/tests/pluginsMock";
 import type { PluginUninstallResult } from "../../../../shared/pluginUninstall.ts";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import PluginSettings from "./PluginSettings.svelte";
@@ -182,3 +186,58 @@ it("keeps local plugins after an atomic uninstall conflict and adopts the server
     expect(atomicRequest).toHaveBeenCalledTimes(2);
     expect(settings.plugins.map(({ name }) => name)).toEqual([otherPlugin.name]);
 });
+
+it.each(["atomic uninstall", "duplicate name", "reinstallation during reload"] as const)(
+    "skips local owned-storage deletion in the case of %s",
+    async (scenario) => {
+        vi.useFakeTimers();
+        const plugin = pluginFixture("Shared storage");
+        const other = pluginFixture(plugin.name, { script: "// other owner" });
+        installFlatDatabase({ plugins: scenario === "duplicate name" ? [plugin, other] : [plugin] });
+        vi.mocked(alertConfirmWithCheckbox).mockResolvedValue({ confirmed: true, checked: true });
+        const deleteStorage = vi.spyOn(pluginStorage, "deleteOwnedPluginStorage");
+        const uninstall = vi.spyOn(resourceSync, "uninstallPluginWithStorage").mockImplementation(async () => {
+            if (scenario !== "atomic uninstall") return false;
+            // The atomic endpoint owns deletion and installs the returned plugin list.
+            settings.plugins = [];
+            return true;
+        });
+        const reload = deferred<void>();
+        vi.mocked(loadPlugins).mockClear().mockReturnValueOnce(reload.promise);
+        const target = document.createElement("div");
+        document.body.append(target);
+        const instance = mount(PluginSettings, { target });
+        onTestFinished(async () => {
+            reload.resolve();
+            await unmount(instance);
+            target.remove();
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+        });
+        flushSync();
+        target.querySelector<HTMLButtonElement>(`button[aria-label="${language.pluginRemove}"]`)!.click();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(loadPlugins).toHaveBeenCalledOnce();
+        expect(settings.plugins.map(({ script }) => script)).toEqual(
+            scenario === "duplicate name" ? [other.script] : [],
+        );
+        if (scenario === "atomic uninstall") {
+            expect(uninstall).toHaveBeenCalledWith(plugin.name, {
+                deleteOwnedStorage: true,
+                expectedRow: expect.any(Symbol),
+            });
+        }
+        if (scenario === "reinstallation during reload") settings.plugins = [other];
+        reload.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(deleteStorage).not.toHaveBeenCalled();
+        if (scenario === "atomic uninstall") return;
+
+        flushSync();
+        target.querySelector<HTMLButtonElement>(`button[aria-label="${language.pluginRemove}"]`)!.click();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settings.plugins).toEqual([]);
+        expect(deleteStorage).toHaveBeenCalledExactlyOnceWith(plugin.name);
+    },
+);

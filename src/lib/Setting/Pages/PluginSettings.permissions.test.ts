@@ -36,6 +36,7 @@ import { applyRaw } from "src/ts/storage/records.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import PluginSettings from "./PluginSettings.svelte";
 import { loadV3Runtime } from "src/ts/plugins/apiV3/runtime";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount>;
@@ -216,4 +217,29 @@ it("does not update a surviving plugin when the confirmed plugin is removed remo
     flushSync();
     expect(mocks.updatePlugin).not.toHaveBeenCalled();
     expect(settings.plugins).toEqual([beta]);
+});
+
+it("passes the plugin script and update URL shown before the update confirmation", async () => {
+    const updateURL = "https://example.invalid/original";
+    const replacementURL = "https://example.invalid/replacement";
+    mocks.checkPluginUpdate.mockResolvedValue({ version: "4.0.0", updateURL });
+    mocks.updatePlugin.mockResolvedValue(false);
+    settings.plugins[0].updateURL = updateURL;
+    flushSync();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    const confirmation = deferred<boolean>();
+    vi.mocked(alertConfirm).mockReturnValueOnce(confirmation.promise);
+    target.querySelector<HTMLButtonElement>("button.text-green-400")!.click();
+    expect(alertConfirm).toHaveBeenLastCalledWith(language.pluginUpdateFoundInstallIt);
+
+    Object.assign(settings.plugins[0], { script: "newer script", updateURL: replacementURL });
+    flushSync();
+    confirmation.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mocks.updatePlugin).toHaveBeenCalledExactlyOnceWith(
+        { name: "reset-plugin", script: "plugin script", updateURL },
+        expect.any(Symbol),
+    );
 });

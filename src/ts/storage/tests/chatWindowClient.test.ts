@@ -149,7 +149,7 @@ describe("recovery of held chat windows", () => {
         const server = await StoreBackedServer.create();
         const rows = Array.from({ length: 300 }, (_, i) => ({
             chatId: `m${i}`,
-            role: "user" as const,
+            role: i === 299 ? ("char" as const) : ("user" as const),
             data: `row ${i}`,
         }));
         server.store.applyChanges({
@@ -167,6 +167,47 @@ describe("recovery of held chat windows", () => {
         expect(await h.chat.loadChatWindow(h.ref, { startIndex: start, limit: end - start })).toBe(true);
         return { ...h, rows };
     }
+
+    it("keeps the active generation's latest text over a stored prefix from an equal-revision window", async () => {
+        const { chat, ref, server } = await windowed();
+        const revision = server.chat("c", "k")!.revision;
+        const generation = { jobId: "J", messageId: "m299", generationId: "g" };
+        expect(chat.applyServerGeneration(ref, { ...generation, text: "row 299, live", seq: 1 })).toBe(true);
+        expect(chat.applyServerGeneration(ref, { ...generation, text: "row 299, live and growing", seq: 2 })).toBe(
+            true,
+        );
+        expect(server.chat("c", "k")!.data.message.at(-1)?.data).toBe("row 299");
+
+        expect(await chat.loadChatWindow(ref, { startIndex: 295, limit: 5 })).toBe(true);
+
+        expect(chat.heldChatRevision(ref)).toBe(revision);
+        expect(chat.findChat(ref)?.message.at(-1)).toMatchObject({ chatId: "m299", data: "row 299, live and growing" });
+    });
+
+    it("advances the chat install version only when a window adopts a newer revision", async () => {
+        const { chat, ref, server } = await windowed();
+        const install = chat.chatInstallVersion(ref);
+        const query = { startIndex: 295, limit: 5 };
+        expect(await chat.loadChatWindow(ref, query)).toBe(true);
+        expect(chat.chatInstallVersion(ref)).toBe(install);
+
+        const original = server.chat("c", "k")!;
+        server.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: original.revision,
+                ops: [{ op: "replace", chat: { ...original.data, name: "Updated from another tab" } }],
+            },
+        ]);
+        const revision = server.chat("c", "k")!.revision;
+        expect(revision).not.toBe(original.revision);
+        expect(await chat.loadChatWindow(ref, query)).toBe(true);
+
+        expect(chat.findChat(ref)?.name).toBe("Updated from another tab");
+        expect(chat.heldChatRevision(ref)).toBe(revision);
+        expect(chat.chatInstallVersion(ref)).toBe(install + 1);
+    });
 
     it("counts optimistic append, removal and restoration in tail and middle-window coordinates", async () => {
         for (const end of [200, 300]) {

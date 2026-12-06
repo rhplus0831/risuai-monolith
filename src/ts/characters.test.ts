@@ -1,6 +1,7 @@
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RESOURCE_KIND } from "../../shared/resources.ts";
+import type { Message } from "../../shared/database.ts";
 import { characterTrashTransport, deferred } from "./storage/tests/fakeResourceServer";
 import { StoreBackedServer } from "./storage/tests/storeBackedServer";
 import { warmMutationGraph } from "./storage/tests/mutationStoresHarness";
@@ -172,6 +173,17 @@ afterEach(() => {
 });
 
 describe("trash and restore", () => {
+    it("keeps the active character selected when trashing a background character", async () => {
+        const { characters, characterList } = await boot();
+        const { selection, selectCharacter } = await import("./storage/selection.svelte");
+        selectCharacter("a");
+
+        await characters.removeChar("b", "Bob");
+
+        expect(characterList().find(({ chaId }) => chaId === "b")?.trashTime).toBe(NOW);
+        expect(selection.characterId).toBe("a");
+    });
+
     it("adopts server trash time for an unselected character and repairs order without echoing it", async () => {
         const { fake, sync, characters, characterList } = await boot();
         await characters.removeChar("b", "Bob", "normal");
@@ -558,6 +570,61 @@ describe("character catalog actions", () => {
         expect(chat.streamingEntry({ chaId: id!, chatId: copiedStory.id })).toBeNull();
         expect(fake.chat("a", "story")!.data).toMatchObject({ pinned: true, folderId: "folder", message: messages });
         expect(alerts.error).not.toHaveBeenCalled();
+    });
+
+    async function duplicateMessages(message: Message[]) {
+        const { fake, sync, characters } = await boot({
+            seed(fake) {
+                const original = fake.chat("a", "story")!;
+                fake.chatBatch([
+                    {
+                        characterId: "a",
+                        chatId: "story",
+                        baseRevision: original.revision,
+                        ops: [{ op: "replace", chat: { ...original.data, message } }],
+                    },
+                ]);
+            },
+        });
+        const id = await characters.duplicateCharacter("a");
+        expect(id).toEqual(expect.any(String));
+        await sync.flushResources();
+        const [copy] = fake.store.readRefs([], { chatCollections: [id!] }).chatCollections[0].chats;
+        return { id, copied: copy.data.message, source: fake.chat("a", "story")!.data.message };
+    }
+
+    it("remaps only the source character's speaker id in duplicated messages", async () => {
+        const { id, copied, source } = await duplicateMessages([
+            { chatId: "first", role: "char", data: "Alice speaks", saying: "a" },
+            { chatId: "second", role: "char", data: "Bob speaks", saying: "b" },
+        ]);
+
+        expect(copied.map(({ saying }) => saying)).toEqual([id, "b"]);
+        expect(source.map(({ saying }) => saying)).toEqual(["a", "b"]);
+    });
+
+    it("strips memory receipts from duplicated replies and rerolls while preserving generation details", async () => {
+        const memory = { state: "recorded", pages: [], refused: [], unverified: [], warnings: [] } as const;
+        const replyInfo = { model: "main-model", outputTokens: 12 };
+        const rerollInfo = { model: "other-model", outputTokens: 16 };
+        const { copied, source } = await duplicateMessages([
+            {
+                chatId: "reply",
+                role: "char",
+                data: "Original reply",
+                generationInfo: { ...replyInfo, memory },
+                candidates: [
+                    { id: "selected", data: "Original reply", generationInfo: { ...replyInfo, memory } },
+                    { id: "alternate", data: "Alternate reply", generationInfo: { ...rerollInfo, memory } },
+                ],
+                selected: 0,
+            },
+        ]);
+
+        expect.soft(copied[0].generationInfo).toEqual(replyInfo);
+        expect.soft(copied[0].candidates?.map(({ generationInfo }) => generationInfo)).toEqual([replyInfo, rerollInfo]);
+        expect(source[0].generationInfo?.memory).toEqual(memory);
+        expect(source[0].candidates?.map(({ generationInfo }) => generationInfo?.memory)).toEqual([memory, memory]);
     });
 
     it("refuses trashed characters and archived groups before reading their chats", async () => {

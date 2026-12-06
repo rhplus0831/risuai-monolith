@@ -327,6 +327,21 @@ it("renders live text through ChatBody in the newest answer row", () => {
     expectBody(answer, "She is protecting **her sister** from the guide.", "char");
 });
 
+it("shows the saved answer over lingering partial text once the exchange is idle", () => {
+    render();
+    fixture.session.busy = true;
+    fixture.session.streamingExchangeId = "current-answered";
+    fixture.session.streamingText = "A partial answer";
+    flushSync();
+    const answer = element("[data-ooc-answer]", exchange("current-answered"));
+    expectBody(answer, "A partial answer", "char");
+
+    fixture.session.busy = false;
+    flushSync();
+
+    expectBody(answer, "She is still uncertain.", "char");
+});
+
 it.each(["closing and reopening the panel", "switching chats"])(
     "collapses earlier exchanges but preserves the draft after %s",
     (change) => {

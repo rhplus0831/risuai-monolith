@@ -62,6 +62,7 @@ import { loadPluginForNow, setPluginOffHere } from "src/ts/plugins/devicePlugins
 import { pluginFixture } from "src/ts/plugins/tests/pluginsMock";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { requestChatData } from "src/ts/process/request/request";
+import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { findChat, selectChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -348,6 +349,51 @@ describe("Suggestion's requests follow the local sends per chat", () => {
         // The refresh button and two buttons per suggestion.
         expect(buttons()).toBe(5);
     });
+
+    it.each(["revision", "tail"] as const)(
+        "discards suggestions when the transcript %s changes during the request",
+        async (changed) => {
+            const revision = (n: number) => `00000000-0000-4000-8000-000000000001:1:${n}`;
+            chatStore.seedChats(
+                [chatK, chatN].map(({ chaId, chatId }) => ({ characterId: chaId, id: chatId, revision: revision(1) })),
+                [{ characterId: chatK.chaId, ids: [chatK.chatId, chatN.chatId], revision: revision(1) }],
+            );
+            // The fixture's chat defaults have already reached storage when the request starts.
+            const work = chatStore.takeChatWork(new Set());
+            chatStore.ackChatWork(
+                work,
+                work.groups.map(({ characterId, chatId }) => ({ characterId, id: chatId, revision: revision(1) })),
+                [],
+            );
+            const saves = vi.spyOn(chatStore, "setChatMeta");
+            open();
+            expect(requested()).toEqual(["k"]);
+            if (changed === "revision") {
+                const held = findChat(chatK)!;
+                expect(
+                    chatStore.hydrateChat({
+                        characterId: chatK.chaId,
+                        id: chatK.chatId,
+                        revision: revision(2),
+                        data: { ...JSON.parse(JSON.stringify(held)), suggestMessages: ["Fresh suggestion"] },
+                    }),
+                ).toBe(true);
+            } else {
+                chatStore.appendMessage(chatK, message("next", "char", "The conversation moved on"));
+            }
+            flushSync();
+            expect(mocks.requests[0].signal?.aborted).toBe(false);
+
+            await answer(0, "- Stale suggestion");
+
+            expect.soft(stored(chatK)).toEqual(changed === "revision" ? ["Fresh suggestion"] : undefined);
+            expect.soft(target.textContent).not.toContain("Stale suggestion");
+            expect(saves).not.toHaveBeenCalledWith(
+                chatK,
+                expect.objectContaining({ suggestMessages: expect.anything() }),
+            );
+        },
+    );
 
     it("an answer without suggestions writes nothing over a chat that has none, and clears one that has", async () => {
         open();

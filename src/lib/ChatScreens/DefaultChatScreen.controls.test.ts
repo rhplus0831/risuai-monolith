@@ -68,7 +68,7 @@ function navViewport(ui: Composer) {
     return { visible, scrolled, jump };
 }
 
-async function partialNavComposer(renderGreeting = false) {
+async function partialNavComposer(renderGreeting = false, start = 4) {
     const ui = await mountComposer({
         renderGreeting,
         renderTranscript: true,
@@ -111,8 +111,8 @@ async function partialNavComposer(renderGreeting = false) {
             },
         ],
     });
-    read.mockResolvedValueOnce(windowAnswer(4));
-    expect(await drive(chat.loadChatWindow(navRef, { startIndex: 4, limit: 2 }))).toBe(true);
+    read.mockResolvedValueOnce(windowAnswer(start));
+    expect(await drive(chat.loadChatWindow(navRef, { startIndex: start, limit: 2 }))).toBe(true);
     read.mockClear();
     return { ui, chat, read, windowAnswer, full, revision, epoch };
 }
@@ -142,6 +142,58 @@ it("keeps the historical end mounted when full hydration reveals an existing tai
     chat.appendMessage(navRef, { role: "char", chatId: "new-reply", data: "A new reply" });
     flushSync();
     expect(visibleEnd()).toBe("new-reply");
+});
+
+it("drops delayed automatic history paging after a reader jumps to a loaded message", async () => {
+    const { ui, chat, read, windowAnswer } = await partialNavComposer();
+    const { visible, jump } = navViewport(ui);
+    const scroller = ui.target.querySelector<HTMLElement>(".default-chat-screen")!;
+    Object.defineProperties(scroller, {
+        scrollHeight: { value: 1000 },
+        clientHeight: { value: 400 },
+    });
+    scroller.scrollTop = -550;
+    const load = vi.spyOn(chat, "loadChatWindow");
+    let finishPaging!: (answer: ReturnType<typeof windowAnswer>) => void;
+    read.mockReturnValueOnce(new Promise((resolve) => (finishPaging = resolve)));
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(read.mock.calls[0][1]?.chatWindows?.[0]).toMatchObject({ beforeIndex: 4 });
+
+    visible(0);
+    await jump(language.chatNav.next, "turn-6");
+    expect(read).toHaveBeenCalledOnce();
+    finishPaging(windowAnswer(2));
+    await drive(load.mock.results[0].value);
+
+    expect(chat.chatWindow(navRef)?.startIndex).toBe(4);
+    expect(transcript.readProps!().messages.map(({ chatId }) => chatId)).toEqual(["turn-5", "turn-6"]);
+});
+
+it("releases the historical end and navigation anchor when hydration removes its message", async () => {
+    const { ui, chat, read, full, revision, epoch } = await partialNavComposer(false, 0);
+    const { jump, visible } = navViewport(ui);
+    visible(0);
+    await jump(language.chatNav.next, "turn-2");
+    expect(transcript.readProps!().windowEnd).toBe(1);
+
+    read.mockResolvedValueOnce({
+        epoch,
+        items: [],
+        chats: [
+            {
+                characterId: "c",
+                id: "a",
+                revision,
+                data: { ...full, message: [full.message[0], full.message[2]] },
+                trashedAt: null,
+            },
+        ],
+    });
+    expect(await drive(chat.ensureFullChatLoaded(navRef))).toBeTruthy();
+    expect(chat.chatWindow(navRef)).toBeUndefined();
+    expect.soft(transcript.readProps!().windowEnd).toBeNull();
+    visible(0);
+    await jump(language.chatNav.next, "turn-3");
 });
 
 it("toggles the first message for the open chat and renders the disabled indicator", async () => {
@@ -1124,6 +1176,27 @@ it("leaves the composer untouched and sends nothing when the historical tail can
     expect(ui.input().value).toBe("Kept draft");
     expect(chat.findChat(ref)?.message.map((message) => message.chatId)).toEqual(["a-user", "a-answer"]);
     expect(send).not.toHaveBeenCalled();
+});
+
+it("sends the historical composer's submitted text and journals edits made during hydration", async () => {
+    const { ui, resolve } = await historicalComposer();
+    const send = vi
+        .spyOn(await import("src/ts/process/index.svelte"), "sendChat")
+        .mockImplementation(async (_index, options) => {
+            options?.onEnd?.({ settled: true, outcome: "started", requestUncertain: false, blockedChats: [] });
+            return true;
+        });
+    ui.type("Submitted from history");
+    ui.click(ui.target.querySelector(".button-icon-send"));
+    expect(send).not.toHaveBeenCalled();
+    ui.type("Next message while loading");
+    resolve(true);
+    await until(() => send.mock.calls.length === 1);
+
+    expect.soft(send.mock.calls[0][1]?.input).toBe("Submitted from history");
+    expect.soft(ui.input().value).toBe("Next message while loading");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await drive(ui.journal.readComposer(a))).toMatchObject({ input: "Next message while loading" });
 });
 
 it("recaptures Continue's anchor from the authoritative tail after a lore-stop dialog", async () => {

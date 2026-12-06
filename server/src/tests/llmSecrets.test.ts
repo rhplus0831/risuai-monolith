@@ -30,8 +30,8 @@ afterEach(async () => {
     await Promise.all(servers.splice(0).map((s) => s.close()));
 });
 
-async function server() {
-    const s = await createResourceTestClient();
+async function server(options?: Parameters<typeof createResourceTestClient>[0]) {
+    const s = await createResourceTestClient(options);
     servers.push(s);
     return s;
 }
@@ -332,6 +332,49 @@ describe("the write rule of a plain resource write", () => {
 });
 
 describe("the secret routes", () => {
+    const credentialRoutes = [
+        ["llmSecrets", "/api/llm-secrets/openAIKey"],
+        ["secrets", "/api/secrets/deeplXOptions/token"],
+    ] as const;
+
+    it.each(credentialRoutes)("caps the %s credential PUT at 128 KiB", async (kind, route) => {
+        const s = await server();
+        const { revision } = (await (await s.get(kind, "main")).json()) as Masked;
+        const json = JSON.stringify({ value: "fixture-key", baseRevision: revision });
+        const boundary = json.padEnd(128 * 1024, " ");
+        const put = (body: string) =>
+            s.request(route, { method: "PUT", headers: { "content-type": "application/json" }, body });
+
+        const oversized = await put(boundary + " ");
+        expect(oversized.status).toBe(413);
+        expect(oversized.headers.get("cache-control")).toBe("no-store");
+        expect(await oversized.json()).toEqual({ error: "Request body too large" });
+        expect((await put(boundary)).status).toBe(200);
+    });
+
+    it.each(credentialRoutes)(
+        "marks %s validation, revision, epoch, and rate-limit refusals no-store",
+        async (kind, route) => {
+            vi.useFakeTimers({ toFake: ["Date"] });
+            try {
+                const s = await server({ routeLimits: { requestsPerMinute: 5 } });
+                const { revision } = (await (await s.get(kind, "main")).json()) as Masked;
+                for (const [status, value, baseRevision, epoch] of [
+                    [400, null, revision, s.epoch],
+                    [409, "fixture-key", "stale-revision", s.epoch],
+                    [412, "fixture-key", revision, "stale-epoch"],
+                    [429, "fixture-key", revision, s.epoch],
+                ] as const) {
+                    const response = await s.json(route, { value, baseRevision }, { method: "PUT" }, epoch);
+                    expect(response.status).toBe(status);
+                    expect.soft(response.headers.get("cache-control"), `HTTP ${status}`).toBe("no-store");
+                }
+            } finally {
+                vi.useRealTimers();
+            }
+        },
+    );
+
     it("sets, replaces, clears, and deletes a credential on the record's revision and answers the masked record", async () => {
         const s = await server();
         const first = await putSecret(s, flat("openAIKey"), "sk-first-SENTINEL-1111");

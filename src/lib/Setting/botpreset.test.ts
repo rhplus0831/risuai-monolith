@@ -485,6 +485,38 @@ it("keeps archived prompts flat even when they belong to a folder", () => {
     expect(settings.presetFolders[0].data).toEqual(["p1"]);
 });
 
+function dragPreset(source: HTMLElement, target: HTMLElement | null) {
+    const store = new Map<string, string>();
+    const dataTransfer = {
+        effectAllowed: "move",
+        dropEffect: "move",
+        get types() {
+            return [...store.keys()];
+        },
+        setData(type: string, value: string) {
+            store.set(type, value);
+        },
+        getData(type: string) {
+            return store.get(type) ?? "";
+        },
+        setDragImage() {},
+    };
+    expect(target, "drop destination").not.toBeNull();
+    target!.getBoundingClientRect = () => new DOMRect(0, 0, 100, 40);
+    source.dispatchEvent(Object.assign(new Event("dragstart", { bubbles: true }), { dataTransfer }));
+    const accepted = !target!.dispatchEvent(
+        Object.assign(new Event("dragover", { bubbles: true, cancelable: true }), { dataTransfer, clientY: 5 }),
+    );
+    if (accepted) {
+        target!.dispatchEvent(
+            Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer, clientY: 5 }),
+        );
+    }
+    source.dispatchEvent(new Event("dragend", { bubbles: true }));
+    flushSync();
+    return accepted;
+}
+
 it("updates folder membership when dragging presets root-to-folder, folder-to-folder, and folder-to-root", () => {
     settings.presets = [
         { id: "p1", name: "One", temperature: 80 } as any,
@@ -497,35 +529,7 @@ it("updates folder membership when dragging presets root-to-folder, folder-to-fo
         { id: "fb", name: "Beta", data: ["p3"] },
     ];
     const list = render("prompt");
-    const dropOntoTop = (sourceName: string, targetName: string) => {
-        const source = list.rowNamed(sourceName);
-        const target = list.rowNamed(targetName);
-        const store = new Map<string, string>();
-        const dataTransfer = {
-            effectAllowed: "move",
-            dropEffect: "move",
-            get types() {
-                return [...store.keys()];
-            },
-            setData(type: string, value: string) {
-                store.set(type, value);
-            },
-            getData(type: string) {
-                return store.get(type) ?? "";
-            },
-            setDragImage() {},
-        };
-        target.getBoundingClientRect = () => new DOMRect(0, 0, 100, 40);
-        source.dispatchEvent(Object.assign(new Event("dragstart", { bubbles: true }), { dataTransfer }));
-        target.dispatchEvent(
-            Object.assign(new Event("dragover", { bubbles: true, cancelable: true }), { dataTransfer, clientY: 5 }),
-        );
-        target.dispatchEvent(
-            Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer, clientY: 5 }),
-        );
-        source.dispatchEvent(new Event("dragend", { bubbles: true }));
-        flushSync();
-    };
+    const dropOntoTop = (source: string, target: string) => dragPreset(list.rowNamed(source), list.rowNamed(target));
 
     // Root -> Folder Alpha (p2 before p1)
     dropOntoTop("Two", "One");
@@ -547,4 +551,34 @@ it("updates folder membership when dragging presets root-to-folder, folder-to-fo
         "3 Two",
         "4 Four",
     ]);
+});
+
+it.each([
+    { kind: "prompt", destination: "folder" },
+    { kind: "model", destination: "folder" },
+    { kind: "prompt", destination: "root" },
+    { kind: "model", destination: "root" },
+] as const)("moves a $kind preset into an empty $destination", ({ kind, destination }) => {
+    const prompt = kind === "prompt";
+    const ids = prompt ? ["p1", "p2"] : ["m1", "m2"];
+    const folderField = prompt ? "presetFolders" : "modelPresetFolders";
+    const folder = { id: "folder", name: "Travel", data: destination === "folder" ? [] : ids };
+    settings[folderField] = [folder];
+    const list = render(kind);
+    const name = prompt ? "Prompt One" : "Model One";
+    const label = destination === "folder" ? folder.name : language.itemFolders.noFolder;
+    const group = () => list.target.querySelector<HTMLElement>(`[role="group"][aria-label="${label}"]`);
+    const dropTarget =
+        destination === "folder"
+            ? ([...list.target.querySelectorAll("button")].find((button) =>
+                  button.textContent?.includes(folder.name),
+              ) ?? null)
+            : group();
+    expect(group()?.querySelectorAll("button[draggable]").length ?? 0).toBe(0);
+
+    const accepted = dragPreset(list.rowNamed(name), dropTarget);
+
+    expect(settings[folderField][0].data).toEqual(destination === "folder" ? [ids[0]] : [ids[1]]);
+    expect(accepted).toBe(true);
+    expect(group()?.contains(list.rowNamed(name))).toBe(true);
 });

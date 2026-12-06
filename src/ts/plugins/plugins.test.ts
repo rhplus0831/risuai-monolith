@@ -304,6 +304,21 @@ describe("plugin updates through globalFetch", () => {
         expect(settings.plugins).toHaveLength(1);
         expect(settings.plugins[0].versionOfPlugin).toBe("2.0.0");
     });
+
+    it("rejects a downloaded plugin update when a newer script was installed during the download", async () => {
+        await importPlugin(script("//@api 3.0\n//@version 1.0.0"));
+        let finishDownload!: (response: ReturnType<typeof bytes>) => void;
+        vi.mocked(globalFetch).mockReturnValueOnce(new Promise((resolve) => (finishDownload = resolve)));
+        const updating = updatePlugin({ ...settings.plugins[0], updateURL });
+        expect(globalFetch).toHaveBeenCalledOnce();
+        const newer = script("//@api 3.0\n//@version 3.0.0");
+        await expect(importPlugin(newer)).resolves.toBe(true);
+        finishDownload(bytes(script("//@api 3.0\n//@version 2.0.0")));
+
+        await expect(updating).resolves.toBe(false);
+        expect(settings.plugins).toMatchObject([{ script: newer, versionOfPlugin: "3.0.0" }]);
+        expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(language.pluginChangedDuringImport);
+    });
 });
 
 describe("plugin source replacement", () => {

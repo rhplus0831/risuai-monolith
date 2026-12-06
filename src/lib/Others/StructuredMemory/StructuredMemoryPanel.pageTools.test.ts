@@ -102,6 +102,19 @@ function fillNewNote() {
     typePageField("[data-memory-new-note-body] textarea", "Bring a map.");
 }
 
+function chooseMergeTarget(id: string) {
+    const select = target.querySelector<HTMLSelectElement>("[data-memory-merge-target]")!;
+    const querySelector = select.querySelector.bind(select);
+    // happy-dom does not implement :checked for a select's selected option.
+    const selectedOption = vi
+        .spyOn(select, "querySelector")
+        .mockImplementation((selector) =>
+            selector === ":checked" ? (select.options[select.selectedIndex] ?? null) : querySelector(selector),
+        );
+    changeSelect("[data-memory-merge-target]", id);
+    selectedOption.mockRestore();
+}
+
 it("creates a page of the chosen type, a character under one of its fixed slots", async () => {
     const state = servePageTools();
     const fetch = io.authFetch.getMockImplementation()!;
@@ -349,16 +362,7 @@ it("selects the page named by a merge answer and rereads contents, then restores
     click('[data-memory-page="p"]');
     await settle();
     await choosePageView("manage");
-    const select = target.querySelector<HTMLSelectElement>("[data-memory-merge-target]")!;
-    const querySelector = select.querySelector.bind(select);
-    // happy-dom does not implement :checked for a select's selected option.
-    const selectedOption = vi
-        .spyOn(select, "querySelector")
-        .mockImplementation((selector) =>
-            selector === ":checked" ? (select.options[select.selectedIndex] ?? null) : querySelector(selector),
-        );
-    changeSelect("[data-memory-merge-target]", "target");
-    selectedOption.mockRestore();
+    chooseMergeTarget("target");
     await settle();
     press("[data-memory-merge]");
     await settle();
@@ -711,18 +715,7 @@ it.each(["retract", "purge", "merge", "split"] as const)(
         }
         await settle();
         if (action === "merge" || action === "split") await choosePageView("manage");
-        if (action === "merge") {
-            const select = target.querySelector<HTMLSelectElement>("[data-memory-merge-target]")!;
-            const querySelector = select.querySelector.bind(select);
-            // happy-dom does not implement :checked for a select's selected option.
-            const selected = vi
-                .spyOn(select, "querySelector")
-                .mockImplementation((selector) =>
-                    selector === ":checked" ? (select.options[select.selectedIndex] ?? null) : querySelector(selector),
-                );
-            changeSelect("[data-memory-merge-target]", "target");
-            selected.mockRestore();
-        }
+        if (action === "merge") chooseMergeTarget("target");
         if (action === "split") {
             press("[data-memory-split-open]");
             click('[data-memory-split-heading="Access"] input');
@@ -817,6 +810,88 @@ it("keeps a package import on its saved chat and revision when remote deletion s
     expect(findChat(other)).toEqual(before);
     expect(currentChatRef()).toEqual(other);
 });
+
+it.each(["merge", "split"] as const)(
+    "submits the revision from before %s confirmation even after the selected page refreshes",
+    async (action) => {
+        const state = servePageTools();
+        state.pages[0].sections.push({ ...state.pages[0].sections[0], heading: "Access", body: "By boat" });
+        const fetch = io.authFetch.getMockImplementation()!;
+        io.authFetch.mockImplementation(async (url, init, options) =>
+            url.endsWith("/page-tools")
+                ? Response.json({ error: "Memory changed", reason: "revisionConflict" }, { status: 409 })
+                : fetch(url, init, options),
+        );
+        await open();
+        await chooseTab("pages");
+        click('[data-memory-page="p"]');
+        await settle();
+        await choosePageView("manage");
+        if (action === "merge") chooseMergeTarget("target");
+        else {
+            press("[data-memory-split-open]");
+            click('[data-memory-split-heading="Access"] input');
+            typePageField("[data-memory-split-title] input", "New note");
+        }
+        const confirmation = deferred<boolean>();
+        vi.mocked(alertConfirm).mockReturnValueOnce(confirmation.promise);
+        press(`[data-memory-${action}]`);
+        expect(alertConfirm).toHaveBeenCalledOnce();
+
+        state.revision = "refreshed-during-confirmation";
+        state.pages[0].title = "Changed during confirmation";
+        click("[data-memory-panel-refresh]");
+        await settle();
+        expect(target.textContent).toContain("Changed during confirmation");
+        confirmation.resolve(true);
+        await settle();
+
+        const writes = io.authFetch.mock.calls.filter(([, init]) => init?.method === "POST");
+        expect(writes.map(([url, init]) => [url, JSON.parse(init!.body as string)])).toEqual([
+            [
+                "/api/memory/structured/c/k/page-tools",
+                {
+                    revision: "before-tool",
+                    tool:
+                        action === "merge"
+                            ? { kind: "merge", sourceId: "p", targetId: "target" }
+                            : { kind: "split", pageId: "p", headings: ["Access"], aliases: [], title: "New note" },
+                },
+            ],
+        ]);
+    },
+);
+
+it.each(["picker", "confirmation"] as const)(
+    "cancels package import if Pages unmounts on the same chat during the %s",
+    async (stage) => {
+        const state = servePageTools();
+        state.pages = [];
+        const file = new File([zipSync({ "pages/location/p.md": strToU8("page text") })], "memory.zip");
+        const picker = deferred<File>();
+        const confirmation = deferred<boolean>();
+        io.selectSingleFileHandle.mockReturnValueOnce(stage === "picker" ? picker.promise : Promise.resolve(file));
+        vi.mocked(alertConfirm).mockReturnValueOnce(
+            stage === "confirmation" ? confirmation.promise : Promise.resolve(true),
+        );
+        await open();
+        await chooseTab("pages");
+        press("[data-memory-import]");
+        await settle();
+        expect(io.selectSingleFileHandle).toHaveBeenCalledExactlyOnceWith(["zip"]);
+        expect(alertConfirm).toHaveBeenCalledTimes(stage === "picker" ? 0 : 1);
+
+        await chooseTab("timeline");
+        expect(query("[data-memory-import]")).toBeNull();
+        expect(currentChatRef()).toEqual(ref);
+        picker.resolve(file);
+        confirmation.resolve(true);
+        await settle();
+
+        expect(io.authFetch.mock.calls.filter(([url]) => url.endsWith("/import"))).toEqual([]);
+        expect(alertConfirm).toHaveBeenCalledTimes(stage === "picker" ? 0 : 1);
+    },
+);
 
 it("sends only selected headings and aliases from the split form and opens the new page", async () => {
     const state = servePageTools();

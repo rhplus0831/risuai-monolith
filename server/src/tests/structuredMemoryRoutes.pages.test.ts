@@ -542,6 +542,35 @@ it("keeps trash out of packages and copies, refuses edits, restores current evid
     expect((await answer(await s.request(`${base}/records/events/e`))).data.status).toBe("retracted");
 });
 
+it("classifies trashed pending-patch targets as held without loading their page records", async ({
+    onTestFinished,
+}) => {
+    const s = await server();
+    const trashed = { ...page("trashed"), trashedAt: 1 };
+    const pending = (id: string, pageId: string) => ({
+        ...event(id),
+        pendingPatch: { targets: [{ pageId, reason: "New facts" }] },
+    });
+    s.write({
+        pages: [trashed, page("live")],
+        events: [pending("held", trashed.id), pending("actionable", "live"), pending("missing", "purged")],
+    });
+    const pageReads: unknown[] = [];
+    const get = StatementSync.prototype.get;
+    // The route has its own store connection. Observe its full-record reads at SQLite.
+    const read = vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (this: StatementSync, ...args) {
+        if (/\bSELECT data FROM memory_pages\b/.test(this.sourceSQL)) pageReads.push(args[1]);
+        return get.apply(this, args);
+    });
+    onTestFinished(() => read.mockRestore());
+
+    expect(await answer(await s.request(base))).toMatchObject({
+        trash: [{ id: trashed.id }],
+        pendingPatchStatus: { actionable: 1, held: 1 },
+    });
+    expect(pageReads).not.toContain(trashed.id);
+});
+
 it("reports stored Page Trash bytes and updates contents after age-based and all-page pruning", async () => {
     const s = await server();
     const prune = `${base}/trash/prune`;

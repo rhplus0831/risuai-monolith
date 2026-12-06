@@ -15,6 +15,8 @@ type PermissionRemovalListener = Parameters<typeof import("./apiV3/permissionSto
 const mocks = vi.hoisted(() => ({
     alertError: vi.fn(),
     loadV3Plugins: vi.fn(async (_plugins: any[]) => {}),
+    guestStartup: undefined as Promise<void> | undefined,
+    guestsSettled: undefined as Promise<void> | undefined,
     idle: true,
     workListeners: new Set<() => void>(),
     remoteListeners: new Set<(kind: string, id: string) => void>(),
@@ -44,8 +46,8 @@ vi.mock("./apiV3/permissionStore", async () =>
 );
 vi.mock("./apiV3/v3.svelte", () => ({
     loadV3Plugins: mocks.loadV3Plugins,
-    pluginGuestsSettled: async () => {},
-    getV3PluginInstance: () => undefined,
+    pluginGuestsSettled: async () => mocks.guestsSettled,
+    getV3PluginInstance: () => (mocks.guestStartup ? { host: { startup: mocks.guestStartup } } : undefined),
     pluginWorkIdle: () => mocks.idle,
     onPluginWorkChange: (listener: () => void) => {
         mocks.workListeners.add(listener);
@@ -62,7 +64,13 @@ vi.mock("src/ts/storage/resourceSync.svelte", async (importOriginal) => ({
 
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
-import { loadPluginForNow, onWithheldChange, setPluginOffHere, withheldPluginNames } from "./devicePlugins";
+import {
+    auxRequestRefusal,
+    loadPluginForNow,
+    onWithheldChange,
+    setPluginOffHere,
+    withheldPluginNames,
+} from "./devicePlugins";
 import { loadPlugins, reloadPluginsWhenIdle } from "./plugins.svelte";
 import { pluginHooks } from "./pluginHooks";
 
@@ -109,6 +117,8 @@ function receiveOffHere(names: string[] | null) {
 beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["setTimeout"] });
     mocks.idle = true;
+    mocks.guestStartup = undefined;
+    mocks.guestsSettled = undefined;
     mocks.loadV3Plugins.mockReset().mockImplementation(async () => {});
     mocks.alertError.mockClear();
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -605,6 +615,76 @@ describe("device plugin reloads", () => {
         ]);
         expect(withheldPluginNames()).toEqual([]);
         expect(JSON.parse(localStorage.getItem(offHereKey)!)).toBe('["device-legacy","device-notes"]');
+    });
+
+    it.each(["this tab", "another tab"] as const)(
+        "withholds a plugin reactivated by %s until the replacement guest finishes startup",
+        async (tab) => {
+            const name = "reactivated-notes";
+            settings.plugins = [plugin(name, { neededForAuxRequests: true })];
+            await setPluginOffHere(name, true);
+            const refusal = auxRequestRefusal();
+            expect(refusal).toEqual(expect.stringContaining(name));
+
+            const first = deferred<void>();
+            const replacement = deferred<void>();
+            mocks.loadV3Plugins.mockImplementationOnce(async () => {
+                mocks.guestStartup = first.promise;
+            });
+            let reactivating: Promise<void> | undefined;
+            if (tab === "this tab") reactivating = setPluginOffHere(name, false);
+            else receiveOffHere([]);
+            await settle();
+            expect(loads().at(-1)).toEqual([name]);
+            expect.soft(auxRequestRefusal()).toBe(refusal);
+
+            settings.plugins[0].script = "replacement script";
+            mocks.loadV3Plugins.mockImplementationOnce(async () => {
+                mocks.guestStartup = replacement.promise;
+            });
+            await loadPlugins();
+            first.resolve();
+            await settle();
+            expect.soft(auxRequestRefusal()).toBe(refusal);
+
+            replacement.resolve();
+            await reactivating;
+            await settle();
+            expect(auxRequestRefusal()).toBeNull();
+        },
+    );
+
+    it("keeps withholding active while a sibling restarted guest is still starting after the named plugin finishes", async () => {
+        const primary = "primary-plugin";
+        const reactivated = "secondary-plugin";
+        settings.plugins = [
+            plugin(primary, { neededForAuxRequests: true }),
+            plugin(reactivated, { neededForAuxRequests: true }),
+        ];
+        await setPluginOffHere(reactivated, true);
+        const refusal = auxRequestRefusal();
+        expect(refusal).toEqual(expect.stringContaining(reactivated));
+
+        const primaryStartup = deferred<void>();
+        const secondaryStartup = deferred<void>();
+        mocks.loadV3Plugins.mockImplementationOnce(async () => {
+            mocks.guestStartup = secondaryStartup.promise;
+            mocks.guestsSettled = Promise.allSettled([primaryStartup.promise, secondaryStartup.promise]).then(
+                () => undefined,
+            );
+        });
+        const finishing = loadPluginForNow(reactivated);
+        await settle();
+        expect(loads().at(-1)).toEqual([primary, reactivated]);
+
+        secondaryStartup.resolve();
+        await settle();
+        expect(auxRequestRefusal()).toBe(refusal);
+
+        primaryStartup.resolve();
+        await finishing;
+        await settle();
+        expect(auxRequestRefusal()).toBeNull();
     });
 
     it("applies another tab's off list at idle and skips it when the loadable list is unchanged", async () => {

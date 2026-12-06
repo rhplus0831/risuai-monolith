@@ -15,7 +15,19 @@ vi.mock("./permissionStore", async () =>
 );
 
 const declarationPath = resolve("src/ts/plugins/apiV3/risuai.d.ts");
-const program = ts.createProgram([declarationPath], { noLib: true, types: [] });
+const probePath = resolve("summaries-type-probe.ts");
+const options: ts.CompilerOptions = { lib: ["lib.es5.d.ts"], strictNullChecks: true, types: [] };
+const host = ts.createCompilerHost(options);
+const readFile = host.readFile.bind(host);
+host.readFile = (path) =>
+    path === probePath
+        ? `declare const api: RisuaiPluginAPI;
+           async function readPreview() {
+               const db = await api.getDatabase(["characters"], { chats: "summaries" });
+               return db!.characters![0].chatSummaries[0];
+           }`
+        : readFile(path);
+const program = ts.createProgram([declarationPath, probePath], options, host);
 const declaration = program.getSourceFile(declarationPath)!;
 const checker = program.getTypeChecker();
 
@@ -95,6 +107,18 @@ describe("plugin v3 declarations", () => {
 
     afterEach(async () => {
         for (const cleanup of instance.unloadCallbacks.splice(0)) await cleanup();
+    });
+
+    it("infers an optional string preview from the getDatabase summaries overload", () => {
+        const probe = program.getSourceFile(probePath)!;
+        expect(program.getSemanticDiagnostics(probe)).toEqual([]);
+        const readPreview = probe.statements.find(ts.isFunctionDeclaration)!;
+        const signature = checker.getSignatureFromDeclaration(readPreview)!;
+        const summary = checker.getAwaitedType(checker.getReturnTypeOfSignature(signature));
+        const preview = summary?.getProperty("lastMessagePreview");
+        expect(preview, "the summaries overload exposes lastMessagePreview").toBeDefined();
+        expect(preview!.flags & ts.SymbolFlags.Optional).toBe(ts.SymbolFlags.Optional);
+        expect(checker.typeToString(memberType(preview!))).toBe("string | undefined");
     });
 
     it("matches the guest root methods and initialized properties", () => {

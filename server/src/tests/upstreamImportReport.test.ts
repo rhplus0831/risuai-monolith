@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UPSTREAM_IMPORT_PREPARE_PATH, type UpstreamImportPrepared } from "../../../shared/upstreamBackup.ts";
+import { convertUpstreamDatabase } from "../data/upstream/importDatabase.ts";
 import { stageUpstreamImport } from "../data/upstream/importStage.ts";
 import { encodeBlockSave } from "./fixtures/upstream/blockSave.ts";
 import { UPSTREAM_FIXTURE_DATABASE } from "./fixtures/upstream/database.ts";
@@ -15,6 +16,35 @@ afterEach(async () => {
 });
 
 describe("upstream import report", () => {
+    it("repairs a null greeting flag on upstream import and keeps the chat and its messages", () => {
+        const message = [{ chatId: "m", role: "user", data: "Keep this message" }];
+        const imported = convertUpstreamDatabase(
+            {
+                formatversion: 5,
+                characters: [
+                    {
+                        chaId: "c",
+                        name: "Storyteller",
+                        chats: [
+                            { id: "legacy", name: "Legacy", message, firstMessageDisabled: null },
+                            { id: "current", name: "Current", message: [], firstMessageDisabled: true },
+                        ],
+                    },
+                ],
+            },
+            { now: 1 },
+        );
+        expect(imported.chats.map(({ chatId }) => chatId)).toEqual(["legacy", "current"]);
+        expect(imported.chats[0].ops[0]).toMatchObject({
+            op: "create",
+            chat: { id: "legacy", name: "Legacy", message },
+        });
+        expect(imported.chats[0].ops[0]).not.toHaveProperty("chat.firstMessageDisabled");
+        expect(imported.chats[1].ops[0]).toHaveProperty("chat.firstMessageDisabled", true);
+        expect(imported.report.excluded.map(({ code }) => code)).toContain("invalid-data");
+        expect(imported.report.excluded.map(({ code }) => code)).not.toContain("invalid-chat");
+    });
+
     it("reports every raw SaveKV namespace under its own excluded code", async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         server = await createResourceTestClient({

@@ -488,6 +488,161 @@ describe("credentialed auxiliary proxy boundaries", () => {
         );
     }
 
+    it("cancels an inspected auxiliary response above the 16 MiB decoded byte cap", async () => {
+        const { client, fetching } = await fixture();
+        const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+        const cancel = vi.fn();
+        let pulls = 0;
+        const stream = new ReadableStream<Uint8Array>(
+            {
+                pull(controller) {
+                    pulls++;
+                    if (pulls <= 16) controller.enqueue(chunk);
+                    else if (pulls === 17) controller.enqueue(Uint8Array.of(0x20));
+                    else controller.close();
+                },
+                cancel,
+            },
+            { highWaterMark: 0 },
+        );
+        fetching.mockResolvedValueOnce(
+            new Response(stream, {
+                headers: {
+                    "content-type": "application/octet-stream",
+                    "content-encoding": "gzip",
+                    "content-length": "1024",
+                },
+            }),
+        );
+
+        const response = await request(client, "/proxy2");
+        expect.soft(response.status).toBe(502);
+        expect.soft(cancel).toHaveBeenCalledOnce();
+        expect(pulls).toBe(17);
+        expect(await response.json()).toEqual({
+            error: "The openai-models answer exceeds the 16 MiB inspection limit",
+        });
+    });
+
+    it.each(["deadline", "client abort"])("ends a stalled auxiliary upload on %s", async (stop) => {
+        const { client, fetching } = await fixture();
+        const abort = new AbortController();
+        let startRead!: () => void;
+        const reading = new Promise<void>((resolve) => (startRead = resolve));
+        let upload!: ReadableStreamDefaultController<Uint8Array>;
+        const cancel = vi.fn();
+        const body = new ReadableStream<Uint8Array>(
+            {
+                start(controller) {
+                    upload = controller;
+                },
+                pull() {
+                    startRead();
+                },
+                cancel,
+            },
+            { highWaterMark: 0 },
+        );
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const pending = request(client, "/proxy2", "openai-tts", "/v1/audio/speech", {
+            method: "POST",
+            body,
+            duplex: "half",
+            signal: abort.signal,
+            headers: { "risu-timeout-ms": "50" },
+        } as RequestInit);
+        try {
+            await reading;
+            if (stop === "deadline") await vi.advanceTimersByTimeAsync(50);
+            else abort.abort();
+            const response = await Promise.race([pending, new Promise<null>((resolve) => setImmediate(resolve, null))]);
+            expect(response?.status, "the route must answer while the upload is still open").toBe(504);
+            expect(await response!.json()).toEqual({
+                error: stop === "deadline" ? "Proxy request timed out" : "Proxy request aborted",
+            });
+            expect(cancel).toHaveBeenCalledOnce();
+            expect(fetching).not.toHaveBeenCalled();
+        } finally {
+            if (cancel.mock.calls.length === 0) upload.close();
+            await pending;
+            vi.useRealTimers();
+        }
+    });
+
+    it("blocks exact short credential echoes and preserves ordinary text containing the same substring", async () => {
+        const { client, fetching, setKey } = await fixture();
+        await setKey("note");
+        const clean = { data: [{ id: "notebook" }] };
+        fetching.mockResolvedValueOnce(Response.json(clean));
+        const ordinary = await request(client, "/proxy2");
+        expect(ordinary.status).toBe(200);
+        expect(await ordinary.json()).toEqual(clean);
+
+        for (const status of [200, 401]) {
+            fetching.mockResolvedValueOnce(
+                new Response('{"nested":["\\u006eote"]}', { status, headers: { "content-type": "application/json" } }),
+            );
+            const echo = await request(client, "/proxy2");
+            expect.soft(echo.status).toBe(status === 200 ? 502 : 401);
+            expect.soft(await echo.json()).toEqual({ error: expect.stringContaining("stored credential") });
+        }
+
+        fetching.mockResolvedValueOnce(
+            new Response("Invalid API key: note", {
+                status: 403,
+                headers: { "x-debug-auth": "Authorization: Bearer note" },
+            }),
+        );
+        const textError = await request(client, "/proxy2");
+        expect(textError.status).toBe(403);
+        expect(textError.headers.get("x-debug-auth")).toBe("Authorization: Bearer [redacted]");
+        expect(await textError.text()).toBe("Invalid API key: [redacted]");
+    });
+
+    it("inspects unrecognized binary replies and streams signature-matched media with generic MIME", async () => {
+        const { client, fetching } = await fixture();
+        const audio = () => request(client, "/proxy2", "openai-tts", "/v1/audio/speech", { method: "POST" });
+        const echo = new TextEncoder().encode(`{"voice":${escaped}}`);
+        for (const contentType of [undefined, "application/octet-stream", "text/plain"]) {
+            fetching.mockResolvedValueOnce(
+                new Response(echo, { headers: contentType ? { "content-type": contentType } : {} }),
+            );
+            const refused = await audio();
+            expect.soft(refused.status, contentType ?? "missing MIME").toBe(502);
+            expect.soft(await refused.json()).toEqual({ error: expect.stringContaining("stored credential") });
+        }
+
+        const prefix = new TextEncoder().encode("OggS");
+        const suffix = Uint8Array.of(0, 255);
+        let media!: ReadableStreamDefaultController<Uint8Array>;
+        const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+                media = controller;
+                media.enqueue(prefix.subarray(0, 2));
+                media.enqueue(prefix.subarray(2));
+            },
+        });
+        let ended = false;
+        const end = () => {
+            if (ended) return;
+            ended = true;
+            media.enqueue(suffix);
+            media.close();
+        };
+        onTestFinished(end);
+        fetching.mockResolvedValueOnce(
+            new Response(stream, { headers: { "content-type": "application/octet-stream" } }),
+        );
+        const response = await audio();
+        expect(response.status).toBe(200);
+        const reader = response.body!.getReader();
+        expect(await reader.read()).toEqual({ done: false, value: prefix.subarray(0, 2) });
+        expect(await reader.read()).toEqual({ done: false, value: prefix.subarray(2) });
+        end();
+        expect(await reader.read()).toEqual({ done: false, value: suffix });
+        expect(await reader.read()).toEqual({ done: true, value: undefined });
+    });
+
     it("refuses invalid stored header credentials with a fixed operation-only error and no secret in console.error, while trimming trailing newlines", async () => {
         const { client, fetching, setKey } = await fixture();
         const errors = vi.mocked(console.error);
