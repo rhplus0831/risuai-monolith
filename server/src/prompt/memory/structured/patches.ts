@@ -1054,7 +1054,7 @@ export function applyPatches(arg: {
  * Everything one commit does to pages, from `pages`, the chat's whole pages as they stand now: the pages
  * `plan` makes, the scene page when the chat has none, so a chat with records has one, the patches, the
  * compactions of what those changed, the links of a new event's relationship shifts except from frozen
- * pages, and the scene. The event keeps every shift as evidence even when its link is frozen. A
+ * pages or characters with structured relationships, and the scene. The event keeps every shift as evidence. A
  * repeat stops the links and the patches, which it lists as unseen, and so the compactions, which it
  * lists as stale, but not the scene.
  */

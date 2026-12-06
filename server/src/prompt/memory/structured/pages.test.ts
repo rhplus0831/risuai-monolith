@@ -24,7 +24,9 @@ import {
     parseMemoryPageTool,
     planPages,
     promoteHeldCandidate,
+    prunePageHistory,
     revertChange,
+    rewriteScene,
     updateHeldCandidates,
     type PageToolRecords,
 } from "./pages.ts";
@@ -342,7 +344,6 @@ it("creates a personally named note with an unlocked correction and eventless cr
             },
         ],
         links: [],
-        retrieval: { keywords: [] },
         history: [{ id: "note-2", kind: "create", heading: null, before: null, highlighted: false, at: 200 }],
     };
     expect(applyPageTool(toolRecords([]), tool, { now: 200, newId: () => `note-${++id}` })).toStrictEqual({
@@ -824,7 +825,6 @@ it("splits selected sections and aliases into a reshaped page while leaving even
         contextMode: "always",
         sections: [moved],
         links: [],
-        retrieval: { keywords: [] },
         grade: 4,
         gradeByUser: true,
         history: [{ id: "split-id", heading: null, before: null, kind: "split", highlighted: false, at: 200 }],
@@ -1302,4 +1302,121 @@ it("merges structured and legacy character relationships, resolves collisions, r
             { now: 200, newId: () => "unused" },
         ),
     ).toThrow(expect.objectContaining({ reason: "invalid" }));
+});
+
+it("protects per-target history entries and reshape blockers when pruning", () => {
+    const history = [
+        { id: "c0", heading: null, before: null, kind: "create" as const, highlighted: false, at: 1 },
+        { id: "id-merge", heading: "identity", before: null, kind: "merge" as const, highlighted: false, at: 2 },
+        { id: "id-1", heading: "identity", before: null, kind: "change" as const, highlighted: false, at: 3 },
+        ...Array.from({ length: 10 }, (_, i) => ({
+            id: `cs-${i}`,
+            heading: "currentState",
+            before: null,
+            kind: "change" as const,
+            highlighted: false,
+            at: 10 + i,
+        })),
+    ];
+    const pruned = prunePageHistory(history, 6, 2);
+    expect(pruned.map(({ id }) => id)).toEqual(["c0", "id-merge", "id-1", "cs-7", "cs-8", "cs-9"]);
+});
+
+it("updates, preserves, and clears scene.placePageId in rewriteScene, castSlice, mergedPages, and addLinks", () => {
+    const stamp = {
+        eventId: "e1",
+        sources: [],
+        at: 100,
+        newId: () => "stamp-id",
+    };
+    const scene = page("scene", {
+        type: "scene",
+        contextMode: "always",
+        participants: [],
+        sections: [{ heading: "place", body: "Harbor", provenance: [], sources: [], locked: false, updatedAt: 1 }],
+    });
+    const harbor = page("harbor", { type: "location", title: "Harbor" });
+    const tavern = page("tavern", { type: "location", title: "Tavern" });
+    const changes: PageChanges = new Map();
+    rewriteScene(
+        changes,
+        scene,
+        { participants: [], placePageId: "harbor", place: "Harbor", time: "", state: "" },
+        stamp,
+    );
+    const linkedScene = changes.get("scene")!.page;
+    expect(linkedScene.placePageId).toBe("harbor");
+
+    // Unchanged/blank place keeps linked location; changing place without placePageId clears it.
+    const keepChanges: PageChanges = new Map();
+    rewriteScene(keepChanges, linkedScene, { participants: [], place: "", time: "Night", state: "" }, stamp);
+    expect(keepChanges.get("scene")!.page.placePageId).toBe("harbor");
+
+    const moveChanges: PageChanges = new Map();
+    rewriteScene(moveChanges, linkedScene, { participants: [], place: "Forest Road", time: "", state: "" }, stamp);
+    expect(moveChanges.get("scene")!.page.placePageId).toBeUndefined();
+
+    // castSlice includes scene.placePageId and up to 8 unsuppressed relationships on characters.
+    const hero = page("hero", {
+        type: "character",
+        title: "Hero",
+        relationships: [
+            ...Array.from({ length: 9 }, (_, i) => ({
+                id: `r-${i}`,
+                target: { kind: "name" as const, name: `NPC-${i}` },
+                standing: `Standing ${i}`,
+                locked: false,
+                updatedAt: i + 1,
+                provenance: [],
+                sources: [],
+            })),
+            {
+                id: "r-sup",
+                target: { kind: "name" as const, name: "Hidden" },
+                standing: "Secret",
+                locked: false,
+                suppressed: true,
+                updatedAt: 99,
+                provenance: [],
+                sources: [],
+            },
+        ],
+    });
+    const cast = castSlice([linkedScene, harbor, hero], []);
+    expect(cast.map(({ id }) => id)).toEqual(["harbor"]);
+    const heroCast = castSlice([linkedScene, harbor, hero], [{ data: "Hero arrives" }]).find(
+        ({ id }) => id === "hero",
+    )!;
+    expect(heroCast.relationships).toHaveLength(8);
+    expect(heroCast.relationships![0]).toEqual({ target: "NPC-8", standing: "Standing 8" });
+
+    // mergedPages remaps scene.placePageId when merging the linked location page.
+    let seq = 0;
+    const merged = applyPageTool(
+        {
+            page: (id) => [linkedScene, harbor, tavern].find((p) => p.id === id),
+            pages: () => [linkedScene, harbor, tavern],
+            events: () => [],
+            threads: () => [],
+        },
+        { kind: "merge", sourceId: "harbor", targetId: "tavern" },
+        { now: 200, newId: () => `merge-${++seq}` },
+    );
+    expect(merged.changes.pages!.find(({ id }) => id === "scene")?.placePageId).toBe("tavern");
+
+    // addLinks skips characters that already use structured relationships, keeping non-characters active.
+    const linkChanges: PageChanges = new Map();
+    addLinks(
+        linkChanges,
+        new Map([
+            [hero.id, hero],
+            [tavern.id, tavern],
+        ]),
+        [
+            { from: "hero", to: "tavern" },
+            { from: "tavern", to: "hero" },
+        ],
+    );
+    expect(linkChanges.has("hero")).toBe(false);
+    expect(linkChanges.get("tavern")!.page.links).toEqual(["hero"]);
 });

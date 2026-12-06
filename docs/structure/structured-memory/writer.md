@@ -220,7 +220,8 @@ frames with slots. Custom frames get these rules through `{{slot::rules}}`. Slot
 check. `RELATIVE_DAY_WORDING` and [compaction rules](page-updates.md#compaction) preserve dates. Replay uses saved
 instructions. On repeat, `admitAnalysis` keeps standing time text and replaces the date if the new date is valid.
 
-See `changeSection` and `addLinks` for evidence and relationship links, and
+See `castSlice`, `changeSection`, and `addLinks` for cast relationship summaries, evidence, and page links (skipping
+redundant `page.links` writes on characters with structured `relationships`), and
 [thread visibility](threads.md#prompt-visibility-and-quiet-turns) for `promptThreads` and holds. `planPages` can create
 a page with a supplied alias suggesting a same-kind duplicate. `aliasCollision` names both pages for merge. On repeat,
 `commitPages` maintains the scene and `planPages` refuses candidates. Analysis format and parser use preset
@@ -231,8 +232,9 @@ represent.
 
 ### The scene page
 
-`commitPages` creates a missing scene even without an analysis scene. `rewriteScene` applies fields without patching.
-`memory_pages_scene` and the snapshot walk enforce one scene page. Retrieval uses its attendance as `stage`.
+`commitPages` creates a missing scene even without an analysis scene. `rewriteScene` applies fields without patching and
+updates or clears `placePageId` when a scene move omits it. `memory_pages_scene` and the snapshot walk enforce one scene
+page. Retrieval includes `scene.placePageId` in stage visibility alongside `participants`.
 
 `sceneSlot` shows whole fields below each field's `memorySceneFieldLimit` line. `parseAnalysis` clips oversized answers
 with `sceneClipped`. `rewriteScene` rechecks the current page at commit. Editor and health checks use the 4,000 cap.

@@ -352,7 +352,6 @@ const page = (id: string, body = "Current body"): MemoryPage => ({
     contextMode: "auto",
     sections: [{ heading: "Facts", body, provenance: [], sources: [], locked: false, updatedAt: 1 }],
     links: [],
-    retrieval: { keywords: [] },
     history: [
         {
             id: "history",

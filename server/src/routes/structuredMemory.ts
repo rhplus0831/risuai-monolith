@@ -852,7 +852,9 @@ type RoundRead = {
  *   optionally marks it user-corrected for a rebuild, and changes no body, timestamp, or history.
  *   A `sectionRelease` takes that mark off and changes nothing else.
  *   A `sectionAdd` appends a user-corrected section with empty evidence and an `edit` history entry
- *   with no prior text or event; scene and character pages, existing headings, and full pages refuse it.
+ *   with no prior text or event; scene pages, existing headings, and full pages refuse it. Characters
+ *   accept only missing fixed slots other than relationships. A `sectionDelete` keeps the removed
+ *   section's content and marks in an `edit` entry and refuses scene pages.
  *   An `eventText` changes only title, summary, and `userCorrected`, refusing retracted events; an
  *   `eventRelease` removes only the mark, including on retracted events. Neither reads the chat or
  *   reconciles evidence.
@@ -1948,7 +1950,11 @@ export function registerStructuredMemoryRoutes(
                     ? store.memory.readContents(characterId, chatId)!.events
                     : [];
             let livePages: Pick<MemoryPage, "id" | "type" | "title" | "aliases">[] = [];
-            if (edit.kind === "relationshipAdd" || edit.kind === "relationshipEdit") {
+            if (
+                edit.kind === "relationshipAdd" ||
+                edit.kind === "relationshipEdit" ||
+                (edit.kind === "page" && (edit.placePageId !== undefined || edit.links !== undefined))
+            ) {
                 const contents = store.memory.readContents(characterId, chatId)!;
                 livePages =
                     edit.kind === "relationshipAdd" &&

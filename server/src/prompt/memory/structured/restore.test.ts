@@ -164,7 +164,8 @@ it("refuses malformed nested records instead of accepting or repairing them", ()
                 },
             ],
         },
-        { ...valid, pages: [{ ...valid.pages[0], retrieval: { keywords: [7] } }] },
+        { ...valid, pages: [{ ...valid.pages[0], placePageId: "other-place" }] },
+        { ...valid, pages: [{ ...valid.pages[0], type: "scene", contextMode: "always", placePageId: "   " }] },
         {
             ...valid,
             events: [{ ...valid.events[0], knowledge: [{ pageId: "p", fact: "f", stance: "impossible", quote: "q" }] }],
@@ -344,4 +345,13 @@ it("restores structured page relationships and relationship history while enforc
     for (const badPage of rejections) {
         expect(parseRestoredRecords({ pages: [badPage], events, threads }), JSON.stringify(badPage)).toBeNull();
     }
+});
+
+it("still restores records carrying legacy extra metadata fields", () => {
+    const records = memoryRecords(["saved"]);
+    const withExtra = {
+        ...records,
+        pages: [{ ...records.pages[0], retrieval: { keywords: ["gate"] } }],
+    };
+    expect(parseRestoredRecords(withExtra)?.pages[0]).toMatchObject({ id: "saved", title: "Saved 한글 😀" });
 });

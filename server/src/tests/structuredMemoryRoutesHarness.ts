@@ -25,7 +25,6 @@ export const page = (id: string, body = "문 😀"): MemoryPage => ({
     contextMode: "auto",
     sections: [{ heading: "Facts", body, provenance: [], sources: [], locked: false, updatedAt: 1 }],
     links: [],
-    retrieval: { keywords: [] },
     history: [],
 });
 export const event = (id: string, summary = "Event body"): MemoryEvent => ({
@@ -250,7 +249,7 @@ export function stageRun(s: Awaited<ReturnType<typeof server>>, id = chatId) {
 // Literal page wire format: import tests must not bring the Svelte renderer into the server project.
 export const importPageFile = {
     path: "pages/location/Imported [imported].md",
-    text: '---\nid: "imported"\ntype: "location"\ntitle: "Imported"\naliases: []\ncontextMode: "auto"\nlinks: []\nretrieval: {"keywords":[]}\nsections: [{"heading":"Facts","provenance":[],"sources":[],"locked":false,"updatedAt":1,"bodyLines":1}]\n---\n\n## Facts\n\nImported text\n\n',
+    text: '---\nid: "imported"\ntype: "location"\ntitle: "Imported"\naliases: []\ncontextMode: "auto"\nlinks: []\nsections: [{"heading":"Facts","provenance":[],"sources":[],"locked":false,"updatedAt":1,"bodyLines":1}]\n---\n\n## Facts\n\nImported text\n\n',
 };
 
 export function setupStructuredMemoryRoutes() {

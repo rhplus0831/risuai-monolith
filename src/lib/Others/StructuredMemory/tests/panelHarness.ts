@@ -164,7 +164,6 @@ export const editablePage = (): MemoryPage => ({
     ],
     history: [],
     links: [],
-    retrieval: { keywords: [] },
 });
 const editableThread = (): MemoryThread => ({
     id: "t",

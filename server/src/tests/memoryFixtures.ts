@@ -20,7 +20,6 @@ export function memoryRecords(ids: string[], title = "Saved 한글 😀") {
             contextMode: "auto",
             sections: [{ heading: "Gate", body: title, provenance: [], sources: [], locked: false, updatedAt: 123 }],
             links: [],
-            retrieval: { keywords: ["gate"] },
             history: [],
         })),
         events: ids.map((id): MemoryEventWrite => ({

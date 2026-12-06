@@ -1014,7 +1014,15 @@ function foundPages(
         }
     }
     const visibleIds = new Set(visible.map(({ id }) => id));
-    for (const { links } of visible.filter(({ id }) => found.has(id))) {
+    for (const page of visible.filter(({ id }) => found.has(id))) {
+        const links = [
+            ...page.links,
+            ...(page.relationships ?? []).flatMap((rel) =>
+                rel.pinned && !rel.suppressed && rel.standing.trim() !== "" && rel.target.kind === "page"
+                    ? [rel.target.pageId]
+                    : [],
+            ),
+        ];
         for (const link of links) {
             if (visibleIds.has(link) && !found.has(link)) {
                 found.set(link, "linked");
@@ -1131,7 +1139,16 @@ export async function prepareRetrieval(input: RetrievalInput) {
     const { pages, entries, window, settings, targets } = input;
     // Older restores admitted malformed fields; leave those events out without changing stored rows.
     const events = input.events.filter(memoryEventHasReadableFields);
+    const scene = pages.find(({ type }) => type === "scene");
     const stage = new Set(input.stage);
+    if (
+        scene?.placePageId &&
+        pages.some(
+            ({ id, type, contextMode }) => id === scene.placePageId && type !== "scene" && contextMode !== "never",
+        )
+    ) {
+        stage.add(scene.placePageId);
+    }
     const positions = new Map<string, number>();
     entries.forEach(({ messageId }, index) => {
         if (messageId !== undefined) {
@@ -1198,7 +1215,6 @@ export async function prepareRetrieval(input: RetrievalInput) {
             event.sources.some((source) => isPlainObject(source) && !positions.has(source.messageId)) ||
             sources.some((index) => index < window.start || !hasText(entries[index])),
     );
-    const scene = pages.find(({ type }) => type === "scene");
     const visible = pages.filter((page) => page !== scene && page.contextMode !== "never");
     // Keep the last pageNameMessages texts; `pageNamedInTexts` scans them all.
     const recentTexts = entries

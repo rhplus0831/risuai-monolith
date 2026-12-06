@@ -33,7 +33,6 @@ const page: MemoryPage = {
     contextMode: "auto",
     sections: [{ heading: "Facts", body: "Closed", provenance: ["e"], sources: [], locked: false, updatedAt: 7 }],
     links: [],
-    retrieval: { keywords: [] },
     history: [{ id: "h", heading: "Facts", before: null, kind: "edit", highlighted: false, at: 7 }],
 };
 const stamp = { now: 20, newId: () => "edit-id" };
@@ -152,7 +151,7 @@ it("appends a personally corrected section with empty evidence and eventless edi
     });
 });
 
-it("refuses added sections on character and scene pages, duplicate headings and full pages", () => {
+it("refuses added sections on scene pages, invalid character slots, duplicate headings and full pages", () => {
     const edit = { kind: "sectionAdd", pageId: "p", heading: "Route", body: "Bring a map." } as const;
     const full = {
         ...page,
@@ -161,13 +160,18 @@ it("refuses added sections on character and scene pages, duplicate headings and 
             heading: `Section ${i}`,
         })),
     };
-    for (const refused of [
-        { ...page, type: "character" as const },
-        { ...page, type: "scene" as const },
-        { ...page, sections: [{ ...page.sections[0], heading: "Route" }] },
-        full,
-    ]) {
-        expect(() => applyPageEdit(refused, edit, stamp)).toThrow(
+    const cases: [MemoryPage, typeof edit | { kind: "sectionAdd"; pageId: string; heading: string; body: string }][] = [
+        [{ ...page, type: "character" }, edit],
+        [
+            { ...page, type: "character", sections: [] },
+            { kind: "sectionAdd", pageId: "p", heading: "relationships", body: "- Ben: Ally" },
+        ],
+        [{ ...page, type: "scene" }, edit],
+        [{ ...page, sections: [{ ...page.sections[0], heading: "Route" }] }, edit],
+        [full, edit],
+    ];
+    for (const [targetPage, candidateEdit] of cases) {
+        expect(() => applyPageEdit(targetPage, candidateEdit, stamp)).toThrow(
             expect.objectContaining({ reason: "invalid", constructor: MemoryEditRefusal }),
         );
     }
@@ -625,7 +629,6 @@ it("parses and applies relationshipAdd, Edit, Lock, Keep, Release, and Delete wi
             },
         ],
         links: [],
-        retrieval: { keywords: [] },
         history: [],
     };
     const ben: MemoryPage = {
@@ -636,7 +639,6 @@ it("parses and applies relationshipAdd, Edit, Lock, Keep, Release, and Delete wi
         contextMode: "auto",
         sections: [],
         links: [],
-        retrieval: { keywords: [] },
         history: [],
     };
     const scene: MemoryPage = { ...ben, id: "scene", type: "scene", title: "Scene", aliases: [] };
@@ -837,4 +839,82 @@ it("parses and applies relationshipAdd, Edit, Lock, Keep, Release, and Delete wi
     )!;
     expect(deleted.relationships).toHaveLength(1);
     expect(deleted.history.at(-1)?.relationshipBefore?.standing).toBe("Trusted guard");
+});
+
+it("adds missing character slots, deletes non-scene sections with history snapshots, and edits scene.placePageId and page.links", () => {
+    const hero: MemoryPage = {
+        id: "hero",
+        type: "character",
+        title: "Hero",
+        aliases: [],
+        contextMode: "auto",
+        sections: [
+            {
+                heading: "identity",
+                body: "Scout",
+                provenance: ["e1"],
+                sources: [{ messageId: "m1", hash: "h1", index: 1 }],
+                locked: false,
+                disputed: true,
+                updatedAt: 5,
+            },
+        ],
+        links: [],
+        history: [],
+    };
+    const harbor: MemoryPage = { ...hero, id: "harbor", type: "location", title: "Harbor", sections: [] };
+    const scene: MemoryPage = { ...hero, id: "scene", type: "scene", title: "Scene", sections: [], participants: [] };
+    const live = [hero, harbor, scene];
+
+    // Character can manually add missing allowed slot ("goals").
+    const addedGoal = applyPageEdit(
+        hero,
+        { kind: "sectionAdd", pageId: "hero", heading: "goals", body: "Reach the lighthouse" },
+        stamp,
+    )!;
+    expect(addedGoal.sections.map(({ heading }) => heading)).toEqual(["identity", "goals"]);
+
+    // Deleting a non-scene section removes it and preserves marks & evidence in edit history.
+    const parsedDel = parseMemoryEdit({ kind: "sectionDelete", pageId: "hero", heading: "identity" });
+    expect(parsedDel).toEqual({ kind: "sectionDelete", pageId: "hero", heading: "identity" });
+    if (!parsedDel || parsedDel.kind !== "sectionDelete") throw new Error("Expected sectionDelete edit");
+    const removed = applyPageEdit(addedGoal, parsedDel, stamp)!;
+    expect(removed.sections.map(({ heading }) => heading)).toEqual(["goals"]);
+    expect(removed.history.at(-1)).toMatchObject({
+        heading: "identity",
+        kind: "edit",
+        before: { body: "Scout", provenance: ["e1"], disputed: true },
+    });
+    expect(() => applyPageEdit(scene, { kind: "sectionDelete", pageId: "scene", heading: "place" }, stamp)).toThrow(
+        expect.objectContaining({ reason: "invalid" }),
+    );
+    expect(() => applyPageEdit(removed, parsedDel, stamp)).toThrow(expect.objectContaining({ reason: "sectionGone" }));
+
+    // Scene placePageId & page.links validation.
+    const linkedScene = applyPageEdit(
+        scene,
+        { kind: "page", pageId: "scene", placePageId: "harbor" },
+        stamp,
+        [],
+        live,
+    )!;
+    expect(linkedScene.placePageId).toBe("harbor");
+    expect(
+        applyPageEdit(linkedScene, { kind: "page", pageId: "scene", placePageId: null }, stamp, [], live)!.placePageId,
+    ).toBeUndefined();
+    expect(() =>
+        applyPageEdit(scene, { kind: "page", pageId: "scene", placePageId: "scene" }, stamp, [], live),
+    ).toThrow(expect.objectContaining({ reason: "invalid" }));
+    expect(() => applyPageEdit(hero, { kind: "page", pageId: "hero", placePageId: "harbor" }, stamp, [], live)).toThrow(
+        expect.objectContaining({ reason: "invalid" }),
+    );
+
+    const editedLinks = applyPageEdit(hero, { kind: "page", pageId: "hero", links: ["harbor"] }, stamp, [], live)!;
+    expect(editedLinks.links).toEqual(["harbor"]);
+    expect(() => applyPageEdit(hero, { kind: "page", pageId: "hero", links: ["hero"] }, stamp, [], live)).toThrow(
+        expect.objectContaining({ reason: "invalid" }),
+    );
+    expect(() => applyPageEdit(scene, { kind: "page", pageId: "scene", links: ["harbor"] }, stamp, [], live)).toThrow(
+        expect.objectContaining({ reason: "invalid" }),
+    );
 });

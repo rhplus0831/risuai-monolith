@@ -726,7 +726,6 @@ it("stores a new note and added section without evidence, keeps them supported a
         namedByUser: true,
         sections: [firstSection],
         links: [],
-        retrieval: { keywords: [] },
         history: [
             { id: expect.any(String), heading: null, before: null, kind: "create", highlighted: false, at: Date.now() },
         ],

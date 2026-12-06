@@ -191,9 +191,9 @@ const isPageShape = shaped<MemoryPage>({
     links: isTexts,
     grade: optional(isNumber),
     gradeByUser: optional(isFlag),
-    retrieval: shaped<MemoryPage["retrieval"]>({ keywords: isTexts, lastUsed: optional(isNumber) }),
     history: listOf(isHistoryEntry),
     participants: optional(isTexts),
+    placePageId: optional((value) => typeof value === "string" && value.trim() !== ""),
     trashedAt: optional(isNumber),
     reshaped: optional((value) => value === true),
     namedByUser: optional((value) => value === true),
@@ -202,6 +202,7 @@ const isPageShape = shaped<MemoryPage>({
 const isPage: Check = (value) => {
     if (!isPageShape(value)) return false;
     const page = value as MemoryPage;
+    if (page.type !== "scene" && page.placePageId !== undefined) return false;
     if (page.type !== "character") return page.relationships === undefined;
     const headings = page.sections.map(({ heading }) => heading);
     if (page.relationships !== undefined) {

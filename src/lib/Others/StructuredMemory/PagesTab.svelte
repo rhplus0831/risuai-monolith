@@ -168,6 +168,7 @@
     const FLAGS = ["disputed", "unsupported", "userCorrected"] as const;
     const {
         sectionBodyChars,
+        sectionsPerPage,
         gradeMax,
         labelChars,
         aliasesPerPage,
@@ -426,6 +427,19 @@
     const eventTitles = $derived(new Map<string, string>(contents?.events.map(({ id, title }) => [id, title])));
     const pageMeta = $derived(new Map(contents?.pages.map(({ id, title, type }) => [id, { title, type }])));
     const pageTitles = $derived(new Map<string, string>(contents?.pages.map(({ id, title }) => [id, title])));
+    const scenePlacePages = $derived(
+        (contents?.pages ?? [])
+            .filter(({ type }) => type !== "scene")
+            .toSorted((a, b) => Number(b.type === "location") - Number(a.type === "location")),
+    );
+    const missingCharacterSlots = $derived.by<string[]>(() => {
+        const page = copy?.data;
+        return page?.type === "character"
+            ? CHARACTER_SECTION_SLOTS.filter(
+                  (slot) => slot !== "relationships" && !page.sections.some((s) => s.heading === slot),
+              )
+            : [];
+    });
     const unsupportedIds = $derived(new Set(contents?.unsupportedPages));
     const trimmedQuery = $derived(query.trim());
     const normalizedQuery = $derived(trimmedQuery.toLowerCase());
@@ -544,7 +558,10 @@
     const newNoteFits = $derived(
         newNoteTitle.trim() !== "" && newNoteTitle.length <= labelChars && sectionTextFits(newNoteHeading, newNoteBody),
     );
-    const sectionAddFits = $derived(sectionTextFits(sectionAddHeading, sectionAddBody));
+    const sectionAddFits = $derived(
+        sectionTextFits(sectionAddHeading, sectionAddBody) &&
+            (copy?.data.type !== "character" || missingCharacterSlots.includes(sectionAddHeading.trim())),
+    );
     const relationshipStandingFits = (standing: string) =>
         standing.trim() !== "" && standing.length <= sectionBodyChars;
     const relAddTarget = $derived<MemoryRelationshipTarget>(
@@ -1119,6 +1136,13 @@
                 if (edit.kind === "sectionAdd" && cleared) {
                     sectionAddOpen = false;
                 }
+                if (edit.kind === "sectionDelete") {
+                    if (editor?.heading === edit.heading) {
+                        sectionDraft.discard();
+                        editor = null;
+                    }
+                    if (compactPreview?.result.heading === edit.heading) compactPreview = null;
+                }
                 if (edit.kind === "relationshipAdd" && cleared) {
                     relAddOpen = false;
                     relAddMode = "page";
@@ -1458,7 +1482,7 @@
 
     function startSectionAdd() {
         addDraft.preserve();
-        sectionAddHeading = "";
+        sectionAddHeading = copy?.data.type === "character" ? (missingCharacterSlots[0] ?? "") : "";
         sectionAddBody = "";
         sectionAddOpen = true;
         const restored = addDraft.restore();
@@ -1475,7 +1499,7 @@
             !sectionAddFits ||
             inTrash ||
             copy.data.type === "scene" ||
-            copy.data.type === "character"
+            (copy.data.type === "character" && !missingCharacterSlots.includes(sectionAddHeading.trim()))
         ) {
             return;
         }
@@ -1598,6 +1622,27 @@
         )
             return;
         void send({ kind, pageId, relationshipId: rel.id }, copy.data);
+    }
+
+    async function removeSection(heading: string) {
+        if (!copy || actionsOff || inTrash || copy.data.type === "scene") return;
+        const ref = chatRef;
+        const { id: pageId } = copy.data;
+        if (
+            !(await alertConfirm(text.deleteSectionConfirm(codeText(text.headings, heading)))) ||
+            !mounted ||
+            !sameChat(ref) ||
+            copy?.data.id !== pageId ||
+            actionsOff ||
+            inTrash
+        )
+            return;
+        void send({ kind: "sectionDelete", pageId, heading }, copy.data);
+    }
+
+    function setScenePlacePage(value: string) {
+        if (!copy || controlsOff || inTrash || copy.data.type !== "scene") return;
+        void send({ kind: "page", pageId: copy.data.id, placePageId: value || null }, copy.data);
     }
 
     function startRename(page: MemoryPage) {
@@ -1989,6 +2034,16 @@
                     <span data-memory-section-edit>{text.edit}</span>
                 </Button>
                 {@render compactAction(section)}
+                {#if copy?.data.type !== "scene"}
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={actionsOff}
+                        onclick={() => removeSection(section.heading)}
+                    >
+                        <span data-memory-section-delete={section.heading}>{text.deleteSection}</span>
+                    </Button>
+                {/if}
                 {#if only === "unsupported" && section.unsupported}
                     {@const entry = sectionReverts.get(section.heading)}
                     {#if entry}
@@ -2568,7 +2623,15 @@
             <legend>{toolText.addSection}</legend>
             <label class="flex flex-col min-w-0 gap-1" data-memory-section-add-heading>
                 <span class="text-textcolor2">{toolText.sectionHeading}</span>
-                <TextInput size="sm" bind:value={sectionAddHeading} disabled={actionsOff} fullwidth />
+                {#if copy?.data.type === "character"}
+                    <SelectInput size="sm" bind:value={sectionAddHeading} disabled={actionsOff}>
+                        {#each missingCharacterSlots as slot}
+                            <OptionInput value={slot}>{codeText(text.headings, slot)}</OptionInput>
+                        {/each}
+                    </SelectInput>
+                {:else}
+                    <TextInput size="sm" bind:value={sectionAddHeading} disabled={actionsOff} fullwidth />
+                {/if}
             </label>
             <div data-memory-section-add-body>
                 <TextAreaInput
@@ -3091,12 +3154,24 @@
     {/if}
     {#if effectiveView === "read"}
         <div class="flex w-full flex-col min-w-0 gap-5" data-memory-page-read>
-            {#if page.aliases.length > 0 || page.links.length > 0}
+            {#if page.aliases.length > 0 || page.links.length > 0 || (only !== "unsupported" && page.type === "scene" && page.placePageId)}
                 <div class="flex flex-col max-w-2xl min-w-0 gap-1 text-xs text-textcolor2">
                     {#if page.aliases.length > 0}
                         <p class="break-words" data-memory-page-aliases>
                             {text.aliases}: {page.aliases.join(", ")}
                         </p>
+                    {/if}
+                    {#if only !== "unsupported" && page.type === "scene" && page.placePageId}
+                        <div class="flex flex-wrap items-center gap-x-2">
+                            <span>{text.scenePlacePage}</span>
+                            <MemoryLinkButton
+                                quiet
+                                label={pageTitles.get(page.placePageId) ?? page.placePageId}
+                                disabled={sending || !pageTitles.has(page.placePageId)}
+                                onclick={() => select(page.placePageId!)}
+                                data-memory-scene-place-link={page.placePageId}
+                            />
+                        </div>
                     {/if}
                     {@render pageLinks(page, true)}
                 </div>
@@ -3150,7 +3225,7 @@
                 </section>
             {/each}
             {@render relationshipsRead(page)}
-            {#if readSections(page).length === 0 && (page.type !== "character" || !page.relationships?.length)}
+            {#if readSections(page).length === 0 && (page.type !== "character" || !page.relationships?.length) && !(page.type === "scene" && page.placePageId)}
                 <p class="text-textcolor2">{text.noSections}</p>
             {/if}
             {@render pageMentions()}
@@ -3209,6 +3284,22 @@
                             {/each}
                         </SelectInput>
                     </label>
+                {:else}
+                    <label class="flex flex-col gap-1">
+                        <span class="text-textcolor2">{text.scenePlacePage}</span>
+                        <SelectInput
+                            size="sm"
+                            value={page.placePageId ?? ""}
+                            disabled={controlsOff}
+                            onchange={(event) => setScenePlacePage(event.currentTarget.value)}
+                            data-memory-scene-place-page
+                        >
+                            <OptionInput value="">{text.noScenePlace}</OptionInput>
+                            {#each scenePlacePages as target (target.id)}
+                                <OptionInput value={target.id}>{target.title}</OptionInput>
+                            {/each}
+                        </SelectInput>
+                    </label>
                 {/if}
                 <label class="flex flex-col gap-1">
                     <span class="text-textcolor2">{text.grade}</span>
@@ -3235,7 +3326,7 @@
         {/if}
         {@const sections =
             only === "unsupported" ? page.sections.filter(({ unsupported }) => unsupported) : page.sections}
-        {#if page.type !== "scene" && page.type !== "character" && !inTrash}
+        {#if !inTrash && page.type !== "scene" && (page.type !== "character" ? page.sections.length < sectionsPerPage : missingCharacterSlots.length > 0)}
             {@render sectionAddControl()}
         {/if}
         {#if sections.length === 0}

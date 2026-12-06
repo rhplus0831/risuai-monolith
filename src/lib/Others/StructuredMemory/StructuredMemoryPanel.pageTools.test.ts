@@ -91,7 +91,6 @@ const personalNote = (): MemoryPage => ({
         },
     ],
     links: [],
-    retrieval: { keywords: [] },
     history: [{ id: "created", kind: "create", heading: null, before: null, highlighted: false, at: 1 }],
 });
 
@@ -261,15 +260,28 @@ it("creates a note at the contents revision, selects it in manage and submits an
     expect(alertError).not.toHaveBeenCalled();
 });
 
-it("offers section addition on ordinary pages but hides it on character pages, the scene and trash", async () => {
+it("offers section addition on ordinary pages and characters with missing slots, and hides it on full characters, the scene and trash", async () => {
     const state = servePageTools();
-    state.pages.push({ ...editablePage(), id: "character", type: "character" });
+    state.pages.push(
+        { ...editablePage(), id: "character-open", type: "character", sections: [] },
+        {
+            ...editablePage(),
+            id: "character",
+            type: "character",
+            sections: CHARACTER_SECTION_SLOTS.filter((slot) => slot !== "relationships").map((heading) => ({
+                ...editablePage().sections[0],
+                heading,
+            })),
+        },
+    );
     state.trash = [{ ...editablePage(), id: "trashed", trashedAt: 1 }];
     await open();
-    click('[data-memory-page="p"]');
-    await settle();
-    await choosePageView("manage");
-    expect(query("[data-memory-section-add]")).not.toBeNull();
+    for (const selector of ['[data-memory-page="p"]', '[data-memory-page="character-open"]']) {
+        click(selector);
+        await settle();
+        await choosePageView("manage");
+        expect(query("[data-memory-section-add]"), selector).not.toBeNull();
+    }
     for (const selector of [
         '[data-memory-page="character"]',
         '[data-memory-page="scene"]',

@@ -12,7 +12,7 @@ vi.mock("../../../../../src/ts/storage/serverAuth", async () => {
 
 // Literal wire fixture, with substitutions only for the malformed-record cases below.
 const pageText =
-    '---\nid: "place"\ntype: "location"\ntitle: "Place"\naliases: []\ncontextMode: "auto"\nlinks: []\nretrieval: {"keywords":[]}\nsections: [{"heading":"Facts","provenance":[],"sources":[],"locked":false,"updatedAt":1,"bodyLines":1}]\n---\n\n## Facts\n\nAt the harbor\n\n';
+    '---\nid: "place"\ntype: "location"\ntitle: "Place"\naliases: []\ncontextMode: "auto"\nlinks: []\nsections: [{"heading":"Facts","provenance":[],"sources":[],"locked":false,"updatedAt":1,"bodyLines":1}]\n---\n\n## Facts\n\nAt the harbor\n\n';
 
 it.each(["location", "scene"] as const)("imports a %s page with trashedAt metadata as a live page", (type) => {
     const contextMode = type === "scene" ? "always" : "auto";
@@ -29,7 +29,6 @@ it.each(["location", "scene"] as const)("imports a %s page with trashedAt metada
                 aliases: [],
                 contextMode,
                 links: [],
-                retrieval: { keywords: [] },
                 sections: [
                     {
                         heading: "Facts",
@@ -137,7 +136,6 @@ it("round trips rendered pages, timeline and threads verbatim and drops legacy t
         aliases: ["Port"],
         contextMode: "auto",
         links: [],
-        retrieval: { keywords: [] },
         reshaped: true,
         history: [],
         sections: [
@@ -190,7 +188,6 @@ it("round trips structured character relationships through renderMemoryPage and 
         aliases: [],
         contextMode: "auto" as const,
         links: [],
-        retrieval: { keywords: [] },
         sections: [{ heading: "identity", body: "Watchman", provenance: [], sources: [], locked: false, updatedAt: 1 }],
         relationships: [
             {

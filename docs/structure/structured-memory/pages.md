@@ -46,8 +46,9 @@ offers `MEMORY_CREATABLE_PAGE_TYPES`, starting on a note; a character takes one 
 heading. `planPages` matches a writer's create by type and name, so the writer patches a person's page instead of making
 a second one. The route checks `chatAdoptionHold` in the same step as the write so the first page cannot silently settle
 a pending adoption choice. The tab opens the page from `applyPageTool` in Manage. Add another section with
-[the edit route](records.md#the-edit-route), except on a character page, whose other slots only the writer fills. A
-server from before typed pages stores a note whatever `type` says; `createPage` compares the answered type and says so.
+[the edit route](records.md#the-edit-route) (`sectionAdd`, including missing character slots other than
+`relationships`), or remove one with `sectionDelete`. A server from before typed pages stores a note whatever `type`
+says; `createPage` compares the answered type and says so.
 
 The personal name and corrected section survive [a rebuild](rebuild.md#what-a-rebuild-keeps). The writer can still patch
 an unlocked correction. See `flagUnsupportedSections` in `server/src/prompt/memory/structured/edits.ts` for how empty
@@ -80,8 +81,9 @@ own.
 `mergedPages` and `splitPages` leave heading blockers for [the revert route](records.md#the-revert-route). See
 `revertChange` for refusals. `withHistory` drops oldest first, so a blocker outlives what it blocks.
 
-`remappedEvent` rewrites stored event references on merge, including pending targets. Its comment owns what stays as
-stored and which reason wins when two pending targets coincide. Historical runs keep their original references.
+`remappedEvent` rewrites stored event references on merge, including pending targets, and `mergedPages` also remaps
+`scene.placePageId` when merging the linked location. Its comment owns what stays as stored and which reason wins when
+two pending targets coincide. Historical runs keep their original references.
 
 `reshaped` outlives history on a merge target and both split pages. See `seededPage` in
 `server/src/prompt/memory/structured/rebuild.ts` for the seed and [Limitations](#limitations) for how a branch treats
@@ -182,8 +184,9 @@ Decisions: Structured Memory slice 7d, archive, unless an entry names another.
   types, hides the row. A write there sets the column to the true type and keeps `trashedAt`; after rolling forward that
   page reads as live until a tool writes it, and its detail shows Restore.
 - A receipt keeps the title of its time, so after a rename an older receipt names the old title.
-- The editor can add a section and offers no direct section deletion. Reverting a writer-created section can remove it
-  through [the revert route](records.md#the-revert-route).
+- Section and relationship edits support explicit addition (including missing character slots other than
+  `relationships`) and non-scene deletion (`sectionDelete`). Reverting a writer-created change still removes only that
+  change through [the revert route](records.md#the-revert-route).
 - A created page's whole-page `create` entry has no heading, so a rebuild, which keeps the history of marked headings,
   drops it.
 - An older build's rebuild does not read `namedByUser`, so a renamed page with nothing else of a person's on it is

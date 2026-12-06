@@ -767,7 +767,6 @@ function fileRecords(id: string): StructuredMemoryFileRecords {
                     },
                 ],
                 links: [],
-                retrieval: { keywords: [] },
                 history: [],
             },
         ],

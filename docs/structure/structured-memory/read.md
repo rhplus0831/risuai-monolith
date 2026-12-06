@@ -458,7 +458,8 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
   channel of its own. `evidenceItems` in `server/src/prompt/memory/structured/retrieve.ts` owns both evidence paths.
 - `eventVectorTexts` is what the writer warms; a retrieval that embeds other text pays for every event again.
 - Every number in `RETRIEVAL_LIMITS` is a starting value, and a cosine threshold does not mean the same on every model.
-  The stage is the scene page's `participants`, so a named thread waits for them.
+  The stage is the scene page's `participants` and visible `placePageId`, so a named thread waits for them, and 1-hop
+  `foundPages` links follow `page.links` plus `pinned` structured page relationships.
 - Each reply's stored context report grows with `items` and `excluded`. `lastMemoryManifest` in
   `server/src/data/memoryStore.ts` reads the newest report with an items list, including an empty list.
 - Cold records can lose semantic matches for a send. `sendEmbeddings` shares the foreground `recordTexts` allowance

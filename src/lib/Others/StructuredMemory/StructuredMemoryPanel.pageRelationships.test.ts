@@ -57,7 +57,7 @@ afterEach(() => {
     for (const record of editorDrafts.records) discardEditorDraft(record.id);
 });
 
-function serveCharacterRelationships() {
+function serveCharacterRelationships(extraPages: MemoryPage[] = []) {
     let revisionCount = 1;
     const nextRev = () => `rev-${++revisionCount}`;
     const pages: MemoryPage[] = [
@@ -100,7 +100,6 @@ function serveCharacterRelationships() {
                 },
             ],
             links: ["bob"],
-            retrieval: { keywords: [] },
             history: [
                 {
                     id: "hist-npc-1",
@@ -124,7 +123,6 @@ function serveCharacterRelationships() {
             sections: [],
             relationships: [],
             links: [],
-            retrieval: { keywords: [] },
             history: [],
         },
         {
@@ -136,9 +134,9 @@ function serveCharacterRelationships() {
             sections: [],
             relationships: [],
             links: [],
-            retrieval: { keywords: [] },
             history: [],
         },
+        ...extraPages,
     ];
     const events: StructuredMemoryContentsAnswer["events"] = [
         { id: "e1", title: "Arrival", status: "active", bytes: 100 },
@@ -261,6 +259,30 @@ function serveCharacterRelationships() {
                 const rel = alice.relationships!.find((r) => r.id === edit.relationshipId)!;
                 delete rel.unsupported;
                 if (edit.preserve) rel.userCorrected = true;
+            } else if (edit.kind === "sectionAdd") {
+                alice.sections = [
+                    ...alice.sections,
+                    {
+                        heading: edit.heading,
+                        body: edit.body,
+                        provenance: [],
+                        sources: [],
+                        locked: false,
+                        userCorrected: true,
+                        updatedAt: 40,
+                    },
+                ];
+                return Response.json({ revision: state.revision, kind: "pages", data: alice });
+            } else if (edit.kind === "sectionDelete") {
+                alice.sections = alice.sections.filter((s) => s.heading !== edit.heading);
+                return Response.json({ revision: state.revision, kind: "pages", data: alice });
+            } else if (edit.kind === "page") {
+                const targetPage = state.pages.find((p) => p.id === edit.pageId)!;
+                if ("placePageId" in edit) {
+                    if (edit.placePageId === null) delete targetPage.placePageId;
+                    else targetPage.placePageId = edit.placePageId;
+                }
+                return Response.json({ revision: state.revision, kind: "pages", data: targetPage });
             }
             return Response.json({ revision: state.revision, kind: "pages", data: alice });
         }
@@ -277,7 +299,6 @@ function serveCharacterRelationships() {
                     sections: [],
                     relationships: state.pages[0].relationships,
                     links: [],
-                    retrieval: { keywords: [] },
                     history: [],
                 },
             });
@@ -466,4 +487,74 @@ it("resolves unsupported relationships via Keep and Revert in the Unsupported ta
     click("[data-memory-keep-all]");
     await settle();
     expect(sentEdits().map((req) => req.edit.kind)).toContain("relationshipKeep");
+});
+
+it("supports adding missing character slots, deleting non-scene sections, and managing scene location links", async () => {
+    serveCharacterRelationships([
+        {
+            id: "harbor",
+            type: "location",
+            title: "North Harbor",
+            aliases: [],
+            contextMode: "auto",
+            sections: [],
+            links: [],
+            history: [],
+        },
+        {
+            id: "scene",
+            type: "scene",
+            title: "Scene",
+            aliases: [],
+            contextMode: "always",
+            participants: ["alice"],
+            placePageId: "harbor",
+            sections: [
+                { heading: "place", body: "North Harbor", provenance: [], sources: [], locked: false, updatedAt: 1 },
+            ],
+            links: [],
+            history: [],
+        },
+    ]);
+    await open();
+    click('[data-memory-page="alice"]');
+    await settle();
+
+    await choosePageView("manage");
+    press("[data-memory-section-add]");
+    flushSync();
+    chooseSelectValue("[data-memory-section-add-heading] select", "goals");
+    typePageField("[data-memory-section-add-body] textarea", "Protect the harbor");
+    press("[data-memory-section-add-save]");
+    await settle();
+    expect(sentEdits().at(-1)?.edit).toEqual({
+        kind: "sectionAdd",
+        pageId: "alice",
+        heading: "goals",
+        body: "Protect the harbor",
+    });
+
+    click('[data-memory-section-delete="goals"]');
+    await settle();
+    expect(alertConfirm).toHaveBeenCalled();
+    expect(sentEdits().at(-1)?.edit).toEqual({
+        kind: "sectionDelete",
+        pageId: "alice",
+        heading: "goals",
+    });
+
+    // Switch to Scene: Read view links North Harbor; Manage view selector clears placePageId.
+    click('[data-memory-page="scene"]');
+    await settle();
+    await choosePageView("read");
+    expect(query('[data-memory-scene-place-link="harbor"]')?.textContent).toContain("North Harbor");
+
+    await choosePageView("manage");
+    chooseSelectValue("[data-memory-scene-place-page]", "");
+    await settle();
+    expect(sentEdits().at(-1)?.edit).toEqual({
+        kind: "page",
+        pageId: "scene",
+        placePageId: null,
+    });
 });

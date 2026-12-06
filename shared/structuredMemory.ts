@@ -304,8 +304,10 @@ export const STRUCTURED_MEMORY_LIMITS = {
     runErrorChars: 2000,
     /** The model's answer a failed run keeps when it could not read that answer. */
     runAnswerChars: 20000,
-    /** Entries each page keeps; the oldest go first. */
-    pageHistoryEntries: 60,
+    /** Entries each page keeps, protecting recent changes to each target. */
+    pageHistoryEntries: 80,
+    /** Minimum newest entries protected per target when pruning history. */
+    pageHistoryMinPerTarget: 2,
     /** Pages the writer's prompt lists. */
     promptPages: 40,
     /** A listed page's last state in the writer's prompt, and what it shows of each section. */
@@ -814,6 +816,7 @@ export type StructuredMemoryHeldAnswer = { revision: string; heldCandidates: Mem
 export interface MemorySceneDraft {
     /** Page ids. */
     participants: string[];
+    placePageId?: string;
     place: string;
     time: string;
     state: string;
@@ -913,7 +916,8 @@ export interface MemorySection extends MemoryTrustFlags, MemorySectionContent {
 
 /**
  * What a history entry keeps of a section: its content and the marks that were on it, each only while it
- * was set, so a revert gives the section back as it stood. An `edit` entry keeps the content alone.
+ * was set, so a revert gives the section back as it stood. A body `edit` keeps the content alone;
+ * a section deletion keeps its marks as well.
  */
 export type MemoryHistorySnapshot = MemorySectionContent &
     MemoryTrustFlags &
@@ -980,15 +984,12 @@ export interface MemoryPage {
     grade?: number;
     /** The user set `grade`, which then outranks the one code computes. */
     gradeByUser?: boolean;
-    retrieval: {
-        keywords: string[];
-        /** `Date.now()` of the last send that used the page. */
-        lastUsed?: number;
-    };
     /** Bounded by `STRUCTURED_MEMORY_LIMITS.pageHistoryEntries`, oldest first. */
     history: MemoryPageHistoryEntry[];
     /** The scene page's attendance: the page ids present, which drive retrieval and the speaker rules. */
     participants?: string[];
+    /** Only set on scene pages to link the current location page. */
+    placePageId?: string;
     /**
      * `Date.now()` of the page's move to the trash. A trashed page keeps its type and everything on it,
      * leaves every reader's list of the chat's pages, and is read by id alone, until a person restores
@@ -1706,8 +1707,10 @@ export type StructuredMemoryFindRound = {
  * What a person can change of a chat's memory, one change per request. The tab never sends a record:
  * this closed union is all an edit can say, so history, provenance, a page's type, and ids cannot be
  * forged. A `page` edit names at least one of its fields, and a null `grade` clears the grade. A
- * `sectionAdd` appends a user-corrected section to a non-scene, non-character page with an `edit`
- * history entry and no event or evidence. Its heading must be new and the page must have room.
+ * `sectionAdd` appends a user-corrected section to a non-scene page with an `edit`
+ * history entry and no event or evidence. Its heading must be new and the page must have room;
+ * characters accept only fixed slots other than relationships. `sectionDelete` removes a non-scene
+ * section and keeps its previous content in an `edit` entry.
  * `sectionKeep` clears unsupported evidence and drops retracted provenance without changing text or
  * history; `preserve` marks it user-corrected for a rebuild. A `sectionCompact` applies a shorter preview
  * only to the same eligible body, preserving its correction mark and evidence. A `sectionRelease` takes
@@ -1724,6 +1727,7 @@ export type StructuredMemoryFindRound = {
 export type StructuredMemoryEdit =
     | { kind: "section"; pageId: string; heading: string; body: string }
     | { kind: "sectionAdd"; pageId: string; heading: string; body: string }
+    | { kind: "sectionDelete"; pageId: string; heading: string }
     | {
           kind: "sectionCompact";
           pageId: string;
@@ -1747,7 +1751,14 @@ export type StructuredMemoryEdit =
     | { kind: "relationshipLock"; pageId: string; relationshipId: string; locked: boolean }
     | { kind: "relationshipKeep"; pageId: string; relationshipId: string; preserve: boolean }
     | { kind: "relationshipRelease"; pageId: string; relationshipId: string }
-    | { kind: "page"; pageId: string; contextMode?: MemoryContextMode; grade?: number | null }
+    | {
+          kind: "page";
+          pageId: string;
+          contextMode?: MemoryContextMode;
+          grade?: number | null;
+          placePageId?: string | null;
+          links?: string[];
+      }
     | {
           kind: "thread";
           threadId: string;

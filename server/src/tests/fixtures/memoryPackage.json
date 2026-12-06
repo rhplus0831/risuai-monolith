@@ -1,7 +1,7 @@
 [
   {
     "path": "pages/location/Place [place].md",
-    "text": "---\nid: \"place\"\ntype: \"location\"\ntitle: \"Place\"\naliases: [\"Port\"]\ncontextMode: \"auto\"\nlinks: []\nretrieval: {\"keywords\":[]}\nreshaped: true\nsections: [{\"heading\":\"  Facts\\t  and\\n details  \",\"provenance\":[],\"sources\":[],\"locked\":false,\"updatedAt\":1,\"bodyLines\":7}]\n---\n\n## Facts and details\n\n## x\n---\n```yaml\nid: \"not metadata\"\n```\n> quote\n\n\n"
+    "text": "---\nid: \"place\"\ntype: \"location\"\ntitle: \"Place\"\naliases: [\"Port\"]\ncontextMode: \"auto\"\nlinks: []\nreshaped: true\nsections: [{\"heading\":\"  Facts\\t  and\\n details  \",\"provenance\":[],\"sources\":[],\"locked\":false,\"updatedAt\":1,\"bodyLines\":7}]\n---\n\n## Facts and details\n\n## x\n---\n```yaml\nid: \"not metadata\"\n```\n> quote\n\n\n"
   },
   {
     "path": "timeline.md",

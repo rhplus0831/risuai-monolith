@@ -358,19 +358,31 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
     const replayed = replayedThreads(standingEvents);
 
     return {
-        pages: rewound.map((page) => ({
-            ...page,
-            sections: page.sections.map(inheritedSection),
-            ...(page.relationships === undefined ? {} : { relationships: inheritedRelationships(page.relationships) }),
-            links: page.links.filter((id) => !dropped.has(id)),
-            history: page.history.map((entry) => ({
-                ...entry,
-                ...(entry.before ? { before: withEvidence(entry.before) } : {}),
-                ...(entry.relationshipBefore ? { relationshipBefore: withEvidence(entry.relationshipBefore) } : {}),
-            })),
-            // The attendance has no history; the writer's next scene fills it again.
-            ...(page.type === "scene" && behind.size > 0 ? { participants: [] } : {}),
-        })),
+        pages: rewound.map((page) => {
+            // Scene location has no history, so it cannot follow a cut or a page that did not cross.
+            if (
+                page.type === "scene" &&
+                (behind.size > 0 || (page.placePageId !== undefined && dropped.has(page.placePageId)))
+            ) {
+                const { placePageId: _, ...rest } = page;
+                page = rest;
+            }
+            return {
+                ...page,
+                sections: page.sections.map(inheritedSection),
+                ...(page.relationships === undefined
+                    ? {}
+                    : { relationships: inheritedRelationships(page.relationships) }),
+                links: page.links.filter((id) => !dropped.has(id)),
+                history: page.history.map((entry) => ({
+                    ...entry,
+                    ...(entry.before ? { before: withEvidence(entry.before) } : {}),
+                    ...(entry.relationshipBefore ? { relationshipBefore: withEvidence(entry.relationshipBefore) } : {}),
+                })),
+                // The attendance has no history; the writer's next scene fills it again.
+                ...(page.type === "scene" && behind.size > 0 ? { participants: [] } : {}),
+            };
+        }),
         events: crossing,
         threads: threads.flatMap((thread) => {
             const { closedBy, ...open } = thread;

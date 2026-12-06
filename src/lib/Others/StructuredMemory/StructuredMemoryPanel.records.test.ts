@@ -853,7 +853,6 @@ it("shows held candidate count badge and supports dismiss, restore, and promote 
             },
         ],
         links: [],
-        retrieval: { keywords: [] },
         history: [],
     };
     const pages: (typeof promotedPage)[] = [];

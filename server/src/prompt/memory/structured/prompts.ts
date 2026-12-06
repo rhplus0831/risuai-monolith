@@ -171,7 +171,7 @@ const FORMAT = (
     { "targetId": "page id", "reason": "what changes on it", "confidence": 0.9 },
     { "create": { "type": "${MEMORY_PAGE_TYPES.filter((type) => type !== "scene").join(" or ")}", "title": "its name", "aliases": ["another name"] }, "reason": "why it needs a page", "confidence": 0.9 }
   ],
-  "scene": { "participants": ["page id"], "place": "where it is now", "time": "when it is now", "state": "what is going on now" }
+  "scene": { "participants": ["page id"], "place": "where it is now", "placePageId": "location page id, or empty", "time": "when it is now", "state": "what is going on now" }
 }
 For keyLines.text and every quote, prefer "@q3" or "@s12", or copy verbatim; a quote can also use "@k2" for this answer's second key line.
 Axes score how long it lasts, how much it changes, and how many it touches.
@@ -505,6 +505,9 @@ function sceneSlot(scene: MemoryPage | null): string {
     });
     if (scene?.participants?.length) {
         lines.push(`participants: ${JSON.stringify(scene.participants)}`);
+    }
+    if (scene?.placePageId) {
+        lines.push(`placePageId: ${JSON.stringify(scene.placePageId)}`);
     }
     return `${limits}\n${[...lines, ...sceneTakenBackLines(scene)].join("\n") || NONE}`;
 }

@@ -591,3 +591,106 @@ it("verifies a quote found only in the expanded greeting and stores its separate
     expect(admitted.event.sources).toEqual(sources);
     expect(admitted.event.greeting).toEqual(greeting.source);
 });
+
+it("parses and admits scene.placePageId against live, newly created, and scene pages", () => {
+    const message: Message = { chatId: "m1", role: "char", data: "We reached the North Harbor." };
+    const sources = [{ messageId: "m1", index: 0, hash: messageSourceHash(message) }];
+    const baseWindow = { messages: [message], sources };
+
+    const valid = parseAnalysis(
+        JSON.stringify(
+            draft({
+                scene: { participants: [], place: "North Harbor", placePageId: "  harbor  ", time: "", state: "" },
+            }),
+        ),
+    );
+    if (!valid.ok) throw new Error(valid.error);
+    expect(valid.analysis.scene?.placePageId).toBe("harbor");
+    const admittedValid = admitAnalysis({
+        draft: valid.analysis.event,
+        warnings: valid.warnings,
+        window: baseWindow,
+        messages: [message],
+        runId: "run",
+        pages: new Set(["scene", "harbor"]),
+        scene: valid.analysis.scene,
+        sceneId: "scene",
+        threads: new Map(),
+        lastEvent: null,
+        newId: () => "event",
+    });
+    expect(admittedValid.scene?.placePageId).toBe("harbor");
+    expect(admittedValid.warnings).toEqual([]);
+
+    const createdTarget = parseAnalysis(
+        JSON.stringify(
+            draft({
+                scene: { participants: [], place: "Inn", placePageId: "Cozy Inn", time: "", state: "" },
+            }),
+        ),
+    );
+    if (!createdTarget.ok) throw new Error(createdTarget.error);
+    const admittedCreated = admitAnalysis({
+        draft: createdTarget.analysis.event,
+        warnings: createdTarget.warnings,
+        window: baseWindow,
+        messages: [message],
+        runId: "run",
+        pages: new Set(["scene"]),
+        created: new Map([["cozy inn", "inn-id"]]),
+        scene: createdTarget.analysis.scene,
+        sceneId: "scene",
+        threads: new Map(),
+        lastEvent: null,
+        newId: () => "event",
+    });
+    expect(admittedCreated.scene?.placePageId).toBe("inn-id");
+
+    const selfLink = parseAnalysis(
+        JSON.stringify(
+            draft({ scene: { participants: [], place: "Self", placePageId: "scene", time: "", state: "" } }),
+        ),
+    );
+    if (!selfLink.ok) throw new Error(selfLink.error);
+    const admittedSelf = admitAnalysis({
+        draft: selfLink.analysis.event,
+        warnings: selfLink.warnings,
+        window: baseWindow,
+        messages: [message],
+        runId: "run",
+        pages: new Set(["scene"]),
+        scene: selfLink.analysis.scene,
+        sceneId: "scene",
+        threads: new Map(),
+        lastEvent: null,
+        newId: () => "event",
+    });
+    expect(admittedSelf.scene?.placePageId).toBeUndefined();
+    expect(admittedSelf.warnings).toContainEqual({ kind: "unknownPage", pageId: "scene", detail: "scene.placePageId" });
+
+    const missing = parseAnalysis(
+        JSON.stringify(
+            draft({ scene: { participants: [], place: "Unknown", placePageId: "missing", time: "", state: "" } }),
+        ),
+    );
+    if (!missing.ok) throw new Error(missing.error);
+    const admittedMissing = admitAnalysis({
+        draft: missing.analysis.event,
+        warnings: missing.warnings,
+        window: baseWindow,
+        messages: [message],
+        runId: "run",
+        pages: new Set(["scene"]),
+        scene: missing.analysis.scene,
+        sceneId: "scene",
+        threads: new Map(),
+        lastEvent: null,
+        newId: () => "event",
+    });
+    expect(admittedMissing.scene?.placePageId).toBeUndefined();
+    expect(admittedMissing.warnings).toContainEqual({
+        kind: "unknownPage",
+        pageId: "missing",
+        detail: "scene.placePageId",
+    });
+});

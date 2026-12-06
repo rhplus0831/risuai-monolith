@@ -394,7 +394,12 @@ function readScene(
     }
     const fields = isPlainObject(scene) ? SCENE_SECTIONS.map((field) => scene[field] ?? "") : [];
     const participants = isPlainObject(scene) ? (scene.participants ?? []) : undefined;
-    if (!Array.isArray(participants) || fields.some((field) => typeof field !== "string")) {
+    const location = isPlainObject(scene) ? scene.placePageId : undefined;
+    if (
+        !Array.isArray(participants) ||
+        fields.some((field) => typeof field !== "string") ||
+        (location !== undefined && location !== null && typeof location !== "string")
+    ) {
         warnings.push({ kind: "malformed", detail: "scene: 1" });
         return null;
     }
@@ -412,7 +417,14 @@ function readScene(
         }
         return body;
     });
-    return { participants: readIds("scene.participants", participants, warnings), place, time, state };
+    const placePageId = typeof location === "string" ? clampText(location.trim(), LIMITS.idChars) : "";
+    return {
+        participants: readIds("scene.participants", participants, warnings),
+        ...(placePageId ? { placePageId } : {}),
+        place,
+        time,
+        state,
+    };
 }
 
 /** Reasoning a model writes around its answer, which is never part of it. */
@@ -621,6 +633,8 @@ export function admitAnalysis(arg: {
     created?: ReadonlyMap<string, string>;
     /** The scene as parsed. */
     scene?: MemorySceneDraft | null;
+    /** The scene page cannot serve as its own location. */
+    sceneId?: string;
     /** The chat's threads the draft moves, as stored, by id. */
     threads: ReadonlyMap<string, MemoryThread>;
     /** The chat's last stored event. */
@@ -705,6 +719,14 @@ export function admitAnalysis(arg: {
     const scene = arg.scene
         ? { ...arg.scene, participants: existingPages(arg.scene.participants, "scene.participants") }
         : null;
+    if (scene?.placePageId !== undefined) {
+        const placePageId = named(scene.placePageId, "scene.placePageId") ? pageOf(scene.placePageId) : undefined;
+        if (placePageId !== undefined && placePageId === arg.sceneId) {
+            warnings.push({ kind: "unknownPage", pageId: scene.placePageId, detail: "scene.placePageId" });
+        }
+        if (placePageId !== undefined && placePageId !== arg.sceneId) scene.placePageId = placePageId;
+        else delete scene.placePageId;
+    }
 
     const repeated =
         lastEvent &&

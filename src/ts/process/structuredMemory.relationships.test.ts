@@ -295,7 +295,6 @@ it("serializes structured relationships in renderMemoryPage frontmatter without 
             },
         ],
         links: ["bob"],
-        retrieval: { keywords: [] },
         history: [],
     });
     expect(markdown).toContain('relationships: [{"id":"rel-1"');

@@ -80,7 +80,6 @@ export function records(ids: string[], body = "문이 열린다 😀") {
             contextMode: "auto",
             sections: [{ heading: "Gate", body, provenance: [], sources: [], locked: false, updatedAt: 123 }],
             links: [],
-            retrieval: { keywords: ["gate"] },
             history: [],
         })),
         events: ids.map((id): MemoryEvent => ({

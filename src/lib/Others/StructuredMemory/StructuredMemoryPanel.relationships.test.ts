@@ -150,7 +150,6 @@ function seedRichRelationships(standings: StructuredMemoryRelationshipStanding[]
                     contextMode: "auto",
                     sections: [],
                     links: [],
-                    retrieval: { keywords: [] },
                     history: [],
                 },
             });

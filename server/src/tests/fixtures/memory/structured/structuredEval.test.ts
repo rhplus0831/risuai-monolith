@@ -57,7 +57,6 @@ const plainRecords = () => ({
             contextMode: "auto" as const,
             sections: [],
             links: [],
-            retrieval: { keywords: [] },
             history: [],
         },
     ],

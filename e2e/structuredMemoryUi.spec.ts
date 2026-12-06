@@ -39,7 +39,6 @@ function memoryPage(title: string, options: Partial<MemoryPage> = {}): MemoryPag
         sections: [],
         links: [],
         history: [],
-        retrieval: { keywords: [] },
         ...options,
     };
 }

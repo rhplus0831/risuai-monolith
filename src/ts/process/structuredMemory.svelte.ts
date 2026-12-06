@@ -3173,7 +3173,8 @@ export type MemoryPageHistoryRow = Pick<MemoryPageHistoryEntry, "id" | "heading"
 /**
  * `page`'s history, newest first. No `after` is stored: the state after an entry is the next entry's of
  * the same section, or the live section past the last one. An entry that concerns the whole page
- * (`heading: null`) holds no text to compare.
+ * (`heading: null`) holds no text to compare. A deleted section has a null after-state, so the diff
+ * compares its previous body against empty text even for a person's `edit` entry.
  */
 export function memoryPageHistoryView({
     sections,

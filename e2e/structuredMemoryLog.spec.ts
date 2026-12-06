@@ -42,7 +42,6 @@ function location(title: string): MemoryPage {
         sections: [],
         contextMode: "auto",
         links: [],
-        retrieval: { keywords: [] },
         history: [],
     };
 }

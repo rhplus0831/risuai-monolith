@@ -429,8 +429,11 @@ export async function restoreCapture(
                 aliases: true,
                 // Headings also address sections from history and event state changes.
                 sections: { body: true },
-                retrieval: { keywords: true },
-                history: { before: { body: true } },
+                relationships: { standing: true, target: { name: true, fallbackName: true } },
+                history: {
+                    before: { body: true },
+                    relationshipBefore: { standing: true, target: { name: true, fallbackName: true } },
+                },
             },
             events: {
                 title: true,
@@ -461,7 +464,11 @@ export async function restoreCapture(
                     } else if (kind === "pages") {
                         const page = record as MemoryPage;
                         for (const section of page.sections) repairSources(section.sources);
-                        for (const entry of page.history) if (entry.before) repairSources(entry.before.sources);
+                        for (const relationship of page.relationships ?? []) repairSources(relationship.sources);
+                        for (const entry of page.history) {
+                            if (entry.before) repairSources(entry.before.sources);
+                            if (entry.relationshipBefore) repairSources(entry.relationshipBefore.sources);
+                        }
                     }
                     const text = JSON.stringify(record);
                     checkMemoryRow("capture", kind, text, claims, 1);

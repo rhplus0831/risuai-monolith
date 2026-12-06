@@ -315,4 +315,70 @@ describe("structured character relationships retrieval", () => {
             "[m:ada] Ada | currentState: Waiting | relationships: - Ben: Ally",
         );
     });
+
+    it("keeps scene.placePageId on stage and expands 1-hop across pinned structured relationships only", async () => {
+        const scene = page("scene", {
+            type: "scene",
+            title: "Scene",
+            contextMode: "always",
+            participants: ["ada"],
+            placePageId: "harbor",
+            sections: [section("place", "North Harbor")],
+        });
+        const harbor = page("harbor", {
+            type: "location",
+            title: "North Harbor",
+            sections: [section("overview", "Busy stone pier")],
+        });
+        const ada = page("ada", {
+            title: "Ada",
+            sections: [section("currentState", "Patrolling")],
+            relationships: [
+                rel("r-ben", { kind: "page", pageId: "ben" }, "Sworn partner", { pinned: true }),
+                rel("r-oren", { kind: "page", pageId: "oren" }, "Casual acquaintance"),
+                rel("r-veiled", { kind: "page", pageId: "veiled" }, "Hidden ally", { pinned: true }),
+            ],
+        });
+        const ben = page("ben", { title: "Ben", sections: [section("currentState", "Holding watch")] });
+        const oren = page("oren", { title: "Oren", sections: [section("currentState", "Away")] });
+        const veiled = page("veiled", { title: "Veiled", contextMode: "never" });
+        const quietMessages = Array.from({ length: 10 }, (_, i) => entry(`m-${i}`, `Quiet turn ${i}`));
+        const settings = pageSettings();
+
+        const result = await retrieveLanes(
+            unitHost(),
+            {
+                events: [],
+                threads: [],
+                pages: [scene, harbor, ada, ben, oren, veiled],
+                entries: quietMessages,
+                window: { start: 0, dropped: new Set() },
+                stage: ["ada"],
+                settings,
+                targets: settings.laneTargets,
+            },
+            { embeddings: false },
+        );
+        const pageItems = items(result, "pages");
+        expect(pageItems.find(({ id }) => id === "harbor")?.reason).toBe("onStage");
+        expect(pageItems.find(({ id }) => id === "ben")?.reason).toBe("linked");
+        expect(pageItems.find(({ id }) => id === "oren")).toBeUndefined();
+        expect(pageItems.find(({ id }) => id === "veiled")).toBeUndefined();
+        expect(pageItems.find(({ id }) => id === "ada")!.line).toBe(
+            "[m:ada] Ada | currentState: Patrolling | relationships: - Ben: Sworn partner",
+        );
+
+        // If the linked scene location is marked never, it stays excluded everywhere.
+        const hiddenResult = await retrieveLanes(unitHost(), {
+            events: [],
+            threads: [],
+            pages: [scene, { ...harbor, contextMode: "never" }, ada, ben],
+            entries: quietMessages,
+            window: { start: 0, dropped: new Set() },
+            stage: ["ada"],
+            settings,
+            targets: settings.laneTargets,
+        });
+        expect(items(hiddenResult, "pages").find(({ id }) => id === "harbor")).toBeUndefined();
+    });
 });

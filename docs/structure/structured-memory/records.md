@@ -126,7 +126,10 @@ Timeline sends `eventText` or `eventRelease`, both of which read only the event.
 the preview's, and needs a strictly shorter body, which skips the `sectionBodyChars` cap so an oversized imported
 section can shrink. The panel sends the preview's memory revision.
 
-`sectionKeep` also reads event statuses so it can drop retracted provenance when clearing `unsupported`. Character
+`sectionKeep` also reads event statuses so it can drop retracted provenance when clearing `unsupported`. `sectionAdd`
+allows missing character slots other than `relationships` (which use `relationshipAdd`) as well as free headings on
+creatable non-character pages; `sectionDelete` removes a non-scene section with an `edit` entry holding its snapshot,
+and `page` edits also allow `placePageId` on `scene` and explicit `links` on live non-scene pages. Character
 relationship entries accept `relationshipAdd`, `relationshipEdit`, `relationshipDelete`, `relationshipLock`,
 `relationshipKeep`, and `relationshipRelease`; adding or patching converts any legacy `relationships` section once so a
 character page holds only structured `MemoryPage.relationships`. See `parseMemoryEdit` and `applyPageEdit` for page,
@@ -200,7 +203,9 @@ counts bound text that holds headings, fences or `---`.
   existing records can omit it. `parseStoryDate`, `formatStoryDate` and `isStoryDate` define the shared contract.
 - `MemoryPage.relationships` holds optional per-target relationship entries (`MemoryRelationship`) on character pages
   instead of a legacy `"relationships"` section; `MemoryPageHistoryEntry.relationshipId` and `relationshipBefore` track
-  per-relationship changes independently in history and revert.
+  per-relationship changes independently in history and revert. `MemoryPage.placePageId` links a `scene` page to a
+  location page, and `prunePageHistory` retains up to `pageHistoryEntries` (80) entries while protecting
+  `pageHistoryMinPerTarget` (2) newest entries plus `merge`/`split` blockers per target.
 - `StructuredMemorySettings` carries `relationshipStandingSoftChars` and nullable `relationshipStandingHardChars` (auto
   buffer via `defaultRelationshipStandingHardCap`).
 - The writer computes event and knowledge grades as the sum of their axes, omitting `grade` without axes. A page can

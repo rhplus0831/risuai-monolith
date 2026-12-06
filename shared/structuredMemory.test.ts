@@ -963,7 +963,6 @@ describe("structured relationships helpers", () => {
                 },
             ],
             links: [],
-            retrieval: { keywords: [] },
             history: [],
         };
         const pages = [{ id: "ada", title: "Ada", aliases: [] }];

@@ -570,4 +570,29 @@ it("rewinds structured relationships per relationshipId, maps dropped target pag
     });
     const reshapedAda = reshapedResult.pages!.find(({ id }) => id === "ada")!;
     expect(reshapedAda.relationships?.find(({ id }) => id === "rel-b")?.unsupported).toBe(true);
+
+    // scene.placePageId clears on a branch cut or when the linked location was dropped.
+    const sceneWithPlace: MemoryPage = {
+        ...droppedPage,
+        id: "scene",
+        type: "scene",
+        contextMode: "always",
+        participants: ["ada"],
+        placePageId: "ghost",
+        sections: [
+            { heading: "place", body: "Harbor", provenance: ["e0"], sources: e0.sources, locked: false, updatedAt: 1 },
+        ],
+        history: [
+            { id: "h-scene", heading: null, before: null, kind: "create", highlighted: false, eventId: "e0", at: 1 },
+        ],
+    };
+    const branchScene = inheritedRecords({
+        pages: [sceneWithPlace, ada, droppedPage],
+        events,
+        threads: [],
+        sourceMessages,
+        messages: sourceMessages.slice(0, 1),
+        hashOf,
+    }).pages!.find(({ id }) => id === "scene")!;
+    expect(branchScene.placePageId).toBeUndefined();
 });

@@ -1022,6 +1022,7 @@ function admitRecording(
             ...state,
             created: plan.names,
             scene: analysis.scene,
+            sceneId: pages.find(({ type }) => type === "scene")?.id,
             messages: scopeChat(arg.scope)?.message ?? [],
             currentGreeting:
                 writerGreeting(

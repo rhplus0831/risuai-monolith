@@ -1,6 +1,7 @@
 import type { Message } from "../../../../../shared/database.ts";
 import { isValidResourceId } from "../../../../../shared/resources.ts";
 import {
+    CHARACTER_SECTION_SLOTS,
     MEMORY_CONTEXT_MODES,
     MEMORY_THREAD_STATES,
     memoryAnchorState,
@@ -23,7 +24,7 @@ import {
     type StructuredMemoryEdit,
 } from "../../../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
-import { bodyHash, relationshipSnapshot } from "./pages.ts";
+import { bodyHash, prunePageHistory, relationshipSnapshot, sectionSnapshot } from "./pages.ts";
 
 /**
  * What a person's edit does to a record, without any I/O: what is kept of a request's edit, and what
@@ -39,7 +40,8 @@ import { bodyHash, relationshipSnapshot } from "./pages.ts";
  *   explicit permission. It checks the prior body hash and a strictly shorter answer, preserves
  *   `userCorrected` exactly, and takes the same `edit` history entry with no Revert path.
  * - Adding a section marks it user-corrected with empty evidence and an `edit` entry with no prior text
- *   or event. Scene and character pages have fixed headings; other pages need a new heading and room.
+ *   or event. Characters accept missing fixed slots except relationships, which have their own controls.
+ *   Scene headings cannot be added or deleted; other pages need a new heading and room.
  * - Keeping an unsupported section clears its flag and drops retracted provenance, retaining all text,
  *   sources, and other marks. It optionally sets `userCorrected` for a full rebuild and takes no history.
  * - Releasing a section removes `userCorrected` and nothing else: the text is the writer's to change,
@@ -96,6 +98,19 @@ export class MemoryEditRefusal extends Error {
 function validGrade(value: unknown): value is number | null {
     return (
         value === null || (Number.isInteger(value) && (value as number) >= 0 && (value as number) <= LIMITS.gradeMax)
+    );
+}
+
+function validPageReference(value: unknown): value is string {
+    return typeof value === "string" && value.trim() !== "" && value.length <= LIMITS.idChars;
+}
+
+function validPageLinks(value: unknown): value is string[] {
+    return (
+        Array.isArray(value) &&
+        value.length <= LIMITS.pageRefsPerItem &&
+        value.every(validPageReference) &&
+        new Set(value).size === value.length
     );
 }
 
@@ -293,6 +308,11 @@ export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
               }
             : null;
     }
+    if (kind === "sectionDelete") {
+        return typeof heading === "string" && heading.trim() !== "" && heading.length <= LIMITS.labelChars
+            ? { kind, pageId, heading }
+            : null;
+    }
     if (kind === "sectionLock" && typeof heading === "string") {
         const { locked } = value;
         return typeof locked === "boolean" ? { kind, pageId, heading, locked } : null;
@@ -305,11 +325,19 @@ export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
         return { kind, pageId, heading };
     }
     if (kind === "page") {
-        const { grade } = value;
+        const { grade, links } = value;
+        const placePageId = typeof value.placePageId === "string" ? value.placePageId.trim() : value.placePageId;
         const contextMode = MEMORY_CONTEXT_MODES.find((entry) => entry === value.contextMode);
-        const fields = { ...(contextMode ? { contextMode } : {}), ...(validGrade(grade) ? { grade } : {}) };
+        const fields = {
+            ...(contextMode ? { contextMode } : {}),
+            ...(validGrade(grade) ? { grade } : {}),
+            ...(placePageId === null || validPageReference(placePageId) ? { placePageId } : {}),
+            ...(validPageLinks(links) ? { links } : {}),
+        };
         // Every field given must be kept, and at least one must be given.
-        const given = [value.contextMode, grade].filter((field) => field !== undefined).length;
+        const given = [value.contextMode, grade, value.placePageId, links].filter(
+            (field) => field !== undefined,
+        ).length;
         return given > 0 && given === Object.keys(fields).length ? { kind, pageId, ...fields } : null;
     }
     return null;
@@ -368,7 +396,7 @@ function relationshipEditHistory(
         highlighted: false,
         at: stamp.now,
     };
-    return [...page.history, entry].slice(-LIMITS.pageHistoryEntries);
+    return prunePageHistory([...page.history, entry]);
 }
 
 function sameRelationshipTarget(a: MemoryRelationshipTarget, b: MemoryRelationshipTarget): boolean {
@@ -407,13 +435,19 @@ function editBody(
     return {
         ...page,
         sections: withSection(page, section, written),
-        history: [...page.history, entry].slice(-LIMITS.pageHistoryEntries),
+        history: prunePageHistory([...page.history, entry]),
     };
 }
 
 function addSection(page: MemoryPage, heading: string, body: string, stamp: EditStamp): MemoryPage {
-    if (page.type === "scene" || page.type === "character") {
-        throw new MemoryEditRefusal("invalid", "Scene and character pages cannot add sections");
+    if (page.type === "scene") {
+        throw new MemoryEditRefusal("invalid", "Scene sections cannot be added");
+    }
+    if (
+        page.type === "character" &&
+        !CHARACTER_SECTION_SLOTS.some((slot) => slot !== "relationships" && slot === heading)
+    ) {
+        throw new MemoryEditRefusal("invalid", "Character sections must use a fixed slot other than relationships");
     }
     if (page.sections.some((section) => section.heading === heading)) {
         throw new MemoryEditRefusal("invalid", "The page already has a section with that heading");
@@ -441,7 +475,27 @@ function addSection(page: MemoryPage, heading: string, body: string, stamp: Edit
     return {
         ...page,
         sections: [...page.sections, section],
-        history: [...page.history, entry].slice(-LIMITS.pageHistoryEntries),
+        history: prunePageHistory([...page.history, entry]),
+    };
+}
+
+function deleteSection(page: MemoryPage, heading: string, stamp: EditStamp): MemoryPage {
+    if (page.type === "scene") {
+        throw new MemoryEditRefusal("invalid", "Scene sections cannot be deleted");
+    }
+    const section = sectionOf(page, heading);
+    const entry: MemoryPageHistoryEntry = {
+        id: stamp.newId(),
+        heading,
+        before: sectionSnapshot(section),
+        kind: "edit",
+        highlighted: false,
+        at: stamp.now,
+    };
+    return {
+        ...page,
+        sections: page.sections.filter((entry) => entry !== section),
+        history: prunePageHistory([...page.history, entry]),
     };
 }
 
@@ -484,7 +538,11 @@ function releaseSection(page: MemoryPage, heading: string): MemoryPage | null {
     return { ...page, sections: withSection(page, section, released) };
 }
 
-function editFields(page: MemoryPage, { contextMode, grade }: Extract<PageEdit, { kind: "page" }>): MemoryPage | null {
+function editFields(
+    page: MemoryPage,
+    { contextMode, grade, placePageId, links }: Extract<PageEdit, { kind: "page" }>,
+    livePages: readonly Pick<MemoryPage, "id" | "type">[],
+): MemoryPage | null {
     const edited: MemoryPage = { ...page };
     if (contextMode !== undefined && contextMode !== page.contextMode) {
         if (page.type === "scene") {
@@ -499,10 +557,39 @@ function editFields(page: MemoryPage, { contextMode, grade }: Extract<PageEdit, 
         delete edited.grade;
         delete edited.gradeByUser;
     }
+    if (placePageId !== undefined) {
+        if (page.type !== "scene") {
+            throw new MemoryEditRefusal("invalid", "Only the scene page has a location link");
+        }
+        if (placePageId === null) {
+            delete edited.placePageId;
+        } else {
+            if (!livePages.some(({ id, type }) => id === placePageId && type !== "scene")) {
+                throw new MemoryEditRefusal("invalid", "The location link must name a live page other than the scene");
+            }
+            edited.placePageId = placePageId;
+        }
+    }
+    if (links !== undefined) {
+        if (page.type === "scene") {
+            throw new MemoryEditRefusal("invalid", "The scene page cannot edit links");
+        }
+        if (
+            !links.every(
+                (link) => link !== page.id && livePages.some(({ id, type }) => id === link && type !== "scene"),
+            )
+        ) {
+            throw new MemoryEditRefusal("invalid", "Links must name other live pages outside the scene");
+        }
+        edited.links = [...new Set(links)];
+    }
     const unchanged =
         edited.contextMode === page.contextMode &&
         edited.grade === page.grade &&
-        edited.gradeByUser === page.gradeByUser;
+        edited.gradeByUser === page.gradeByUser &&
+        edited.placePageId === page.placePageId &&
+        edited.links.length === page.links.length &&
+        edited.links.every((link, index) => link === page.links[index]);
     return unchanged ? null : edited;
 }
 
@@ -633,6 +720,8 @@ export function applyPageEdit(
         }
         case "sectionAdd":
             return addSection(page, edit.heading, edit.body, stamp);
+        case "sectionDelete":
+            return deleteSection(page, edit.heading, stamp);
         case "sectionLock":
             return editLock(page, edit.heading, edit.locked);
         case "sectionKeep":
@@ -640,7 +729,7 @@ export function applyPageEdit(
         case "sectionRelease":
             return releaseSection(page, edit.heading);
         case "page":
-            return editFields(page, edit);
+            return editFields(page, edit, livePages);
     }
 }
 

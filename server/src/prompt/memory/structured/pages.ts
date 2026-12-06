@@ -45,7 +45,7 @@ import type { EditStamp } from "./edits.ts";
  *   stand in for a model's confidence. A lore entry matches on its name alone: an entry named "Rivals"
  *   and keyed `Alice,Bob` says nothing about Alice and Bob being one subject.
  * - Aliases on an existing page are the user's: a create that matches a page adds none to it.
- * - The scene page is code's: no candidate reaches it, and only `rewriteScene` writes it. Its sections
+ * - The scene page is code's: no candidate reaches it, and the writer updates it through `rewriteScene`. Its sections
  *   are independent facts, so a lock skips one section and not the rest.
  * - A writer may replace a `userCorrected` section, because the lock is the only hard guarantee. A change
  *   that really replaces the text clears the mark, the words being no longer a person's, and is always
@@ -86,6 +86,7 @@ export type AliasSeed = {
 export type CastRow = Pick<MemoryPage, "id" | "type" | "title" | "aliases"> & {
     lastState: string;
     sections: { heading: string; summary: string }[];
+    relationships?: { target: string; standing: string }[];
 };
 
 /** What becomes of a recording's candidates against the records as they stand now. */
@@ -283,14 +284,26 @@ function lastState({ sections }: MemoryPage): string {
     return section?.body ?? "";
 }
 
-function castRow(page: MemoryPage): CastRow {
+function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow {
     const { id, type, title, aliases, sections } = page;
+    const relationships =
+        type === "character"
+            ? (page.relationships ?? [])
+                  .filter((rel) => !rel.suppressed && rel.standing.trim() !== "")
+                  .toSorted((a, b) => b.updatedAt - a.updatedAt)
+                  .slice(0, 8)
+                  .map((rel) => ({
+                      target: clampText(relationshipTargetLabel(rel.target, titles), LIMITS.labelChars),
+                      standing: clampText(rel.standing, LIMITS.promptSectionSummaryChars),
+                  }))
+            : [];
     return {
         id,
         type,
         title: clampText(title, LIMITS.labelChars),
         aliases: aliases.slice(0, LIMITS.aliasesPerPage).map((alias) => clampText(alias, LIMITS.labelChars)),
         lastState: clampText(lastState(page), LIMITS.promptPageStateChars),
+        ...(relationships.length ? { relationships } : {}),
         sections: sections.slice(0, LIMITS.sectionsPerPage).map(({ heading, body }) => ({
             heading: clampText(heading, LIMITS.labelChars),
             summary: clampText(
@@ -305,7 +318,7 @@ function castRow(page: MemoryPage): CastRow {
 
 /**
  * The pages a recording's prompt lists, at most `promptPages`, in this order: `always` pages, the scene's
- * participants, then pages named in `messages` at script-aware boundaries (`pageNamedInTexts`). The
+ * participants and linked location, then pages named in `messages` at script-aware boundaries (`pageNamedInTexts`). The
  * scene page itself is left out: it has its own slot. Each row holds id, type, title, aliases, last
  * state and section summaries; row count and text sizes are capped, so prompt cost stays bounded. A
  * character's `identity` gets the longer `promptIdentitySummaryChars`, so a stale lasting fact past
@@ -315,13 +328,14 @@ export function castSlice(pages: readonly MemoryPage[], messages: readonly Pick<
     const scene = pages.find(({ type }) => type === "scene");
     const listed = pages.filter((page) => page !== scene);
     const texts = messages.map(({ data }) => memorySourceText(data));
-    const present = new Set(scene?.participants ?? []);
+    const present = new Set([...(scene?.participants ?? []), ...(scene?.placePageId ? [scene.placePageId] : [])]);
+    const titles = new Map(listed.map(({ id, title }) => [id, title]));
     const picked = new Set([
         ...listed.filter(({ contextMode }) => contextMode === "always"),
         ...listed.filter(({ id }) => present.has(id)),
         ...listed.filter((page) => pageNamedInTexts(page, texts)),
     ]);
-    return [...picked].slice(0, LIMITS.promptPages).map(castRow);
+    return [...picked].slice(0, LIMITS.promptPages).map((page) => castRow(page, titles));
 }
 
 /** A page with nothing on it. `aliases` lose blanks, repeats, and the title itself, and stop at the cap. */
@@ -346,7 +360,6 @@ function newPage(id: string, type: MemoryPageType, title: string, aliases: reado
         contextMode: "auto",
         sections: [],
         links: [],
-        retrieval: { keywords: [] },
         history: [],
     };
 }
@@ -645,7 +658,7 @@ function newestEvidence<T>(before: readonly T[], added: readonly T[], key: (item
 }
 
 /** What a history entry keeps of `section`. */
-function sectionSnapshot(section: MemorySection): MemoryHistorySnapshot {
+export function sectionSnapshot(section: MemorySection): MemoryHistorySnapshot {
     const { body, provenance, sources } = section;
     const marks = SNAPSHOT_MARKS.filter((mark) => section[mark]).map((mark) => [mark, true]);
     return { body, provenance, sources, ...Object.fromEntries(marks) };
@@ -658,6 +671,45 @@ export function historyTargetKey(entry: Pick<MemoryPageHistoryEntry, "heading" |
         : entry.heading !== null
           ? `sec:${entry.heading}`
           : null;
+}
+
+/** Keeps each target's recent changes and reshape blockers before filling with the newest remaining entries. */
+export function prunePageHistory(
+    history: readonly MemoryPageHistoryEntry[],
+    max: number = LIMITS.pageHistoryEntries,
+    minPerTarget: number = LIMITS.pageHistoryMinPerTarget,
+): MemoryPageHistoryEntry[] {
+    if (history.length <= max) return [...history];
+    if (max <= 0) return [];
+    const protectedIndices = new Set<number>();
+    const counts = new Map<string, number>();
+    const blockers = new Set<string>();
+    for (let index = history.length - 1; index >= 0; index--) {
+        const entry = history[index];
+        const key = historyTargetKey(entry);
+        if (key === null) continue;
+        const count = counts.get(key) ?? 0;
+        if (count < minPerTarget) protectedIndices.add(index);
+        counts.set(key, count + 1);
+        if ((entry.kind === "merge" || entry.kind === "split") && !blockers.has(key)) {
+            protectedIndices.add(index);
+            blockers.add(key);
+        }
+    }
+    if (protectedIndices.size > max) {
+        return history.filter((_, index) => protectedIndices.has(index)).slice(-max);
+    }
+    // Creation identifies the page's origin, but target history takes priority when space is tight.
+    for (let index = history.length - 1; index >= 0 && protectedIndices.size < max; index--) {
+        const entry = history[index];
+        if (entry.kind === "create" && entry.heading === null && entry.relationshipId === undefined) {
+            protectedIndices.add(index);
+        }
+    }
+    for (let index = history.length - 1; index >= 0 && protectedIndices.size < max; index--) {
+        protectedIndices.add(index);
+    }
+    return history.filter((_, index) => protectedIndices.has(index));
 }
 
 export function relationshipSnapshot(rel: MemoryRelationship): MemoryRelationshipHistorySnapshot {
@@ -768,7 +820,7 @@ export function changeSection(
             ? page.sections.map((section) => (section === before ? written : section))
             : [...sections, written];
     }
-    const history = [...page.history, entry].slice(-LIMITS.pageHistoryEntries);
+    const history = prunePageHistory([...page.history, entry]);
     putPage(changes, { ...page, sections, history }, [
         {
             heading,
@@ -818,7 +870,7 @@ export function changeRelationship(
         eventId: stamp.eventId,
         at: stamp.at,
     };
-    const history = [...page.history, entry].slice(-LIMITS.pageHistoryEntries);
+    const history = prunePageHistory([...page.history, entry]);
     let relationships = page.relationships!.filter((rel) => rel !== before);
     if (edit.standing !== null) {
         const kept = before && (sameText || edit.disputed || edit.kind === "compact") ? before : undefined;
@@ -859,10 +911,10 @@ export function changeRelationship(
 }
 
 /**
- * Gives each shift's `from` page a link to its `to` page, which nothing else fills, as the newest of its
+ * Gives each shift's `from` page a link to its `to` page as the newest of its
  * links: a page keeps the newest `pageRefsPerItem`, and a shift to a page already linked moves that link
  * to the newest place, so a page the story left long ago gives way to one it returns to. No section
- * changes.
+ * changes. Character pages with structured relationships already supply typed links for traversal.
  */
 export function addLinks(
     changes: PageChanges,
@@ -871,7 +923,7 @@ export function addLinks(
 ): void {
     for (const { from, to } of shifts) {
         const page = changes.get(from)?.page ?? pages.get(from);
-        if (!page || from === to) {
+        if (!page || from === to || (page.type === "character" && page.relationships !== undefined)) {
             continue;
         }
         const links = [...page.links.filter((link) => link !== to), to].slice(-LIMITS.pageRefsPerItem);
@@ -922,6 +974,10 @@ export function rewriteScene(
 ): Warning[] {
     const warnings: Warning[] = [];
     let page = scene;
+    if (draft.placePageId && draft.placePageId !== page.placePageId) {
+        page = { ...page, placePageId: draft.placePageId };
+        putPage(changes, page);
+    }
     for (const heading of SCENE_SECTIONS) {
         let body = draft[heading];
         const section = page.sections.find((entry) => entry.heading === heading);
@@ -949,6 +1005,12 @@ export function rewriteScene(
         }
         changeSection(changes, page, { heading, body, kind: section ? "change" : "create" }, stamp);
         page = changes.get(page.id)!.page;
+        if (heading === "place" && body !== section?.body && !draft.placePageId && page.placePageId !== undefined) {
+            // A new unnamed place must not keep the previous location's link.
+            const { placePageId: _, ...rest } = page;
+            page = rest;
+            putPage(changes, page);
+        }
     }
     const present = page.participants ?? [];
     const { participants } = draft;
@@ -1142,7 +1204,7 @@ export function revertChange(
             group.includes(stored) ? { ...stored, revertedBy: "user" as const } : stored,
         );
         return {
-            page: { ...page, relationships: written, history: [...history, entry].slice(-LIMITS.pageHistoryEntries) },
+            page: { ...page, relationships: written, history: prunePageHistory([...history, entry]) },
             eventId,
         };
     }
@@ -1171,7 +1233,7 @@ export function revertChange(
         group.includes(stored) ? { ...stored, revertedBy: "user" as const } : stored,
     );
     return {
-        page: { ...page, sections, history: [...history, entry].slice(-LIMITS.pageHistoryEntries) },
+        page: { ...page, sections, history: prunePageHistory([...history, entry]) },
         eventId,
     };
 }
@@ -1449,7 +1511,7 @@ export function promoteHeldCandidate(
 
 /** `page`'s history with `entries` added, within `pageHistoryEntries`. */
 const withHistory = (page: MemoryPage, entries: readonly MemoryPageHistoryEntry[]) =>
-    [...page.history, ...entries].slice(-LIMITS.pageHistoryEntries);
+    prunePageHistory([...page.history, ...entries]);
 
 /**
  * `page`'s aliases with `names` added: the page's own stay as they are, and of the added each name key
@@ -1557,12 +1619,12 @@ function remappedRelationship(
 
 /**
  * `source` merged into `target`, both live pages of one type that is not the scene. The target takes the source's title
- * and aliases as aliases, its links, its keywords, the later `lastUsed`, and its grade only when the target has none;
+ * and aliases as aliases, its links, and its grade only when the target has none;
  * `contextMode` stays the target's. A heading only the source has moves whole, one both have joins (`joinedSection`),
  * and the page is refused past `sectionsPerPage`. Each touched heading gets a `merge` entry on the target, the source's
  * own history stays with it, and the source goes to the trash as it is. Moving its history would put a source `before`
  * over the target's text on a branch cut in `server/src/prompt/memory/structured/inherit.ts`. References to the source
- * in events, threads, other live pages' links, and the scene's attendance become ones to the target in the same change
+ * in events, threads, other live pages' links, and the scene's attendance and location become ones to the target in the same change
  * set; manifests, receipts, and run inputs stay as logs. Restoring the source does not undo that remapping or empty its
  * sections and history.
  */
@@ -1638,7 +1700,6 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
             );
         }
     }
-    const lastUsed = Math.max(target.retrieval.lastUsed ?? -Infinity, source.retrieval.lastUsed ?? -Infinity);
     const merged: MemoryPage = {
         ...target,
         aliases: withAliases(target, [source.title, ...source.aliases]),
@@ -1647,10 +1708,6 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
         links: [...new Set([...target.links, ...source.links].map((id) => (id === sourceId ? targetId : id)))].filter(
             (id) => id !== targetId,
         ),
-        retrieval: {
-            keywords: [...new Set([...target.retrieval.keywords, ...source.retrieval.keywords])],
-            ...(lastUsed !== -Infinity ? { lastUsed } : {}),
-        },
         ...(target.grade === undefined && source.grade !== undefined
             ? { grade: source.grade, ...(source.gradeByUser ? { gradeByUser: true } : {}) }
             : {}),
@@ -1664,6 +1721,7 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
         }
         const links = remappedIds(page.links, sourceId, targetId);
         const participants = page.participants && remappedIds(page.participants, sourceId, targetId);
+        const placePageId = page.type === "scene" && page.placePageId === sourceId ? targetId : undefined;
         const redirected = page.relationships?.filter(
             (rel) => rel.target.kind === "page" && rel.target.pageId === sourceId,
         );
@@ -1683,11 +1741,12 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
                     };
             }
         }
-        if (links || participants || relationships) {
+        if (links || participants || relationships || placePageId) {
             pages.push({
                 ...page,
                 ...(links ? { links } : {}),
                 ...(participants ? { participants } : {}),
+                ...(placePageId ? { placePageId } : {}),
                 ...(relationships ? { relationships } : {}),
             });
         }

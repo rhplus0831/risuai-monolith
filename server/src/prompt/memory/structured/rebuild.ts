@@ -14,7 +14,6 @@ import {
     memoryWriterReads,
     type MemorySection,
     type MemoryThread,
-    STRUCTURED_MEMORY_LIMITS as LIMITS,
     storedMemorySources,
     storedMemoryGreeting,
     type StructuredMemoryCostAnswer,
@@ -34,7 +33,7 @@ import { scopeChat } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import { MEMORY_TASK_LIMITS } from "../memoryTasks.ts";
-import { type AliasSeed, pruneHeldCandidates } from "./pages.ts";
+import { type AliasSeed, pruneHeldCandidates, prunePageHistory } from "./pages.ts";
 import { admitRecord, RECORD_REFUSALS } from "./recordJob.ts";
 import { reconcileEvents } from "./reconcile.ts";
 import {
@@ -487,7 +486,7 @@ function withMarkedSections(staged: MemoryPage, live: MemoryPage): MemoryPage {
             ...[...marked.values()].filter(({ heading }) => !written.has(heading)),
         ].filter(({ heading }) => markedRelationships.length === 0 || heading !== "relationships"),
         ...(staged.relationships !== undefined || markedRelationships.length > 0 ? { relationships } : {}),
-        history: [
+        history: prunePageHistory([
             ...live.history.filter(({ heading, relationshipId }) =>
                 relationshipId === undefined ? heading !== null && marked.has(heading) : keptRelIds.has(relationshipId),
             ),
@@ -497,7 +496,7 @@ function withMarkedSections(staged: MemoryPage, live: MemoryPage): MemoryPage {
                       (markedRelationships.length === 0 || heading !== "relationships")
                     : !replacedRelIds.has(relationshipId),
             ),
-        ].slice(-LIMITS.pageHistoryEntries),
+        ]),
     };
 }
 
