@@ -509,6 +509,8 @@
           "writerTemperature": 0,
           "patchBatchEvents": 3,
           "patchFlushImportant": true,
+          "relationshipStandingSoftChars": 150,
+          "relationshipStandingHardChars": null,
           "createConfidence": 0.75,
           "pageCandidates": 8,
           "heldAutoPromote": 0,

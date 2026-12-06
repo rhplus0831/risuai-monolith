@@ -554,6 +554,8 @@ const structuredDefaults = {
     writerTemperature: 0,
     patchBatchEvents: 3,
     patchFlushImportant: true,
+    relationshipStandingSoftChars: 150,
+    relationshipStandingHardChars: null,
     createConfidence: 0.75,
     pageCandidates: 8,
     heldAutoPromote: 0,
@@ -590,6 +592,8 @@ const structuredCustom = {
     writerTemperature: structuredDefaults.writerTemperature,
     patchBatchEvents: 10,
     patchFlushImportant: false,
+    relationshipStandingSoftChars: 200,
+    relationshipStandingHardChars: 350,
     createConfidence: structuredDefaults.createConfidence,
     pageCandidates: structuredDefaults.pageCandidates,
     heldAutoPromote: structuredDefaults.heldAutoPromote,
@@ -761,6 +765,8 @@ describe("Structured Memory settings", () => {
             highlightChangeGrade: [-1, 10, 0.5, "5", null, NaN, Infinity],
             eventsPerGroup: [2, 31, 10.5, "12"],
             threadReminderTurns: [-1, 10.5, 201, "12"],
+            relationshipStandingSoftChars: [39, 1001, 150.5, "150", null, NaN, Infinity],
+            relationshipStandingHardChars: [0, -1, 4001, 200.5, "200", NaN, Infinity],
         };
         for (const [key, values] of Object.entries(invalid)) {
             for (const value of [...values, undefined]) {
@@ -792,6 +798,8 @@ describe("Structured Memory settings", () => {
                 highlightChangeGrade: 0,
                 eventsPerGroup: 3,
                 threadReminderTurns: 0,
+                relationshipStandingSoftChars: 40,
+                relationshipStandingHardChars: 4000,
             }),
         ).toStrictEqual({
             ...structuredCustom,
@@ -799,6 +807,27 @@ describe("Structured Memory settings", () => {
             highlightChangeGrade: 0,
             eventsPerGroup: 3,
             threadReminderTurns: 0,
+            relationshipStandingSoftChars: 40,
+            relationshipStandingHardChars: 4000,
+        });
+        expect(
+            normalizeStructuredMemorySettings({
+                relationshipStandingSoftChars: 250,
+                relationshipStandingHardChars: 120,
+            }),
+        ).toMatchObject({
+            relationshipStandingSoftChars: 250,
+            relationshipStandingHardChars: 250,
+        });
+        const renormalized = normalizeStructuredMemorySettings(
+            normalizeStructuredMemorySettings({
+                relationshipStandingSoftChars: 250,
+                relationshipStandingHardChars: 120,
+            }),
+        );
+        expect(renormalized).toMatchObject({
+            relationshipStandingSoftChars: 250,
+            relationshipStandingHardChars: 250,
         });
     });
 

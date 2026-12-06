@@ -40,7 +40,13 @@ import {
     rawWindow,
     normalizeHeldCandidates,
     normalizeStructuredMemorySettings,
+    defaultRelationshipStandingHardCap,
+    resolveRelationshipStandingHardCap,
+    relationshipTargetKey,
+    parseLegacyRelationshipLines,
+    convertLegacyRelationshipsSection,
     type MemoryHeldCandidate,
+    type MemoryPage,
     type ReadEntry,
 } from "./structuredMemory.ts";
 
@@ -854,4 +860,170 @@ it("reports the latest finished writer result across auxiliary results", () => {
         expect(writerFailing([{ result: "failed" }, ...auxiliary])).toBe(true);
         expect(writerFailing([{ kind: "record", result: "recorded" }, auxiliary[0]])).toBe(false);
     }
+});
+
+describe("structured relationships helpers", () => {
+    it("computes default and resolved Soft/Hard relationship standing caps", () => {
+        expect(defaultRelationshipStandingHardCap(150)).toBe(210);
+        expect(defaultRelationshipStandingHardCap(100)).toBe(150);
+        expect(defaultRelationshipStandingHardCap(200)).toBe(270);
+        expect(defaultRelationshipStandingHardCap(300)).toBe(410);
+        expect(defaultRelationshipStandingHardCap(3500)).toBe(4000);
+
+        expect(resolveRelationshipStandingHardCap(150, null)).toBe(210);
+        expect(resolveRelationshipStandingHardCap(150, 250)).toBe(250);
+        expect(resolveRelationshipStandingHardCap(200, 120)).toBe(200);
+        expect(resolveRelationshipStandingHardCap(200, 5000)).toBe(4000);
+    });
+
+    it("normalizes target keys for page and name targets", () => {
+        expect(relationshipTargetKey({ kind: "page", pageId: "ada" })).toBe("page:ada");
+        expect(relationshipTargetKey({ kind: "name", name: "  Lady   Ada  " })).toBe("name:lady ada");
+    });
+
+    it("parses legacy relationship lines into page, name, merged, and lossless entries", () => {
+        const pages = [
+            { id: "self", title: "Kael", aliases: ["Captain"] },
+            { id: "ada", title: "Ada", aliases: ["Lady Ada", "The Smith"] },
+            { id: "twin1", title: "Rowan", aliases: ["Courier"] },
+            { id: "twin2", title: "Bram", aliases: ["Courier"] },
+        ];
+        const body = [
+            "- Ada: Trusts her with the key.",
+            "* the smith: Still owes her coin.",
+            "Mystery Guard：Watches from the gate",
+            "- Courier: Ambiguous alias stays as name",
+            "- Captain: Self-name is not matched as own page target",
+            "(was: Old standing text)",
+            "Plain prose line without colon",
+            " : Leading blank name becomes lossless text",
+            "- Mystery Guard: Watches from the gate",
+        ].join("\n");
+
+        expect(parseLegacyRelationshipLines(body, pages, "self")).toEqual([
+            {
+                target: { kind: "page", pageId: "ada", fallbackName: "Ada" },
+                standing: "Trusts her with the key.\nStill owes her coin.",
+            },
+            {
+                target: { kind: "name", name: "Mystery Guard" },
+                standing: "Watches from the gate",
+            },
+            {
+                target: { kind: "name", name: "Courier" },
+                standing: "Ambiguous alias stays as name",
+            },
+            {
+                target: { kind: "name", name: "Captain" },
+                standing: "Self-name is not matched as own page target",
+            },
+            {
+                target: { kind: "name", name: "Plain prose line without colon" },
+                standing: "Plain prose line without colon",
+            },
+            {
+                target: { kind: "name", name: ": Leading blank name becomes lossless text" },
+                standing: ": Leading blank name becomes lossless text",
+            },
+        ]);
+    });
+
+    it("converts legacy character relationships sections once, inheriting marks and evidence", () => {
+        const base: MemoryPage = {
+            id: "kael",
+            type: "character",
+            title: "Kael",
+            aliases: [],
+            contextMode: "auto",
+            sections: [
+                {
+                    heading: "identity",
+                    body: "Watchman",
+                    provenance: ["e0"],
+                    sources: [{ messageId: "m0", hash: "h0", index: 0 }],
+                    locked: false,
+                    updatedAt: 10,
+                },
+                {
+                    heading: "relationships",
+                    body: "- Ada: Loyal ally\n- Stranger: Cautious",
+                    provenance: ["e1"],
+                    sources: [{ messageId: "m1", hash: "h1", index: 1 }],
+                    locked: true,
+                    updatedAt: 50,
+                    unsupported: true,
+                    disputed: true,
+                    pinned: true,
+                    suppressed: true,
+                    userCorrected: true,
+                },
+            ],
+            links: [],
+            retrieval: { keywords: [] },
+            history: [],
+        };
+        const pages = [{ id: "ada", title: "Ada", aliases: [] }];
+        let seq = 0;
+        const converted = convertLegacyRelationshipsSection(base, pages, () => `rel-${++seq}`);
+        expect(converted.sections.map((s) => s.heading)).toEqual(["identity"]);
+        expect(converted.relationships).toEqual([
+            {
+                id: "rel-1",
+                target: { kind: "page", pageId: "ada", fallbackName: "Ada" },
+                standing: "Loyal ally",
+                locked: true,
+                updatedAt: 50,
+                provenance: ["e1"],
+                sources: [{ messageId: "m1", hash: "h1", index: 1 }],
+                unsupported: true,
+                disputed: true,
+                pinned: true,
+                suppressed: true,
+                userCorrected: true,
+            },
+            {
+                id: "rel-2",
+                target: { kind: "name", name: "Stranger" },
+                standing: "Cautious",
+                locked: true,
+                updatedAt: 50,
+                provenance: ["e1"],
+                sources: [{ messageId: "m1", hash: "h1", index: 1 }],
+                unsupported: true,
+                disputed: true,
+                pinned: true,
+                suppressed: true,
+                userCorrected: true,
+            },
+        ]);
+
+        // Already-converted page and non-character page are unchanged.
+        expect(convertLegacyRelationshipsSection(converted, pages, () => "unused")).toBe(converted);
+        const location: MemoryPage = {
+            ...base,
+            type: "location",
+        };
+        expect(convertLegacyRelationshipsSection(location, pages, () => "unused")).toBe(location);
+
+        // Blank body removes the empty relationships section and yields [].
+        const blankPage: MemoryPage = {
+            ...base,
+            sections: [{ ...base.sections[1], body: "  \n  " }],
+        };
+        const convertedBlank = convertLegacyRelationshipsSection(blankPage, pages, () => "unused");
+        expect(convertedBlank.sections).toEqual([]);
+        expect(convertedBlank.relationships).toEqual([]);
+
+        // Caps entries at relationshipsPerPage.
+        const manyLines = Array.from(
+            { length: STRUCTURED_MEMORY_LIMITS.relationshipsPerPage + 5 },
+            (_, i) => `- NPC ${i}: Standing ${i}`,
+        ).join("\n");
+        const capped = convertLegacyRelationshipsSection(
+            { ...base, sections: [{ ...base.sections[1], body: manyLines }] },
+            pages,
+            () => `rel-${++seq}`,
+        );
+        expect(capped.relationships).toHaveLength(STRUCTURED_MEMORY_LIMITS.relationshipsPerPage);
+    });
 });

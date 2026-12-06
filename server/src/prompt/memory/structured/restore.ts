@@ -17,6 +17,9 @@ import {
     type MemoryKnowledge,
     type MemoryPage,
     type MemoryPageHistoryEntry,
+    type MemoryRelationship,
+    type MemoryRelationshipContent,
+    type MemoryRelationshipHistorySnapshot,
     type MemorySection,
     type MemorySectionContent,
     type MemoryThread,
@@ -125,10 +128,51 @@ const isSection = shaped<MemorySection>({
     updatedAt: isNumber,
 });
 
+const isRelationshipTarget: Check = (value) => {
+    if (!isPlainObject(value)) return false;
+    if (value.kind === "page") {
+        return (
+            typeof value.pageId === "string" &&
+            value.pageId.trim() !== "" &&
+            optional(isText)(value.fallbackName) &&
+            value.name === undefined
+        );
+    }
+    return (
+        value.kind === "name" &&
+        typeof value.name === "string" &&
+        value.name.trim() !== "" &&
+        value.pageId === undefined &&
+        value.fallbackName === undefined
+    );
+};
+
+const relationshipContentChecks: FieldChecks<MemoryRelationshipContent> = {
+    target: isRelationshipTarget,
+    standing: isText,
+    provenance: isTexts,
+    sources: listOf(isSource),
+};
+
+const isRelationshipSnapshot = shaped<MemoryRelationshipHistorySnapshot>({
+    ...relationshipContentChecks,
+    ...markChecks,
+});
+
+const isRelationship = shaped<MemoryRelationship>({
+    ...relationshipContentChecks,
+    ...markChecks,
+    id: (value) => typeof value === "string" && value.trim() !== "",
+    locked: isFlag,
+    updatedAt: isNumber,
+});
+
 const isHistoryEntry = shaped<MemoryPageHistoryEntry>({
     id: isText,
     heading: nullable(isText),
     before: nullable(shaped<MemoryHistorySnapshot>({ ...contentChecks, ...markChecks })),
+    relationshipId: optional(isText),
+    relationshipBefore: optional(nullable(isRelationshipSnapshot)),
     kind: oneOf(MEMORY_HISTORY_CHANGE_KINDS),
     highlighted: isFlag,
     revertedBy: optional(oneOf(["user"])),
@@ -143,6 +187,7 @@ const isPageShape = shaped<MemoryPage>({
     aliases: isTexts,
     contextMode: oneOf(MEMORY_CONTEXT_MODES),
     sections: listOf(isSection),
+    relationships: optional(listOf(isRelationship)),
     links: isTexts,
     grade: optional(isNumber),
     gradeByUser: optional(isFlag),
@@ -157,8 +202,12 @@ const isPageShape = shaped<MemoryPage>({
 const isPage: Check = (value) => {
     if (!isPageShape(value)) return false;
     const page = value as MemoryPage;
-    if (page.type !== "character") return true;
+    if (page.type !== "character") return page.relationships === undefined;
     const headings = page.sections.map(({ heading }) => heading);
+    if (page.relationships !== undefined) {
+        const ids = page.relationships.map(({ id }) => id);
+        if (new Set(ids).size !== ids.length || headings.includes("relationships")) return false;
+    }
     return headings.every(oneOf(CHARACTER_SECTION_SLOTS)) && new Set(headings).size === headings.length;
 };
 

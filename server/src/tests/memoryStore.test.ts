@@ -1154,6 +1154,84 @@ it("reads only live flagged page ids in contents order, once per page and within
     expect(store.memory.readUnsupportedPages("c", "k")).toEqual(["a"]);
 });
 
+it("counts unsupported structured relationships in health and readUnsupportedPages without inflating overBudgetSections", () => {
+    const { store } = fileStore();
+    seed(store);
+    const base = records(["char-rel", "char-clean", "sec-flag", "trashed-rel"]).pages;
+    const relPage: MemoryPage = {
+        ...base[0],
+        type: "character",
+        sections: [{ ...base[0].sections[0], heading: "identity", body: "Scout" }],
+        relationships: [
+            {
+                id: "r1",
+                target: { kind: "page", pageId: "ada", fallbackName: "Ada" },
+                standing: "x".repeat(2500),
+                locked: false,
+                updatedAt: 10,
+                provenance: [],
+                sources: [],
+                unsupported: true,
+            },
+            {
+                id: "r2",
+                target: { kind: "name", name: "Gatekeeper" },
+                standing: "Friendly",
+                locked: false,
+                updatedAt: 11,
+                provenance: [],
+                sources: [],
+                unsupported: true,
+            },
+        ],
+    };
+    const cleanRelPage: MemoryPage = {
+        ...base[1],
+        type: "character",
+        sections: [{ ...base[1].sections[0], heading: "identity", body: "Guard" }],
+        relationships: [
+            {
+                id: "r3",
+                target: { kind: "name", name: "Bram" },
+                standing: "y".repeat(2500),
+                locked: false,
+                updatedAt: 12,
+                provenance: [],
+                sources: [],
+                unsupported: false,
+            },
+        ],
+    };
+    const sectionFlagPage: MemoryPage = {
+        ...base[2],
+        sections: [{ ...base[2].sections[0], unsupported: true }],
+    };
+    const trashedRelPage: MemoryPage = {
+        ...base[3],
+        type: "character",
+        sections: [],
+        relationships: [{ ...relPage.relationships![0], id: "r4", unsupported: true }],
+        trashedAt: 100,
+    };
+    // Keep a legacy page without relationships to verify SQL CASE guards against missing $.relationships.
+    const legacyPage = records(["legacy-no-rel"]).pages[0];
+    write(store, contents(store).revision, {
+        pages: [relPage, cleanRelPage, sectionFlagPage, trashedRelPage, legacyPage],
+    });
+
+    expect(store.memory.readHealth([{ characterId: "c", chatId: "k" }])).toEqual([
+        {
+            paused: false,
+            lastRunFailed: false,
+            storedStale: 0,
+            pendingRepairs: 0,
+            unsupportedSections: 3,
+            overBudgetSections: 0,
+        },
+    ]);
+    expect(store.memory.readUnsupportedPages("c", "k")).toEqual(["char-rel", "sec-flag"]);
+});
+
 const heldCandidates = [
     {
         id: "h1",

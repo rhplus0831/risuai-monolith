@@ -230,3 +230,118 @@ it("restores greeting citations and kept citations only in their stored shape", 
         }
     }
 });
+
+it("restores structured page relationships and relationship history while enforcing single-source and shape rules", () => {
+    const { pages, events, threads } = memoryRecords(["saved"]);
+    const baseChar = {
+        ...pages[0],
+        type: "character" as const,
+        sections: [{ ...pages[0].sections[0], heading: "identity" }],
+    };
+    const validRelPage = {
+        ...baseChar,
+        relationships: [
+            {
+                id: "rel-1",
+                target: { kind: "page" as const, pageId: "ada", fallbackName: "Ada" },
+                standing: "Trusted ally",
+                locked: false,
+                updatedAt: 10,
+                provenance: ["saved"],
+                sources: [{ messageId: "m0", hash: "h0", index: 0 }],
+                userCorrected: true,
+            },
+            {
+                id: "rel-2",
+                target: { kind: "name" as const, name: "Gatekeeper" },
+                standing: "Wary",
+                locked: true,
+                updatedAt: 12,
+                provenance: [],
+                sources: [],
+                unsupported: true,
+            },
+        ],
+        history: [
+            {
+                id: "hist-rel",
+                heading: "relationships",
+                before: null,
+                relationshipId: "rel-1",
+                relationshipBefore: {
+                    target: { kind: "page" as const, pageId: "ada", fallbackName: "Ada" },
+                    standing: "Acquaintance",
+                    provenance: [],
+                    sources: [],
+                    disputed: true,
+                },
+                kind: "change" as const,
+                highlighted: false,
+                at: 11,
+            },
+        ],
+    };
+    expect(parseRestoredRecords({ pages: [validRelPage], events, threads })).toStrictEqual({
+        pages: [validRelPage],
+        events,
+        threads,
+    });
+
+    // Legacy character page with plain-text relationships section and no relationships array passes.
+    const legacyChar = {
+        ...baseChar,
+        sections: [{ ...baseChar.sections[0], heading: "relationships" }],
+    };
+    expect(parseRestoredRecords({ pages: [legacyChar], events, threads })).toStrictEqual({
+        pages: [legacyChar],
+        events,
+        threads,
+    });
+
+    // Rejects: non-character with relationships, both section+array, duplicate rel IDs, bad targets.
+    const rejections = [
+        { ...pages[0], type: "location" as const, relationships: [] },
+        {
+            ...validRelPage,
+            sections: [...validRelPage.sections, { ...baseChar.sections[0], heading: "relationships" }],
+        },
+        {
+            ...validRelPage,
+            relationships: [validRelPage.relationships[0], { ...validRelPage.relationships[0] }],
+        },
+        {
+            ...validRelPage,
+            relationships: [{ ...validRelPage.relationships[0], id: "  " }],
+        },
+        {
+            ...validRelPage,
+            relationships: [
+                {
+                    ...validRelPage.relationships[0],
+                    target: { kind: "page", pageId: "ada", name: "forged" },
+                },
+            ],
+        },
+        {
+            ...validRelPage,
+            relationships: [
+                {
+                    ...validRelPage.relationships[1],
+                    target: { kind: "name", name: "   " },
+                },
+            ],
+        },
+        {
+            ...validRelPage,
+            relationships: [
+                {
+                    ...validRelPage.relationships[1],
+                    target: { kind: "name", name: "Gatekeeper", pageId: "ada" },
+                },
+            ],
+        },
+    ];
+    for (const badPage of rejections) {
+        expect(parseRestoredRecords({ pages: [badPage], events, threads }), JSON.stringify(badPage)).toBeNull();
+    }
+});

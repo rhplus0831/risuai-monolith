@@ -250,6 +250,12 @@ export const STRUCTURED_MEMORY_LIMITS = {
     aliasesPerPage: 16,
     sectionsPerPage: 32,
     sectionBodyChars: 4000,
+    relationshipsPerPage: 64,
+    relationshipStandingSoftChars: 150,
+    relationshipStandingSoftMin: 40,
+    relationshipStandingSoftMax: 1000,
+    relationshipStandingHardMax: 4000,
+    relationshipStandingWarningChars: 500,
     /** The newest events and messages a section's `provenance` and `sources` each keep. */
     sectionEvidence: 32,
     /** Patches one call may return. */
@@ -318,6 +324,20 @@ export const STRUCTURED_MEMORY_LIMITS = {
     /** What the writer's calls read of an owner's `structuredMemoryInstructions`. */
     ownerInstructionsChars: 2000,
 } as const;
+
+/** The automatic hard cap for a relationship's standing, with room above its soft target. */
+export function defaultRelationshipStandingHardCap(softChars: number): number {
+    return Math.min(
+        STRUCTURED_MEMORY_LIMITS.relationshipStandingHardMax,
+        Math.max(softChars + 50, Math.ceil((softChars * 1.35) / 10) * 10),
+    );
+}
+
+/** A configured hard cap cannot fall below the soft target or exceed the storage limit. */
+export function resolveRelationshipStandingHardCap(softChars: number, hardChars: number | null): number {
+    if (hardChars === null) return defaultRelationshipStandingHardCap(softChars);
+    return Math.min(STRUCTURED_MEMORY_LIMITS.relationshipStandingHardMax, Math.max(softChars, hardChars));
+}
 
 /** A scene rewrite may keep a long stored field's length, up to the editor's limit. */
 export function memorySceneFieldLimit(currentLength: number): number {
@@ -897,6 +917,28 @@ export type MemoryHistorySnapshot = MemorySectionContent &
     MemoryTrustFlags &
     Pick<MemorySection, "unsupported" | "disputed">;
 
+export type MemoryRelationshipTarget =
+    { kind: "page"; pageId: string; fallbackName?: string } | { kind: "name"; name: string };
+
+export interface MemoryRelationshipContent {
+    target: MemoryRelationshipTarget;
+    standing: string;
+    provenance: string[];
+    sources: MemorySource[];
+}
+
+export interface MemoryRelationship extends MemoryTrustFlags, MemoryRelationshipContent {
+    id: string;
+    locked: boolean;
+    updatedAt: number;
+    unsupported?: boolean;
+    disputed?: boolean;
+}
+
+export type MemoryRelationshipHistorySnapshot = MemoryRelationshipContent &
+    MemoryTrustFlags &
+    Pick<MemoryRelationship, "unsupported" | "disputed">;
+
 /**
  * A replaced version of a section or page. The state after an entry is the next entry's `before` or
  * the live section, so no `after` is stored.
@@ -908,6 +950,8 @@ export interface MemoryPageHistoryEntry {
     heading: string | null;
     /** The content replaced; null when nothing was replaced. */
     before: MemoryHistorySnapshot | null;
+    relationshipId?: string;
+    relationshipBefore?: MemoryRelationshipHistorySnapshot | null;
     kind: MemoryHistoryChangeKind;
     /** Code asked a person to look at this writer's change; a person's own entries never are. */
     highlighted: boolean;
@@ -927,6 +971,7 @@ export interface MemoryPage {
     aliases: string[];
     contextMode: MemoryContextMode;
     sections: MemorySection[];
+    relationships?: MemoryRelationship[];
     /** Page ids. */
     links: string[];
     /** 0 to `STRUCTURED_MEMORY_LIMITS.gradeMax`. */
@@ -956,6 +1001,88 @@ export interface MemoryPage {
     reshaped?: true;
     /** A person chose this page's title or aliases, so a rebuild keeps its identity. */
     namedByUser?: true;
+}
+
+/** A stable target key, with names compared without differences in case or whitespace. */
+export function relationshipTargetKey(target: MemoryRelationshipTarget): string {
+    return target.kind === "page"
+        ? `page:${target.pageId}`
+        : `name:${target.name.trim().replace(/\s+/g, " ").toLocaleLowerCase()}`;
+}
+
+/** Turns legacy relationship lines into distinct targets, retaining unmatched text as a standing. */
+export function parseLegacyRelationshipLines(
+    body: string,
+    pages: readonly Pick<MemoryPage, "id" | "title" | "aliases">[],
+    ownerId?: string,
+): Array<{ target: MemoryRelationshipTarget; standing: string }> {
+    const limits = STRUCTURED_MEMORY_LIMITS;
+    const entries = new Map<string, { target: MemoryRelationshipTarget; standing: string }>();
+    const normalizeName = (name: string) => name.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+    for (const rawLine of body.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (line === "" || (line.startsWith("(was:") && line.endsWith(")"))) continue;
+        const stripped = line.replace(/^[-*•]\s+/, "");
+        const match = /^([^:：\n]{1,120})[:：]\s*(.+)$/.exec(stripped);
+        let target: MemoryRelationshipTarget;
+        let standing: string;
+        if (match && match[1].trim() !== "") {
+            const rawName = match[1].trim();
+            standing = match[2].trim();
+            const name = normalizeName(rawName);
+            const matches = pages.filter(
+                (page) =>
+                    page.id !== ownerId &&
+                    (normalizeName(page.title) === name || page.aliases.some((alias) => normalizeName(alias) === name)),
+            );
+            target =
+                matches.length === 1
+                    ? { kind: "page", pageId: matches[0].id, fallbackName: matches[0].title }
+                    : { kind: "name", name: clampText(rawName, limits.labelChars) };
+        } else {
+            target = { kind: "name", name: clampText(stripped, 48) };
+            standing = stripped;
+        }
+        standing = clampText(standing, limits.sectionBodyChars);
+        const key = relationshipTargetKey(target);
+        const existing = entries.get(key);
+        if (existing) {
+            if (!existing.standing.split("\n").includes(standing)) {
+                existing.standing = clampText(`${existing.standing}\n${standing}`, limits.sectionBodyChars);
+            }
+        } else {
+            entries.set(key, { target, standing });
+        }
+    }
+    return [...entries.values()];
+}
+
+/** Converts a character's legacy section once, carrying its evidence and marks to each relationship. */
+export function convertLegacyRelationshipsSection(
+    page: MemoryPage,
+    pages: readonly Pick<MemoryPage, "id" | "title" | "aliases">[],
+    newId: () => string,
+): MemoryPage {
+    if (page.type !== "character" || page.relationships !== undefined) return page;
+    const section = page.sections.find((section) => section.heading === "relationships");
+    if (!section) return page;
+    const relationships: MemoryRelationship[] = parseLegacyRelationshipLines(section.body, pages, page.id)
+        .slice(0, STRUCTURED_MEMORY_LIMITS.relationshipsPerPage)
+        .map(({ target, standing }) => ({
+            id: newId(),
+            target,
+            standing,
+            locked: section.locked,
+            updatedAt: section.updatedAt,
+            provenance: [...section.provenance],
+            sources: [...section.sources],
+            ...(section.unsupported ? { unsupported: true } : {}),
+            ...(section.disputed ? { disputed: true } : {}),
+            ...(section.pinned ? { pinned: true } : {}),
+            ...(section.suppressed ? { suppressed: true } : {}),
+            ...(section.userCorrected ? { userCorrected: true } : {}),
+        }));
+    return { ...page, sections: page.sections.filter((section) => section.heading !== "relationships"), relationships };
 }
 
 /** An open promise, foreshadowing, or question. */
@@ -1084,6 +1211,9 @@ export interface StructuredMemorySettings {
     patchBatchEvents: number;
     /** Flush page updates for important events or a newly created page; defaults to true. */
     patchFlushImportant: boolean;
+    relationshipStandingSoftChars: number;
+    /** Null selects the automatic hard cap derived from the soft target. */
+    relationshipStandingHardChars: number | null;
     createConfidence: number;
     pageCandidates: number;
     /** 0 keeps promotion manual. Otherwise this many mentions qualify a held candidate. */
@@ -2574,6 +2704,13 @@ export function normalizeStructuredMemorySettings(input: unknown): StructuredMem
     const ratio = source.cadenceRatio;
     const limits = STRUCTURED_MEMORY_LIMITS;
     const heldAutoPromote = integerIn(source.heldAutoPromote, 0, 0);
+    const softChars = integerIn(
+        source.relationshipStandingSoftChars,
+        limits.relationshipStandingSoftChars,
+        limits.relationshipStandingSoftMin,
+        limits.relationshipStandingSoftMax,
+    );
+    const hardChars = source.relationshipStandingHardChars;
     return {
         language: typeof source.language === "string" ? source.language : "",
         stageProfiles: {
@@ -2585,6 +2722,14 @@ export function normalizeStructuredMemorySettings(input: unknown): StructuredMem
         writerTemperature: hundredthsIn(source.writerTemperature, 0, limits.writerTemperatureMax),
         patchBatchEvents: integerIn(source.patchBatchEvents, 3, 1, 10),
         patchFlushImportant: typeof source.patchFlushImportant === "boolean" ? source.patchFlushImportant : true,
+        relationshipStandingSoftChars: softChars,
+        relationshipStandingHardChars:
+            typeof hardChars === "number" &&
+            Number.isInteger(hardChars) &&
+            hardChars >= 1 &&
+            hardChars <= limits.relationshipStandingHardMax
+                ? Math.max(softChars, hardChars)
+                : null,
         createConfidence: hundredthsIn(source.createConfidence, limits.createConfidence, 1),
         pageCandidates: integerIn(
             source.pageCandidates,
