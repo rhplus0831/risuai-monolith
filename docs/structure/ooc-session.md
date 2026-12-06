@@ -77,23 +77,25 @@ text.
 1. `registerOocRoutes` checks auth and the body: valid `characterId`, `chatId` and `oocExchangeId` (400), then
    `parseLlmRequestBody` over the tab's mode, context and model with the prompt `arg`, `tools`, `toolRecords` and
    `channelCall` replaced, so a tab cannot supply the prompt or tools.
-2. Admission order: epoch header (412 `EpochMismatch`), shutdown or maintenance (503, `Retry-After: 5`), a missing chat
-   (404 `chatGone`), a trashed chat (409 `chatGone`), an assembly in this route or `chatHeld` (409 `chatBusy`), an
-   archived group owner (409 `groupArchived`), orphaned overrides (409 `chatLoreOverrideOrphaned` with `entries`).
-3. Assembly enters the maintenance gate and the per-chat `assembling` set, then runs a `preview` through the generation
-   runner with `context.oocExchangeId`, `NO_GENERATION_HOOKS`, a channel that refuses asks and callbacks, and a `write`
-   that throws, so it never changes the chat. `JOB_MAX_DURATION_MS`, shutdown, maintenance and the client's disconnect
-   abort it; a timeout answers 504 `previewFailed`, a binding refusal 409 with its code, and a runner error its status
-   and the code it carries (such as `oocExchangeGone`, `oocAnchorGone` or `oocMemoryAhead`), or `previewFailed` when it
-   carries none.
+2. Admission checks epoch (412 `EpochMismatch`), shutdown or maintenance (503, `Retry-After: 5`), missing or trashed
+   chat (404 or 409 `chatGone`), and an active answer for the chat or `chatHeld` (409 `chatBusy`). The process admits up
+   to eight active previews and streams combined (429), then checks for an archived group owner (409 `groupArchived`) or
+   orphaned overrides (409 `chatLoreOverrideOrphaned` with `entries`).
+3. Assembly enters the maintenance gate and reserves the per-chat answer slot, then runs a `preview` through the
+   generation runner with `context.oocExchangeId`, `NO_GENERATION_HOOKS`, a channel that refuses asks and callbacks, and
+   a `write` that throws, so it never changes the chat. `JOB_MAX_DURATION_MS`, shutdown, maintenance and the client's
+   disconnect abort it; a timeout answers 504 `previewFailed`, a binding refusal 409 with its code, and a runner error
+   its status and the code it carries (such as `oocExchangeGone`, `oocAnchorGone` or `oocMemoryAhead`), or
+   `previewFailed` when it carries none.
 4. After assembly the route rechecks the epoch, maintenance and trash, and requires `ooc: true` with messages (500
    `previewFailed`). It copies the chat's stored `toolCalls` records for `<tool_call>` markers in the prompt into
    `toolRecords`, then calls `LlmRequests.start` with the client's request signal and `outerLoop: true`. The shared
    `requestChatDataOuter` retries non-`noRetry` failures within `requestRetrys` and checks buffered answers for banned
    scripts and the Chat minimum, like the job path's `requestChatData`. A refusal answers `requestFailed` with its
    status.
-5. The response is the request layer's SSE stream without fetch-log frames (`omitFetchLogs`), sent `no-store`. The
-   prompt never leaves the server. The route stores nothing: the tab merges the answer (step 5 above).
+5. The response is the request layer's SSE stream without fetch-log frames (`omitFetchLogs`), sent `no-store`. The route
+   holds both admission slots until the stream finishes, errors, or cancels. The prompt stays on the server. The route
+   leaves the answer merge to the tab (step 5 above).
 
 ### Panel actions
 

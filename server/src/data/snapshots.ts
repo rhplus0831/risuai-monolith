@@ -521,15 +521,20 @@ export function createSnapshotManager(options: {
         },
 
         /** Takes an unpinned snapshot after a disk preflight, then durably labels it in the same turn. */
-        snapshotNow(snapshotOptions: { label?: string | null } = {}): Promise<BackupSnapshotInfo> {
+        snapshotNow(
+            snapshotOptions: { label?: string | null; signal?: AbortSignal } = {},
+        ): Promise<BackupSnapshotInfo> {
             assertRunning();
             return exclusive(async () => {
+                const { signal } = snapshotOptions;
+                signal?.throwIfAborted();
                 const label = normalizeLabel(snapshotOptions.label ?? null);
                 if (options.databaseFile) {
                     await ensureFreeSpace(dir, await liveDatabaseBytes(dir, options.databaseFile), {
                         statfs: options.statfs,
                     });
                 }
+                signal?.throwIfAborted();
                 const snapshot = await takeLocked();
                 if (label !== null) {
                     const next = new Map(metadata);

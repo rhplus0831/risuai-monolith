@@ -185,9 +185,11 @@ admission, wire keys, body caps, and response policy.
   trash, character trash, the OOC answer, plugin uninstall and data health are resource routes for this gate and answer
   with `no-store`, including on refusal. See [shutdown during a restore](server-backups.md#shutdown-during-a-restore)
   for backup and import behavior.
-- The same middleware marks the legacy storage, batch asset, `/proxy` and `/proxy2`, auth and backup routes `no-store`
-  on every answer, early refusals included, without changing their admission (`privateNoStore` in `server/src/app.ts`).
-  `/api/asset/*`, previews, and static files keep their own cache policies.
+- Shutdown also refuses transforms, single-file `/api/write` uploads, and credentialed requests to `/proxy` and
+  `/proxy2` with 503, `Retry-After: 5`, and `no-store`. Those handlers recheck shutdown after reading the body.
+- The same middleware marks legacy storage, batch assets, both proxies, credential writes, auth and backups `no-store`
+  on every answer, including early refusals (`privateNoStore` in `server/src/app.ts`). Asset URLs, previews, and static
+  files keep their own cache policies.
 - See `dispose` in `server/src/app.ts` for the shutdown order. Diagnostics finish after admitted handlers and queued
   subscription writes settle, while the stores they read are open.
 - The browser reads the `serveCachedIndex` flags during [client boot](app-shell.md#boot). A disclosure change needs a
@@ -215,11 +217,13 @@ The Storage › Data health page ([settings](settings-i18n.md#pages)) calls thes
 - A scan runs on the store's writer connection: `PRAGMA integrity_check(10)`, the chat, order, plugin storage and
   asset-reference checks, and an `lstat` of each referenced file under `save/assets/`. It returns at most
   `DATA_HEALTH_LIST_CAP` findings and counts the rest.
-- A repair validates its actions, takes a labeled safety snapshot with `snapshots.snapshotNow` (507 when the disk
-  preflight fails), then admits again and answers 409 if `store.writeCount()` moved meanwhile. Nothing awaits between
-  that check and the store transaction that runs the actions. Deleted chats and changed orders publish like other
-  writes. `remove_orphan_chats` deletes rows directly, without [`beforeChatLoss`](chat-history.md#before-a-loss): the
-  safety snapshot holds them. The answer carries the snapshot id and a fresh scan.
+- A repair validates its actions and reserves the single repair slot (409 when busy) before taking a labeled safety
+  snapshot with `snapshots.snapshotNow` (507 when the disk preflight fails). Disconnect cancels before the snapshot
+  starts and before the repair transaction. The route rechecks admission and answers 409 if `store.writeCount()` moved
+  during snapshotting.
+- Deleted chats and changed orders publish like other writes. `remove_orphan_chats` deletes rows directly, without
+  [`beforeChatLoss`](chat-history.md#before-a-loss), because the safety snapshot holds them. The answer carries the
+  snapshot id and a fresh scan.
 
 ### Login flow
 
@@ -240,6 +244,7 @@ message search, and the route module for its cap.
   when a route skips the body. See [snapshot restore](server-backups.md#limitations) for a route that skips it.
 - For partial batch writes and overflow handling, see the `registerStorageRoutes` module header. Batch storage and
   [backup imports](server-backups.md#backup-routes) have different limits.
+- Credential `PUT` requests to `/api/llm-secrets/*` and `/api/secrets/*` cap JSON at 128 KiB after authentication.
 
 ### Proxying
 

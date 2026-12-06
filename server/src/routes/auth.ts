@@ -5,6 +5,7 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import { type DurableFs, mkdirDurableSync, writeFileDurable, writeFileDurableSync } from "../data/durableWrite.ts";
 import { createOrderedWriter, type OrderedWriter } from "../data/orderedWriter.ts";
 import { readJsonBody } from "../http/body.ts";
+import { EMPTY_STRING_SHA256 } from "../listenConfig.ts";
 import type { AppEnv } from "../types.ts";
 import { limitedBody } from "./limitedBody.ts";
 
@@ -40,7 +41,6 @@ export const MAX_AUTH_BODY_BYTES = 16 * 1024;
 
 const KNOWN_KEYS_KEY = "auth:keys";
 const PASSWORD_KEY = "auth:password";
-const EMPTY_STRING_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 // exp is stamped by the browser's clock, so tolerate a clock running ahead. This generous bound
 // only limits how long a token minted by a registered key can remain valid on this server.
 const MAX_JWT_FUTURE_SECONDS = 24 * 60 * 60;

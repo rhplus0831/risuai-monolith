@@ -3,7 +3,7 @@ import { isRecordId } from "../../../shared/ids.ts";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { UNTRUSTED_CONTENT_CSP } from "../http/securityHeaders.ts";
 import { planAuxOp, type AuxCredential, type AuxRecords } from "../llm/auxOps.ts";
-import { createRedactor } from "../llm/redact.ts";
+import { createRedactor, REDACTED } from "../llm/redact.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
 
@@ -17,13 +17,13 @@ import type { AuthStore } from "./auth.ts";
  *
  * risu-aux-op instead requires JWT authentication and server/src/llm/auxOps.ts endpoint planning
  * with stored credentials, optionally resolved from a stored profile by server/src/app.ts. No
- * redirects are followed; upstream 3xx becomes 502. After reading the body, synchronous maintenance
- * and resource-epoch admission precedes credential reads and dispatch. Only server epoch refusals
- * carry `risu-aux-refusal: epoch`; upstream copies are stripped, as is the outbound epoch header.
+ * redirects are followed; upstream 3xx becomes 502. After reading the body, synchronous admission
+ * for shutdown, maintenance, and resource epoch precedes credential reads and dispatch. Only server
+ * epoch refusals carry `risu-aux-refusal: epoch`; upstream copies and the outbound epoch header are stripped.
  * Response headers and non-JSON error text are redacted. JSON error bodies and successful JSON/text
- * rows are checked for raw and JSON-decoded credential echoes regardless of Content-Type, refusing
- * traversal failures. Checked successes preserve the original bytes. Binary successes get the same
- * check only for JSON/text/XML content types; other media bodies stream unchecked.
+ * rows are checked for raw and JSON-decoded credential echoes regardless of Content-Type, including
+ * exact short credential echoes. Inspection caps decoded bytes at 16 MiB and preserves clean success
+ * bytes. Binary successes stream unchecked with a media MIME type or a recognized binary signature.
  * A valid positive risu-timeout-ms covers the request-body read, fetch, and response body; downstream cancellation
  * also aborts fetch. Timeout/abort before headers answers 504; a later abort closes the body.
  * Reverse-proxy responses drop CSP, Clear-Site-Data, cache policy, and obsolete encoding/framing.
@@ -37,6 +37,8 @@ import type { AuthStore } from "./auth.ts";
  */
 
 const DEFAULT_HUB_URL = "https://sv.risuai.xyz";
+const AUX_INSPECTION_LIMIT_BYTES = 16 * 1024 * 1024;
+const MEDIA_SIGNATURE_BYTES = 12;
 const hubRequestHeaders = ["accept", "accept-language", "content-type", "range", "user-agent", "x-risuai-info"];
 
 // fetch() already decoded the body, so the upstream length/encoding/framing no longer apply.
@@ -121,20 +123,116 @@ function createTimeoutController(timeoutMs: number | null) {
     };
 }
 
+function cancelReaderOnAbort(reader: ReadableStreamDefaultReader<Uint8Array>, signal: AbortSignal): () => void {
+    // Cancel settles a pending read even if the source takes time to finish its own cleanup.
+    const cancel = () => void reader.cancel(signal.reason).catch(() => {});
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+    return () => signal.removeEventListener("abort", cancel);
+}
+
+class AuxResponseTooLargeError extends Error {}
+
+/** Collects decoded bytes from a reader, including chunks already consumed while sniffing. */
+async function collectBytes(
+    reader: ReadableStreamDefaultReader<Uint8Array> | null,
+    signal: AbortSignal,
+    cap = Infinity,
+    prefix: readonly Uint8Array[] = [],
+): Promise<Uint8Array<ArrayBuffer>> {
+    let bytes = new Uint8Array(0);
+    let size = 0;
+    let index = 0;
+    while (true) {
+        const chunk = index < prefix.length ? prefix[index++] : (await reader?.read())?.value;
+        signal.throwIfAborted();
+        if (chunk === undefined) return bytes.subarray(0, size);
+
+        const nextSize = size + chunk.byteLength;
+        if (nextSize > cap) {
+            void reader?.cancel().catch(() => {});
+            throw new AuxResponseTooLargeError();
+        }
+        if (nextSize > bytes.byteLength) {
+            const grown = new Uint8Array(Math.min(cap, Math.max(nextSize, bytes.byteLength * 2, 4096)));
+            grown.set(bytes.subarray(0, size));
+            bytes = grown;
+        }
+        bytes.set(chunk, size);
+        size = nextSize;
+    }
+}
+
+function hasMediaSignature(bytes: Uint8Array): boolean {
+    const ascii = (signature: string, offset = 0) =>
+        [...signature].every((char, i) => bytes[offset + i] === char.charCodeAt(0));
+    const mp3Frame =
+        bytes.length >= 4 &&
+        bytes[0] === 0xff &&
+        (bytes[1] & 0xe0) === 0xe0 &&
+        (bytes[1] & 0x18) !== 0x08 &&
+        (bytes[1] & 0x06) !== 0 &&
+        (bytes[2] & 0xf0) !== 0xf0 &&
+        (bytes[2] & 0x0c) !== 0x0c;
+    return (
+        ascii("\x89PNG\r\n\x1a\n") ||
+        ascii("\xff\xd8\xff") ||
+        ascii("GIF87a") ||
+        ascii("GIF89a") ||
+        (ascii("RIFF") && (ascii("WEBP", 8) || ascii("WAVE", 8))) ||
+        ascii("ID3") ||
+        mp3Frame ||
+        ascii("OggS") ||
+        ascii("fLaC") ||
+        (bytes.length >= MEDIA_SIGNATURE_BYTES && bytes[0] === 0 && ascii("ftyp", 4)) ||
+        ascii("PK\x03\x04") ||
+        ascii("PK\x05\x06") ||
+        ascii("PK\x07\x08")
+    );
+}
+
+async function sniffMedia(reader: ReadableStreamDefaultReader<Uint8Array>, signal: AbortSignal) {
+    const prefix: Uint8Array[] = [];
+    const signature = new Uint8Array(MEDIA_SIGNATURE_BYTES);
+    let length = 0;
+    while (length < signature.length) {
+        const { done, value } = await reader.read();
+        signal.throwIfAborted();
+        if (done) break;
+        if (value.byteLength === 0) continue;
+        prefix.push(value);
+        const initial = value.subarray(0, signature.length - length);
+        signature.set(initial, length);
+        length += initial.byteLength;
+        if (hasMediaSignature(signature.subarray(0, length))) return { media: true, prefix };
+    }
+    return { media: false, prefix };
+}
+
+function hasExactStringLeaf(value: unknown, echoes: ReadonlySet<string>): boolean {
+    if (typeof value === "string") return echoes.has(value);
+    return (
+        value !== null &&
+        typeof value === "object" &&
+        Object.values(value).some((entry) => hasExactStringLeaf(entry, echoes))
+    );
+}
+
 /**
  * Re-streams an upstream body while keeping ownership of its lifetime: `onFinish` runs exactly
  * once at EOF, on error, or when the downstream client cancels. When `closeOnError` says so, a
  * failure ends the response cleanly (like Express's `res.end()`) instead of erroring it.
  */
 function ownBody(
-    body: ReadableStream<Uint8Array> | null,
-    arg: { onFinish: () => void; closeOnError: (error: unknown) => boolean },
+    reader: ReadableStreamDefaultReader<Uint8Array> | null,
+    arg: { onFinish: () => void; closeOnError: (error: unknown) => boolean; signal?: AbortSignal },
+    prefix: readonly Uint8Array[] = [],
 ): ReadableStream<Uint8Array> | null {
-    if (!body) {
+    if (!reader) {
         arg.onFinish();
         return null;
     }
-    const reader = body.getReader();
+    let index = 0;
     let finished = false;
     const finish = () => {
         if (!finished) {
@@ -146,7 +244,13 @@ function ownBody(
         {
             async pull(controller) {
                 try {
+                    arg.signal?.throwIfAborted();
+                    if (index < prefix.length) {
+                        controller.enqueue(prefix[index++]);
+                        return;
+                    }
                     const { done, value } = await reader.read();
+                    if (finished) return;
                     if (done) {
                         finish();
                         controller.close();
@@ -154,6 +258,7 @@ function ownBody(
                     }
                     controller.enqueue(value);
                 } catch (error) {
+                    if (finished) return;
                     finish();
                     if (arg.closeOnError(error)) {
                         controller.close();
@@ -243,20 +348,30 @@ export function registerProxyRoutes(
         }
         const timeoutMs = getRequestTimeoutMs(c.req.header("risu-timeout-ms"));
         const timeout = createTimeoutController(timeoutMs);
-        const aborted = () => timeout.signal.aborted || downstreamSignal.aborted;
+        const signal = AbortSignal.any([timeout.signal, downstreamSignal]);
+        const aborted = () => signal.aborted;
         const abortResponse = () =>
             c.json({ error: timeout.signal.aborted ? "Proxy request timed out" : "Proxy request aborted" }, 504);
         let streaming = false;
+        let unwatchResponse: (() => void) | undefined;
+        const finish = () => {
+            unwatchResponse?.();
+            timeout.cleanup();
+        };
         try {
             const method = c.req.method.toUpperCase();
-            let requestBody: ArrayBuffer | undefined;
+            let requestBody: Uint8Array<ArrayBuffer> | undefined;
+            // GET rows (discovery, account, speech, search, and prediction polls) send no body.
+            const requestReader = method === "GET" || method === "HEAD" ? null : (c.req.raw.body?.getReader() ?? null);
+            const unwatchRequest = requestReader && cancelReaderOnAbort(requestReader, signal);
             try {
-                // GET rows (discovery, account, speech, search, and prediction polls) send no body.
-                requestBody = method === "GET" || method === "HEAD" ? undefined : await c.req.arrayBuffer();
+                if (requestReader) requestBody = await collectBytes(requestReader, signal);
             } catch {
                 return aborted()
                     ? abortResponse()
                     : c.json({ error: "The auxiliary request body could not be read" }, 502);
+            } finally {
+                unwatchRequest?.();
             }
             if (aborted()) return abortResponse();
 
@@ -276,7 +391,12 @@ export function registerProxyRoutes(
             if (!plan.headers.has("x-forwarded-for") && ip) {
                 plan.headers.set("x-forwarded-for", ip);
             }
-            const redactor = createRedactor(plan.secrets);
+            // URLSearchParams converts lone surrogates in stored query keys to U+FFFD.
+            const credentials = plan.secrets.map((secret) => Buffer.from(secret).toString());
+            const redactor = createRedactor(credentials);
+            const echoes = new Set([...plan.secrets, ...credentials, ...credentials.map(encodeURIComponent)]);
+            const authorization = plan.headers.get("authorization");
+            if (authorization) echoes.add(authorization);
             let upstream: Response;
             try {
                 upstream = await fetch(plan.url, {
@@ -284,20 +404,24 @@ export function registerProxyRoutes(
                     headers: plan.headers,
                     body: requestBody,
                     redirect: "manual",
-                    signal: AbortSignal.any([timeout.signal, downstreamSignal]),
+                    signal,
                 });
             } catch (error) {
                 if (aborted()) return abortResponse();
                 return c.json({ error: redactor.text(`${error}`) }, 502);
             }
+            if (aborted()) {
+                void upstream.body?.cancel().catch(() => {});
+                return abortResponse();
+            }
             if (upstream.status >= 300 && upstream.status < 400) {
-                await upstream.body?.cancel().catch(() => {});
+                void upstream.body?.cancel().catch(() => {});
                 return c.json({ error: `The ${name} endpoint answered a redirect, which is not followed` }, 502);
             }
             const headers = filterHeaders(upstream.headers, [...strippedProxyResponseHeaders, "risu-aux-refusal"]);
-            // No response header carries the credential back (an upstream may echo it in a debug header).
+            // Debug headers can echo the credential, so redact every stored credential form.
             for (const [name, value] of [...headers]) {
-                const redacted = redactor.text(value);
+                const redacted = echoes.has(value.trim()) ? REDACTED : redactor.text(value);
                 if (redacted !== value) {
                     headers.set(name, redacted);
                 }
@@ -305,68 +429,82 @@ export function registerProxyRoutes(
             if (nullBodyStatuses.has(upstream.status)) {
                 return new Response(null, { status: upstream.status, headers });
             }
-            // JSON escapes can hide a credential from a text match. Parse failures mean non-JSON;
-            // traversal failures mean the inspection could not establish safety, so refuse.
-            // carries ignores stored values shorter than six characters in both raw and decoded data.
-            const inspectText = (text: string) => {
-                let parsed: unknown;
-                let json = false;
-                try {
-                    parsed = JSON.parse(text);
-                    json = true;
-                } catch {
-                    // A non-JSON answer still needs the raw text check.
-                }
-                try {
-                    return { json, carries: redactor.carries(text) || (json && redactor.carries(parsed)) };
-                } catch {
-                    return { json, carries: true };
-                }
-            };
-            if (upstream.status >= 400) {
-                const text = await upstream.text().catch(() => "");
-                const inspected = inspectText(text);
-                if (inspected.json && inspected.carries) {
-                    return new Response(
-                        JSON.stringify({
-                            error: `The ${name} endpoint answered ${upstream.status} with the stored credential in it`,
-                        }),
-                        { status: upstream.status, headers: { "content-type": "application/json" } },
-                    );
-                }
-                return new Response(redactor.text(text), { status: upstream.status, headers });
-            }
-            const contentType = (upstream.headers.get("content-type") ?? "").toLowerCase();
+            const reader = upstream.body?.getReader() ?? null;
+            if (reader) unwatchResponse = cancelReaderOnAbort(reader, signal);
+            const contentType = (upstream.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
             const isJson = contentType.includes("json");
             const isTextual = isJson || contentType.startsWith("text/") || contentType.includes("xml");
-            if (plan.response !== "binary" || isTextual) {
-                let bytes: ArrayBuffer;
-                try {
-                    bytes = await upstream.arrayBuffer();
-                } catch {
-                    return aborted() ? abortResponse() : c.json({ error: `The ${name} answer could not be read` }, 502);
+            const isError = upstream.status >= 400;
+            let bytes: Uint8Array<ArrayBuffer>;
+            try {
+                let prefix: readonly Uint8Array[] = [];
+                if (!isError && plan.response === "binary" && !isTextual && reader) {
+                    const sniffed = /^(?:image|audio|video)\/[\w!#$&^.+-]+$/.test(contentType)
+                        ? { media: true, prefix: [] }
+                        : await sniffMedia(reader, signal);
+                    if (sniffed.media) {
+                        const body = ownBody(
+                            reader,
+                            { onFinish: finish, closeOnError: aborted, signal },
+                            sniffed.prefix,
+                        );
+                        const response = new Response(body, { status: upstream.status, headers });
+                        streaming = true;
+                        return response;
+                    }
+                    prefix = sniffed.prefix;
                 }
-                // Decode only for inspection; malformed UTF-8 must not rewrite the successful response.
-                const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-                const inspected = inspectText(text);
-                if (inspected.carries) {
-                    return c.json({ error: `The ${name} answer carried the stored credential; it is not sent` }, 502);
+                bytes = await collectBytes(reader, signal, AUX_INSPECTION_LIMIT_BYTES, prefix);
+            } catch (error) {
+                if (aborted()) return abortResponse();
+                if (error instanceof AuxResponseTooLargeError) {
+                    return c.json({ error: `The ${name} answer exceeds the 16 MiB inspection limit` }, 502);
                 }
-                if (plan.response === "json" && isJson && !inspected.json) {
-                    return c.json({ error: `The ${name} answer is not valid JSON` }, 502);
-                }
-                return new Response(bytes, { status: upstream.status, headers });
+                return c.json({ error: `The ${name} answer could not be read` }, 502);
             }
-            const body = ownBody(upstream.body, {
-                onFinish: timeout.cleanup,
-                closeOnError: aborted,
-            });
-            const response = new Response(body, { status: upstream.status, headers });
-            streaming = true;
-            return response;
+
+            // Decode only for inspection; malformed UTF-8 must not rewrite a successful response.
+            const text = new TextDecoder().decode(bytes);
+            // JSON escapes can hide a credential from a text match. Parse failures mean non-JSON;
+            // traversal failures mean inspection could not establish safety, so refuse.
+            let parsed: unknown;
+            try {
+                parsed = JSON.parse(text);
+            } catch {
+                // A non-JSON answer still needs the raw text check.
+            }
+            const exactEcho = echoes.has(text) || echoes.has(text.trim());
+            let carries = exactEcho || redactor.carries(text);
+            if (!carries && parsed !== undefined) {
+                try {
+                    carries = redactor.carries(parsed) || hasExactStringLeaf(parsed, echoes);
+                } catch {
+                    carries = true;
+                }
+            }
+            if (isError) {
+                if (parsed !== undefined && carries) {
+                    return Response.json(
+                        { error: `The ${name} endpoint answered ${upstream.status} with the stored credential in it` },
+                        { status: upstream.status },
+                    );
+                }
+                const redacted = redactor.text(text);
+                return new Response(exactEcho && redacted === text ? REDACTED : redacted, {
+                    status: upstream.status,
+                    headers,
+                });
+            }
+            if (carries) {
+                return c.json({ error: `The ${name} answer carried the stored credential; it is not sent` }, 502);
+            }
+            if (plan.response === "json" && isJson && parsed === undefined) {
+                return c.json({ error: `The ${name} answer is not valid JSON` }, 502);
+            }
+            return new Response(upstream.body ? bytes : null, { status: upstream.status, headers });
         } finally {
             // Stream ownership takes over cleanup only after a response has been constructed.
-            if (!streaming) timeout.cleanup();
+            if (!streaming) finish();
         }
     };
 
@@ -435,7 +573,7 @@ export function registerProxyRoutes(
         }
 
         // The timeout keeps covering the body until it finishes streaming.
-        const body = ownBody(nullBodyStatuses.has(upstream.status) ? null : upstream.body, {
+        const body = ownBody(nullBodyStatuses.has(upstream.status) ? null : (upstream.body?.getReader() ?? null), {
             onFinish: timeout.cleanup,
             closeOnError: aborted,
         });
@@ -492,7 +630,7 @@ export function registerProxyRoutes(
                 }
             }
 
-            const body = ownBody(nullBodyStatuses.has(response.status) ? null : response.body, {
+            const body = ownBody(nullBodyStatuses.has(response.status) ? null : (response.body?.getReader() ?? null), {
                 onFinish: () => {},
                 closeOnError: (error) => {
                     console.error("[Hub Proxy] Error:", error);

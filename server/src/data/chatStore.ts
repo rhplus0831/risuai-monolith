@@ -4419,6 +4419,7 @@ export function walkChatSnapshot(
     const chatKeys = new Set<string>();
     const chatIds = new Map<number, string>();
     const chatsByCharacter = new Map<string, Set<string>>();
+    let repairedGreetingFlags = 0;
     for (const [row, number] of snapshotRows(
         source,
         `SELECT seq, characterId, id, revision, schemaVersion, meta, ${chatColumns.includes("trashedAt") ? "trashedAt" : "NULL AS trashedAt"} FROM chats ORDER BY seq`,
@@ -4449,7 +4450,16 @@ export function walkChatSnapshot(
         }
         let meta: { text: string; stored: unknown };
         try {
-            meta = serialize(normalizeChatMeta(JSON.parse(String(row.meta)), row.id, { recoverMemos: true }));
+            const parsed: unknown = JSON.parse(String(row.meta));
+            if (
+                isPlainObject(parsed) &&
+                parsed.firstMessageDisabled !== undefined &&
+                typeof parsed.firstMessageDisabled !== "boolean"
+            ) {
+                delete parsed.firstMessageDisabled;
+                repairedGreetingFlags++;
+            }
+            meta = serialize(normalizeChatMeta(parsed, row.id, { recoverMemos: true }));
         } catch (error) {
             throw new ResourceValidationError(
                 `${where}: ${error instanceof ResourceValidationError ? error.message : "meta is not JSON"}`,
@@ -4594,6 +4604,9 @@ export function walkChatSnapshot(
         if (!ordered.has(characterId)) {
             throw new ResourceValidationError(`character ${characterId} has no chat order`);
         }
+    }
+    if (repairedGreetingFlags > 0) {
+        console.warn(`[snapshot] Removed invalid firstMessageDisabled values from ${repairedGreetingFlags} chat rows.`);
     }
     return chatIds;
 }

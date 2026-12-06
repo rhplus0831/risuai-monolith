@@ -488,6 +488,9 @@ function convertChat(
     if (typeof chat.fmIndex !== "number") {
         reset("fmIndex", -1);
     }
+    if (chat.firstMessageDisabled !== undefined && typeof chat.firstMessageDisabled !== "boolean") {
+        reset("firstMessageDisabled");
+    }
     if (chat.loreOverrides !== undefined) {
         try {
             assertLoreOverrides(chat.loreOverrides);

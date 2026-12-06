@@ -8,13 +8,13 @@ import { settings } from "../storage/settingsViews.svelte";
  * browser's localStorage, shared by the tabs of one origin and never synced, so one device can skip
  * a plugin that every other device still runs; the synced `enabled` flag keeps its meaning for
  * every device. A plugin that is off here can be loaded for now: the name joins the page's `asked`
- * set until the next page load, and joins `ready` once the plugin startup that followed its load
- * settled, whatever its outcome. Both page sets only hold names still in the list.
+ * set until the next page load. It stays withheld until that tab's guest startup settles. Removing
+ * a name from the device list also withholds it while its guest starts in this tab.
  *
- * A withheld plugin is an enabled API `3.0` entry that is off here and not (asked and ready): it
- * would run on another device but does not run in this tab yet, so a full-history rule must not
+ * A withheld plugin is an enabled API `3.0` entry that is off here without a load for now, or is
+ * starting after a device list action. It would run on another device, so a full-history rule must not
  * count it. The withheld state changes with the list (this tab's writes and other tabs' `storage`
- * events), with the page sets, and with the plugin record; record changes reach
+ * events), with startup, and with the plugin record; record changes reach
  * `checkWithheldChange` through the watch in `plugins.svelte.ts`, which the boot always loads.
  *
  * This module loads the plugin runtime only through dynamic imports, so send and event-feed code
@@ -36,26 +36,37 @@ function parseList(value: string): string[] {
 let offHere: string[] = [];
 /** Names asked to load for now on this page. */
 const asked = new Set<string>();
-/** Asked names whose startup settled after their load. */
-const ready = new Set<string>();
-/** Per-name counters: a pending load for now marks its name ready only while its counter is unchanged. */
-const generations = new Map<string, number>();
+/** One completion per name, invalidated by a newer device-list action. */
+const starting = new Map<string, { settle: () => void; fromOtherTab: boolean }>();
 /**
  * Each withheld listener with the withheld names it last heard about, first the state when it subscribed: a
  * listener that subscribes after a change no check has seen yet (the plugin record before its watch ran) is
  * not told about that change.
  */
 const withheldListeners = new Map<() => void, string>();
-const elsewhereListeners = new Set<() => void>();
+const elsewhereListeners = new Set<(reactivated: readonly string[]) => void>();
 let subscribed = false;
 let writingHere = false;
 
-function generationOf(name: string): number {
-    return generations.get(name) ?? 0;
+function beginDevicePluginStartup(name: string, fromOtherTab = false): () => void {
+    const settle = () => {
+        if (starting.get(name)?.settle !== settle) return;
+        starting.delete(name);
+        checkWithheldChange();
+    };
+    starting.set(name, { settle, fromOtherTab });
+    return settle;
 }
 
-function invalidate(name: string): void {
-    generations.set(name, generationOf(name) + 1);
+/** Records reactivation by another tab before its deferred reload can start. */
+export function reactivateDevicePlugin(name: string): void {
+    beginDevicePluginStartup(name, true);
+}
+
+/** Captures the completion that the deferred loader owns. Local actions await their own loads. */
+export function pendingDevicePluginStartup(name: string): (() => void) | undefined {
+    const startup = starting.get(name);
+    if (startup?.fromOtherTab) return startup.settle;
 }
 
 function call(listener: () => void): void {
@@ -66,20 +77,21 @@ function call(listener: () => void): void {
     }
 }
 
-function notify(listeners: Set<() => void>): void {
-    for (const listener of [...listeners]) call(listener);
-}
-
 stored.subscribe((value) => {
+    const previous = offHere;
     offHere = parseList(value);
-    for (const name of asked) {
-        if (offHere.includes(name)) continue;
-        invalidate(name);
-        asked.delete(name);
-        ready.delete(name);
-    }
     if (!subscribed) return;
-    if (!writingHere) notify(elsewhereListeners);
+    if (!writingHere) {
+        const reactivated = previous.filter((name) => !offHere.includes(name));
+        for (const name of reactivated) {
+            asked.delete(name);
+            starting.delete(name);
+        }
+        for (const name of offHere) {
+            if (!previous.includes(name)) starting.delete(name);
+        }
+        for (const listener of [...elsewhereListeners]) call(() => listener(reactivated));
+    }
     checkWithheldChange();
 });
 subscribed = true;
@@ -100,22 +112,27 @@ export function pluginOffHere(name: string): boolean {
 
 /**
  * Turns a plugin off or back on for this device and drops any load for now of it, then reloads
- * the tab's plugins. Resolves without loading when neither the list nor the page sets changed.
+ * the tab's plugins. When reactivating an enabled plugin, waits for its guest startup to settle.
  */
 export async function setPluginOffHere(name: string, off: boolean): Promise<void> {
     const listed = offHere.includes(name);
-    const inPage = asked.has(name) || ready.has(name);
-    invalidate(name);
+    if (listed === off && !asked.has(name)) return;
     asked.delete(name);
-    ready.delete(name);
+    starting.delete(name);
+    const settle =
+        !off && settings.plugins?.some((plugin) => plugin.name === name && plugin.enabled && plugin.version === "3.0")
+            ? beginDevicePluginStartup(name)
+            : undefined;
     if (listed !== off) {
         writeList(off ? [...offHere, name] : offHere.filter((listedName) => listedName !== name));
-    } else if (!inPage) {
-        return;
     }
     checkWithheldChange();
-    const { loadPlugins } = await import("./plugins.svelte");
+    const { loadPlugins, pluginsStarted } = await import("./plugins.svelte");
     await loadPlugins();
+    if (settle) {
+        await pluginsStarted(name);
+        settle();
+    }
 }
 
 /**
@@ -123,16 +140,14 @@ export async function setPluginOffHere(name: string, off: boolean): Promise<void
  * followed settled. A failed load rejects and leaves the plugin loading (still withheld).
  */
 export async function loadPluginForNow(name: string): Promise<void> {
-    if (!pluginOffHere(name) || ready.has(name)) return;
-    const generation = generationOf(name);
+    if (!pluginOffHere(name) || (asked.has(name) && !starting.has(name))) return;
+    const settle = beginDevicePluginStartup(name);
     asked.add(name);
     checkWithheldChange();
     const { loadPlugins, pluginsStarted } = await import("./plugins.svelte");
     await loadPlugins();
-    await pluginsStarted();
-    if (generationOf(name) !== generation || !asked.has(name)) return;
-    ready.add(name);
-    checkWithheldChange();
+    await pluginsStarted(name);
+    settle();
 }
 
 /** Whether the tab's plugin loader runs this entry: enabled, API `3.0`, and not off here unless loaded for now. */
@@ -140,13 +155,12 @@ export function pluginLoadsHere(plugin: RisuPlugin): boolean {
     return !!plugin.enabled && plugin.version === "3.0" && (!pluginOffHere(plugin.name) || asked.has(plugin.name));
 }
 
-/** Whether this enabled API `3.0` entry is off here and not yet started by a load for now. */
+/** Whether this enabled API `3.0` entry is off here or still starting after a device-list action. */
 export function pluginWithheld(plugin: RisuPlugin): boolean {
     return (
         !!plugin.enabled &&
         plugin.version === "3.0" &&
-        pluginOffHere(plugin.name) &&
-        !(asked.has(plugin.name) && ready.has(plugin.name))
+        (starting.has(plugin.name) || (pluginOffHere(plugin.name) && !asked.has(plugin.name)))
     );
 }
 
@@ -170,8 +184,8 @@ export function withheldPluginNames(): string[] {
  * "needed for auxiliary requests" switch on, a message that names them (in list order) and says how
  * to load them for now. Each entry point asks it before anything else: `requestChatData` (so the
  * chat is not pinned and no hook or replacer runs), the OOC question (before its exchange is
- * created, on both answer routes) and Iris's question (before it leaves the input). A plugin's own
- * model request (`requestChatDataMain`) runs no replacer and does not ask it.
+ * created, on both answer routes), stored-message translation, and Iris's question (before it leaves
+ * the input). A plugin's own model request (`requestChatDataMain`) runs no replacer and does not ask it.
  */
 export function auxRequestRefusal(): string | null {
     const names = withheldPlugins()
@@ -256,8 +270,8 @@ export function checkWithheldChange(): void {
     }
 }
 
-/** Calls `listener` after another tab changed this device's list; returns the unsubscribe function. */
-export function onDeviceListChangedElsewhere(listener: () => void): () => void {
+/** Calls `listener` with the names another tab removed from this device's list on each change. */
+export function onDeviceListChangedElsewhere(listener: (reactivated: readonly string[]) => void): () => void {
     elsewhereListeners.add(listener);
     return () => {
         elsewhereListeners.delete(listener);

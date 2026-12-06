@@ -390,12 +390,19 @@ interface PluginWriteOptions { readToken?: string }
 /** Optional structured write outcome; legacy setters may still return undefined on refusal. */
 interface PluginWriteResult { applied: boolean; conflicts: string[] }
 
+/** Held metadata for an active chat, listed in chat order. */
+interface PluginChatSummary {
+    id: string;
+    name: string;
+    lastMessageAt?: number;
+    /** Whitespace-collapsed preview of the last message. */
+    lastMessagePreview?: string;
+}
+
 interface DatabaseSubset {
     /**
      * Characters in storage order. Archived group chats stay stored and are hidden from plugins.
-     * A group chaId is treated as missing. With getDatabase's chats: "summaries" option,
-     * each has chatSummaries: { id: string; name: string; lastMessageAt?: number }[] in chat
-     * order instead of chats and chatPage. Unknown times are omitted; there are no message counts.
+     * A group chaId is treated as missing.
      */
     characters?: PluginRead<any>[];
     /** Risuai modules */
@@ -462,6 +469,11 @@ interface DatabaseSubset {
     selectedPersona?: number;
     /** The character list's order: character ids and folders of character ids, excluding archived groups */
     characterOrder?: (string | CharacterFolder)[];
+}
+
+/** The database subset with chat summaries in place of each character's chats and chatPage. */
+interface DatabaseSubsetWithChatSummaries extends DatabaseSubset {
+    characters?: PluginRead<{ chatSummaries: PluginChatSummary[]; [key: string]: any }>[];
 }
 
 /** A folder in the character list's order. */
@@ -1594,6 +1606,9 @@ interface RisuaiPluginAPI {
     setArg(arg: string, value: string | number): Promise<void>;
 
     // ========== Database APIs ==========
+
+    /** Gets held chat summaries, including a last message preview when available. */
+    getDatabase(includeOnly: string[] | 'all' | undefined, options: { chats: "summaries" }): Promise<DatabaseSubsetWithChatSummaries | null>;
 
     /**
      * Gets the database with limited access

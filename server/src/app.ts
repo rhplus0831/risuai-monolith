@@ -119,7 +119,7 @@ import { createTransformService } from "./prompt/transform.ts";
 import { registerLlmRoutes } from "./routes/llm.ts";
 import { OOC_ANSWER_PATH, registerOocRoutes } from "./routes/ooc.ts";
 import { registerTokenRoutes, TOKEN_COUNT_PATH, TOKEN_ENCODE_PATH } from "./routes/tokens.ts";
-import { registerLlmSecretRoutes } from "./routes/llmSecrets.ts";
+import { isCredentialRoute, registerLlmSecretRoutes } from "./routes/llmSecrets.ts";
 import { limitedBody } from "./routes/limitedBody.ts";
 import { registerProxyRoutes } from "./routes/proxy.ts";
 import {
@@ -165,11 +165,11 @@ import type { AppEnv } from "./types.ts";
  * admission/tracking, then body limits. Resource, checkpoint, chat-trash, character-trash, OOC answer,
  * memory-task, structured-memory, auth state-write, push state-write, remote-command, and lifecycle handlers
  * are tracked through their responses before the store closes. Backups/imports manage their own operation
- * admission. Shutdown refuses those families plus request-history, chat-history, diagnostics, and token routes
- * with 503, Retry-After: 5, and no-store. All responses then close their connections. Request-history, chat-history,
+ * admission. Shutdown also refuses history, diagnostics, token, transform, single-file write, and credentialed proxy
+ * routes with 503, Retry-After: 5, and no-store. All responses then close their connections. Request-history, chat-history,
  * diagnostics, push, memory-task, structured-memory, checkpoint, chat-trash, character-trash, OOC answer,
  * remote-command, token, and lifecycle responses are no-store even on limiter/body-limit failures, as are
- * legacy storage, batch asset, proxy, auth, and backup responses. Chat-history routes have independent
+ * legacy storage, batch asset, proxy, credential, auth, and backup responses. Chat-history routes have independent
  * admission because history lives outside the store's epoch. Its file export and import admit
  * their own operation (`snapshots.track`), check the shutdown again after the auth, and stop at its abort.
  * `/health` reports readiness and shutdown with no-store and runs without tracking, auth, or a limiter.
@@ -819,6 +819,10 @@ export function createServerContext(options: {
     let shuttingDown = false;
     let disposing: Promise<void> | undefined;
 
+    function assertRunning() {
+        if (shuttingDown) throw new MaintenanceError("The server is shutting down");
+    }
+
     function beginShutdown() {
         if (shuttingDown) {
             return;
@@ -931,11 +935,13 @@ export function createServerContext(options: {
         const oocAnswer = c.req.path.replace(/\/+$/, "") === OOC_ANSWER_PATH;
         const pluginUninstall = c.req.path.replace(/\/+$/, "") === PLUGIN_UNINSTALL_PATH;
         const dataHealth = [DATA_HEALTH_SCAN_PATH, DATA_HEALTH_REPAIR_PATH].includes(c.req.path.replace(/\/+$/, ""));
+        const credential = isCredentialRoute(c.req.path);
         const resource =
             pluginUninstall ||
             dataHealth ||
             oocAnswer ||
-            /^\/api\/(?:resources|llm-secrets|secrets)(?:\/|$)/.test(c.req.path) ||
+            credential ||
+            /^\/api\/resources(?:\/|$)/.test(c.req.path) ||
             c.req.path.replace(/\/+$/, "") === MESSAGE_SEARCH_PATH ||
             memoryTask ||
             structuredMemory ||
@@ -974,19 +980,21 @@ export function createServerContext(options: {
         const stateWrite =
             (c.req.method === "POST" && (fileImportRoute === LOGIN_PATH || fileImportRoute === SET_PASSWORD_PATH)) ||
             ((c.req.method === "PUT" || c.req.method === "DELETE") && fileImportRoute === PUSH_SUBSCRIPTION_PATH);
-        // Cache policy alone: these routes keep their existing shutdown and maintenance admission.
-        // Both proxy routes are exact paths; asset URLs, previews, and static files are not added here.
+        const singleFileWrite = fileImportRoute === "/api/write";
+        const proxy = fileImportRoute === "/proxy" || fileImportRoute === "/proxy2";
+        const credentialedProxy = proxy && c.req.header("risu-aux-op") !== undefined;
+        const transform = TRANSFORM_PATHS.includes(fileImportRoute);
         const privateNoStore =
             backup ||
+            credential ||
             fileImportRoute === "/api/read" ||
             fileImportRoute === "/api/list" ||
             fileImportRoute === "/api/remove" ||
-            fileImportRoute === "/api/write" ||
+            singleFileWrite ||
             fileImportRoute === ASSET_MISSING_PATH ||
             fileImportRoute === ASSET_BATCH_READ_PATH ||
             fileImportRoute === ASSET_BATCH_WRITE_PATH ||
-            fileImportRoute === "/proxy" ||
-            fileImportRoute === "/proxy2" ||
+            proxy ||
             fileImportRoute === "/api/test_auth" ||
             fileImportRoute === LOGIN_PATH ||
             fileImportRoute === CRYPTO_PATH ||
@@ -995,14 +1003,23 @@ export function createServerContext(options: {
         // families above is refused with 503 `Retry-After: 5`, `no-store`. This middleware also marks every
         // answer from request history, chat history, diagnostics, memory tasks, structured memory, tokens,
         // checkpoints, chat and character trash, OOC answers, remote commands, asset lifecycle, legacy storage,
-        // batch assets, proxies, auth, and backups as `no-store`, including 429 and 413.
+        // batch assets, proxies, credentials, auth, and backups as `no-store`, including 429 and 413.
         if (shuttingDown) {
             c.header("Connection", "close");
         }
         try {
             if (
                 shuttingDown &&
-                (resource || backup || fileImport || history || tokenRoute || stateWrite || assetLifecycleRoute)
+                (resource ||
+                    backup ||
+                    fileImport ||
+                    history ||
+                    tokenRoute ||
+                    stateWrite ||
+                    assetLifecycleRoute ||
+                    transform ||
+                    singleFileWrite ||
+                    credentialedProxy)
             ) {
                 c.header("Retry-After", "5");
                 c.header("Cache-Control", "no-store");
@@ -1098,6 +1115,7 @@ export function createServerContext(options: {
                     TRANSFORM_PATHS.includes(route))) ||
             (c.req.method === "POST" && c.req.path === RESOURCE_BOOT_PATH) ||
             ((c.req.method === "PUT" || c.req.method === "DELETE") && route === PUSH_SUBSCRIPTION_PATH) ||
+            (c.req.method === "PUT" && isCredentialRoute(route)) ||
             (c.req.method === "PUT" && route === `${CHAT_CHECKPOINTS_PATH}/policy`) ||
             (c.req.method === "PUT" && route === REQUEST_HISTORY_SHARE_PATH);
         return ownLimit ? next() : limitBody(c, next);
@@ -1127,6 +1145,7 @@ export function createServerContext(options: {
     registerProxyRoutes(app, {
         auth,
         auxAdmission: (c) => {
+            assertRunning();
             snapshots.gate.assertOpen();
             if (c.req.header(RESOURCE_EPOCH_HEADER) !== resources.epoch()) {
                 return c.json({ error: "EpochMismatch", epoch: resources.epoch() }, 412, {
@@ -1209,6 +1228,7 @@ export function createServerContext(options: {
         store: resources,
         auth,
         limiter: authenticatedRouteLimiter.middleware,
+        assertRunning,
     });
     registerTranslateRoutes(app, {
         runner: translationRunner,
@@ -1337,6 +1357,7 @@ export function createServerContext(options: {
         auth,
         limiter: storageRouteLimiter.middleware,
         maintenance: snapshots.gate,
+        assertRunning,
         maxBatchRecords: options.routeLimits?.assetBatchRecords,
         maxWriteBytes: maxBodyBytes,
     });

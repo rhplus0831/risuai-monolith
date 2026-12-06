@@ -56,14 +56,16 @@
      *
      * Archiving only changes list metadata, leaving selection and bindings intact; archived presets
      * remain selectable. Numbers count active rows; the archived view hides numbers, add, and import.
-     * Drag/drop and diff picks carry ids and resolve current positions on action. Drops use shown rows.
+     * Drag/drop and diff picks carry ids and resolve current positions on action. Drops between rows
+     * reorder the list, while drops on a folder or the root section change membership.
      */
 
     let editMode = $state(false);
     let isDragging = $state(false);
     /** The slot before a shown row or after the final row in a section. */
     type DropSlot = { index: number; after: boolean };
-    let dragOverSlot = $state<DropSlot | null>(null);
+    type DropTarget = DropSlot | { folderId: string | null };
+    let dragOverTarget = $state<DropTarget | null>(null);
     /** The prompt list's archived view: only archived presets (the default view hides them). */
     let showArchived = $state(false);
     let viewToggle = $state<HTMLButtonElement>();
@@ -146,7 +148,7 @@
 
     function toggleArchiveView() {
         isDragging = false;
-        dragOverSlot = null;
+        dragOverTarget = null;
         showArchived = !showArchived;
     }
 
@@ -284,34 +286,46 @@
         return last ? { index, after: true } : { index: index + 1, after: false };
     }
 
-    function markDropSlot(e: DragEvent, slot: DropSlot) {
+    function markDropTarget(e: DragEvent, target: DropTarget) {
         if (!isPresetDrag(e)) return;
         e.preventDefault();
         e.stopPropagation();
         e.dataTransfer.dropEffect = "move";
-        dragOverSlot = slot;
+        dragOverTarget = target;
     }
 
-    function handlePresetDrop(slot: DropSlot, e: DragEvent) {
+    function folderDropHighlighted(folderId: string | null) {
+        return isDragging && dragOverTarget && "folderId" in dragOverTarget && dragOverTarget.folderId === folderId;
+    }
+
+    function handlePresetDrop(drop: DropTarget, e: DragEvent) {
         if (!isPresetDrag(e)) {
             return;
         }
         e.preventDefault();
         e.stopPropagation();
-        dragOverSlot = null;
+        isDragging = false;
+        dragOverTarget = null;
         const sourceId = e.dataTransfer?.getData(RISU_PRESET_DRAG_TYPE) ?? "";
         const sourceSlot = visibleEntries.findIndex((entry) => entry.id === sourceId);
         const source = visibleEntries[sourceSlot];
-        const target = visibleEntries[slot.index];
-        if (!source || !target || sourceSlot === slot.index) return;
+        if (!source) return;
+        if ("folderId" in drop) {
+            if (!showArchived && source.folderId !== drop.folderId) {
+                moveItemToFolder(folderKind, source.id, drop.folderId);
+            }
+            return;
+        }
+        const target = visibleEntries[drop.index];
+        if (!target || sourceSlot === drop.index) return;
         // An unchanged position within a section must not move hidden rows or queue a write.
-        if (source.folderId === target.folderId && sourceSlot === slot.index + (slot.after ? 1 : -1)) {
+        if (source.folderId === target.folderId && sourceSlot === drop.index + (drop.after ? 1 : -1)) {
             return;
         }
         if (!showArchived && source.folderId !== target.folderId) {
             moveItemToFolder(folderKind, source.id, target.folderId);
         }
-        movePreset(source.index, target.index + (slot.after ? 1 : 0));
+        movePreset(source.index, target.index + (drop.after ? 1 : 0));
     }
 
     function handleDiffMode(id: string) {
@@ -389,7 +403,12 @@
             </span>
         {/if}
         {#snippet dropSlot(index: number, after: boolean)}
-            {@const highlighted = isDragging && dragOverSlot?.index === index && dragOverSlot.after === after}
+            {@const highlighted =
+                isDragging &&
+                dragOverTarget &&
+                "index" in dragOverTarget &&
+                dragOverTarget.index === index &&
+                dragOverTarget.after === after}
             <div
                 class="w-full transition-all duration-200"
                 class:h-0.5={!highlighted}
@@ -398,8 +417,8 @@
                 class:shadow-lg={highlighted}
                 class:hover:bg-gray-600={!isDragging}
                 role="listitem"
-                ondragover={(e) => markDropSlot(e, { index, after })}
-                ondragleave={() => (dragOverSlot = null)}
+                ondragover={(e) => markDropTarget(e, { index, after })}
+                ondragleave={() => (dragOverTarget = null)}
                 ondrop={(e) => handlePresetDrop({ index, after }, e)}
             ></div>
         {/snippet}
@@ -441,12 +460,12 @@
                             dragElement.remove();
                         }, 0);
                     }}
-                    ondragend={(e) => {
+                    ondragend={() => {
                         isDragging = false;
-                        dragOverSlot = null;
+                        dragOverTarget = null;
                     }}
                     ondragover={(e) => {
-                        if (isPresetDrag(e)) markDropSlot(e, rowDropSlot(e, slot, lastInSection));
+                        if (isPresetDrag(e)) markDropTarget(e, rowDropSlot(e, slot, lastInSection));
                     }}
                     ondrop={(e) => handlePresetDrop(rowDropSlot(e, slot, lastInSection), e)}
                 >
@@ -599,41 +618,71 @@
                     </div>
                 </button>
             {/each}
-            {#if items.length > 0 || layout.sections.length === 0}
+            {#if items.length > 0}
                 {@render dropSlot(start + items.length - 1, true)}
             {/if}
         {/snippet}
 
         {#each layout.sections as { folder, items, name, open, start } (folder.id)}
-            <ModuleFolderRow name={folder.name} count={items.length} {open} ontoggle={() => toggleFolder(folder.id)}>
-                {#snippet buttons()}
-                    <button
-                        type="button"
-                        class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer"
-                        aria-label={`${language.itemFolders.rename}: ${name}`}
-                        title={language.itemFolders.rename}
-                        onclick={() => renameFolder(folder.id, folder.name)}
-                    >
-                        <PencilIcon size={18} />
-                    </button>
-                    <button
-                        type="button"
-                        class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer"
-                        aria-label={`${language.itemFolders.remove}: ${name}`}
-                        title={language.itemFolders.remove}
-                        onclick={() => deleteFolder(folder.id)}
-                    >
-                        <TrashIcon size={18} />
-                    </button>
-                {/snippet}
-            </ModuleFolderRow>
-            {#if open && items.length > 0}
-                <div class="ml-6 flex flex-col">
-                    {@render presetSection(items, start)}
-                </div>
-            {/if}
+            <div
+                role="group"
+                aria-label={name}
+                class="rounded-sm"
+                class:bg-selected={folderDropHighlighted(folder.id)}
+                ondragover={(e) => markDropTarget(e, { folderId: folder.id })}
+                ondragleave={() => (dragOverTarget = null)}
+                ondrop={(e) => handlePresetDrop({ folderId: folder.id }, e)}
+            >
+                <ModuleFolderRow
+                    name={folder.name}
+                    count={items.length}
+                    {open}
+                    ontoggle={() => toggleFolder(folder.id)}
+                >
+                    {#snippet buttons()}
+                        <button
+                            type="button"
+                            class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer"
+                            aria-label={`${language.itemFolders.rename}: ${name}`}
+                            title={language.itemFolders.rename}
+                            onclick={() => renameFolder(folder.id, folder.name)}
+                        >
+                            <PencilIcon size={18} />
+                        </button>
+                        <button
+                            type="button"
+                            class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer"
+                            aria-label={`${language.itemFolders.remove}: ${name}`}
+                            title={language.itemFolders.remove}
+                            onclick={() => deleteFolder(folder.id)}
+                        >
+                            <TrashIcon size={18} />
+                        </button>
+                    {/snippet}
+                </ModuleFolderRow>
+                {#if open}
+                    <div class="ml-6 flex flex-col" class:min-h-6={isDragging && items.length === 0}>
+                        {@render presetSection(items, start)}
+                    </div>
+                {/if}
+            </div>
         {/each}
-        {@render presetSection(catalog.root, layout.rootStart)}
+        <div
+            role="group"
+            aria-label={language.itemFolders.noFolder}
+            class="flex flex-col rounded-sm"
+            class:bg-selected={folderDropHighlighted(null)}
+            ondragover={(e) => {
+                if (!showArchived) markDropTarget(e, { folderId: null });
+            }}
+            ondragleave={() => (dragOverTarget = null)}
+            ondrop={(e) => handlePresetDrop({ folderId: null }, e)}
+        >
+            {#if layout.sections.length > 0 && (isDragging || catalog.root.length === 0)}
+                <span class="px-3 py-2 text-sm text-textcolor2">{language.itemFolders.noFolder}</span>
+            {/if}
+            {@render presetSection(catalog.root, layout.rootStart)}
+        </div>
 
         <div class="flex mt-2 items-center">
             <!-- The archived view only lists: a new or imported preset starts active. -->

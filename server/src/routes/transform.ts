@@ -268,7 +268,13 @@ export function parseTransformContinue(body: Record<string, unknown>): Transform
  */
 export function registerTransformRoutes(
     app: Hono<AppEnv>,
-    arg: { transforms: TransformService; store: ResourceStore; auth: AuthStore; limiter: MiddlewareHandler<AppEnv> },
+    arg: {
+        transforms: TransformService;
+        store: ResourceStore;
+        auth: AuthStore;
+        limiter: MiddlewareHandler<AppEnv>;
+        assertRunning: () => void;
+    },
 ) {
     const { transforms, store, auth, limiter } = arg;
     const limitBody = limitedBody(MAX_TRANSFORM_BODY_BYTES);
@@ -296,6 +302,7 @@ export function registerTransformRoutes(
         if (!read.ok) {
             return read.response;
         }
+        arg.assertRunning();
         if (!isPlainObject(read.body)) {
             return c.json({ error: "The body must be an object" }, 400);
         }

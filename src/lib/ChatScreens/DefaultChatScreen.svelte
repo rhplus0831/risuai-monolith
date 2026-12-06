@@ -378,6 +378,7 @@
     });
     let windowEnd = $state<number | null>(null);
     let paging = false;
+    let navigationGeneration = 0;
     $effect(() => {
         chatKey;
         windowEnd = null;
@@ -386,6 +387,7 @@
         chatKey;
         chatShown;
         displayGeneration++;
+        navigationGeneration++;
     });
     $effect(() => {
         chatKey;
@@ -531,7 +533,8 @@
                 // historical end by id before Chats diffs its rows: Remove subsequent is still
                 // awaiting this load and must not lose its mounted row (and pending action).
                 const end = previous.endId ? messages.findIndex((message) => message.chatId === previous.endId) : -1;
-                if (end >= 0) windowEnd = end;
+                windowEnd = end >= 0 ? end : null;
+                if (end < 0) navAnchor = null;
             } else if (!state?.hasNewer && previous.tail && tail !== previous.tail) {
                 windowEnd = null;
             }
@@ -543,6 +546,15 @@
         const ref = currentChatRef();
         if (!ref || paging || takingScreenshot) return;
         const owner = chatKey;
+        const chatOwner = chatOwnerToken(ref.chaId);
+        const generation = ++navigationGeneration;
+        stopOwnedJump();
+        const isCurrent = () =>
+            !destroyed &&
+            generation === navigationGeneration &&
+            owner === chatKey &&
+            chatOwnerToken(ref.chaId) === chatOwner &&
+            chatShown;
         const count = getAdditionalChatLoadPages(settings.ui);
         const state = chatWindow(ref);
         const end = windowEnd ?? messages.length - 1;
@@ -565,8 +577,9 @@
                 ref,
                 { ...(direction === "older" ? { beforeIndex: state.startIndex } : { startIndex }), limit: count },
                 true,
+                isCurrent,
             );
-            if (!loaded || owner !== chatKey) return;
+            if (!loaded || !isCurrent()) return;
             if (direction === "older") {
                 if (windowEnd !== null) windowEnd += messages.length - before;
                 loadPages += count;
@@ -575,7 +588,7 @@
                 if (!chatWindow(ref)?.hasNewer && windowEnd === messages.length - 1) windowEnd = null;
             }
         } catch (error) {
-            alertError(error);
+            if (isCurrent()) alertError(error);
         } finally {
             paging = false;
         }
@@ -632,6 +645,7 @@
         token?: number,
     ) {
         stopOwnedJump();
+        const generation = ++navigationGeneration;
         const chats = chatsInstance;
         const scroller = chatScroller;
         if (!chats || !scroller) {
@@ -653,6 +667,7 @@
                 const now = untrack(() => currentChatRef());
                 return (
                     !destroyed &&
+                    generation === navigationGeneration &&
                     ownedJump === owner &&
                     (token === undefined || isMessageJumpCurrent(token)) &&
                     chatOwnerToken(ref.chaId) === chatOwner &&
@@ -741,6 +756,7 @@
                     }
                 },
                 setWindowEnd: (value) => {
+                    if (!isCurrent()) return;
                     const length = untrack(() => selectedChat()?.message.length ?? 0);
                     windowEnd =
                         value === null ||
@@ -879,7 +895,11 @@
         );
     }
 
-    async function runDraftHook(ref: ChatRef, hook: InputHook) {
+    async function runDraftHook(
+        ref: ChatRef,
+        hook: InputHook,
+        submitted?: { input: string; draft: string; revision: number },
+    ) {
         if (isChatBusy(ref)) {
             alertError(language.chatGenerating);
             return;
@@ -891,7 +911,7 @@
         }
         const { signal, release } = sendAborts.begin(ref);
         const key = chatKeyOf(ref);
-        const revision = composer.textRevision(key);
+        const revision = submitted?.revision ?? composer.textRevision(key);
         const display = displayGeneration;
         const eligible = () =>
             !signal.aborted &&
@@ -903,7 +923,12 @@
             composer.textRevision(key) === revision;
         try {
             const draft = composer.at(key);
-            const result = await runInputHook(hook, { ref, content: draft.input, draft: draft.draft, signal });
+            const result = await runInputHook(hook, {
+                ref,
+                content: submitted?.input ?? draft.input,
+                draft: submitted?.draft ?? draft.draft,
+                signal,
+            });
             if (!eligible()) return;
             if (!result.trim()) {
                 alertError(language.errors.emptyText);
@@ -1061,6 +1086,13 @@
                 return;
             }
         }
+        const snapshot = {
+            input: draft.input,
+            draft: draft.draft,
+            translate: draft.translate,
+            files: [...draft.files],
+        };
+        const composerRevision = composer.textRevision(key);
         if (chatWindow(ref)?.hasNewer) {
             const release = pinChat(ref);
             try {
@@ -1094,17 +1126,11 @@
         }
 
         const hook = draftHookOf(settings.inputHooks ?? [], findChat(ref)?.draftHookId);
-        if (!continueResponse && ref.chaId !== "§playground" && draft.input.trim() && hook) {
-            await runDraftHook(ref, hook);
+        if (!continueResponse && ref.chaId !== "§playground" && snapshot.input.trim() && hook) {
+            await runDraftHook(ref, hook, { ...snapshot, revision: composerRevision });
             return;
         }
 
-        const snapshot = {
-            input: draft.input,
-            draft: draft.draft,
-            translate: draft.translate,
-            files: [...draft.files],
-        };
         const input = composerSendText(snapshot);
         const saysNothing = input === "" && settings.ui.useSayNothing && cha.at(-1)?.role !== "user";
         // While a plugin is withheld here only a send a host can take goes, decided before anything is
@@ -1136,10 +1162,15 @@
                 requestId: continueResponse ? undefined : serverInput.requestId,
             });
         }
-        draft.files = [];
-        draft.input = "";
-        draft.translate = "";
-        inputTranslation.invalidate();
+        // Hydration may have left newer edits in any field. Consume only the captured values;
+        // a changed attachment list stays intact with the newer composer.
+        if (draft.files.length === snapshot.files.length && draft.files.every((id, i) => id === snapshot.files[i]))
+            draft.files = [];
+        if (draft.input === snapshot.input) draft.input = "";
+        if (draft.translate === snapshot.translate) {
+            draft.translate = "";
+            inputTranslation.invalidate();
+        }
         rerollHistory.clear(ref);
         // The send is admitted without another await after the input is consumed.
         void sleep(10).then(updateInputSizeAll);

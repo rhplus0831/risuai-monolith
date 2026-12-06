@@ -200,8 +200,6 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "previouscharchat",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
             const chat = contextChat(matcherArg);
             let pointer = matcherArg.chatID !== -1 ? matcherArg.chatID - 1 : chat.message.length - 1;
             while (pointer >= 0) {
@@ -210,11 +208,11 @@ export function registerCBS(arg: CBSRegisterArg) {
                 }
                 pointer--;
             }
-            return greetingText(selchar, chat.fmIndex);
+            return chat.firstMessageDisabled ? "" : greetingText(contextChar(matcherArg), chat.fmIndex);
         },
         alias: ["previouscharchat", "lastcharmessage"],
         description:
-            "Returns the last message sent by the character in the current chat. Searches backwards from the current message position to find the most recent character message. If no character messages exist, returns the first message or selected alternate greeting.\n\nUsage:: {{previouscharchat}}",
+            "Returns the last message sent by the character in the current chat. Searches backwards from the current message position to find the most recent character message. If none is found, returns the selected greeting when enabled, or an empty string.\n\nUsage:: {{previouscharchat}}",
     });
 
     registerFunction({
@@ -222,8 +220,6 @@ export function registerCBS(arg: CBSRegisterArg) {
         callback: (str, matcherArg, args, vars) => {
             const chatID = matcherArg.chatID;
             if (chatID !== -1) {
-                const db = getDatabase();
-                const selchar = contextChar(matcherArg);
                 const chat = contextChat(matcherArg);
                 let pointer = chatID - 1;
                 while (pointer >= 0) {
@@ -232,13 +228,13 @@ export function registerCBS(arg: CBSRegisterArg) {
                     }
                     pointer--;
                 }
-                return greetingText(selchar, chat.fmIndex);
+                return chat.firstMessageDisabled ? "" : greetingText(contextChar(matcherArg), chat.fmIndex);
             }
             return "";
         },
         alias: ["previoususerchat", "lastusermessage"],
         description:
-            "Returns the last message sent by the user in the current chat. Searches backwards from the current message position to find the most recent user message. Only works when chatID is available (not -1). Returns empty string if no user messages found.\n\nUsage:: {{previoususerchat}}",
+            "Returns the last user message before the current message position. If none is found, returns the selected greeting when enabled, or an empty string. Without a current message position, returns an empty string.\n\nUsage:: {{previoususerchat}}",
     });
 
     // Character data functions
@@ -1653,28 +1649,19 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "history",
         callback: (str, matcherArg, args, vars) => {
+            const chat = contextChat(matcherArg);
             if (args.length === 0) {
-                const db = getDatabase();
-                const selchar = contextChar(matcherArg);
-                const chat = contextChat(matcherArg);
+                const messages = chat.firstMessageDisabled
+                    ? chat.message
+                    : [{ role: "char", data: greetingText(contextChar(matcherArg), chat.fmIndex) }, ...chat.message];
                 return makeArray(
-                    [
-                        {
-                            role: "char",
-                            data: greetingText(selchar, chat.fmIndex),
-                        },
-                    ]
-                        .concat(chat.message)
-                        .map((v) => {
-                            v = safeStructuredClone(v);
-                            v.data = risuChatParser(v.data, matcherArg);
-                            return JSON.stringify(v);
-                        }),
+                    messages.map((message) => {
+                        const copy = safeStructuredClone(message);
+                        copy.data = risuChatParser(copy.data, matcherArg);
+                        return JSON.stringify(copy);
+                    }),
                 );
             }
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
-            const chat = contextChat(matcherArg);
             return makeArray(
                 chat.message.map((f) => {
                     let data = "";
@@ -1688,7 +1675,7 @@ export function registerCBS(arg: CBSRegisterArg) {
         },
         alias: ["messages"],
         description:
-            'Returns chat history as a JSON array. With no arguments, returns full message objects. With "role" argument, prefixes each message with "role: ". Includes first message/greeting.\n\nUsage:: {{history}} or {{history::role}}',
+            'Returns chat history as a JSON array. With no arguments, returns full message objects and includes the greeting when enabled. With the "role" argument, prefixes each message with its role.\n\nUsage:: {{history}} or {{history::role}}',
     });
 
     registerFunction({

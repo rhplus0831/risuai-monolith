@@ -109,6 +109,12 @@ function withoutMemoryReceipt<T extends { generationInfo?: DeepReadonly<MessageG
     return { ...entry, generationInfo };
 }
 
+/** Removes the source chat's memory receipts from a copied message and its rerolls. */
+export function withoutMessageMemoryReceipts<T extends DeepReadonly<Chat["message"][number]>>(message: T): T {
+    const copy = withoutMemoryReceipt(message);
+    return message.candidates ? { ...copy, candidates: message.candidates.map(withoutMemoryReceipt) } : copy;
+}
+
 /**
  * `createChat` for a copy or a branch of the chat `source`, which answers as `createChat` does, with the
  * inherit under way behind it. The id comes from `createChat`'s answer, because it may replace the one in
@@ -126,10 +132,7 @@ export function createInheritingChat(
         source.chaId,
         {
             ...input,
-            message: input.message.map((message) => ({
-                ...withoutMemoryReceipt(message),
-                ...(message.candidates ? { candidates: message.candidates.map(withoutMemoryReceipt) } : {}),
-            })),
+            message: input.message.map(withoutMessageMemoryReceipts),
         },
         options,
     );

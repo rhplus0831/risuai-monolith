@@ -1,4 +1,4 @@
-import { selectCharacter } from "./storage/selection.svelte";
+import { selectCharacter, selection } from "./storage/selection.svelte";
 import { isArchivedGroup } from "./storage/archivedGroup";
 import { settings } from "./storage/settingsViews.svelte";
 import { writable } from "svelte/store";
@@ -61,6 +61,7 @@ import {
     type ChatMemoryRestore,
     restoreChatMemory,
     waitForChatMemoryTransfer,
+    withoutMessageMemoryReceipts,
 } from "./process/chatMemoryInherit.svelte";
 import { chatFileMemory, exportChatMemory, readStructuredMemoryFile } from "./process/structuredMemory.svelte";
 import { importCharacter } from "./characterCards";
@@ -894,6 +895,8 @@ export async function duplicateCharacter(chaId: string): Promise<string | null> 
             alertError(language.characterCatalog.duplicateFailed);
             return null;
         }
+        const cloned = plainClone(source);
+        cloned.chaId = uuidv4();
         const copiedChats = snapshots.map((chat) => {
             const copyChat = chat!;
             copyChat.id = uuidv4();
@@ -903,10 +906,10 @@ export async function duplicateCharacter(chaId: string): Promise<string | null> 
             delete copyChat.activeStreamingDisplayOptimizationMode;
             const messageIdMap = new Map<string, string>();
             copyChat.message = copyChat.message.map((message) => {
-                // Checkpoints and revision counters belong to the old server rows. Generation
-                // information, candidates, translations and ordinary message content remain data.
-                const copy = withoutCandidateCheckpoints(message);
+                // Checkpoints, revision counters and memory receipts belong to the source chat.
+                const copy = withoutMessageMemoryReceipts(withoutCandidateCheckpoints(message));
                 delete copy.candidatesRevision;
+                if (copy.saying === chaId) copy.saying = cloned.chaId;
                 const oldId = copy.chatId;
                 const nextId = uuidv4();
                 copy.chatId = nextId;
@@ -991,8 +994,6 @@ export async function duplicateCharacter(chaId: string): Promise<string | null> 
             }
             return copyChat;
         });
-        const cloned = plainClone(source);
-        cloned.chaId = uuidv4();
         cloned.name = `${source.name || "Unnamed"} Copy`;
         delete cloned.trashTime;
         delete cloned.lastInteraction;
@@ -1040,7 +1041,7 @@ export async function removeChar(
                 (id) => id !== chaId,
             );
         }
-        selectCharacter(null);
+        if (selection.characterId === chaId) selectCharacter(null);
     }
 }
 

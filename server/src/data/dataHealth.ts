@@ -22,7 +22,7 @@ type ChatRow = { seq: number; characterId: string; id: string; trashedAt: number
 type OrderRow = { seq: number; characterId: string; revision: number; ids: string };
 type Repaired = DataHealthRepairResult["repaired"];
 
-export class DataHealthGenerationConflictError extends Error {
+export class DataHealthConflictError extends Error {
     constructor(message = "Data health repair is unavailable while generation jobs are running") {
         super(message);
         this.name = "DataHealthConflictError";
@@ -368,31 +368,44 @@ export function createDataHealth(options: {
     savePath?: string;
 }) {
     const { store, snapshots, maintenance, hasActiveGenerations, shuttingDown, savePath } = options;
+    let repairing = false;
     function admit(expectedEpoch: string | undefined, repair: boolean) {
         if (shuttingDown()) throw new MaintenanceError("The server is shutting down");
         maintenance.assertOpen();
         store.assertEpoch(expectedEpoch);
-        if (repair && hasActiveGenerations()) throw new DataHealthGenerationConflictError();
+        if (repair && hasActiveGenerations()) throw new DataHealthConflictError();
     }
     return {
         scan(expectedEpoch: string | undefined): DataHealthReport {
             admit(expectedEpoch, false);
             return store.dataHealth.scan(savePath);
         },
-        async repair(rawActions: unknown, expectedEpoch: string | undefined): Promise<DataHealthRepairResult> {
+        async repair(
+            rawActions: unknown,
+            expectedEpoch: string | undefined,
+            signal: AbortSignal,
+        ): Promise<DataHealthRepairResult> {
+            signal.throwIfAborted();
             const actions = validateDataHealthActions(rawActions);
             admit(expectedEpoch, true);
-            const beforeWriteCount = store.writeCount();
-            const snapshot = await snapshots.snapshotNow({ label: "Before data health repair" });
-            // Nothing may await between this admission and the transaction on the writer connection.
-            admit(expectedEpoch, true);
-            if (store.writeCount() !== beforeWriteCount) {
-                throw new DataHealthGenerationConflictError(
-                    "Store changed while creating safety snapshot; scan and try again",
-                );
+            if (repairing) throw new DataHealthConflictError("Another data health repair is already running");
+            repairing = true;
+            try {
+                const beforeWriteCount = store.writeCount();
+                const snapshot = await snapshots.snapshotNow({ label: "Before data health repair", signal });
+                // Nothing may await between this admission and the transaction on the writer connection.
+                signal.throwIfAborted();
+                admit(expectedEpoch, true);
+                if (store.writeCount() !== beforeWriteCount) {
+                    throw new DataHealthConflictError(
+                        "Store changed while creating safety snapshot; scan and try again",
+                    );
+                }
+                const repaired = store.transaction(() => store.dataHealth.repair(actions));
+                return { snapshotId: snapshot.id, repaired, report: store.dataHealth.scan(savePath) };
+            } finally {
+                repairing = false;
             }
-            const repaired = store.transaction(() => store.dataHealth.repair(actions));
-            return { snapshotId: snapshot.id, repaired, report: store.dataHealth.scan(savePath) };
         },
     };
 }

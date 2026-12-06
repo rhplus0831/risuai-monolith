@@ -1143,11 +1143,11 @@
      * Sends `tool` over the copy. The answer names the page to show next, which is selected, or none after
      * a purge; the contents are read again either way, since a tool moves pages between the lists.
      */
-    function runTool(tool: StructuredMemoryPageTool, ref = chatRef) {
-        if (!copy) {
+    function runTool(tool: StructuredMemoryPageTool, ref = chatRef, baseRevision?: string, pageData = copy?.data) {
+        if (!pageData) {
             return;
         }
-        const { data } = copy;
+        const data = pageData;
         const slot =
             tool.kind === "rename"
                 ? renameDraft
@@ -1159,7 +1159,7 @@
         const submitted = slot?.submit();
         const pendingAlias = tool.kind === "aliases" && aliasInput.trim() !== "";
         return sendChange(
-            (ref, revision) => structuredMemoryPageTool(ref, revision, tool),
+            (ref, revision) => structuredMemoryPageTool(ref, baseRevision ?? revision, tool),
             data,
             ({ revision, data: page }) => {
                 // Text still in the alias input was not part of the saved alias list.
@@ -1406,11 +1406,25 @@
         if (!copy || !target || controlsOff) {
             return;
         }
-        const { id, title } = copy.data;
+        const source = copy.data;
+        const { id: sourceId, title } = source;
+        const { id: targetId, title: targetTitle } = target;
+        const baseRevision = copy.revision;
         const ref = chatRef;
-        if (await alertConfirm(toolText.mergeConfirm(title, target.title))) {
-            void runTool({ kind: "merge", sourceId: id, targetId: target.id }, ref);
+        if (!(await alertConfirm(toolText.mergeConfirm(title, targetTitle)))) {
+            return;
         }
+        if (
+            sameChat(ref) &&
+            (!mounted ||
+                copy?.data.id !== sourceId ||
+                inTrash ||
+                controlsOff ||
+                !mergeTargets.some(({ id }) => id === targetId))
+        ) {
+            return;
+        }
+        void runTool({ kind: "merge", sourceId, targetId }, ref, baseRevision, source);
     }
 
     function toggleSplitHeading(heading: string, moved: boolean) {
@@ -1426,16 +1440,23 @@
             return;
         }
         const ref = chatRef;
-        const tool: StructuredMemoryPageTool = {
+        const source = copy.data;
+        const pageId = source.id;
+        const baseRevision = copy.revision;
+        const tool = {
             kind: "split",
-            pageId: copy.data.id,
-            headings: splitHeadings,
+            pageId,
+            headings: [...splitHeadings],
             title: splitTitle.trim(),
-            aliases: splitAliases,
-        };
-        if (await alertConfirm(toolText.splitConfirm(tool.title, tool.headings.length))) {
-            void runTool(tool, ref);
+            aliases: [...splitAliases],
+        } satisfies StructuredMemoryPageTool;
+        if (!(await alertConfirm(toolText.splitConfirm(tool.title, tool.headings.length)))) {
+            return;
         }
+        if (sameChat(ref) && (!mounted || copy?.data.id !== pageId || inTrash || controlsOff)) {
+            return;
+        }
+        void runTool(tool, ref, baseRevision, source);
     }
 
     /**
@@ -1483,17 +1504,20 @@
         const ref = chatRef;
         const { revision } = contents;
         const file = await selectSingleFileHandle(["zip"]);
-        if (!file || sending) {
+        if (!file || sending || (sameChat(ref) && (!mounted || controlsOff))) {
             return;
         }
         const bytes = new Uint8Array(await file.arrayBuffer());
-        if (!(await alertConfirm(toolText.importConfirm))) {
+        if (sending || (sameChat(ref) && (!mounted || controlsOff))) {
+            return;
+        }
+        if (!(await alertConfirm(toolText.importConfirm)) || (sameChat(ref) && (!mounted || controlsOff))) {
             return;
         }
         sending = true;
         const result = await importStructuredMemoryPackage(ref, revision, bytes);
         sending = false;
-        if (!sameChat(ref)) {
+        if (!sameChat(ref) || !mounted) {
             return;
         }
         if (result.outcome !== "ok") {

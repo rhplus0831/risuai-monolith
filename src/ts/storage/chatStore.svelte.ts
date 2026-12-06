@@ -9516,12 +9516,6 @@ export async function loadChatWindow(
             for (let i = 0; i < chat.message.length; i++) joined[previousStart + i - start] = chat.message[i];
             messages = joined;
             startIndex = start;
-        } else {
-            const previous = new Map(chat.message.map((row) => [row.chatId, row]));
-            messages = messages.map((row) => {
-                const held = previous.get(row.chatId);
-                return held && isEqual(held, row) ? held : row;
-            });
         }
         const hasNewer = startIndex + messages.length < answer.totalMessages;
         const summary = read.chatSummaries?.find(
@@ -9545,6 +9539,43 @@ export async function loadChatWindow(
                 : read.chatSummaries === undefined && answer.revision === issued
                   ? lastMessagePreview(chat, state)
                   : undefined;
+        const previous = new Map(chat.message.map((row) => [row.chatId, row]));
+        const incoming = new Map(answer.data.message.map((row) => [row.chatId, row]));
+        const streaming = new Map(answer.streaming?.map((entry) => [entry.messageId, entry]));
+        messages = messages.map((row) => {
+            const id = row.chatId;
+            const messageKey = id ? messageKeyOf(ref, id) : undefined;
+            const buffer = messageKey ? serverGenerations.get(messageKey) : undefined;
+            const active = id ? streaming.get(id) : undefined;
+            let effective = row;
+            if (
+                messageKey &&
+                buffer &&
+                !retiredGenerations.has(buffer.generationId) &&
+                (!active || active.generationId === buffer.generationId)
+            ) {
+                const watermark = serverWatermarks.get(messageKey);
+                let seq = watermark?.generationId === buffer.generationId ? watermark.seq : -1;
+                const raw = incoming.get(id);
+                if (raw && active && active.seq >= 0 && active.seq >= seq) {
+                    seq = active.seq;
+                    serverWatermarks.set(messageKey, { generationId: buffer.generationId, seq });
+                    storedGenerationText.set(messageKey, { generationId: buffer.generationId, seq, text: raw.data });
+                }
+                const stored = storedGenerationText.get(messageKey);
+                // Equal-revision reads still carry stored prefixes. Keep an ahead stream buffer,
+                // or the verified stored text when a hydration watermark already covers it.
+                const text =
+                    buffer.seq >= 0 && buffer.seq > seq
+                        ? buffer.text
+                        : stored?.generationId === buffer.generationId && stored.seq === seq
+                          ? stored.text
+                          : row.data;
+                if (text !== row.data) effective = { ...row, data: text };
+            }
+            const held = previous.get(id);
+            return held && isEqual(held, effective) ? held : effective;
+        });
         // Keep the chat identity so open panels and jump ownership survive page changes.
         chat.message = messages;
         if (answer.revision !== issued) {
@@ -9553,6 +9584,7 @@ export async function loadChatWindow(
                     delete (chat as unknown as Record<string, unknown>)[field];
             const { message: _message, ...meta } = answer.data;
             Object.assign(chat, meta);
+            recordChatInstall(key);
         }
         holdChatRevision(key, answer.revision);
         dropMessagePositions(key);

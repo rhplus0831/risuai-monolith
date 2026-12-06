@@ -11,6 +11,7 @@ import {
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { language } from "src/lang";
 import { alertError, alertConfirm } from "../alert";
+import { auxRequestRefusal } from "../plugins/devicePlugins";
 import { chatDisplayIds } from "../storage/chatBinding.svelte";
 import {
     type ChatRef,
@@ -136,7 +137,6 @@ export function requestStoredTranslation(
         return running;
     }
     const target = { chaId: ref.chaId, chatId: ref.chatId };
-    pending.add(key);
     const work = runRequest(target, messageId, options.force, options.follow ?? null).finally(() => {
         inFlight.delete(key);
         const again = followAgain.get(key);
@@ -162,6 +162,12 @@ async function runRequest(
     follow: StoredTranslationFollow | null,
 ): Promise<boolean> {
     const report = follow ? (message: string) => follow.report(message) : alertError;
+    const auxRefusal = auxRequestRefusal();
+    if (auxRefusal) {
+        report(auxRefusal);
+        return false;
+    }
+    pending.add(messageKey(ref, messageId));
     // Captured before any await: the chat's display ids and the text the user asked to translate.
     const ids = chatDisplayIds(ref);
     if (!ids.presetId || !ids.modelPresetId || !ids.personaId) {
@@ -230,6 +236,7 @@ async function runRequest(
     });
     let response: Response;
     let answer: unknown = null;
+    let dispatchRefusal: string | null = null;
     try {
         const exchange = (async () => {
             const sent = await authFetch(
@@ -246,6 +253,8 @@ async function runRequest(
                         if (Date.now() > deadline) {
                             throw new Error("No answer in time");
                         }
+                        dispatchRefusal = auxRequestRefusal();
+                        if (dispatchRefusal) throw new Error(dispatchRefusal);
                     },
                 },
             );
@@ -259,7 +268,7 @@ async function runRequest(
         exchange.catch(() => {});
         ({ sent: response, parsed: answer } = await Promise.race([exchange, expired]));
     } catch (error) {
-        report(`${language.translationFailed}: ${error instanceof Error ? error.message : error}`);
+        report(dispatchRefusal ?? `${language.translationFailed}: ${error instanceof Error ? error.message : error}`);
         return false;
     } finally {
         clearTimeout(timer);

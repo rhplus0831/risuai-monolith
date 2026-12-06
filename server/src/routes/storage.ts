@@ -556,6 +556,7 @@ export function registerStorageRoutes(
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
         maintenance: MaintenanceGate;
+        assertRunning: () => void;
         thumbnails: ThumbnailService;
         /** Most records of one batch write (default `MAX_ASSET_BATCH_RECORDS`; tests lower it). */
         maxBatchRecords?: number;
@@ -894,6 +895,7 @@ export function registerStorageRoutes(
             }
             const digest = hash?.digest("hex");
             const stat = expected === null ? null : await fs.stat(stagedPath, { bigint: true });
+            arg.assertRunning();
             const admitted = enterMaintenanceGate(c);
             if ("closed" in admitted) return admitted.closed;
             try {
@@ -901,6 +903,7 @@ export function registerStorageRoutes(
                     signal: c.req.raw.signal,
                     publish: async (destination) => {
                         await mkdirDurable(path.dirname(destination));
+                        arg.assertRunning();
                         await fs.rename(stagedPath, destination);
                         if (stat) assetVerification.recordVerification(destination, stat, digest === expected);
                         await syncDir(path.dirname(destination));

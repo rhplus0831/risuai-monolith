@@ -25,17 +25,56 @@ import { parseClientEnv } from "./generations.ts";
 import { parseLlmRequestBody } from "./llm.ts";
 
 export const OOC_ANSWER_PATH = "/api/ooc/answer";
+const MAX_CONCURRENT_OOC_ANSWERS = 8;
+let activeAnswers = 0;
 
 // LlmRequests emits each SSE frame in its own chunk. Fetch logs can contain the provider prompt.
-function omitFetchLogs(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+function omitFetchLogs(
+    stream: ReadableStream<Uint8Array>,
+    signal: AbortSignal,
+    release: () => void,
+): ReadableStream<Uint8Array> {
     const logPrefix = new TextEncoder().encode('data: {"type":"log",');
-    return stream.pipeThrough(
-        new TransformStream<Uint8Array, Uint8Array>({
-            transform(frame, controller) {
-                const isFetchLog = logPrefix.every((byte, index) => frame[index] === byte);
-                if (!isFetchLog) controller.enqueue(frame);
+    const reader = stream.getReader();
+    const finish = () => {
+        signal.removeEventListener("abort", abort);
+        release();
+    };
+    const abort = () => {
+        finish();
+        void reader.cancel(signal.reason).catch(() => {});
+    };
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    // An upstream error also releases the slot while the downstream reader is between pulls.
+    void reader.closed.catch(finish);
+    return new ReadableStream<Uint8Array>(
+        {
+            async pull(controller) {
+                try {
+                    while (true) {
+                        const { done, value } = await reader.read();
+                        if (done) {
+                            controller.close();
+                            finish();
+                            return;
+                        }
+                        if (!logPrefix.every((byte, index) => value[index] === byte)) {
+                            controller.enqueue(value);
+                            return;
+                        }
+                    }
+                } catch (error) {
+                    finish();
+                    controller.error(error);
+                }
             },
-        }),
+            cancel(reason) {
+                finish();
+                return reader.cancel(reason);
+            },
+        },
+        { highWaterMark: 0 },
     );
 }
 
@@ -55,7 +94,7 @@ export function registerOocRoutes(
     },
 ) {
     const { auth, limiter, store, maintenance, shutdown, runner, requests, chatHeld } = options;
-    const assembling = new Set<string>();
+    const answering = new Set<string>();
     app.post(OOC_ANSWER_PATH, limiter, async (c) => {
         const denied = await auth.checkAuth(c);
         if (denied) return denied;
@@ -95,8 +134,11 @@ export function registerOocRoutes(
         if (!chat) return c.json({ error: "Chat not found", code: "chatGone" }, 404);
         if (chat.trashedAt !== null) return c.json({ error: "chatTrashed", code: "chatGone" }, 409);
         const chatKey = `${characterId}\0${chatId}`;
-        if (assembling.has(chatKey) || chatHeld(characterId, chatId)) {
+        if (answering.has(chatKey) || chatHeld(characterId, chatId)) {
             return c.json({ error: "chatBusy", code: "chatBusy" }, 409);
+        }
+        if (activeAnswers >= MAX_CONCURRENT_OOC_ANSWERS) {
+            return c.json({ error: "Too many OOC answers are in progress" }, 429);
         }
         const owner = store.readCharacter(characterId);
         if (owner?.type === "group") return c.json({ error: "groupArchived", code: "groupArchived" }, 409);
@@ -105,7 +147,16 @@ export function registerOocRoutes(
             return c.json({ error: "chatLoreOverrideOrphaned", code: "chatLoreOverrideOrphaned", entries }, 409);
 
         const leave = maintenance.enter();
-        assembling.add(chatKey);
+        answering.add(chatKey);
+        activeAnswers++;
+        let released = false;
+        const release = () => {
+            if (released) return;
+            released = true;
+            answering.delete(chatKey);
+            activeAnswers--;
+        };
+        let streaming = false;
         try {
             signal.throwIfAborted();
             let result: unknown;
@@ -186,13 +237,15 @@ export function registerOocRoutes(
                     started.status,
                 );
             }
-            return new Response(omitFetchLogs(started.stream), {
+            const response = new Response(omitFetchLogs(started.stream, c.req.raw.signal, release), {
                 headers: {
                     "Content-Type": "text/event-stream; charset=utf-8",
                     "Cache-Control": "no-store",
                     "X-Accel-Buffering": "no",
                 },
             });
+            streaming = true;
+            return response;
         } catch (error) {
             if (shutdown.aborted || paused.aborted) return unavailable();
             if (deadline.aborted) return c.json({ error: "OOC prompt assembly timed out", code: "previewFailed" }, 504);
@@ -207,7 +260,7 @@ export function registerOocRoutes(
             }
             throw error;
         } finally {
-            assembling.delete(chatKey);
+            if (!streaming) release();
             leave();
         }
     });

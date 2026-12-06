@@ -378,9 +378,11 @@
                                 {@const { question: questionBody, answer: answerBody } = bodyState(exchange.id)}
                                 {@const streaming = session.busy && session.streamingExchangeId === exchange.id}
                                 {@const answer =
-                                    session.streamingExchangeId === exchange.id && session.streamingText
-                                        ? session.streamingText
-                                        : exchange.answer}
+                                    !session.busy && exchange.answer !== undefined
+                                        ? exchange.answer
+                                        : session.streamingExchangeId === exchange.id && session.streamingText
+                                          ? session.streamingText
+                                          : exchange.answer}
                                 <article
                                     class="mb-3 rounded-md border border-darkborderc p-3"
                                     data-ooc-exchange={exchange.id}

@@ -59,6 +59,8 @@ const MAX_INLAY_NAME_LENGTH = 200;
 const MAX_BLOB_CACHE_BYTES = 64 * 1024 * 1024;
 /** How long an id is remembered as missing before it is asked for again (another tab may create it). */
 const MISSING_ID_TTL_MS = 30_000;
+const META_READ_DEADLINE_MS = 10_000;
+const CLAIM_RENEWAL_CONCURRENCY = 4;
 
 type Meta = { revision: string; data: InlayResource; claimedAt?: number };
 type WriteMeta = { check?: () => void; signal?: AbortSignal };
@@ -168,7 +170,7 @@ export function holdInlayClaims(owner: string, ids: Iterable<string>): void {
     if (next.size) claimOwners.set(owner, next);
     else claimOwners.delete(owner);
     trimProvisionalClaims();
-    for (const id of newlyNeeded) if (renewing(id)) void getMeta(id, true).catch(() => {});
+    void renewClaims(newlyNeeded, true);
     scheduleClaims();
 }
 
@@ -237,6 +239,21 @@ async function pollClaimSources() {
             if (claimOwners.get(owner) === ids && sourceHandoffs.get(owner) === ids) releaseInlayClaims(owner);
         }
 }
+async function renewClaims(ids: Iterable<string>, claim = false): Promise<void> {
+    const queue = [...new Set(ids)].values();
+    await Promise.all(
+        Array.from({ length: CLAIM_RENEWAL_CONCURRENCY }, async () => {
+            for (const id of queue) {
+                if (!renewing(id)) continue;
+                try {
+                    await getMeta(id, claim);
+                } catch {
+                    /* Retry after transient disconnection at the next renewal. */
+                }
+            }
+        }),
+    );
+}
 function scheduleClaims() {
     trimProvisionalClaims();
     const needed =
@@ -252,14 +269,7 @@ function scheduleClaims() {
         void (async () => {
             await pollClaimSources();
             trimProvisionalClaims();
-            for (const id of new Set([...claimCounts.keys(), ...provisionalClaims.keys()])) {
-                if (!renewing(id)) continue;
-                try {
-                    await getMeta(id);
-                } catch {
-                    /* Retry after transient disconnection at the next renewal. */
-                }
-            }
+            await renewClaims([...claimCounts.keys(), ...provisionalClaims.keys()]);
             scheduleClaims();
         })();
     }, ASSET_LEASE_MS / 2);
@@ -376,7 +386,7 @@ export function reconcileInlays(listed: ReadonlyMap<string, string>) {
             missingIds.delete(id);
         }
     }
-    for (const id of claimCounts.keys()) if (renewing(id)) void getMeta(id).catch(() => {});
+    void renewClaims(claimCounts.keys());
     scheduleClaims();
 }
 
@@ -417,36 +427,49 @@ async function getMeta(id: string, claim = false): Promise<Meta | null> {
     }
     let pending = pendingMeta.get(id);
     if (!pending) {
-        pending = (async () => {
-            try {
-                // A live update that lands during the read makes its answer stale: read again.
-                for (let attempt = 0; ; attempt += 1) {
-                    const issuedAt = changeCount;
-                    const record = await getResource<InlayResource>(RESOURCE_KIND.inlays, id);
-                    const current = stillCurrent(id, issuedAt);
-                    if (!current && attempt < 2) {
-                        continue;
-                    }
-                    if (!record) {
-                        if (current) {
-                            const oldKey = metaCache.get(id)?.data.asset;
-                            metaCache.delete(id);
-                            releaseUnusedMediaUrl(oldKey);
-                            missingIds.set(id, Date.now() + MISSING_ID_TTL_MS);
-                            dropCreatedClaim(id);
-                        }
-                        return null;
-                    }
-                    const meta = { revision: record.revision, data: record.data };
-                    if (current) {
-                        fillMeta(id, meta, issuedAt);
-                    }
-                    return meta;
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout>;
+        const deadline = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+                const error = new Error("Inlay metadata read timed out");
+                controller.abort(error);
+                reject(error);
+            }, META_READ_DEADLINE_MS);
+        });
+        const read = async () => {
+            // A live update that lands during the read makes its answer stale: read again.
+            for (let attempt = 0; ; attempt += 1) {
+                const issuedAt = changeCount;
+                const record = await getResource<InlayResource>(RESOURCE_KIND.inlays, id, {
+                    signal: controller.signal,
+                });
+                // A transport that ignores abort must not fill the cache after its deadline.
+                controller.signal.throwIfAborted();
+                const current = stillCurrent(id, issuedAt);
+                if (!current && attempt < 2) {
+                    continue;
                 }
-            } finally {
-                pendingMeta.delete(id);
+                if (!record) {
+                    if (current) {
+                        const oldKey = metaCache.get(id)?.data.asset;
+                        metaCache.delete(id);
+                        releaseUnusedMediaUrl(oldKey);
+                        missingIds.set(id, Date.now() + MISSING_ID_TTL_MS);
+                        dropCreatedClaim(id);
+                    }
+                    return null;
+                }
+                const meta = { revision: record.revision, data: record.data };
+                if (current) {
+                    fillMeta(id, meta, issuedAt);
+                }
+                return meta;
             }
-        })();
+        };
+        pending = Promise.race([read(), deadline]).finally(() => {
+            clearTimeout(timer);
+            if (pendingMeta.get(id) === pending) pendingMeta.delete(id);
+        });
         pendingMeta.set(id, pending);
     }
     return pending;

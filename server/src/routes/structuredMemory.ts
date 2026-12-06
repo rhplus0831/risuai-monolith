@@ -134,7 +134,7 @@ import { storeErrorResponse } from "./resources.ts";
 
 export { STRUCTURED_MEMORY_PATH };
 
-/** Stored pending-target status, reading each referenced page at most once and no chat messages. */
+/** Stored pending-target status, reading each referenced live page at most once and no chat messages. */
 function pendingPatchStatus(
     store: ResourceStore,
     characterId: string,
@@ -142,6 +142,8 @@ function pendingPatchStatus(
     contents: MemoryContents,
 ): NonNullable<StructuredMemoryContentsAnswer["pendingPatchStatus"]> {
     const pages = new Map<string, MemoryPage | undefined>();
+    const livePageIds = new Set(contents.pages.map(({ id }) => id));
+    const trashedPageIds = new Set(contents.trash.map(({ id }) => id));
     const counts = { actionable: 0, held: 0 };
     for (const row of contents.events) {
         if (row.status !== "active" || !row.pendingPatch) continue;
@@ -151,6 +153,11 @@ function pendingPatchStatus(
         let actionable = false;
         for (const target of pending.targets) {
             if (!isPlainObject(target) || typeof target.pageId !== "string") continue;
+            if (trashedPageIds.has(target.pageId)) {
+                existing = true;
+                continue;
+            }
+            if (!livePageIds.has(target.pageId)) continue;
             if (!pages.has(target.pageId)) {
                 pages.set(target.pageId, store.memory.readRecord(characterId, chatId, "pages", target.pageId)?.data);
             }

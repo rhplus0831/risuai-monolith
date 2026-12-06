@@ -30,6 +30,7 @@ export type ListenConfig = {
 
 /** The address `localOnly` listens on when `RISU_HOST` names none. */
 export const LOCAL_ONLY_HOST = "127.0.0.1";
+export const EMPTY_STRING_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /** Resolves port, host, save directory, and the loopback-restricted authentication bypass. */
 export function readListenConfig(
@@ -62,20 +63,23 @@ export function readListenConfig(
 }
 
 /**
- * `RISU_PASSWORD_SHA256`, trimmed: unset or blank is no seed, and anything but 64 hex digits throws
- * with the variable's name (so the start stops). Answers the digest in lowercase.
+ * `RISU_PASSWORD_SHA256`, trimmed: unset or blank is no seed. A seed must be 64 hex digits and
+ * differ from the empty password's digest. Answers the digest in lowercase.
  */
 export function parsePasswordSeed(raw: string | undefined): string | undefined {
-    const value = raw?.trim();
+    const value = raw?.trim().toLowerCase();
     if (!value) {
         return undefined;
     }
-    if (!/^[0-9a-f]{64}$/i.test(value)) {
+    if (!/^[0-9a-f]{64}$/.test(value)) {
         throw new Error(
             "Invalid RISU_PASSWORD_SHA256: expected the 64-character SHA-256 hex of the password, as printf '%s' '<password>' | sha256sum prints it",
         );
     }
-    return value.toLowerCase();
+    if (value === EMPTY_STRING_SHA256) {
+        throw new Error("Invalid RISU_PASSWORD_SHA256: the password must not be empty");
+    }
+    return value;
 }
 
 /**

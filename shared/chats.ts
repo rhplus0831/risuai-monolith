@@ -262,7 +262,11 @@ export function formatChatMessagePreview(data: unknown, maxLength = 120): string
     if (typeof data !== "string") return undefined;
     const text = data.replace(/\s+/g, " ").trim();
     if (!text) return undefined;
-    return text.length > maxLength ? text.slice(0, maxLength - 1).trimEnd() + "…" : text;
+    if (text.length > maxLength) {
+        const preview = text.slice(0, maxLength - 1).trimEnd();
+        return preview.replace(/[\uD800-\uDBFF]+$/, "") + "…";
+    }
+    return text;
 }
 
 /**

@@ -1,4 +1,5 @@
 import { v4 as uuid } from "uuid";
+import { untrack } from "svelte";
 import { language } from "src/lang";
 import {
     isOocId,
@@ -103,6 +104,7 @@ type Flight = {
 
 const states = new Map<string, OocSessionState>();
 const flights = new Map<string, Flight>();
+const recoveredPartialWatches = new Map<string, () => void>();
 const callerErrorCodes = ["oocExchangeGone", "oocAnchorGone", "oocMemoryAhead"] as const;
 
 onChatTrashed(stopOoc);
@@ -118,6 +120,8 @@ onChatRemoved(({ chaId, chatId }) => {
         if (ownerId !== chaId || (chatId !== null && sessionChatId !== chatId)) continue;
         stopOoc({ chaId, chatId: sessionChatId });
         flights.delete(key);
+        recoveredPartialWatches.get(key)?.();
+        recoveredPartialWatches.delete(key);
         clearPartial({ chaId, chatId: sessionChatId });
         states.delete(key);
     }
@@ -194,6 +198,26 @@ function stateOf(ref: ChatRef): OocSessionState {
         /* An unreadable browser draft must not block opening the saved log. */
     }
     states.set(key, state);
+    const recoveredId = state.streamingExchangeId;
+    if (recoveredId) {
+        // Recovery can precede oocLog hydration. Keep watching the authoritative exchange until
+        // its answer arrives or a local question takes ownership of this session again.
+        recoveredPartialWatches.set(
+            key,
+            $effect.root(() => {
+                $effect(() => {
+                    if (exchangeOf(ref, recoveredId)?.answer === undefined) return;
+                    untrack(() => {
+                        clearPartial(ref, recoveredId);
+                        if (state.error?.exchangeId === recoveredId && state.error.kind === "stopped")
+                            state.error = null;
+                        recoveredPartialWatches.get(key)?.();
+                        recoveredPartialWatches.delete(key);
+                    });
+                });
+            }),
+        );
+    }
     return state;
 }
 
@@ -271,6 +295,8 @@ async function runQuestion(
 
     // Reserve synchronously: a second call cannot pass while the first is awaiting its chat load.
     const key = chatStatusKey(ref);
+    recoveredPartialWatches.get(key)?.();
+    recoveredPartialWatches.delete(key);
     const flight: Flight = { controller: new AbortController(), exchangeId: retryId };
     flights.set(key, flight);
     state.busy = true;

@@ -21,6 +21,7 @@
         type ChatRef,
         chatEntry,
         chatOwnerToken,
+        heldChatRevision,
         chatWindow,
         chatHasUnackedWork,
         isChatStreamedHere,
@@ -147,6 +148,8 @@
         try {
             let messages = findChat(requestChatRef)?.message;
             if (!messages) return;
+            let transcriptRevision = heldChatRevision(requestChatRef);
+            let transcriptTail = messages.at(-1)?.chatId;
             const window = chatWindow(requestChatRef);
             const localWork = () => chatHasUnackedWork(requestChatRef) || isChatStreamedHere(requestChatRef);
             if (window && (window.hasNewer || (messages.length < 10 && window.startIndex > 0))) {
@@ -183,9 +186,14 @@
                     const loaded = await ensureFullChatLoaded(requestChatRef);
                     if (!stillCurrentRequest() || sendingSelectedChat || !loaded) return;
                     messages = loaded.message;
+                    transcriptRevision = heldChatRevision(requestChatRef);
+                    transcriptTail = messages.at(-1)?.chatId;
                 }
             }
-            if (!stillCurrentRequest() || sendingSelectedChat) return;
+            const sameTranscript = () =>
+                heldChatRevision(requestChatRef) === transcriptRevision &&
+                findChat(requestChatRef)?.message.at(-1)?.chatId === transcriptTail;
+            if (!stillCurrentRequest() || sendingSelectedChat || !sameTranscript()) return;
             const lastMessages = messages.slice(Math.max(messages.length - 10, 0));
             if (lastMessages.length === 0) return;
             const prompt =
@@ -236,6 +244,7 @@
                 rq2.type !== "multiline" &&
                 progress &&
                 stillCurrentRequest() &&
+                sameTranscript() &&
                 currentTargetChat
             ) {
                 const suggestMessagesNew = rq2.result

@@ -122,8 +122,8 @@ const OPENROUTER = "https://openrouter.ai";
 
 /**
  * Endpoint, credential-slot, injection, and response-reading rules used by `planAuxOp`.
- * JSON/text rows are inspected regardless of Content-Type; binary successes are inspected only
- * when labeled as JSON, text, or XML. Other binary bodies stream without credential inspection.
+ * The proxy inspects JSON and text rows regardless of Content-Type. See proxy.ts for when a binary
+ * success can stream and for the response inspection limit.
  * Request-body notes identify the largest caller payload shape, not a provider limit. All bodies
  * share /proxy2's configurable cap (100 MiB by default, app.ts MAX_BODY_BYTES and limitedBody).
  */

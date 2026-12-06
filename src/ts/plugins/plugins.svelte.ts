@@ -3,6 +3,7 @@ import { preservePluginArguments } from "../../../shared/plugins.ts";
 import { settings } from "../storage/settingsViews.svelte";
 import { language } from "../../lang";
 import { upsertPlugin } from "../storage/collectionStore.svelte";
+import { recordValueIdentity } from "../storage/records.svelte";
 import { alertConfirm, alertError } from "../alert";
 import { selectSingleFile } from "../util";
 import { globalFetch } from "../globalApi.svelte";
@@ -32,7 +33,14 @@ import { safeBootOff } from "../safeBoot";
 import type { GuestStartup } from "./apiV3/factory";
 import type { PluginReloadOutcome } from "../../../shared/remoteCommands.ts";
 import { pluginInstanceLocalKeys, type RisuPlugin, type ProviderPluginCustomLink } from "../../../shared/plugins.ts";
-import { checkWithheldChange, onDeviceListChangedElsewhere, pluginLoadsHere, withheldPlugins } from "./devicePlugins";
+import {
+    checkWithheldChange,
+    onDeviceListChangedElsewhere,
+    pendingDevicePluginStartup,
+    pluginLoadsHere,
+    reactivateDevicePlugin,
+    withheldPlugins,
+} from "./devicePlugins";
 
 /**
  * Plugin import and serialized reload ownership. Installed records live in `shared/plugins.ts`;
@@ -133,18 +141,43 @@ export const checkPluginUpdate = async (plugin: RisuPlugin) => {
     }
 };
 
-export async function updatePlugin(plugin: RisuPlugin) {
+export async function updatePlugin(plugin: Pick<RisuPlugin, "name" | "script" | "updateURL">, expectedRow?: symbol) {
     try {
-        if (!plugin.updateURL) {
+        const { name, script, updateURL } = plugin;
+        if (!updateURL) return false;
+        const installedIndex = () => settings.plugins?.findIndex((entry) => entry.name === name) ?? -1;
+        const index = installedIndex();
+        const installed = settings.plugins?.[index];
+        if (!installed) return false;
+        const row = recordValueIdentity(installed);
+        const installedURL = installed.updateURL;
+        if (
+            installed.script !== script ||
+            (expectedRow !== undefined && (row !== expectedRow || installedURL !== updateURL))
+        ) {
+            alertError(language.pluginChangedDuringImport);
             return false;
         }
-        const response = await globalFetch(plugin.updateURL, { method: "GET", rawResponse: true });
+        const stillCurrent = () => {
+            if (installedIndex() !== index) return false;
+            const current = settings.plugins[index];
+            return (
+                recordValueIdentity(current) === row && current.script === script && current.updateURL === installedURL
+            );
+        };
+
+        const response = await globalFetch(updateURL, { method: "GET", rawResponse: true });
         if (response.ok) {
+            if (!stillCurrent()) {
+                if (installedIndex() !== -1) alertError(language.pluginChangedDuringImport);
+                return false;
+            }
             const jsFile = new TextDecoder().decode(response.data);
             return (
                 (await importPlugin(jsFile, {
                     isUpdate: true,
-                    originalPluginName: plugin.name,
+                    originalPluginName: name,
+                    replacementStillCurrent: stillCurrent,
                 })) === true
             );
         }
@@ -170,6 +203,7 @@ export async function importPlugin(
     argu: {
         isUpdate?: boolean;
         originalPluginName?: string;
+        replacementStillCurrent?: () => boolean;
         isHotReload?: boolean;
         isTypescript?: boolean;
         skipPermissionReview?: boolean;
@@ -425,22 +459,21 @@ export async function importPlugin(
         // Replaces the installed plugin with this name, or installs it.
         if (oldPluginIndex !== -1 || !isUpdate || argu.isHotReload) {
             if (!argu.isHotReload && !argu.skipPermissionReview) {
-                // The list is open across an await: the plugin of this name must stay as it was found.
                 const installedScript = () =>
                     (settings.plugins ?? []).find((p: RisuPlugin) => p.name === pluginData.name)?.script;
+                const stillCurrent = argu.replacementStillCurrent ?? (() => installedScript() === previousScript);
                 const failure = await reviewPluginPermissions(pluginData, {
                     previousScript,
                     installing: true,
-                    stillCurrent: () => installedScript() === previousScript,
+                    stillCurrent,
                 }).then(
                     () => null,
                     (error: unknown) => ({ error }),
                 );
-                const nowInstalled = installedScript();
-                if (nowInstalled !== previousScript) {
+                if (!stillCurrent()) {
                     // Removed meanwhile: an update is dropped, as the settings page drops one. Replaced
                     // or installed meanwhile: this import would overwrite a script the user never saw.
-                    if (!(isUpdate && nowInstalled === undefined)) alertError(language.pluginChangedDuringImport);
+                    if (!(isUpdate && installedScript() === undefined)) alertError(language.pluginChangedDuringImport);
                     return;
                 }
                 if (failure) {
@@ -577,6 +610,13 @@ export const bootPluginLoadOutcome = new Promise<PluginReloadOutcome>((resolve) 
  */
 let runningPluginNames = new Set<string>();
 
+function followDevicePluginStartups(plugins: readonly RisuPlugin[]) {
+    for (const { name } of plugins) {
+        const settle = pendingDevicePluginStartup(name);
+        if (settle) void pluginsStarted(name).then(settle, console.error);
+    }
+}
+
 /** Clears and reloads the hooks with `plugins`; runs on the `pluginReload` chain only. */
 async function applyPluginLoad(plugins: RisuPlugin[], capture?: (plugins: RisuPlugin[]) => void) {
     // Requests arriving after this point belong to the next load, including a local replacement.
@@ -595,6 +635,7 @@ async function applyPluginLoad(plugins: RisuPlugin[], capture?: (plugins: RisuPl
         }
         capture?.(plugins);
         appliedSignature = loadSignature(plugins);
+        followDevicePluginStartups(plugins);
         for (const resolve of waiters) resolve("applied");
     } catch (error) {
         for (const resolve of waiters) resolve("failed");
@@ -705,7 +746,18 @@ function watchRemotePlugins() {
         }
     });
     // This tab's own list changes reload at once through `loadPlugins`; another tab's wait for idle work.
-    onDeviceListChangedElsewhere(reloadIfLoadChanged);
+    onDeviceListChangedElsewhere((reactivated) => {
+        const plugins = loadablePlugins();
+        for (const { name } of plugins) {
+            if (reactivated.includes(name)) reactivateDevicePlugin(name);
+        }
+        if (pendingLocalLoads === 0 && loadSignature(plugins) === appliedSignature) {
+            // An already loaded guest can be kept when its temporary load became permanent.
+            followDevicePluginStartups(plugins);
+        } else {
+            requestDeferredReload();
+        }
+    });
     onPermissionGrantsRemoved((_removed, resetPlugins) => {
         if (![...resetPlugins].some((name) => runningPluginNames.has(name))) {
             return;
@@ -794,6 +846,7 @@ function queueDeferredCheck() {
             }
             const plugins = loadablePlugins();
             if (!deferredForced && reloadWaiters.length === 0 && loadSignature(plugins) === appliedSignature) {
+                followDevicePluginStartups(plugins);
                 return;
             }
             deferredForced = false;
@@ -823,12 +876,22 @@ export async function loadPlugins(): Promise<void> {
 /**
  * Resolves once the plugin loads queued so far have run and every loaded guest has reported its
  * startup: the hook registries then hold what this tab's plugins register at their start. A load
- * queued later (a deferred reload) is not waited for; a caller that must not race one holds plugin
- * work first.
+ * queued later (a deferred reload) is not waited for unless a name is supplied. A named wait is for
+ * a device-list action and follows a reload that replaces the guest during startup.
  */
-export async function pluginsStarted(): Promise<void> {
-    await pluginReload;
-    await loadedV3Runtime()?.pluginGuestsSettled();
+export async function pluginsStarted(name?: string): Promise<void> {
+    if (name === undefined) {
+        await pluginReload;
+        await loadedV3Runtime()?.pluginGuestsSettled();
+        return;
+    }
+    while (true) {
+        const reload = pluginReload;
+        await reload;
+        if (reload !== pluginReload) continue;
+        await Promise.allSettled([getV3PluginInstance(name)?.host.startup, loadedV3Runtime()?.pluginGuestsSettled()]);
+        if (reload === pluginReload) return;
+    }
 }
 
 /**

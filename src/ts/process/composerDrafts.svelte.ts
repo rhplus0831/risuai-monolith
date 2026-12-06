@@ -485,6 +485,9 @@ export function createComposer({
             .then((outcome) => {
                 if (outcome === "written") finishSendHold(key, send.userMessageId);
             });
+        // A send may have awaited history hydration after capturing its snapshot. The hand-off
+        // must not cancel journaling of edits already made to the live composer in that interval.
+        if (!sameComposerSnapshot(snapshot(read(key)), send.snapshot)) schedule(key);
     }
 
     function settleSend(

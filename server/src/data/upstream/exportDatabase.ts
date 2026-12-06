@@ -171,6 +171,8 @@ const METATRON_ONLY_SETTINGS = [
     "realmTermsAccepted",
     "scrollToReplyStartAfterStreaming",
     "disableAutoPopupMessageEditor",
+    "sendKeyDesktop",
+    "sendKeyMobile",
     "credentials",
     "modelPresets",
     "modelProfiles",
@@ -829,16 +831,25 @@ function clearAuxiliaryKeys(db: Root, report: UpstreamExportReport): void {
 /** Removes header overrides and URL credentials from the request settings carried by the backup. */
 function clearRequestCredentials(db: Root): void {
     const presets = asList<Root>(db.botPresets);
+    const customModels = asList<CustomModel>(db.customModels);
     for (const record of [db, ...presets]) {
         if (Array.isArray(record.additionalParams)) {
             record.additionalParams = record.additionalParams.filter((entry) => !isAdditionalHeaderParam(entry));
+        }
+    }
+    for (const model of customModels) {
+        if (typeof model.params === "string") {
+            model.params = model.params
+                .split("\n")
+                .filter((line) => !/^header::/i.test(line))
+                .join("\n");
         }
     }
 
     const endpointSettings = [
         db,
         ...presets,
-        ...asList<Root>(db.customModels),
+        ...customModels,
         ...asList<Root>(db.authRefreshes),
         ...asList<Root>(db.modules).map((module) => module.mcp),
         ...asList<RisuPersona>(db.personas).map((persona) => persona.embeddedModule?.mcp),

@@ -272,8 +272,7 @@
 
     async function switchOffHere(target: PluginRowTarget, off: boolean) {
         if (!resolvePlugin(target)) return;
-        // The list write and the withheld check run before the first await, so the page follows at once;
-        // turning a plugin loaded for now back on changes the list but not the withheld plugins.
+        // The list write and the withheld check run before the first await, so the page follows at once.
         const switched = setPluginOffHere(target.name, off);
         bumpDeviceRevision();
         try {
@@ -459,11 +458,10 @@
                             <button
                                 class="text-green-400 hover:gray-200 cursor-pointer"
                                 onclick={async () => {
-                                    const v = await alertConfirm(language.pluginUpdateFoundInstallIt);
-                                    if (v) {
-                                        const current = resolvePlugin(target);
-                                        if (current) updatePlugin($state.snapshot(current));
-                                    }
+                                    const { name, script, updateURL } = plugin;
+                                    if (!(await alertConfirm(language.pluginUpdateFoundInstallIt))) return;
+                                    if (resolvePlugin(target))
+                                        await updatePlugin({ name, script, updateURL }, target.row);
                                 }}
                             >
                                 <PlusIcon />
@@ -610,8 +608,10 @@
                                 currentPlugins.splice(currentIndex, 1);
                             }
                             // The device list keeps a name only while a row has it.
+                            const hasOwner = () => settings.plugins?.some((entry) => entry.name === name);
+                            const unowned = !hasOwner();
                             let dropFromDeviceList = false;
-                            if (!settings.plugins?.some((entry) => entry.name === name)) {
+                            if (unowned) {
                                 dropItemFromFolders("pluginFolders", name);
                                 dropFromDeviceList = pluginOffHere(name);
                             }
@@ -626,9 +626,10 @@
                                 (async () => {
                                     // Dropping the name from the device list reloads the plugins itself.
                                     await (dropFromDeviceList ? setPluginOffHere(name, false) : loadPlugins());
-                                    // Removal from settings.plugins already blocks owned writes from onUnload.
-                                    // Delete after loadPlugins(): legacy and custom (setDatabase) writes from onUnload can still land.
-                                    if (removal.checked) deleteOwnedPluginStorage(name);
+                                    // Wait for unload on the local path, then recheck ownership before deleting.
+                                    if (!atomic && removal.checked && unowned && !hasOwner()) {
+                                        deleteOwnedPluginStorage(name);
+                                    }
                                 })(),
                             ]);
                         } catch (error) {
