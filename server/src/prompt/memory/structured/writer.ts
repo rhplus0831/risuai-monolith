@@ -1161,7 +1161,7 @@ function patchEvidence(
 /** The patch frame and slots shared by a window and a flush with no window. */
 function buildPatchPrompt(
     arg: WriterContext,
-    patch: Pick<Parameters<typeof patchSlots>[0], "rows" | "event" | "earlier">,
+    patch: Pick<Parameters<typeof patchSlots>[0], "rows" | "event" | "earlier" | "threads">,
     customFrame: typeof parseCustomFrame = parseCustomFrame,
 ): FilledPrompt | { error: string } {
     const { host } = arg;
@@ -1408,6 +1408,7 @@ export function createStructuredWriter(
                   ),
             {
                 pages: [...pages, ...first.plan.created],
+                threads: contents.threads,
                 events: [...earlier, first.admission.event],
                 texts: [
                     ...(opened.quoteTags.greeting !== undefined ? [opened.quoteTags.greeting] : []),
@@ -1420,7 +1421,7 @@ export function createStructuredWriter(
             const promptEarlier = shownPendingEvents(earlier, shown.seen);
             const prompt = buildPatchPrompt(
                 arg,
-                { rows: shown.rows, event: first.admission.event, earlier: promptEarlier },
+                { rows: shown.rows, event: first.admission.event, earlier: promptEarlier, threads: contents.threads },
                 (...args) => {
                     try {
                         return parseCustomFrame(...args);
@@ -1494,6 +1495,8 @@ export function createStructuredWriter(
                 patches: run.patches ?? [],
                 seen: shown.seen,
                 seenRelationships: shown.seenRelationships,
+                seenEntries: shown.seenEntries,
+                threads: fresh.threads,
                 relationshipStandingHardChars,
                 compactions,
                 sceneId,
@@ -1670,7 +1673,7 @@ export async function flushPendingPatches(
             events.map((event) => event.pendingPatch),
             livePages,
         ),
-        { pages: livePages, events },
+        { pages: livePages, events, threads: contents.threads },
     );
     result.refused = shown.refused;
     const noOp: FlushNoop = { outcome: "flushed", result: { ...result } };
@@ -1745,6 +1748,7 @@ export async function flushPendingPatches(
                 rows: shown.rows,
                 event: promptEvents.at(-1)!,
                 earlier: promptEvents.slice(0, -1),
+                threads: contents.threads,
             });
             answer =
                 "error" in prompt
@@ -1791,12 +1795,16 @@ export async function flushPendingPatches(
             patches,
             seen: shown.seen,
             seenRelationships: shown.seenRelationships,
+            seenEntries: shown.seenEntries,
+            threads: fresh.threads,
             relationshipStandingHardChars,
             stamp,
         });
         warnings.push(...applyCompactions({ changes, pages, compactions, stamp }));
         const titles = new Map(
-            [...pages.values(), ...[...changes.values()].map(({ page }) => page)].map(({ id, title }) => [id, title]),
+            [...pages.values(), ...[...changes.values()].map(({ page }) => page)]
+                .filter((page) => page.contextMode !== "never")
+                .map(({ id, title }) => [id, title]),
         );
         return {
             pages: [...changes.values()].map(({ page }) => page),

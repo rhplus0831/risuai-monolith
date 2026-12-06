@@ -3,11 +3,9 @@ import { eligibleHistory } from "../../../../../shared/contextReport.ts";
 import type { Message } from "../../../../../shared/database.ts";
 import type { OpenAIChat } from "../../../../../shared/openai.ts";
 import {
-    MEMORY_DELTA_SLOTS,
     MEMORY_KNOWLEDGE_STANCES,
     MEMORY_PAGE_TYPES,
     MEMORY_PATCH_CONFLICTS,
-    MEMORY_PATCH_OPS,
     MEMORY_THREAD_STATES,
     type CharacterSectionSlot,
     type MemoryPage,
@@ -26,7 +24,7 @@ import type { MemoryEventWrite } from "../../../data/memoryStore.ts";
 import type { MemoryHost } from "../host.ts";
 import type { CompactionTarget } from "./compact.ts";
 import { type CastRow, PROMPT_TAKEN_BACK, revertEntries, SCENE_SECTIONS } from "./pages.ts";
-import { currentSectionLines, type PatchRow, sectionTargetChars } from "./patches.ts";
+import { type PatchRow, sectionTargetChars } from "./patches.ts";
 import { quoteTags, shownText, type QuoteTags } from "./quoteTags.ts";
 import type { WriterWindow } from "./window.ts";
 
@@ -44,7 +42,6 @@ import type { WriterWindow } from "./window.ts";
  * and defines what the slots hold, so the answer's validation is the same whatever the frame.
  * The preset's `keyLineGuidance` adds one rule to the analysis `rules` slot, including in a custom frame
  * that quotes it. Patch rules follow the listed rows; default-prompts answers keep the full rules.
- * The delta rule needs an editable character list section with three current lines and no size guidance.
  * Scene field limits start the analysis `scene` slot, so the analysis rules do not depend on the scene.
  * Only the `messages` slot tags quotable segments; the parser resolves answer references to source text.
  * The owner's own instructions (`structuredMemoryInstructionsOverride`) end the `rules` slot of the
@@ -131,6 +128,7 @@ export type PatchInput = {
     /** The owner's own instructions, which end the rules slot. */
     ownerInstructions?: string;
     rows: readonly PatchRow[];
+    threads?: readonly Pick<MemoryThread, "id" | "title">[];
     relationshipStandingSoftChars?: number;
     /** The event as admitted, so nothing unverified reaches a page. */
     event: MemoryEventWrite;
@@ -208,9 +206,8 @@ const KEY_LINE_GUIDANCE_RULE =
     "- Choose as key lines the ones that carry a decision, a promise, a revealed fact, or a feeling; leave out greetings and filler.";
 
 const PATCH_FORMAT = `Answer with one JSON object and nothing else:
-{ "patches": [{ "pageId": "page id", "heading": "section heading", "targetPageId": "target page id, on relationships", "targetName": "listed target name, only for an existing unlinked relationship", "op": "${MEMORY_PATCH_OPS.join(" or ")}", "body": "the section's whole new text, on an upsert", "delta": { "add": ["new line"], "replace": [{ "match": "existing line or its - <name>: start", "line": "replacement line" }], "remove": ["existing line or its - <name>: start"] }, "conflict": "${MEMORY_PATCH_CONFLICTS.join(" or ")}, when it replaces a value", "was": "the value it replaces, without its \\"(was: ...)\\" line", "confidence": 0.9 }] }
-For a character's relationships, omit delta and name one target per patch with targetPageId or an already-listed targetName.
-Use delta only on a delta op, omitting unused lists: at most ${LIMITS.deltaLinesPerPatch} entries per list, ${LIMITS.deltaLineChars} characters per line or match, and ${LIMITS.sectionBodyChars} characters in total. For match and remove, copy an existing line as shown, or its - <name>: start; a start is used only when no line matches exactly and must name one line. Code drops a (was: ...) line itself, so match and remove never name one. A delta never empties a section; delete does.
+{ "patches": [{ "pageId": "page id", "heading": "section heading or entry slot", "entryLabel": "short item name, for condition, goals, inventory or openContinuity", "targetPageId": "optional live page link for an entry, or relationship target", "targetThreadId": "optional listed thread id for an entry", "targetName": "listed target name, only for an existing unlinked relationship", "op": "upsert or delete", "body": "the whole current value, on an upsert", "conflict": "${MEMORY_PATCH_CONFLICTS.join(" or ")}, when it replaces a value", "was": "the value it replaces", "confidence": 0.9 }] }
+For character entries, name one item per patch using heading and entryLabel. For relationships, name one target per patch with targetPageId or an already-listed targetName.
 At most ${LIMITS.patchesPerCall} patches, each body at most ${LIMITS.sectionBodyChars} characters. With nothing to change, answer { "patches": [] }.`;
 
 type PatchRuleCondition =
@@ -223,7 +220,6 @@ type PatchRuleCondition =
     | "disputed"
     | "userCorrected"
     | "maxChars"
-    | "delta"
     | "takenBack";
 
 /** Last rule of the default patch's stable leading system block. */
@@ -240,15 +236,15 @@ function renderPatchRules(
         `- An upsert replaces the section's whole text, so repeat what stays true in it.`,
         keep("locked")
             ? keep("notShown")
-                ? `- A locked section shows at most a short excerpt for context; never patch it or a section listed under notShown, and never leave a page with no text.`
-                : "- A locked section shows at most a short excerpt for context; never patch it, and never leave a page with no text."
+                ? `- A locked section or entry shows at most a short excerpt for context; never patch it or an item listed under notShown, relationshipsNotShown or entriesNotShown, and never leave a page with no text.`
+                : "- A locked section or entry shows at most a short excerpt for context; never patch it, and never leave a page with no text."
             : keep("notShown")
-              ? "- Never patch a section listed under notShown, and never leave a page with no text."
+              ? "- Never patch an item listed under notShown, relationshipsNotShown or entriesNotShown, and never leave a page with no text."
               : "- Never leave a page with no text.",
         keep("reason") &&
             `- A page's "reason" is the analysis call's note of what changes on it: a lead to check against the event, not itself evidence.`,
         keep("character") &&
-            `- A character page uses only the headings it lists, and a heading marked empty has no text yet.`,
+            `- A character page uses identity and currentState prose, relationships, and individual condition, goals, inventory and openContinuity entries. A heading marked empty has no text yet.`,
         keep("nonCharacter") &&
             `- Non-character pages (location, item, faction, concept, note) use free headings: keep a small set of reusable headings (such as overview, current state, features, owner, or members) and update them in place instead of creating a new heading every turn.`,
         keep("identity") &&
@@ -259,15 +255,15 @@ function renderPatchRules(
         keep("currentState") &&
             `- currentState holds what is true of the character right now: where they are, what they are doing, how they feel. An upsert replaces it with the present state and keeps nothing that has passed. The state of their body and the values the story tracks for them are condition, not currentState.`,
         keep("condition") &&
-            `- condition holds the state of the character's body (health, injuries, fatigue, a lasting physical change) and the values the story tracks for them (HP, MP, a level, a stat, a gauge, a counter), one short line each, - <name>: <current value>. It outlasts the scene: an upsert repeats every line the event leaves unchanged, replaces a changed line with its present value, and removes a line only when the event shows it no longer applies. What the character carries or owns, money included, is inventory, and a debt or a promise is openContinuity, not condition.`,
+            `- condition holds the body's health, injuries, fatigue, lasting physical changes and tracked values such as HP, MP, levels, stats or counters. Patch each item individually with heading "condition", a concise short item name in entryLabel, op "upsert" or "delete", and its concise current value in body, aiming for at most ${LIMITS.entryTextSoftChars} characters. Never write "(was: ...)" lines. Optionally link targetPageId to a live non-scene page other than this character, and targetThreadId to a listed thread id. Leave locked or entriesNotShown entries untouched.`,
         keep("relationships") &&
             `- relationships are per-target entries under a character's relationships list: patch one target per patch with heading "relationships", op "upsert" or "delete", and targetPageId (for a live non-scene page other than the character) or targetName (only to update or delete an already listed unlinked target; never create a new targetName). Keep each standing focused on current standing in at most ${relationshipStandingSoftChars} characters; never write "(was: ...)" lines in a standing, and leave locked or omitted entries untouched.`,
         keep("goals") &&
-            `- goals holds what the character is pursuing, one short line each; remove a goal once it is reached or given up.`,
+            `- goals holds what the character is pursuing; delete an item once reached or given up. Patch each item individually with heading "goals", a concise short item name in entryLabel, op "upsert" or "delete", and its concise current value in body, aiming for at most ${LIMITS.entryTextSoftChars} characters. Never write "(was: ...)" lines. Optionally link targetPageId to a live non-scene page other than this character, and targetThreadId to a listed thread id. Leave locked or entriesNotShown entries untouched.`,
         keep("inventory") &&
-            `- inventory holds what the character carries or owns, one short line each; remove what is lost, spent, or given away. Keep a notable item's ownership as one line here while its detailed properties, history, and state live on its own item page.`,
+            `- inventory holds what the character carries or owns, including money; delete items lost, spent or given away, and link notable items to their detailed item pages. Patch each item individually with heading "inventory", a concise short item name in entryLabel, op "upsert" or "delete", and its concise current value in body, aiming for at most ${LIMITS.entryTextSoftChars} characters. Never write "(was: ...)" lines. Optionally link targetPageId to a live non-scene page other than this character, and targetThreadId to a listed thread id. Leave locked or entriesNotShown entries untouched.`,
         keep("openContinuity") &&
-            `- openContinuity holds unresolved details later scenes must stay consistent with (a debt, a promise, a thing left behind), one short line each; remove one once it is resolved.`,
+            `- openContinuity holds unresolved details such as debts, promises or things left behind; delete an item once resolved. Patch each item individually with heading "openContinuity", a concise short item name in entryLabel, op "upsert" or "delete", and its concise current value in body, aiming for at most ${LIMITS.entryTextSoftChars} characters. Never write "(was: ...)" lines. Optionally link targetPageId to a live non-scene page other than this character, and targetThreadId to a listed thread id. Leave locked or entriesNotShown entries untouched.`,
         PATCH_STABLE_END,
         keep("disputed") &&
             `- A section marked disputed holds two values, the second on a "[disputed]" line, because an earlier event contradicted the first without settling it. When the event shows which is true, upsert the section with that one value and no "[disputed]" line; otherwise leave the section as it is.`,
@@ -275,8 +271,6 @@ function renderPatchRules(
             `- A section marked userCorrected holds a person's words: change it only when the event contradicts them.`,
         keep("maxChars") &&
             `- When you upsert a section with maxChars, keep what is true now, drop repetition and details the story has moved past, and stay within maxChars characters.`,
-        keep("delta") &&
-            `- Prefer a delta when only some lines change in a character's ${MEMORY_DELTA_SLOTS.join(", ")} with at least three current lines; use an upsert for identity, currentState, disputed, maxChars or empty sections, and non-character pages.`,
         keep("takenBack") &&
             `- A person undid what a page lists under takenBack: do not write that text again, and do not delete a section marked deleted there.`,
         `- "conflict" is "change" when the story moved on from the old value, and "contradiction" when both cannot be true and the story does not say why, with "confidence" from 0 to 1 that the new value is right.`,
@@ -288,7 +282,7 @@ function renderPatchRules(
 
 const PATCH_RULES = renderPatchRules(() => true);
 
-/** Row-specific rules, with later events winning in a batch; deltas need three lines without size guidance. */
+/** Row-specific rules, with later events winning in a batch. */
 function patchRulesFor(rows: readonly PatchRow[], several: boolean, relationshipStandingSoftChars?: number): string {
     const characters = rows.filter((row) => row.type === "character");
     const sections = rows.flatMap((row) => row.sections);
@@ -301,40 +295,55 @@ function patchRulesFor(rows: readonly PatchRow[], several: boolean, relationship
         locked: rows.some(
             (row) =>
                 row.sections.some((section) => "locked" in section) ||
-                (row.relationships?.some((rel) => "locked" in rel) ?? false),
+                (row.relationships?.some((rel) => "locked" in rel) ?? false) ||
+                (row.entries?.some((entry) => "locked" in entry) ?? false),
         ),
-        notShown: rows.some((row) => row.notShown.length > 0 || (row.relationshipsNotShown?.length ?? 0) > 0),
+        notShown: rows.some(
+            (row) =>
+                row.notShown.length > 0 ||
+                (row.relationshipsNotShown?.length ?? 0) > 0 ||
+                (row.entriesNotShown?.length ?? 0) > 0,
+        ),
         reason: rows.some((row) => row.reason !== undefined),
         character: characters.length > 0,
         nonCharacter: rows.some((row) => row.type !== "character"),
         identity: editable.has("identity"),
         currentState: editable.has("currentState"),
-        condition: editable.has("condition"),
+        condition:
+            editable.has("condition") ||
+            characters.some(
+                (row) => row.entries !== undefined || row.entriesNotShown?.some((entry) => entry.slot === "condition"),
+            ),
         relationships: characters.some((row) => row.relationships !== undefined),
-        goals: editable.has("goals"),
-        inventory: editable.has("inventory"),
-        openContinuity: editable.has("openContinuity"),
+        goals:
+            editable.has("goals") ||
+            characters.some(
+                (row) => row.entries !== undefined || row.entriesNotShown?.some((entry) => entry.slot === "goals"),
+            ),
+        inventory:
+            editable.has("inventory") ||
+            characters.some(
+                (row) => row.entries !== undefined || row.entriesNotShown?.some((entry) => entry.slot === "inventory"),
+            ),
+        openContinuity:
+            editable.has("openContinuity") ||
+            characters.some(
+                (row) =>
+                    row.entries !== undefined || row.entriesNotShown?.some((entry) => entry.slot === "openContinuity"),
+            ),
         disputed: rows.some(
             (row) =>
                 row.sections.some((section) => "disputed" in section && section.disputed === true) ||
-                (row.relationships?.some((rel) => "disputed" in rel && rel.disputed === true) ?? false),
+                (row.relationships?.some((rel) => "disputed" in rel && rel.disputed === true) ?? false) ||
+                (row.entries?.some((entry) => "disputed" in entry && entry.disputed === true) ?? false),
         ),
         userCorrected: rows.some(
             (row) =>
                 row.sections.some((section) => "userCorrected" in section && section.userCorrected === true) ||
-                (row.relationships?.some((rel) => "userCorrected" in rel && rel.userCorrected === true) ?? false),
+                (row.relationships?.some((rel) => "userCorrected" in rel && rel.userCorrected === true) ?? false) ||
+                (row.entries?.some((entry) => "userCorrected" in entry && entry.userCorrected === true) ?? false),
         ),
         maxChars: sections.some((section) => "maxChars" in section && section.maxChars !== undefined),
-        delta: characters.some((row) =>
-            row.sections.some(
-                (section) =>
-                    "body" in section &&
-                    MEMORY_DELTA_SLOTS.some((slot) => slot === section.heading) &&
-                    !section.disputed &&
-                    section.maxChars === undefined &&
-                    currentSectionLines(section.body).filter((line) => line.trim() !== "").length >= 3,
-            ),
-        ),
         takenBack: rows.some((row) => row.takenBack !== undefined),
     };
     const rules = renderPatchRules((condition) => conditions[condition], relationshipStandingSoftChars);
@@ -591,6 +600,7 @@ export function patchSlots({
     event,
     earlier = [],
     relationshipStandingSoftChars,
+    threads = [],
 }: PatchInput): PatchSlots {
     const events = [...earlier, event].map(
         ({ title, summary, participants, storyTime, keyLines, stateChanges, knowledge, relationshipShifts }) => ({
@@ -612,7 +622,16 @@ export function patchSlots({
         ),
         language: clampText(language, LIMITS.labelChars),
         cast: rows.map((row) => JSON.stringify(row)).join("\n"),
-        previous: JSON.stringify(events.length === 1 ? events[0] : { events }),
+        previous: JSON.stringify({
+            ...(events.length === 1 ? events[0] : { events }),
+            ...(threads.length
+                ? {
+                      threads: threads
+                          .slice(0, LIMITS.promptThreads)
+                          .map(({ id, title }) => ({ id, title: clampText(title, LIMITS.threadTitleChars) })),
+                  }
+                : {}),
+        }),
     };
 }
 

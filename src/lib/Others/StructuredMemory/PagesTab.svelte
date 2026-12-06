@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+    import MemoryEntryList from "./MemoryEntryList.svelte";
     import MemoryPageShifts from "./MemoryPageShifts.svelte";
     import {
         ChevronDownIcon,
@@ -68,6 +69,8 @@
     import type { loreBook } from "../../../../shared/database.ts";
     import {
         CHARACTER_SECTION_SLOTS,
+        CHARACTER_PROSE_SLOTS,
+        CHARACTER_ENTRY_SLOTS,
         MEMORY_CONTEXT_MODES,
         MEMORY_CREATABLE_PAGE_TYPES,
         MEMORY_FIND_HITS_MAX,
@@ -243,6 +246,7 @@
     let pageFactFields = $state<PageFactFields>(blankPageFact());
 
     let selectedId = $state<string | null>(null);
+    let highlightedEntry = $state<{ pageId: string; entryId: string } | null>(null);
     let view = $state<string | number>("read");
     /** The tab's copy of the selected page, with the revision the next edit names. */
     let copy = $state.raw<StructuredMemoryRecordAnswer<"pages"> | null>(null);
@@ -474,9 +478,7 @@
     const missingCharacterSlots = $derived.by<string[]>(() => {
         const page = copy?.data;
         return page?.type === "character"
-            ? CHARACTER_SECTION_SLOTS.filter(
-                  (slot) => slot !== "relationships" && !page.sections.some((s) => s.heading === slot),
-              )
+            ? CHARACTER_PROSE_SLOTS.filter((slot) => !page.sections.some((s) => s.heading === slot))
             : [];
     });
     const unsupportedIds = $derived(new Set(contents?.unsupportedPages));
@@ -541,6 +543,7 @@
             const { heading, eventId, kind, revertedBy } = entry;
             if (
                 entry.relationshipId !== undefined ||
+                entry.entryId !== undefined ||
                 heading === null ||
                 revertedBy ||
                 kind === "revert" ||
@@ -555,7 +558,12 @@
             if (kind === "compact") {
                 const patch = entries
                     .slice(0, index)
-                    .findLast((earlier) => earlier.relationshipId === undefined && earlier.heading === heading);
+                    .findLast(
+                        (earlier) =>
+                            earlier.relationshipId === undefined &&
+                            earlier.entryId === undefined &&
+                            earlier.heading === heading,
+                    );
                 if (!patch || patch.kind === "compact" || patch.eventId !== eventId) {
                     continue;
                 }
@@ -693,6 +701,7 @@
         const headings = page.sections.map(({ heading }) => heading);
         if (page.type === "character" && (page.relationships?.length ?? 0) > 0 && !headings.includes("relationships"))
             headings.push("relationships");
+        for (const { slot } of page.entries ?? []) if (!headings.includes(slot)) headings.push(slot);
         return headings;
     }
 
@@ -1199,6 +1208,7 @@
         }
         resetTools();
         selectedId = id;
+        if (highlightedEntry?.pageId !== id) highlightedEntry = null;
         copy = null;
         recordFailure = null;
         editor = null;
@@ -1280,7 +1290,7 @@
         ref = chatRef,
     ) {
         if (controlsOff || !copy) {
-            return;
+            return false;
         }
         const before = copy;
         sending = true;
@@ -1295,12 +1305,14 @@
             alertError(memoryReadFailureText(result));
         }
         if (!sameChat(ref)) {
-            return;
+            return false;
         }
-        if (result.outcome !== "ok" || !keep(result.value)) {
+        const accepted = result.outcome === "ok" && keep(result.value);
+        if (!accepted) {
             copy = before;
             read(result.outcome === "refused" && result.reason === "changed");
         }
+        return accepted;
     }
 
     /** Sends `edit` with `applied` as the copy meanwhile. A section's own success closes its editor. */
@@ -1508,6 +1520,9 @@
         const unsupportedSections = copy.data.sections.filter(({ unsupported }) => unsupported);
         const unsupportedRelationships = (copy.data.relationships ?? []).filter(({ unsupported }) => unsupported);
         const edits: StructuredMemoryEdit[] = [
+            ...(copy.data.entries ?? [])
+                .filter(({ unsupported }) => unsupported)
+                .map(({ id }): StructuredMemoryEdit => ({ kind: "entryKeep", pageId, entryId: id, preserve })),
             ...unsupportedSections.map(({ heading }): StructuredMemoryEdit => ({
                 kind: "sectionKeep",
                 pageId,
@@ -1619,7 +1634,7 @@
             return;
         }
         if (type === "character") {
-            newNoteHeading = CHARACTER_SECTION_SLOTS[0];
+            newNoteHeading = CHARACTER_PROSE_SLOTS[0];
         } else if (newNoteType === "character") {
             newNoteHeading = "";
         }
@@ -2014,6 +2029,13 @@
             body.push(
                 `## ${codeText(text.headings, "relationships")}\n${page.relationships!.map((rel) => `- ${relationshipTargetLabel(rel.target)}: ${rel.standing}`).join("\n")}`,
             );
+        }
+        for (const slot of CHARACTER_ENTRY_SLOTS) {
+            const entries = page.entries?.filter((entry) => entry.slot === slot) ?? [];
+            if (entries.length)
+                body.push(
+                    `## ${codeText(text.headings, slot)}\n${entries.map((entry) => `- ${entry.label}: ${entry.text}`).join("\n")}`,
+                );
         }
         const entry: loreBook = {
             key: [page.title, ...page.aliases].join(","),
@@ -2707,9 +2729,11 @@
                     <span class="flex flex-wrap min-w-0 gap-x-2 text-textcolor2">
                         <span>{summary}</span>
                         <span
-                            >{entry.relationshipId !== undefined && entry.relationshipTarget
-                                ? `${codeText(text.headings, "relationships")} (${relationshipTargetLabel(entry.relationshipTarget)})`
-                                : codeText(text.headings, entry.heading)}</span
+                            >{entry.entryId !== undefined
+                                ? `${codeText(text.headings, entry.heading)}${entry.entryLabel ? ` (${entry.entryLabel})` : ""}`
+                                : entry.relationshipId !== undefined && entry.relationshipTarget
+                                  ? `${codeText(text.headings, "relationships")} (${relationshipTargetLabel(entry.relationshipTarget)})`
+                                  : codeText(text.headings, entry.heading)}</span
                         >
                         {@render historyMarks(entry)}
                     </span>
@@ -2767,7 +2791,7 @@
                 <span class="text-textcolor2">{toolText.sectionHeading}</span>
                 {#if newNoteType === "character"}
                     <SelectInput size="sm" bind:value={newNoteHeading} disabled={controlsOff}>
-                        {#each CHARACTER_SECTION_SLOTS as slot}
+                        {#each CHARACTER_PROSE_SLOTS as slot}
                             <OptionInput value={slot}>{codeText(text.headings, slot)}</OptionInput>
                         {/each}
                     </SelectInput>
@@ -3470,6 +3494,30 @@
     {/if}
 {/snippet}
 
+{#snippet entryLists(page: MemoryPage, manage: boolean)}
+    {#if page.type === "character"}
+        {#each CHARACTER_ENTRY_SLOTS as slot (slot)}
+            {#key `${page.id}:${slot}`}
+                <MemoryEntryList
+                    pageId={page.id}
+                    {slot}
+                    entries={page.entries ?? []}
+                    pages={(contents?.pages ?? []).filter(({ id, type }) => id !== page.id && type !== "scene")}
+                    threads={contents?.threads ?? []}
+                    disabled={actionsOff || inTrash}
+                    manage={manage && !inTrash}
+                    onlyUnsupported={only === "unsupported"}
+                    highlightEntryId={highlightedEntry?.pageId === page.id ? highlightedEntry.entryId : undefined}
+                    {draftLifetime}
+                    onEdit={(edit) => send(edit, page)}
+                    onSelectPage={(id) => (only === "unsupported" ? open({ tab: "pages", id }) : void select(id))}
+                    onOpenThread={(id) => open({ tab: "threads", id })}
+                />
+            {/key}
+        {/each}
+    {/if}
+{/snippet}
+
 {#snippet pageDetail(page: MemoryPage)}
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         <h2 class="min-w-0 text-xl font-semibold break-words">{page.title}</h2>
@@ -3583,7 +3631,8 @@
                 </section>
             {/each}
             {@render relationshipsRead(page)}
-            {#if readSections(page).length === 0 && (page.type !== "character" || !page.relationships?.length) && !(page.type === "scene" && page.placePageId)}
+            {@render entryLists(page, false)}
+            {#if readSections(page).length === 0 && (page.type !== "character" || !page.relationships?.length) && !page.entries?.length && !(page.type === "scene" && page.placePageId)}
                 <p class="text-textcolor2">{text.noSections}</p>
             {/if}
             {#if page.type !== "scene"}{@render pageFacts(page)}{/if}
@@ -3696,6 +3745,7 @@
             {/each}
         {/if}
         {@render relationshipsManage(page)}
+        {@render entryLists(page, true)}
         {#if page.type !== "scene"}{@render pageFacts(page)}{/if}
         <h3 class="font-semibold">{text.history}</h3>
         {#if history.length === 0}
@@ -3770,7 +3820,13 @@
                             disabled={sending}
                             onclick={() =>
                                 hit.kind === "page"
-                                    ? select(hit.id)
+                                    ? (async () => {
+                                          await select(hit.id);
+                                          if (selectedId === hit.id)
+                                              highlightedEntry = hit.entryId
+                                                  ? { pageId: hit.id, entryId: hit.entryId }
+                                                  : null;
+                                      })()
                                     : open({ tab: hit.kind === "fact" ? "facts" : "timeline", id: hit.id })}
                             data-memory-find-kind={hit.kind}
                             data-memory-find-id={hit.id}

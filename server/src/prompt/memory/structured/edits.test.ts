@@ -866,20 +866,27 @@ it("adds missing character slots, deletes non-scene sections with history snapsh
     const scene: MemoryPage = { ...hero, id: "scene", type: "scene", title: "Scene", sections: [], participants: [] };
     const live = [hero, harbor, scene];
 
-    // Character can manually add missing allowed slot ("goals").
-    const addedGoal = applyPageEdit(
+    // Character prose slots allow adding missing identity or currentState, while entry slots remain rejected for sectionAdd.
+    const addedState = applyPageEdit(
         hero,
-        { kind: "sectionAdd", pageId: "hero", heading: "goals", body: "Reach the lighthouse" },
+        { kind: "sectionAdd", pageId: "hero", heading: "currentState", body: "At the lighthouse" },
         stamp,
     )!;
-    expect(addedGoal.sections.map(({ heading }) => heading)).toEqual(["identity", "goals"]);
+    expect(addedState.sections.map(({ heading }) => heading)).toEqual(["identity", "currentState"]);
+    expect(() =>
+        applyPageEdit(
+            hero,
+            { kind: "sectionAdd", pageId: "hero", heading: "goals", body: "Reach the lighthouse" },
+            stamp,
+        ),
+    ).toThrow(expect.objectContaining({ reason: "invalid" }));
 
     // Deleting a non-scene section removes it and preserves marks & evidence in edit history.
     const parsedDel = parseMemoryEdit({ kind: "sectionDelete", pageId: "hero", heading: "identity" });
     expect(parsedDel).toEqual({ kind: "sectionDelete", pageId: "hero", heading: "identity" });
     if (!parsedDel || parsedDel.kind !== "sectionDelete") throw new Error("Expected sectionDelete edit");
-    const removed = applyPageEdit(addedGoal, parsedDel, stamp)!;
-    expect(removed.sections.map(({ heading }) => heading)).toEqual(["goals"]);
+    const removed = applyPageEdit(addedState, parsedDel, stamp)!;
+    expect(removed.sections.map(({ heading }) => heading)).toEqual(["currentState"]);
     expect(removed.history.at(-1)).toMatchObject({
         heading: "identity",
         kind: "edit",

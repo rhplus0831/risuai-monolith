@@ -1,10 +1,12 @@
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
 import {
-    CHARACTER_SECTION_SLOTS,
+    CHARACTER_PROSE_SLOTS,
+    CHARACTER_ENTRY_SLOTS,
+    pageEntryKey,
+    type MemoryPageEntry,
+    type MemoryThread,
     type CharacterSectionSlot,
-    MEMORY_DELTA_SLOTS,
     MEMORY_PATCH_CONFLICTS,
-    MEMORY_PATCH_OPS,
     type MemoryEvent,
     type MemoryHistoryChangeKind,
     type MemoryPage,
@@ -29,6 +31,8 @@ import {
     addPage,
     changedSectionTexts,
     changeRelationship,
+    changeEntry,
+    entryWarning,
     changeSection,
     DISPUTED_LINE,
     disputedStanding,
@@ -51,9 +55,9 @@ import {
  * The patch call's rules, without any I/O: what it shows of its pages, what is kept of its answer, and
  * what that makes of the pages as they stand at the commit.
  *
- * - A refusal other than `sectionTooLong` or `relationshipTooLong` cancels the page's group, so a fact moved between two sections
+ * - Lock and visibility refusals cancel the page's group, so a fact moved between two sections
  *   cannot lose one half of the move. Its warning names the cause and valid patches read `pageRefused`.
- *   Oversized text refuses only its patch, so the page's other sections and relationships can keep updating.
+ *   Length refusals and entry target or capacity refusals affect only their own patch.
  *   Other pages still apply and the event commits: one page's refusal is no failure of the run.
  * - What the call showed is compared with the fresh page, by existence as well as by body, for every
  *   heading a patch names: a section deleted during the call cannot come back as new, and one added
@@ -66,14 +70,11 @@ import {
  *   answered or once joined, is refused.
  * - A body loses whole "(was: ...)" records before it is read (`withoutWasLines`): code writes the
  *   record from `was` once, so echoed history cannot accumulate or become current text.
- * - A delta changes lines of an existing, undisputed character list section, then follows the upsert
- *   path. Matches select distinct original lines; stored "(was: ...)" records are left out whole.
- *   A malformed delta is left out whole, and its kept texts may total at most `sectionBodyChars`.
  * - The model never sets what code owns: evidence, flags, locks, and history are `changeSection`'s.
  * - A patch may replace a `userCorrected` section: only a lock refuses it. The call shows the mark and its
  *   rules ask for a contradiction, and what such a patch does to the mark is `changeSection`'s.
  * - `maxChars` guides an upsert of a shown section near or past its budget. Admission uses `sectionBodyChars`.
- * - Character relationships are per-target upserts or deletes, never deltas. Only relevant targets reach
+ * - Character relationships are per-target upserts or deletes. Only relevant targets reach
  *   the prompt; omitted and locked targets stay unseen. A new target must name a live non-scene page
  *   other than the character. Standing text uses its own hard cap and never appends a `(was: ...)` line.
  * - A page with no editable section and no room for a legal new one is refused `allLocked` before it
@@ -92,8 +93,8 @@ type PatchRowSection =
 
 /** What a person took back of a page: a section's text, or `deleted` for a deletion they undid. */
 type PatchRowTakenBack =
-    | { heading: string; text: string }
-    | { heading: string; deleted: true }
+    | { heading: string; entryLabel?: string; text: string }
+    | { heading: string; entryLabel?: string; deleted: true }
     | { heading: "relationships"; targetPageId?: string; targetName?: string; text: string }
     | { heading: "relationships"; targetPageId?: string; targetName?: string; deleted: true };
 
@@ -103,6 +104,19 @@ export type PatchRowRelationship =
     | { targetPageId: string; targetTitle: string; locked: true; excerpt?: string }
     | { targetName: string; locked: true; excerpt?: string };
 
+export type PatchRowEntry =
+    | {
+          slot: string;
+          label: string;
+          text: string;
+          targetPageId?: string;
+          targetTitle?: string;
+          targetThreadId?: string;
+          userCorrected?: true;
+          disputed?: true;
+      }
+    | { slot: string; label: string; locked: true; excerpt?: string };
+
 /** A page as the patch call lists it. */
 export type PatchRow = {
     id: string;
@@ -111,6 +125,8 @@ export type PatchRow = {
     /** The analysis call's note of what changes on the page, at most `factChars` like its own clamp. */
     reason?: string;
     sections: PatchRowSection[];
+    entries?: PatchRowEntry[];
+    entriesNotShown?: { slot: string; label: string }[];
     relationships?: PatchRowRelationship[];
     relationshipsNotShown?: ({ targetPageId: string; targetTitle: string } | { targetName: string })[];
     /** The editable sections past the call's budget, by heading. */
@@ -125,6 +141,7 @@ export type ShownPages = {
     /** By page id then heading, the editable body shown; null for locked sections and omitted bodies. */
     seen: ReadonlyMap<string, ReadonlyMap<string, string | null>>;
     /** By page id then target key, the shown standing; null for locked, filtered or omitted entries. */
+    seenEntries?: ReadonlyMap<string, ReadonlyMap<string, string | null>>;
     seenRelationships?: ReadonlyMap<string, ReadonlyMap<string, string | null>>;
     /** Targets with no writable section or legal addition, or with editable bodies none of which fit. */
     refused: MemoryReceipt["refused"];
@@ -135,19 +152,23 @@ export type ParsedPatches = { ok: true; patches: MemoryPatch[]; warnings: Warnin
 
 export type ShowTargetsContext = {
     pages?: readonly MemoryPage[];
-    events?: readonly Pick<
+    events?: readonly (Pick<
         MemoryEventWrite,
         "title" | "summary" | "participants" | "keyLines" | "stateChanges" | "knowledge" | "relationshipShifts"
-    >[];
+    > &
+        Partial<Pick<MemoryEventWrite, "openThreads">>)[];
     texts?: readonly string[];
+    threads?: readonly Pick<MemoryThread, "id">[];
 };
 
 /** A patch's effect once it is admitted: a null `body` removes the section. */
 type SectionEdit = { heading: string; body: string | null; kind: MemoryHistoryChangeKind; disputed?: boolean };
 
 type GroupEdit =
-    | ({ isRelationship: false } & SectionEdit)
+    | ({ isEntry?: false; isRelationship: false } & SectionEdit)
+    | ({ isEntry: true; isRelationship: false } & Parameters<typeof changeEntry>[2])
     | {
+          isEntry?: false;
           isRelationship: true;
           target: MemoryRelationshipTarget;
           standing: string | null;
@@ -155,7 +176,10 @@ type GroupEdit =
           disputed?: boolean;
       };
 
-const CHARACTER_PATCH_SECTION_SLOTS = CHARACTER_SECTION_SLOTS.filter((slot) => slot !== "relationships");
+const CHARACTER_PATCH_SECTION_SLOTS = CHARACTER_PROSE_SLOTS;
+const entrySlot = (heading: string): boolean => (CHARACTER_ENTRY_SLOTS as readonly string[]).includes(heading);
+const entrySlotLocked = (page: Pick<MemoryPage, "sections">, slot: string): boolean =>
+    page.sections.some(({ heading, locked }) => heading === slot && locked);
 
 /** Whether a target has an editable section or can add one under `resolveGroup`'s rules. */
 export function writablePage(page: MemoryPage): boolean {
@@ -167,14 +191,21 @@ export function writablePage(page: MemoryPage): boolean {
         );
     }
     return (
-        page.sections.some(({ locked }) => !locked) ||
-        page.relationships?.some(({ locked }) => !locked) === true ||
-        (page.sections.length === 0 && (page.relationships?.length ?? 0) === 0) ||
+        page.sections.some(
+            ({ heading, locked }) => (CHARACTER_PROSE_SLOTS as readonly string[]).includes(heading) && !locked,
+        ) ||
         (page.sections.length < LIMITS.sectionsPerPage &&
-            CHARACTER_PATCH_SECTION_SLOTS.some((slot) => !page.sections.some(({ heading }) => heading === slot))) ||
+            CHARACTER_PROSE_SLOTS.some((slot) => !page.sections.some(({ heading }) => heading === slot))) ||
         (page.relationships !== undefined
-            ? page.relationships.length < LIMITS.relationshipsPerPage
-            : !page.sections.some(({ heading }) => heading === "relationships"))
+            ? page.relationships.some(({ locked }) => !locked) ||
+              page.relationships.length < LIMITS.relationshipsPerPage
+            : !page.sections.some(({ heading, locked }) => heading === "relationships" && locked)) ||
+        CHARACTER_ENTRY_SLOTS.some(
+            (slot) =>
+                !entrySlotLocked(page, slot) &&
+                ((page.entries?.length ?? 0) < LIMITS.entriesPerPage ||
+                    page.entries?.some((entry) => entry.slot === slot && !entry.locked)),
+        )
     );
 }
 
@@ -270,13 +301,16 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
     const rows: PatchRow[] = [];
     const seen = new Map<string, Map<string, string | null>>();
     const seenRelationships = new Map<string, Map<string, string | null>>();
+    const seenEntries = new Map<string, Map<string, string | null>>();
     const livePageMap = new Map(
         [...(context?.pages ?? []), ...targets.map(({ page }) => page)]
             .filter((page) => page.trashedAt === undefined && page.type !== "scene")
             .map((page) => [page.id, page]),
     );
     const livePages = [...livePageMap.values()];
-    const titles = new Map(livePages.map(({ id, title }) => [id, title]));
+    const titles = new Map(
+        livePages.filter((page) => page.contextMode !== "never").map(({ id, title }) => [id, title]),
+    );
     const relevantPageIds = new Set([
         ...(context?.events ?? []).flatMap((event) => [
             ...event.participants,
@@ -312,6 +346,39 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
             return [page.id, state && { ...state, relevant }] as const;
         }),
     );
+    const relevantThreadIds = new Set(
+        (context?.events ?? []).flatMap((event) => [
+            ...(event.openThreads?.close ?? []),
+            ...(event.openThreads?.transitions ?? []).map(({ threadId }) => threadId),
+        ]),
+    );
+    const orderedEntries = new Map(
+        targets.map(({ page, candidate }) => {
+            const texts = [...eventTexts, candidate.reason, ...(context?.texts ?? [])];
+            const relevant = (entry: MemoryPageEntry) =>
+                !!(entry.targetPageId && relevantPageIds.has(entry.targetPageId)) ||
+                !!(
+                    entry.targetThreadId &&
+                    (relevantThreadIds.has(entry.targetThreadId) ||
+                        texts.some((text) => text.includes(entry.targetThreadId!)))
+                ) ||
+                pageNamedInTexts({ title: entry.label, aliases: [] }, texts);
+            return [
+                page.id,
+                (page.entries ?? [])
+                    .map((entry) => (entrySlotLocked(page, entry.slot) ? { ...entry, locked: true } : entry))
+                    .toSorted(
+                        (a, b) =>
+                            Number(b.slot === "condition") - Number(a.slot === "condition") ||
+                            Number(relevant(b)) - Number(relevant(a)) ||
+                            Number(a.locked) - Number(b.locked) ||
+                            b.updatedAt - a.updatedAt,
+                    ),
+            ] as const;
+        }),
+    );
+    const showSection = (page: MemoryPage, heading: string, locked: boolean) =>
+        page.type !== "character" || (heading !== "knowledge" && (!entrySlot(heading) || locked));
     const targetFields = (target: MemoryRelationshipTarget) =>
         target.kind === "page"
             ? { targetPageId: target.pageId, targetTitle: relationshipTargetLabel(target, titles) }
@@ -330,6 +397,24 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
             page.id,
             listed.flatMap((entry): PatchRowTakenBack[] => {
                 const { heading, before } = entry;
+                if (entry.entryId !== undefined) {
+                    const item =
+                        entry.entryBefore ??
+                        page.entries?.find((item) => item.id === entry.entryId) ??
+                        page.history.findLast((row) => row.entryId === entry.entryId && row.entryBefore)?.entryBefore;
+                    const entryLabel = item?.label;
+                    const text = entry.entryBefore
+                        ? clampText(entry.entryBefore.text, LIMITS.promptSectionSummaryChars)
+                        : null;
+                    const charge = heading.length + (entryLabel?.length ?? 0) + (text?.length ?? 0);
+                    if (charge > room) return [];
+                    room -= charge;
+                    return [
+                        text === null
+                            ? { heading, ...(entryLabel ? { entryLabel } : {}), deleted: true }
+                            : { heading, ...(entryLabel ? { entryLabel } : {}), text },
+                    ];
+                }
                 if (entry.relationshipId !== undefined) {
                     const target =
                         entry.relationshipBefore?.target ??
@@ -383,6 +468,7 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
         let editable = 0;
         let shown = 0;
         for (const { heading, body, locked } of page.sections) {
+            if (!showSection(page, heading, locked)) continue;
             if (relState && !relState.legacyLocked && heading === "relationships") continue;
             headings.set(heading, null);
             if (locked) continue;
@@ -404,11 +490,24 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
                 }
             }
         }
+        const seenItems = new Map<string, string | null>();
+        for (const entry of orderedEntries.get(page.id) ?? []) {
+            const key = pageEntryKey(entry.slot, entry.label);
+            seenItems.set(key, null);
+            if (entry.locked) continue;
+            editable++;
+            if (entry.text.length <= room) {
+                room -= entry.text.length;
+                seenItems.set(key, entry.text);
+                shown++;
+            }
+        }
         if (editable > 0 && shown === 0) {
             refused.push({ candidate, refusal: "overBudget" });
             continue;
         }
         seen.set(page.id, headings);
+        if (page.type === "character") seenEntries.set(page.id, seenItems);
         if (relState && !relState.legacyLocked) seenRelationships.set(page.id, seenRels);
     }
     const reasons = new Map<string, string>();
@@ -427,6 +526,7 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
         const sections: PatchRowSection[] = [];
         const notShown: string[] = [];
         for (const { heading, body, locked, userCorrected, disputed } of page.sections) {
+            if (!showSection(page, heading, locked)) continue;
             if (relState && !relState.legacyLocked && heading === "relationships") continue;
             if (locked) {
                 const excerpt = clampText(body, LIMITS.promptSectionSummaryChars);
@@ -480,77 +580,71 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
                 }
             }
         }
+        const entries: PatchRowEntry[] = [];
+        const entriesNotShown: NonNullable<PatchRow["entriesNotShown"]> = [];
+        for (const entry of orderedEntries.get(id) ?? []) {
+            const { slot, label, text, targetPageId, targetThreadId, userCorrected, disputed } = entry;
+            if (entry.locked) {
+                const excerpt = clampText(text, LIMITS.promptSectionSummaryChars);
+                const fits = excerpt.length <= room;
+                if (fits) room -= excerpt.length;
+                entries.push({ slot, label, locked: true, ...(fits ? { excerpt } : {}) });
+            } else if (seenEntries.get(id)?.get(pageEntryKey(slot, label)) === text) {
+                const targetTitle = targetPageId ? titles.get(targetPageId) : undefined;
+                entries.push({
+                    slot,
+                    label,
+                    text,
+                    ...(targetPageId ? { targetPageId, ...(targetTitle ? { targetTitle } : {}) } : {}),
+                    ...(targetThreadId ? { targetThreadId } : {}),
+                    ...(userCorrected ? { userCorrected: true } : {}),
+                    ...(disputed ? { disputed: true } : {}),
+                });
+            } else entriesNotShown.push({ slot, label });
+        }
         rows.push({
             id,
             type,
             title,
             ...(reason ? { reason } : {}),
             sections,
+            ...(type === "character" ? { entries } : {}),
+            ...(entriesNotShown.length ? { entriesNotShown } : {}),
             ...(relState && !relState.legacyLocked ? { relationships } : {}),
             ...(relationshipsNotShown.length > 0 ? { relationshipsNotShown } : {}),
             notShown,
             ...(taken.length > 0 ? { takenBack: taken } : {}),
         });
     }
-    return { rows, seen, seenRelationships, refused };
+    return { rows, seen, seenRelationships, seenEntries, refused };
 }
 
-const collapsedLine = (text: string): string => text.replace(/\s+/g, " ").trim();
-const deltaMatchText = (text: string): string => clampText(collapsedLine(text), LIMITS.deltaLineChars);
-
-/** Reads a delta whole or refuses it whole, keeping its total text within a whole body's bound. */
-function readDelta(value: unknown): MemoryPatch["delta"] {
-    if (!isPlainObject(value)) return undefined;
-    const delta: NonNullable<MemoryPatch["delta"]> = {};
-    for (const key of ["add", "replace", "remove"] as const) {
-        const list = value[key];
-        if (list === undefined || list === null) continue;
-        if (!Array.isArray(list) || list.length > LIMITS.deltaLinesPerPatch) return undefined;
-        if (key === "replace") {
-            delta.replace = [];
-            for (const entry of list) {
-                if (!isPlainObject(entry) || typeof entry.match !== "string" || typeof entry.line !== "string") {
-                    return undefined;
-                }
-                const match = deltaMatchText(entry.match);
-                const line = clampText(withoutWasLines(entry.line), LIMITS.deltaLineChars);
-                if (match.trim() === "" || line.trim() === "") return undefined;
-                delta.replace.push({ match, line });
-            }
-        } else {
-            const lines: string[] = [];
-            for (const entry of list) {
-                if (typeof entry !== "string") return undefined;
-                const line =
-                    key === "add" ? clampText(withoutWasLines(entry), LIMITS.deltaLineChars) : deltaMatchText(entry);
-                if (line.trim() === "") {
-                    if (key === "remove") return undefined;
-                    continue;
-                }
-                lines.push(line);
-            }
-            delta[key] = lines;
-        }
-    }
-    const texts = [
-        ...(delta.add ?? []),
-        ...(delta.remove ?? []),
-        ...(delta.replace ?? []).flatMap(({ match, line }) => [match, line]),
-    ];
-    return texts.length > 0 && texts.reduce((sum, text) => sum + text.length, 0) <= LIMITS.sectionBodyChars
-        ? delta
-        : undefined;
-}
-
-/** A patch needs a page, a nonblank heading and a known op; a delta also needs valid line changes. */
+/** Reads only whole-value upserts and deletes. */
 function readPatch(value: unknown): MemoryPatch | undefined {
     if (!isPlainObject(value)) {
         return undefined;
     }
     const { pageId, heading, was } = value;
-    const op = MEMORY_PATCH_OPS.find((entry) => entry === value.op);
+    const op = value.op === "upsert" || value.op === "delete" ? value.op : undefined;
     if (typeof pageId !== "string" || typeof heading !== "string" || heading.trim() === "" || !op) {
         return undefined;
+    }
+    const isEntry = entrySlot(heading.trim());
+    let entryLabel: string | undefined;
+    let targetThreadId: string | undefined;
+    if (value.entryLabel !== undefined) {
+        if (!isEntry || typeof value.entryLabel !== "string" || !value.entryLabel.trim()) return undefined;
+        entryLabel = clampText(value.entryLabel.trim(), LIMITS.labelChars);
+    }
+    if (value.targetThreadId !== undefined) {
+        if (
+            !isEntry ||
+            typeof value.targetThreadId !== "string" ||
+            !value.targetThreadId.trim() ||
+            value.targetThreadId.trim().length > LIMITS.idChars
+        )
+            return undefined;
+        targetThreadId = value.targetThreadId.trim();
     }
     let targetPageId: string | undefined;
     let targetName: string | undefined;
@@ -563,34 +657,32 @@ function readPatch(value: unknown): MemoryPatch | undefined {
         targetName = clampText(value.targetName.trim(), LIMITS.labelChars);
     }
     if (targetPageId !== undefined && targetName !== undefined) return undefined;
-    if (
-        (targetPageId !== undefined || targetName !== undefined) &&
-        (heading.trim() !== "relationships" || op === "delta")
-    )
-        return undefined;
+    if (targetPageId !== undefined && heading.trim() !== "relationships" && !isEntry) return undefined;
+    if (targetName !== undefined && heading.trim() !== "relationships") return undefined;
     const rawBody =
         typeof value.body === "string"
             ? value.body
             : heading.trim() === "relationships" && typeof value.standing === "string"
               ? value.standing
-              : undefined;
+              : isEntry && value.body === undefined && typeof value.text === "string"
+                ? value.text
+                : undefined;
     const conflict = MEMORY_PATCH_CONFLICTS.find((entry) => entry === value.conflict);
     const confidence = readConfidence(value.confidence);
-    const delta = op === "delta" ? readDelta(value.delta) : undefined;
-    if (op === "delta" && !delta) return undefined;
     return {
         pageId: clampText(pageId, LIMITS.idChars),
         heading: clampText(heading.trim(), LIMITS.labelChars),
         op,
         ...(targetPageId ? { targetPageId } : {}),
         ...(targetName ? { targetName } : {}),
+        ...(entryLabel ? { entryLabel } : {}),
+        ...(targetThreadId ? { targetThreadId } : {}),
         // A run keeps this, so it is bounded, but a body too long must still read as too long
         // (`resolveGroup`), even where the cut would split a surrogate pair and lose a unit. The
         // "(was: ...)" lines go first, so the cut never hides what admission would have accepted whole.
-        ...(op !== "delta" && rawBody !== undefined
-            ? { body: clampText(withoutWasLines(rawBody), LIMITS.sectionBodyChars + 2) }
+        ...(rawBody !== undefined
+            ? { body: clampText(isEntry ? rawBody : withoutWasLines(rawBody), LIMITS.sectionBodyChars + 2) }
             : {}),
-        ...(delta ? { delta } : {}),
         ...(conflict ? { conflict } : {}),
         ...(typeof was === "string" ? { was: clampText(was, LIMITS.factChars) } : {}),
         ...(confidence !== undefined ? { confidence } : {}),
@@ -601,7 +693,7 @@ function readPatch(value: unknown): MemoryPatch | undefined {
  * A patch call's answer as bounded patches (`answerJson`). An answer that is not JSON, or has no
  * `patches` list, cannot be used, and the error says which; a malformed element is left out and counted,
  * and one past `patchesPerCall` is not read. `upsert` supplies the whole new section body; `delete`
- * removes it. A `delta` keeps bounded line changes as parsed, or is left out whole as malformed.
+ * removes it. Historical line operations are not admitted.
  */
 export function parsePatches(text: string): ParsedPatches {
     const json = answerJson(text);
@@ -665,49 +757,6 @@ export function currentSectionLines(body: string): string[] {
     return current;
 }
 
-/** Selects original lines first, then removes, replaces and adds; a refusal leaves the section alone. */
-function applyLineDelta(
-    body: string,
-    delta: NonNullable<MemoryPatch["delta"]>,
-): { body: string } | { refusal: "deltaMismatch" | "deltaEmpty" } {
-    const lines = currentSectionLines(body).join("\n").trim().split("\n");
-    if (!lines.some((line) => line.trim() !== "")) return { refusal: "deltaMismatch" };
-    const compared = lines.map(collapsedLine);
-    const selected = new Map<number, string | null>();
-    const select = (text: string, replacement: string | null): boolean => {
-        let matches = compared.flatMap((line, index) =>
-            clampText(line, LIMITS.deltaLineChars) === text ? [index] : [],
-        );
-        const key = /^- [^:]+:/.exec(text)?.[0];
-        if (matches.length === 0 && key) {
-            matches = compared.flatMap((line, index) => (line.startsWith(key) ? [index] : []));
-        }
-        if (matches.length !== 1 || selected.has(matches[0])) return false;
-        selected.set(matches[0], replacement);
-        return true;
-    };
-    for (const match of delta.remove ?? []) {
-        if (!select(match, null)) return { refusal: "deltaMismatch" };
-    }
-    for (const { match, line } of delta.replace ?? []) {
-        if (!select(match, line)) return { refusal: "deltaMismatch" };
-    }
-    const changed = lines.flatMap((line, index) => {
-        const replacement = selected.get(index);
-        return replacement === null ? [] : (replacement ?? line).split("\n");
-    });
-    const present = new Set(changed.map(collapsedLine));
-    for (const line of (delta.add ?? []).flatMap((text) => text.split("\n"))) {
-        const text = collapsedLine(line);
-        if (!present.has(text)) {
-            changed.push(line);
-            present.add(text);
-        }
-    }
-    const result = changed.join("\n").trim();
-    return result === "" ? { refusal: "deltaEmpty" } : { body: result };
-}
-
 /**
  * What an upsert makes of `section`, or `sectionTooLong` when a joined body would not fit. `keepsWas` is
  * false for a section whose every change replaces it whole, where the line would only repeat the last
@@ -740,43 +789,70 @@ function resolveGroup(
     seenRels: ReadonlyMap<string, string | null>,
     livePageMap: ReadonlyMap<string, MemoryPage>,
     relationshipHardCap: number,
+    seenEntries: ReadonlyMap<string, string | null>,
+    liveThreadIds?: ReadonlySet<string>,
 ): (GroupEdit | string)[] {
     const slots: readonly string[] = CHARACTER_PATCH_SECTION_SLOTS;
-    const handled = new Set<string>();
-    const handledRelKeys = new Set<string>();
     const relState = effectivePageRelationships(page, [...livePageMap.values()]);
     const effectiveRels = relState?.entries ?? [];
-    // Deletes make room for additions in any order; oversized additions consume no room.
-    let sections =
-        page.sections.length -
-        group.filter(
-            ({ heading, op }) => op === "delete" && !(page.type === "character" && heading === "relationships"),
-        ).length;
-    let relCount =
-        effectiveRels.length -
-        group.filter((patch) => {
-            if (patch.heading !== "relationships" || patch.op !== "delete") return false;
-            const target: MemoryRelationshipTarget | undefined =
-                patch.targetPageId !== undefined
-                    ? { kind: "page", pageId: patch.targetPageId }
-                    : patch.targetName !== undefined
-                      ? { kind: "name", name: patch.targetName }
-                      : undefined;
-            return (
-                target !== undefined &&
-                effectiveRels.some(
-                    (entry) =>
-                        !entry.locked &&
-                        relationshipTargetKey(entry.target) === relationshipTargetKey(target) &&
-                        seenRels.get(relationshipTargetKey(target)) === entry.standing,
-                )
-            );
-        }).length;
-    return group.map((patch) => {
+    const outcomes = group.map((patch): GroupEdit | string => {
         const { heading, op } = patch;
+        if (op !== "upsert" && op !== "delete") return "malformed";
+        if (page.type === "character" && entrySlot(heading)) {
+            if (entrySlotLocked(page, heading)) return "lockedSection";
+            if (
+                !patch.entryLabel?.trim() ||
+                patch.entryLabel.length > LIMITS.labelChars ||
+                patch.targetName !== undefined
+            )
+                return "invalidEntryTarget";
+            if (
+                patch.targetPageId !== undefined &&
+                (patch.targetPageId === page.id || !livePageMap.has(patch.targetPageId))
+            )
+                return "invalidEntryTarget";
+            if (
+                patch.targetThreadId !== undefined &&
+                (!patch.targetThreadId.trim() || (liveThreadIds && !liveThreadIds.has(patch.targetThreadId)))
+            )
+                return "invalidEntryTarget";
+            const key = pageEntryKey(heading, patch.entryLabel);
+            const existing = page.entries?.find((entry) => pageEntryKey(entry.slot, entry.label) === key);
+            if (existing?.locked) return "lockedSection";
+            if (existing ? seenEntries.get(key) !== existing.text : seenEntries.has(key) || op === "delete")
+                return "unseenSection";
+            const target = {
+                slot: heading,
+                label: patch.entryLabel.trim(),
+                ...((patch.targetPageId ?? existing?.targetPageId)
+                    ? { targetPageId: patch.targetPageId ?? existing?.targetPageId }
+                    : {}),
+                ...((patch.targetThreadId ?? existing?.targetThreadId)
+                    ? { targetThreadId: patch.targetThreadId ?? existing?.targetThreadId }
+                    : {}),
+            };
+            if (op === "delete") return { isEntry: true, isRelationship: false, target, text: null, kind: "delete" };
+            const text = withoutWasLines(patch.body ?? "");
+            if (!text) return "emptyBody";
+            if ((patch.body ?? "").length > LIMITS.entryTextHardChars) return "entryTooLong";
+            const disputed =
+                !!existing &&
+                patch.conflict === "contradiction" &&
+                (patch.confidence ?? 0) < LIMITS.contradictionConfidence;
+            const joined = disputed ? `${disputedStanding(existing!.text)}\n${DISPUTED_LINE} ${text}` : text;
+            if (joined.length > LIMITS.sectionBodyChars) return "entryTooLong";
+            return {
+                isEntry: true,
+                isRelationship: false,
+                target,
+                text: joined,
+                kind: existing ? (patch.conflict === "contradiction" ? "contradiction" : "change") : "create",
+                ...(disputed ? { disputed } : {}),
+            };
+        }
+        if (patch.entryLabel !== undefined || patch.targetThreadId !== undefined) return "invalidEntryTarget";
         if (page.type === "character" && heading === "relationships") {
             if (relState?.legacyLocked) return "lockedSection";
-            if (op === "delta") return "deltaMismatch";
             if ((patch.targetPageId !== undefined) === (patch.targetName !== undefined))
                 return "invalidRelationshipTarget";
             if (patch.targetPageId === page.id) return "invalidRelationshipTarget";
@@ -795,8 +871,6 @@ function resolveGroup(
             } else if (existing) {
                 target = existing.target;
             }
-            if (handledRelKeys.has(key)) return "duplicateRelationship";
-            handledRelKeys.add(key);
             if (existing?.locked) return "lockedSection";
             if (existing ? seenRels.get(key) !== existing.standing : seenRels.has(key) || op === "delete")
                 return "unseenSection";
@@ -804,7 +878,6 @@ function resolveGroup(
                 return "invalidRelationshipTarget";
             if (op === "delete")
                 return { isRelationship: true, target: existing!.target, standing: null, kind: "delete" };
-            if (!existing && relCount + 1 > LIMITS.relationshipsPerPage) return "tooManyRelationships";
             const rawStanding = patch.body ?? "";
             const standing = withoutWasLines(rawStanding);
             if (standing === "") return "emptyBody";
@@ -824,7 +897,6 @@ function resolveGroup(
                     ...(disputed ? { disputed } : {}),
                 };
             }
-            relCount++;
             return { isRelationship: true, target, standing, kind: "create" };
         }
         if (patch.targetPageId !== undefined || patch.targetName !== undefined) return "invalidRelationshipTarget";
@@ -835,50 +907,72 @@ function resolveGroup(
         if (section ? shown.get(heading) !== section.body : shown.has(heading) || op === "delete") {
             return "unseenSection";
         }
-        if (handled.has(heading)) {
-            return "duplicateHeading";
-        }
-        handled.add(heading);
         if (op === "delete") {
             return { isRelationship: false, heading, body: null, kind: "delete" };
-        }
-        let deltaBody: string | undefined;
-        if (op === "delta") {
-            const deltaSlots: readonly string[] = MEMORY_DELTA_SLOTS;
-            if (
-                page.type !== "character" ||
-                !deltaSlots.includes(heading) ||
-                !section ||
-                section.disputed ||
-                !patch.delta
-            ) {
-                return "deltaMismatch";
-            }
-            const applied = applyLineDelta(section.body, patch.delta);
-            if ("refusal" in applied) return applied.refusal;
-            deltaBody = applied.body;
         }
         if (!section && page.type === "character" && !slots.includes(heading)) {
             return "notASlot";
         }
-        if (!section && sections + 1 > LIMITS.sectionsPerPage) {
-            return "tooManySections";
-        }
-        const body = deltaBody ?? withoutWasLines(patch.body ?? "");
+        const body = withoutWasLines(patch.body ?? "");
         if (body === "") {
             return "emptyBody";
         }
         // The length as answered: `readPatch` cuts an oversized body to just past the limit, and the
         // trim here must not bring that cut under it.
-        if ((deltaBody ?? patch.body ?? "").length > LIMITS.sectionBodyChars) {
+        if ((patch.body ?? "").length > LIMITS.sectionBodyChars) {
             return "sectionTooLong";
         }
-        if (!section) sections++;
         // A character's currentState and condition hold present values alone (`PATCH_RULES`), so they keep
         // no replaced value.
         const keepsWas = !(page.type === "character" && PRESENT_ONLY_SLOTS.has(heading));
         const edit = section ? upsertOver(section, patch, body, keepsWas) : { heading, body, kind: "create" as const };
         return typeof edit === "string" ? edit : { isRelationship: false, ...edit };
+    });
+    const handled = new Set<string>();
+    const handledEntryKeys = new Set<string>();
+    const handledRelKeys = new Set<string>();
+    for (let index = 0; index < outcomes.length; index++) {
+        const edit = outcomes[index];
+        if (typeof edit === "string") continue;
+        const keys = edit.isEntry ? handledEntryKeys : edit.isRelationship ? handledRelKeys : handled;
+        const key = edit.isEntry
+            ? pageEntryKey(edit.target.slot, edit.target.label)
+            : edit.isRelationship
+              ? relationshipTargetKey(edit.target)
+              : edit.heading;
+        if (keys.has(key))
+            outcomes[index] = edit.isEntry
+                ? "duplicateEntry"
+                : edit.isRelationship
+                  ? "duplicateRelationship"
+                  : "duplicateHeading";
+        else keys.add(key);
+    }
+    // Only admitted deletes make room, and refused writes reserve neither a key nor capacity.
+    let sections =
+        page.sections.length -
+        outcomes.filter(
+            (edit) => typeof edit !== "string" && !edit.isEntry && !edit.isRelationship && edit.body === null,
+        ).length;
+    let entryCount =
+        (page.entries?.length ?? 0) -
+        outcomes.filter((edit) => typeof edit !== "string" && edit.isEntry && edit.text === null).length;
+    let relCount =
+        effectiveRels.length -
+        outcomes.filter((edit) => typeof edit !== "string" && edit.isRelationship && edit.standing === null).length;
+    return outcomes.map((edit) => {
+        if (typeof edit === "string" || edit.kind !== "create") return edit;
+        if (edit.isEntry) {
+            if (entryCount >= LIMITS.entriesPerPage) return "tooManyEntries";
+            entryCount++;
+        } else if (edit.isRelationship) {
+            if (relCount >= LIMITS.relationshipsPerPage) return "tooManyRelationships";
+            relCount++;
+        } else {
+            if (sections >= LIMITS.sectionsPerPage) return "tooManySections";
+            sections++;
+        }
+        return edit;
     });
 }
 
@@ -894,8 +988,14 @@ function emptiesPage(page: MemoryPage, edits: readonly GroupEdit[], livePages: r
     const relationships = new Set(
         (effectivePageRelationships(page, livePages)?.entries ?? []).map(({ target }) => relationshipTargetKey(target)),
     );
+    const entries = new Set((page.entries ?? []).map((entry) => pageEntryKey(entry.slot, entry.label)));
     for (const edit of edits) {
-        if (edit.isRelationship) {
+        if (edit.isEntry) {
+            const key = pageEntryKey(edit.target.slot, edit.target.label);
+            sections.delete(edit.target.slot);
+            if (edit.text === null) entries.delete(key);
+            else entries.add(key);
+        } else if (edit.isRelationship) {
             const key = relationshipTargetKey(edit.target);
             if (edit.standing === null) relationships.delete(key);
             else relationships.add(key);
@@ -906,9 +1006,10 @@ function emptiesPage(page: MemoryPage, edits: readonly GroupEdit[], livePages: r
         }
     }
     return (
-        (page.sections.length > 0 || (page.relationships?.length ?? 0) > 0) &&
+        (page.sections.length > 0 || (page.relationships?.length ?? 0) > 0 || (page.entries?.length ?? 0) > 0) &&
         ![...sections.values()].some((body) => body.trim() !== "") &&
-        relationships.size === 0
+        relationships.size === 0 &&
+        entries.size === 0
     );
 }
 
@@ -928,17 +1029,14 @@ function emptiesPage(page: MemoryPage, edits: readonly GroupEdit[], livePages: r
  * - `tooManyRelationships`: additions exceed `relationshipsPerPage` after valid deletes make room.
  * - `tooManySections`: additions exceed `sectionsPerPage`, after this group's deletes make room.
  * - `emptyBody`: an upsert is blank, or holds nothing but "(was: ...)" lines.
- * - `deltaMismatch`: a delta needs an existing, undisputed character list section with current text,
- *   and each match must select exactly one original line, distinct from every other match.
- * - `deltaEmpty`: a delta would leave the section with no nonblank line; only a delete removes it.
- * - `sectionTooLong`: the answered body, its "(was: ...)" lines gone, a delta's result, or the joined body exceeds
+ * - `sectionTooLong`: the answered body, its "(was: ...)" lines gone, or the joined body exceeds
  *   `sectionBodyChars`; nothing is cut to fit, and a trim never brings a cut body under the limit.
  *
- * `sectionTooLong` and `relationshipTooLong` refuse only their patch. The latter checks the standing's
- * hard cap and a disputed join's storage limit. Every other refusal cancels its page's whole group; otherwise
+ * Length refusals and entry target or capacity refusals affect only their own patch.
+ * Lock, visibility and other section refusals cancel their page's whole group; otherwise
  * valid patches read `pageRefused`. If the remaining edits would empty a page that had sections or relationships, those
  * edits read `emptiesPage`. Other pages and the event still commit.
- * A delta becomes a whole body and follows the same upsert path. An upsert of existing text is `change`,
+ * An upsert of existing text is `change`,
  * or `contradiction` for that conflict. At or above
  * `contradictionConfidence` it replaces; below it, missing confidence counting as zero, it joins
  * `<old>\n[disputed] <new>`, where `<old>` is a disputed body's standing value (`disputedStanding`),
@@ -953,6 +1051,8 @@ export function applyPatches(arg: {
     patches: readonly MemoryPatch[];
     seen: ShownPages["seen"];
     seenRelationships?: ShownPages["seenRelationships"];
+    seenEntries?: ShownPages["seenEntries"];
+    threads?: readonly Pick<MemoryThread, "id">[];
     relationshipStandingHardChars?: number;
     stamp: PageStamp;
 }): Warning[] {
@@ -963,7 +1063,9 @@ export function applyPatches(arg: {
         if (page.trashedAt !== undefined || page.type === "scene") livePageMap.delete(id);
     }
     const livePages = [...livePageMap.values()];
-    const titles = new Map(livePages.map(({ id, title }) => [id, title]));
+    const titles = new Map(
+        livePages.filter((page) => page.contextMode !== "never").map(({ id, title }) => [id, title]),
+    );
     const relationshipHardCap =
         arg.relationshipStandingHardChars ??
         resolveRelationshipStandingHardCap(LIMITS.relationshipStandingSoftChars, null);
@@ -972,6 +1074,8 @@ export function applyPatches(arg: {
         page: Pick<MemoryPage, "id" | "title"> & Partial<Pick<MemoryPage, "type">>,
         patch: MemoryPatch,
     ) => {
+        if (page.type === "character" && entrySlot(patch.heading))
+            return entryWarning(kind, page, patch.heading, patch.entryLabel);
         const label =
             patch.targetPageId !== undefined
                 ? (titles.get(patch.targetPageId) ?? patch.targetPageId)
@@ -1002,12 +1106,22 @@ export function applyPatches(arg: {
             arg.seenRelationships?.get(page.id) ?? new Map(),
             livePageMap,
             relationshipHardCap,
+            arg.seenEntries?.get(page.id) ?? new Map(),
+            arg.threads === undefined ? undefined : new Set(arg.threads.map(({ id }) => id)),
         );
         const edits = outcomes.filter((outcome) => typeof outcome !== "string");
         if (
             outcomes.some(
                 (outcome) =>
-                    typeof outcome === "string" && outcome !== "sectionTooLong" && outcome !== "relationshipTooLong",
+                    typeof outcome === "string" &&
+                    ![
+                        "sectionTooLong",
+                        "relationshipTooLong",
+                        "entryTooLong",
+                        "invalidEntryTarget",
+                        "duplicateEntry",
+                        "tooManyEntries",
+                    ].includes(outcome),
             )
         ) {
             warnings.push(
@@ -1025,16 +1139,22 @@ export function applyPatches(arg: {
             if (emptiesPage(page, edits, livePages)) {
                 warnings.push(
                     ...edits.map((edit) =>
-                        edit.isRelationship
-                            ? relationshipWarning("emptiesPage", page, relationshipTargetLabel(edit.target, titles))
-                            : sectionWarning("emptiesPage", page, edit.heading),
+                        edit.isEntry
+                            ? entryWarning("emptiesPage", page, edit.target.slot, edit.target.label)
+                            : edit.isRelationship
+                              ? relationshipWarning("emptiesPage", page, relationshipTargetLabel(edit.target, titles))
+                              : sectionWarning("emptiesPage", page, edit.heading),
                     ),
                 );
                 continue;
             }
             for (const edit of edits) {
                 const currentPage = changes.get(pageId)?.page ?? page;
-                if (edit.isRelationship) {
+                if (edit.isEntry) {
+                    changeEntry(changes, currentPage, edit, stamp);
+                    if (edit.disputed)
+                        warnings.push(entryWarning("disputed", page, edit.target.slot, edit.target.label));
+                } else if (edit.isRelationship) {
                     changeRelationship(changes, currentPage, edit, stamp, livePages, titles);
                     if (edit.disputed)
                         warnings.push(
@@ -1067,6 +1187,8 @@ export function commitPages(arg: {
     patches: readonly MemoryPatch[];
     seen: ShownPages["seen"];
     seenRelationships?: ShownPages["seenRelationships"];
+    seenEntries?: ShownPages["seenEntries"];
+    threads?: readonly Pick<MemoryThread, "id">[];
     relationshipStandingHardChars?: number;
     /** The shorter bodies the run's compaction calls gave. */
     compactions: readonly Compaction[];
@@ -1089,6 +1211,8 @@ export function commitPages(arg: {
         seen,
         stamp,
         seenRelationships: arg.seenRelationships,
+        seenEntries: arg.seenEntries,
+        threads: arg.threads,
         relationshipStandingHardChars: arg.relationshipStandingHardChars,
     });
     warnings.push(...applyCompactions({ changes, pages, compactions, stamp }));
@@ -1103,7 +1227,9 @@ export function commitPages(arg: {
         warnings.push(...rewriteScene(changes, changes.get(scene.id)?.page ?? scene, admission.scene, stamp));
     }
     const titles = new Map(
-        [...pages.values(), ...[...changes.values()].map(({ page }) => page)].map(({ id, title }) => [id, title]),
+        [...pages.values(), ...[...changes.values()].map(({ page }) => page)]
+            .filter((page) => page.contextMode !== "never")
+            .map(({ id, title }) => [id, title]),
     );
     return {
         pages: [...changes.values()].map(({ page }) => page),

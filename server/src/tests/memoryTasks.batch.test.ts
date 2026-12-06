@@ -635,8 +635,9 @@ describe("structured memory tasks", () => {
                         {
                             pageId: "cara",
                             heading: "goals",
+                            entryLabel: "Deliver ledger",
                             op: "upsert",
-                            body: "- Deliver the ledger.",
+                            body: "Deliver the ledger.",
                         },
                         {
                             pageId: "mira",

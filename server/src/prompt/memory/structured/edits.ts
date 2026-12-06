@@ -1,7 +1,10 @@
 import type { Message } from "../../../../../shared/database.ts";
 import { isValidResourceId } from "../../../../../shared/resources.ts";
 import {
-    CHARACTER_SECTION_SLOTS,
+    CHARACTER_PROSE_SLOTS,
+    CHARACTER_ENTRY_SLOTS,
+    pageEntryKey,
+    type MemoryPageEntry,
     MEMORY_CONTEXT_MODES,
     MEMORY_FACT_VISIBILITIES,
     MEMORY_KNOWLEDGE_STANCES,
@@ -28,7 +31,7 @@ import {
     type StructuredMemoryEdit,
 } from "../../../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
-import { bodyHash, prunePageHistory, relationshipSnapshot, sectionSnapshot } from "./pages.ts";
+import { bodyHash, entrySnapshot, prunePageHistory, relationshipSnapshot, sectionSnapshot } from "./pages.ts";
 
 /**
  * What a person's edit does to a record, without any I/O: what is kept of a request's edit, and what
@@ -44,7 +47,7 @@ import { bodyHash, prunePageHistory, relationshipSnapshot, sectionSnapshot } fro
  *   explicit permission. It checks the prior body hash and a strictly shorter answer, preserves
  *   `userCorrected` exactly, and takes the same `edit` history entry with no Revert path.
  * - Adding a section marks it user-corrected with empty evidence and an `edit` entry with no prior text
- *   or event. Characters accept missing fixed slots except relationships, which have their own controls.
+ *   or event. Characters add only identity and currentState prose; relationships and entries have separate controls.
  *   Scene headings cannot be added or deleted; other pages need a new heading and room.
  * - Keeping an unsupported section clears its flag and drops retracted provenance, retaining all text,
  *   sources, and other marks. It optionally sets `userCorrected` for a full rebuild and takes no history.
@@ -305,6 +308,53 @@ export function parseMemoryEdit(value: unknown): StructuredMemoryEdit | null {
     if (typeof pageId !== "string") {
         return null;
     }
+    if (kind === "entryAdd" || kind === "entryEdit") {
+        const { entryId, slot, text, targetPageId, targetThreadId } = value;
+        const label = typeof value.label === "string" ? value.label.trim() : value.label;
+        if (
+            (label !== undefined && (typeof label !== "string" || !label || label.length > LIMITS.labelChars)) ||
+            (text !== undefined &&
+                (typeof text !== "string" || !text.trim() || text.length > LIMITS.sectionBodyChars)) ||
+            [targetPageId, targetThreadId].some((id) => id !== undefined && id !== null && !validPageReference(id))
+        )
+            return null;
+        if (kind === "entryAdd")
+            return typeof slot === "string" &&
+                CHARACTER_ENTRY_SLOTS.some((known) => known === slot) &&
+                typeof label === "string" &&
+                typeof text === "string" &&
+                targetPageId !== null &&
+                targetThreadId !== null
+                ? {
+                      kind,
+                      pageId,
+                      slot,
+                      label,
+                      text,
+                      ...(targetPageId !== undefined ? { targetPageId: targetPageId as string } : {}),
+                      ...(targetThreadId !== undefined ? { targetThreadId: targetThreadId as string } : {}),
+                  }
+                : null;
+        return validPageReference(entryId) &&
+            [label, text, targetPageId, targetThreadId].some((field) => field !== undefined)
+            ? {
+                  kind,
+                  pageId,
+                  entryId,
+                  ...(label !== undefined ? { label: label as string } : {}),
+                  ...(text !== undefined ? { text: text as string } : {}),
+                  ...(targetPageId !== undefined ? { targetPageId: targetPageId as string | null } : {}),
+                  ...(targetThreadId !== undefined ? { targetThreadId: targetThreadId as string | null } : {}),
+              }
+            : null;
+    }
+    if (kind === "entryDelete" || kind === "entryLock" || kind === "entryKeep" || kind === "entryRelease") {
+        const { entryId, locked, preserve } = value;
+        if (!validPageReference(entryId)) return null;
+        if (kind === "entryLock") return typeof locked === "boolean" ? { kind, pageId, entryId, locked } : null;
+        if (kind === "entryKeep") return typeof preserve === "boolean" ? { kind, pageId, entryId, preserve } : null;
+        return { kind, pageId, entryId };
+    }
     if (kind === "relationshipAdd" || kind === "relationshipEdit") {
         const { standing, relationshipId } = value;
         const target = value.target === undefined ? undefined : parseRelationshipTarget(value.target);
@@ -464,6 +514,129 @@ function relationshipEditHistory(
     return prunePageHistory([...page.history, entry]);
 }
 
+function entryEditHistory(
+    page: MemoryPage,
+    entry: MemoryPageEntry,
+    before: MemoryPageEntry | null,
+    stamp: EditStamp,
+    removedSections: readonly MemorySection[] = [],
+): MemoryPageHistoryEntry[] {
+    return prunePageHistory([
+        ...page.history,
+        ...removedSections.map((section): MemoryPageHistoryEntry => ({
+            id: stamp.newId(),
+            heading: section.heading,
+            before: sectionSnapshot(section),
+            kind: "edit",
+            highlighted: false,
+            at: stamp.now,
+        })),
+        {
+            id: stamp.newId(),
+            heading: entry.slot,
+            before: null,
+            entryId: entry.id,
+            entryBefore: before ? entrySnapshot(before) : null,
+            kind: "edit",
+            highlighted: false,
+            at: stamp.now,
+        },
+    ]);
+}
+
+function applyEntryEdit(
+    page: MemoryPage,
+    edit: Extract<PageEdit, { kind: `entry${string}` }>,
+    stamp: EditStamp,
+    events: readonly Pick<MemoryEvent, "id" | "status">[],
+    livePages: readonly Pick<MemoryPage, "id" | "type">[],
+    liveThreads?: readonly Pick<MemoryThread, "id">[],
+): MemoryPage | null {
+    if (page.type !== "character")
+        throw new MemoryEditRefusal("invalid", "Only character pages have structured entries");
+    const entries = page.entries ?? [];
+    const before = edit.kind === "entryAdd" ? undefined : entries.find(({ id }) => id === edit.entryId);
+    if (edit.kind !== "entryAdd" && !before) throw new MemoryEditRefusal("sectionGone", "The page has no such entry");
+    const slot = edit.kind === "entryAdd" ? edit.slot : before!.slot;
+    if (!CHARACTER_ENTRY_SLOTS.some((known) => known === slot))
+        throw new MemoryEditRefusal("invalid", "Unknown character entry slot");
+    const legacySections = edit.kind === "entryAdd" ? page.sections.filter(({ heading }) => heading === slot) : [];
+    if (legacySections.some(({ locked }) => locked))
+        throw new MemoryEditRefusal("invalid", "The legacy section for this entry slot is locked");
+    const replace = (entry: MemoryPageEntry) => ({
+        ...page,
+        entries: entries.map((item) => (item === before ? entry : item)),
+    });
+    if (edit.kind === "entryDelete")
+        return {
+            ...page,
+            entries: entries.filter((item) => item !== before),
+            history: entryEditHistory(page, before!, before!, stamp),
+        };
+    if (edit.kind === "entryLock")
+        return before!.locked === edit.locked ? null : replace({ ...before!, locked: edit.locked });
+    if (edit.kind === "entryRelease") {
+        if (!before!.userCorrected) return null;
+        const { userCorrected, ...released } = before!;
+        return replace(released);
+    }
+    if (edit.kind === "entryKeep") {
+        if (!before!.unsupported) return null;
+        const retracted = new Set(events.filter(({ status }) => status === "retracted").map(({ id }) => id));
+        const { unsupported, ...kept } = before!;
+        return replace({
+            ...kept,
+            provenance: kept.provenance.filter((id) => !retracted.has(id)),
+            ...(edit.preserve ? { userCorrected: true } : {}),
+        });
+    }
+    const label = (edit.label ?? before!.label).trim();
+    const text = edit.text ?? before!.text;
+    if (!label || label.length > LIMITS.labelChars || !text.trim() || text.length > LIMITS.sectionBodyChars)
+        throw new MemoryEditRefusal("invalid", "Entry label and text must be nonblank and within their limits");
+    if (
+        (!before && entries.length >= LIMITS.entriesPerPage) ||
+        entries.some((item) => item !== before && pageEntryKey(item.slot, item.label) === pageEntryKey(slot, label))
+    )
+        throw new MemoryEditRefusal("invalid", "The page has no room for this entry or already has its label");
+    if (
+        edit.targetPageId != null &&
+        (!validPageReference(edit.targetPageId) ||
+            edit.targetPageId === page.id ||
+            !livePages.some(({ id, type }) => id === edit.targetPageId && type !== "scene"))
+    )
+        throw new MemoryEditRefusal("invalid", "An entry must link to another live non-scene page");
+    if (
+        edit.targetThreadId != null &&
+        (!validPageReference(edit.targetThreadId) ||
+            (liveThreads && !liveThreads.some(({ id }) => id === edit.targetThreadId)))
+    )
+        throw new MemoryEditRefusal("invalid", "An entry must link to a listed thread");
+    const written: MemoryPageEntry = {
+        id: before?.id ?? stamp.newId(),
+        provenance: [],
+        sources: [],
+        locked: false,
+        ...before,
+        slot,
+        label,
+        text,
+        userCorrected: true,
+        updatedAt: stamp.now,
+    };
+    for (const field of ["targetPageId", "targetThreadId"] as const) {
+        if (edit[field] === null) delete written[field];
+        else if (edit[field] !== undefined) written[field] = edit[field];
+    }
+    delete written.disputed;
+    return {
+        ...page,
+        sections: page.sections.filter((section) => !legacySections.includes(section)),
+        entries: before ? entries.map((item) => (item === before ? written : item)) : [...entries, written],
+        history: entryEditHistory(page, written, before ?? null, stamp, legacySections),
+    };
+}
+
 function sameRelationshipTarget(a: MemoryRelationshipTarget, b: MemoryRelationshipTarget): boolean {
     return a.kind === "page"
         ? b.kind === "page" && a.pageId === b.pageId && a.fallbackName === b.fallbackName
@@ -508,11 +681,8 @@ function addSection(page: MemoryPage, heading: string, body: string, stamp: Edit
     if (page.type === "scene") {
         throw new MemoryEditRefusal("invalid", "Scene sections cannot be added");
     }
-    if (
-        page.type === "character" &&
-        !CHARACTER_SECTION_SLOTS.some((slot) => slot !== "relationships" && slot === heading)
-    ) {
-        throw new MemoryEditRefusal("invalid", "Character sections must use a fixed slot other than relationships");
+    if (page.type === "character" && !CHARACTER_PROSE_SLOTS.some((slot) => slot === heading)) {
+        throw new MemoryEditRefusal("invalid", "Character prose sections must use identity or currentState");
     }
     if (page.sections.some((section) => section.heading === heading)) {
         throw new MemoryEditRefusal("invalid", "The page already has a section with that heading");
@@ -675,8 +845,16 @@ export function applyPageEdit(
     stamp: EditStamp,
     events: readonly Pick<MemoryEvent, "id" | "status">[] = [],
     livePages: readonly Pick<MemoryPage, "id" | "type" | "title" | "aliases">[] = [],
+    liveThreads?: readonly Pick<MemoryThread, "id">[],
 ): MemoryPage | null {
     switch (edit.kind) {
+        case "entryAdd":
+        case "entryEdit":
+        case "entryDelete":
+        case "entryLock":
+        case "entryKeep":
+        case "entryRelease":
+            return applyEntryEdit(page, edit, stamp, events, livePages, liveThreads);
         case "relationshipAdd": {
             const target = resolvedRelationshipTarget(page, edit.target, livePages);
             page = convertLegacyRelationshipsSection(page, livePages, stamp.newId);
@@ -958,13 +1136,20 @@ export function flagUnsupportedSections(
     const unsupported = ({ provenance, unsupported: flagged }: Pick<MemorySection, "provenance" | "unsupported">) =>
         !flagged && provenance.length > 0 && provenance.every((id) => retracted.has(id));
     return pages.flatMap((page) =>
-        page.sections.some(unsupported) || page.relationships?.some(unsupported)
+        page.sections.some(unsupported) || page.relationships?.some(unsupported) || page.entries?.some(unsupported)
             ? [
                   {
                       ...page,
                       sections: page.sections.map((section) =>
                           unsupported(section) ? { ...section, unsupported: true } : section,
                       ),
+                      ...(page.entries === undefined
+                          ? {}
+                          : {
+                                entries: page.entries.map((entry) =>
+                                    unsupported(entry) ? { ...entry, unsupported: true } : entry,
+                                ),
+                            }),
                       ...(page.relationships === undefined
                           ? {}
                           : {

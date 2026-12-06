@@ -374,11 +374,11 @@ describe("structured memory evaluation", () => {
         await request(analysisFrame, window);
         const patchFrame = "You keep the pages of a long roleplay's memory. Update them";
         const target = entry.patches[0];
+        const page = { id: "p", type: "location", title: target.title, sections: [], notShown: [] };
         target.sections = [
-            { heading: "condition", op: "replace", text: "abcdefgh" },
-            { heading: "goals", op: "replace", text: "one\ntwo\nthree\nfour\nfive\nsix" },
+            { heading: "status", op: "replace", text: "abcdefgh" },
+            { heading: "notes", op: "replace", text: "one\ntwo\nthree\nfour\nfive\nsix" },
         ];
-        const page = { id: "p", type: target.type, title: target.title, sections: [], notShown: [] };
         const patchRequest = `Pages:\n${JSON.stringify(page)}\n\nEvent:\n${JSON.stringify({ title: entry.analysis.title, summary: entry.analysis.summary })}`;
         await expect(
             request(patchFrame, patchRequest.replace(entry.analysis.summary, "another event")),
@@ -395,17 +395,17 @@ describe("structured memory evaluation", () => {
         const sections = [
             {
                 pageId: "p",
-                type: target.type,
+                type: "location",
                 title: target.title,
-                heading: "condition",
+                heading: "status",
                 targetChars: 1360,
                 body: "efgh",
             },
             {
                 pageId: "p",
-                type: target.type,
+                type: "location",
                 title: target.title,
-                heading: "goals",
+                heading: "notes",
                 targetChars: 1360,
                 body: "one\ntwo\nthree\nfour\nfive\nsix",
             },
@@ -420,8 +420,8 @@ describe("structured memory evaluation", () => {
         expect(chat.calls.map(({ kind }) => kind)).toEqual(["analysis", "patch", "compaction", "compaction"]);
         expect(JSON.parse(chat.calls[3].answer)).toEqual({
             compactions: [
-                { pageId: "p", heading: "condition", body: "gh" },
-                { pageId: "p", heading: "goals", body: "two\nthree\nfour\nfive\nsix" },
+                { pageId: "p", heading: "status", body: "gh" },
+                { pageId: "p", heading: "notes", body: "two\nthree\nfour\nfive\nsix" },
             ],
         });
 

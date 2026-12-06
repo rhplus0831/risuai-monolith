@@ -378,8 +378,9 @@
                                 {#each change.sections as section}
                                     {@const baseHeading = codeText(pages.headings, section.heading)}
                                     {@const heading =
-                                        section.heading === "relationships" && section.relationshipTarget
-                                            ? `${baseHeading} (${section.relationshipTarget})`
+                                        section.entryLabel ||
+                                        (section.heading === "relationships" && section.relationshipTarget)
+                                            ? `${baseHeading} (${section.entryLabel ?? section.relationshipTarget})`
                                             : baseHeading}
                                     <li class="min-w-0">
                                         {#if page.linkable || page.trashed}

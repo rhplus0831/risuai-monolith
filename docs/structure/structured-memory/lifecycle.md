@@ -260,6 +260,11 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 
 ## Invariants
 
+- Entry history uses `entryId`/`entryBefore` independently of prose and relationships. Branch and confirmed-tail rewinds
+  restore entry content, and retraction flags entry evidence just like section evidence. Inherited entries and their
+  snapshots keep links only to inherited live non-scene pages and inherited threads. Restored entries reconcile
+  duplicate slot/label keys in favor of a standing protected entry and stay within `entriesPerPage`.
+
 - A reader deciding whether evidence still covers the transcript uses `reconcileMemoryEvents`'s copy. `readContents`
   supplies stored metadata. Restoring a message can make a computed stale event read active again, while stored `stale`
   and `retracted` statuses survive reconciliation.

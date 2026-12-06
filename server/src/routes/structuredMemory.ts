@@ -602,6 +602,22 @@ function findPageHits(
             }
         }
     }
+    if (Array.isArray(page.entries)) {
+        for (const entry of page.entries) {
+            if (hits.length >= MEMORY_FIND_HITS_MAX) break;
+            if (
+                !isPlainObject(entry) ||
+                typeof entry.label !== "string" ||
+                typeof entry.text !== "string" ||
+                typeof entry.slot !== "string" ||
+                typeof entry.id !== "string"
+            )
+                continue;
+            const excerpt = findExcerpt(`${entry.label}: ${entry.text}`, query);
+            if (excerpt !== null)
+                hits.push({ kind: "page", id, title, heading: entry.slot, excerpt, entryId: entry.id });
+        }
+    }
     return hits;
 }
 
@@ -2062,13 +2078,15 @@ export function registerStructuredMemoryRoutes(
                 return c.json({ error: REFUSAL_TEXT.trashed }, 400);
             }
             const events =
-                edit.kind === "sectionKeep" || edit.kind === "relationshipKeep"
+                edit.kind === "sectionKeep" || edit.kind === "relationshipKeep" || edit.kind === "entryKeep"
                     ? store.memory.readContents(characterId, chatId)!.events
                     : [];
             let livePages: Pick<MemoryPage, "id" | "type" | "title" | "aliases">[] = [];
             if (
                 edit.kind === "relationshipAdd" ||
                 edit.kind === "relationshipEdit" ||
+                edit.kind === "entryAdd" ||
+                edit.kind === "entryEdit" ||
                 (edit.kind === "page" && (edit.placePageId !== undefined || edit.links !== undefined))
             ) {
                 const contents = store.memory.readContents(characterId, chatId)!;
@@ -2081,7 +2099,15 @@ export function registerStructuredMemoryRoutes(
                           )
                         : contents.pages.map(({ id, type, title }) => ({ id, type, title, aliases: [] }));
             }
-            const edited = applyPageEdit(stored.data, edit, { now: Date.now(), newId: randomUUID }, events, livePages);
+            const liveThreads = store.memory.readContents(characterId, chatId)!.threads;
+            const edited = applyPageEdit(
+                stored.data,
+                edit,
+                { now: Date.now(), newId: randomUUID },
+                events,
+                livePages,
+                liveThreads,
+            );
             const written = store.memory.write(characterId, chatId, options, edited ? { pages: [edited] } : {});
             return compressedJson(c, {
                 revision: written,

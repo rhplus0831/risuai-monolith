@@ -584,12 +584,31 @@ describe("structured memory tasks", () => {
         ]);
     });
 
-    it("stores an answered delta in the writer run and the resulting whole body on the page", async () => {
+    it("leaves a historical delta run intact while rejecting active delta patches", async () => {
         const t = structuredHarness();
         const page = memoryRecords(["cara"], "Cara").pages[0];
         page.type = "character";
-        page.sections = [
-            { ...page.sections[0], heading: "condition", body: "- Mira: sister\n- Oren: friend\n- Ada: captain" },
+        page.entries = [
+            {
+                id: "e-mira",
+                slot: "condition",
+                label: "Mira",
+                text: "sister",
+                locked: false,
+                updatedAt: 1,
+                provenance: [],
+                sources: [],
+            },
+            {
+                id: "e-oren",
+                slot: "condition",
+                label: "Oren",
+                text: "friend",
+                locked: false,
+                updatedAt: 1,
+                provenance: [],
+                sources: [],
+            },
         ];
         const { terminal, patchRequest } = await beginPagePatch(t, [page]);
         const delta = {
@@ -600,14 +619,12 @@ describe("structured memory tasks", () => {
         };
         patchRequest.answer(JSON.stringify({ patches: [delta] }));
         await finishRecording(t, terminal);
-        expect(runRecord(t)).toMatchObject({ result: "recorded", patches: [delta] });
-        expect(runRecord(t).patches).toEqual([delta]);
-        expect(pageRecords(t).find(({ id }) => id === "cara")!.sections).toEqual([
-            expect.objectContaining({
-                heading: "condition",
-                body: "- Mira: sister\n- Oren: ally\n- Ada: captain\n- Lin: guide",
-            }),
-        ]);
+        expect(runRecord(t)).toMatchObject({
+            result: "recorded",
+            patches: [],
+            receipt: { warnings: [{ kind: "malformed", detail: "patches: 1" }] },
+        });
+        expect(pageRecords(t).find(({ id }) => id === "cara")!.entries).toEqual(page.entries);
     });
 
     it("records per-target relationships with custom soft/hard caps, zero compaction, labels, and vector warming", async () => {
@@ -655,8 +672,9 @@ describe("structured memory tasks", () => {
                     {
                         pageId: "cara",
                         heading: "goals",
+                        entryLabel: "Sealed letter",
                         op: "upsert",
-                        body: "- Deliver the sealed letter.",
+                        body: "Deliver the sealed letter.",
                     },
                     {
                         pageId: "mira",
@@ -688,7 +706,7 @@ describe("structured memory tasks", () => {
                         heading: "relationships",
                         relationshipTarget: "Mira",
                     }),
-                    expect.objectContaining({ heading: "goals" }),
+                    expect.objectContaining({ heading: "goals", entryLabel: "Sealed letter" }),
                 ]),
             }),
         );

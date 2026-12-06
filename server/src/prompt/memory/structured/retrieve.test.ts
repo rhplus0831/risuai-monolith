@@ -1082,7 +1082,7 @@ describe("structured memory retrieval", () => {
         ]);
     });
 
-    it("includes an auto character with only a matching inventory instead of excluding it as not-relevant", async () => {
+    it("includes an auto character with only a matching inventory entry instead of excluding it as not-relevant", async () => {
         const h = harness();
         const result = await retrieveLanes(
             h.host,
@@ -1093,7 +1093,19 @@ describe("structured memory retrieval", () => {
                     page("Ada", {
                         type: "character",
                         contextMode: "auto",
-                        sections: [section("inventory", "A bronze key")],
+                        sections: [],
+                        entries: [
+                            {
+                                id: "e-key",
+                                slot: "inventory",
+                                label: "Bronze key",
+                                text: "A bronze key",
+                                locked: false,
+                                updatedAt: 1,
+                                provenance: [],
+                                sources: [],
+                            },
+                        ],
                     }),
                 ],
                 entries: [entry("query", "Where is the bronze key?", "user")],
@@ -1103,75 +1115,91 @@ describe("structured memory retrieval", () => {
         expect(items(result, "pages")).toMatchObject([
             {
                 id: "Ada",
-                line: "[m:Ada] Ada | inventory: A bronze key",
+                line: "[m:Ada] Ada | inventory: - Bronze key: A bronze key",
                 slots: { included: ["inventory"] },
             },
         ]);
         expect(result.excluded).not.toContainEqual({ id: "Ada", kind: "page", lane: "pages", reason: "not-relevant" });
     });
 
-    it.each([
-        { name: "the highest extra score", inventory: 0.7, goals: 0.9, chosen: "goals" },
-        { name: "the earlier extra section at a 0.5 tie", inventory: 0.5, goals: 0.5, chosen: "inventory" },
-        { name: "no extra below 0.5", inventory: 0.49, goals: 0.49, chosen: undefined },
-    ] as const)(
-        "keeps currentState and selects $name with text-free slot omissions",
-        async ({ inventory, goals, chosen }) => {
-            const h = harness((text) => {
-                const score = text.includes(": inventory\n")
-                    ? inventory
-                    : text.includes(": goals\n")
-                      ? goals
-                      : text.includes(": ")
-                        ? 0.4
-                        : 1;
-                return [score, Math.sqrt(1 - score * score)];
-            });
-            const result = await retrieveLanes(
-                h.host,
-                input({
-                    events: [],
-                    settings: pageSettings(),
-                    stage: ["Ada"],
-                    pages: [
-                        page("Ada", {
-                            type: "character",
-                            sections: [
-                                section("identity", "A locksmith"),
-                                section("currentState", "Waiting at the gate"),
-                                section("condition", "   "),
-                                // Inventory deliberately precedes goals: tied extras follow stored section order.
-                                section("inventory", "A bronze key"),
-                                section("goals", "Unlock the vault"),
-                                section("relationships", "- Rowan: distant\n- Rowan: wary"),
-                                { ...section("openContinuity", "A hidden errand"), suppressed: true },
-                            ],
-                        }),
-                        page("Rowan"),
-                    ],
-                }),
-            );
-            const ada = items(result, "pages").find(({ id }) => id === "Ada")!;
-            expect(ada.line).toBe(
-                "[m:Ada] Ada | currentState: Waiting at the gate" +
-                    (chosen === "inventory"
-                        ? " | inventory: A bronze key"
-                        : chosen === "goals"
-                          ? " | goals: Unlock the vault"
-                          : ""),
-            );
-            expect(ada.slots).toEqual({
-                included: ["currentState", ...(chosen ? [chosen] : [])],
-                omitted: {
-                    identity: "not-matched",
-                    condition: "empty",
-                    relationships: "filtered",
-                    ...(chosen !== "inventory" ? { inventory: "not-matched" } : {}),
-                    ...(chosen !== "goals" ? { goals: "not-matched" } : {}),
-                },
-            });
-        },
-    );
+    it("keeps currentState, matches identity and top entries by similarity, and reports text-free slot omissions", async () => {
+        const h = harness((text) => {
+            const score = text.includes(": inventory - Bronze key:")
+                ? 0.5
+                : text.includes(": goals - Unlock vault:")
+                  ? 0.9
+                  : text.includes(": identity\n")
+                    ? 0.4
+                    : text.includes(": ")
+                      ? 0.4
+                      : 1;
+            return [score, Math.sqrt(1 - score * score)];
+        });
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [],
+                settings: pageSettings(),
+                stage: ["Ada"],
+                pages: [
+                    page("Ada", {
+                        type: "character",
+                        sections: [
+                            section("identity", "A locksmith"),
+                            section("currentState", "Waiting at the gate"),
+                            section("relationships", "- Rowan: distant\n- Rowan: wary"),
+                        ],
+                        entries: [
+                            {
+                                id: "e-inv",
+                                slot: "inventory",
+                                label: "Bronze key",
+                                text: "A bronze key",
+                                locked: false,
+                                updatedAt: 1,
+                                provenance: [],
+                                sources: [],
+                            },
+                            {
+                                id: "e-goal",
+                                slot: "goals",
+                                label: "Unlock vault",
+                                text: "Unlock the vault",
+                                locked: false,
+                                updatedAt: 2,
+                                provenance: [],
+                                sources: [],
+                            },
+                            {
+                                id: "e-hidden",
+                                slot: "openContinuity",
+                                label: "Errand",
+                                text: "A hidden errand",
+                                locked: false,
+                                suppressed: true,
+                                updatedAt: 3,
+                                provenance: [],
+                                sources: [],
+                            },
+                        ],
+                    }),
+                    page("Rowan"),
+                ],
+            }),
+        );
+        const ada = items(result, "pages").find(({ id }) => id === "Ada")!;
+        expect(ada.line).toBe(
+            "[m:Ada] Ada | currentState: Waiting at the gate | goals: - Unlock vault: Unlock the vault | inventory: - Bronze key: A bronze key",
+        );
+        expect(ada.slots).toEqual({
+            included: ["currentState", "goals", "inventory"],
+            omitted: {
+                identity: "not-matched",
+                condition: "empty",
+                relationships: "filtered",
+            },
+        });
+    });
 
     it("ignores legacy stored character knowledge sections while matching non-character custom knowledge headings", async () => {
         const h = harness();
@@ -1224,9 +1252,18 @@ describe("structured memory retrieval", () => {
                     pages: [
                         page("Ada", {
                             type: "character",
-                            sections: [
-                                section("currentState", "Waiting at the gate"),
-                                section("inventory", "A bronze key"),
+                            sections: [section("currentState", "Waiting at the gate")],
+                            entries: [
+                                {
+                                    id: "e-inv",
+                                    slot: "inventory",
+                                    label: "Bronze key",
+                                    text: "A bronze key",
+                                    locked: false,
+                                    updatedAt: 1,
+                                    provenance: [],
+                                    sources: [],
+                                },
                             ],
                         }),
                     ],
@@ -1256,10 +1293,30 @@ describe("structured memory retrieval", () => {
                         contextMode: "always",
                         sections: [
                             section("currentState", "Waiting at the gate"),
-                            section("inventory", "A bronze key"),
-                            section("condition", "   "),
                             section("relationships", "- Rowan: distant\n- Rowan: wary"),
                             { ...section("knowledge", "A hidden code"), suppressed: true },
+                        ],
+                        entries: [
+                            {
+                                id: "e-inv",
+                                slot: "inventory",
+                                label: "Bronze key",
+                                text: "A bronze key",
+                                locked: false,
+                                updatedAt: 1,
+                                provenance: [],
+                                sources: [],
+                            },
+                            {
+                                id: "e-cond",
+                                slot: "condition",
+                                label: "Status",
+                                text: "   ",
+                                locked: false,
+                                updatedAt: 1,
+                                provenance: [],
+                                sources: [],
+                            },
                         ],
                     }),
                     page("Rowan"),
@@ -1270,7 +1327,7 @@ describe("structured memory retrieval", () => {
         expect(items(result, "required")).toMatchObject([
             {
                 id: "Ada",
-                line: "[m:Ada] Ada | currentState: Waiting at the gate | inventory: A bronze key",
+                line: "[m:Ada] Ada | currentState: Waiting at the gate | inventory: - Bronze key: A bronze key",
             },
         ]);
         expect(items(result, "required")[0].slots).toEqual({
@@ -1309,10 +1366,30 @@ describe("structured memory retrieval", () => {
                         sections: [
                             section("identity", "Never offered biography"),
                             section("currentState", "Waiting at the gate"),
-                            section("condition", "- HP: 65/100"),
-                            section("goals", "Never offered goal"),
                             section("relationships", "Trusts Ben"),
                             { ...section("currentState", "Suppressed state"), suppressed: true },
+                        ],
+                        entries: [
+                            {
+                                id: "e-hp",
+                                slot: "condition",
+                                label: "HP",
+                                text: "65/100",
+                                locked: false,
+                                updatedAt: 1,
+                                provenance: [],
+                                sources: [],
+                            },
+                            {
+                                id: "e-goal",
+                                slot: "goals",
+                                label: "Hidden goal",
+                                text: "Never offered goal",
+                                locked: false,
+                                updatedAt: 1,
+                                provenance: [],
+                                sources: [],
+                            },
                         ],
                     }),
                     page("Archive", {
@@ -1327,7 +1404,7 @@ describe("structured memory retrieval", () => {
         expect(card.stable).toContain("identity: The complete charter | currentState: Still binding");
         expect(card.stable).toContain("[m:scene]");
         expect(card.volatile).toContain(
-            "[m:Ada] Ada | currentState: Waiting at the gate | condition: - HP: 65/100 | relationships: Trusts Ben",
+            "[m:Ada] Ada | currentState: Waiting at the gate | relationships: Trusts Ben | condition: - HP: 65/100",
         );
         expect(card.volatile).toContain("History: Every old volume | Access: Open at dawn");
         expect(card.volatile).not.toMatch(/\[m:scene\]|\[m:Charter\]/);

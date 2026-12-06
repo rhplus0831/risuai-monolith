@@ -205,10 +205,9 @@ export const STRUCTURED_MEMORY_HIGHLIGHT_KINDS = [
 export type StructuredMemoryHighlightKind = (typeof STRUCTURED_MEMORY_HIGHLIGHT_KINDS)[number];
 
 /**
- * The fixed slots of a character page, so retrieval and compaction can address them. On a character
- * page a section's `heading` holds the slot key; other page types use free headings. `currentState` is
- * what the character is doing now; `condition` is the state of their body and the values the story
- * tracks for them (a status window's numbers), which outlast a scene.
+ * The seven character slots reported by retrieval. Prose sections use `identity` and `currentState`,
+ * relationships have their own list, and entries address the other four slots. `currentState` holds
+ * what the character is doing now; `condition` holds bodily state and tracked values that outlast a scene.
  */
 export const CHARACTER_SECTION_SLOTS = [
     "identity",
@@ -221,13 +220,10 @@ export const CHARACTER_SECTION_SLOTS = [
 ] as const;
 export type CharacterSectionSlot = (typeof CHARACTER_SECTION_SLOTS)[number];
 
-/** Character sections whose individual lines a delta may change. */
-export const MEMORY_DELTA_SLOTS = [
-    "condition",
-    "goals",
-    "inventory",
-    "openContinuity",
-] as const satisfies readonly CharacterSectionSlot[];
+export const CHARACTER_PROSE_SLOTS = ["identity", "currentState"] as const;
+export type CharacterProseSlot = (typeof CHARACTER_PROSE_SLOTS)[number];
+export const CHARACTER_ENTRY_SLOTS = ["condition", "goals", "inventory", "openContinuity"] as const;
+export type CharacterEntrySlot = (typeof CHARACTER_ENTRY_SLOTS)[number];
 
 /** Bounds for memory records, their display and the writer's prompt. Axes and grades are inclusive integers from 0. */
 export const STRUCTURED_MEMORY_LIMITS = {
@@ -254,6 +250,10 @@ export const STRUCTURED_MEMORY_LIMITS = {
     aliasesPerPage: 16,
     sectionsPerPage: 32,
     sectionBodyChars: 4000,
+    entriesPerPage: 64,
+    entryTextSoftChars: 150,
+    entryTextHardChars: 400,
+    entryTextWarningChars: 500,
     relationshipsPerPage: 64,
     relationshipStandingSoftChars: 150,
     relationshipStandingSoftMin: 40,
@@ -268,9 +268,6 @@ export const STRUCTURED_MEMORY_LIMITS = {
     pendingPatchTargets: 16,
     /** Distinct pages pending events may name before a flush. */
     pendingPatchPages: 16,
-    /** Entries in each of a delta's add, replace, and remove lists. */
-    deltaLinesPerPatch: 16,
-    deltaLineChars: 300,
     /** The default rewrite limit of one scene field; longer stored fields keep their length. */
     sceneFieldChars: 600,
     /** Failed runs in a row after which automatic recording pauses until the user resumes it. */
@@ -852,18 +849,20 @@ export interface MemoryAnalysisResult {
     scene?: MemorySceneDraft | null;
 }
 
-/** One change to one section, kept as parsed even when a delta resolves to a whole body. */
+/** One parsed change to a section, relationship or entry; historical runs may also hold line operations. */
 export interface MemoryPatch {
     pageId: string;
     heading: string;
     op: MemoryPatchOp;
-    /** The section's whole new text, or a relationship's standing, on an upsert. */
+    /** The whole new section body, relationship standing or entry text on an upsert. */
     body?: string;
-    /** Target page id for a character's `relationships` patch. */
+    entryLabel?: string;
+    targetThreadId?: string;
+    /** Target page id for a character entry or relationship patch. */
     targetPageId?: string;
     /** Existing unlinked target name for a character's `relationships` patch. */
     targetName?: string;
-    /** Line changes on a delta; matches address the section before any change. */
+    /** Historical run data only; current parsing and admission reject this operation. */
     delta?: { add?: string[]; replace?: { match: string; line: string }[]; remove?: string[] };
     conflict?: MemoryPatchConflict;
     /** The value a superseding upsert or delta replaces. */
@@ -948,6 +947,32 @@ export type MemoryHistorySnapshot = MemorySectionContent &
 export type MemoryRelationshipTarget =
     { kind: "page"; pageId: string; fallbackName?: string } | { kind: "name"; name: string };
 
+export interface MemoryPageEntryContent {
+    slot: string;
+    label: string;
+    text: string;
+    targetPageId?: string;
+    targetThreadId?: string;
+    provenance: string[];
+    sources: MemorySource[];
+}
+
+export interface MemoryPageEntry extends MemoryTrustFlags, MemoryPageEntryContent {
+    id: string;
+    locked: boolean;
+    updatedAt: number;
+    unsupported?: boolean;
+    disputed?: boolean;
+}
+
+export type MemoryPageEntryHistorySnapshot = MemoryPageEntryContent &
+    MemoryTrustFlags &
+    Pick<MemoryPageEntry, "unsupported" | "disputed">;
+
+export function pageEntryKey(slot: string, label: string): string {
+    return `${slot}:${label.trim().replace(/\s+/g, " ").toLocaleLowerCase()}`;
+}
+
 export interface MemoryRelationshipContent {
     target: MemoryRelationshipTarget;
     standing: string;
@@ -978,6 +1003,8 @@ export interface MemoryPageHistoryEntry {
     heading: string | null;
     /** The content replaced; null when nothing was replaced. */
     before: MemoryHistorySnapshot | null;
+    entryId?: string;
+    entryBefore?: MemoryPageEntryHistorySnapshot | null;
     relationshipId?: string;
     relationshipBefore?: MemoryRelationshipHistorySnapshot | null;
     kind: MemoryHistoryChangeKind;
@@ -999,6 +1026,7 @@ export interface MemoryPage {
     aliases: string[];
     contextMode: MemoryContextMode;
     sections: MemorySection[];
+    entries?: MemoryPageEntry[];
     relationships?: MemoryRelationship[];
     /** Page ids. */
     links: string[];
@@ -1143,6 +1171,8 @@ export interface MemoryReceipt {
         highlighted?: MemoryHistoryChangeKind;
         sections: {
             heading: string;
+            entryId?: string;
+            entryLabel?: string;
             relationshipId?: string;
             relationshipTarget?: string;
             beforeHash?: string;
@@ -1706,7 +1736,15 @@ export type StructuredMemoryPageMention = {
  * is plain.
  */
 export type StructuredMemoryFindHit =
-    | { kind: "page"; id: string; title: string; heading: string | null; excerpt: string; relationshipId?: string }
+    | {
+          kind: "page";
+          id: string;
+          title: string;
+          heading: string | null;
+          excerpt: string;
+          relationshipId?: string;
+          entryId?: string;
+      }
     | {
           kind: "event";
           id: string;
@@ -1793,6 +1831,28 @@ export type StructuredMemoryEdit =
     | { kind: "sectionLock"; pageId: string; heading: string; locked: boolean }
     | { kind: "sectionKeep"; pageId: string; heading: string; preserve: boolean }
     | { kind: "sectionRelease"; pageId: string; heading: string }
+    | {
+          kind: "entryAdd";
+          pageId: string;
+          slot: string;
+          label: string;
+          text: string;
+          targetPageId?: string;
+          targetThreadId?: string;
+      }
+    | {
+          kind: "entryEdit";
+          pageId: string;
+          entryId: string;
+          label?: string;
+          text?: string;
+          targetPageId?: string | null;
+          targetThreadId?: string | null;
+      }
+    | { kind: "entryDelete"; pageId: string; entryId: string }
+    | { kind: "entryLock"; pageId: string; entryId: string; locked: boolean }
+    | { kind: "entryKeep"; pageId: string; entryId: string; preserve: boolean }
+    | { kind: "entryRelease"; pageId: string; entryId: string }
     | { kind: "relationshipAdd"; pageId: string; target: MemoryRelationshipTarget; standing: string }
     | {
           kind: "relationshipEdit";

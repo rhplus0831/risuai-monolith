@@ -3120,6 +3120,24 @@ export const languageEnglish = {
         exportInclude: "Include memos",
     },
     structuredMemory: {
+        entryAdd: "Add entry",
+        entryLabel: "Item name",
+        entryText: "Current value",
+        entryTargetPage: "Linked page",
+        entryTargetThread: "Linked thread",
+        entryLengthWarning: "Long entry: shorter text is easier to use in memory.",
+        entryEmpty: "No entries in this list.",
+        noTarget: "None",
+        entryEdit: "Edit entry",
+        entryDelete: "Delete entry",
+        entryDeleteConfirm: "Delete this entry? Its previous content stays in page history.",
+        entryLock: "Lock",
+        entryUnlock: "Unlock",
+        entryKeep: "Keep entry",
+        entryPreserve: "Preserve through full rebuild",
+        entryRelease: "Remove correction mark",
+        entryLimitReached: "This page has reached its entry limit.",
+
         name: "Structured memory",
         requiredOverCap: (
             tokens: number,
@@ -3282,6 +3300,11 @@ export const languageEnglish = {
             unknownPage: "references an unknown page",
         } as Record<string, string>,
         warningKinds: {
+            entryTooLong: "Entry text exceeds its length limit",
+            invalidEntryTarget: "Invalid entry label or link",
+            duplicateEntry: "Same entry named twice in one response",
+            tooManyEntries: "Page reached its entry limit",
+
             unknownFact: "Referenced a fact that does not exist",
             lockedFact: "Kept locked fact unchanged",
             tooManyFacts: "Chat reached its fact limit",

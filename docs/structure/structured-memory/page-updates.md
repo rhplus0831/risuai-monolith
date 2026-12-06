@@ -2,16 +2,16 @@
 
 ## Scope
 
-- Owns patch prompts and admission, line deltas, section compaction, and flushing deferred page updates with or without
-  a recording window.
+- Owns patch prompts and admission, structured entries, section compaction, and flushing deferred page updates with or
+  without a recording window.
 - See [writer](writer.md) for settings, extraction and the window's closing write, [records](records.md) for stored
   shapes, [lifecycle](lifecycle.md) for clearing or carrying pending fields, [the edit route](records.md#the-edit-route)
   for a person's section edits, and [page tools](pages.md) for whole-page tools.
 
 ## Files
 
-- `server/src/prompt/memory/structured/patches.ts` owns `mergePatchTargets`, `showTargets`, `parsePatches`, `readDelta`,
-  `currentSectionLines`, `applyLineDelta`, `applyPatches`, `commitPages` and `sectionTargetChars`.
+- `server/src/prompt/memory/structured/patches.ts` owns `mergePatchTargets`, `showTargets`, `parsePatches`,
+  `currentSectionLines`, `applyPatches`, `commitPages` and `sectionTargetChars`.
 - `server/src/prompt/memory/structured/compact.ts` owns `compactionTargets`, `compactionChunks`, `readCompaction`,
   `readBatchCompaction` and `applyCompactions`.
 - `server/src/prompt/memory/structured/prompts.ts` supplies `patchSlots`, `patchRulesFor`, `PATCH_FORMAT`,
@@ -19,7 +19,7 @@
   `assembleBatchCompactPrompt`.
 - `server/src/prompt/memory/structured/writer.ts` owns orchestration: `pendingBatch`, `buildPatchPrompt`,
   `patchEvidence`, `compactChanges` and `flushPendingPatches`. `server/src/prompt/memory/structured/pages.ts` applies a
-  `PageStamp` through `changeSection` and `changeRelationship`.
+  `PageStamp` through `changeSection`, `changeEntry`, and `changeRelationship`.
 - `server/src/prompt/memory/structured/compactPreview.ts` owns `runMemoryCompactPreview`, a person's preview, which the
   [command runner](../server-generation.md#runtime-modules) dispatches. `pressMemoryCompactPreview` in
   `src/lib/Others/StructuredMemory/memoryRecordPress.ts` submits it; `previewCompact` and `applyCompact` in
@@ -62,7 +62,7 @@ storage order, with the window's event last. Its `earlier` includes only pending
 events held entirely on trashed, locked or over-budget pages, or naming only deleted pages, spend no prompt tokens.
 `patchRulesFor` keeps the applicable rules in `PATCH_RULES` order, plus a later-event override for a batch. The source
 owns the predicates for locked or omitted sections, candidate reasons, page types, editable or empty character slots,
-disputes, corrections, takebacks, size guidance and deltas. Default prompt previews use the full rules.
+disputes, corrections, takebacks, and size guidance. Default prompt previews use the full rules.
 [Fine-tuning](read.md#prompt-fine-tuning) uses the same runtime slot values.
 
 A window's custom or batched patch prompt must fit the run record margin before the call. Oversize fails `inputTooLarge`
@@ -70,32 +70,39 @@ and clears `patchInput`. No rows means no patch call. A failed request or unread
 leaving the window open and earlier events pending. An eligible retry [reuses analysis](writer.md#a-writer-run) and
 builds fresh patch rows.
 
-### Line deltas
+### Character entries
 
-`PATCH_FORMAT` shows the line op. The rules prefer it when a shown, undisputed character list section has at least three
-nonblank current lines and no `maxChars`. They ask for an upsert for identity, current state, disputed sections,
-sections with size guidance, empty slots and non-character pages. `MEMORY_DELTA_SLOTS` covers `condition`, `goals`,
-`inventory` and `openContinuity` (`relationships` is patched per target as an upsert/delete via `targetPageId` or
-`targetName`, lazily converting legacy `relationships` sections and enforcing preset `relationshipStandingSoftChars`
-guidance and `resolveRelationshipStandingHardCap` ceilings with isolated `relationshipTooLong` warnings).
+Character prose uses `identity` and `currentState`. The `condition`, `goals`, `inventory`, and `openContinuity` slots
+use `MemoryPage.entries`, keyed by `pageEntryKey(slot, label)`. The writer names one item with `heading` and
+`entryLabel`, using only `upsert` or `delete`. Optional `targetPageId` links to another live non-scene page;
+`targetThreadId` names a listed thread. Omitted link fields retain existing links.
 
-`readDelta` reads a delta whole or drops it as `malformed`. See [the delta bounds](#state). `currentSectionLines` strips
-whole `(was: ...)` records, including balanced continuation lines, from submitted patch bodies and from the stored text
-used for delta matching.
+`showTargets` prioritizes condition entries, then relevant entries, then the remaining unlocked entries within
+`promptPatchChars`. Locked entries and `entriesNotShown` stay unseen for admission. Locked legacy list sections remain
+visible and block entry creation or writer updates in their slot even after `entries` exists. Creating an entry keeps
+any removed unlocked legacy section in history, including its evidence and marks. Editable legacy list sections and
+`knowledge` are omitted from the writer's rows. `seenEntries` checks the shown text again at commit, including additions
+and deletions during the request.
 
-After the seen check, `applyLineDelta` selects distinct original lines for removals and replacements. It compares
-whitespace-collapsed text up to the first 300 characters, then tries a unique `- <key>:` prefix if no whole line
-matches. It removes and replaces the selected lines, then adds lines that are absent. A bad match or an ineligible
-section gives `deltaMismatch`. A result with no text gives `deltaEmpty`. Use `delete` to remove a section. Both have
-`structuredMemory.warningKinds` strings. A successful delta follows the upsert path, including conflict, length and
-history rules. The run keeps the parsed delta and the page keeps the resulting body.
+Reverting a legacy removal requires undoing entries in the same slot first, so a page never restores two sources for one
+slot.
+
+Entry text aims for 150 characters and writer admission refuses a submitted value over 400. Disputed joins retain the
+standing value and the newest challenger within `sectionBodyChars`; entries never append `(was: ...)` lines. Valid
+deletes make room under the 64-entry page limit. Only validated writes reserve duplicate keys or consume capacity, and
+refused deletes free no section room. Length, invalid entry target, duplicate entry, and entry capacity refusals affect
+only that patch. History and receipts carry `entryId`, with `entryBefore` preserving prior content. Relationships retain
+their per-target upsert/delete format and standing limits.
+
+`parsePatches` rejects historical `delta` operations. Their shared discriminator and optional payload remain available
+for stored `MemoryRun.patches` and old receipts. No current prompt or admission path uses line patches.
 
 ### Compaction
 
 A dry application of returned patches finds targets through `compactionTargets`. A changed, eligible section over its
 budget gets a call aimed at 85% of that budget, rounded down. Per-target `relationships` receipt rows (`relationshipId`)
-and structured relationships are never automatically compacted. The module header owns eligibility and the single-answer
-rules. Compaction frames are code-owned and carry language, date rules and preset and owner instructions.
+and entry receipt rows (`entryId`) are never automatically compacted. The module header owns eligibility and the
+single-answer rules. Compaction frames are code-owned and carry language, date rules and preset and owner instructions.
 
 `compactionChunks` groups targets in order up to `sectionBodyChars` (4,000) of bodies. One section takes the single
 frame. A larger chunk takes one batch frame with page id, type, title, heading, target length and body per section. The
@@ -166,8 +173,8 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
 - `MEMORY_PATCH_OPS` lists `upsert`, `delete`, and `delta`. `MemoryPatch.delta` has optional `add` and `remove` arrays
   and `replace` entries with `match` and `line`. Rewind and rebuild use records and chat. `MemoryRun.patches` keeps
   parsed ops for inspection. Earlier builds carry them in stored runs and include them in Log downloads.
-- `STRUCTURED_MEMORY_LIMITS` bounds deltas (`deltaLinesPerPatch`, `deltaLineChars`, `sectionBodyChars` for the whole
-  body) and a call's patches (`patchesPerCall`).
+- `STRUCTURED_MEMORY_LIMITS` bounds entry counts and text (`entriesPerPage`, `entryTextSoftChars`,
+  `entryTextHardChars`), whole section bodies (`sectionBodyChars`), and a call's patches (`patchesPerCall`).
 - `MEMORY_SECTION_BUDGETS` sets section budgets in code. `memorySectionOverBudget` also supplies the health count's
   threshold. The stored page body and its history are authoritative.
 
@@ -181,11 +188,10 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
 ## Invariants
 
 - Keep row selection, prompt rules and admission aligned. `RULES` and `PATCH_RULES` govern the hand-off for `identity`,
-  `currentState` and `condition`. The last two are present-only slots in `PRESENT_ONLY_SLOTS`.
+  `currentState` and the four entry slots. Entries hold current values independently.
 - Keep patch admission tied to the sections the call actually saw. A refusal cancels its page group except for
-  `sectionTooLong` and isolated per-target relationship failures (`relationshipTooLong`, `invalidRelationshipTarget`,
-  `duplicateRelationship`, `tooManyRelationships`), which refuse only that patch. The module header owns conflict and
-  evidence rules.
+  `sectionTooLong`, `relationshipTooLong`, `entryTooLong`, `invalidEntryTarget`, `duplicateEntry`, and `tooManyEntries`,
+  which refuse only that patch. The module header owns conflict and evidence rules.
 - Keep the successful flush run, pending-event settlement and page changes in the same memory write. Revision retries
   reuse the model answers.
 
@@ -220,10 +226,6 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
   leaves out or does not shorten. Decision: Structured Memory D13, archive, and Structured Memory Writer Cost D13.
 - An unreadable batch answer costs one extra call before the single calls for that chunk. Decision: Structured Memory
   Writer Cost D13 (owner, 2026-11-30).
-- A delta that fails to apply cancels the event's other patches for that page. Other pages can still commit. Decision:
-  Structured Memory Writer Cost D16.
-- An unmatched closing parenthesis inside a stored `(was: ...)` record can end the scan early and leave continuation
-  lines in the delta's input. Decision: Structured Memory Writer Cost D16.
 - While an event is pending its pages lack its changes, though a send still reads the event itself. Without an eligible
   later window or an “Apply now” press, a chat never recorded again keeps them waiting. Decision: Structured Memory
   Writer Cost D27.

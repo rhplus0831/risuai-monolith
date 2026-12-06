@@ -349,7 +349,7 @@ export function removeRetractedEvents(
     const pages = contents.pages.flatMap(({ id }) => {
         const page = store.memory.readRecord(chaId, chatId, "pages", id)?.data;
         return page &&
-            [...page.sections, ...(page.relationships ?? [])].some(({ provenance }) =>
+            [...page.sections, ...(page.relationships ?? []), ...(page.entries ?? [])].some(({ provenance }) =>
                 provenance.some((eventId) => removing.has(eventId)),
             )
             ? [
@@ -359,6 +359,14 @@ export function removeRetractedEvents(
                           ...section,
                           provenance: section.provenance.filter((eventId) => !removing.has(eventId)),
                       })),
+                      ...(page.entries === undefined
+                          ? {}
+                          : {
+                                entries: page.entries.map((entry) => ({
+                                    ...entry,
+                                    provenance: entry.provenance.filter((eventId) => !removing.has(eventId)),
+                                })),
+                            }),
                       ...(page.relationships === undefined
                           ? {}
                           : {
@@ -617,8 +625,10 @@ function withDeletedTailRewound(
             const hasTailSection = [
                 ...rewound.sections,
                 ...(rewound.relationships ?? []),
+                ...(rewound.entries ?? []),
                 ...page.sections,
                 ...(page.relationships ?? []),
+                ...(page.entries ?? []),
             ].some(({ provenance }) => provenance.some((id) => tail.has(id)));
             if (
                 page.type !== "scene" &&
@@ -629,8 +639,8 @@ function withDeletedTailRewound(
                         writerTail(entry) &&
                         (tail.has(entry.eventId!) || hasTailSection),
                 ) &&
-                ![...rewound.sections, ...(rewound.relationships ?? [])].some(({ provenance }) =>
-                    provenance.some((id) => standing.has(id)),
+                ![...rewound.sections, ...(rewound.relationships ?? []), ...(rewound.entries ?? [])].some(
+                    ({ provenance }) => provenance.some((id) => standing.has(id)),
                 )
             ) {
                 return [{ ...page, trashedAt: now }];

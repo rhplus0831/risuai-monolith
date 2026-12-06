@@ -1388,13 +1388,21 @@ export function createMemoryTables(
             `THEN p.data ELSE '{"relationships":[]}' END, '$.relationships') r ` +
             `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}'`,
     );
+    const countEntryUnsupported = db.prepare(
+        "SELECT COALESCE(SUM(CASE WHEN r.type = 'object' THEN r.value ->> '$.unsupported' = 1 ELSE 0 END), 0) AS unsupported " +
+            `FROM ${MEMORY_TABLES.pages.table} p, json_each(` +
+            "CASE WHEN json_valid(p.data) AND json_type(p.data, '$.entries') = 'array' " +
+            `THEN p.data ELSE '{"entries":[]}' END, '$.entries') r ` +
+            `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}'`,
+    );
     const selectUnsupportedPages = db.prepare(
         `SELECT p.id FROM ${MEMORY_TABLES.pages.table} p ` +
             `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}' ` +
             "AND (EXISTS (SELECT 1 FROM json_each(p.data, '$.sections') s WHERE s.value ->> '$.unsupported' = 1) " +
             "OR CASE WHEN json_valid(p.data) AND json_type(p.data, '$.relationships') = 'array' " +
             "THEN EXISTS (SELECT 1 FROM json_each(p.data, '$.relationships') r WHERE r.value ->> '$.unsupported' = 1) " +
-            "ELSE 0 END) " +
+            "ELSE 0 END OR CASE WHEN json_valid(p.data) AND json_type(p.data, '$.entries') = 'array' " +
+            "THEN EXISTS (SELECT 1 FROM json_each(p.data, '$.entries') e WHERE e.type = 'object' AND e.value ->> '$.unsupported' = 1) ELSE 0 END) " +
             "ORDER BY p.seq",
     );
     const sumChatHealthBytes = db.prepare(
@@ -1784,6 +1792,7 @@ export function createMemoryTables(
                 scanned += bytes;
                 const count = (statement: StatementSync) => (statement.get(chat.seq) as { count: number }).count;
                 const sections = countSectionFlags.get(chat.seq) as { unsupported: number; overBudget: number };
+                const entryUnsupported = countEntryUnsupported.get(chat.seq) as { unsupported: number };
                 const relationshipUnsupported = countRelationshipUnsupported.get(chat.seq) as { unsupported: number };
                 const runs = live.writerStatus(chat.seq);
                 const pendingPatches = count(countPendingPatches);
@@ -1795,7 +1804,8 @@ export function createMemoryTables(
                     pendingRepairs: count(countPendingRepairs),
                     ...(pendingPatches > 0 ? { pendingPatches } : {}),
                     ...(unsupportedFacts > 0 ? { unsupportedFacts } : {}),
-                    unsupportedSections: sections.unsupported + relationshipUnsupported.unsupported,
+                    unsupportedSections:
+                        sections.unsupported + relationshipUnsupported.unsupported + entryUnsupported.unsupported,
                     overBudgetSections: sections.overBudget,
                 });
             }

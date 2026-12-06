@@ -313,13 +313,14 @@ const characterSlotRules = [
     { heading: "openContinuity", openings: ["- openContinuity holds"] },
 ];
 const lockedPatchRule =
-    "- A locked section shows at most a short excerpt for context; never patch it, and never leave a page with no text.";
-const notShownPatchRule = "- Never patch a section listed under notShown, and never leave a page with no text.";
+    "- A locked section or entry shows at most a short excerpt for context; never patch it, and never leave a page with no text.";
+const notShownPatchRule =
+    "- Never patch an item listed under notShown, relationshipsNotShown or entriesNotShown, and never leave a page with no text.";
 const lockedAndNotShownPatchRule =
-    "- A locked section shows at most a short excerpt for context; never patch it or a section listed under notShown, and never leave a page with no text.";
+    "- A locked section or entry shows at most a short excerpt for context; never patch it or an item listed under notShown, relationshipsNotShown or entriesNotShown, and never leave a page with no text.";
 
 function expectedPatchRules(openings: readonly string[], protection = "- Never leave a page with no text."): string {
-    const wanted = [...alwaysPatchRuleOpenings, "- A locked section shows", ...openings];
+    const wanted = [...alwaysPatchRuleOpenings, "- A locked section or entry shows", ...openings];
     const lines = defaultPrompts().patch.rules.split("\n");
     for (const opening of wanted) {
         expect(
@@ -329,7 +330,7 @@ function expectedPatchRules(openings: readonly string[], protection = "- Never l
     }
     return lines
         .filter((line) => wanted.some((opening) => line.startsWith(opening)))
-        .map((line) => (line.startsWith("- A locked section shows") ? protection : line))
+        .map((line) => (line.startsWith("- A locked section or entry shows") ? protection : line))
         .join("\n");
 }
 
@@ -341,7 +342,7 @@ it.each([
     {
         name: "a character without listed slots",
         rows: [{ ...locationPatchRow, type: "character" }],
-        openings: ["- A character page uses only the headings it lists"],
+        openings: ["- A character page uses identity and currentState"],
     },
     {
         name: "a locked section",
@@ -413,32 +414,42 @@ it.each([
     },
 );
 
+const allEntrySlotOpenings = ["- condition holds", "- goals holds", "- inventory holds", "- openContinuity holds"];
 it.each(characterSlotRules.filter(({ heading }) => heading !== "relationships"))(
-    "includes $heading rules only for editable or empty character sections",
+    "includes $heading rules only for editable or empty character sections or entries",
     ({ heading, openings }) => {
         const character: PatchRow = { ...locationPatchRow, type: "character" };
-        const characterOpenings = ["- A character page uses only the headings it lists"];
+        const characterOpenings = ["- A character page uses identity and currentState"];
+        const isEntrySlot = ["condition", "goals", "inventory", "openContinuity"].includes(heading);
         const cases: { name: string; row: PatchRow; openings: string[]; protection?: string }[] = [
             {
                 name: "editable",
-                row: { ...character, sections: [{ heading, body: "A fact" }] },
-                openings: [...characterOpenings, ...openings],
+                row: isEntrySlot
+                    ? { ...character, entries: [{ slot: heading, label: "Fact", text: "A fact" }] }
+                    : { ...character, sections: [{ heading, body: "A fact" }] },
+                openings: [...characterOpenings, ...(isEntrySlot ? allEntrySlotOpenings : openings)],
             },
             {
                 name: "empty",
-                row: { ...character, sections: [{ heading, empty: true }] },
-                openings: [...characterOpenings, ...openings],
+                row: isEntrySlot
+                    ? { ...character, entries: [] }
+                    : { ...character, sections: [{ heading, empty: true }] },
+                openings: [...characterOpenings, ...(isEntrySlot ? allEntrySlotOpenings : openings)],
             },
             {
                 name: "locked",
-                row: { ...character, sections: [{ heading, locked: true, excerpt: "A fact" }] },
-                openings: characterOpenings,
+                row: isEntrySlot
+                    ? { ...character, entries: [{ slot: heading, label: "Fact", locked: true, excerpt: "A fact" }] }
+                    : { ...character, sections: [{ heading, locked: true, excerpt: "A fact" }] },
+                openings: [...characterOpenings, ...(isEntrySlot ? allEntrySlotOpenings : [])],
                 protection: lockedPatchRule,
             },
             {
                 name: "notShown",
-                row: { ...character, notShown: [heading] },
-                openings: characterOpenings,
+                row: isEntrySlot
+                    ? { ...character, entriesNotShown: [{ slot: heading, label: "Fact" }] }
+                    : { ...character, notShown: [heading] },
+                openings: [...characterOpenings, ...(isEntrySlot ? openings : [])],
                 protection: notShownPatchRule,
             },
             {
@@ -521,15 +532,14 @@ it("sends the full patch rules byte for byte when the shown rows need every rule
 it("returns every patch rule in default prompts", () => {
     const openings = [
         ...alwaysPatchRuleOpenings,
-        "- A locked section shows",
+        "- A locked section or entry shows",
         '- A page\'s "reason"',
-        "- A character page uses only the headings it lists",
+        "- A character page uses identity and currentState",
         "- Non-character pages",
         ...characterSlotRules.flatMap(({ openings }) => openings),
         "- A section marked disputed",
         "- A section marked userCorrected",
         "- When you upsert a section with maxChars",
-        "- Prefer a delta when",
         "- A person undid what a page lists under takenBack",
     ];
     const lines = defaultPrompts().patch.rules.split("\n");
@@ -642,11 +652,9 @@ it("gives condition its own patch rule and sends tracked values there, not to cu
     const { analysis, patch } = defaultPrompts();
     expect(analysis.rules).toMatch(/^- When these messages state .* status window .* section "condition"/m);
     expect(patch.rules).toMatch(/^- currentState holds .* are condition, not currentState\.$/m);
-    expect(patch.rules).toMatch(/^- condition holds .* - <name>: <current value>\. It outlasts the scene/m);
-    // A status window can exceed one admitted value, and money or a debt must have one destination.
-    expect(analysis.rules).toContain(`An "after" holds at most ${LIMITS.factChars} characters`);
-    expect(analysis.rules).toMatch(/a counter; not what they carry, own or owe\), report it .* section "condition"/);
-    expect(patch.rules).toMatch(/^- condition holds .* money included, is inventory, .* not condition\.$/m);
+    expect(patch.rules).toMatch(/^- condition holds .* body's health, injuries, fatigue.*heading "condition"/m);
+    expect(patch.rules).toContain('Never write "(was: ...)" lines');
+    expect(patch.rules).toMatch(/^- inventory holds .* link notable items to their detailed item pages\./m);
 });
 
 it("guides analysis and patch calls on location, item, faction, and conservative concept pages", () => {
@@ -658,7 +666,7 @@ it("guides analysis and patch calls on location, item, faction, and conservative
     expect(patch.rules).toMatch(
         /^- Non-character pages \(location, item, faction, concept, note\) use free headings:/m,
     );
-    expect(patch.rules).toContain("live on its own item page");
+    expect(patch.rules).toContain("to their detailed item pages");
 });
 
 it("keeps key-line guidance out of patch rules and default-prompts answers", () => {
@@ -1160,113 +1168,42 @@ it("puts the greeting before anchored messages and preserves the prompt bytes wh
     expect(withGreeting).toEqual({ ...without, messages: withGreeting.messages });
 });
 
-it("names delta and its add, replace and remove shape in the patch format", () => {
+it("names entryLabel, targetPageId, targetThreadId and omits delta in the patch format", () => {
     const event = memoryRecords(["event"]).events[0];
     for (const format of [defaultPrompts().patch.format, patchSlots({ language: "English", rows: [], event }).format]) {
-        expect(format).toMatch(/"op"\s*:\s*"upsert or delete or delta"/);
-        expect(format).toMatch(
-            /"delta"\s*:\s*\{\s*"add"\s*:\s*\["[^"]+"\],\s*"replace"\s*:\s*\[\{\s*"match"\s*:\s*"[^"]+",\s*"line"\s*:\s*"[^"]+"\s*\}\],\s*"remove"\s*:\s*\["[^"]+"\]\s*\}/,
-        );
+        expect(format).toMatch(/"op"\s*:\s*"upsert or delete"/);
+        expect(format).toContain('"entryLabel"');
+        expect(format).toContain('"targetPageId"');
+        expect(format).toContain('"targetThreadId"');
+        expect(format).not.toContain('"delta"');
     }
 });
 
-it("offers the delta rule for every eligible character slot with at least three current lines", () => {
+it("triggers entry rules and protections from structured character entries", () => {
     const event = memoryRecords(["event"]).events[0];
-    for (const heading of ["condition", "goals", "inventory", "openContinuity"]) {
-        const row: PatchRow = {
-            id: "ada",
-            type: "character",
-            title: "Ada",
-            notShown: [],
-            sections: [
-                {
-                    heading,
-                    body: "- First: one\n\n- Second: two\n(was: - Old: one\n- Older: two)\n- Third: three",
-                    userCorrected: true,
-                },
-            ],
-        };
-        const rules = patchSlots({ language: "English", rows: [locationPatchRow, row], event }).rules;
-        expect(
-            rules.split("\n").filter((line) => line.startsWith("- Prefer a delta when")),
-            heading,
-        ).toHaveLength(1);
+    const row: PatchRow = {
+        id: "ada",
+        type: "character",
+        title: "Ada",
+        notShown: [],
+        sections: [{ heading: "identity", body: "Sailor" }],
+        entries: [
+            { slot: "condition", label: "HP", text: "65/100" },
+            { slot: "goals", label: "Harbor", text: "Reach port", disputed: true },
+            { slot: "inventory", label: "Compass", text: "Locked item", locked: true },
+            { slot: "openContinuity", label: "Debt", text: "Owed to Oren", userCorrected: true },
+        ],
+        entriesNotShown: [{ slot: "goals", label: "Hidden goal" }],
+    };
+    const rules = patchSlots({ language: "English", rows: [row], event }).rules;
+    expect(rules).not.toContain("- Prefer a delta when");
+    for (const slot of ["condition", "goals", "inventory", "openContinuity"]) {
+        expect(rules).toMatch(new RegExp(`^- ${slot} holds `, "m"));
     }
-});
-
-it("omits the delta rule unless one shown section is an editable unbounded undisputed three-line character delta slot", () => {
-    const event = memoryRecords(["event"]).events[0];
-    const body = "- First: one\n- Second: two\n- Third: three";
-    const character: PatchRow = { id: "ada", type: "character", title: "Ada", sections: [], notShown: [] };
-    const cases: { name: string; rows: PatchRow[] }[] = [
-        { name: "no rows", rows: [] },
-        {
-            name: "two lines",
-            rows: [{ ...character, sections: [{ heading: "condition", body: "- First: one\n- Second: two" }] }],
-        },
-        {
-            name: "blanks and a single-line was record",
-            rows: [
-                {
-                    ...character,
-                    sections: [{ heading: "condition", body: "- First: one\n\n- Second: two\n(was: old)\n  " }],
-                },
-            ],
-        },
-        {
-            name: "a multi-line was record",
-            rows: [
-                {
-                    ...character,
-                    sections: [
-                        { heading: "condition", body: "- First: one\n- Second: two\n(was: - Old: one\n- Older: two)" },
-                    ],
-                },
-            ],
-        },
-        {
-            name: "a character relationships list",
-            rows: [
-                {
-                    ...character,
-                    relationships: [{ targetName: "Mira", standing: "Sister" }],
-                },
-            ],
-        },
-        ...["identity", "currentState"].map((heading) => ({
-            name: heading,
-            rows: [{ ...character, sections: [{ heading, body }] }],
-        })),
-        { name: "a location", rows: [{ ...locationPatchRow, sections: [{ heading: "knowledge", body }] }] },
-        {
-            name: "a locked section",
-            rows: [{ ...character, sections: [{ heading: "knowledge", locked: true, excerpt: body }] }],
-        },
-        { name: "an omitted section", rows: [{ ...character, notShown: ["knowledge"] }] },
-        { name: "an empty slot", rows: [{ ...character, sections: [{ heading: "knowledge", empty: true }] }] },
-        {
-            name: "a disputed section",
-            rows: [{ ...character, sections: [{ heading: "knowledge", body, disputed: true }] }],
-        },
-        { name: "size guidance", rows: [{ ...character, sections: [{ heading: "knowledge", body, maxChars: 1000 }] }] },
-        {
-            name: "three lines spread across sections",
-            rows: [
-                {
-                    ...character,
-                    sections: [
-                        { heading: "knowledge", body: "- First: one\n- Second: two" },
-                        { heading: "goals", body: "- Third: three" },
-                    ],
-                },
-            ],
-        },
-    ];
-    for (const { name, rows } of cases) {
-        expect
-            .soft(patchSlots({ language: "English", rows, event }).rules, name)
-            .not.toContain("- Prefer a delta when");
-    }
+    expect(rules).toContain("entriesNotShown");
+    expect(rules).toContain("A locked section or entry shows");
+    expect(rules).toContain("- A section marked disputed");
+    expect(rules).toContain("- A section marked userCorrected");
 });
 
 it("keeps a single patch event unwrapped and orders a batch oldest first with later-event precedence", () => {
@@ -1305,7 +1242,7 @@ it("applies custom relationshipStandingSoftChars and triggers relationship patch
         {
             name: "structured relationships with custom soft cap",
             row: { ...character, relationships: [{ targetPageId: "mira", targetTitle: "Mira", standing: "Ally" }] },
-            openings: ["- A character page uses only the headings it lists", "- relationships are per-target entries"],
+            openings: ["- A character page uses identity and currentState", "- relationships are per-target entries"],
         },
         {
             name: "locked relationship entry",
@@ -1313,7 +1250,7 @@ it("applies custom relationshipStandingSoftChars and triggers relationship patch
                 ...character,
                 relationships: [{ targetPageId: "mira", targetTitle: "Mira", locked: true, excerpt: "Ally" }],
             },
-            openings: ["- A character page uses only the headings it lists", "- relationships are per-target entries"],
+            openings: ["- A character page uses identity and currentState", "- relationships are per-target entries"],
             protection: lockedPatchRule,
         },
         {
@@ -1323,7 +1260,7 @@ it("applies custom relationshipStandingSoftChars and triggers relationship patch
                 relationships: [],
                 relationshipsNotShown: [{ targetName: "Oren" }],
             },
-            openings: ["- A character page uses only the headings it lists", "- relationships are per-target entries"],
+            openings: ["- A character page uses identity and currentState", "- relationships are per-target entries"],
             protection: notShownPatchRule,
         },
         {
@@ -1336,7 +1273,7 @@ it("applies custom relationshipStandingSoftChars and triggers relationship patch
                 ],
             },
             openings: [
-                "- A character page uses only the headings it lists",
+                "- A character page uses identity and currentState",
                 "- relationships are per-target entries",
                 "- A section marked disputed",
                 "- A section marked userCorrected",

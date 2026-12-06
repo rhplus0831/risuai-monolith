@@ -393,6 +393,8 @@ export type MemoryReceiptChange = {
     pageId: string;
     title: string;
     heading?: string;
+    entryId?: string;
+    entryLabel?: string;
     relationshipId?: string;
     relationshipTarget?: string;
     historyId?: string;
@@ -413,7 +415,10 @@ export type MemoryReceiptPageChange = {
     kind?: string;
     /** The first section diff to open from the page row. Without one, open the page itself. */
     historyId?: string;
-    sections: (Pick<MemoryReceiptChange, "historyId" | "kind" | "relationshipId" | "relationshipTarget"> & {
+    sections: (Pick<
+        MemoryReceiptChange,
+        "historyId" | "kind" | "relationshipId" | "relationshipTarget" | "entryId" | "entryLabel"
+    > & {
         heading: string;
     })[];
 };
@@ -501,6 +506,8 @@ function receiptChanges(pages: unknown): MemoryReceiptChange[] {
                           heading,
                           historyId,
                           ...present("kind", storedText(section.highlighted)),
+                          ...present("entryId", storedText(section.entryId) || undefined),
+                          ...present("entryLabel", storedText(section.entryLabel) || undefined),
                           ...present("relationshipId", storedText(section.relationshipId) || undefined),
                           ...present("relationshipTarget", storedText(section.relationshipTarget) || undefined),
                       },
@@ -518,14 +525,22 @@ function receiptPageChanges(pages: unknown): MemoryReceiptPageChange[] {
         const pageId = storedText(page.pageId);
         if (!pageId) return [];
         const sections: MemoryReceiptPageChange["sections"] = [];
-        for (const { heading, historyId, highlighted, relationshipId, relationshipTarget } of storedItems(
-            page.sections,
-        )) {
+        for (const {
+            heading,
+            historyId,
+            highlighted,
+            relationshipId,
+            relationshipTarget,
+            entryId,
+            entryLabel,
+        } of storedItems(page.sections)) {
             if (typeof heading !== "string") continue;
             sections.push({
                 heading,
                 ...present("historyId", storedText(historyId) || undefined),
                 ...present("kind", storedText(highlighted)),
+                ...present("entryId", storedText(entryId) || undefined),
+                ...present("entryLabel", storedText(entryLabel) || undefined),
                 ...present("relationshipId", storedText(relationshipId) || undefined),
                 ...present("relationshipTarget", storedText(relationshipTarget) || undefined),
             });
@@ -1013,6 +1028,7 @@ function parseFindRound(body: AnswerBody, cursor: number): StructuredMemoryFindR
                         ...common,
                         heading: storedText(hit.heading) ?? null,
                         ...(typeof hit.relationshipId === "string" ? { relationshipId: hit.relationshipId } : {}),
+                        ...(typeof hit.entryId === "string" ? { entryId: hit.entryId } : {}),
                     },
                 ];
             }
@@ -3284,6 +3300,8 @@ export type MemoryPageHistoryRow = Pick<MemoryPageHistoryEntry, "id" | "heading"
     reverted: boolean;
     /** A writer's change of a section that is not undone yet. */
     revertable: boolean;
+    entryId?: string;
+    entryLabel?: string;
     relationshipId?: string;
     relationshipTarget?: MemoryRelationshipTarget;
 };
@@ -3297,11 +3315,15 @@ export type MemoryPageHistoryRow = Pick<MemoryPageHistoryEntry, "id" | "heading"
 export function memoryPageHistoryView({
     sections,
     relationships,
+    entries,
     history,
-}: Pick<MemoryPage, "sections" | "relationships" | "history">): MemoryPageHistoryRow[] {
+}: Pick<MemoryPage, "sections" | "relationships" | "entries" | "history">): MemoryPageHistoryRow[] {
     const states = new Map<string, string | null>(sections.map(({ heading, body }) => [heading, body]));
     const relStates = new Map<string, { standing: string | null; target?: MemoryRelationshipTarget }>(
         (relationships ?? []).map(({ id, standing, target }) => [id, { standing, target }]),
+    );
+    const entryStates = new Map<string, { text: string | null; label?: string }>(
+        (entries ?? []).map(({ id, text, label }) => [id, { text, label }]),
     );
     return [...history]
         .reverse()
@@ -3312,6 +3334,8 @@ export function memoryPageHistoryView({
                 kind,
                 at,
                 before,
+                entryId,
+                entryBefore,
                 relationshipId,
                 relationshipBefore,
                 highlighted,
@@ -3320,6 +3344,20 @@ export function memoryPageHistoryView({
             }) => {
                 const reverted = revertedBy !== undefined;
                 const row = { id, heading, kind, at, highlighted, reverted };
+                if (entryId !== undefined) {
+                    const current = entryStates.get(entryId);
+                    const beforeText = entryBefore?.text ?? null;
+                    const entryLabel = current?.label ?? entryBefore?.label;
+                    entryStates.set(entryId, { text: beforeText, label: entryBefore?.label ?? entryLabel });
+                    return {
+                        ...row,
+                        before: beforeText,
+                        after: current?.text ?? null,
+                        entryId,
+                        ...present("entryLabel", entryLabel),
+                        revertable: eventId !== undefined && kind !== "edit" && kind !== "revert" && !reverted,
+                    };
+                }
                 if (relationshipId !== undefined) {
                     const current = relStates.get(relationshipId);
                     const after = current?.standing ?? null;

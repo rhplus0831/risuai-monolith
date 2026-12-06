@@ -210,6 +210,10 @@ projection uses screen pixels so font sizes and rounded direction pills remain c
 take separate curved paths, and standing-only page pairs render as dashed edges without inflating shift counts. Pointer
 selection remembers the down target through pointer capture. Page targets can preselect a node.
 
+`MemoryEntryList.svelte` renders each character list slot in Read and Manage. Manage supports item edits, optional
+page/thread links, locks, evidence keeps, preservation, release, and deletion. The 500-character warning is advisory;
+user edits allow 4,000 characters. Search hits highlight and scroll to `entryId`, and history and Log show entry labels.
+
 In `PagesTab.svelte`, character pages render `MemoryPage.relationships` as per-target rows in Read and Manage (plus
 target linking for `kind: "name"` rows, lock/delete/release controls, `unsupported` Keep/Revert resolution, and a
 non-blocking warning badge from `relationshipStandingWarningChars` without applying preset writer caps). Receipt lines
@@ -445,11 +449,13 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 - The story date can lag in an unrecorded or undated tail. Only Gregorian dates get distance labels, and a date without
   a year counts as within the past year of the story. See the
   [design review](../../reports/audits/plan-runner/structured-memory-story-dates-2026-11-18.md).
-- An `auto` character page adds at most one slot beyond `currentState`, `condition` and `relationships`: the best
-  scoring at `pageSimilarity`. Structured `kind: "page"` relationships are filtered to `cast` membership (with no
-  single-line bypass) and `kind: "name"` entries to matches in the last `pageNameMessages` (8) messages. With embeddings
-  off, failed or not yet warmed it adds none and reports `cold`; `always` shows every slot. Decision: Structured Memory
-  Quality and Latency D4.
+- An `auto` character page always offers `currentState` and unsuppressed condition entries. Identity requires
+  `pageSimilarity`. Up to eight other entries qualify by pin, a link to a page in the cast, a label mentioned in recent
+  text, or similarity; ranking prefers pins, cast links, similarity, then recency. `always` pages offer all entries and
+  prose, with relationships still filtered.
+- The seven manifest slots report inclusion or empty, filtered, cold, and not-matched reasons. Suppressed-only slots are
+  omitted from those reports. Entry vectors and target labels resolve titles only from visible pages, so `never` titles
+  cannot appear through an entry link.
 
 ### Gotchas
 
@@ -459,7 +465,8 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 - `eventVectorTexts` is what the writer warms; a retrieval that embeds other text pays for every event again.
 - Every number in `RETRIEVAL_LIMITS` is a starting value, and a cosine threshold does not mean the same on every model.
   The stage is the scene page's `participants` and visible `placePageId`, so a named thread waits for them, and 1-hop
-  `foundPages` links follow `page.links` plus `pinned` structured page relationships.
+  `foundPages` links follow `page.links`, `pinned` structured page relationships, and unsuppressed nonblank entries with
+  a `targetPageId`, for one hop only.
 - Each reply's stored context report grows with `items` and `excluded`. `lastMemoryManifest` in
   `server/src/data/memoryStore.ts` reads the newest report with an items list, including an empty list.
 - Cold records can lose semantic matches for a send. `sendEmbeddings` shares the foreground `recordTexts` allowance

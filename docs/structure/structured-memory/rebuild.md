@@ -96,15 +96,19 @@ abandoned.
 ### What a rebuild keeps
 
 `rebuildSeed` supplies pages and threads before the writer starts. `seededPage` owns page choices and marked sections,
-including the [reshaped mark](pages.md#what-a-merge-or-split-does-to-history). Stable page ids let writer patches
-address the seeded records. Events are never seeded. `rebuildChanges` compares live records at the swap, so a retraction
-during the run counts. `swappedEvent` owns the transfer of corrected wording, trust marks and adoption lineage,
-including lineage through a retracted overlap. Corrected title and summary cross verbatim; several overlapping
+including the [reshaped mark](pages.md#what-a-merge-or-split-does-to-history). Marked entries and their history also
+survive; their linked pages and threads seed with them so protected entries keep usable links. Stable page ids let
+writer patches address the seeded records. Events are never seeded. `rebuildChanges` compares live records at the swap,
+so a retraction during the run counts. `swappedEvent` owns the transfer of corrected wording, trust marks and adoption
+lineage, including lineage through a retracted overlap. Corrected title and summary cross verbatim; several overlapping
 corrections are joined in live storage order, so writer length targets never shorten a person's text.
 
-`rebuildSeed` keeps only threads without `openedBy`, including their stored reminder answers and the ids of the pages
-their `who` names. Threads with `openedBy` lose those answers at the swap. A fresh rebuild removes all old threads and
-their answers. See [reminder state](threads.md#state).
+After restoring marked entries at the swap, `withMarkedSections` drops the oldest unmarked staged entries and their
+history when necessary to stay within `entriesPerPage`. Retained marked entries are never discarded for capacity.
+
+`rebuildSeed` keeps threads without `openedBy` and threads linked by retained entries, including their stored reminder
+answers and the ids of the pages their `who` names. Other threads with `openedBy` lose those answers at the swap. A
+fresh rebuild removes all old threads and their answers. See [reminder state](threads.md#state).
 
 Stored HypaV3 summaries keep their [reset path](projection.md#the-reset). The live store's write preserves an adoption
 decline. `rebuildChanges` carries adoption lineage into a fresh rebuild so the summaries stay resettable.

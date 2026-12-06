@@ -13,18 +13,18 @@ task service, and [embeddings](../embeddings.md) for the embedding processors. S
 
 ## Guides
 
-| Task                                                                                                                                                                                    | Guide                           |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| Record and chapter shapes, run summaries, read and edit routes, the tab's client, Markdown export                                                                                       | [records](records.md)           |
-| Tables and their migrations, revision-checked writes, chapter storage and reconciliation, the run receipt cap and rollups, native snapshot admission                                    | [store](store.md)               |
-| The HypaV3 projection: the view, the seal, the tab's mirror, a plugin read's refresh, the upstream export, the reset                                                                    | [projection](projection.md)     |
-| Writer settings and overrides, reply and greeting sources, recording windows and tasks, admission, extraction, gap runs, record now and chapter generation                              | [writer](writer.md)             |
-| Patch prompts, line deltas, pending targets, deferring and flushing page updates with per-target settlement, section compaction and a person's compaction preview (`compactPreview.ts`) | [page updates](page-updates.md) |
-| Prompt lanes and budgets, coverage, context reports, receipts, the Log and other panel tabs, health, prompt fine-tuning and test runs                                                   | [read](read.md)                 |
-| Thread prompt visibility, quiet-turn count and standing list, Threads tab, composer chip and memory-model review                                                                        | [threads](threads.md)           |
-| Reconciliation and repairs, retraction, checkpoint restore, copies and branches, chat files and HypaV3 adoption                                                                         | [lifecycle](lifecycle.md)       |
-| Rebuild, fresh rebuild, and backfill: a run, the plan, staging, the swap, the lock, the cost preview                                                                                    | [rebuild](rebuild.md)           |
-| Whole-page tools for trash and its pruning, merge, split, rename, aliases, a person's own pages, lorebook export and Markdown import                                                    | [pages](pages.md)               |
+| Task                                                                                                                                                                                           | Guide                           |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| Record and chapter shapes, run summaries, read and edit routes, the tab's client, Markdown export                                                                                              | [records](records.md)           |
+| Tables and their migrations, revision-checked writes, chapter storage and reconciliation, the run receipt cap and rollups, native snapshot admission                                           | [store](store.md)               |
+| The HypaV3 projection: the view, the seal, the tab's mirror, a plugin read's refresh, the upstream export, the reset                                                                           | [projection](projection.md)     |
+| Writer settings and overrides, reply and greeting sources, recording windows and tasks, admission, extraction, gap runs, record now and chapter generation                                     | [writer](writer.md)             |
+| Patch prompts, structured entries, pending targets, deferring and flushing page updates with per-target settlement, section compaction and a person's compaction preview (`compactPreview.ts`) | [page updates](page-updates.md) |
+| Prompt lanes and budgets, coverage, context reports, receipts, the Log and other panel tabs, health, prompt fine-tuning and test runs                                                          | [read](read.md)                 |
+| Thread prompt visibility, quiet-turn count and standing list, Threads tab, composer chip and memory-model review                                                                               | [threads](threads.md)           |
+| Reconciliation and repairs, retraction, checkpoint restore, copies and branches, chat files and HypaV3 adoption                                                                                | [lifecycle](lifecycle.md)       |
+| Rebuild, fresh rebuild, and backfill: a run, the plan, staging, the swap, the lock, the cost preview                                                                                           | [rebuild](rebuild.md)           |
+| Whole-page tools for trash and its pruning, merge, split, rename, aliases, a person's own pages, lorebook export and Markdown import                                                           | [pages](pages.md)               |
 
 ## Files
 

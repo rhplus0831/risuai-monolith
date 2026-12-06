@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { Message } from "./database.ts";
 import {
+    CHARACTER_ENTRY_SLOTS,
+    CHARACTER_PROSE_SLOTS,
     CHARACTER_SECTION_SLOTS,
     MEMORY_CHARACTER_SLOT_BUDGETS,
-    MEMORY_DELTA_SLOTS,
     MEMORY_PATCH_OPS,
+    pageEntryKey,
     MEMORY_RUN_KINDS,
     isWriterRun,
     writerPaused,
@@ -395,10 +397,16 @@ it("keeps the 600-character scene minimum, longer stored lengths, and the 4000-c
     expect(memorySectionOverBudget("scene", "state", "x".repeat(4001))).toBe(true);
 });
 
-it("uses character slot budgets and keeps the page budget for other headings and types", () => {
-    expect(MEMORY_DELTA_SLOTS).not.toContain("relationships");
-    expect(MEMORY_DELTA_SLOTS).not.toContain("knowledge");
+it("uses character slot budgets, splits prose and entry slots, and keeps the page budget for other headings and types", () => {
+    expect(CHARACTER_PROSE_SLOTS).toEqual(["identity", "currentState"]);
+    expect(CHARACTER_ENTRY_SLOTS).toEqual(["condition", "goals", "inventory", "openContinuity"]);
     expect(CHARACTER_SECTION_SLOTS).not.toContain("knowledge");
+    expect(MEMORY_PATCH_OPS).toContain("delta");
+    expect(pageEntryKey("inventory", "  Iron   Sword ")).toBe("inventory:iron sword");
+    expect(STRUCTURED_MEMORY_LIMITS.entriesPerPage).toBe(64);
+    expect(STRUCTURED_MEMORY_LIMITS.entryTextSoftChars).toBe(150);
+    expect(STRUCTURED_MEMORY_LIMITS.entryTextHardChars).toBe(400);
+    expect(STRUCTURED_MEMORY_LIMITS.entryTextWarningChars).toBe(500);
     expect(MEMORY_CHARACTER_SLOT_BUDGETS).toEqual({});
     expect(memorySectionBudget("character", "relationships")).toBe(1600);
     expect(memorySectionBudget("character", "goals")).toBe(1600);

@@ -12,7 +12,12 @@
 // compaction prompts and answers are not stored on runs.
 
 import { createHash } from "node:crypto";
-import type { MemoryPageCandidate, MemoryPageType } from "../../../../../../shared/structuredMemory.ts";
+import {
+    CHARACTER_ENTRY_SLOTS,
+    pageEntryKey,
+    type MemoryPageCandidate,
+    type MemoryPageType,
+} from "../../../../../../shared/structuredMemory.ts";
 import { QUOTE_TAG_MARK } from "../../../../prompt/memory/structured/quoteTags.ts";
 import { lexicalTerms } from "../../../../prompt/memory/structured/retrieve.ts";
 import { pageTypeOf, type Story, type TurnScript, turnOfMessageId } from "./story.ts";
@@ -143,6 +148,15 @@ type PatchRow = {
         standing?: string;
         locked?: true;
     }[];
+    entries?: {
+        slot: string;
+        label: string;
+        text?: string;
+        targetPageId?: string;
+        targetThreadId?: string;
+        locked?: true;
+    }[];
+    entriesNotShown?: { slot: string; label: string }[];
     notShown: string[];
 };
 type PatchEvent = { title: string; summary: string; storyTime?: { text: string } };
@@ -300,9 +314,10 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
         const patches: {
             pageId: string;
             heading: string;
+            entryLabel?: string;
             targetPageId?: string;
-            op: "upsert";
-            body: string;
+            op: "upsert" | "delete";
+            body?: string;
         }[] = [];
         for (const row of shown) {
             const originals = new Map(row.sections.map(({ heading, body }) => [heading, body ?? ""]));
@@ -314,8 +329,22 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
             const lockedRels = new Set(
                 (row.relationships ?? []).flatMap((rel) => (rel.targetPageId && rel.locked ? [rel.targetPageId] : [])),
             );
+            const originalEntries = new Map(
+                (row.entries ?? []).flatMap((entry) =>
+                    !entry.locked ? [[pageEntryKey(entry.slot, entry.label), entry.text ?? ""]] : [],
+                ),
+            );
+            const lockedEntries = new Set(
+                (row.entries ?? [])
+                    .filter((entry) => entry.locked)
+                    .map((entry) => pageEntryKey(entry.slot, entry.label)),
+            );
+            const omittedEntries = new Set(
+                (row.entriesNotShown ?? []).map((entry) => pageEntryKey(entry.slot, entry.label)),
+            );
             const changes = new Map<string, string>();
             const relChanges = new Map<string, string>();
+            const entryChanges = new Map<string, { slot: string; label: string; text: string | null }>();
             for (const { heading, op, text } of batch.flatMap(
                 (turn) => turn.patches.find(({ title }) => title === row.title)?.sections ?? [],
             )) {
@@ -326,6 +355,19 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
                     const targetPageId = knownPageIds.get(otherTitle);
                     if (!targetPageId || targetPageId === row.id || lockedRels.has(targetPageId)) continue;
                     relChanges.set(targetPageId, standing);
+                    continue;
+                }
+                if (row.type === "character" && (CHARACTER_ENTRY_SLOTS as readonly string[]).includes(heading)) {
+                    const label = text.slice(0, 60).trim() || heading;
+                    const entryKey = pageEntryKey(heading, label);
+                    if (lockedEntries.has(entryKey) || omittedEntries.has(entryKey)) continue;
+                    if (op === "removeLine") {
+                        if (originalEntries.has(entryKey)) {
+                            entryChanges.set(entryKey, { slot: heading, label, text: null });
+                        }
+                    } else {
+                        entryChanges.set(entryKey, { slot: heading, label, text });
+                    }
                     continue;
                 }
                 if (row.notShown.includes(heading) || row.sections.some((s) => s.heading === heading && s.locked)) {
@@ -360,6 +402,21 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
             for (const [targetPageId, body] of relChanges) {
                 if (body.trim() === "" || body === (originalRels.get(targetPageId) ?? "")) continue;
                 patches.push({ pageId: row.id, heading: "relationships", targetPageId, op: "upsert", body });
+            }
+            for (const [entryKey, change] of entryChanges) {
+                if (change.text === null) {
+                    if (originalEntries.has(entryKey)) {
+                        patches.push({ pageId: row.id, heading: change.slot, entryLabel: change.label, op: "delete" });
+                    }
+                } else if (change.text.trim() !== "" && change.text !== originalEntries.get(entryKey)) {
+                    patches.push({
+                        pageId: row.id,
+                        heading: change.slot,
+                        entryLabel: change.label,
+                        op: "upsert",
+                        body: change.text,
+                    });
+                }
             }
         }
         patching = lastTurn;

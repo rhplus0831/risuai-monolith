@@ -12,12 +12,15 @@ import {
     type MemorySource,
     type MemoryThread,
     memoryThreadEnded,
+    pageEntryKey,
     relationshipTargetKey,
+    STRUCTURED_MEMORY_LIMITS as LIMITS,
+    type MemoryPageEntry,
     storedMemorySources,
     storedMemoryGreeting,
 } from "../../../../../shared/structuredMemory.ts";
 import type { MemoryChanges, MemoryEventWrite } from "../../../data/memoryStore.ts";
-import { historyTargetKey, revertedRelationship } from "./pages.ts";
+import { historyTargetKey, revertedEntry, revertedRelationship } from "./pages.ts";
 import { factKey } from "./facts.ts";
 
 /**
@@ -165,15 +168,16 @@ export function rewindPageHeadings(page: MemoryPage, cuts: ReadonlyMap<string, M
         return !cutHeadings.has(key);
     });
     const sections = page.sections.flatMap((section) => {
-        const cut = cuts.get(`sec:${section.heading}`);
+        const cut = cuts.get(section.heading);
         if (!cut) {
             return [section];
         }
         return cut.before ? [restoredSection(section.heading, cut.before, cut.at, section)] : [];
     });
-    for (const { heading, relationshipId, before, at } of cuts.values()) {
+    for (const { heading, relationshipId, entryId, before, at } of cuts.values()) {
         if (
             relationshipId === undefined &&
+            entryId === undefined &&
             heading !== null &&
             before &&
             !page.sections.some((section) => section.heading === heading)
@@ -195,11 +199,53 @@ export function rewindPageHeadings(page: MemoryPage, cuts: ReadonlyMap<string, M
             relationships.push(revertedRelationship(relationshipId, relationshipBefore, undefined, at));
         }
     }
+    const entries: MemoryPageEntry[] = [];
+    const discardedEntryIds = new Set<string>();
+    const protectedEntry = (entry: MemoryPageEntry) => entry.locked || entry.userCorrected;
+    const retainEntry = (entry: MemoryPageEntry) => {
+        const collision = entries.findIndex(
+            (existing) => pageEntryKey(existing.slot, existing.label) === pageEntryKey(entry.slot, entry.label),
+        );
+        if (collision !== -1) {
+            if (protectedEntry(entries[collision])) {
+                discardedEntryIds.add(entry.id);
+            } else {
+                discardedEntryIds.add(entries[collision].id);
+                entries[collision] = entry;
+            }
+            return;
+        }
+        if (entries.length >= LIMITS.entriesPerPage) {
+            const oldest = protectedEntry(entry)
+                ? entries
+                      .filter((existing) => !protectedEntry(existing))
+                      .toSorted((a, b) => a.updatedAt - b.updatedAt)[0]
+                : undefined;
+            if (!oldest) {
+                discardedEntryIds.add(entry.id);
+                return;
+            }
+            discardedEntryIds.add(oldest.id);
+            entries.splice(entries.indexOf(oldest), 1);
+        }
+        entries.push(entry);
+    };
+    for (const entry of page.entries ?? []) {
+        const cut = cuts.get(`entry:${entry.id}`);
+        if (!cut) retainEntry(entry);
+        else if (cut.entryBefore) retainEntry(revertedEntry(entry.id, cut.entryBefore, entry, cut.at));
+    }
+    for (const { entryId, entryBefore, at } of cuts.values()) {
+        if (entryId !== undefined && entryBefore && !page.entries?.some(({ id }) => id === entryId))
+            retainEntry(revertedEntry(entryId, entryBefore, undefined, at));
+    }
+    const entrySlots = new Set(entries.map(({ slot }) => slot));
     return {
         ...page,
-        sections,
-        history,
+        sections: sections.filter(({ heading }) => !entrySlots.has(heading)),
+        history: history.filter(({ entryId }) => entryId === undefined || !discardedEntryIds.has(entryId)),
         ...(page.relationships !== undefined || relationships.length > 0 ? { relationships } : {}),
+        ...(page.entries !== undefined || entries.length > 0 ? { entries } : {}),
     };
 }
 
@@ -216,14 +262,25 @@ export function historyIntroducesEvents(
         .slice(page.history.indexOf(cut) + 1)
         .find((entry) => historyTargetKey(entry) === historyTargetKey(cut));
     const after =
-        cut.relationshipId !== undefined
+        cut.entryId !== undefined
             ? next
-                ? next.relationshipBefore
-                : page.relationships?.find(({ id }) => id === cut.relationshipId)
-            : next
-              ? next.before
-              : page.sections.find(({ heading }) => heading === cut.heading);
-    const before = new Set((cut.relationshipId !== undefined ? cut.relationshipBefore : cut.before)?.provenance ?? []);
+                ? next.entryBefore
+                : page.entries?.find(({ id }) => id === cut.entryId)
+            : cut.relationshipId !== undefined
+              ? next
+                  ? next.relationshipBefore
+                  : page.relationships?.find(({ id }) => id === cut.relationshipId)
+              : next
+                ? next.before
+                : page.sections.find(({ heading }) => heading === cut.heading);
+    const before = new Set(
+        (cut.entryId !== undefined
+            ? cut.entryBefore
+            : cut.relationshipId !== undefined
+              ? cut.relationshipBefore
+              : cut.before
+        )?.provenance ?? [],
+    );
     return (after?.provenance ?? []).some((id) => !before.has(id) && events.has(id));
 }
 
@@ -262,14 +319,16 @@ function rewoundPage(page: MemoryPage, behind: ReadonlySet<string>, standing: Re
         }
     }
     const rewound = rewindPageHeadings(page, cuts);
-    const hasStanding = [...rewound.sections, ...(rewound.relationships ?? [])].some(({ provenance }) =>
-        provenance.some((id) => standing.has(id)),
+    const hasStanding = [...rewound.sections, ...(rewound.relationships ?? []), ...(rewound.entries ?? [])].some(
+        ({ provenance }) => provenance.some((id) => standing.has(id)),
     );
     const hasBehind = [
         ...rewound.sections,
         ...(rewound.relationships ?? []),
+        ...(rewound.entries ?? []),
         ...page.sections,
         ...(page.relationships ?? []),
+        ...(page.entries ?? []),
     ].some(({ provenance }) => provenance.some((id) => behind.has(id)));
     if (
         createdEventId !== undefined &&
@@ -315,7 +374,9 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
     const kept = new Set(rewound.map(({ id }) => id));
     const dropped = new Set(pages.flatMap(({ id }) => (kept.has(id) ? [] : [id])));
     const droppedTitles = new Map(pages.filter(({ id }) => dropped.has(id)).map(({ id, title }) => [id, title]));
-    const factPages = new Set(rewound.filter(({ type }) => type !== "scene").map(({ id }) => id));
+    const factPages = new Set(
+        rewound.filter(({ type, trashedAt }) => type !== "scene" && trashedAt === undefined).map(({ id }) => id),
+    );
     const eventPosition = (event: MemoryEventWrite) =>
         event.sources.length === 0 ? -1 : Math.min(...event.sources.map(({ index }) => index ?? Infinity));
     const acquisitions = standingEvents.toSorted((a, b) => eventPosition(a) - eventPosition(b));
@@ -350,7 +411,7 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
      * `section` as rewound, so one that still names a behind event holds a change the history lost. That
      * one is flagged, and so is one that had evidence and has none standing, each with its body kept.
      */
-    const inheritedSection = <T extends MemorySection | MemoryRelationship>(section: T): T => {
+    const inheritedSection = <T extends MemorySection | MemoryRelationship | MemoryPageEntry>(section: T): T => {
         const inherited = withEvidence(section);
         const noneStanding = section.provenance.length > 0 && !inherited.provenance.some((id) => standing.has(id));
         return noneStanding || section.provenance.some((id) => behind.has(id))
@@ -385,6 +446,20 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
     );
     const replayed = replayedThreads(standingEvents);
 
+    const inheritedThreads = threads.flatMap((thread) => {
+        const { closedBy, ...open } = thread;
+        if (thread.openedBy !== undefined && behind.has(thread.openedBy)) return [];
+        const who = thread.who.filter((id) => !dropped.has(id));
+        const moved = movedThreads.has(thread.id) || (closedBy !== undefined && behind.has(closedBy));
+        return [moved ? { ...open, who, state: "open" as const, ...replayed.get(thread.id) } : { ...thread, who }];
+    });
+    const threadIds = new Set(inheritedThreads.map(({ id }) => id));
+    const entryLinks = <T extends { targetPageId?: string; targetThreadId?: string }>(entry: T): T => {
+        const inherited = { ...entry };
+        if (inherited.targetPageId && !factPages.has(inherited.targetPageId)) delete inherited.targetPageId;
+        if (inherited.targetThreadId && !threadIds.has(inherited.targetThreadId)) delete inherited.targetThreadId;
+        return inherited;
+    };
     return {
         pages: rewound.map((page) => {
             // Scene location has no history, so it cannot follow a cut or a page that did not cross.
@@ -398,6 +473,9 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
             return {
                 ...page,
                 sections: page.sections.map(inheritedSection),
+                ...(page.entries === undefined
+                    ? {}
+                    : { entries: page.entries.map((entry) => entryLinks(inheritedSection(entry))) }),
                 ...(page.relationships === undefined
                     ? {}
                     : { relationships: inheritedRelationships(page.relationships) }),
@@ -405,6 +483,7 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
                 history: page.history.map((entry) => ({
                     ...entry,
                     ...(entry.before ? { before: withEvidence(entry.before) } : {}),
+                    ...(entry.entryBefore ? { entryBefore: entryLinks(withEvidence(entry.entryBefore)) } : {}),
                     ...(entry.relationshipBefore ? { relationshipBefore: withEvidence(entry.relationshipBefore) } : {}),
                 })),
                 // The attendance has no history; the writer's next scene fills it again.
@@ -445,14 +524,6 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
                     inherited.unsupported = true;
                 return inherited;
             }),
-        threads: threads.flatMap((thread) => {
-            const { closedBy, ...open } = thread;
-            if (thread.openedBy !== undefined && behind.has(thread.openedBy)) {
-                return [];
-            }
-            const who = thread.who.filter((id) => !dropped.has(id));
-            const moved = movedThreads.has(thread.id) || (closedBy !== undefined && behind.has(closedBy));
-            return [moved ? { ...open, who, state: "open" as const, ...replayed.get(thread.id) } : { ...thread, who }];
-        }),
+        threads: inheritedThreads,
     };
 }

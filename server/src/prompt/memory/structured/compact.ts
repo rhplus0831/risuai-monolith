@@ -79,7 +79,9 @@ export function compactionTargets(
         }
         const { id, type, title } = page;
         for (const heading of new Set(
-            sections.filter((row) => row.relationshipId === undefined && reallyChanged(row)).map((row) => row.heading),
+            sections
+                .filter((row) => row.relationshipId === undefined && row.entryId === undefined && reallyChanged(row))
+                .map((row) => row.heading),
         )) {
             const section = page.sections.find((entry) => entry.heading === heading);
             if (!section || section.locked || !memorySectionOverBudget(type, heading, section.body)) {
@@ -171,7 +173,11 @@ export function applyCompactions(arg: {
         const section = change?.page.sections.find((entry) => entry.heading === heading);
         // The row says this attempt changed the section; the page being in `changes` does not.
         const changed = change?.sections.some(
-            (row) => row.relationshipId === undefined && row.heading === heading && reallyChanged(row),
+            (row) =>
+                row.relationshipId === undefined &&
+                row.entryId === undefined &&
+                row.heading === heading &&
+                reallyChanged(row),
         );
         if (!change || !section || !changed || section.body !== from || !mayCompact(section)) {
             const page = change?.page ?? pages.get(pageId) ?? { id: pageId, title: pageId };

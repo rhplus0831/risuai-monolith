@@ -3,7 +3,11 @@ import { createHash } from "node:crypto";
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
 import type { Message } from "../../../../../shared/database.ts";
 import {
-    CHARACTER_SECTION_SLOTS,
+    CHARACTER_PROSE_SLOTS,
+    CHARACTER_ENTRY_SLOTS,
+    pageEntryKey,
+    type MemoryPageEntry,
+    type MemoryPageEntryHistorySnapshot,
     MEMORY_CREATABLE_PAGE_TYPES,
     compareHeldCandidatePriority,
     convertLegacyRelationshipsSection,
@@ -89,6 +93,7 @@ export type CastRow = Pick<MemoryPage, "id" | "type" | "title" | "aliases"> & {
     lastState: string;
     sections: { heading: string; summary: string }[];
     relationships?: { target: string; standing: string }[];
+    entries?: { slot: string; label: string; text: string }[];
 };
 
 /** What becomes of a recording's candidates against the records as they stand now. */
@@ -279,12 +284,19 @@ function tiedNames(key: string, seeds: readonly AliasSeed[]): Set<string> {
 }
 
 /** A page's newest word on its subject: a character's `currentState`, else the section changed last. */
-function lastState({ sections, type }: MemoryPage): string {
-    if (type === "character") sections = sections.filter(({ heading }) => heading !== "knowledge");
+function lastState({ sections, type, entries }: MemoryPage): string {
+    if (type === "character")
+        sections = sections.filter(({ heading }) => (CHARACTER_PROSE_SLOTS as readonly string[]).includes(heading));
     const section =
         sections.find(({ heading }) => heading === "currentState") ??
         sections.toSorted((a, b) => b.updatedAt - a.updatedAt)[0];
-    return section?.body ?? "";
+    return (
+        section?.body ??
+        entries
+            ?.filter((entry) => entry.slot === "condition" && !entry.suppressed)
+            .toSorted((a, b) => b.updatedAt - a.updatedAt)[0]?.text ??
+        ""
+    );
 }
 
 function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow {
@@ -307,8 +319,29 @@ function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow
         aliases: aliases.slice(0, LIMITS.aliasesPerPage).map((alias) => clampText(alias, LIMITS.labelChars)),
         lastState: clampText(lastState(page), LIMITS.promptPageStateChars),
         ...(relationships.length ? { relationships } : {}),
+        ...(type === "character"
+            ? {
+                  entries: (page.entries ?? [])
+                      .filter((entry) => !entry.suppressed && entry.text.trim() !== "")
+                      .toSorted(
+                          (a, b) =>
+                              Number(b.slot === "condition") - Number(a.slot === "condition") ||
+                              b.updatedAt - a.updatedAt,
+                      )
+                      .slice(0, 12)
+                      .map(({ slot, label, text }) => ({
+                          slot,
+                          label: clampText(label, LIMITS.labelChars),
+                          text: clampText(text, LIMITS.promptSectionSummaryChars),
+                      })),
+              }
+            : {}),
         sections: sections
-            .filter(({ heading }) => type !== "character" || heading !== "knowledge")
+            .filter(
+                ({ heading }) =>
+                    type !== "character" ||
+                    (heading !== "knowledge" && !(CHARACTER_ENTRY_SLOTS as readonly string[]).includes(heading)),
+            )
             .slice(0, LIMITS.sectionsPerPage)
             .map(({ heading, body }) => ({
                 heading: clampText(heading, LIMITS.labelChars),
@@ -671,12 +704,14 @@ export function sectionSnapshot(section: MemorySection): MemoryHistorySnapshot {
 }
 
 /** Distinguishes relationship history from a legacy section with the same heading. */
-export function historyTargetKey(entry: Pick<MemoryPageHistoryEntry, "heading" | "relationshipId">): string | null {
-    return entry.relationshipId !== undefined
-        ? `rel:${entry.relationshipId}`
-        : entry.heading !== null
-          ? `sec:${entry.heading}`
-          : null;
+export function historyTargetKey(
+    entry: Pick<MemoryPageHistoryEntry, "heading" | "relationshipId" | "entryId">,
+): string | null {
+    return entry.entryId !== undefined
+        ? `entry:${entry.entryId}`
+        : entry.relationshipId !== undefined
+          ? `rel:${entry.relationshipId}`
+          : entry.heading;
 }
 
 /** Keeps each target's recent changes and reshape blockers before filling with the newest remaining entries. */
@@ -708,7 +743,12 @@ export function prunePageHistory(
     // Creation identifies the page's origin, but target history takes priority when space is tight.
     for (let index = history.length - 1; index >= 0 && protectedIndices.size < max; index--) {
         const entry = history[index];
-        if (entry.kind === "create" && entry.heading === null && entry.relationshipId === undefined) {
+        if (
+            entry.kind === "create" &&
+            entry.heading === null &&
+            entry.relationshipId === undefined &&
+            entry.entryId === undefined
+        ) {
             protectedIndices.add(index);
         }
     }
@@ -722,6 +762,39 @@ export function relationshipSnapshot(rel: MemoryRelationship): MemoryRelationshi
     const { target, standing, provenance, sources } = rel;
     const marks = SNAPSHOT_MARKS.filter((mark) => rel[mark]).map((mark) => [mark, true]);
     return { target, standing, provenance, sources, ...Object.fromEntries(marks) };
+}
+
+export function entrySnapshot(entry: MemoryPageEntry): MemoryPageEntryHistorySnapshot {
+    const { slot, label, text, targetPageId, targetThreadId, provenance, sources } = entry;
+    const marks = SNAPSHOT_MARKS.filter((mark) => entry[mark]).map((mark) => [mark, true]);
+    return {
+        slot,
+        label,
+        text,
+        ...(targetPageId ? { targetPageId } : {}),
+        ...(targetThreadId ? { targetThreadId } : {}),
+        provenance,
+        sources,
+        ...Object.fromEntries(marks),
+    };
+}
+
+export function entryVectorText(
+    { title }: Pick<MemoryPage, "title">,
+    entry: Pick<MemoryPageEntry, "slot" | "label" | "text" | "targetPageId">,
+    titles: ReadonlyMap<string, string>,
+): string {
+    const targetTitle = entry.targetPageId ? titles.get(entry.targetPageId) : undefined;
+    return `${title}: ${entry.slot} - ${entry.label}${targetTitle ? ` (${targetTitle})` : ""}: ${entry.text}`.trim();
+}
+
+export function entryWarning(
+    kind: string,
+    page: Pick<MemoryPage, "id" | "title">,
+    slot: string,
+    label?: string,
+): Warning {
+    return { kind, pageId: page.id, heading: slot, detail: `${page.title}: ${slot}${label ? ` (${label})` : ""}` };
 }
 
 /**
@@ -916,6 +989,89 @@ export function changeRelationship(
     ]);
 }
 
+/** Writes one list item with its own evidence, marks and history. */
+export function changeEntry(
+    changes: PageChanges,
+    page: MemoryPage,
+    edit: {
+        target: Pick<MemoryPageEntry, "slot" | "label" | "targetPageId" | "targetThreadId">;
+        text: string | null;
+        kind: MemoryHistoryChangeKind;
+        disputed?: boolean;
+    },
+    stamp: PageStamp,
+): void {
+    const evidence = page.type === "scene" ? undefined : stamp.byPage?.get(page.id);
+    if (evidence) stamp = { ...stamp, ...evidence };
+    const legacySections = page.sections.filter(({ heading, locked }) => heading === edit.target.slot && !locked);
+    const legacyHistory = legacySections.map((section) =>
+        historyEntry(
+            stamp,
+            {
+                heading: section.heading,
+                before: sectionSnapshot(section),
+                kind: "delete",
+            },
+            false,
+        ),
+    );
+    const stored = page.entries ?? [];
+    const before = stored.find(
+        (entry) => pageEntryKey(entry.slot, entry.label) === pageEntryKey(edit.target.slot, edit.target.label),
+    );
+    const sameText = edit.text === before?.text;
+    const replacesCorrection = !!before?.userCorrected && !edit.disputed && !sameText;
+    const entryId = before?.id ?? stamp.newId();
+    const entry: MemoryPageHistoryEntry = {
+        id: stamp.newId(),
+        heading: edit.target.slot,
+        before: null,
+        entryId,
+        entryBefore: before ? entrySnapshot(before) : null,
+        kind: edit.kind,
+        highlighted: replacesCorrection || (!sameText && ruleHighlights(stamp, edit.kind, page)),
+        eventId: stamp.eventId,
+        at: stamp.at,
+    };
+    const history = prunePageHistory([...page.history, ...legacyHistory, entry]);
+    let entries = stored.filter((rel) => rel !== before);
+    if (edit.text !== null) {
+        const kept = before && (sameText || edit.disputed || edit.kind === "compact") ? before : undefined;
+        const written: MemoryPageEntry = {
+            locked: false,
+            ...before,
+            id: entryId,
+            ...edit.target,
+            text: edit.text,
+            provenance: newestEvidence(kept?.provenance ?? [], stamp.provenance ?? [stamp.eventId], (id) => id),
+            sources: newestEvidence(kept?.sources ?? [], stamp.sources, ({ messageId }) => messageId),
+            updatedAt: stamp.at,
+        };
+        delete written.unsupported;
+        delete written.disputed;
+        if (edit.disputed || (before?.disputed && (sameText || holdsDisputedLine(edit.text)))) {
+            written.disputed = true;
+        }
+        if (replacesCorrection) delete written.userCorrected;
+        entries = before ? stored.map((rel) => (rel === before ? written : rel)) : [...stored, written];
+    }
+    putPage(
+        changes,
+        { ...page, entries, sections: page.sections.filter((section) => !legacySections.includes(section)), history },
+        [
+            {
+                heading: edit.target.slot,
+                entryId,
+                entryLabel: edit.target.label,
+                ...(before ? { beforeHash: bodyHash(before.text) } : {}),
+                ...(edit.text !== null ? { afterHash: bodyHash(edit.text) } : {}),
+                historyId: entry.id,
+                ...(entry.highlighted ? { highlighted: edit.kind } : {}),
+            },
+        ],
+    );
+}
+
 /**
  * Gives each shift's `from` page a link to its `to` page as the newest of its
  * links: a page keeps the newest `pageRefsPerItem`, and a shift to a page already linked moves that link
@@ -1043,16 +1199,30 @@ export function receiptPages(changes: PageChanges): MemoryReceipt["pages"] {
 /** Text for the sections and relationships `changes` wrote and left standing; scenes take no vectors. */
 export function changedSectionTexts(changes: PageChanges, titles?: ReadonlyMap<string, string>): string[] {
     const resolvedTitles = new Map(titles ?? []);
-    for (const { page } of changes.values()) resolvedTitles.set(page.id, page.title);
+    for (const { page } of changes.values()) {
+        if (page.contextMode === "never") resolvedTitles.delete(page.id);
+        else resolvedTitles.set(page.id, page.title);
+    }
     return [...changes.values()].flatMap(({ page, sections }) => {
         if (page.type === "scene") return [];
         const headings = new Set(
-            sections.filter((row) => row.relationshipId === undefined).map(({ heading }) => heading),
+            sections
+                .filter(
+                    (row) =>
+                        row.relationshipId === undefined &&
+                        row.entryId === undefined &&
+                        row.heading !== "relationships",
+                )
+                .map(({ heading }) => heading),
         );
         const relationships = new Set(
             sections.filter((row) => row.relationshipId !== undefined).map(({ relationshipId }) => relationshipId),
         );
+        const entryIds = new Set(sections.flatMap((row) => row.entryId ?? []));
         return [
+            ...(page.entries ?? [])
+                .filter(({ id }) => entryIds.has(id))
+                .map((entry) => entryVectorText(page, entry, resolvedTitles)),
             ...page.sections
                 .filter(({ heading }) => headings.has(heading))
                 .map((section) => sectionVectorText(page, section)),
@@ -1135,6 +1305,44 @@ export function revertedRelationship(
     };
 }
 
+export function revertedEntry(
+    id: string,
+    before: MemoryPageEntryHistorySnapshot,
+    live: MemoryPageEntry | undefined,
+    at: number,
+): MemoryPageEntry {
+    const {
+        slot,
+        label,
+        text,
+        targetPageId,
+        targetThreadId,
+        provenance,
+        sources,
+        userCorrected,
+        disputed,
+        unsupported,
+    } = before;
+    const { pinned, suppressed } = live ?? before;
+    return {
+        id,
+        slot,
+        label,
+        text,
+        ...(targetPageId ? { targetPageId } : {}),
+        ...(targetThreadId ? { targetThreadId } : {}),
+        provenance,
+        sources,
+        locked: live?.locked ?? false,
+        updatedAt: at,
+        ...(pinned ? { pinned } : {}),
+        ...(suppressed ? { suppressed } : {}),
+        ...(userCorrected ? { userCorrected } : {}),
+        ...(disputed ? { disputed } : {}),
+        ...(unsupported ? { unsupported } : {}),
+    };
+}
+
 /**
  * Undoes the writer's change `historyId` names in `page`, the page as stored: the page to store and the
  * event that made the change, or null for one a person already undid. A `MemoryRevertRefusal` says why it
@@ -1160,7 +1368,7 @@ export function revertChange(
     }
     const { heading, eventId, kind } = target;
     if (
-        (target.relationshipId === undefined && heading === null) ||
+        (target.entryId === undefined && target.relationshipId === undefined && heading === null) ||
         eventId === undefined ||
         kind === "edit" ||
         kind === "revert"
@@ -1170,11 +1378,7 @@ export function revertChange(
     if (target.revertedBy) {
         return null;
     }
-    const entries = page.history.filter((entry) =>
-        target.relationshipId !== undefined
-            ? entry.relationshipId === target.relationshipId
-            : entry.relationshipId === undefined && entry.heading === heading,
-    );
+    const entries = page.history.filter((entry) => historyTargetKey(entry) === historyTargetKey(target));
     const group = revertGroup(entries, target);
     if (!group) {
         throw new MemoryRevertRefusal("superseded", "The change this one shortened is no longer in the history");
@@ -1182,6 +1386,46 @@ export function revertChange(
     const later = entries.slice(entries.indexOf(group.at(-1)!) + 1);
     if (later.some((entry) => !entry.revertedBy && entry.kind !== "revert")) {
         throw new MemoryRevertRefusal("superseded", "A later change of this section stands on this one");
+    }
+    if (target.entryId !== undefined) {
+        const entries = page.entries ?? [];
+        const live = entries.find(({ id }) => id === target.entryId);
+        const before = group[0].entryBefore ?? null;
+        if (before && !live && entries.length >= LIMITS.entriesPerPage) {
+            throw new MemoryRevertRefusal("invalid", "The page has no room for this entry");
+        }
+        if (
+            before &&
+            entries.some(
+                (entry) =>
+                    entry !== live && pageEntryKey(entry.slot, entry.label) === pageEntryKey(before.slot, before.label),
+            )
+        ) {
+            throw new MemoryRevertRefusal("invalid", "An entry with this label already exists in the slot");
+        }
+        const restored = before && revertedEntry(target.entryId, before, live, now);
+        const written = restored
+            ? live
+                ? entries.map((rel) => (rel === live ? restored : rel))
+                : [...entries, restored]
+            : entries.filter((rel) => rel !== live);
+        const entry: MemoryPageHistoryEntry = {
+            id: newId(),
+            heading: before?.slot ?? live?.slot ?? heading,
+            before: null,
+            entryId: target.entryId,
+            entryBefore: live ? entrySnapshot(live) : null,
+            kind: "revert",
+            highlighted: false,
+            at: now,
+        };
+        const history = page.history.map((stored) =>
+            group.includes(stored) ? { ...stored, revertedBy: "user" as const } : stored,
+        );
+        return {
+            page: { ...page, entries: written, history: prunePageHistory([...history, entry]) },
+            eventId,
+        };
     }
     if (target.relationshipId !== undefined) {
         const relationships = page.relationships ?? [];
@@ -1218,6 +1462,9 @@ export function revertChange(
         throw new MemoryRevertRefusal("invalid", "Only a writer's change of a section can be reverted");
     const live = page.sections.find((section) => section.heading === heading);
     const { before } = group[0];
+    if (before && page.entries?.some((entry) => entry.slot === heading)) {
+        throw new MemoryRevertRefusal("superseded", "Structured entries still occupy this section's slot");
+    }
     if (before && !live && page.sections.length >= LIMITS.sectionsPerPage) {
         throw new MemoryRevertRefusal("invalid", "The page has no room for this section");
     }
@@ -1280,7 +1527,7 @@ export function parseMemoryPageTool(value: unknown): StructuredMemoryPageTool | 
         const { title, heading, body } = value;
         const type =
             value.type === undefined ? "note" : MEMORY_CREATABLE_PAGE_TYPES.find((entry) => entry === value.type);
-        if (!type || (type === "character" && !CHARACTER_SECTION_SLOTS.some((slot) => slot === heading))) {
+        if (!type || (type === "character" && !CHARACTER_PROSE_SLOTS.some((slot) => slot === heading))) {
             return null;
         }
         return typeof title === "string" &&
@@ -1601,6 +1848,44 @@ function joinedRelationship(target: MemoryRelationship, source: MemoryRelationsh
     };
 }
 
+function joinedEntry(target: MemoryPageEntry, source: MemoryPageEntry, at: number): MemoryPageEntry {
+    const targetProtected = target.locked || !!target.userCorrected;
+    const sourceProtected = source.locked || !!source.userCorrected;
+    const equal = target.text === source.text;
+    const protectedSide =
+        !equal && targetProtected !== sourceProtected ? (targetProtected ? target : source) : undefined;
+    const text = equal ? target.text : (protectedSide?.text ?? `${target.text}\n[disputed] ${source.text}`);
+    if (text.length > LIMITS.sectionBodyChars) {
+        throw new MemoryPageToolRefusal(
+            "invalid",
+            `The joined entry would be longer than ${LIMITS.sectionBodyChars} characters`,
+        );
+    }
+    const [older, newer] = target.updatedAt <= source.updatedAt ? [target, source] : [source, target];
+    const marks = SNAPSHOT_MARKS.filter((mark) => mark !== "userCorrected" && mark !== "disputed");
+    const userCorrected = protectedSide ? protectedSide.userCorrected : target.userCorrected || source.userCorrected;
+    const disputed = !protectedSide && (!equal || target.disputed || source.disputed);
+    return {
+        id: target.id,
+        slot: target.slot,
+        label: target.label,
+        ...((target.targetPageId ?? source.targetPageId)
+            ? { targetPageId: target.targetPageId ?? source.targetPageId }
+            : {}),
+        ...((target.targetThreadId ?? source.targetThreadId)
+            ? { targetThreadId: target.targetThreadId ?? source.targetThreadId }
+            : {}),
+        text,
+        locked: protectedSide ? protectedSide.locked : equal && (target.locked || source.locked),
+        updatedAt: at,
+        provenance: newestEvidence(older.provenance, newer.provenance, (id) => id),
+        sources: newestEvidence(older.sources, newer.sources, ({ messageId }) => messageId),
+        ...Object.fromEntries(marks.filter((mark) => target[mark] || source[mark]).map((mark) => [mark, true])),
+        ...(userCorrected ? { userCorrected: true } : {}),
+        ...(disputed ? { disputed: true } : {}),
+    };
+}
+
 function relationshipToolEntry(
     stamp: EditStamp,
     id: string,
@@ -1611,6 +1896,20 @@ function relationshipToolEntry(
         ...toolEntry(stamp, "relationships", null, kind),
         relationshipId: id,
         relationshipBefore: before ? relationshipSnapshot(before) : null,
+    };
+}
+
+function entryToolEntry(
+    stamp: EditStamp,
+    id: string,
+    slot: string,
+    before: MemoryPageEntry | null,
+    kind: "merge" | "split",
+): MemoryPageHistoryEntry {
+    return {
+        ...toolEntry(stamp, slot, null, kind),
+        entryId: id,
+        entryBefore: before ? entrySnapshot(before) : null,
     };
 }
 
@@ -1650,11 +1949,13 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
         source = convertLegacyRelationshipsSection(source, livePages, stamp.newId);
         target = convertLegacyRelationshipsSection(target, livePages, stamp.newId);
     }
+    const entrySlots = new Set([...(source.entries ?? []), ...(target.entries ?? [])].map(({ slot }) => slot));
     const entries: MemoryPageHistoryEntry[] = [];
     const joined = new Map<string, MemorySection>();
     const moved: MemorySection[] = [];
     for (const section of source.sections) {
-        if (structuredRelationships && section.heading === "relationships") continue;
+        if (entrySlots.has(section.heading) || (structuredRelationships && section.heading === "relationships"))
+            continue;
         const own = target.sections.find(({ heading }) => heading === section.heading);
         if (own) {
             joined.set(own.heading, joinedSection(own, section, stamp.now));
@@ -1666,7 +1967,11 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
     }
     const sections = [
         ...target.sections
-            .filter((section) => !structuredRelationships || section.heading !== "relationships")
+            .filter(
+                (section) =>
+                    !entrySlots.has(section.heading) &&
+                    (!structuredRelationships || section.heading !== "relationships"),
+            )
             .map((section) => joined.get(section.heading) ?? section),
         ...moved,
     ];
@@ -1708,10 +2013,48 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
             );
         }
     }
+    const structuredEntries = source.entries !== undefined || target.entries !== undefined;
+    const pageEntries: MemoryPageEntry[] = [];
+    const remapEntry = (entry: MemoryPageEntry): MemoryPageEntry => {
+        const mapped = { ...entry, ...(entry.targetPageId === sourceId ? { targetPageId: targetId } : {}) };
+        if (mapped.targetPageId === targetId) delete mapped.targetPageId;
+        return mapped;
+    };
+    for (const item of target.entries ?? []) {
+        const mapped = remapEntry(item);
+        pageEntries.push(mapped);
+        if (mapped.targetPageId !== item.targetPageId)
+            entries.push(entryToolEntry(stamp, item.id, item.slot, item, "merge"));
+    }
+    for (const item of source.entries ?? []) {
+        const mapped = remapEntry(item);
+        const index = pageEntries.findIndex(
+            (own) => pageEntryKey(own.slot, own.label) === pageEntryKey(mapped.slot, mapped.label),
+        );
+        const own = pageEntries[index];
+        if (own) {
+            pageEntries[index] = joinedEntry(own, mapped, stamp.now);
+            entries.push(entryToolEntry(stamp, own.id, own.slot, own, "merge"));
+        } else {
+            const moved = pageEntries.some((entry) => entry.id === mapped.id)
+                ? { ...mapped, id: stamp.newId() }
+                : mapped;
+            pageEntries.push(moved);
+            entries.push(entryToolEntry(stamp, moved.id, moved.slot, null, "merge"));
+        }
+    }
+    if (pageEntries.length > LIMITS.entriesPerPage)
+        throw new MemoryPageToolRefusal(
+            "invalid",
+            `The merged page would have more than ${LIMITS.entriesPerPage} entries`,
+        );
+    for (const section of target.sections.filter(({ heading }) => entrySlots.has(heading)))
+        entries.push(toolEntry(stamp, section.heading, sectionSnapshot(section), "merge"));
     const merged: MemoryPage = {
         ...target,
         aliases: withAliases(target, [source.title, ...source.aliases]),
-        sections,
+        sections: sections.filter(({ heading }) => !entrySlots.has(heading)),
+        ...(structuredEntries ? { entries: pageEntries } : {}),
         ...(structuredRelationships ? { relationships } : {}),
         links: [...new Set([...target.links, ...source.links].map((id) => (id === sourceId ? targetId : id)))].filter(
             (id) => id !== targetId,
@@ -1749,13 +2092,27 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
                     };
             }
         }
-        if (links || participants || relationships || placePageId) {
+        const redirectedEntries = page.entries?.some((entry) => entry.targetPageId === sourceId)
+            ? page.entries.map((entry) =>
+                  entry.targetPageId === sourceId ? { ...entry, targetPageId: targetId } : entry,
+              )
+            : undefined;
+        const redirectedHistory = page.history.some((entry) => entry.entryBefore?.targetPageId === sourceId)
+            ? page.history.map((entry) =>
+                  entry.entryBefore?.targetPageId === sourceId
+                      ? { ...entry, entryBefore: { ...entry.entryBefore, targetPageId: targetId } }
+                      : entry,
+              )
+            : undefined;
+        if (links || participants || relationships || placePageId || redirectedEntries || redirectedHistory) {
             pages.push({
                 ...page,
                 ...(links ? { links } : {}),
                 ...(participants ? { participants } : {}),
                 ...(placePageId ? { placePageId } : {}),
                 ...(relationships ? { relationships } : {}),
+                ...(redirectedEntries ? { entries: redirectedEntries } : {}),
+                ...(redirectedHistory ? { history: redirectedHistory } : {}),
             });
         }
     }
@@ -1792,15 +2149,24 @@ function splitPages(
     const movedHeadings = new Set(headings);
     const hasRelationships = page.type === "character" && (page.relationships?.length ?? 0) > 0;
     const moveRelationships = hasRelationships && movedHeadings.has("relationships");
+    const entrySlots = new Set((page.entries ?? []).map(({ slot }) => slot));
+    const movedEntries = (page.entries ?? []).filter(({ slot }) => movedHeadings.has(slot));
     if (
         movedHeadings.size !== headings.length ||
         !headings.every(
-            (h) => (hasRelationships && h === "relationships") || page.sections.some((s) => s.heading === h),
+            (h) =>
+                (hasRelationships && h === "relationships") ||
+                entrySlots.has(h) ||
+                page.sections.some((s) => s.heading === h),
         )
     ) {
         throw new MemoryPageToolRefusal("invalid", "The headings to move must each be a section of the page, once");
     }
-    if (movedHeadings.size >= page.sections.length + (hasRelationships ? 1 : 0)) {
+    if (
+        !page.sections.some(({ heading }) => !movedHeadings.has(heading)) &&
+        !(hasRelationships && !moveRelationships) &&
+        !(page.entries ?? []).some(({ slot }) => !movedHeadings.has(slot))
+    ) {
         throw new MemoryPageToolRefusal("invalid", "A split leaves at least one section on the page");
     }
     const movedAliases = new Set(aliases);
@@ -1826,6 +2192,7 @@ function splitPages(
         contextMode: page.contextMode,
         sections,
         ...(moveRelationships ? { relationships: page.relationships } : {}),
+        ...(movedEntries.length ? { entries: movedEntries } : {}),
         ...(page.grade !== undefined ? { grade: page.grade, ...(page.gradeByUser ? { gradeByUser: true } : {}) } : {}),
         history: [toolEntry(stamp, null, null, "split")],
         reshaped: true,
@@ -1835,7 +2202,9 @@ function splitPages(
         aliases: keptAliases,
         sections: page.sections.filter(({ heading }) => !movedHeadings.has(heading)),
         ...(moveRelationships ? { relationships: [] } : {}),
+        ...(page.entries !== undefined ? { entries: page.entries.filter(({ slot }) => !movedHeadings.has(slot)) } : {}),
         history: withHistory(page, [
+            ...movedEntries.map((entry) => entryToolEntry(stamp, entry.id, entry.slot, entry, "split")),
             ...sections.map((section) => toolEntry(stamp, section.heading, sectionSnapshot(section), "split")),
             ...(moveRelationships
                 ? page.relationships!.map((rel) => relationshipToolEntry(stamp, rel.id, rel, "split"))

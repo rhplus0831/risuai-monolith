@@ -169,8 +169,8 @@ it("shows whole sections within the patch budget and marks omitted headings", ()
 
 it("shows the full section budget starting at 85 percent", () => {
     for (const [type, heading, budget] of [
-        ["character", "condition", 1600],
-        ["character", "goals", 1600],
+        ["character", "identity", 1600],
+        ["character", "currentState", 1600],
         ["location", "knowledge", 1200],
         ["faction", "Members", 1200],
         ["concept", "Definition", 1200],
@@ -203,21 +203,29 @@ it("shows no maxChars for scene, corrected, disputed, locked, empty, or omitted 
         ...page("ada"),
         type: "character",
         sections: [
-            { ...section("knowledge", "k".repeat(LIMITS.sectionBodyChars)), userCorrected: true },
-            { ...section("openContinuity", "r".repeat(LIMITS.sectionBodyChars)), disputed: true },
             { ...section("identity", "i".repeat(1600)), locked: true },
-            section("goals", "g".repeat(LIMITS.sectionBodyChars)),
+            { ...section("currentState", "c".repeat(LIMITS.sectionBodyChars)), disputed: true },
+        ],
+    };
+    const correctedLocation: MemoryPage = {
+        ...page("loc"),
+        type: "location",
+        sections: [
+            { ...section("Gate", "g".repeat(LIMITS.sectionBodyChars)), userCorrected: true },
+            section("Harbor", "h".repeat(LIMITS.sectionBodyChars)),
         ],
     };
     const { rows } = showTargets(
-        [scene, character].map((page) => ({ page, candidate: { targetId: page.id, confidence: 1, reason: "Update" } })),
+        [scene, character, correctedLocation].map((page) => ({
+            page,
+            candidate: { targetId: page.id, confidence: 1, reason: "Update" },
+        })),
     );
 
     expect(rows[0].sections.map(({ heading }) => heading)).toEqual(["state"]);
-    expect(rows[1].sections.map(({ heading }) => heading)).toEqual(
-        expect.arrayContaining(["knowledge", "openContinuity", "identity", "condition"]),
-    );
-    expect(rows[1].notShown).toEqual(["goals"]);
+    expect(rows[1].sections.map(({ heading }) => heading)).toEqual(["identity", "currentState"]);
+    expect(rows[2].sections.map(({ heading }) => heading)).toEqual(["Gate"]);
+    expect(rows[2].notShown).toEqual(["Harbor"]);
     expect(
         rows.flatMap(({ sections }) => sections.filter((entry) => "maxChars" in entry).map(({ heading }) => heading)),
     ).toEqual([]);
@@ -268,10 +276,12 @@ it("refuses a fully locked character without spending the next page's patch budg
 it("shows editable bodies before compact locked context and still refuses locked patches", () => {
     const locked = page("locked");
     locked.type = "character";
-    locked.sections = CHARACTER_SECTION_SLOTS.slice(0, -1).map((heading) => ({
-        ...section(heading, "x".repeat(LIMITS.sectionBodyChars)),
-        locked: true,
-    }));
+    locked.sections = [
+        ...CHARACTER_SECTION_SLOTS.filter((slot) => slot !== "currentState").map((heading) => ({
+            ...section(heading, "x".repeat(LIMITS.sectionBodyChars)),
+            locked: true,
+        })),
+    ];
     const editable = page("editable");
     // Leave room for both reasons and only one locked excerpt, so excerpts charged first would hide an
     // editable body.
@@ -304,8 +314,9 @@ it("shows editable bodies before compact locked context and still refuses locked
             reason: "Update",
             sections: [
                 ...locked.sections.map(({ heading }) => expect.objectContaining({ heading, locked: true })),
-                { heading: CHARACTER_SECTION_SLOTS.at(-1), empty: true },
+                { heading: "currentState", empty: true },
             ],
+            entries: [],
             notShown: [],
         },
         {
@@ -751,37 +762,35 @@ it("refuses remaining edits that would empty the page after an oversized creatio
     ]);
 });
 
-it.each(["currentState", "condition"])(
-    "writes no (was: ...) line on a character's %s, which holds the present alone",
-    (slot) => {
-        const character: MemoryPage = {
-            ...page("who"),
-            type: "character",
-            sections: [section("identity", "A visitor"), section(slot, "Waiting\n(was: Arriving)")],
-        };
-        const changes: PageChanges = new Map();
-        const warnings = applyPatches({
-            pages: new Map([[character.id, character]]),
-            changes,
-            patches: ["identity", slot].map((heading) => ({
-                ...patch(heading, { body: `New ${heading}`, was: `Old ${heading}`, conflict: "change" }),
-                pageId: character.id,
-            })),
-            seen: shown([character]),
-            stamp: stamp(),
-        });
-        expect(warnings).toEqual([]);
-        const after = changes.get(character.id)!.page;
-        expect(after.sections.map(({ body }) => body)).toEqual(["New identity\n(was: Old identity)", `New ${slot}`]);
-        // The replaced body is in the history, so dropping the line loses nothing.
-        expect(after.history.map(({ heading, before }) => [heading, before?.body])).toEqual([
-            ["identity", "A visitor"],
-            [slot, "Waiting\n(was: Arriving)"],
-        ]);
-    },
-);
+it("writes no (was: ...) line on a character's currentState, which holds the present alone", () => {
+    const slot = "currentState";
+    const character: MemoryPage = {
+        ...page("who"),
+        type: "character",
+        sections: [section("identity", "A visitor"), section(slot, "Waiting\n(was: Arriving)")],
+    };
+    const changes: PageChanges = new Map();
+    const warnings = applyPatches({
+        pages: new Map([[character.id, character]]),
+        changes,
+        patches: ["identity", slot].map((heading) => ({
+            ...patch(heading, { body: `New ${heading}`, was: `Old ${heading}`, conflict: "change" }),
+            pageId: character.id,
+        })),
+        seen: shown([character]),
+        stamp: stamp(),
+    });
+    expect(warnings).toEqual([]);
+    const after = changes.get(character.id)!.page;
+    expect(after.sections.map(({ body }) => body)).toEqual(["New identity\n(was: Old identity)", `New ${slot}`]);
+    // The replaced body is in the history, so dropping the line loses nothing.
+    expect(after.history.map(({ heading, before }) => [heading, before?.body])).toEqual([
+        ["identity", "A visitor"],
+        [slot, "Waiting\n(was: Arriving)"],
+    ]);
+});
 
-it("adds condition to a character page written before the slot and refuses a heading that is no slot", () => {
+it("adds currentState to a character page written before the slot and refuses a heading that is no slot", () => {
     const older: MemoryPage = { ...page("older"), type: "character", sections: [section("identity", "A visitor")] };
     const other: MemoryPage = { ...page("other"), type: "character", sections: [section("identity", "A guard")] };
     const pages = [older, other];
@@ -790,7 +799,7 @@ it("adds condition to a character page written before the slot and refuses a hea
         candidate: { targetId: entry.id, confidence: 1, reason: "New facts" },
     }));
     expect(showTargets(targets).rows[0].sections).toContainEqual({
-        heading: "condition",
+        heading: "currentState",
         empty: true,
     });
     const changes: PageChanges = new Map();
@@ -798,7 +807,7 @@ it("adds condition to a character page written before the slot and refuses a hea
         pages: new Map(pages.map((entry) => [entry.id, entry])),
         changes,
         patches: [
-            { ...patch("condition", { body: "- HP: 65/100" }), pageId: older.id },
+            { ...patch("currentState", { body: "On patrol" }), pageId: older.id },
             { ...patch("stats", { body: "- HP: 65/100" }), pageId: other.id },
         ],
         seen: shown(pages),
@@ -807,7 +816,7 @@ it("adds condition to a character page written before the slot and refuses a hea
     expect(warnings).toEqual([expect.objectContaining({ kind: "notASlot", pageId: other.id, heading: "stats" })]);
     expect(changes.get(older.id)!.page.sections.map(({ heading, body }) => [heading, body])).toEqual([
         ["identity", "A visitor"],
-        ["condition", "- HP: 65/100"],
+        ["currentState", "On patrol"],
     ]);
     expect(changes.has(other.id)).toBe(false);
 });
@@ -944,419 +953,51 @@ it("keeps one (was: ...) line across replacements, refuses a body of was lines, 
     }
 });
 
-const listBody = "- Mira: sister\n- Oren: friend\n- Debt: unpaid";
-const characterList = (body = listBody, heading = "goals"): MemoryPage => ({
-    ...page(),
-    type: "character",
-    sections: [section(heading, body), section("identity", "A sailor")].filter(
-        (entry, index) => index === 0 || entry.heading !== heading,
-    ),
-});
-const deltaPatch = (delta: NonNullable<MemoryPatch["delta"]>, fields: Partial<MemoryPatch> = {}): MemoryPatch => ({
-    pageId: "bad",
-    heading: "goals",
-    op: "delta",
-    delta,
-    ...fields,
-});
-const readPatches = (patches: unknown[]) => {
-    const parsed = parsePatches(JSON.stringify({ patches }));
-    if (!parsed.ok) throw new Error(parsed.error);
-    return parsed;
-};
-
-it("reads bounded delta texts without a body and strips was lines only from text to write", () => {
-    const parsed = readPatches([
-        deltaPatch(
-            {
-                add: ["\n(was: stale)\n", "  - New:   fact\n(was: invented)\n", "a".repeat(301)],
-                replace: [{ match: ` \t${"m".repeat(301)}\n `, line: `(was: obsolete)\n${"r".repeat(301)}` }],
-                remove: [`  - Oren:\t friend  `, ` \n${"d".repeat(301)} `],
-            },
-            {
-                body: "Must not become a whole-body replacement",
-                was: "Old standing",
-                conflict: "change",
-                confidence: 1,
-            },
-        ),
-    ]);
+it("rejects active delta patches in parsePatches and applyPatches while keeping valid sibling patches", () => {
+    const valid = patch("identity", { body: "A navigator" });
+    const parsed = parsePatches(
+        JSON.stringify({
+            patches: [
+                {
+                    pageId: "bad",
+                    heading: "goals",
+                    op: "delta",
+                    delta: { add: ["- Ada: captain"] },
+                },
+                valid,
+            ],
+        }),
+    );
     expect(parsed).toEqual({
         ok: true,
-        warnings: [],
+        warnings: [{ kind: "malformed", detail: "patches: 1" }],
+        patches: [valid],
+    });
+
+    const target: MemoryPage = {
+        ...page("bad"),
+        type: "character",
+        sections: [section("identity", "A sailor")],
+    };
+    const changes: PageChanges = new Map();
+    const warnings = applyPatches({
+        pages: new Map([[target.id, target]]),
+        changes,
         patches: [
             {
                 pageId: "bad",
                 heading: "goals",
                 op: "delta",
-                delta: {
-                    add: ["- New:   fact", "a".repeat(300)],
-                    replace: [{ match: "m".repeat(300), line: "r".repeat(300) }],
-                    remove: ["- Oren: friend", "d".repeat(300)],
-                },
-                was: "Old standing",
-                conflict: "change",
-                confidence: 1,
+                delta: { add: ["- Ada: captain"] },
             },
+            patch("identity", { body: "A captain" }),
         ],
-    });
-});
-
-it.each(["add", "replace", "remove"] as const)("reads the %s list all or nothing at the 16-entry boundary", (key) => {
-    const entry = key === "replace" ? { match: "- Oren:", line: "- Oren: ally" } : "- Oren: friend";
-    const valid = deltaPatch({ [key]: Array.from({ length: 16 }, () => entry) });
-    expect(readPatches([valid])).toEqual({ ok: true, patches: [valid], warnings: [] });
-    for (const [name, list] of [
-        ["non-array", {}],
-        ["17 entries", Array.from({ length: 17 }, () => entry)],
-        ["wrong element type", [entry, 42]],
-    ] as const) {
-        const invalid = {
-            ...deltaPatch({ add: ["Keep no part of this delta"] }),
-            delta: { add: ["Valid sibling"], remove: ["- Existing: line"], [key]: list },
-        };
-        const ordinary = patch("identity", { body: "A navigator" });
-        expect.soft(readPatches([invalid, ordinary]), name).toEqual({
-            ok: true,
-            patches: [ordinary],
-            warnings: [{ kind: "malformed", detail: "patches: 1" }],
-        });
-    }
-});
-
-it("rejects blank delta selectors, blank replacements and deltas with no kept entries", () => {
-    const invalid = [
-        { add: ["Valid"], replace: [{ match: " \t\n", line: "Replacement" }] },
-        { add: ["Valid"], replace: [{ match: "Old", line: " \t\n" }] },
-        { add: ["Valid"], replace: [{ match: "Old", line: "(was: old)" }] },
-        { add: ["Valid"], replace: [{ match: 42, line: "Replacement" }] },
-        { add: ["Valid"], replace: [{ match: "Old", line: false }] },
-        { add: ["Valid"], remove: [" \t\n"] },
-        {},
-        { add: [], replace: [], remove: [] },
-        { add: [" \n", "(was: old)"] },
-    ];
-    const ordinary = patch("identity");
-    for (const delta of invalid) {
-        expect.soft(readPatches([{ ...deltaPatch({}), delta }, ordinary]), JSON.stringify(delta)).toEqual({
-            ok: true,
-            patches: [ordinary],
-            warnings: [{ kind: "malformed", detail: "patches: 1" }],
-        });
-    }
-});
-
-it("admits 4000 kept delta characters and rejects 4001 across all three lists", () => {
-    const valid = deltaPatch({
-        add: Array.from({ length: 13 }, () => "a".repeat(350)),
-        replace: [{ match: `  ${"m".repeat(50)}\n`, line: "r".repeat(25) }],
-        remove: ["d".repeat(25)],
-    });
-    expect(readPatches([valid])).toEqual({
-        ok: true,
-        warnings: [],
-        patches: [
-            deltaPatch({
-                add: Array.from({ length: 13 }, () => "a".repeat(300)),
-                replace: [{ match: "m".repeat(50), line: "r".repeat(25) }],
-                remove: ["d".repeat(25)],
-            }),
-        ],
-    });
-    expect(readPatches([{ ...valid, delta: { ...valid.delta, remove: ["d".repeat(26)] } }])).toEqual({
-        ok: true,
-        patches: [],
-        warnings: [{ kind: "malformed", detail: "patches: 1" }],
-    });
-});
-
-it.each([
-    { name: "adds at the end", delta: { add: ["- Ada: captain"] }, expected: `${listBody}\n- Ada: captain` },
-    {
-        name: "replaces a whitespace-equivalent whole line before trying its key",
-        body: "- Mira:  sister\n- Mira: rival\n  - Oren:\tfriend",
-        delta: { replace: [{ match: "  - Mira:\tsister ", line: "- Mira: ally" }] },
-        expected: "- Mira: ally\n- Mira: rival\n  - Oren:\tfriend",
-    },
-    {
-        name: "replaces a unique key",
-        delta: { replace: [{ match: "- Mira:", line: "- Mira: ally" }] },
-        expected: "- Mira: ally\n- Oren: friend\n- Debt: unpaid",
-    },
-    { name: "removes a whole line", delta: { remove: ["- Oren: friend"] }, expected: "- Mira: sister\n- Debt: unpaid" },
-    {
-        name: "removes, replaces original lines, then adds",
-        delta: {
-            remove: ["- Debt:"],
-            replace: [
-                { match: "- Mira:", line: "- Oren: friend" },
-                { match: "- Oren: friend", line: "- Mira: ally" },
-            ],
-            add: ["- Ada: captain"],
-        },
-        expected: "- Oren: friend\n- Mira: ally\n- Ada: captain",
-    },
-    {
-        name: "skips additions already present after replacement",
-        delta: {
-            replace: [{ match: "- Mira:", line: "- Mira: ally" }],
-            add: ["- Oren:\tfriend", "- Mira: ally", "- Ada: captain", "- Ada: captain"],
-        },
-        expected: "- Mira: ally\n- Oren: friend\n- Debt: unpaid\n- Ada: captain",
-    },
-    {
-        name: "matches the text of a stored line longer than 300 characters",
-        body: `${"L".repeat(360)}\n- Oren: friend`,
-        delta: { replace: [{ match: "L".repeat(360), line: "Shortened fact" }] },
-        expected: "Shortened fact\n- Oren: friend",
-    },
-] satisfies { name: string; body?: string; delta: NonNullable<MemoryPatch["delta"]>; expected: string }[])(
-    "a delta $name",
-    ({ body, delta, expected }) => {
-        const before = characterList(body);
-        const changes: PageChanges = new Map();
-        const parsed = readPatches([deltaPatch(delta)]);
-        expect(parsed.warnings).toEqual([]);
-        expect(
-            applyPatches({
-                changes,
-                pages: new Map([[before.id, before]]),
-                patches: parsed.patches,
-                seen: shown([before]),
-                stamp: stamp(),
-            }),
-        ).toEqual([]);
-        expect(changes.get("bad")!.page.sections.map(({ heading, body }) => ({ heading, body }))).toEqual([
-            { heading: "goals", body: expected },
-            { heading: "identity", body: "A sailor" },
-        ]);
-    },
-);
-
-it.each([
-    { name: "no matching line", delta: { remove: ["- Absent:"] } },
-    { name: "two equal lines", body: "- Mira: sister\n- Mira: sister", delta: { remove: ["- Mira: sister"] } },
-    {
-        name: "two matching keys",
-        body: "- Mira: sister\n- Mira: rival",
-        delta: { replace: [{ match: "- Mira:", line: "- Mira: ally" }] },
-    },
-    {
-        name: "remove and replace selecting one original line",
-        delta: { remove: ["- Mira: sister"], replace: [{ match: "- Mira:", line: "- Mira: ally" }] },
-    },
-    {
-        name: "two replacements selecting one original line",
-        delta: {
-            replace: [
-                { match: "- Mira:", line: "- Mira: ally" },
-                { match: "- Mira: sister", line: "- Mira: rival" },
-            ],
-        },
-    },
-    { name: "no remaining line", delta: { remove: ["- Mira:", "- Oren:", "- Debt:"] }, reason: "deltaEmpty" },
-    { name: "identity", heading: "identity" },
-    { name: "currentState", heading: "currentState" },
-    { name: "a location page", location: true },
-    { name: "an empty slot", empty: true },
-    { name: "a disputed section", disputed: true },
-    { name: "a section changed since it was shown", changed: true, reason: "unseenSection" },
-    {
-        name: "a line inside a multi-line was record",
-        body: `${listBody}\n(was: - Former: guest\n- Retired: enemy)`,
-        delta: { remove: ["- Retired:"] },
-    },
-] satisfies {
-    name: string;
-    body?: string;
-    delta?: NonNullable<MemoryPatch["delta"]>;
-    reason?: string;
-    heading?: string;
-    location?: boolean;
-    empty?: boolean;
-    disputed?: boolean;
-    changed?: boolean;
-}[])("refuses a delta for $name and the page's other patches while another page applies", (row) => {
-    const heading = row.heading ?? "goals";
-    const bad = characterList(row.body, heading);
-    bad.sections.push(section("openContinuity", "- Find a crew"));
-    if (row.location) bad.type = "location";
-    if (row.empty) bad.sections = bad.sections.filter((entry) => entry.heading !== heading);
-    if (row.disputed) bad.sections[0].disputed = true;
-    const good = page("good");
-    const { seen } = showTargets(
-        [bad, good].map((page) => ({ page, candidate: { targetId: page.id, confidence: 1, reason: "Changed" } })),
-    );
-    if (row.changed) bad.sections[0].body = "- Mira: owner correction";
-    const before = structuredClone(bad);
-    const changes: PageChanges = new Map();
-    const warnings = applyPatches({
-        changes,
-        pages: new Map([bad, good].map((page) => [page.id, page])),
-        patches: readPatches([
-            deltaPatch(row.delta ?? { add: ["- Ada: captain"] }, { heading }),
-            patch("openContinuity", { body: "- Sail home" }),
-            patch("Gate", { pageId: "good", body: "Open" }),
-        ]).patches,
-        seen,
+        seen: shown([target]),
         stamp: stamp(),
     });
-    expect(warnings).toEqual([
-        expect.objectContaining({ kind: row.reason ?? "deltaMismatch", pageId: "bad", heading }),
-        expect.objectContaining({ kind: "pageRefused", pageId: "bad", heading: "openContinuity" }),
-    ]);
     expect(changes.has("bad")).toBe(false);
-    expect(bad).toEqual(before);
-    expect(changes.get("good")!.page.sections[0].body).toBe("Open");
+    expect(warnings.map(({ kind }) => kind)).toEqual(["malformed", "pageRefused"]);
 });
-
-it.each([
-    ["single-line", "(was: - Mira: stranger)"],
-    ["multi-line", "(was: - Mira: stranger (at the harbor)\n- Oren: enemy\n- Debt: paid)"],
-])("rebuilds a delta's was record from the patch after removing the stored %s record", (_, record) => {
-    const before = characterList(`- Mira: sister\n${record}\n- Oren: friend`);
-    const changes: PageChanges = new Map();
-    expect(
-        applyPatches({
-            changes,
-            pages: new Map([[before.id, before]]),
-            patches: readPatches([
-                deltaPatch({ replace: [{ match: "- Oren:", line: "- Oren: ally" }] }, { was: "- Oren: friend" }),
-            ]).patches,
-            seen: shown([before]),
-            stamp: stamp(),
-        }),
-    ).toEqual([]);
-    expect(changes.get("bad")?.page.sections[0].body).toBe("- Mira: sister\n- Oren: ally\n(was: - Oren: friend)");
-});
-
-it.each(["result", "was record", "disputed join"] as const)(
-    "refuses only the delta when its %s exceeds sectionBodyChars",
-    (overflow) => {
-        const body = overflow === "disputed join" ? "x".repeat(2100) : "x".repeat(3998);
-        const before = characterList(body);
-        const fields: Partial<MemoryPatch> =
-            overflow === "was record"
-                ? { was: "old" }
-                : overflow === "disputed join"
-                  ? { conflict: "contradiction", confidence: 0 }
-                  : {};
-        const changes: PageChanges = new Map();
-        const warnings = applyPatches({
-            changes,
-            pages: new Map([[before.id, before]]),
-            patches: readPatches([
-                deltaPatch({ add: [overflow === "result" ? "ab" : "a"] }, fields),
-                patch("identity", { body: "A navigator" }),
-            ]).patches,
-            seen: shown([before]),
-            stamp: stamp(),
-        });
-        expect(warnings).toEqual([
-            expect.objectContaining({ kind: "sectionTooLong", pageId: "bad", heading: "goals" }),
-        ]);
-        expect(changes.get("bad")!.page.sections).toEqual([
-            before.sections[0],
-            expect.objectContaining({ heading: "identity", body: "A navigator" }),
-        ]);
-        expect(changes.get("bad")!.page.history.map(({ heading }) => heading)).toEqual(["identity"]);
-    },
-);
-
-it.each([
-    { name: "changed correction", fields: {}, body: "- Mira: ally", corrected: false, disputed: false, kind: "change" },
-    {
-        name: "identical correction",
-        fields: {},
-        body: "- Mira: sister",
-        corrected: true,
-        disputed: false,
-        kind: "change",
-    },
-    {
-        name: "weak contradiction",
-        fields: { conflict: "contradiction", confidence: 0 },
-        body: "- Mira: sister\n[disputed] - Mira: ally",
-        corrected: true,
-        disputed: true,
-        kind: "contradiction",
-    },
-    {
-        name: "confident contradiction",
-        fields: { conflict: "contradiction", confidence: 1 },
-        body: "- Mira: ally",
-        corrected: false,
-        disputed: false,
-        kind: "contradiction",
-    },
-    {
-        name: "present condition",
-        fields: { heading: "condition", was: "- Mira: sister" },
-        body: "- Mira: ally",
-        corrected: false,
-        disputed: false,
-        kind: "change",
-    },
-] satisfies {
-    name: string;
-    fields: Partial<MemoryPatch>;
-    body: string;
-    corrected: boolean;
-    disputed: boolean;
-    kind: string;
-}[])(
-    "commits a delta with $name like an upsert and reverts its history to the original body",
-    ({ name, fields, body, corrected, disputed, kind }) => {
-        const heading = fields.heading ?? "goals";
-        const before = characterList("- Mira: sister", heading);
-        before.sections[0].userCorrected = true;
-        const result = commitPages({
-            pages: [before],
-            plan: { targets: [], created: [], refused: [], names: new Map() },
-            admission: { event: memoryRecords(["event"]).events[0], repeated: false, scene: null },
-            patches: readPatches([
-                deltaPatch(
-                    {
-                        replace: [
-                            {
-                                match: "- Mira:",
-                                line: name === "identical correction" ? "- Mira: sister" : "- Mira: ally",
-                            },
-                        ],
-                    },
-                    fields,
-                ),
-            ]).patches,
-            seen: shown([before]),
-            compactions: [],
-            sceneId: "scene",
-            stamp: stamp(),
-        });
-        expect(result.warnings).toEqual(
-            disputed ? [expect.objectContaining({ kind: "disputed", pageId: "bad", heading })] : [],
-        );
-        const saved = result.pages.find(({ id }) => id === "bad")!;
-        expect(saved?.sections[0].body).toBe(body);
-        expect(saved.sections[0].userCorrected ?? false).toBe(corrected);
-        expect(saved.sections[0].disputed ?? false).toBe(disputed);
-        expect(saved.history).toEqual([
-            expect.objectContaining({
-                kind,
-                heading,
-                eventId: "event",
-                before: {
-                    body: "- Mira: sister",
-                    provenance: ["old-event"],
-                    sources: before.sections[0].sources,
-                    userCorrected: true,
-                },
-            }),
-        ]);
-        const reverted = revertChange(saved, saved.history[0].id, { now: 456, newId: () => "revert" });
-        expect(reverted?.eventId).toBe("event");
-        expect(reverted?.page.sections[0].body).toBe("- Mira: sister");
-    },
-);
 
 it("merges live targets once in first-named order, joins bounded reasons and keeps a newly created target", () => {
     const shared = page("shared");

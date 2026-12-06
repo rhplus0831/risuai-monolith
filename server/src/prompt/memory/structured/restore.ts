@@ -1,6 +1,11 @@
 import { isValidResourceId } from "../../../../../shared/resources.ts";
 import {
     CHARACTER_SECTION_SLOTS,
+    CHARACTER_ENTRY_SLOTS,
+    pageEntryKey,
+    type MemoryPageEntry,
+    type MemoryPageEntryContent,
+    type MemoryPageEntryHistorySnapshot,
     isStoryDate,
     MEMORY_CONTEXT_MODES,
     MEMORY_FACT_VISIBILITIES,
@@ -170,10 +175,30 @@ const isRelationship = shaped<MemoryRelationship>({
     updatedAt: isNumber,
 });
 
+const entryContentChecks: FieldChecks<MemoryPageEntryContent> = {
+    slot: oneOf(CHARACTER_ENTRY_SLOTS),
+    label: (value) => typeof value === "string" && value.trim() !== "",
+    text: (value) => typeof value === "string" && value.trim() !== "",
+    targetPageId: optional((value) => typeof value === "string" && value.trim() !== ""),
+    targetThreadId: optional((value) => typeof value === "string" && value.trim() !== ""),
+    provenance: isTexts,
+    sources: listOf(isSource),
+};
+const isEntrySnapshot = shaped<MemoryPageEntryHistorySnapshot>({ ...entryContentChecks, ...markChecks });
+const isPageEntry = shaped<MemoryPageEntry>({
+    ...entryContentChecks,
+    ...markChecks,
+    id: (value) => typeof value === "string" && value.trim() !== "",
+    locked: isFlag,
+    updatedAt: isNumber,
+});
+
 const isHistoryEntry = shaped<MemoryPageHistoryEntry>({
     id: isText,
     heading: nullable(isText),
     before: nullable(shaped<MemoryHistorySnapshot>({ ...contentChecks, ...markChecks })),
+    entryId: optional(isText),
+    entryBefore: optional(nullable(isEntrySnapshot)),
     relationshipId: optional(isText),
     relationshipBefore: optional(nullable(isRelationshipSnapshot)),
     kind: oneOf(MEMORY_HISTORY_CHANGE_KINDS),
@@ -191,6 +216,7 @@ const isPageShape = shaped<MemoryPage>({
     contextMode: oneOf(MEMORY_CONTEXT_MODES),
     sections: listOf(isSection),
     relationships: optional(listOf(isRelationship)),
+    entries: optional(listOf(isPageEntry)),
     links: isTexts,
     grade: optional(isNumber),
     gradeByUser: optional(isFlag),
@@ -206,8 +232,18 @@ const isPage: Check = (value) => {
     if (!isPageShape(value)) return false;
     const page = value as MemoryPage;
     if (page.type !== "scene" && page.placePageId !== undefined) return false;
-    if (page.type !== "character") return page.relationships === undefined;
+    if (page.type !== "character") return page.relationships === undefined && page.entries === undefined;
     const headings = page.sections.map(({ heading }) => heading);
+    if (page.entries !== undefined) {
+        const ids = page.entries.map(({ id }) => id);
+        const keys = page.entries.map(({ slot, label }) => pageEntryKey(slot, label));
+        if (
+            new Set(ids).size !== ids.length ||
+            new Set(keys).size !== keys.length ||
+            page.entries.some(({ slot }) => headings.includes(slot))
+        )
+            return false;
+    }
     if (page.relationships !== undefined) {
         const ids = page.relationships.map(({ id }) => id);
         if (new Set(ids).size !== ids.length || headings.includes("relationships")) return false;

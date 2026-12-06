@@ -20,7 +20,11 @@ import {
 } from "src/ts/storage/chatStore.svelte";
 import { alertConfirm, alertError } from "src/ts/alert";
 import { readStructuredMemoryContents } from "src/ts/process/structuredMemory.svelte";
-import { CHARACTER_SECTION_SLOTS, type MemoryPage } from "../../../../shared/structuredMemory.ts";
+import {
+    CHARACTER_PROSE_SLOTS,
+    CHARACTER_SECTION_SLOTS,
+    type MemoryPage,
+} from "../../../../shared/structuredMemory.ts";
 import {
     changeSelect,
     choosePageView,
@@ -152,7 +156,7 @@ it("creates a page of the chosen type, a character under one of its fixed slots"
     changeSelect("[data-memory-new-note-type]", "character");
     expect(query("[data-memory-new-note-heading] input")).toBeNull();
     const slots = [...target.querySelectorAll<HTMLOptionElement>("[data-memory-new-note-heading] option")];
-    expect(slots.map(({ value }) => value)).toEqual([...CHARACTER_SECTION_SLOTS]);
+    expect(slots.map(({ value }) => value)).toEqual([...CHARACTER_PROSE_SLOTS]);
     typePageField("[data-memory-new-note-title] input", "Mira");
     typePageField("[data-memory-new-note-body] textarea", "A lighthouse keeper.");
     press("[data-memory-new-note-save]");

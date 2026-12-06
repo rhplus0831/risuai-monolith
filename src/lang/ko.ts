@@ -3009,6 +3009,24 @@ export const languageKorean = {
         exportInclude: "메모 포함",
     },
     structuredMemory: {
+        entryAdd: "항목 추가",
+        entryLabel: "항목 이름",
+        entryText: "현재 내용",
+        entryTargetPage: "연결할 페이지",
+        entryTargetThread: "연결할 스레드",
+        entryLengthWarning: "항목이 깁니다. 간결한 내용이 메모리에서 활용하기 좋습니다.",
+        entryEmpty: "이 목록에 항목이 없습니다.",
+        noTarget: "없음",
+        entryEdit: "항목 편집",
+        entryDelete: "항목 삭제",
+        entryDeleteConfirm: "이 항목을 삭제할까요? 이전 내용은 페이지 변경 기록에 남습니다.",
+        entryLock: "잠금",
+        entryUnlock: "잠금 해제",
+        entryKeep: "항목 유지",
+        entryPreserve: "전체 재구축 후에도 보존",
+        entryRelease: "사용자 수정 표시 해제",
+        entryLimitReached: "페이지의 항목 수가 한도에 도달했습니다.",
+
         name: "구조화 메모리",
         requiredOverCap: (
             tokens: number,
@@ -3167,6 +3185,11 @@ export const languageKorean = {
             unknownPage: "존재하지 않는 문서를 가리킵니다",
         },
         warningKinds: {
+            entryTooLong: "항목 내용이 길이 한도를 초과했습니다",
+            invalidEntryTarget: "항목 이름 또는 연결 대상이 올바르지 않습니다",
+            duplicateEntry: "한 응답에서 같은 항목을 두 번 지정했습니다",
+            tooManyEntries: "페이지의 항목 수가 한도에 도달했습니다",
+
             unknownFact: "존재하지 않는 사실을 지정했습니다",
             lockedFact: "잠긴 사실은 그대로 유지했습니다",
             tooManyFacts: "채팅의 사실 수가 제한에 도달했습니다",

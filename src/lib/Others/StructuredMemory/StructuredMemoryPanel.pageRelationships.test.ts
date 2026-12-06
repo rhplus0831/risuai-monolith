@@ -524,24 +524,24 @@ it("supports adding missing character slots, deleting non-scene sections, and ma
     await choosePageView("manage");
     press("[data-memory-section-add]");
     flushSync();
-    chooseSelectValue("[data-memory-section-add-heading] select", "goals");
+    chooseSelectValue("[data-memory-section-add-heading] select", "currentState");
     typePageField("[data-memory-section-add-body] textarea", "Protect the harbor");
     press("[data-memory-section-add-save]");
     await settle();
     expect(sentEdits().at(-1)?.edit).toEqual({
         kind: "sectionAdd",
         pageId: "alice",
-        heading: "goals",
+        heading: "currentState",
         body: "Protect the harbor",
     });
 
-    click('[data-memory-section-delete="goals"]');
+    click('[data-memory-section-delete="currentState"]');
     await settle();
     expect(alertConfirm).toHaveBeenCalled();
     expect(sentEdits().at(-1)?.edit).toEqual({
         kind: "sectionDelete",
         pageId: "alice",
-        heading: "goals",
+        heading: "currentState",
     });
 
     // Switch to Scene: Read view links North Harbor; Manage view selector clears placePageId.

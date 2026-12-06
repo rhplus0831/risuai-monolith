@@ -11,6 +11,9 @@ import {
     type MemoryPage,
     type MemoryRelationship,
     relationshipTargetKey,
+    pageEntryKey,
+    STRUCTURED_MEMORY_LIMITS as LIMITS,
+    type MemoryPageEntry,
     memoryScreenReason,
     memoryWriterReads,
     type MemorySection,
@@ -341,7 +344,7 @@ export function backfillFolds({
 const sectionMarked = ({ locked, pinned, suppressed, userCorrected }: MemorySection) =>
     locked || !!pinned || !!suppressed || !!userCorrected;
 
-const relationshipMarked = ({ locked, pinned, suppressed, userCorrected }: MemoryRelationship) =>
+const relationshipMarked = ({ locked, pinned, suppressed, userCorrected }: MemoryRelationship | MemoryPageEntry) =>
     locked || !!pinned || !!suppressed || !!userCorrected;
 
 /**
@@ -363,26 +366,39 @@ function seededPage(page: MemoryPage, namedByThread: boolean): MemoryPage | null
             : page.reshaped
               ? page.relationships
               : page.relationships.filter(relationshipMarked);
+    const entries =
+        page.entries === undefined ? undefined : page.reshaped ? page.entries : page.entries.filter(relationshipMarked);
     const chosen =
         page.type !== "scene" &&
         (page.gradeByUser === true || page.contextMode !== "auto" || page.namedByUser === true);
-    if (sections.length === 0 && (relationships?.length ?? 0) === 0 && !chosen && !page.reshaped && !namedByThread) {
+    if (
+        sections.length === 0 &&
+        (relationships?.length ?? 0) === 0 &&
+        (entries?.length ?? 0) === 0 &&
+        !chosen &&
+        !page.reshaped &&
+        !namedByThread
+    ) {
         return null;
     }
     const headings = new Set(sections.map(({ heading }) => heading));
     const keptRelIds = new Set(relationships?.map(({ id }) => id));
-    const { participants, relationships: originalRelationships, ...identity } = page;
+    const keptEntryIds = new Set(entries?.map(({ id }) => id));
+    const { participants, relationships: originalRelationships, entries: originalEntries, ...identity } = page;
     return {
         ...identity,
         sections,
         ...(relationships !== undefined ? { relationships } : {}),
+        ...(entries !== undefined ? { entries } : {}),
         links: [],
         history: page.reshaped
             ? page.history
-            : page.history.filter(({ heading, relationshipId }) =>
-                  relationshipId === undefined
-                      ? heading !== null && headings.has(heading)
-                      : keptRelIds.has(relationshipId),
+            : page.history.filter(({ heading, relationshipId, entryId }) =>
+                  entryId !== undefined
+                      ? keptEntryIds.has(entryId)
+                      : relationshipId === undefined
+                        ? heading !== null && headings.has(heading)
+                        : keptRelIds.has(relationshipId),
               ),
         ...(page.type === "scene" ? { participants: [] } : {}),
     };
@@ -407,9 +423,14 @@ export function rebuildSeed(
     if (mode === "fresh") {
         return { pages: [], threads: [], facts: [] };
     }
-    const retainedThreads = threads.filter(({ openedBy }) => openedBy === undefined);
+    const retainedEntries = pages.flatMap((page) =>
+        page.reshaped ? (page.entries ?? []) : (page.entries?.filter(relationshipMarked) ?? []),
+    );
+    const namedThreads = new Set(retainedEntries.flatMap(({ targetThreadId }) => targetThreadId ?? []));
+    const retainedThreads = threads.filter(({ id, openedBy }) => openedBy === undefined || namedThreads.has(id));
     const retainedFacts = facts.filter((fact) => fact.locked || fact.userCorrected || fact.provenance.length === 0);
     const namedPages = new Set([
+        ...retainedEntries.flatMap(({ targetPageId }) => targetPageId ?? []),
         ...retainedThreads.flatMap(({ who }) => who),
         ...retainedFacts.flatMap((fact) => [
             ...fact.holders.map(({ pageId }) => pageId),
@@ -478,7 +499,8 @@ const sourceIds = ({ sources }: Pick<MemoryEvent, "sources">) =>
 function withMarkedSections(staged: MemoryPage, live: MemoryPage): MemoryPage {
     const marked = new Map(live.sections.filter(sectionMarked).map((section) => [section.heading, section]));
     const markedRelationships = live.relationships?.filter(relationshipMarked) ?? [];
-    if (marked.size === 0 && markedRelationships.length === 0) {
+    const markedEntries = live.entries?.filter(relationshipMarked) ?? [];
+    if (marked.size === 0 && markedRelationships.length === 0 && markedEntries.length === 0) {
         return staged;
     }
     const keptRelIds = new Set(markedRelationships.map(({ id }) => id));
@@ -496,23 +518,58 @@ function withMarkedSections(staged: MemoryPage, live: MemoryPage): MemoryPage {
     });
     relationships.push(...markedRelationships.filter(({ id }) => !restoredRelIds.has(id)));
     if (markedRelationships.length > 0) marked.delete("relationships");
+    const keptEntryIds = new Set(markedEntries.map(({ id }) => id));
+    const replacedEntryIds = new Set(keptEntryIds);
+    const restoredEntryIds = new Set<string>();
+    let entries = (staged.entries ?? []).flatMap((entry) => {
+        const own = markedEntries.find(
+            (item) =>
+                item.id === entry.id || pageEntryKey(item.slot, item.label) === pageEntryKey(entry.slot, entry.label),
+        );
+        if (!own) return [entry];
+        replacedEntryIds.add(entry.id);
+        if (restoredEntryIds.has(own.id)) return [];
+        restoredEntryIds.add(own.id);
+        return [own];
+    });
+    entries.push(...markedEntries.filter(({ id }) => !restoredEntryIds.has(id)));
+    const droppedEntryIds = new Set(
+        entries
+            .filter(({ id }) => !keptEntryIds.has(id))
+            .toSorted((a, b) => a.updatedAt - b.updatedAt || a.id.localeCompare(b.id))
+            .slice(0, Math.max(0, entries.length - LIMITS.entriesPerPage))
+            .map(({ id }) => id),
+    );
+    entries = entries.filter(({ id }) => !droppedEntryIds.has(id));
+    const entrySlots = new Set(entries.map(({ slot }) => slot));
+    for (const slot of entrySlots) marked.delete(slot);
     const written = new Set(staged.sections.map(({ heading }) => heading));
     return {
         ...staged,
         sections: [
             ...staged.sections.map((section) => marked.get(section.heading) ?? section),
             ...[...marked.values()].filter(({ heading }) => !written.has(heading)),
-        ].filter(({ heading }) => markedRelationships.length === 0 || heading !== "relationships"),
+        ].filter(
+            ({ heading }) =>
+                !entrySlots.has(heading) && (markedRelationships.length === 0 || heading !== "relationships"),
+        ),
         ...(staged.relationships !== undefined || markedRelationships.length > 0 ? { relationships } : {}),
+        ...(staged.entries !== undefined || markedEntries.length > 0 ? { entries } : {}),
         history: prunePageHistory([
-            ...live.history.filter(({ heading, relationshipId }) =>
-                relationshipId === undefined ? heading !== null && marked.has(heading) : keptRelIds.has(relationshipId),
+            ...live.history.filter(({ heading, relationshipId, entryId }) =>
+                entryId !== undefined
+                    ? keptEntryIds.has(entryId)
+                    : relationshipId === undefined
+                      ? heading !== null && marked.has(heading)
+                      : keptRelIds.has(relationshipId),
             ),
-            ...staged.history.filter(({ heading, relationshipId }) =>
-                relationshipId === undefined
-                    ? (heading === null || !marked.has(heading)) &&
-                      (markedRelationships.length === 0 || heading !== "relationships")
-                    : !replacedRelIds.has(relationshipId),
+            ...staged.history.filter(({ heading, relationshipId, entryId }) =>
+                entryId !== undefined
+                    ? !replacedEntryIds.has(entryId) && !droppedEntryIds.has(entryId)
+                    : relationshipId === undefined
+                      ? (heading === null || !marked.has(heading)) &&
+                        (markedRelationships.length === 0 || heading !== "relationships")
+                      : !replacedRelIds.has(relationshipId),
             ),
         ]),
     };

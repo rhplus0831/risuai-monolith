@@ -215,11 +215,25 @@ it("lazy-parses unlocked legacy relationships in showTargets and respects legacy
 it("parses relationship patches with targetPageId, targetName, or standing and discards malformed target shapes", () => {
     const answer = JSON.stringify({
         patches: [
-            { pageId: "ada", heading: "relationships", targetPageId: "mira", op: "upsert", standing: "Sworn allies" },
+            {
+                pageId: "ada",
+                heading: "relationships",
+                targetPageId: "mira",
+                op: "upsert",
+                standing: "Sworn allies",
+            },
             { pageId: "ada", heading: "relationships", targetName: "Harbor Master", op: "delete" },
+            {
+                pageId: "ada",
+                heading: "goals",
+                targetPageId: "mira",
+                entryLabel: "ally",
+                op: "upsert",
+                body: "Help Mira",
+            },
             { pageId: "ada", heading: "relationships", targetPageId: "a", targetName: "b", op: "upsert", body: "both" },
             { pageId: "ada", heading: "relationships", targetName: "   ", op: "upsert", body: "blank" },
-            { pageId: "ada", heading: "goals", targetPageId: "mira", op: "upsert", body: "wrong heading" },
+            { pageId: "ada", heading: "identity", targetPageId: "mira", op: "upsert", body: "wrong heading" },
             {
                 pageId: "ada",
                 heading: "relationships",
@@ -235,6 +249,14 @@ it("parses relationship patches with targetPageId, targetName, or standing and d
         patches: [
             { pageId: "ada", heading: "relationships", targetPageId: "mira", op: "upsert", body: "Sworn allies" },
             { pageId: "ada", heading: "relationships", targetName: "Harbor Master", op: "delete" },
+            {
+                pageId: "ada",
+                heading: "goals",
+                targetPageId: "mira",
+                entryLabel: "ally",
+                op: "upsert",
+                body: "Help Mira",
+            },
         ],
     });
 });
@@ -435,7 +457,7 @@ it("refuses invalid targets, filtered/locked/duplicate/over-cap relationships, a
         {
             name: "delta on relationships",
             patch: { pageId: "ada", heading: "relationships", op: "delta", delta: { add: ["- Mira: x"] } },
-            expectedKind: "deltaMismatch",
+            expectedKind: "malformed",
         },
     ];
 
@@ -521,7 +543,13 @@ it("refuses invalid targets, filtered/locked/duplicate/over-cap relationships, a
                 op: "upsert",
                 body: "z".repeat(hardCap + 1),
             },
-            { pageId: "ada", heading: "goals", op: "upsert", body: "- Reach the harbor" },
+            {
+                pageId: "ada",
+                heading: "goals",
+                entryLabel: "Harbor",
+                op: "upsert",
+                body: "Reach the harbor",
+            },
         ],
         seen: cleanShown.seen,
         seenRelationships: cleanShown.seenRelationships,
@@ -532,7 +560,9 @@ it("refuses invalid targets, filtered/locked/duplicate/over-cap relationships, a
     ]);
     const savedHardAda = hardChanges.get("ada")!.page;
     expect(savedHardAda.relationships).toEqual([]);
-    expect(savedHardAda.sections.find(({ heading }) => heading === "goals")?.body).toBe("- Reach the harbor");
+    expect(savedHardAda.entries).toEqual([
+        expect.objectContaining({ slot: "goals", label: "Harbor", text: "Reach the harbor" }),
+    ]);
 
     // Explicit custom hard cap allows longer standing up to configured ceiling.
     const customHardChanges: PageChanges = new Map();

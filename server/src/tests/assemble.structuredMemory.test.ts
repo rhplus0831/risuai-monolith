@@ -157,7 +157,18 @@ describe("the context report", () => {
             const ada = memoryRecords(["Ada"]).pages[0];
             ada.type = "character";
             ada.contextMode = "auto";
-            ada.sections = [{ ...ada.sections[0], heading: "inventory", body: "A bronze key" }];
+            ada.entries = [
+                {
+                    id: "e-key",
+                    slot: "inventory",
+                    label: "Bronze key",
+                    text: "A bronze key",
+                    locked: false,
+                    updatedAt: 1,
+                    provenance: [],
+                    sources: [],
+                },
+            ];
             const records = anchored(stored([event("past", ["m1", "m2"])]), fiveMessages);
             records.pages = [ada];
             const { report } = await structuredAssembly({

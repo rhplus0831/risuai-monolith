@@ -6,6 +6,7 @@ import {
     type MemoryKnowledge,
     type MemoryManifestItem,
     type MemoryManifestLane,
+    CHARACTER_ENTRY_SLOTS,
     type MemoryPage,
     type MemorySection,
     type MemoryStoryDate,
@@ -78,6 +79,8 @@ export type PageKnowledge = Pick<MemoryKnowledge, "fact"> & {
     privateTo?: readonly string[];
 };
 
+export type PageLineEntry = { slot: string; label: string; text: string; targetTitle?: string; disputed?: boolean };
+
 export type PageLineRelationship = { label: string; standing: string; disputed?: boolean };
 
 /** What a page's line says after its title, in this order. */
@@ -86,6 +89,7 @@ export type PageLineParts = {
     present: readonly string[];
     sections: readonly Pick<MemorySection, "heading" | "body" | "disputed">[];
     relationships?: readonly PageLineRelationship[];
+    entries?: readonly PageLineEntry[];
     knowledge: readonly PageKnowledge[];
     /** The secrets of others that a character does not know. */
     unaware: readonly string[];
@@ -181,9 +185,26 @@ function knowledgeClause({ fact, stance, privateTo: [holder, ...others] = [] }: 
  * holds two values. Bodies are whole, with whitespace collapsed to one line.
  */
 export function pageLine(
-    { id, title }: Pick<MemoryPage, "id" | "title">,
-    { present, sections, relationships, knowledge, unaware }: PageLineParts,
+    { id, title, type }: Pick<MemoryPage, "id" | "title"> & Partial<Pick<MemoryPage, "type">>,
+    { present, sections, relationships, entries = [], knowledge, unaware }: PageLineParts,
 ): string {
+    const slots = [...new Set(entries.map(({ slot }) => slot))];
+    if (type === "character")
+        slots.sort(
+            (a, b) =>
+                (CHARACTER_ENTRY_SLOTS as readonly string[]).indexOf(a) -
+                (CHARACTER_ENTRY_SLOTS as readonly string[]).indexOf(b),
+        );
+    const entryClauses = slots.map(
+        (slot) =>
+            `${slot}: ${entries
+                .filter((entry) => entry.slot === slot)
+                .map(
+                    ({ label, text, targetTitle, disputed }) =>
+                        `- ${label}${targetTitle && targetTitle.toLowerCase() !== label.toLowerCase() ? ` (${targetTitle})` : ""}${disputed ? " (disputed)" : ""}: ${text}`,
+                )
+                .join("; ")}`,
+    );
     const clauses = [
         ...(present.length > 0 ? [`present: ${present.join(", ")}`] : []),
         ...sections.map(({ heading, body, disputed }) => `${heading}${disputed ? " (disputed)" : ""}: ${body}`),
@@ -192,6 +213,7 @@ export function pageLine(
                   `relationships: ${relationships.map(({ label, standing, disputed }) => `- ${label}${disputed ? " (disputed)" : ""}: ${standing}`).join("\n")}`,
               ]
             : []),
+        ...entryClauses,
         ...knowledge.map(knowledgeClause),
         ...(unaware.length > 0 ? [`does not know: ${unaware.map((fact) => `"${fact}"`).join("; ")}`] : []),
     ];

@@ -110,6 +110,9 @@ walk reads them.
 
 ## Invariants
 
+- Health's `unsupportedSections` includes unsupported structured entries and relationships. `readUnsupportedPages` finds
+  all three forms; entry scans guard JSON validity, array shape, and object elements before reading `$.unsupported`.
+
 - Server code writes the tables only through `store.memory`, synchronously, after the task's or route's fence check. The
   exceptions are a restore's staged writer and install copy, a checkpoint load's `tx.restoreMemory`, in the load's
   transaction under its writer lease, a [chat history](../chat-history.md) restore's `tx.restoreMemory` in its create
