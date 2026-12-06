@@ -242,7 +242,7 @@ export function serveMemory(
     return state;
 }
 export async function chooseTab(
-    name: "pages" | "held" | "timeline" | "threads" | "coverage" | "preview" | "log" | "settings",
+    name: "pages" | "relationships" | "held" | "timeline" | "threads" | "coverage" | "preview" | "log" | "settings",
 ) {
     // A label can carry a count, as "Threads (2)" does.
     const label = language.structuredMemory.panel[name];

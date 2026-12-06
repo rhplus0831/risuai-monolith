@@ -44,6 +44,10 @@ ties rounds together.
 - `/story` sends stored display fields, including for retracted events, to join by id with coverage. `parseStoryRound`
   preserves a valid date or ordinal independently of missing time text and validates grades through `storedGrade`.
   [Timeline](read.md#pages-timeline-and-threads)
+- `/relationships` pages non-retracted events with valid relationship shifts in storage order, charging stored bytes
+  before body reads. It bounds display fields and resolves source positions against the current chat. The client
+  `readStructuredMemoryRelationships` collects at one revision with cancellation and the memory-write deadline, then
+  orders by descending source position (unknown last, reverse storage order on ties).
 - Windowed reads keep a long chat's panel bounded. `/coverage` and `/story` take `direction` and `limit` (1 to 500,
   `windowOptions`) and then page events by `seq` through `readKindPage`; a windowed coverage round adds the unrecorded
   writer runs only at cursor 0. `/story?ids=` (up to 200) and `/threads?ids=` (up to 20) read by id (`requestedIds`).

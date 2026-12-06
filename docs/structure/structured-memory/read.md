@@ -144,10 +144,12 @@ current name, then the saved one, with a localized label for missing custom mode
 ### The memory panel
 
 `hypaV3ModalOpen` mounts the panel for Structured Memory. It starts on Pages unless `takeMemoryPanelTarget` names a tab.
-Tabs load on selection and key state by chat. `beginContentsRead` sequences panel, Pages, Threads and Held replies.
-Concurrent `readStructuredMemoryContents` reads share a request by chat, epoch and settled write count. The last
-departing reader aborts it ([read routes](records.md#the-read-routes)). Preview runs on demand and ignores stale
-answers. Other tabs abort reads on teardown or chat change. `chatEntry(ref)` supplies preset settings.
+Tabs load on selection and key state by chat. `beginContentsRead` sequences panel, Pages, Relationships, Threads and
+Held replies. Display's `structuredMemoryModalWidth` controls the panel's maximum width, clamped to the shared range;
+page prose stays constrained while relationship views use the available width. Concurrent `readStructuredMemoryContents`
+reads share a request by chat, epoch and settled write count. The last departing reader aborts it
+([read routes](records.md#the-read-routes)). Preview runs on demand and ignores stale answers. Other tabs abort reads on
+teardown or chat change. `chatEntry(ref)` supplies preset settings.
 
 The panel and HypaV3 modal use `memoryTranscriptGate` to pin the chat while mounted and call `ensureFullChatLoaded`.
 `chatWindow` must hold the transcript and metadata. The gate checks live residency since paging can re-window a pinned
@@ -193,6 +195,17 @@ failure still returns the record.
 - `/find?page=...` joins knowledge, relationship changes, threads and events. Read requests it on selection and Manage
   on event disclosure. The server sorts by current message position before capping. `PagesTab.svelte` rejects stale
   answers and displays recent and important events.
+
+`MemoryPageShifts.svelte` groups the already-loaded page mention events by counterparty without more requests. It shows
+latest incoming/outgoing changes, filters, sorting, optional notes and expandable chronological history. Six rows
+precede show-all. `MemoryOneHop.svelte` offers a responsive neighborhood view with measured curves on wide screens and
+stacked clusters on mobile. Both link event history to Timeline and missing pages stay unlinked.
+
+`RelationshipsTab.svelte` reads contents and `/relationships`, aborting superseded reads and accepting only current chat
+replies. `MemoryRelationshipGraph.svelte` provides filters, node dragging, pan/zoom and node/pair inspectors.
+`relationshipGraph.ts` owns shared grouping, filtering, sorting and deterministic force layout. SVG projection uses
+screen pixels so font sizes and rounded direction pills remain constant during zoom; mutual directions take separate
+curved paths. Pointer selection remembers the down target through pointer capture. Page targets can preselect a node.
 
 Timeline pages bounded coverage newest-first at one revision. A jump can keep paging until its event appears. Read
 fetches stories by loaded event id, keeps titles on failure and preserves valid dates without time text. Manage rereads

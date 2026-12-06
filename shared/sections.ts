@@ -232,6 +232,7 @@ export const SECTION_FIELDS = {
         "useChatCopy",
         "classicMaxWidth",
         "chatScreenWidth",
+        "structuredMemoryModalWidth",
         "useChatSticker",
         "useAdditionalAssetsPreview",
         "personaNote",

@@ -5,6 +5,7 @@ import { ROUTE_TEMPLATES } from "../../../shared/diagnostics.ts";
 import {
     sealedHypaV3DataIntact,
     CHARACTER_SECTION_SLOTS,
+    MEMORY_FIND_EXCERPT_CHARS,
     MEMORY_RUNS_ROUND_ROWS,
     MEMORY_HEALTH_CHATS_MAX,
     MEMORY_HEALTH_ROUND_BYTES,
@@ -1896,4 +1897,102 @@ it("lists slim Log rows and returns the full public run by ID", async () => {
         run: publicRun,
     });
     expect(await answer(await s.request(`${base}/runs/missing`), 404)).toMatchObject({ reason: "recordGone" });
+});
+
+it("serves bounded non-retracted relationship shift rounds with current message positions", async () => {
+    const { relationshipShiftsPerEvent, labelChars, factChars } = STRUCTURED_MEMORY_LIMITS;
+    const greetingEvent: MemoryEvent = {
+        ...event("greeting"),
+        title: "T".repeat(MEMORY_FIND_EXCERPT_CHARS + 20),
+        storyTime: { text: "L".repeat(labelChars + 10) },
+        greeting: { fmIndex: 0, hash: greetingSourceHash("Hello") },
+        sources: [],
+        grade: 4,
+        relationshipShifts: Array.from({ length: relationshipShiftsPerEvent + 2 }, (_, index) => ({
+            from: "alice",
+            to: `p${index}`,
+            direction: "D".repeat(labelChars + 10),
+            note: "N".repeat(factChars + 15),
+        })),
+    };
+    const emptyEvent = event("empty");
+    const retractedEvent: MemoryEvent = {
+        ...event("retracted"),
+        status: "retracted",
+        relationshipShifts: [{ from: "alice", to: "kael", direction: "hostile", note: "Withdrawn" }],
+    };
+    const laterEvent: MemoryEvent = {
+        ...event("later"),
+        sources: [{ messageId: "m-later", hash: "h", index: 0 }],
+        relationshipShifts: [{ from: "kael", to: "alice", direction: "warmer", note: "After rescue" }],
+    };
+    const missingSourceEvent: MemoryEvent = {
+        ...event("unanchored"),
+        sources: [{ messageId: "m-gone", hash: "h", index: 99 }],
+        relationshipShifts: [{ from: "alice", to: "mina", direction: "wary", note: "Unknown turn" }],
+    };
+    const budget = bytes(greetingEvent);
+    const s = await server({ routeLimits: { memoryPackageRoundBytes: budget } });
+    s.store.applyChanges({
+        chats: [
+            {
+                characterId,
+                chatId,
+                baseRevision: s.store.chatRevision(characterId, chatId),
+                ops: [
+                    {
+                        op: "replace",
+                        chat: {
+                            ...chat,
+                            message: [
+                                { role: "char", data: "first", chatId: "m-other" },
+                                { role: "user", data: "second", chatId: "m-later" },
+                            ],
+                        },
+                    },
+                ],
+            },
+        ],
+    });
+    const revision = s.write({
+        events: [greetingEvent, emptyEvent, retractedEvent, laterEvent, missingSourceEvent],
+    });
+
+    const first = await answer(await s.request(`${base}/relationships`));
+    expect(first.revision).toBe(revision);
+    expect(first.next).toBe(1);
+    expect(first.events).toHaveLength(1);
+    expect(first.events[0]).toMatchObject({
+        id: "greeting",
+        title: "T".repeat(MEMORY_FIND_EXCERPT_CHARS),
+        sourceIndex: -1,
+        storyTime: "L".repeat(labelChars),
+        grade: 4,
+    });
+    expect(first.events[0].shifts).toHaveLength(relationshipShiftsPerEvent);
+    expect(first.events[0].shifts[0]).toEqual({
+        from: "alice",
+        to: "p0",
+        direction: "D".repeat(labelChars),
+        note: "N".repeat(factChars),
+    });
+
+    const collected = [...first.events];
+    let cursor = first.next;
+    while (cursor !== null) {
+        const round = await answer(
+            await s.request(`${base}/relationships?${new URLSearchParams({ cursor: String(cursor), revision })}`),
+        );
+        collected.push(...round.events);
+        cursor = round.next;
+    }
+    expect(collected.map(({ id, sourceIndex }) => [id, sourceIndex])).toEqual([
+        ["greeting", -1],
+        ["later", 1],
+        ["unanchored", null],
+    ]);
+
+    const nextRevision = s.write({ events: [greetingEvent] });
+    expect(nextRevision).not.toBe(revision);
+    await answer(await s.request(`${base}/relationships?${new URLSearchParams({ cursor: "1", revision })}`), 409);
 });

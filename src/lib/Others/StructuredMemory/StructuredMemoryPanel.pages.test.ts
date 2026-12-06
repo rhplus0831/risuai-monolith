@@ -359,9 +359,12 @@ it("reads what events and threads say of a page, keeps a long event list short, 
         "The gate opens at dawn Gate opens",
     ]);
     expect(query("[data-memory-page-knowledge] b")).toBeNull();
-    // The newest shift of each direction with each other page; a page that is gone shows its id, disabled.
-    expect(rows("[data-memory-page-shift]")).toEqual(["← Current scene warmer (after the rescue)", "→ gone distant"]);
-    expect(query('[data-memory-page-shift="out"] button')?.hasAttribute("disabled")).toBe(true);
+    // Shifts group by counterparty; a page that is gone shows its id, disabled, and defaults to summary-only notes.
+    expect(rows("[data-memory-page-shift-row]")).toEqual([
+        `Current scene ${pages.types.scene} ${language.structuredMemory.relationships.shiftCount(2)} ${language.structuredMemory.relationships.expand} ← warmer`,
+        `gone ${language.structuredMemory.relationships.missingPage} ${language.structuredMemory.relationships.shiftCount(1)} ${language.structuredMemory.relationships.expand} → distant`,
+    ]);
+    expect(query('[data-memory-page-shift-row="gone"] button')?.hasAttribute("disabled")).toBe(true);
     expect(rows("[data-memory-page-thread]")).toEqual([
         `A promise ${language.structuredMemory.threads.states.open}`,
         `Old debt ${language.structuredMemory.threads.states.done}`,

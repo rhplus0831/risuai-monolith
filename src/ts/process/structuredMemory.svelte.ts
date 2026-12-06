@@ -117,6 +117,8 @@ import {
     type StructuredMemorySlotWarnings,
     type StructuredMemoryStoryEvent,
     type StructuredMemoryStoryRound,
+    type StructuredMemoryRelationshipEvent,
+    type StructuredMemoryRelationshipsRound,
     type StructuredMemoryTestResult,
     type StructuredMemoryThreadReviewResult,
     type StructuredMemoryCompactPreviewResult,
@@ -888,6 +890,30 @@ function parsePageMention(value: unknown): StructuredMemoryPageMention | undefin
                 ? [{ from, to, direction: storedText(direction) ?? "", note: storedText(note) ?? "" }]
                 : [],
         ),
+    };
+}
+
+function parseRelationshipsRound(body: AnswerBody, cursor: number): StructuredMemoryRelationshipsRound | null {
+    const { revision, events, next } = body;
+    if (typeof revision !== "string" || !Array.isArray(events) || !isForward(next, cursor)) return null;
+    return {
+        revision,
+        events: storedItems(events).flatMap((event): StructuredMemoryRelationshipEvent[] => {
+            if (typeof event.id !== "string") return [];
+            const mention = parsePageMention(event)!;
+            if (!mention.shifts.length) return [];
+            return [
+                {
+                    id: event.id,
+                    title: storedText(event.title) ?? "",
+                    sourceIndex: Number.isSafeInteger(event.sourceIndex) ? (event.sourceIndex as number) : null,
+                    storyTime: mention.storyTime,
+                    grade: mention.grade,
+                    shifts: mention.shifts,
+                },
+            ];
+        }),
+        next: next as number | null,
     };
 }
 
@@ -1849,6 +1875,27 @@ export function readStructuredMemoryStory(
     });
 }
 
+/** Every relationship event at one revision, newest first, including reverse storage order on ties. */
+export function readStructuredMemoryRelationships(
+    ref: ChatRef,
+    signal?: AbortSignal,
+): Promise<StructuredMemoryResult<{ revision: string; events: StructuredMemoryRelationshipEvent[] }>> {
+    return readAtOneRevision(async () => {
+        const events: StructuredMemoryRelationshipEvent[] = [];
+        const read = await readRounds(
+            `${chatPath(ref)}/relationships`,
+            parseRelationshipsRound,
+            (round) => {
+                for (const event of round.events) events.push(event);
+            },
+            { deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS, signal },
+        );
+        if (read.outcome !== "ok") return read;
+        events.reverse().sort((a, b) => (b.sourceIndex ?? -Infinity) - (a.sourceIndex ?? -Infinity));
+        return { outcome: "ok", value: { revision: read.value, events } };
+    });
+}
+
 export type StructuredMemoryFindResult = { hits: StructuredMemoryFindHit[]; more: boolean };
 
 /**
@@ -2394,7 +2441,8 @@ export function buildStructuredMemoryLog(
  */
 export type MemoryPanelTarget =
     | { tab: "timeline" | "pages"; id: string; historyId?: string }
-    | { tab: "threads"; id?: string; view?: "quiet"; review?: true };
+    | { tab: "threads"; id?: string; view?: "quiet"; review?: true }
+    | { tab: "relationships"; id?: string };
 
 /** What a press asked of a panel that was not mounted yet, for the chat it was pressed in. */
 let pendingPanelTarget: { ref: ChatRef; target: MemoryPanelTarget } | null = null;

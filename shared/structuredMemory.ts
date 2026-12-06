@@ -1486,6 +1486,22 @@ export type StructuredMemoryStoryRound = {
     next: number | null;
 };
 
+/** Bounded display fields for a non-retracted event with relationship changes. */
+export type StructuredMemoryRelationshipEvent = {
+    id: string;
+    title: string;
+    sourceIndex: number | null;
+    storyTime: string;
+    grade: number | null;
+    shifts: { from: string; to: string; direction: string; note: string }[];
+};
+
+export type StructuredMemoryRelationshipsRound = {
+    revision: string;
+    events: StructuredMemoryRelationshipEvent[];
+    next: number | null;
+};
+
 /** Bounds for text queries, each hit's display fields, and a collected find result. */
 export const MEMORY_FIND_QUERY_CHARS = 100;
 export const MEMORY_FIND_EXCERPT_CHARS = 160;

@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+    import MemoryPageShifts from "./MemoryPageShifts.svelte";
     import {
         ChevronDownIcon,
         ChevronRightIcon,
@@ -111,7 +112,7 @@
      *
      * One page lookup per selection and refresh answers what the events and threads say of the page.
      * Read asks for it at once and shows, each only when it has rows: what the page knows or believes,
-     * the newest relationship shift per other page and direction, the threads naming it, and the events
+     * relationship shifts grouped by counterparty with history and a 1-hop view, the threads naming it, and the events
      * naming it. Manage keeps the events alone behind a closed row and asks when it opens. The event list
      * is newest first with unknown positions last, and shows the newest `RECENT_EVENTS` and every event
      * graded important until a person asks for all, so a page every event names stays short. Chat,
@@ -372,6 +373,7 @@
     );
     const messageIndexes = $derived(memoryMessageIndexes(messages));
     const eventTitles = $derived(new Map<string, string>(contents?.events.map(({ id, title }) => [id, title])));
+    const pageMeta = $derived(new Map(contents?.pages.map(({ id, title, type }) => [id, { title, type }])));
     const pageTitles = $derived(new Map<string, string>(contents?.pages.map(({ id, title }) => [id, title])));
     const unsupportedIds = $derived(new Set(contents?.unsupportedPages));
     const trimmedQuery = $derived(query.trim());
@@ -399,21 +401,6 @@
             (mention?.knowledge ?? []).map((item) => ({ ...item, eventId: id, eventTitle: title })),
         ),
     );
-    /** The newest shift of each direction with each other page. */
-    const namingShifts = $derived.by(() => {
-        const newest = new Map<string, { other: string; incoming: boolean; direction: string; note: string }>();
-        for (const { mention } of namingEvents) {
-            for (const { from, to, direction, note } of mention?.shifts ?? []) {
-                const incoming = to === selectedId;
-                const other = incoming ? from : to;
-                const key = `${incoming ? "in" : "out"}:${other}`;
-                if (!newest.has(key)) {
-                    newest.set(key, { other, incoming, direction, note });
-                }
-            }
-        }
-        return [...newest.values()];
-    });
     const listedPages = $derived(
         only === "unsupported"
             ? (contents?.pages ?? []).filter(({ id }) => unsupportedIds.has(id))
@@ -2307,7 +2294,7 @@
         <p class="text-textcolor2">{panelText.loading}</p>
     {:else}
         {#if namingKnowledge.length > 0}
-            <section class="flex flex-col min-w-0 gap-1 break-words" data-memory-page-knowledge>
+            <section class="flex flex-col max-w-2xl min-w-0 gap-1 break-words" data-memory-page-knowledge>
                 <h3 class={LABEL}>{text.knowledge} · {namingKnowledge.length}</h3>
                 <ul class="flex flex-col min-w-0 border-t divide-y divide-darkborderc border-darkborderc">
                     {#each knowledgeAll ? namingKnowledge : namingKnowledge.slice(0, FACTS_AT_ONCE) as item}
@@ -2349,32 +2336,18 @@
                 {/if}
             </section>
         {/if}
-        {#if namingShifts.length > 0}
-            <section class="flex flex-col min-w-0 gap-1 break-words" data-memory-page-shifts>
-                <h3 class={LABEL}>{text.shifts}</h3>
-                <ul class="flex flex-col min-w-0 gap-1">
-                    {#each namingShifts as shift}
-                        <li
-                            class="flex flex-wrap items-center min-w-0 gap-2"
-                            data-memory-page-shift={shift.incoming ? "in" : "out"}
-                        >
-                            <span class="text-textcolor2" aria-label={shift.incoming ? text.shiftIn : text.shiftOut}>
-                                {shift.incoming ? "←" : "→"}
-                            </span>
-                            <MemoryLinkButton
-                                quiet
-                                label={pageTitles.get(shift.other) ?? shift.other}
-                                disabled={sending || !pageTitles.has(shift.other)}
-                                onclick={() => select(shift.other)}
-                            />
-                            <span class="min-w-0">{shift.direction}{shift.note ? ` (${shift.note})` : ""}</span>
-                        </li>
-                    {/each}
-                </ul>
-            </section>
+        {#if selectedId}
+            <MemoryPageShifts
+                pageId={selectedId}
+                events={namingEvents}
+                resolveMeta={(id) => pageMeta.get(id)}
+                onSelectPage={select}
+                {open}
+                disabled={sending}
+            />
         {/if}
         {#if namingThreads.length > 0}
-            <section class="flex flex-col min-w-0 gap-1 break-words" data-memory-page-threads>
+            <section class="flex flex-col max-w-2xl min-w-0 gap-1 break-words" data-memory-page-threads>
                 <h3 class={LABEL}>{text.threadsNaming}</h3>
                 <ul class="flex flex-col min-w-0 gap-1">
                     {#each namingThreads as thread (thread.id)}
@@ -2393,7 +2366,7 @@
             </section>
         {/if}
         {#if namingEvents.length > 0}
-            <section class="flex flex-col min-w-0 gap-1 break-words" data-memory-page-events>
+            <section class="flex flex-col max-w-2xl min-w-0 gap-1 break-words" data-memory-page-events>
                 <h3 class={LABEL}>{text.eventsNaming}</h3>
                 {@render namingEventList(true)}
             </section>
@@ -2496,9 +2469,9 @@
         </div>
     {/if}
     {#if effectiveView === "read"}
-        <div class="flex flex-col max-w-2xl min-w-0 gap-5" data-memory-page-read>
+        <div class="flex w-full flex-col min-w-0 gap-5" data-memory-page-read>
             {#if page.aliases.length > 0 || page.links.length > 0}
-                <div class="flex flex-col min-w-0 gap-1 text-xs text-textcolor2">
+                <div class="flex flex-col max-w-2xl min-w-0 gap-1 text-xs text-textcolor2">
                     {#if page.aliases.length > 0}
                         <p class="break-words" data-memory-page-aliases>
                             {text.aliases}: {page.aliases.join(", ")}
@@ -2512,7 +2485,7 @@
                 {@const wasLines = parts.filter(({ was }) => was).flatMap(({ text }) => text.split("\n")).length}
                 {@const showWas = wasOpen.includes(section.heading)}
                 <section
-                    class={"flex flex-col min-w-0 gap-1 break-words" +
+                    class={"flex flex-col max-w-2xl min-w-0 gap-1 break-words" +
                         (section.heading === CURRENT_STATE ? " p-3 rounded-md bg-darkbutton/40" : "")}
                     data-memory-section={section.heading}
                 >

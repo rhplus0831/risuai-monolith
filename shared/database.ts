@@ -43,6 +43,9 @@ import type { TogglePreset } from "./togglePresets.ts";
 /** How aggressively the chat UI reduces rendering work while displaying a streamed reply. */
 export type StreamingDisplayOptimizationMode = "off" | "balanced" | "strong";
 
+/** Display width in CSS pixels; the panel clamps restored values to this range. */
+export const STRUCTURED_MEMORY_MODAL_WIDTH = { min: 640, max: 1600, default: 900 } as const;
+
 /** The range and default of `Database.contextMeterFixedWarn`, in percent; `normalizeUi` clamps to it. */
 export const CONTEXT_METER_FIXED_WARN = { min: 10, max: 95, default: 60 } as const;
 
@@ -304,6 +307,7 @@ export interface Database {
     imageCompression: boolean;
     classicMaxWidth: boolean;
     chatScreenWidth: number;
+    structuredMemoryModalWidth: number;
     useChatSticker: boolean;
     useAdditionalAssetsPreview: boolean;
     usePlainFetch: boolean;

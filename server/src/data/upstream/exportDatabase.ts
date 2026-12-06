@@ -131,6 +131,7 @@ type Root = Record<string, unknown>;
  */
 const METATRON_ONLY_SETTINGS = [
     "chatScreenWidth",
+    "structuredMemoryModalWidth",
     "generationProgressWindow",
     "halfStreaming",
     "googleSearchCredentials",

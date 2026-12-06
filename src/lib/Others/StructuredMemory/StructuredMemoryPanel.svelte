@@ -6,6 +6,7 @@
 
     const tabLoaders = {
         pages: lazyComponent(() => import("./PagesTab.svelte")),
+        relationships: lazyComponent(() => import("./RelationshipsTab.svelte")),
         held: lazyComponent(() => import("./HeldTab.svelte")),
         timeline: lazyComponent(() => import("./TimelineTab.svelte")),
         threads: lazyComponent(() => import("./ThreadsTab.svelte")),
@@ -18,6 +19,7 @@
 </script>
 
 <script lang="ts">
+    import { STRUCTURED_MEMORY_MODAL_WIDTH } from "../../../../shared/database.ts";
     import * as chatStore from "src/ts/storage/chatStore.svelte";
     import { chatEntry } from "src/ts/storage/chatStore.svelte";
     import { chatHypaV3Preset, chatMemoryEnabled } from "../../../../shared/chatMemory.ts";
@@ -143,6 +145,7 @@
     type TabProps = MemoryPanelTabProps & { beginContentsRead?: typeof beginContentsRead };
     const TABS: { value: keyof typeof tabLoaders; label: string }[] = [
         { value: "pages", label: text.pages },
+        { value: "relationships", label: text.relationships },
         { value: "held", label: text.held },
         { value: "timeline", label: text.timeline },
         { value: "threads", label: text.threads },
@@ -152,6 +155,13 @@
         { value: "log", label: text.log },
         { value: "settings", label: text.settings },
     ];
+
+    const modalWidth = $derived.by(() => {
+        const width = settings.ui.structuredMemoryModalWidth;
+        return typeof width === "number" && Number.isFinite(width)
+            ? Math.min(STRUCTURED_MEMORY_MODAL_WIDTH.max, Math.max(STRUCTURED_MEMORY_MODAL_WIDTH.min, width))
+            : STRUCTURED_MEMORY_MODAL_WIDTH.default;
+    });
 
     let tab = $state<string | number>(TABS[0].value);
     let refresh = $state(0);
@@ -662,7 +672,8 @@
 <div class="fixed inset-0 z-40 p-1 sm:p-2 bg-black/50">
     <div class="flex justify-center w-full h-full">
         <div
-            class="flex flex-col w-full h-full max-w-3xl gap-2 p-3 rounded-lg sm:p-6 bg-darkbg text-textcolor"
+            class="flex flex-col w-full h-full gap-2 p-3 rounded-lg sm:p-6 bg-darkbg text-textcolor"
+            style:max-width="{modalWidth}px"
             role="dialog"
             aria-modal="true"
             aria-label={text.title}

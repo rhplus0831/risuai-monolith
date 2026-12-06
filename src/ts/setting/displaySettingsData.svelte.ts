@@ -10,7 +10,7 @@ import { itemsById } from "./sections";
 import { updateAnimationSpeed } from "../gui/animation";
 import { guiSizeText, updateGuisize } from "../gui/guisize";
 import { updateTextThemeAndCSS } from "../gui/colorscheme";
-import { COMPLETION_WAIT_MAX_SECONDS } from "../../../shared/database.ts";
+import { COMPLETION_WAIT_MAX_SECONDS, STRUCTURED_MEMORY_MODAL_WIDTH } from "../../../shared/database.ts";
 
 /** Every Display item, in tab and section order. */
 export const displaySettingsItems: SettingItem[] = [
@@ -178,6 +178,19 @@ export const displaySettingsItems: SettingItem[] = [
         bindKey: "chatScreenWidth",
         options: { min: 500, max: 2000, step: 10, customText: (value) => `${value}px` },
         keywords: ["chat", "screen", "width"],
+    },
+    {
+        id: "display.structuredMemoryModalWidth",
+        type: "slider",
+        labelKey: "structuredMemoryModalWidth",
+        bindKey: "structuredMemoryModalWidth",
+        options: {
+            min: STRUCTURED_MEMORY_MODAL_WIDTH.min,
+            max: STRUCTURED_MEMORY_MODAL_WIDTH.max,
+            step: 10,
+            customText: (value) => `${value}px`,
+        },
+        keywords: ["structured", "memory", "modal", "width"],
     },
     {
         id: "display.iconsize",
@@ -582,6 +595,7 @@ export const displaySettingsTabs: DisplaySettingsTab[] = [
                     "display.zoomsize",
                     "display.lineHeight",
                     "display.chatScreenWidth",
+                    "display.structuredMemoryModalWidth",
                     "display.iconsize",
                     "display.textAreaSize",
                     "display.textAreaTextSize",

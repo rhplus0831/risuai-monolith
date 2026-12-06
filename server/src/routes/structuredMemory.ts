@@ -74,6 +74,8 @@ import {
     type StructuredMemoryRunsRound,
     type StructuredMemoryStoryEvent,
     type StructuredMemoryStoryRound,
+    type StructuredMemoryRelationshipEvent,
+    type StructuredMemoryRelationshipsRound,
     type StructuredMemoryThreadsRound,
     type StructuredMemoryTrashPruneAnswer,
 } from "../../../shared/structuredMemory.ts";
@@ -733,6 +735,12 @@ type RoundRead = {
  *   normalizing. Title, status, and order are not repeated: the tab joins by id with the coverage facts
  *   it holds. Rounds charge stored bytes like the package round. Bytes, `cursor`, `revision`, and
  *   refusals work as in the package round.
+ * - `GET /api/memory/structured/:characterId/:chatId/relationships?cursor=N&revision=R`: bounded
+ *   relationship shifts of non-retracted events, in storage order. Charges stored bytes through
+ *   `roundOf` before reading bodies. Skips events without valid shifts; `next` still advances over
+ *   those rows. Titles, story time, direction and notes are bounded display text. Source indexes
+ *   resolve against the current chat (-1 for greetings, null when unknown). Same revision fencing
+ *   and package round byte budget as `/find`.
  * - `GET /api/memory/structured/:characterId/:chatId/find?cursor=N&revision=R`: exactly one of `q` (trimmed,
  *   1..MEMORY_FIND_QUERY_CHARS characters) and `page` (a resource id), otherwise 400. Text search walks
  *   live pages then non-retracted events; page lookup walks non-retracted events then threads, in
@@ -1313,6 +1321,47 @@ export function registerStructuredMemoryRoutes(
                 events: rows.map(({ id }) => story(read("events", id))),
                 next,
             } satisfies StructuredMemoryStoryRound;
+        });
+    });
+
+    app.get(`${STRUCTURED_MEMORY_PATH}/:characterId/:chatId/relationships`, limiter, authenticated, (c) => {
+        return answerRound(c, ({ characterId, chatId, revision, cursor, read }) => {
+            const listed = store.memory
+                .readKinds(characterId, chatId, ["events"])!
+                .events.filter(({ status }) => status !== "retracted");
+            const positions = new Map<string, number>();
+            const chat = store.readChatSource(characterId, chatId).data as Chat;
+            chat.message.forEach(({ chatId: messageId }, index) => {
+                if (messageId !== undefined) positions.set(messageId, index);
+            });
+            const round = roundOf(listed, cursor, packageRoundBytes);
+            const { relationshipShiftsPerEvent, labelChars, factChars } = STRUCTURED_MEMORY_LIMITS;
+            const events: StructuredMemoryRelationshipEvent[] = [];
+            for (const { id } of round.rows) {
+                const event = read("events", id);
+                const shifts = (Array.isArray(event.relationshipShifts) ? event.relationshipShifts : [])
+                    .filter(isPlainObject)
+                    .filter(({ from, to }) => typeof from === "string" && typeof to === "string")
+                    .slice(0, relationshipShiftsPerEvent)
+                    .map(({ from, to, direction, note }) => ({
+                        from,
+                        to,
+                        direction: findTextWindow(direction, 0, labelChars),
+                        note: findTextWindow(note, 0, factChars),
+                    }));
+                if (shifts.length === 0) continue;
+                events.push({
+                    id,
+                    title: findTextWindow(event.title),
+                    sourceIndex: firstSourceIndex(event.sources, positions, event.greeting),
+                    storyTime: isPlainObject(event.storyTime)
+                        ? findTextWindow(event.storyTime.text, 0, labelChars)
+                        : "",
+                    grade: Number.isSafeInteger(event.grade) ? event.grade! : null,
+                    shifts,
+                });
+            }
+            return { revision, events, next: round.next } satisfies StructuredMemoryRelationshipsRound;
         });
     });
 

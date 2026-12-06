@@ -37,7 +37,8 @@ context. After answering the password prompt and waiting for `loadedStore`, it c
 After that capture, the `theme` default `"metatron"` and the nine preset defaults
 `moduleIntergration`, `JinjaTemplate`, `jsonSchemaEnabled`, `jsonSchema`, `extractJson`,
 `groupTemplate`, `thinkingTokens`, `outputImageModal`, and `dynamicOutput` were added to
-`boot-snapshot.json` by hand as deliberate fresh-boot defaults, and so was the `ui` default `chatScreenWidth` 900.
+`boot-snapshot.json` by hand as deliberate fresh-boot defaults, and so were the `ui` defaults `chatScreenWidth` 900
+and `structuredMemoryModalWidth` 900.
 
 The preset split (2026-10-08) changed the fresh boot by hand too: the
 `providers` toggle `doNotChangeSeperateModels` is gone, the model fields `seperateModels` and

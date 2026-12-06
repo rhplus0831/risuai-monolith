@@ -107,7 +107,7 @@ it("switches Coverage and Log with SegmentedControl and refreshes after each cha
     );
     await open();
     await chooseTab("coverage");
-    expect(target.querySelectorAll("[data-segment-btn]")).toHaveLength(8);
+    expect(target.querySelectorAll("[data-segment-btn]")).toHaveLength(9);
     expect(query('[data-segment-btn][aria-pressed="true"]')?.textContent).toBe(
         language.structuredMemory.panel.coverage,
     );
@@ -930,6 +930,7 @@ it("opens Pages by default and Timeline for a pending target, with reading tabs 
         ].map((button) => button.textContent?.trim());
     expect(tabLabels()).toEqual([
         tabs.pages,
+        tabs.relationships,
         tabs.held,
         tabs.timeline,
         tabs.threads,
@@ -952,6 +953,7 @@ it("opens Pages by default and Timeline for a pending target, with reading tabs 
     await settle();
     expect(tabLabels()).toEqual([
         tabs.pages,
+        tabs.relationships,
         tabs.held,
         tabs.timeline,
         tabs.threads,
