@@ -114,8 +114,35 @@ async function partialNavComposer(renderGreeting = false) {
     read.mockResolvedValueOnce(windowAnswer(4));
     expect(await drive(chat.loadChatWindow(navRef, { startIndex: 4, limit: 2 }))).toBe(true);
     read.mockClear();
-    return { ui, chat, read, windowAnswer };
+    return { ui, chat, read, windowAnswer, full, revision, epoch };
 }
+
+it("keeps the historical end mounted when full hydration reveals an existing tail, then follows a new append", async () => {
+    const { ui, chat, read, full, revision, epoch } = await partialNavComposer();
+    const { jump, visible } = navViewport(ui);
+    visible(0);
+    await jump(language.chatNav.next, "turn-6");
+    const visibleEnd = () => {
+        const props = transcript.readProps!();
+        return props.messages[props.windowEnd ?? props.messages.length - 1]?.chatId;
+    };
+    expect(visibleEnd()).toBe("turn-6");
+    read.mockResolvedValueOnce({
+        epoch,
+        items: [],
+        chats: [{ characterId: "c", id: "a", revision, data: full, trashedAt: null }],
+    });
+    // Remove subsequent hydrates before asking. Revealing the already-stored tail must not
+    // unmount the historical row and cancel its pending action.
+    expect(await drive(chat.ensureFullChatLoaded(navRef))).toBeTruthy();
+    expect(chat.chatWindow(navRef)).toBeUndefined();
+    expect(chat.findChat(navRef)?.message).toHaveLength(10);
+    expect(visibleEnd()).toBe("turn-6");
+
+    chat.appendMessage(navRef, { role: "char", chatId: "new-reply", data: "A new reply" });
+    flushSync();
+    expect(visibleEnd()).toBe("new-reply");
+});
 
 it("toggles the first message for the open chat and renders the disabled indicator", async () => {
     const { target, click } = await mountComposer({

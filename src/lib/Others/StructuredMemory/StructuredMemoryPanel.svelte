@@ -815,14 +815,13 @@
                     <div role="status" class="min-w-0 flex flex-col gap-1">
                         <span>{language.structuredMemory.flush.pending(pendingPatches)}</span>
                         {#if pendingPatchStatus && pendingPatchStatus.held > 0}
-                            {#if pendingPatchStatus.actionable > 0}
-                                <span
-                                    >{language.structuredMemory.flush.status(
-                                        pendingPatchStatus.actionable,
-                                        pendingPatchStatus.held,
-                                    )}</span
-                                >
-                            {:else}
+                            <span
+                                >{language.structuredMemory.flush.status(
+                                    pendingPatchStatus.actionable,
+                                    pendingPatchStatus.held,
+                                )}</span
+                            >
+                            {#if pendingPatchStatus.actionable === 0}
                                 <span>{language.structuredMemory.flush.heldHelp}</span>
                             {/if}
                         {/if}

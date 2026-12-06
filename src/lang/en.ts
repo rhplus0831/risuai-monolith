@@ -3339,6 +3339,7 @@ export const languageEnglish = {
             readRefused: {
                 chatGone: "This chat no longer exists.",
                 recordGone: "This record no longer exists.",
+                duplicateThreadTitle: "An unresolved thread already goes by that title.",
                 changed: "Memory changed in the meantime. Refresh and try again.",
                 epoch: "Server data was restored. Reload the page to continue.",
                 fenced: "A reply or memory task is running. Try again once it finishes.",

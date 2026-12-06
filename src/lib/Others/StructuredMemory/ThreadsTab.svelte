@@ -470,6 +470,15 @@
             if (mounted && sameChat(ref)) {
                 contents = before;
                 if (openId === id) openThread = beforeThread;
+                if (
+                    result.outcome === "refused" &&
+                    result.reason === "duplicateThreadTitle" &&
+                    renaming?.id === id &&
+                    renameSubmission?.value === renameTitle
+                ) {
+                    renameTitle = renaming.title;
+                    renameDraft.sync();
+                }
                 read();
             }
             return;

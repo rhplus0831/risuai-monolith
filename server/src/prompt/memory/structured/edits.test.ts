@@ -261,7 +261,7 @@ it("refuses a rename to another unresolved thread's title after trimming and low
     const edit = { kind: "thread", threadId: promiseThread.id, title: "The sealed letter" } as const;
 
     expect(() => applyThreadEdit(promiseThread, edit, [promiseThread, other])).toThrow(
-        expect.objectContaining({ reason: "invalid", constructor: MemoryEditRefusal }),
+        expect.objectContaining({ reason: "duplicateThreadTitle", constructor: MemoryEditRefusal }),
     );
 });
 
@@ -270,7 +270,7 @@ it("refuses reopening an ended thread whose title is used by another unresolved 
     const edit = { kind: "thread", threadId: ended.id, state: "open" } as const;
 
     expect(() => applyThreadEdit(ended, edit, [ended, promiseThread])).toThrow(
-        expect.objectContaining({ reason: "invalid", constructor: MemoryEditRefusal }),
+        expect.objectContaining({ reason: "duplicateThreadTitle", constructor: MemoryEditRefusal }),
     );
 });
 
@@ -597,7 +597,7 @@ it("adds an open thread with no opening event and refuses unknown pages, the sce
     }
     for (const state of ["open", "progress", "partial", "paused"] as const) {
         expect(() => addedThread(add, pages, [{ title: " the SEALED letter", state }], stamp), state).toThrow(
-            expect.objectContaining({ reason: "invalid", constructor: MemoryEditRefusal }),
+            expect.objectContaining({ reason: "duplicateThreadTitle", constructor: MemoryEditRefusal }),
         );
     }
     for (const state of ["done", "cancelled"] as const) {

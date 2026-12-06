@@ -80,7 +80,7 @@ export type EditStamp = {
  * or the chat is no longer what the person saw.
  */
 export class MemoryEditRefusal extends Error {
-    readonly reason: "sectionGone" | "invalid" | "changed";
+    readonly reason: "sectionGone" | "invalid" | "changed" | "duplicateThreadTitle";
 
     constructor(reason: MemoryEditRefusal["reason"], message: string) {
         super(message);
@@ -484,7 +484,7 @@ function assertThreadTitleAvailable(
                 threadTitleKey(thread.title) === key,
         )
     ) {
-        throw new MemoryEditRefusal("invalid", "An unresolved thread already goes by that title");
+        throw new MemoryEditRefusal("duplicateThreadTitle", "An unresolved thread already goes by that title");
     }
 }
 

@@ -1414,8 +1414,8 @@ it.each([0, 2])(
         await open();
         const line = query("[data-memory-pending-patches]");
         expect(line?.textContent).toContain(`Page updates waiting for ${actionable + 3} events`);
-        if (actionable) expect(line?.textContent).toContain("2 events ready to apply · 3 events held");
-        else {
+        expect(line?.textContent).toContain(`${actionable} events ready to apply · 3 events held`);
+        if (!actionable) {
             expect(line?.textContent).toContain("Updates are held on pages in the trash or with every section locked.");
             expect(line?.textContent).toContain("Restore the pages or unlock sections");
         }

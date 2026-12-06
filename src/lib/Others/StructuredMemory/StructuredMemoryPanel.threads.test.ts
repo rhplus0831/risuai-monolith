@@ -631,15 +631,20 @@ it("prefills the rename, validates its title and shows the saved title after a t
     expect(query("[data-memory-thread-rename-form]")).toBeNull();
 });
 
-it.each([400, 409])("restores the old title and keeps the typed rename after HTTP %i", async (status) => {
+it.each([
+    { status: 400, body: { error: "Invalid title" }, rollback: false },
+    {
+        status: 400,
+        body: { error: "An unresolved thread already goes by that title", reason: "duplicateThreadTitle" },
+        rollback: true,
+    },
+    { status: 409, body: { revision: "new-revision" }, rollback: false },
+])("restores the thread after HTTP $status (reset duplicate input: $rollback)", async ({ status, body, rollback }) => {
     await openThreadRename();
     const memoryPath = "/api/memory/structured/c/k";
     const title = "The sealed letter";
     const typed = `  ${title}  `;
-    const refusal = Response.json(
-        status === 400 ? { error: "An unresolved thread already goes by that title" } : { revision: "new-revision" },
-        { status },
-    );
+    const refusal = Response.json(body, { status });
     const reply = deferred<Response>();
     const reread = deferred<void>();
     releases.push(
@@ -663,7 +668,11 @@ it.each([400, 409])("restores the old title and keeps the typed rename after HTT
     expect(query("[data-memory-thread-rename-form]")).not.toBeNull();
     reread.resolve();
     await settle();
-    expect(renameInput()?.value).toBe(typed);
+    expect(renameInput()?.value).toBe(rollback ? "A promise" : typed);
+    if (rollback) {
+        expect(alertError).toHaveBeenCalledWith("An unresolved thread already goes by that title.");
+        expect(editorDrafts.records).toHaveLength(0);
+    }
 });
 
 it("blocks adding and changing thread state until the full transcript supplies the now anchor", async () => {

@@ -189,7 +189,7 @@ import { authFetch, ensureAuth } from "../storage/serverAuth";
  * over a read round.
  */
 export type StructuredMemoryRefusal =
-    "chatGone" | "recordGone" | "epoch" | "changed" | "fenced" | "superseded" | "tooLarge";
+    "chatGone" | "recordGone" | "epoch" | "changed" | "fenced" | "superseded" | "tooLarge" | "duplicateThreadTitle";
 
 /**
  * A route's checked value, an expected refusal, or a failed request/invalid answer with error text.
@@ -277,6 +277,9 @@ function roundRefusalOf(response: Response, body: AnswerBody): Unanswered {
 
 /** An edit's refusal: a 409 says what holds the chat, or that the memory moved on since its revision. */
 function editRefusalOf(response: Response, body: AnswerBody): Unanswered {
+    if (response.status === 400 && body.reason === "duplicateThreadTitle") {
+        return { outcome: "refused", reason: body.reason };
+    }
     return response.status === 409
         ? { outcome: "refused", reason: body.reason === "fenced" ? "fenced" : "changed" }
         : refusalOf(response, body);

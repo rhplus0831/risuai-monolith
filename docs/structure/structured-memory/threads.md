@@ -89,8 +89,9 @@ review, add, state edits and the reminder buttons Still going, On and Never. Ren
 no anchor.
 
 Rename on an expanded thread sends `title` alone through the same `edit`. Its input is an editor draft keyed by thread
-id (`renameDraft`); a refusal keeps it open with the text. A title-only edit neither answers a proposal nor calls
-`noteMemoryThreadEdit`, since renaming does not answer a reminder.
+id (`renameDraft`). A duplicate title keeps the form open, restores the saved title and shows a localized error. Other
+refusals preserve the typed title. A title-only edit neither answers a proposal nor calls `noteMemoryThreadEdit`, since
+renaming does not answer a reminder.
 
 The tab's `addThread` sends `threadAdd` with the same `reminder.from`, because a thread a person adds has no opening
 event to count quiet turns from. Its form offers the chat's character pages as `who`. `addedThread` in
@@ -200,7 +201,9 @@ chat changes. A new review replaces proposals for the ids it sent.
 - Its job follower stub supplies review results.
 - `MemoryThreadReminder.svelte.test.ts` scripts the thread read and edit transport.
 - Its trigger rectangle stub supplies layout for the popover in happy-dom.
-- No dedicated slow or e2e coverage. Not tested: real phone layout or real memory-model judgments.
+- Browser checks: `e2e/structuredMemoryUi.spec.ts` covers rename and duplicate-title rollback.
+  `e2e/structuredMemoryLog.spec.ts` covers opening an ended thread and accepting a review proposal from a mock model.
+  Not tested: real phone layout or real memory-model judgments.
 
 ## Known Hazards
 

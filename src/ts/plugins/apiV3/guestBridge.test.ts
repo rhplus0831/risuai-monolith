@@ -387,6 +387,7 @@ describe("the guest bridge's data copies", () => {
             // @ts-expect-error The runtime accepts only key and value.
             await risuai.saveSecretHeader('key', 'Bearer', 'value');
             const root = await risuai.getRootDocument();
+            if (!root) return;
             const pending: Promise<SafeElement> = root.createElement('div');
             const element: SafeElement = await pending;
             await element.setAttribute('title', String(buffered.status));

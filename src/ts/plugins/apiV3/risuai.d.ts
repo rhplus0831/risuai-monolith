@@ -516,8 +516,9 @@ interface CustomTextTheme {
  *
  * @example
  * ```typescript
- * const doc = risuai.getRootDocument();
- * const element = doc.querySelector('.my-element');
+ * const doc = await risuai.getRootDocument();
+ * const element = await doc?.querySelector('.my-element');
+ * if (!element) return;
  *
  * // Set text content
  * await element.setTextContent('Hello World');
@@ -917,6 +918,7 @@ interface SafeElement {
  * @example
  * ```typescript
  * const doc = await risuai.getRootDocument();
+ * if (!doc) return;
  *
  * // Create elements (whitelist only)
  * const div = await doc.createElement('div');
@@ -1133,7 +1135,7 @@ interface PluginStorage {
      * @param index - Key index
      * @returns Promise resolving to key name or null
      */
-    key(index: number): Promise<any | null>;
+    key(index: number): Promise<string | null>;
 
     /**
      * Gets all storage keys
@@ -1210,7 +1212,6 @@ interface SafeLocalPluginStorage {
 
 /**
  * Device-specific storage shared between plugins
- * Same API as PluginStorage but only supports string values
  *
  * **All methods return Promises** due to iframe message passing.
  *
@@ -1226,7 +1227,7 @@ interface SafeLocalStorage {
     removeItem(key: string): Promise<void>;
     clear(): Promise<void>;
     key(index: number): Promise<string | null>;
-    length(): Promise<number>;
+    keys(): Promise<string[]>;
 }
 
 // ============================================================================
@@ -1324,6 +1325,15 @@ interface RisuaiPluginAPI {
      */
     log(message: string): Promise<void>;
 
+    /** Queues a message in the app. In a chat instance, logs the message to the console. */
+    alert(message: string): Promise<void>;
+
+    /** Asks for confirmation in the app. A chat instance always resolves to false. */
+    alertConfirm(message: string): Promise<boolean>;
+
+    /** Queues an error in the app. In a chat instance, logs the error to the console. */
+    alertError(message: string): Promise<void>;
+
     // ========== Container Management ==========
 
     /**
@@ -1351,15 +1361,15 @@ interface RisuaiPluginAPI {
 
     /**
      * Gets the root document for safe DOM access
-     * @returns Promise resolving to SafeDocument for the main Risuai document
+     * @returns The main document wrapper, or null if permission is denied or this is a chat instance.
      *
      * @example
      * ```typescript
      * const doc = await risuai.getRootDocument();
-     * const element = await doc.querySelector('.chat-container');
+     * const element = await doc?.querySelector('.chat-container');
      * ```
      */
-    getRootDocument(): Promise<SafeDocument>;
+    getRootDocument(): Promise<SafeDocument | null>;
 
     /**
      * Creates a mutation observer for monitoring DOM changes
@@ -1574,14 +1584,14 @@ interface RisuaiPluginAPI {
     /**
      * @deprecated Use getArgument() instead
      */
-    getArg(arg: string): any;
+    getArg(arg: string): Promise<string | number | undefined>;
 
     /**
      * @deprecated Use setArgument() instead
      * Read-only transform/display continuations allow this plugin's own arguments; another plugin's
      * argument warns and returns undefined without writing or throwing.
      */
-    setArg(arg: string, value: string | number): void;
+    setArg(arg: string, value: string | number): Promise<void>;
 
     // ========== Database APIs ==========
 
@@ -2242,6 +2252,12 @@ interface RisuaiPluginAPI {
     loadPlugins(): Promise<void>;
 
     /**
+     * Returns new or changed API 3.0 plugins that the user approved. Saving the returned entries
+     * requires a separate write. A chat instance always returns an empty array.
+     */
+    installPlugin(plugins: RisuPlugin[]): Promise<RisuPlugin[]>;
+
+    /**
      * Registers an unload function called when plugin is unloaded
      */
     onUnload(func: () => void | Promise<void>): Promise<void>;
@@ -2268,6 +2284,9 @@ interface RisuaiPluginAPI {
      * ```
      */
     onStorageDiscarded(listener: (event: StorageDiscardedEvent) => void | Promise<void>): Promise<void>;
+
+    /** Removes a previously registered storage-discard listener by its callback identity. */
+    offStorageDiscarded(listener: (event: StorageDiscardedEvent) => void | Promise<void>): Promise<void>;
 
     /**
      * Gets the fetch logs

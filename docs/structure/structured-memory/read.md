@@ -165,7 +165,7 @@ generation job.
 “Apply now” appears for positive `health.pendingPatches` (missing means zero). Without health the panel counts active
 marked rows and contents omits `pendingPatchStatus`. That status splits actionable and held events by stored targets
 without reading messages ([deferring](page-updates.md#deferring-page-updates)). With holds, the line shows both counts
-or explains why none is actionable. The raw count still controls the button because flushing settles gone targets.
+and explains why when none is actionable. The raw count still controls the button because flushing settles gone targets.
 Pressing submits `memoryFlush`, toasts the result and refreshes. The panel's header comment lists what disables it. The
 count adds no badge or meter state.
 

@@ -35,6 +35,9 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `pageHistory` grows the mounted window inside the held slice first. Past its edge it pages the next older or newer
   server slice through `loadChatWindow` ([selection](chat-store.md#selection)). `windowEnd` is null while the window
   ends at the newest message.
+- Full hydration of a historical slice preserves its mounted end by message id before the row diff. Revealing an
+  existing tail must not unmount a row whose Remove subsequent action is awaiting that load; a new append still returns
+  the window to the tail.
 - `src/lib/ChatScreens/ClosedChatScreen.svelte`: the selected character's closed-chat screen and its last selected chat
   button.
 - `src/lib/ChatScreens/messageJump.ts`: `runMessageJump` and `messageJumpWindow`. See [Message jumps](#message-jumps).

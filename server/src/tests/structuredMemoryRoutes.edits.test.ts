@@ -369,7 +369,10 @@ it("refuses a duplicate unresolved title on a thread rename without changing the
     const revision = s.write({ threads: [thread, other] });
     const edit = { kind: "thread", threadId: thread.id, title: "  THE SEALED LETTER " };
 
-    await answer(await s.json(`${base}/edits`, { revision, edit }), 400);
+    expect(await answer(await s.json(`${base}/edits`, { revision, edit }), 400)).toStrictEqual({
+        error: "An unresolved thread already goes by that title",
+        reason: "duplicateThreadTitle",
+    });
     expect(await answer(await s.request(`${base}/records/threads/${thread.id}`))).toStrictEqual({
         revision,
         data: thread,

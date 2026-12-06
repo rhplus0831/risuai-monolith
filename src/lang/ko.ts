@@ -3224,6 +3224,7 @@ export const languageKorean = {
             readRefused: {
                 chatGone: "이 채팅이 더 이상 존재하지 않습니다.",
                 recordGone: "이 기록이 더 이상 존재하지 않습니다.",
+                duplicateThreadTitle: "아직 해결되지 않은 스레드에 같은 제목이 있습니다.",
                 changed: "작업 도중 메모리가 변경되었습니다. 새로고침한 뒤 다시 시도해 주세요.",
                 epoch: "서버 데이터가 복원되었습니다. 페이지를 새로고침해 주세요.",
                 fenced: "응답 생성 또는 메모리 작업이 진행 중입니다. 끝난 뒤에 편집해 주세요.",

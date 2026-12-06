@@ -519,12 +519,24 @@
         });
     });
 
-    let observedTail: string | undefined;
-    $effect(() => {
+    let observedTranscript: { key: string; tail?: string; hasNewer: boolean; endId?: string } | undefined;
+    $effect.pre(() => {
         const tail = messages.at(-1)?.chatId;
         const state = chatWindow(currentChatRef());
-        if (!state?.hasNewer && observedTail && tail !== observedTail) windowEnd = null;
-        observedTail = tail;
+        const endId = messages[windowEnd ?? messages.length - 1]?.chatId;
+        const previous = observedTranscript;
+        if (previous?.key === chatKey) {
+            if (previous.hasNewer && !state) {
+                // Full hydration reveals an existing tail, not an appended reply. Keep the
+                // historical end by id before Chats diffs its rows: Remove subsequent is still
+                // awaiting this load and must not lose its mounted row (and pending action).
+                const end = previous.endId ? messages.findIndex((message) => message.chatId === previous.endId) : -1;
+                if (end >= 0) windowEnd = end;
+            } else if (!state?.hasNewer && previous.tail && tail !== previous.tail) {
+                windowEnd = null;
+            }
+        }
+        observedTranscript = { key: chatKey, tail, hasNewer: state?.hasNewer ?? false, endId };
     });
 
     async function pageHistory(direction: "older" | "newer") {

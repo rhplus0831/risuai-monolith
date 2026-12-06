@@ -803,7 +803,8 @@ type RoundRead = {
  *   reconciles evidence.
  *   A `thread` edit can change title, state, or reminder. A title is trimmed, non-blank, and at most
  *   `threadTitleChars` long. A rename that leaves the thread unresolved or a reopen refuses 400 if
- *   another unresolved thread uses the same title after trimming and lowercasing.
+ *   another unresolved thread uses the same title after trimming and lowercasing. This refusal and
+ *   the same collision on `threadAdd` return `{ error, reason: "duplicateThreadTitle" }`.
  *   A `threadAdd` names no record: it reads contents and writes an open thread with no opening event
  *   (`addedThread`), refusing 400 a `who` id that is not a live non-scene page, a title an unresolved
  *   thread goes by, and a chat where `chatAdoptionHold` waits for a choice, in the same synchronous step
@@ -1789,6 +1790,9 @@ export function registerStructuredMemoryRoutes(
             if (error instanceof MemoryEditRefusal) {
                 if (error.reason === "changed") {
                     return c.json({ error: error.message, reason: "changed" }, 409);
+                }
+                if (error.reason === "duplicateThreadTitle") {
+                    return c.json({ error: error.message, reason: error.reason }, 400);
                 }
                 return error.reason === "sectionGone" ? gone() : c.json({ error: error.message }, 400);
             }
