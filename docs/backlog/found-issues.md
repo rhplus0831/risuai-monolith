@@ -29,15 +29,17 @@ Words the entries use:
 
 ## Contents
 
-- [Backup and sync](#backup-and-sync): 1
+- [Backup and sync](#backup-and-sync): 4
 - [Build, test, and platforms](#build-test-and-platforms): 2
+- [CBS and transforms](#cbs-and-transforms): 1
 - [Characters and modules](#characters-and-modules): 1
 - [OOC session](#ooc-session): 1
 - [Playground](#playground): 1
-- [Plugins](#plugins): 1
+- [Plugins](#plugins): 2
 - [Resource sync](#resource-sync): 1
+- [Server storage and health](#server-storage-and-health): 2
 - [Settings](#settings): 2
-- [Structured Memory](#structured-memory): 1
+- [Structured Memory](#structured-memory): 4
 - [Test tooling](#test-tooling): 1
 
 ## Backup and sync
@@ -54,6 +56,30 @@ export report does not name it. Read and compared with upstream's `Chat`, not ru
 setting did not carry over; `backup-sync-hub.md` › Recipes says metatron-only chat fields go in the list.
 
 **Suggested handling:** add `firstMessageDisabled` to `METATRON_CHAT_FIELDS`, with a case in the upstream export test.
+
+### RisuAI-compatible exports copy uncompiled TypeScript plugins
+
+`exportDatabase.ts:437` copies an enabled plugin whose `scriptLanguage` is `"typescript"` (deferred from safe boot) without compiling `plugin.script` to JavaScript. Upstream's v3 plugin loader runs `plugin.script` directly as JavaScript, so TypeScript type annotations fail to parse and the exporter adds no entry to the omitted-items report. Reproduced with an in-memory export (`wr3-inv-formats` F5).
+
+**Why it matters:** importing a Metatron RisuAI-compatible backup into upstream silently ships a broken plugin instead of either compiling it or reporting it as incompatible.
+
+**Suggested handling:** compile deferred TypeScript plugins to JavaScript during `exportDatabase` (matching `pluginCodeTranspiler`) and report any unconvertible plugin under the compatibility report.
+
+### Chat-history downloads and restores lack a concurrency slot and deadline
+
+`server/src/routes/chatHistory.ts:454` lets overlapping download or restore requests for the same capture each open a private SQLite read transaction and run full capture preflight without a concurrency limit or route deadline. A stalled download retains its WAL snapshot while concurrent restores materialize duplicate full transcripts and memory rows. Traced in source (`wr3-routes` R8).
+
+**Why it matters:** concurrent or slow capture transfers hold open WAL read snapshots and multiply memory overhead on large captures.
+
+**Suggested handling:** acquire a bounded transfer slot before opening SQLite and enforce an explicit preflight/stream deadline releasing the slot in the reader finalizer.
+
+### Version-2 backup exports can overlap free-space checks and outlive disconnects
+
+`server/src/routes/backups.ts:338` runs free-space checks on `POST /api/backups/export` without reserving staging capacity or wiring the request abort/shutdown signal into the scrub worker. Concurrent exports can each pass the free-space check and keep scrubbing staged database copies after clients disconnect. Traced in source (`wr3-routes` R9).
+
+**Why it matters:** overlapping exports can contend for disk space and continue worker CPU/disk activity after disconnect on large saves.
+
+**Suggested handling:** reserve export staging capacity before copying, pass request/shutdown abort signals to the scrub worker, and await worker exit before removing staging files.
 
 ## Build, test, and platforms
 
@@ -88,6 +114,16 @@ editor where the guide sends them.
 
 **Suggested handling:** correct the listed comments against the code in one comment-only commit, and delete this entry
 and the list's fixed lines with it.
+
+## CBS and transforms
+
+### Transform digest probes bypass the aggregate response serialization budget
+
+`server/src/routes/transform.ts:310` counts digest-only probe targets as 0 bytes against the 4 MiB request source budget, while cache hits for stale `knownKey` hashes return the full rendered output and distinct correlation IDs can reference the same cached message. Serialization and compression occur after releasing the transform render slot. Traced in source (`wr3-routes` R5).
+
+**Why it matters:** a batch of cache-hit probes with large rendered bodies can amplify response serialization memory concurrently outside the render cap.
+
+**Suggested handling:** account full cache-hit and continuation payloads against an aggregate response budget under a bounded serialization pool.
 
 ## Characters and modules
 
@@ -152,6 +188,14 @@ removal text. Traced by reading, not run.
 **Suggested handling:** alert removal failures with a removal message (or the error text alone), keeping
 `pluginPermissionResetError` for a failed `resetPluginPermissions`, and pin the full text in the test.
 
+### Plugin uninstall responses serialize full singleton records without a response budget
+
+`server/src/routes/pluginUninstall.ts:52` returns complete `plugins` and `pluginStorage` singleton records synchronously in the HTTP response (even when `deleteOwnedStorage` is false), unbounded by the 16 KiB request limit. Traced in source (`wr3-routes` R16).
+
+**Why it matters:** profiles with large `pluginStorage` payloads pay full singleton serialization cost even for an unrelated or storage-preserving uninstall.
+
+**Suggested handling:** return committed revisions and modified key summaries and let the client reconcile via normal resource reads when needed.
+
 ## Resource sync
 
 ### The atomic plugin uninstall request has no deadline while it holds every save
@@ -171,6 +215,24 @@ until reload.
 **Suggested handling:** give `uninstallPluginAtomic` the same one-attempt deadline as `changeCharacterTrash`
 (`ResourceRequestDeadlineError` with `notSent`), and after a dispatched failure read `plugins` and `pluginStorage` back
 instead of waiting for the feed.
+
+## Server storage and health
+
+### Data-health scans run synchronously on the Node serving thread
+
+`server/src/data/dataHealth.ts:164` runs `integrity_check`, materializes relevant rows, and performs synchronous filesystem stats on the Node serving thread during `POST /api/storage/health/scan` (and a repair re-runs the same scan). Traced in source (`wr3-routes` R6).
+
+**Why it matters:** on very large saves, a scan delays unrelated HTTP handlers (including `/health`) until the pass finishes.
+
+**Suggested handling:** move scan work onto a worker with a read snapshot, bound concurrent scans, and check cancellation between database and asset chunks.
+
+### Single-file `/api/write` asset staging lacks a free-space check and aggregate staging budget
+
+`server/src/routes/storage.ts:879` spools `/api/write` asset uploads directly to disk without passing an incremental free-space check or sharing an aggregate staging cap across concurrent uploads. Traced in source (`wr3-routes` R10).
+
+**Why it matters:** on a nearly full save volume, concurrent unbudgeted staging can exhaust free disk space needed by other saves before cleanup runs.
+
+**Suggested handling:** pass the incremental free-space check into `spool` and enforce a shared staging byte cap across `/api/write` and batch asset writes.
 
 ## Settings
 
@@ -216,6 +278,30 @@ then cite messages it lacks.
 
 **Suggested handling:** after the memory read, check `chatWindow(ref)` as `duplicateCharacter` does; on a partial chat,
 load in full and read again, or refuse with a notice.
+
+### Structured Memory `/coverage`, `/story?ids=`, and `/threads?ids=` leave records outside the round byte budget
+
+`server/src/routes/structuredMemory.ts:1217` applies the row and byte budget to events on `/coverage`, then appends all retained non-recorded writer runs and reads their bodies outside that budget; `/story?ids=` and `/threads?ids=` similarly cap ID counts without applying an aggregate record-byte budget. Traced in source (`wr3-routes` R12).
+
+**Why it matters:** a chat with many retained non-recorded writer runs or large selected story/thread records can exceed the intended per-round read budget.
+
+**Suggested handling:** charge writer runs and by-ID reads against the round byte budget and return continuations for overflow records.
+
+### Rebuild Abandon confirmation identifies only the chat, not the rebuild run ID
+
+`src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte:608` cancels the chat's active rebuild without naming a specific run ID, so if one rebuild finishes and another tab starts a replacement while the Abandon confirmation dialog is open, confirming the stale dialog cancels the replacement run and discards its staged data. Traced in source (`wr3-inv-awaits` W4).
+
+**Why it matters:** a multi-tab user confirming an outdated Abandon prompt can discard a newly started rebuild's staged progress.
+
+**Suggested handling:** include a stable rebuild run ID in status responses and require it to match on abandon.
+
+### Retained chapters with only retracted members become unreachable in Timeline UI
+
+`src/ts/process/structuredMemory.svelte.ts:2953` preserves chapters whose member events are all retracted (`makeChapters` / `reconcileChapters`), while Timeline filters out retracted events before layout, leaving those retained chapters with no rendered entry or Remove button in UI/Manage. Verified with an in-memory probe (`wr3-seam-memory` M2).
+
+**Why it matters:** synopses preserved across retractions become invisible in Timeline and cannot be inspected or deleted once coverage is complete.
+
+**Suggested handling:** expose retained chapters with no live members in Timeline Manage with their synopsis and Remove action without requiring deleted/retracted events to render inline.
 
 ## Test tooling
 
