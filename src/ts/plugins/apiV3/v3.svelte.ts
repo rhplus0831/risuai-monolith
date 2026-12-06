@@ -1,4 +1,5 @@
 import { Sha256 } from "@aws-crypto/sha256-js";
+import isEqual from "lodash/isEqual";
 import { debugLog } from "../../diagnostics/debugLog";
 import { textHash } from "../../../../shared/textHash.ts";
 import {
@@ -107,7 +108,14 @@ import { waitForResourceFlush } from "src/ts/storage/resourceFlushWait";
 import { assertSaveAdmission, flushResources, onPluginStorageDiscarded } from "src/ts/storage/resourceSync.svelte";
 import { selection, selectPersona } from "src/ts/storage/selection.svelte";
 import { batchRecordWrites, pluginStorageRevision } from "src/ts/storage/records.svelte";
-import { isForwardedPresetRoot, missingPresetTarget, type PresetScope } from "src/ts/storage/settingsViews.svelte";
+import {
+    isForwardedPresetRoot,
+    missingPresetTarget,
+    readPresetFieldOf,
+    readSettingsRoot,
+    selectedPersonaIndex,
+    type PresetScope,
+} from "src/ts/storage/settingsViews.svelte";
 import {
     archivedGroupIds,
     buildDatabaseSubset,
@@ -176,7 +184,14 @@ import {
 } from "src/ts/stores.svelte";
 import { v4 } from "uuid";
 import { sleep } from "src/ts/util";
-import { alertConfirm, alertConfirmWithChecklist, alertError, alertNormal, terminalNoticeShown } from "src/ts/alert";
+import {
+    alertConfirm,
+    alertConfirmWithChecklist,
+    alertError,
+    alertNormal,
+    openAlertDialog,
+    terminalNoticeShown,
+} from "../../alert";
 import { language } from "src/lang";
 import { checkCharOrder, fetchNative, getFetchLogs, globalFetch, readImage, saveAsset } from "src/ts/globalApi.svelte";
 import { changeColorScheme, updateColorScheme, updateTextThemeAndCSS, type ColorScheme } from "src/ts/gui/colorscheme";
@@ -877,7 +892,7 @@ const removeChatPanel = (id: string) => {
  */
 const unloadV3Plugin = async (pluginName: string) => {
     forgetPluginPermissions(pluginName);
-    permissionResetGenerations.set(pluginName, (permissionResetGenerations.get(pluginName) ?? 0) + 1);
+    bumpPermissionGeneration(pluginName);
     const index = v3PluginInstances.findIndex((p) => p.name === pluginName);
     const instance = index === -1 ? undefined : v3PluginInstances.splice(index, 1)[0];
     const chatDisposals = [...liveChatInstances]
@@ -1040,11 +1055,19 @@ type StorageDiscardedEvent = {
 /** Answers given this page load, cleared on unload, reset, or removal of their persisted grant. */
 const permissionAnswers = new Map<string, { granted: boolean; grantKey: string }>();
 const permissionResetGenerations = new Map<string, number>();
+const activePermissionCancels = new Map<string, Set<() => void>>();
 const permissionAnswerKey = (pluginName: string, permission: string) => `${pluginName}\u0000${permission}`;
+
+function bumpPermissionGeneration(pluginName: string) {
+    permissionResetGenerations.set(pluginName, (permissionResetGenerations.get(pluginName) ?? 0) + 1);
+    const cancels = activePermissionCancels.get(pluginName);
+    activePermissionCancels.delete(pluginName);
+    for (const cancel of cancels ?? []) cancel();
+}
 
 onPermissionGrantsRemoved((removed, resetPlugins) => {
     for (const name of resetPlugins) {
-        permissionResetGenerations.set(name, (permissionResetGenerations.get(name) ?? 0) + 1);
+        bumpPermissionGeneration(name);
         forgetPluginPermissions(name);
     }
     for (const [key, answer] of permissionAnswers) {
@@ -1067,7 +1090,7 @@ const scriptHash = (script: string) => hasher(new TextEncoder().encode(script));
  * a reset count to invalidate other tabs' pending consent even when no grants or times existed.
  */
 export async function resetPluginPermissions(name: string, script: string): Promise<void> {
-    permissionResetGenerations.set(name, (permissionResetGenerations.get(name) ?? 0) + 1);
+    bumpPermissionGeneration(name);
     forgetPluginPermissions(name);
     // Capture before the first await: a reload can unload the old script while hashing runs.
     const scripts = new Set([script]);
@@ -1164,7 +1187,7 @@ export async function reviewPluginPermissions(
     );
     if (saved) return false;
 
-    permissionResetGenerations.set(name, (permissionResetGenerations.get(name) ?? 0) + 1);
+    bumpPermissionGeneration(name);
     forgetPluginPermissions(name);
     const revoked = pluginPermissions.filter((permission) => !chosen.includes(permission));
     const revokedGrants = new Set([...hashes].flatMap((each) => revoked.map((permission) => `${each}_${permission}`)));
@@ -1276,7 +1299,28 @@ const decidePluginPermission = async (
     }
 
     const pluginName = plugin.name;
-    const conf = await alertConfirm(permissionConsentTexts[permissionDesc]().replace("{}", pluginName));
+    const { value: confirmed, dialog } = openAlertDialog(() =>
+        alertConfirm(permissionConsentTexts[permissionDesc]().replace("{}", pluginName)),
+    );
+    let cancel!: () => void;
+    const cancelled = new Promise<false>((resolve) => {
+        cancel = () => {
+            dialog?.cancel();
+            resolve(false);
+        };
+    });
+    const cancels = activePermissionCancels.get(pluginName) ?? new Set<() => void>();
+    activePermissionCancels.set(pluginName, cancels);
+    cancels.add(cancel);
+    let conf: boolean;
+    try {
+        if (!isCurrent()) cancel();
+        conf = await Promise.race([confirmed, cancelled]);
+    } finally {
+        cancels.delete(cancel);
+        if (cancels.size === 0 && activePermissionCancels.get(pluginName) === cancels)
+            activePermissionCancels.delete(pluginName);
+    }
     if (!isCurrent()) return false;
     if (conf) {
         const answer = { granted: true, grantKey: pluginHash };
@@ -2682,6 +2726,16 @@ function selectPersonaAt(index: unknown) {
     selectPersona(persona.id);
 }
 
+/** Read the same owner a database key writes, keeping forwarded roots on the captured presets. */
+function pluginDatabaseValue(key: string, scope: PresetScope): unknown {
+    if (key === "selectedPersona") return selectedPersonaIndex();
+    if (allowedDbKeys.includes(key)) {
+        return isForwardedPresetRoot(key) ? readPresetFieldOf(scope, key) : readSettingsRoot(key);
+    }
+    const storage = settings.pluginStorage;
+    return storage && Object.hasOwn(storage, key) ? storage[key] : undefined;
+}
+
 /**
  * Applies one key of a plugin's database object through the mutation that owns it: the collections
  * (`characters`, `personas`, `modules`, `enabledModules`, `characterOrder`, `plugins`,
@@ -2701,6 +2755,7 @@ function applyPluginKey(
     vanished: ReadonlySet<string> = new Set(),
     unchangedChats: ReadonlySet<string> = new Set(),
     safety: PluginWriteSafety,
+    expectedPluginScripts?: ReadonlyMap<string, string | null>,
 ) {
     switch (key) {
         case "characters":
@@ -2723,6 +2778,20 @@ function applyPluginKey(
                     (incoming.realArg !== undefined || incoming.arguments !== undefined)
                 )
                     incoming.realArg = preservePluginArguments(incoming, existing);
+                if (
+                    expectedPluginScripts?.has(incoming.name) &&
+                    (existing?.script ?? null) !== expectedPluginScripts.get(incoming.name)
+                ) {
+                    warnMutationRefused(
+                        "the database key plugins",
+                        new MutationValidationError(
+                            "plugins",
+                            `${incoming.name} changed during installation confirmation`,
+                        ),
+                    );
+                    if (!safety.result.conflicts.includes("plugins")) safety.result.conflicts.push("plugins");
+                    continue;
+                }
                 upsertPlugin(
                     existing?.allowLegacyUnsafeWrites === undefined
                         ? incoming
@@ -2763,6 +2832,7 @@ function applyPluginDatabase(
     vanished: ReadonlySet<string> = new Set(),
     unchangedChats: ReadonlySet<string> = new Set(),
     safety: PluginWriteSafety,
+    expectedPluginScripts?: ReadonlyMap<string, string | null>,
 ) {
     if (!safety.active() || safety.epoch !== getResourceEpoch()) return;
     const missing = missingPresetTarget(
@@ -2779,7 +2849,7 @@ function applyPluginDatabase(
     batchRecordWrites(() => {
         for (const key of pluginKeyOrder(newDb)) {
             warnRefused(`the database key ${key}`, () => {
-                applyPluginKey(key, newDb[key], scope, vanished, unchangedChats, safety);
+                applyPluginKey(key, newDb[key], scope, vanished, unchangedChats, safety, expectedPluginScripts);
                 if (key !== "characters") safety.result.applied = true;
             });
         }
@@ -2872,9 +2942,10 @@ async function applyPluginDatabaseWithChats(
     owners: ReadonlyMap<string, string>,
     unchangedChats: ReadonlySet<string>,
     safety: PluginWriteSafety,
+    expectedPluginScripts?: ReadonlyMap<string, string | null>,
 ) {
     if (!Object.hasOwn(newDb, "characters")) {
-        applyPluginDatabase(newDb, context, scope, undefined, undefined, safety);
+        applyPluginDatabase(newDb, context, scope, undefined, undefined, safety, expectedPluginScripts);
         return;
     }
     const releases: (() => void)[] = [];
@@ -2918,7 +2989,15 @@ async function applyPluginDatabaseWithChats(
                 for (const [chaId, { chats, hits }] of matches) {
                     if (!vanished.has(chaId) && !pluginChatsMatch(chaId, chats, hits, true)) return false;
                 }
-                applyPluginDatabase(newDb, context, scope, vanished, new Set([...omitted, ...matches.keys()]), safety);
+                applyPluginDatabase(
+                    newDb,
+                    context,
+                    scope,
+                    vanished,
+                    new Set([...omitted, ...matches.keys()]),
+                    safety,
+                    expectedPluginScripts,
+                );
                 return true;
             },
             undefined,
@@ -2929,7 +3008,15 @@ async function applyPluginDatabaseWithChats(
             await withChatsLoaded(
                 chatTargets,
                 () => {
-                    applyPluginDatabase(newDb, context, scope, vanishedOf(targets), omitted, safety);
+                    applyPluginDatabase(
+                        newDb,
+                        context,
+                        scope,
+                        vanishedOf(targets),
+                        omitted,
+                        safety,
+                        expectedPluginScripts,
+                    );
                 },
                 undefined,
                 owners,
@@ -2940,7 +3027,7 @@ async function applyPluginDatabaseWithChats(
         if (!(error instanceof ArchivedPluginCharacterError)) throw error;
         warnMutationRefused("the database key characters", error);
         const { characters: _refused, ...otherKeys } = newDb;
-        applyPluginDatabase(otherKeys, context, scope, undefined, undefined, safety);
+        applyPluginDatabase(otherKeys, context, scope, undefined, undefined, safety, expectedPluginScripts);
     } finally {
         for (const release of releases) release();
     }
@@ -2991,6 +3078,7 @@ const setPluginDatabase = async (
     confirmInstalls: typeof handlePluginInstallViaPlugin,
     safety: PluginWriteSafety,
 ) => {
+    const expectedPluginScripts = new Map<string, string | null>();
     if (Object.hasOwn(newDb, "plugins")) {
         console.warn(
             "[WARN] Plugin attempted to access plugin directly. this would be blocked in future versions. Instead, use the provided APIs to manage plugins. Attempting to handle plugin installation via plugin for new plugins in the provided database object.",
@@ -3005,11 +3093,26 @@ const setPluginDatabase = async (
                 return plugin as unknown as RisuPlugin;
             });
         });
+        for (const plugin of plugins) {
+            expectedPluginScripts.set(
+                plugin.name,
+                settings.plugins?.find((entry) => entry.name === plugin.name)?.script ?? null,
+            );
+        }
         // Only the confirmed plugins are installed; the installed ones stay.
         newDb = { ...newDb, plugins: await confirmInstalls(plugins) };
     }
     // After chats load, no await: preflight the captured scope and apply every key synchronously.
-    await applyPluginDatabaseWithChats(newDb, context, scope, targets, owners, unchangedChats, safety);
+    await applyPluginDatabaseWithChats(
+        newDb,
+        context,
+        scope,
+        targets,
+        owners,
+        unchangedChats,
+        safety,
+        expectedPluginScripts,
+    );
 };
 
 /**
@@ -3286,8 +3389,31 @@ export const makeRisuaiAPIV3 = (
         const targets = archivedAtEntry === -1 ? charactersReconciled(newDb) : [];
         const owners = new Map(targets.map((chaId) => [chaId, chatOwnerToken(chaId)]));
         const unchangedChats = archivedAtEntry === -1 ? captureUnchangedPluginChats(newDb, owners) : new Set<string>();
+        const baselines = new Map<string, unknown>();
+        if (validDatabase) {
+            const keys = new Set(
+                Object.keys(newDb).filter((key) => !["characters", "plugins", "pluginCustomStorage"].includes(key)),
+            );
+            if (keys.has("selectedPersona")) keys.add("personas");
+            for (const key of keys) baselines.set(key, plainClone(pluginDatabaseValue(key, scope)));
+        }
         if (await refuseDbWrite(api)) return;
         if (unloading) return;
+        const changedKeys = new Set<string>();
+        for (const [key, baseline] of baselines) {
+            if (!isEqual(plainClone(pluginDatabaseValue(key, scope)), baseline)) changedKeys.add(key);
+        }
+        // A changed supplied persona list is refused too, leaving no accepted list for this index.
+        if (changedKeys.has("personas")) changedKeys.add("selectedPersona");
+        for (const key of changedKeys) {
+            if (!Object.hasOwn(newDb, key)) continue;
+            delete newDb[key];
+            warnMutationRefused(
+                `the database key ${key}`,
+                new MutationValidationError(key, "changed while waiting for database write permission"),
+            );
+            if (!safety.result.conflicts.includes(key)) safety.result.conflicts.push(key);
+        }
         if (!validDatabase) {
             warnMutationRefused("the database", new MutationValidationError("database", "expected an object"));
             return;

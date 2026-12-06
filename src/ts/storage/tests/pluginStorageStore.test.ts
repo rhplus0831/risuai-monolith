@@ -665,4 +665,43 @@ describe("observed plugin storage writes", () => {
         expect(ps.getPluginCustomValue("_ownedPluginStorage")).toEqual({});
         expect(ps.getPluginCustomValue("_pluginStorage")).toBeNull();
     });
+
+    it("skips bumping pluginStorageRevision on equal writes while still failing stale expectedRevision checks", async () => {
+        const { pluginStorageStore: ps } = await boot();
+        const { MutationValidationError } = await import("../mutationValidation");
+        const { pluginStorageRevision } = await import("../records.svelte");
+
+        ps.setPluginStorageItem("same-key", { nested: [1, 2] });
+        ps.setPluginCustomValue("custom-same", "hello");
+        const revAfterSeed = pluginStorageRevision();
+
+        // Writing equal values must not advance pluginStorageRevision.
+        ps.setPluginStorageItem("same-key", { nested: [1, 2] });
+        ps.setPluginCustomValue("custom-same", "hello");
+        ps.replacePluginCustomStorage({
+            _pluginStorage: { "same-key": { nested: [1, 2] } },
+            "custom-same": "hello",
+        });
+        expect(pluginStorageRevision()).toBe(revAfterSeed);
+
+        // Writing a different value or deleting still advances it.
+        ps.setPluginStorageItem("same-key", { nested: [1, 3] });
+        const revAfterChange = pluginStorageRevision();
+        expect(revAfterChange).toBeGreaterThan(revAfterSeed);
+
+        // Stale expectedRevision must still fail even when the value matches the stored value.
+        ps.setOwnedPluginStorageItem("plug", "key", "same");
+        const revOwned = pluginStorageRevision();
+        ps.setPluginStorageItem("same-key", { nested: [1, 4] });
+        expect(() => ps.setPluginCustomValue("custom-same", "hello", revAfterSeed)).toThrow(MutationValidationError);
+        expect(() => ps.setOwnedPluginStorageItem("plug", "key", "same", { expectedRevision: revOwned })).toThrow(
+            MutationValidationError,
+        );
+        expect(() =>
+            ps.replacePluginCustomStorage(
+                { _pluginStorage: { "same-key": { nested: [1, 4] } }, "custom-same": "hello" },
+                revAfterSeed,
+            ),
+        ).toThrow(MutationValidationError);
+    });
 });

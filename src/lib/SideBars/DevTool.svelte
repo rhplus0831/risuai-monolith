@@ -51,6 +51,7 @@
     let previewJoin = $state("yes");
     let instructType = $state("chatml");
     let instructCustom = $state("");
+    let lorePreviewSeq = 0;
 
     const preview = async () => {
         // The chat and the options as they are at the click; the result is rendered with them.
@@ -353,7 +354,9 @@
     <Button
         className="mt-2"
         onclick={async () => {
+            const seq = ++lorePreviewSeq;
             const lorebookResult = await loadLoreBookV3Prompt();
+            if (seq !== lorePreviewSeq) return;
             const html = `
         ${lorebookResult.actives
             .map((v) => {
@@ -367,7 +370,9 @@
     <Button
         className="mt-2"
         onclick={async () => {
+            const seq = ++lorePreviewSeq;
             const lorebookResult = await loadLoreBookV3Prompt();
+            if (seq !== lorePreviewSeq) return;
             const html = `
         <table>
             <thead>

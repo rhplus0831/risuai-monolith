@@ -996,8 +996,16 @@ export async function handlePluginInstallViaPlugin(plugins: RisuPlugin[]) {
             const confirmationMessage = settings.plugins.some((p: RisuPlugin) => p.name === plugin.name)
                 ? language.confirmReplacePluginViaPlugin
                 : language.confirmInstallPluginViaPlugin;
+            const beforeScript = settings.plugins.find((p: RisuPlugin) => p.name === plugin.name)?.script ?? null;
             const confirmation = await alertConfirm(confirmationMessage.replace("{plugin}", plugin.name));
             if (confirmation) {
+                const afterScript = settings.plugins.find((p: RisuPlugin) => p.name === plugin.name)?.script ?? null;
+                if (afterScript !== beforeScript) {
+                    console.warn(
+                        `Plugin "${plugin.name}" changed during confirmation, skipping installation via plugin.`,
+                    );
+                    continue;
+                }
                 trimmedPlugins.push(plugin);
             }
         } else {

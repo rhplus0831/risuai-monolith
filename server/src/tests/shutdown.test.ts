@@ -204,21 +204,25 @@ describe("main.ts graceful shutdown", () => {
         }
     }, 20_000);
 
-    it("exits promptly on SIGINT with an idle keep-alive connection open", async () => {
-        const server = await startMain();
-        const agent = new http.Agent({ keepAlive: true });
-        const idle = await new Promise<http.IncomingMessage>((resolve, reject) => {
-            http.get({ host: "127.0.0.1", port: server.port, path: "/", agent }, resolve).on("error", reject);
-        });
-        idle.resume();
-        await new Promise((resolve) => idle.on("end", resolve));
+    it.each(["SIGINT", "SIGHUP"] as const)(
+        "exits promptly on %s with an idle keep-alive connection open",
+        async (signal) => {
+            const server = await startMain();
+            const agent = new http.Agent({ keepAlive: true });
+            const idle = await new Promise<http.IncomingMessage>((resolve, reject) => {
+                http.get({ host: "127.0.0.1", port: server.port, path: "/", agent }, resolve).on("error", reject);
+            });
+            idle.resume();
+            await new Promise((resolve) => idle.on("end", resolve));
 
-        const started = Date.now();
-        child!.kill("SIGINT");
-        const code = await server.exited;
-        agent.destroy();
-        expect(code).toBe(0);
-        expect(Date.now() - started).toBeLessThan(5000);
-        expect(server.output()).toContain("SIGINT received");
-    }, 20_000);
+            const started = Date.now();
+            child!.kill(signal);
+            const code = await server.exited;
+            agent.destroy();
+            expect(code).toBe(0);
+            expect(Date.now() - started).toBeLessThan(5000);
+            expect(server.output()).toContain(`${signal} received`);
+        },
+        20_000,
+    );
 });

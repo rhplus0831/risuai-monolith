@@ -36,7 +36,6 @@ Words the entries use:
 - [OOC session](#ooc-session): 1
 - [Playground](#playground): 1
 - [Plugins](#plugins): 2
-- [Resource sync](#resource-sync): 1
 - [Server storage and health](#server-storage-and-health): 2
 - [Settings](#settings): 2
 - [Structured Memory](#structured-memory): 4
@@ -195,26 +194,6 @@ removal text. Traced by reading, not run.
 **Why it matters:** profiles with large `pluginStorage` payloads pay full singleton serialization cost even for an unrelated or storage-preserving uninstall.
 
 **Suggested handling:** return committed revisions and modified key summaries and let the client reconcile via normal resource reads when needed.
-
-## Resource sync
-
-### The atomic plugin uninstall request has no deadline while it holds every save
-
-`uninstallPluginAtomic` (`src/ts/storage/resourceClient.ts:797-819`) calls `sendJson` with no `signal`, and neither
-`send` nor `authFetch` adds a timeout. While it runs, `pluginUninstallWrite` (`resourceSync.svelte.ts:6446`, released in
-the `finally` at `:6487-6489`) holds `runCycle` (`:3266`), `flushResources` (`:6763`), pagehide chat sends (`:7077`) and
-adoption of both records. A dispatched request that is never answered (stalled connection, an intermediary that holds
-it) therefore stops all saving in the tab, and every `flushResources` caller (send admission, exports, recovery) waits;
-no cycle attempt runs, so the unconfirmed-save warning is not raised. `changeCharacterTrash` (`resourceClient.ts:476-486`)
-bounds its single attempt with `requestAllowanceMs`. Traced by reading, not run; how long a browser keeps such a fetch
-open is not settled.
-
-**Why it matters:** Bounded Resource Writes made every save attempt bounded; this later path can halt saving silently
-until reload.
-
-**Suggested handling:** give `uninstallPluginAtomic` the same one-attempt deadline as `changeCharacterTrash`
-(`ResourceRequestDeadlineError` with `notSent`), and after a dispatched failure read `plugins` and `pluginStorage` back
-instead of waiting for the feed.
 
 ## Server storage and health
 

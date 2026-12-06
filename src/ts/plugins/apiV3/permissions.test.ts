@@ -9,33 +9,46 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 type CapturedApi = Record<string, (...args: any[]) => any>;
 
-const { db, captured, grants, standing, times, resets, recorded, confirm, checklist, savedStanding, createInlay } =
-    vi.hoisted(() => ({
-        db: { characters: [] as any[], plugins: [] as any[], pluginCustomStorage: undefined as any },
-        captured: { api: null as CapturedApi | null },
-        grants: new Set<string>(),
-        standing: new Set<string>(),
-        times: new Map<string, number>(),
-        resets: new Map<string, number>(),
-        recorded: vi.fn(async () => undefined),
-        confirm: vi.fn(async () => true),
-        createInlay: vi.fn<typeof import("src/ts/process/files/inlays").createInlayFromData>(),
-        checklist: vi.fn(
-            async (
-                _msg: string,
-                _items: readonly { id: string; label: string; checked: boolean }[],
-            ): Promise<{ confirmed: boolean; checked: string[] }> => ({ confirmed: false, checked: [] }),
-        ),
-        savedStanding: vi.fn(
-            async (
-                _plugin: string,
-                _granted: readonly string[],
-                _removedGrants: (key: string) => boolean,
-                _removedTimes: (key: string) => boolean,
-                _expectedResets: number,
-            ) => undefined,
-        ),
-    }));
+const {
+    db,
+    captured,
+    grants,
+    standing,
+    times,
+    resets,
+    recorded,
+    confirm,
+    openDialogCancels,
+    checklist,
+    savedStanding,
+    createInlay,
+} = vi.hoisted(() => ({
+    db: { characters: [] as any[], plugins: [] as any[], pluginCustomStorage: undefined as any },
+    captured: { api: null as CapturedApi | null },
+    grants: new Set<string>(),
+    standing: new Set<string>(),
+    times: new Map<string, number>(),
+    resets: new Map<string, number>(),
+    recorded: vi.fn(async () => undefined),
+    confirm: vi.fn(async () => true),
+    openDialogCancels: [] as ReturnType<typeof vi.fn>[],
+    createInlay: vi.fn<typeof import("src/ts/process/files/inlays").createInlayFromData>(),
+    checklist: vi.fn(
+        async (
+            _msg: string,
+            _items: readonly { id: string; label: string; checked: boolean }[],
+        ): Promise<{ confirmed: boolean; checked: string[] }> => ({ confirmed: false, checked: [] }),
+    ),
+    savedStanding: vi.fn(
+        async (
+            _plugin: string,
+            _granted: readonly string[],
+            _removedGrants: (key: string) => boolean,
+            _removedTimes: (key: string) => boolean,
+            _expectedResets: number,
+        ) => undefined,
+    ),
+}));
 
 vi.mock("./factory", () => ({
     hostCallSignal: () => undefined,
@@ -69,6 +82,11 @@ vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertConfirm: confirm,
         alertConfirmWithChecklist: checklist,
+        openAlertDialog: vi.fn((open: () => unknown) => {
+            const cancel = vi.fn();
+            openDialogCancels.push(cancel);
+            return { value: open(), dialog: { cancel, closed: Promise.resolve() } };
+        }) as unknown as typeof import("src/ts/alert").openAlertDialog,
     }),
 );
 vi.mock("src/ts/parser/parser.svelte", () => ({
@@ -142,6 +160,7 @@ beforeEach(() => {
     savedStanding.mockReset();
     savedStanding.mockImplementation(async () => undefined);
     recorded.mockClear();
+    openDialogCancels.length = 0;
     confirm.mockReset().mockResolvedValue(true);
     createInlay.mockReset().mockResolvedValue("stored-inlay");
     vi.useRealTimers();
@@ -1067,4 +1086,31 @@ describe("dbWrite", () => {
         expect(confirm).not.toHaveBeenCalled();
         expect(recorded).not.toHaveBeenCalled();
     });
+
+    it.each(["unload", "reset"] as const)(
+        "cancels an open permission dialog and resolves false immediately on plugin %s",
+        async (action) => {
+            const { api, plugin } = await makeApi("cancellable-script");
+            let resolveConfirm!: (value: boolean) => void;
+            confirm.mockReturnValueOnce(new Promise<boolean>((resolve) => (resolveConfirm = resolve)));
+
+            const pending = api.requestPluginPermission("db");
+            await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+            expect(openDialogCancels).toHaveLength(1);
+            expect(openDialogCancels[0]).not.toHaveBeenCalled();
+
+            if (action === "unload") {
+                await loadV3Plugins([]);
+            } else {
+                await resetPluginPermissions(plugin.name, plugin.script);
+            }
+
+            expect(openDialogCancels[0]).toHaveBeenCalledOnce();
+            await expect(pending).resolves.toBe(false);
+            // Late resolution after cancel grants nothing.
+            resolveConfirm(true);
+            await Promise.resolve();
+            expect(recorded).not.toHaveBeenCalled();
+        },
+    );
 });

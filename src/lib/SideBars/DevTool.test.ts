@@ -324,3 +324,51 @@ it("puts one literal plugin warning above the DevTool preview only while withhel
         await device.setPluginOffHere(name, false);
     }
 });
+
+it("drops a stale lorebook preview result when a newer preview finishes first", async () => {
+    installFlatDatabaseWithChats({
+        characters: [{ chaId: "c", type: "character", name: "C", chats: [{ id: "k", name: "K", message: [] }] }],
+    });
+    selectCharacter("c");
+    selectChat("c", "k");
+    const lorebook = await import("src/ts/process/lorebook.svelte");
+    type LoreResult = Awaited<ReturnType<typeof lorebook.loadLoreBookV3Prompt>>;
+    const pending: ((result: LoreResult) => void)[] = [];
+    vi.spyOn(lorebook, "loadLoreBookV3Prompt").mockImplementation(
+        () => new Promise<LoreResult>((resolve) => pending.push(resolve)),
+    );
+
+    target = document.createElement("div");
+    document.body.append(target);
+    component = mount(DevTool, { target });
+    flushSync();
+    [...target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Preview Lorebook")!.click();
+    flushSync();
+
+    const testLore = [...target.querySelectorAll("button")].find(
+        (button) => button.textContent.trim() === "Test Lore",
+    )!;
+    const matchSources = [...target.querySelectorAll("button")].find(
+        (button) => button.textContent.trim() === "Match Sources",
+    )!;
+    testLore.click();
+    matchSources.click();
+    expect(pending).toHaveLength(2);
+
+    // Second request finishes first and displays; stale first request finishing later is ignored.
+    pending[1]({
+        actives: [],
+        matchLog: [{ activated: "k2", source: "latest-source" }],
+    } as unknown as LoreResult);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(alertMd).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("latest-source"));
+
+    pending[0]({
+        actives: [{ source: "stale-source", prompt: "stale-prompt" }],
+        matchLog: [],
+    } as unknown as LoreResult);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(alertMd).toHaveBeenCalledTimes(1);
+});

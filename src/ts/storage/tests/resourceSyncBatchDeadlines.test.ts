@@ -356,3 +356,53 @@ it("uses the base allowance for a reorder queued while an earlier reorder of tha
     ]);
     await expectBaseDeadline(second);
 });
+
+it("bounds stalled atomic uninstalls, releases saving, and reads back plugins and pluginStorage after uncertain failures", async () => {
+    const { fake, settings, sync } = await boot();
+    const ps = await import("../pluginStorageStore.svelte");
+    const { ResourceRequestDeadlineError, requestAllowanceMs } = await import("../resourceClient");
+    const { pluginFixture } = await import("../../plugins/tests/pluginsMock");
+
+    const targetPlugin = pluginFixture("Hang plug");
+    const keepPlugin = pluginFixture("Survivor plug");
+    settings.plugins = [targetPlugin, keepPlugin];
+    ps.setOwnedPluginStorageItem(targetPlugin.name, "k", "gone");
+    ps.setOwnedPluginStorageItem(keepPlugin.name, "k", "kept");
+    await expect(settleFlush(sync.flushResources())).resolves.toEqual({ discarded: [], refused: [] });
+    const revision = fake.record("plugins", "main")!.revision;
+
+    const prevImpl = authFetch.getMockImplementation()!;
+    authFetch.mockImplementation((path, init = {}, options) => {
+        if (path !== "/api/plugins/uninstall") return prevImpl(path, init, options);
+        options?.beforeDispatch?.();
+        // Server commits the uninstall, while the client's HTTP response stalls past the deadline.
+        fake.set("plugins", "main", [keepPlugin]);
+        fake.set("pluginStorage", "main", {
+            _ownedPluginStorage: { [`${keepPlugin.name}\u0000k`]: "kept" },
+        });
+        return unanswered(init.signal);
+    });
+
+    const pending = sync.uninstallPluginWithStorage(targetPlugin.name, { deleteOwnedStorage: true });
+    const caught = pending.catch((error) => error);
+    const allowance = requestAllowanceMs(
+        Buffer.byteLength(
+            JSON.stringify({ name: targetPlugin.name, baseRevision: revision, deleteOwnedStorage: true }),
+        ),
+        0,
+    );
+    await vi.advanceTimersByTimeAsync(allowance);
+    const error = await caught;
+    expect(error).toBeInstanceOf(ResourceRequestDeadlineError);
+    expect((error as InstanceType<typeof ResourceRequestDeadlineError>).notSent).toBe(false);
+
+    // Scheduled refresh reads back both records and subsequent saves proceed unblocked.
+    await advanceUntil(() => settings.plugins.length === 1);
+    expect(settings.plugins).toEqual([keepPlugin]);
+    expect(ps.getOwnedPluginStorageValue(targetPlugin.name, "k")).toBeNull();
+    expect(ps.getOwnedPluginStorageValue(keepPlugin.name, "k")).toBe("kept");
+
+    settings.ui.theme = "unblocked-after-deadline";
+    await expect(settleFlush(sync.flushResources())).resolves.toEqual({ discarded: [], refused: [] });
+    expect((fake.record("ui", "main")?.data as { theme?: string })?.theme).toBe("unblocked-after-deadline");
+});

@@ -45,7 +45,7 @@ vi.mock("src/ts/process/index.svelte", () => ({
 import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
 import { changeToModelPreset, changeToPreset, removeModelPreset } from "src/ts/storage/presets.svelte";
-import { selection, selectModelPreset, selectPreset } from "src/ts/storage/selection.svelte";
+import { selection, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { activeMainProfile, activePreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../shared/presets.ts";
@@ -494,6 +494,165 @@ describe("the plugin setDatabase host setter", () => {
             read.mockRestore();
             assembleChats([], [], []);
             vi.useRealTimers();
+        }
+    });
+
+    it("refuses settings and collections changed while waiting for dbWrite consent while applying unchanged keys", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const savedApi = captured.api;
+        try {
+            // Execute a fresh ungranted plugin instance so refuseDbWrite prompts and awaits consent.
+            seedPluginPermissions({
+                id: "main",
+                revision: "00000000-0000-4000-8000-000000000000:1:2",
+                data: { grants: {}, lastGrantTime: {} },
+            });
+            await executePluginV3({ name: "host-setter-consent", script: "", version: "3.0" } as any);
+            const consentApi = captured.api!;
+            installFlatDatabase({
+                personas: [
+                    { id: "p1", name: "One", icon: "", note: "", personaPrompt: "" },
+                    { id: "p2", name: "Two", icon: "", note: "", personaPrompt: "" },
+                ],
+                modules: [{ id: "m1", name: "Initial" }],
+                lineHeight: 100,
+            });
+            selectPersona("p1");
+            let prompted!: () => void;
+            const prompt = new Promise<void>((resolve) => (prompted = resolve));
+            const { alertConfirm } = await import("src/ts/alert");
+            vi.mocked(alertConfirm).mockImplementationOnce(
+                () =>
+                    new Promise<boolean>((resolve) => {
+                        captured.confirm.push(resolve);
+                        prompted();
+                    }),
+            );
+
+            const pending = consentApi.setDatabaseLite(
+                {
+                    modules: [{ id: "m1", name: "Plugin stale module" }],
+                    selectedPersona: 1,
+                    lineHeight: 145,
+                },
+                {},
+            );
+            await prompt;
+
+            // Concurrent edits land in the mirror before the user clicks Allow.
+            const { setModules, setPersonas } = await import("src/ts/storage/collectionStore.svelte");
+            setModules([{ id: "m1", name: "Concurrent module" }]);
+            setPersonas([
+                { id: "p1", name: "One", icon: "", note: "", personaPrompt: "" },
+                { id: "p2", name: "Concurrent Two", icon: "", note: "", personaPrompt: "" },
+                { id: "p3", name: "Three", icon: "", note: "", personaPrompt: "" },
+            ]);
+
+            captured.confirm[0](true);
+            const result = await pending;
+
+            expect(result).toEqual({ applied: true, conflicts: ["modules", "selectedPersona"] });
+            expect(settings.modules).toEqual([{ id: "m1", name: "Concurrent module" }]);
+            expect(selection.personaId).toBe("p1");
+            expect(settings.ui.lineHeight).toBe(145);
+        } finally {
+            captured.api = savedApi;
+            warn.mockRestore();
+        }
+    });
+
+    it("refuses a confirmed plugin replacement in setDatabase when the installed plugin changed during confirmation", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const plugin = (script: string) => ({
+                name: "replace-guard",
+                script,
+                version: "3.0",
+                arguments: {},
+                realArg: {},
+                customLink: [],
+                argMeta: {},
+            });
+            settings.plugins = [plugin("old")] as any;
+            let prompted!: () => void;
+            const prompt = new Promise<void>((resolve) => (prompted = resolve));
+            const { alertConfirm } = await import("src/ts/alert");
+            vi.mocked(alertConfirm).mockImplementationOnce(
+                () =>
+                    new Promise<boolean>((resolve) => {
+                        captured.confirm.push(resolve);
+                        prompted();
+                    }),
+            );
+
+            const pending = captured.api!.setDatabase({ plugins: [plugin("from-caller")], lineHeight: 130 }, {});
+            await prompt;
+            // Concurrent replacement lands before the confirmation resolves.
+            settings.plugins = [plugin("concurrent-newer")] as any;
+            captured.confirm[0](true);
+            const result = await pending;
+
+            expect(settings.plugins).toEqual([plugin("concurrent-newer")]);
+            expect(settings.ui.lineHeight).toBe(130);
+            expect(result).toEqual({ applied: true, conflicts: [] });
+
+            // Also verify applyPluginKey catches a plugin change occurring after confirmInstalls while chats load.
+            const chat = { id: "chat", name: "Chat", message: [], note: "", localLore: [], fmIndex: -1 };
+            const character = { chaId: "c-load", name: "Loading", type: "character" };
+            const revision = "00000000-0000-4000-8000-000000000000:1:1";
+            installFlatDatabase({
+                characters: [character],
+                plugins: [plugin("old")],
+            });
+            assembleChats(
+                [character],
+                [{ characterId: "c-load", id: "chat", revision, name: "Chat", fmIndex: -1 }],
+                [{ characterId: "c-load", revision, ids: ["chat"] }],
+            );
+            seedChats(
+                [{ characterId: "c-load", id: "chat", revision }],
+                [{ characterId: "c-load", revision, ids: ["chat"] }],
+            );
+            let readStarted!: () => void;
+            let finishRead!: () => void;
+            const started = new Promise<void>((resolve) => (readStarted = resolve));
+            const releaseRead = new Promise<void>((resolve) => (finishRead = resolve));
+            const read = vi.spyOn(resourceClient, "readRefs").mockImplementationOnce(async () => {
+                readStarted();
+                await releaseRead;
+                return {
+                    epoch: "",
+                    items: [],
+                    chats: [{ characterId: "c-load", id: "chat", revision, trashedAt: null, data: chat }],
+                };
+            });
+            vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+            try {
+                const readChar = (await captured.api!.getDatabase(["characters"], { chats: "summaries" }))
+                    .characters[0];
+                const pendingWithChat = captured.api!.setDatabase(
+                    {
+                        characters: [{ ...readChar, chats: [chat] }],
+                        plugins: [plugin("from-caller")],
+                        lineHeight: 140,
+                    },
+                    {},
+                );
+                await started;
+                settings.plugins = [plugin("changed-during-chat-load")] as any;
+                finishRead();
+                const chatResult = await pendingWithChat;
+                expect(settings.plugins).toEqual([plugin("changed-during-chat-load")]);
+                expect(settings.ui.lineHeight).toBe(140);
+                expect(chatResult?.applied).toBe(true);
+                expect(chatResult?.conflicts).toContain("plugins");
+            } finally {
+                finishRead?.();
+                read.mockRestore();
+                assembleChats([], [], []);
+            }
+        } finally {
+            warn.mockRestore();
         }
     });
 });

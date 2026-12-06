@@ -528,6 +528,23 @@ describe("handlePluginInstallViaPlugin", () => {
 
         expect(mocks.alertConfirm).not.toHaveBeenCalled();
     });
+
+    it("skips a confirmed plugin when its installed script changed or disappeared while confirming", async () => {
+        for (const scenario of ["changed", "removed"] as const) {
+            settings.plugins = [{ ...plugin, script: 'console.log("installed script");' }];
+            let resolveConfirm!: (ok: boolean) => void;
+            mocks.alertConfirm.mockReturnValueOnce(new Promise<boolean>((resolve) => (resolveConfirm = resolve)));
+
+            const pending = handlePluginInstallViaPlugin([{ ...plugin }]);
+            await vi.waitFor(() => expect(mocks.alertConfirm).toHaveBeenCalledTimes(1));
+            settings.plugins =
+                scenario === "changed" ? [{ ...plugin, script: 'console.log("concurrent update");' }] : [];
+            resolveConfirm(true);
+
+            expect(await pending).toEqual([]);
+            mocks.alertConfirm.mockClear();
+        }
+    });
 });
 
 describe("loadPlugins", () => {

@@ -568,11 +568,19 @@ const pluginStorageDiscardListeners = new Set<PluginStorageDiscardListener>();
  * another writer committed (null: deleted). `blockedLocal`: the `llmSecrets` siblings this client
  * held unsent when the server's siblings had changed too; the entry waits for that local text to
  * change (its save or a conflict settles it). `patch`: the notice's record patch, applied without a
- * read if this client still holds its base when the cycle runs (`applyRemotePatch`).
+ * read if this client still holds its base when the cycle runs (`applyRemotePatch`). `readback`
+ * keeps an uncertain write's notice pending even when no record was held before dispatch.
  */
 const remoteRecords = new Map<
     string,
-    { kind: string; id: string; revision: string | null; blockedLocal?: string; patch?: RecordPatch }
+    {
+        kind: string;
+        id: string;
+        revision: string | null;
+        blockedLocal?: string;
+        patch?: RecordPatch;
+        readback?: boolean;
+    }
 >();
 /**
  * Characters whose chat list (chats created, deleted, or reordered elsewhere) waits to be read and
@@ -5958,6 +5966,7 @@ function canApplyRemote(key: string, entry: { kind: string; id: string; blockedL
 /** Drops waiting live updates this client already holds (its own save, a conflict reload, a job event). */
 function settleRemoteRecords() {
     for (const [key, entry] of remoteRecords) {
+        if (entry.readback) continue;
         const held = persisted.get(key);
         if (entry.revision === null ? !held : held && (compareRevision(entry.revision, held.revision) ?? 0) <= 0) {
             remoteRecords.delete(key);
@@ -6484,6 +6493,24 @@ export async function uninstallPluginWithStorage(
         }
         settleRemoteRecords();
         return true;
+    } catch (error) {
+        if (
+            !halted &&
+            !(error instanceof ResourceEpochMismatchError) &&
+            !(error instanceof ResourceConflictError) &&
+            !(error instanceof ResourceRequestError && error.notSent)
+        ) {
+            // The transaction may have committed even when its answer was lost or unreadable.
+            for (const kind of kinds) {
+                remoteRecords.set(collectionKey(kind), {
+                    kind,
+                    id: SINGLETON_RESOURCE_ID,
+                    revision: null,
+                    readback: true,
+                });
+            }
+        }
+        throw error;
     } finally {
         pluginUninstallWrite = null;
         release();

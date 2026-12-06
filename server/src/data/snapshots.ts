@@ -116,7 +116,8 @@ function parseStamp(value: string): string {
  * Periodic snapshots of the resource database under `dir` (`save/backups/`) and the lock that
  * serializes every operation touching the whole database: snapshots, export copies, restores, and
  * imports. A snapshot is written to a hidden temporary name, flushed, renamed into place, and its
- * directory synced; retention keeps the newest `keep` unpinned files plus every pinned file and
+ * directory synced; retention reserves one unpinned slot for the snapshot just taken, even if the
+ * clock moved backward or `keep` is zero, plus the newest remaining slots, every pinned file and
  * restore-retained id. Pins (at most 20) and labels live in durable pins.json, outside restores;
  * unreadable metadata refuses startup. Startup removes abandoned snapshot temporary files after
  * reading metadata. Listing prunes missing entries in memory, and the next metadata write persists
@@ -352,7 +353,19 @@ export function createSnapshotManager(options: {
     /** Takes one snapshot. Only call it while holding the lock (`exclusive`). */
     async function takeLocked(): Promise<BackupSnapshotInfo> {
         const now = new Date();
-        const name = `resources-${stamp(now)}-${randomBytes(4).toString("hex")}.sqlite`;
+        let name: string | undefined;
+        for (let attempt = 0; attempt < 16; attempt++) {
+            const candidate = `resources-${stamp(now)}-${randomBytes(4).toString("hex")}.sqlite`;
+            if (
+                !lstatSync(path.join(dir, candidate), { throwIfNoEntry: false }) &&
+                !lstatSync(path.join(dir, `.${candidate}.tmp`), { throwIfNoEntry: false })
+            ) {
+                name = candidate;
+                break;
+            }
+        }
+        if (name === undefined) throw new Error("Could not choose an unused snapshot filename");
+        const id = name.slice(0, -".sqlite".length);
         const temporary = path.join(dir, `.${name}.tmp`);
         try {
             await store.backupTo(temporary);
@@ -378,15 +391,13 @@ export function createSnapshotManager(options: {
             await fs.rm(temporary, { force: true }).catch(() => {});
             throw error;
         }
-        for (const old of list()
-            .filter((item) => !item.pinned)
-            .slice(keep)) {
-            if (retained.has(old.id)) continue;
+        const existingUnpinned = list().filter((item) => !item.pinned && item.id !== id);
+        for (const old of existingUnpinned.slice(Math.max(0, keep - 1))) {
+            if (old.id === id || retained.has(old.id)) continue;
             await unlinkSnapshot(old.id);
         }
         shortDiskLogged = false;
         const size = (await fs.stat(path.join(dir, name))).size;
-        const id = name.slice(0, -".sqlite".length);
         return { id, createdAt: now.toISOString(), size, ...metadataFor(id) };
     }
 

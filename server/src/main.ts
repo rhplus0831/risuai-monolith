@@ -139,6 +139,7 @@ async function startServer() {
     };
     process.on("SIGINT", () => shutdown("SIGINT"));
     process.on("SIGTERM", () => shutdown("SIGTERM"));
+    process.on("SIGHUP", () => shutdown("SIGHUP"));
 }
 
 startServer().catch((error) => {

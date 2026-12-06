@@ -45,7 +45,8 @@
 - `checkpointLoadBusy` disables the modal controls and keeps Escape from closing it in `hotkey.ts`. A remote trash mark
   closes the modal with a notice. `loadCheckpoint` checks activity again in `beforeDispatch` (`requireActive`); a trash
   that wins after dispatch comes back as the 409 `chatTrashed` the header describes.
-- The dialog disables Save As and Load while `isChatGenerating`. Their client requests recheck the lock in `prepare`.
+- The dialog disables Save As and Load while `isChatGenerating` and reconfirms (`loadChangedConfirm`) if
+  `heldChatRevision` changes while `loadConfirm` is open. Their client requests recheck the lock in `prepare`.
 - The server protects a repeat restore by checking `chatBaseRevision` in `server/src/data/checkpointService.ts`'s
   `load`.
 

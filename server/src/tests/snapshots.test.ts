@@ -163,6 +163,28 @@ describe("snapshot files", () => {
         expect(manager.list().map((s) => s.id)).toEqual([ids[3], ids[2]]);
     });
 
+    it("never prunes the snapshot just taken when the clock jumps backward or keep is zero", async () => {
+        const { manager, backups } = setup({ keep: 2 });
+        vi.setSystemTime(Date.UTC(2030, 0, 2));
+        const first = await manager.snapshotNow();
+        vi.setSystemTime(Date.UTC(2030, 0, 3));
+        const second = await manager.snapshotNow();
+        vi.setSystemTime(Date.UTC(2030, 0, 1));
+        const rolledBack = await manager.snapshotNow();
+        expect(existsSync(path.join(backups, `${rolledBack.id}.sqlite`))).toBe(true);
+        expect(manager.list().map((s) => s.id)).toEqual([second.id, rolledBack.id]);
+        expect(existsSync(path.join(backups, `${first.id}.sqlite`))).toBe(false);
+
+        const zeroKeep = setup({ keep: 0 });
+        vi.setSystemTime(Date.UTC(2030, 0, 4));
+        const older = await zeroKeep.manager.snapshotNow();
+        vi.setSystemTime(Date.UTC(2030, 0, 5));
+        const newest = await zeroKeep.manager.snapshotNow();
+        expect(existsSync(path.join(zeroKeep.backups, `${newest.id}.sqlite`))).toBe(true);
+        expect(existsSync(path.join(zeroKeep.backups, `${older.id}.sqlite`))).toBe(false);
+        expect(zeroKeep.manager.list().map((s) => s.id)).toEqual([newest.id]);
+    });
+
     it("keeps pinned snapshots in addition to the newest unpinned snapshots, including manual ones", async () => {
         const { manager, backups } = setup({ keep: 2 });
         let tick = 0;

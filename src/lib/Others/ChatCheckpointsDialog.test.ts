@@ -326,3 +326,54 @@ describe("checkpoints of a trashed chat", () => {
         expect(mocks.normal).toHaveBeenCalledExactlyOnceWith(language.chatTrash.checkpointsClosed);
     });
 });
+
+describe("checkpoint load confirmation recheck", () => {
+    it("asks a second confirmation when the held chat revision changes while loadConfirm is open", async () => {
+        const { acceptRemoteChat, assembleChats, seedChats } = await import("src/ts/storage/chatStore.svelte");
+        const rev1 = "00000000-0000-4000-8000-000000000000:1:1";
+        const rev2 = "00000000-0000-4000-8000-000000000000:1:2";
+        const rev3 = "00000000-0000-4000-8000-000000000000:1:3";
+        const chatData = { id: "k", name: "k", note: "", localLore: [], message: [] };
+        assembleChats(
+            [{ chaId: "c" }],
+            [{ characterId: "c", id: "k", revision: rev1, trashedAt: null, data: chatData }],
+            [{ characterId: "c", revision: rev1, ids: ["k"] }],
+        );
+        seedChats([{ characterId: "c", id: "k", revision: rev1 }], [{ characterId: "c", revision: rev1, ids: ["k"] }]);
+
+        const firstConfirm = deferred<boolean>();
+        const secondConfirm = deferred<boolean>();
+        mocks.confirm.mockReturnValueOnce(firstConfirm.promise).mockReturnValueOnce(secondConfirm.promise);
+        await render();
+        select(rows[1]);
+        button(labels.load).click();
+        await settle();
+        expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(labels.loadConfirm(rows[1].name));
+
+        // Another edit advances the held revision while the dialog is open.
+        acceptRemoteChat({ characterId: "c", id: "k", revision: rev2, trashedAt: null, data: chatData });
+        firstConfirm.resolve(true);
+        await settle();
+        expect(mocks.confirm).toHaveBeenCalledTimes(2);
+        expect(mocks.confirm).toHaveBeenLastCalledWith(labels.loadChangedConfirm(rows[1].name));
+        expect(mocks.load).not.toHaveBeenCalled();
+
+        // Declining the second confirmation aborts load; confirming proceeds.
+        secondConfirm.resolve(false);
+        await settle();
+        expect(mocks.load).not.toHaveBeenCalled();
+
+        const nextFirst = deferred<boolean>();
+        const nextSecond = deferred<boolean>();
+        mocks.confirm.mockReturnValueOnce(nextFirst.promise).mockReturnValueOnce(nextSecond.promise);
+        mocks.load.mockResolvedValueOnce({ status: "loaded", chatRevision: rev3, safety: null });
+        button(labels.load).click();
+        await settle();
+        acceptRemoteChat({ characterId: "c", id: "k", revision: rev3, trashedAt: null, data: chatData });
+        nextFirst.resolve(true);
+        await settle();
+        nextSecond.resolve(true);
+        await settle();
+        expect(mocks.load).toHaveBeenCalledExactlyOnceWith(ref, rows[1].id);
+    });
+});

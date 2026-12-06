@@ -1847,6 +1847,8 @@ export const languageKorean = {
             `요약 ${summaries}개 · 로어 항목 ${lore}개 · 변수 ${variables}개`,
         loadConfirm: (name: string) =>
             `“${name}” 체크포인트를 불러올까요?\n\n메시지, 변수, 채팅 로어북, 메모리, 작가의 노트가 이 시점으로 교체되며, 불러오기 전에 현재 상태의 안전 백업이 먼저 저장됩니다.\n\n채팅 이름, 폴더, 프리셋·페르소나, 토글, 번역 설정, 모듈은 유지됩니다.`,
+        loadChangedConfirm: (name: string) =>
+            `확인 창이 열려 있는 동안 채팅이 변경되었습니다.\n\n그래도 “${name}” 체크포인트를 불러올까요? (불러오기 전에 최신 상태의 안전 백업이 먼저 저장됩니다.)`,
         deleteConfirm: (name: string) => `“${name}” 체크포인트를 삭제할까요?\n\n이 작업은 되돌릴 수 없습니다.`,
         loaded: "체크포인트를 불러왔습니다.",
         refreshPending:

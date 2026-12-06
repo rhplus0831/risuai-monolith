@@ -6,7 +6,7 @@
     import OptionInput from "../UI/GUI/OptionInput.svelte";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
     import { alertConfirm, alertError, alertInput, alertNormal } from "src/ts/alert";
-    import { chatEntry, isChatGenerating, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import { chatEntry, heldChatRevision, isChatGenerating, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { ResourceEpochMismatchError } from "src/ts/storage/resourceClient";
     import {
         checkpointLoadBusy,
@@ -176,7 +176,13 @@
         const row = selected;
         if (!row) return;
         void act(async () => {
+            const revisionBefore = heldChatRevision(ref);
             if (!(await alertConfirm(language.chatCheckpoints.loadConfirm(row.name))) || !stillHere(ref)) return;
+            const revisionAfter = heldChatRevision(ref);
+            if (revisionBefore !== null && revisionAfter !== revisionBefore) {
+                if (!(await alertConfirm(language.chatCheckpoints.loadChangedConfirm(row.name))) || !stillHere(ref))
+                    return;
+            }
             return await loadCheckpoint(ref, row.id);
         });
     }

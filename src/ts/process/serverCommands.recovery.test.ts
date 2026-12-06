@@ -598,6 +598,45 @@ describe("the end read from the job's status, and the chat read after the follow
         expect(stubs.alertToast).not.toHaveBeenCalled();
     });
 
+    it("retains online and visible wakes that arrive during the initial recovery read deadline", async () => {
+        for (const eventKind of ["online", "visibilitychange"] as const) {
+            stubs.refresh.mockReset();
+            stubs.record.mockReset();
+            stubs.alertToast.mockReset();
+            stubs.read.mockReset().mockResolvedValue(null);
+            stubs.stale.mockReturnValue(true);
+
+            const initial = holdRefresh();
+            const countBefore = follows().length;
+            const follow = commands.followJobToEnd(`wake-${eventKind}`, ref);
+            await whenAttached(countBefore + 1);
+            follows().at(-1)!.end(null);
+            await initial.started;
+
+            const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+            try {
+                if (eventKind === "online") {
+                    window.dispatchEvent(new Event("online"));
+                } else {
+                    document.dispatchEvent(new Event("visibilitychange"));
+                }
+
+                // Step deadline expires while initial read is still hung; settling initial read lets the
+                // retained wake run its retry immediately without a second wake event.
+                await vi.advanceTimersByTimeAsync(10_000);
+                expect(await follow).toBe("lost");
+                const retryRead = holdRefresh();
+                initial.resolve(false);
+                await retryRead.started;
+                expect(stubs.refresh).toHaveBeenCalledTimes(2);
+                retryRead.resolve(true);
+                await drainContinuations();
+            } finally {
+                visibility.mockRestore();
+            }
+        }
+    });
+
     it("does not read a chat this tab does not hold, and runs one chat's recovery reads one at a time: a newer recovery ends the older's reporting and reads after its copy settled, marking the chat stale again first", async () => {
         // The recovery reads' 10 s deadlines stay on the fake clock: no read here may lose to one.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

@@ -798,23 +798,35 @@ export async function uninstallPluginAtomic(
     request: PluginUninstallRequest,
     options: { beforeDispatch?: () => void } = {},
 ): Promise<PluginUninstallResult> {
+    const body = JSON.stringify(request);
+    const controller = new AbortController();
+    const dispatch = { sent: false };
+    const timer = setTimeout(() => controller.abort(), requestAllowanceMs(utf8ByteLength(body), 0));
     try {
         return checkedEpoch(
-            await sendJson<PluginUninstallResult>(PLUGIN_UNINSTALL_PATH, {
-                method: "POST",
-                mutation: true,
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify(request),
-                beforeDispatch: options.beforeDispatch,
-            }),
+            await sendJson<PluginUninstallResult>(
+                PLUGIN_UNINSTALL_PATH,
+                {
+                    method: "POST",
+                    mutation: true,
+                    headers: jsonHeaders,
+                    body,
+                    signal: controller.signal,
+                    beforeDispatch: options.beforeDispatch,
+                },
+                dispatch,
+            ),
         );
     } catch (error) {
+        if (controller.signal.aborted) throw new ResourceRequestDeadlineError(!dispatch.sent);
         if (
             error instanceof ResourceRequestError ||
             error instanceof ResourceConflictError ||
             error instanceof ResourceEpochMismatchError
         )
             throw error;
-        throw new ResourceRequestError(0, error instanceof Error ? error.message : String(error));
+        throw new ResourceRequestError(0, error instanceof Error ? error.message : String(error), null, !dispatch.sent);
+    } finally {
+        clearTimeout(timer);
     }
 }

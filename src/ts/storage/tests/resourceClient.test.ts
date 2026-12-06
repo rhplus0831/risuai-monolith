@@ -758,3 +758,41 @@ describe("character trash transport", () => {
         },
     );
 });
+
+describe("plugin uninstall transport", () => {
+    it("aborts a stalled uninstall at requestAllowanceMs and marks pre-dispatch vs post-dispatch notSent", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const request = { name: "stalled-plugin", baseRevision: "r1", deleteOwnedStorage: true };
+        const allowance = client.requestAllowanceMs(Buffer.byteLength(JSON.stringify(request)), 0);
+
+        // Post-dispatch hang: beforeDispatch ran, so notSent must be false.
+        server.current = {
+            fetch: (_path: string, init?: RequestInit) =>
+                new Promise((_resolve, reject) => {
+                    init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+                }),
+        };
+        const afterDispatch = client.uninstallPluginAtomic(request);
+        const caughtAfter = afterDispatch.catch((error) => error);
+        await vi.advanceTimersByTimeAsync(allowance - 1);
+        expect(calls).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        const postError = await caughtAfter;
+        expect(postError).toBeInstanceOf(client.ResourceRequestDeadlineError);
+        expect(postError.notSent).toBe(false);
+
+        // Pre-dispatch hang (auth/signing stalled): notSent must be true.
+        calls.length = 0;
+        server.waitForAuth = (init) =>
+            new Promise((_resolve, reject) => {
+                init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+            });
+        const beforeDispatch = client.uninstallPluginAtomic(request);
+        const caughtBefore = beforeDispatch.catch((error) => error);
+        await vi.advanceTimersByTimeAsync(allowance);
+        const preError = await caughtBefore;
+        expect(preError).toBeInstanceOf(client.ResourceRequestDeadlineError);
+        expect(preError.notSent).toBe(true);
+        expect(calls).toHaveLength(0);
+    });
+});

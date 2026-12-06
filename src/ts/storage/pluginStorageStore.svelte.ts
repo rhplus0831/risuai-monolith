@@ -1,6 +1,7 @@
 import { textHash } from "../../../shared/textHash.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { untrack } from "svelte";
+import isEqual from "lodash/isEqual";
 import { PLUGIN_STORAGE_DICTIONARIES } from "../../../shared/pluginStorage.ts";
 import { settings } from "./settingsViews.svelte";
 import { detach, MutationValidationError, requireJsonData, requireObject, writeEntries } from "./mutationValidation";
@@ -74,6 +75,9 @@ function dictionary(name: string, create: boolean): Dictionary | undefined {
 
 /** Sets `key` of the dictionary `name` inside `pluginCustomStorage` (created on demand). */
 function setEntry(name: string, key: string, value: unknown) {
+    const existing = dictionary(name, false);
+    // Callers already detach JSON data; writeEntries stores it unchanged, or deletes for undefined.
+    if (value !== undefined && existing && Object.hasOwn(existing, key) && isEqual(existing[key], value)) return;
     batchRecordWrites(() => {
         const next = writeEntries(dictionary(name, true), [[key, value]]);
         if (next) {
@@ -405,8 +409,11 @@ export function setPluginCustomValue(key: string, value: unknown, expectedRevisi
         }
         return;
     }
+    const normalizedValue = detach(value);
+    const current = settings.pluginStorage;
+    if (current && Object.hasOwn(current, key) && isEqual(current[key], normalizedValue)) return;
     batchRecordWrites(() => {
-        const next = writeEntries(storage(), [[key, detach(value)]]);
+        const next = writeEntries(storage(), [[key, normalizedValue]]);
         if (next) {
             settings.pluginStorage = next;
         }
@@ -435,5 +442,6 @@ export function replacePluginCustomStorage(value: unknown, expectedRevision?: nu
             next[name] = isPlainObject(incoming) && isPlainObject(stored) ? { ...incoming, ...stored } : stored;
         }
     }
+    if (isEqual(current, next)) return;
     settings.pluginStorage = next;
 }

@@ -638,12 +638,24 @@ async function recoverJobChat(ref: ChatRef, jobId: string, after: "lost" | "gone
         return false;
     }
     let active = true;
+    let wokeWhileWaiting = false;
+    const noteVisibleWake = () => {
+        if (document.visibilityState === "visible") wokeWhileWaiting = true;
+    };
+    const noteOnlineWake = () => {
+        wokeWhileWaiting = true;
+    };
+    const removeWaitingListeners = () => {
+        document.removeEventListener("visibilitychange", noteVisibleWake);
+        window.removeEventListener("online", noteOnlineWake);
+    };
     const removeListeners = () => {
         document.removeEventListener("visibilitychange", retry);
         window.removeEventListener("online", retry);
     };
     const end = () => {
         active = false;
+        removeWaitingListeners();
         removeListeners();
         if (recoveries.get(key) === end) {
             recoveries.delete(key);
@@ -664,29 +676,38 @@ async function recoverJobChat(ref: ChatRef, jobId: string, after: "lost" | "gone
         }
     };
     const refresh = () => readRecoveringChat(ref);
+    let retryStarted = false;
     const retry = () => {
-        if (document.visibilityState !== "visible") {
+        if (document.visibilityState !== "visible" || !active || retryStarted) {
             return;
         }
+        retryStarted = true;
         removeListeners();
-        if (!active) {
-            return;
-        }
         if (!isChatStale(ref)) {
             end();
             return;
         }
         void refresh().then((current) => (current ? recovered() : end()));
     };
+    document.addEventListener("visibilitychange", noteVisibleWake);
+    window.addEventListener("online", noteOnlineWake);
     const read = refresh();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const inTime = await Promise.race([
-        read,
-        new Promise<null>((resolve) => {
-            timer = setTimeout(() => resolve(null), STEP_DEADLINE_MS);
-        }),
-    ]);
-    clearTimeout(timer);
+    let inTime: boolean | null;
+    try {
+        inTime = await Promise.race([
+            read,
+            new Promise<null>((resolve) => {
+                timer = setTimeout(() => resolve(null), STEP_DEADLINE_MS);
+            }),
+        ]);
+    } catch (error) {
+        end();
+        throw error;
+    } finally {
+        clearTimeout(timer);
+        removeWaitingListeners();
+    }
     if (!active) {
         return false;
     }
@@ -699,6 +720,7 @@ async function recoverJobChat(ref: ChatRef, jobId: string, after: "lost" | "gone
     }
     document.addEventListener("visibilitychange", retry);
     window.addEventListener("online", retry);
+    if (wokeWhileWaiting && document.visibilityState === "visible" && isChatStale(ref)) retry();
     return false;
 }
 

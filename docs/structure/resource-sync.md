@@ -277,7 +277,11 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
 - While the request runs, `pluginUninstallWrite` holds `runCycle`, `flushResources`, pagehide chat sends, and feed or
   job adoption of both records; edits stay queued. The answer becomes the saved base without an echo write; a local edit
   made meanwhile merges through `mergeConcurrentChange` or becomes a conflict draft. Held hydrations then replay.
-- A 409 or failed request reaches the caller; nothing is adopted or read back.
+- `uninstallPluginAtomic` bounds its single attempt with `requestAllowanceMs` and throws `ResourceRequestDeadlineError`
+  with `notSent` if it expires.
+- A 409 or failed request reaches the caller; nothing is adopted, and an uncertain failure (neither epoch mismatch, 409,
+  nor `notSent`) queues readback of `plugins` and `pluginStorage` in `remoteRecords` (`readback: true`) for the refresh
+  that follows.
 
 ### Credential writes
 
