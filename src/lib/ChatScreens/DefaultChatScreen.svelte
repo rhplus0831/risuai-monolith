@@ -1144,14 +1144,13 @@
 
         const input = composerSendText(snapshot);
         const saysNothing = input === "" && settings.ui.useSayNothing && cha.at(-1)?.role !== "user";
-        // While a plugin is withheld here only a send a host can take goes, decided before anything is
-        // consumed. An empty Continue names the chat's last message, the placeholder included
-        // (`sendChatMain`'s anchor); an empty Send names none and stays here.
+        // Check before consuming anything. Empty Send can relay, and empty Continue can relay when
+        // it has a last message to name, including the placeholder added below.
         const pluginRefusal = composerSendRefusal({
             remoteSend: get(remoteSend),
             hostMode: get(hostMode),
-            emptyInput: input === "",
-            anchoredContinue: continueResponse && (saysNothing || (cha.at(-1)?.chatId ?? null) !== null),
+            unanchoredEmptyContinue:
+                continueResponse && input === "" && !saysNothing && (cha.at(-1)?.chatId ?? null) === null,
         });
         if (pluginRefusal) {
             alertError(pluginRefusal);
@@ -1165,10 +1164,10 @@
                 return;
             return sendMain(continueResponse, true);
         }
-        // The job runs the input stage and appends the user message.
         let serverInput: SendDraft | null = null;
         if (input === "") {
             if (saysNothing) {
+                // Save the placeholder in chat history so generation can use it without running the input stage.
                 appendMessage(ref, { role: "user", data: "*says nothing*" });
             }
         } else {
@@ -1219,12 +1218,11 @@
             files: [...draft.files],
         };
         const input = composerSendText(snapshot, "draft");
-        // Before `idsFor`, which replaces the retained retry ids: a refusal keeps an earlier uncertain request's id.
+        // A draft send can relay as an ordinary Send. Check before `idsFor` so a refusal keeps an earlier uncertain id.
         const pluginRefusal = composerSendRefusal({
             remoteSend: get(remoteSend),
             hostMode: get(hostMode),
-            emptyInput: input === "",
-            anchoredContinue: false,
+            unanchoredEmptyContinue: false,
         });
         if (pluginRefusal) {
             alertError(pluginRefusal);
@@ -1630,9 +1628,9 @@
      * Sends in `target` (default: the selected chat now), captured by the caller before its awaits.
      * `serverInput`: the input a server job appends (its user message is not part of the reroll).
      * `rerollTarget`: regenerates the named carrier in place, without recording a removed bundle.
-     * Without input, Continue names the last message seen now; it and in-place rerolls get a fresh
-     * request id for remote eligibility on every call. Other no-input sends stay local. With input,
-     * Continue uses the input's fresh ids and continues the user message its job appends.
+     * Without input, Send, Continue anchored to the last message, and in-place rerolls get a fresh
+     * request id for remote eligibility on every call. An unanchored Continue and rerolls by removal
+     * stay local. With input, Continue uses the input's fresh ids and continues the message its job appends.
      * `ran`: false for a refusal or an ambiguous create (the job may exist); it does not prove no job ran.
      * `ok`: whether it ran to a reply (`sendChat`'s result: false for a failed, lost, or stopped job too).
      * `settled`: nothing of the send writes to the chat any more (`sendChat`'s `onEnd`; false when it threw).
@@ -1719,7 +1717,9 @@
                 signal,
                 continue: continued,
                 ...sendInput,
-                ...(!serverInput && ((continued && anchor !== null) || rerollTarget) ? { requestId: v4() } : {}),
+                ...(!serverInput && !options.rerollByRemoval && (!continued || anchor !== null || rerollTarget)
+                    ? { requestId: v4() }
+                    : {}),
                 ...(!serverInput && continued && anchor !== null ? { continueMessageId: anchor } : {}),
                 ...rerollTarget,
                 ...(options.rerollByRemoval

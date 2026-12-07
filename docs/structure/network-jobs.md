@@ -186,8 +186,8 @@ send asks another browser to start the send and provide those callbacks.
 
 - `runSend` (`src/ts/process/index.svelte.ts`) checks `remoteSendEligible` after `beginLocalSend`. That reservation
   covers the remote wait and any fallback. In `src/lib/ChatScreens/DefaultChatScreen.svelte`, `sendChatMain` passes the
-  draft's ids for a Send with input and creates a fresh request id for an anchored Continue without input or an in-place
-  reroll. Empty Send and removal rerolls stay local.
+  draft's ids for a Send with input and creates a fresh request id for an empty Send, an anchored Continue without input
+  or an in-place reroll. Unanchored empty Continue and removal rerolls stay local.
 - The adapter pins the chat, runs `prepareServerJob` (the job preflight of `serverCommands.ts`), and posts the command
   with the request id as its id (`uncertain` when the send is marked `requestUncertain`); a retry goes to the host it
   went to while that host stays connected.
@@ -203,8 +203,8 @@ send asks another browser to start the send and provide those callbacks.
   the save loop's retry.
 - A Continue without input names the message it continues (`continueMessageId`, the chat's last message when pressed),
   so a message that lands before the host runs is not continued instead. A Continue with input names nothing: its job
-  appends the user message and continues it. A Continue or reroll is never retried under its request id (each press is a
-  new command, as locally); the adapter forgets such a command at its end.
+  appends the user message and continues it. An empty Send, Continue or reroll is never retried under its request id
+  (each press is a new command, as locally); the adapter forgets such a command at its end.
 - The relay rejects send fields that would have no effect, so they cannot alter retry identity. See `parsePost` in
   `server/src/routes/remoteCommands.ts` and [remote-command routes](self-host-server.md#remote-command-routes).
 - The composer waits for a connecting feed's hello before choosing an in-place reroll (`awaitServerRerollsInPlace`). See

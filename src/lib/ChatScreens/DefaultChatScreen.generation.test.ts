@@ -608,8 +608,14 @@ it("gives each in-place Reroll a fresh request with its reply and speaker, and g
     expect(sends.mock.calls[2][1]!.rerollMessageId).toBeUndefined();
 });
 
-it("sends an empty Send locally without request ids", async () => {
-    const ui = await mountComposer();
+it("gives an empty Send a fresh request id on each press while keeping unanchored empty Continue id-less", async () => {
+    const ui = await mountComposer({
+        configureChat: (chat) => {
+            delete chat.message[1].chatId;
+        },
+    });
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    settings.ui.useSayNothing = false;
     const sends = vi
         .spyOn(await import("src/ts/process/index.svelte"), "sendChat")
         .mockImplementation(async (_index, arg) => {
@@ -619,11 +625,28 @@ it("sends an empty Send locally without request ids", async () => {
     ui.click(ui.target.querySelector(".button-icon-send"));
     await until(() => sends.mock.calls.length === 1);
     await drive(Promise.resolve());
-    const [, arg] = sends.mock.calls[0];
-    expect(arg!.continue).toBe(false);
-    expect(arg!.requestId).toBeUndefined();
-    expect(arg!.userMessageId).toBeUndefined();
-    expect(arg!.continueMessageId).toBeUndefined();
+    ui.click(ui.target.querySelector(".button-icon-send"));
+    await until(() => sends.mock.calls.length === 2);
+    await drive(Promise.resolve());
+    const [, first] = sends.mock.calls[0];
+    const [, second] = sends.mock.calls[1];
+    expect(first!.continue).toBe(false);
+    expect(first!.requestId).toEqual(expect.any(String));
+    expect(first!.userMessageId).toBeUndefined();
+    expect(first!.continueMessageId).toBeUndefined();
+    expect(second!.continue).toBe(false);
+    expect(second!.requestId).toEqual(expect.any(String));
+    expect(second!.requestId).not.toBe(first!.requestId);
+
+    ui.menu();
+    ui.click(ui.menuItem(language.continueResponse));
+    await until(() => sends.mock.calls.length === 3);
+    await drive(Promise.resolve());
+    const [, continued] = sends.mock.calls[2];
+    expect(continued!.continue).toBe(true);
+    expect(continued!.requestId).toBeUndefined();
+    expect(continued!.userMessageId).toBeUndefined();
+    expect(continued!.continueMessageId).toBeUndefined();
 });
 
 it("refuses a removal reroll whose target changes during preflight, leaving replies and variables intact", async () => {
@@ -698,8 +721,8 @@ it.each(["empty Send", "text Send", "removal reroll"] as const)(
         settings.plugins = [pluginFixture("notes")];
         settings.ui.useSayNothing = true;
         await device.setPluginOffHere("notes", true);
-        // Empty Send stays local even when relay is enabled; a host-mode tab also sends text locally.
-        remoteSend.set(true);
+        // Local-only paths: empty Send when remote send is off, text Send in host mode, and removal reroll even when relay is on.
+        remoteSend.set(action !== "empty Send");
         hostMode.set(action === "text Send");
         onTestFinished(async () => {
             await device.setPluginOffHere("notes", false);
@@ -730,6 +753,7 @@ it.each(["empty Send", "text Send", "removal reroll"] as const)(
             await until(() => io.alertError.mock.calls.length === 1);
             expect(chatStore.findChat(ref)).toEqual(latest);
             expect(ui.input().value).toBe(action === "text Send" ? "keep this text" : "");
+            expect(io.confirm).not.toHaveBeenCalled();
             expect(journalWrite).not.toHaveBeenCalled();
             expect(send).not.toHaveBeenCalled();
             expect(io.createJob).not.toHaveBeenCalled();

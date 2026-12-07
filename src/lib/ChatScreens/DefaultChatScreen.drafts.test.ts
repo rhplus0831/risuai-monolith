@@ -1322,7 +1322,7 @@ it("keeps an uncertain draft's retained ids across a refused edit and retry", as
     });
 });
 
-it.each(["Send", "draft Send", "anchored Continue"] as const)(
+it.each(["Send", "empty Send", "empty Send with *says nothing*", "draft Send", "anchored Continue"] as const)(
     "relays %s while a plugin is withheld and a remote host can take it",
     async (action) => {
         const ui = await mountHookComposer(action === "draft Send" ? {} : { configureChat: () => {} });
@@ -1331,12 +1331,23 @@ it.each(["Send", "draft Send", "anchored Continue"] as const)(
         const relay = vi
             .spyOn(remote, "sendChatRemotely")
             .mockResolvedValue({ ok: true, outcome: "started", settled: true });
-        ui.settings.ui.useSayNothing = false;
+        const sayNothing = action === "empty Send with *says nothing*";
+        ui.settings.ui.useSayNothing = sayNothing;
         if (action === "draft Send") {
             ui.type("raw original");
             ui.enter(ui.draft()!, "reviewed draft");
         }
         if (action === "Send") ui.type("main text");
+        if (sayNothing) {
+            io.confirm.mockResolvedValueOnce(false);
+            ui.click(ui.target.querySelector(".button-icon-send"));
+            await until(() => io.confirm.mock.calls.length === 1);
+            await drive(Promise.resolve());
+            expect(io.confirm).toHaveBeenCalledWith(language.sayNothingConfirm);
+            expect(relay).not.toHaveBeenCalled();
+            expect(io.alertError).not.toHaveBeenCalled();
+            io.confirm.mockResolvedValueOnce(true);
+        }
         if (action === "anchored Continue") {
             ui.menu();
             ui.click(ui.menuItem(language.continueResponse));
@@ -1347,7 +1358,15 @@ it.each(["Send", "draft Send", "anchored Continue"] as const)(
         expect(arg).toMatchObject({ target: { chaId: "c", chatId: "a" }, requestId: expect.any(String) });
         if (action === "anchored Continue")
             expect(arg).toMatchObject({ continue: true, continueMessageId: "a-answer" });
-        else
+        else if (action === "empty Send" || sayNothing) {
+            expect(arg.continue).toBe(false);
+            expect(arg.input).toBeUndefined();
+            expect(arg.userMessageId).toBeUndefined();
+            expect(arg.continueMessageId).toBeUndefined();
+            const { findChat } = await import("src/ts/storage/chatStore.svelte");
+            const tail = findChat({ chaId: "c", chatId: "a" })!.message.at(-1)!;
+            expect(tail).toMatchObject(sayNothing ? { role: "user", data: "*says nothing*" } : { chatId: "a-answer" });
+        } else
             expect(arg).toMatchObject({
                 input: action === "Send" ? "main text" : "reviewed draft",
                 userMessageId: expect.any(String),
@@ -1356,3 +1375,23 @@ it.each(["Send", "draft Send", "anchored Continue"] as const)(
         expect(io.alertError).not.toHaveBeenCalled();
     },
 );
+
+it("still refuses an unanchored empty Continue while a plugin is withheld and remote send is on", async () => {
+    const ui = await mountHookComposer({
+        configureChat: (chat) => {
+            delete chat.message[1].chatId;
+        },
+    });
+    const { remote } = await withholdComposerPlugin();
+    remote.remoteSend.set(true);
+    const relay = vi
+        .spyOn(remote, "sendChatRemotely")
+        .mockResolvedValue({ ok: true, outcome: "started", settled: true });
+    ui.settings.ui.useSayNothing = false;
+    ui.menu();
+    ui.click(ui.menuItem(language.continueResponse));
+    await until(() => io.alertError.mock.calls.length === 1);
+    expect(io.alertError).toHaveBeenCalledWith(expect.stringContaining("notes is turned off on this device"));
+    expect(relay).not.toHaveBeenCalled();
+    expect(io.createJob).not.toHaveBeenCalled();
+});

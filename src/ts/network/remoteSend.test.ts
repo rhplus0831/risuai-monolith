@@ -303,8 +303,9 @@ it("refuses a discarded or refused write without posting or falling back", async
     }
 });
 
-it("routes caller-owned Continue and in-place rerolls remotely with their action fields, but keeps id-less actions local", async () => {
+it("routes caller-owned empty Sends, Continue and in-place rerolls remotely with their action fields, but keeps id-less actions local", async () => {
     const actions: [SendArg, Record<string, unknown>][] = [
+        [{ input: undefined, userMessageId: undefined }, { input: "" }],
         [
             { continue: true, continueMessageId: "last-reply", input: undefined, userMessageId: undefined },
             { input: "", continue: true, continueMessageId: "last-reply" },

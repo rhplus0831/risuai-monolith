@@ -210,18 +210,16 @@ export function localSendRefusal(): string | null {
 /**
  * The composer's refusal (Send, Continue and the draft send), asked before it consumes anything: `null`
  * when the send can go through a remote host, else `localSendRefusal()`. The screen passes the routing
- * facts, read when the send is pressed: the `remoteSend` and `hostMode` preferences, whether the
- * serialized composer text is empty, and whether the send is a Continue that names the chat's last
- * message. A host can take it when remote send is on, this tab is not in host mode, and the input is
- * not empty or the Continue names a message (as `remoteSendEligible` decides for the send it builds).
+ * preferences and whether this is an empty Continue without a message to anchor it. That Continue
+ * stays local because the screen supplies no request id for `remoteSendEligible`. Other composer sends,
+ * including an ordinary empty Send, can relay when remote send is enabled and host mode is off.
  */
 export function composerSendRefusal(route: {
     remoteSend: boolean;
     hostMode: boolean;
-    emptyInput: boolean;
-    anchoredContinue: boolean;
+    unanchoredEmptyContinue: boolean;
 }): string | null {
-    const relayed = route.remoteSend && !route.hostMode && (!route.emptyInput || route.anchoredContinue);
+    const relayed = route.remoteSend && !route.hostMode && !route.unanchoredEmptyContinue;
     return relayed ? null : localSendRefusal();
 }
 

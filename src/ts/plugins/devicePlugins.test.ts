@@ -234,3 +234,23 @@ it("notifies each listener relative to its subscription state and then its last 
         stopLater();
     }
 });
+
+it("refuses local composer routes while a plugin is withheld and allows relayed routes including empty Send", async () => {
+    const device = await deviceWith("[]", [plugin("notes")]);
+    expect(
+        device.composerSendRefusal({ remoteSend: false, hostMode: false, unanchoredEmptyContinue: true }),
+    ).toBeNull();
+    await device.setPluginOffHere("notes", true);
+    expect(
+        device.composerSendRefusal({ remoteSend: true, hostMode: false, unanchoredEmptyContinue: false }),
+    ).toBeNull();
+    expect(
+        device.composerSendRefusal({ remoteSend: false, hostMode: false, unanchoredEmptyContinue: false }),
+    ).toContain("notes");
+    expect(device.composerSendRefusal({ remoteSend: true, hostMode: true, unanchoredEmptyContinue: false })).toContain(
+        "notes",
+    );
+    expect(device.composerSendRefusal({ remoteSend: true, hostMode: false, unanchoredEmptyContinue: true })).toContain(
+        "notes",
+    );
+});
