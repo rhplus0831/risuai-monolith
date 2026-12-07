@@ -5,7 +5,7 @@ shipped behavior; [the archive](../archived-plan/README.md) indexes completed pl
 their last commit and path, and the [backlog](../README.md) holds what they left open.
 
 - [Structured Memory Panel Readability](structured-memory-panel-readability.md): drafted and audited 2026-12-07, no
-  P1 open; slices 1 to 6 have landed.
+  P1 open; slices 1 to 7 have landed.
 
 When a plan is completed or retired, remove its file and active link and record it
 in the archive, following the archive's procedure for the plan's open items. Use `None`
