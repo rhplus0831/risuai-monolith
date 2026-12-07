@@ -347,3 +347,12 @@ Left by the run: two of the plan's Limitations, accepted by the owner on 2026-12
 
 - A plugin loaded for now counts as ready once its startup settles, whatever the outcome (`loadPluginForNow` in `src/ts/plugins/devicePlugins.ts`). One whose hooks did not register (it threw before registering, or registers from a timer or an unawaited call) leaves a job this device starts with a hook missing and no withheld flag, and nothing says so. A fix would compare a job's manifest with what each plugin is expected to register, which no plugin declares today.
 - `pluginsWithheld` is taken when a job is created (`registeredHooks` in `src/ts/network/jobChannel.ts`). A job that outlives a load for now, or one running while a plugin is turned off here, goes on without that plugin's hooks; a callback for a category another loaded plugin registers then runs without the first plugin's hook and with no warning. A fix would freeze per-plugin membership in the job manifest.
+
+## Structured Memory Panel Readability
+
+Left by the run: the items of the plan's Not In This Plan that are still open work. The layout of the other tabs and changes to the edits and routes were scope limits, not wanted work, and are not listed.
+
+- Ordering the Pages list by last change or by grade, and filtering it by alias. The contents answer's page rows carry `id`, `title`, `type` and `bytes` only (`listing` in `server/src/data/memoryStore.ts`), so each needs a new listing field before `memoryPageOrder` in `src/ts/process/structuredMemory.svelte.ts` can use it.
+- Ordering a page's relationships by their latest change.
+- Keeping the selected page, the Read/Manage view and the open folds across tab switches and panel openings. A tab component exists only while it is selected, so its local state ends with a tab switch.
+- Splitting `PagesTab.svelte` (192 KB), or moving its snippets into components, waits for the owner (the plan's D11).

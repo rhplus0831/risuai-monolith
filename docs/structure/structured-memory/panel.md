@@ -21,9 +21,11 @@
   `readRecord`, `sendChange`, `openAskedEntry`, `sectionReverts`.
 - `src/lib/Others/StructuredMemory/MemoryTwoPane.svelte`: the two-pane shell of Pages, Evidence missing and Facts; a
   list pane and a detail body that scroll apart, a pinned header, the body's scroll reset on `resetKey`, and below `sm`
-  either the `pane` switch with Back (`narrow="switch"`) or the detail alone (`narrow="detail"`).
-- `src/lib/Others/StructuredMemory/panelStyles.ts`: class strings shared by the page reader and editor: the section
-  heading, the gaps between and inside sections, the divided list and its row, and the prose line height.
+  either the `pane` switch with Back (`narrow="switch"`) or the detail alone (`narrow="detail"`). Its root is
+  `data-memory-two-pane`, with the shown pane in `data-pane`.
+- `src/lib/Others/StructuredMemory/panelStyles.ts`: class strings shared by the page reader and editor and the Facts
+  tab: the section heading, the gaps between and inside sections, the divided list and its row, and the prose line
+  height.
 - `src/lib/Others/StructuredMemory/FactsTab.svelte` & `MemoryFactHolders.svelte`: knowledge fact manager, filters, and
   holders editor. `MemoryFactPeople.svelte` is its people list, fed by `memoryFactPeople` in
   `structuredMemory.svelte.ts`.
@@ -294,11 +296,17 @@ current name, then the saved one, with a localized label for missing custom mode
   `TimelineTab.test.ts` drives the Timeline request bounds.
 - `LogTab.test.ts`, `StructuredMemoryPanel.facts.test.ts` and `StructuredMemoryPanel.threads.test.ts` cover the Log,
   Facts and Threads tabs.
-- Browser: `e2e/structuredMemoryUi.spec.ts` checks the two-pane scrolling, the narrow switch with Back and the
-  short-viewport fallback at the default and a 390 px width, and that a Read section heading's computed font size is not
-  below its body's, that the jump bar's Facts button brings the facts heading into view below the pinned header, and
-  that Facts' people list and facts scroll apart with the bar pinned at a wide and a 390 px width; component tests see
-  no layout.
+- `StructuredMemoryPanel.pages.test.ts` checks the shell's `data-pane`, the list's folds, counts and orders, the jump
+  bar and the Records fold. It sets and resets `memoryPagesFoldedPreference` and `memoryPagesOrderPreference` itself,
+  since clearing `localStorage` leaves the writables' values. `memoryPageOrder`, `memoryFactPeople` and
+  `rankMemoryStatusRows` have their own cases in `src/ts/process/structuredMemory.test.ts`.
+- A test that reads a status row behind the count calls the harness's `expandStatusRows` first, and the browser spec
+  presses `data-memory-status-more`.
+- Browser: `e2e/structuredMemoryUi.spec.ts` checks the two-pane scrolling, the body's return to its top when another
+  page is chosen, the narrow switch with Back and the short-viewport fallback at the default and a 390 px width, that
+  Timeline still scrolls in the panel's container, and that a Read section heading's computed font size is not below its
+  body's, that the jump bar's Facts button brings the facts heading into view below the pinned header, and that Facts'
+  people list and facts scroll apart with the bar pinned at a wide and a 390 px width; component tests see no layout.
 - Focused: the tab command under [read's tests](read.md#tests) runs the panel's test files.
 
 ## Known Hazards
