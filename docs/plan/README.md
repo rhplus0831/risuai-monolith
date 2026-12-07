@@ -4,7 +4,8 @@ Plans live here while work is in progress. Current architecture guides describe
 shipped behavior; [the archive](../archived-plan/README.md) indexes completed plans with
 their last commit and path, and the [backlog](../README.md) holds what they left open.
 
-None
+- [Structured Memory Panel Readability](structured-memory-panel-readability.md): drafted 2026-12-07, not audited;
+  no slice has landed.
 
 When a plan is completed or retired, remove its file and active link and record it
 in the archive, following the archive's procedure for the plan's open items. Use `None`
