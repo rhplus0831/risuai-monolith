@@ -147,3 +147,10 @@ All **fixed in plan** (confirmed).
 - The edit Limitation should tie a person, filter or search change to the row leaving the list, and say drafts last
   for the tab session. Applied.
 - The language manual check should allow opening the count when another row comes first. Applied.
+
+## After the audit
+
+On 2026-12-07 the owner had the panel's sections split out of `read.md` into `panel.md` (`e41ed5c2a`), so that the
+plan's guide edits have room. The plan's Guide lines, its guide-size rule, its Order paragraph and its Sources name the
+new guide; that change is in the same commit as this note. No decision, slice text, file list or test list changed,
+and nothing was audited again. Where A23 above says `read.md`, the sections it means are now in `panel.md`.

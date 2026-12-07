@@ -12,7 +12,9 @@ which rows the status count counts (slice 7). Calls of the audit session that th
 put away when its row closes or leaves the list (D26 and its Limitation), the language-change row shows only outside
 the Settings tab (D22), and separate scrolling needs room (Limitations). Two claims wait for a real browser: the
 height chain (A24, settled first by slice 1's browser spec) and focus, announcements and the browser's text search
-across folds (A25, Manual Checks). No slice has landed.
+across folds (A25, Manual Checks). After the audit the owner had the panel's sections split out of `read.md` into
+`panel.md` (`e41ed5c2a`); the Guide lines and the guide-size rule below name the new guide, and nothing else changed.
+No slice has landed.
 
 Sources: the dialog shell, the status rows, `TABS`, `pressRebuild`, `chooseTab`, `languageChange` and the header
 comment of `src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte`; `select`, `createPage`, `runTool`,
@@ -26,8 +28,9 @@ comment of `src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte`; `sele
 and `memoryWriterNotice` in `src/ts/process/structuredMemory.svelte.ts`;
 `preference` in `src/ts/network/preference.ts`; `listing` in `server/src/data/memoryStore.ts` (read only, to bound
 what the list can order by); `e2e/structuredMemoryUi.spec.ts`; `src/lang/en.ts`, `src/lang/ko.ts`; the
-[read guide](../structure/structured-memory/read.md) and [UX copy and glossary](../ux-copy.md). The identifiers are
-the anchors. Re-verify each cited location before editing (`STRUCTURE.md` protocol step 5).
+[panel](../structure/structured-memory/panel.md) and [read](../structure/structured-memory/read.md) guides and
+[UX copy and glossary](../ux-copy.md). The identifiers are the anchors. Re-verify each cited location before editing
+(`STRUCTURE.md` protocol step 5).
 
 ## Goal
 
@@ -170,10 +173,12 @@ server's page listing); splitting `PagesTab.svelte`; the layout of the eight oth
 - Each slice updates the guide sections it names and checks that its new files resolve to the Structured Memory guide
   (`pnpm docs:owner <path>`; the folder's rule in `docs/structure/ownership.json` already covers them), then runs
   `pnpm check:docs`.
-- `read.md` is 39,282 bytes at `606998316`, 718 below its soft limit. Guide text for this plan replaces the sentences
-  it makes wrong and adds only what an editor needs: the file, the selector, the rule. A slice that leaves `read.md`
-  over the soft limit reports its bytes and the overage and neither splits nor trims it: that is the owner's decision
-  ([size limits](../structure/README.md#size-limits)).
+- The panel's guide is `panel.md`, 17,003 bytes at `e41ed5c2a`; its "Pages, Timeline, and Threads" section holds 4,759
+  bytes against a target of 7,000 and a limit of 8,000, above which `pnpm check:docs` fails. Guide text for this plan
+  replaces the sentences it makes wrong and adds only what an editor needs: the file, the selector, the rule. A slice
+  whose text would bring that section near its target gives its topic its own `###` heading under Flows instead
+  (Doc Maintenance, Guide outline). A slice that leaves the file near or over a file limit reports the bytes and
+  neither splits nor trims: that is the owner's decision ([size limits](../structure/README.md#size-limits)).
 - Full checks: `pnpm check`, `pnpm check:docs`, `pnpm format:check`, `pnpm --silent test:agent`, and the specs
   `pnpm --silent test:agent --e2e` selects for the diff.
 - Workflows: `opus-lite` for a slice without a size, `opus-workflow` for a _hard_ slice.
@@ -182,11 +187,11 @@ server's page listing); splitting `PagesTab.svelte`; the layout of the eight oth
 
 1 to 8 in order, one at a time. Slices 1 to 5 all edit `PagesTab.svelte`. Slice 6 uses the shell of slice 1 and the
 styles of slice 2. Slice 7 depends on no other slice's product code, but it shares `src/lang/en.ts`, `src/lang/ko.ts`,
-`read.md`, `e2e/structuredMemoryUi.spec.ts` and the panel's test files with the others, and
+`panel.md`, `e2e/structuredMemoryUi.spec.ts` and the panel's test files with the others, and
 `src/ts/process/structuredMemory.svelte.ts` and its test with slices 4 and 6, so it does not run beside them. Slice 8
 closes the plan.
 
-## Slice 1. The two-pane shell in Pages and Evidence missing (_hard_, `read.md`)
+## Slice 1. The two-pane shell in Pages and Evidence missing (_hard_, `panel.md`)
 
 New file: `src/lib/Others/StructuredMemory/MemoryTwoPane.svelte`. Existing: `PagesTab.svelte`,
 `StructuredMemoryPanel.pages.test.ts`, `e2e/structuredMemoryUi.spec.ts`, `src/lang/en.ts`, `src/lang/ko.ts` (the Back
@@ -237,10 +242,10 @@ label).
   - the fallback: with a viewport too short for the shell's minimum, the panel's container scrolls and the last list
     row and the end of the page can both be reached;
   - the Timeline tab still scrolls in the panel's container.
-- Guide: `read.md` (Files: the new file; The memory panel: which tabs own their scroll and the fallback; The Evidence
+- Guide: `panel.md` (Files: the new file; The memory panel: which tabs own their scroll and the fallback; The Evidence
   missing tab: the pane on the first selection and the advance; Tests: the browser check).
 
-## Slice 2. Headings and one row style (`read.md`)
+## Slice 2. Headings and one row style (`panel.md`)
 
 New file: `src/lib/Others/StructuredMemory/panelStyles.ts`. Existing: `PagesTab.svelte`, `MemoryEntryList.svelte`,
 `MemoryPageShifts.svelte`, `e2e/structuredMemoryUi.spec.ts`.
@@ -262,9 +267,9 @@ New file: `src/lib/Others/StructuredMemory/panelStyles.ts`. Existing: `PagesTab.
   keep their borders, since each holds controls.
 - Tests: no component test, since nothing a press does changes. The browser test of slice 1 gains one assertion: the
   computed font size of a Read section heading is not smaller than that of the section's body.
-- Guide: `read.md` (Files: the new file; Tests: the heading assertion).
+- Guide: `panel.md` (Files: the new file; Tests: the heading assertion).
 
-## Slice 3. Read is for reading (`read.md`)
+## Slice 3. Read is for reading (`panel.md`)
 
 Existing: `PagesTab.svelte`, `StructuredMemoryPanel.facts.test.ts`, `StructuredMemoryPanel.pages.test.ts`,
 `e2e/structuredMemoryUi.spec.ts`, `src/lang/en.ts`, `src/lang/ko.ts`.
@@ -286,9 +291,9 @@ Existing: `PagesTab.svelte`, `StructuredMemoryPanel.facts.test.ts`, `StructuredM
 - Tests: Read renders no Reveal, Lock, Delete, Add opener or add form and Manage does, sending the same edits; the
   eight-row cut and the secrets-first order; the fold is closed at first and holds the same lines. The browser spec
   opens the page's fold before an assertion that needs its lines visible.
-- Guide: `read.md` (Pages, Timeline, and Threads).
+- Guide: `panel.md` (Pages, Timeline, and Threads).
 
-## Slice 4. The Pages list: folding, counts, order (`read.md`)
+## Slice 4. The Pages list: folding, counts, order (`panel.md`)
 
 Existing: `PagesTab.svelte`, `src/ts/process/structuredMemory.svelte.ts` and its test,
 `StructuredMemoryPanel.pages.test.ts`, `tests/panelHarness.ts` when the preference reset is shared,
@@ -320,10 +325,10 @@ Existing: `PagesTab.svelte`, `src/ts/process/structuredMemory.svelte.ts` and its
   list show open; a selected row past the budget stays rendered after a query is cleared, a group is folded and the
   order changes; the counts follow the filter; the select reorders inside a group and leaves the scene first. The
   tests set and reset both preferences themselves: the writable keeps its value when the storage alone is cleared.
-- Guide: `read.md` (Pages, Timeline, and Threads; State: the two preferences; The Evidence missing tab: the list keeps
+- Guide: `panel.md` (Pages, Timeline, and Threads; State: the two preferences; The Evidence missing tab: the list keeps
   contents order).
 
-## Slice 5. The jump bar and folded Records (`read.md`)
+## Slice 5. The jump bar and folded Records (`panel.md`)
 
 Existing: `PagesTab.svelte`, `StructuredMemoryPanel.pages.test.ts`, `StructuredMemoryPanel.pageRelationships.test.ts`,
 `StructuredMemoryPanel.relationships.test.ts`, `e2e/structuredMemoryUi.spec.ts`, `src/lang/en.ts`, `src/lang/ko.ts`.
@@ -353,9 +358,9 @@ Existing: `PagesTab.svelte`, `StructuredMemoryPanel.pages.test.ts`, `StructuredM
   another selection; the pending and failed naming read; the counts. The existing relationship and naming tests open
   Records before they press its controls. The browser test of slice 1 gains: pressing Facts in the bar brings the
   facts heading into view below the pinned header.
-- Guide: `read.md` (Pages, Timeline, and Threads; Tests: the jump assertion).
+- Guide: `panel.md` (Pages, Timeline, and Threads; Tests: the jump assertion).
 
-## Slice 6. Facts by person (_hard_, `read.md`)
+## Slice 6. Facts by person (_hard_, `panel.md`)
 
 New file: `src/lib/Others/StructuredMemory/MemoryFactPeople.svelte`. Existing: `FactsTab.svelte`,
 `MemoryTwoPane.svelte`, `panelStyles.ts`, `src/ts/process/structuredMemory.svelte.ts` and its test,
@@ -412,10 +417,10 @@ New file: `src/lib/Others/StructuredMemory/MemoryFactPeople.svelte`. Existing: `
   that row opening the current fact with the draft kept as a conflict; a jump opens its row under All, also
   for a common fact that sits past the cut behind more than 200 secrets; the "Believes" mark; the select and the list
   share `pageFilter`. Browser spec: the people list and the facts scroll apart, and the bar stays in the viewport.
-- Guide: `read.md` (Files: the new file; The memory panel: Facts owns its scroll too; Pages, Timeline, and Threads:
+- Guide: `panel.md` (Files: the new file; The memory panel: Facts owns its scroll too; Pages, Timeline, and Threads:
   the Facts paragraph; Panel edits: when an edit is put away).
 
-## Slice 7. The panel's top (_hard_, `read.md`, `rebuild.md`, `lifecycle.md`)
+## Slice 7. The panel's top (_hard_, `panel.md`, `rebuild.md`, `lifecycle.md`)
 
 Existing: `StructuredMemoryPanel.svelte`, `SettingsTab.svelte`, `src/ts/process/structuredMemory.svelte.ts` and its
 test, `StructuredMemoryPanel.test.ts`, `StructuredMemoryPanel.records.test.ts`, `StructuredMemoryPanel.threads.test.ts`
@@ -455,7 +460,7 @@ test, `StructuredMemoryPanel.test.ts`, `StructuredMemoryPanel.records.test.ts`, 
   and is absent there; a hidden row's `role="status"` element is not in the document. Existing tests that read a row
   which is now hidden press the count first, and the two browser specs do the same where their setup has more than
   one row.
-- Guides: `read.md` (The memory panel, Panel edits, The writer line), `rebuild.md` (Files, A run, The language change),
+- Guides: `panel.md` (The memory panel, Panel edits, The writer line), `rebuild.md` (Files, A run, The language change),
   `lifecycle.md` (The adoption choice).
 
 ## Slice 8. Close-out
@@ -463,8 +468,8 @@ test, `StructuredMemoryPanel.test.ts`, `StructuredMemoryPanel.records.test.ts`, 
 - Run the full checks on the integrated tree.
 - `docs/backlog/deferred-work.md`: record the items of Not In This Plan that are still wanted.
 - `docs/backlog/manual-checks.md`: record the Manual Checks that were not run.
-- `read.md`: one pass over Files and Tests for the plan's new files, selectors and browser checks, replacing the
-  sentence that the read path has no browser spec of its own; `pnpm check:docs`.
+- `panel.md`: one pass over Files and Tests for the plan's new files, selectors and browser checks;
+  `pnpm check:docs`.
 
 ## Decisions
 
