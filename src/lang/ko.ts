@@ -3549,6 +3549,12 @@ export const languageKorean = {
         },
         pages: {
             back: "목록으로",
+            jumpToSection: "문서 항목",
+            records: {
+                title: "관련 기록",
+                threads: (count: number) => `스레드 ${count}개`,
+                counterparts: (count: number) => `관계 상대 ${count}개`,
+            },
             slotsSummary: (included: number, omitted: number) =>
                 `최근 전송: 항목 ${included}개 포함, ${omitted}개 제외`,
             facts: {

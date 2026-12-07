@@ -223,6 +223,7 @@ it("groups shifts by counterparty, caps initial rows, expands history, switches 
     await settle();
 
     // 8 counterparties exist for Alice; initial cap shows 6 rows with show-all toggle.
+    click("[data-memory-page-records] > summary");
     expect(target.querySelectorAll("[data-memory-page-shift-row]")).toHaveLength(6);
     click("[data-memory-page-shifts-all]");
     expect(target.querySelectorAll("[data-memory-page-shift-row]")).toHaveLength(8);
@@ -258,6 +259,7 @@ it("groups shifts by counterparty, caps initial rows, expands history, switches 
     expect(query('[data-memory-page="kael"]')?.getAttribute("aria-current")).toBe("true");
 
     // Jump to the global Relationships tab with Kael preselected.
+    click("[data-memory-page-records] > summary");
     click("[data-memory-page-shifts-graph]");
     await settle();
     expect(query('[data-memory-panel="relationships"]')).not.toBeNull();

@@ -7,13 +7,16 @@ import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte
 import { findChat } from "src/ts/storage/chatStore.svelte";
 import {
     STRUCTURED_MEMORY_LIMITS,
+    type MemoryFact,
     type MemoryPage,
     type StructuredMemoryContentsAnswer,
+    type StructuredMemoryFindHit,
 } from "../../../../shared/structuredMemory.ts";
 import {
     changeSelect,
     choosePageView,
     click,
+    deferred,
     open,
     press,
     query,
@@ -143,7 +146,7 @@ function serveCharacterRelationships(extraPages: MemoryPage[] = []) {
         { id: "e-retracted", title: "Old rumor", status: "retracted", bytes: 100 },
     ];
     const baseFetch = io.authFetch.getMockImplementation()!;
-    const state = { revision: "rev-1", pages, events };
+    const state = { revision: "rev-1", pages, events, facts: [] as StructuredMemoryContentsAnswer["facts"] };
     io.authFetch.mockImplementation(async (url, init, options) => {
         if (url === timelineCoverageRoute || url.includes("/coverage")) {
             return Response.json({
@@ -172,7 +175,7 @@ function serveCharacterRelationships(extraPages: MemoryPage[] = []) {
                 trash: [],
                 events: state.events,
                 threads: [],
-                facts: [],
+                facts: state.facts,
                 runs: [],
                 adoption: { adoptable: 0, declined: false, resettable: false },
                 rebuild: null,
@@ -317,6 +320,169 @@ function serveCharacterRelationships(extraPages: MemoryPage[] = []) {
     });
     return state;
 }
+
+function serveCharacterRecords() {
+    const state = serveCharacterRelationships();
+    const event = (id: string, title: string, sourceIndex: number) => ({
+        kind: "event" as const,
+        id,
+        title,
+        sourceIndex,
+        excerpt: "",
+    });
+    const hits: StructuredMemoryFindHit[] = [
+        {
+            ...event("e1", "Arrival", 0),
+            mention: {
+                grade: 3,
+                storyTime: "",
+                knowledge: [{ fact: "The night watch changes at dawn", stance: "knows", secret: false }],
+                shifts: [
+                    { from: "alice", to: "bob", direction: "trust", note: "" },
+                    { from: "bob", to: "alice", direction: "respect", note: "" },
+                    { from: "alice", to: "carol", direction: "wary", note: "" },
+                ],
+            },
+        },
+        event("e2", "The patrol", 1),
+        event("e3", "A quiet meal", 2),
+        event("e4", "The rescue", 3),
+        { kind: "thread", id: "t", title: "Changing the watch", state: "open" },
+    ];
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url.startsWith("/api/memory/structured/c/k/find?page=alice"))
+            return Response.json({ revision: state.revision, hits, next: null });
+        if (url.startsWith("/api/memory/structured/c/k/find?page=bob"))
+            return Response.json({ revision: state.revision, hits: [hits[0]], next: null });
+        return fetch(url, init, options);
+    });
+    return state;
+}
+
+it("groups a character's Read blocks and counts loaded items in the jump bar and Records", async () => {
+    const state = serveCharacterRecords();
+    const factsRead = deferred<Response>();
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation((url, init, options) =>
+        url.startsWith("/api/memory/structured/c/k/facts") ? factsRead.promise : fetch(url, init, options),
+    );
+    const fact = (id: string, subjectPageId: string, heldByAlice = false): MemoryFact => ({
+        id,
+        fact: id,
+        visibility: "common",
+        subjectPageId,
+        holders: heldByAlice ? [{ pageId: "alice", stance: "knows" }] : [],
+        quote: "",
+        provenance: [],
+        sources: [],
+        locked: false,
+        updatedAt: 1,
+    });
+    const facts = [
+        fact("about-alice", "alice"),
+        fact("known-by-alice", "bob", true),
+        fact("about-and-known-by-alice", "alice", true),
+        fact("about-bob", "bob"),
+    ];
+    state.facts = facts.map(({ id, fact, visibility }) => ({ id, fact, visibility, bytes: 100 }));
+
+    await open();
+    click('[data-memory-page="alice"]');
+    await settle();
+
+    const { pages, timeline } = language.structuredMemory;
+    const part = (name: string) => `[data-memory-page-part="${name}"]`;
+    expect(
+        [...target.querySelectorAll<HTMLElement>("[data-memory-pane-body] [data-memory-page-part]")].map(
+            (node) => node.dataset.memoryPagePart,
+        ),
+    ).toEqual(["overview", "relationships", "facts", "records"]);
+    const inOrder = (scope: string, selectors: string[]) =>
+        [...target.querySelectorAll(`${scope} :is(${selectors.join(", ")})`)].map((block) =>
+            selectors.find((selector) => block.matches(selector)),
+        );
+    const overviewBlocks = [
+        "[data-memory-page-aliases]",
+        "[data-memory-page-links]",
+        '[data-memory-section="identity"]',
+        '[data-memory-entry-slot="inventory"]',
+    ];
+    expect(inOrder(part("overview"), overviewBlocks)).toEqual(overviewBlocks);
+    expect(query(`${part("relationships")}[data-memory-relationships-read]`)).not.toBeNull();
+    const factBlocks = ["[data-memory-page-facts]", "[data-memory-page-knowledge]"];
+    expect(inOrder(part("facts"), factBlocks)).toEqual(factBlocks);
+    const recordBlocks = ["[data-memory-page-shifts]", "[data-memory-page-threads]", "[data-memory-page-events]"];
+    expect(inOrder(part("records"), recordBlocks)).toEqual(recordBlocks);
+
+    const jumpButtons = () =>
+        [...target.querySelectorAll<HTMLButtonElement>("button[data-memory-page-jump]")].map((button) => [
+            button.dataset.memoryPageJump,
+            button.textContent?.match(/\b\d+\b/)?.[0] ?? null,
+        ]);
+    const expectedButtons = (factCount: string | null) => [
+        ["overview", null],
+        ["relationships", "2"],
+        ["facts", factCount],
+        ["records", "4"],
+    ];
+    expect(jumpButtons()).toEqual(expectedButtons(null));
+    factsRead.resolve(Response.json({ revision: state.revision, facts, next: null, rebuild: null }));
+    await settle();
+    expect(jumpButtons()).toEqual(expectedButtons("3"));
+    const summary = query("[data-memory-page-records] > summary")?.textContent;
+    expect(summary).toContain(timeline.eventCount(4));
+    expect(summary).toContain(pages.records.threads(1));
+    expect(summary).toContain(pages.records.counterparts(2));
+
+    await choosePageView("manage");
+    expect(jumpButtons()).toEqual([]);
+    const manageBlocks = [
+        '[data-memory-section="identity"]',
+        "[data-memory-relationships-manage]",
+        '[data-memory-entry-slot="inventory"]',
+        "[data-memory-page-facts]",
+        '[data-memory-history-id="hist-npc-1"]',
+        "[data-memory-page-events]",
+    ];
+    expect(inOrder("[data-memory-pane-body]", manageBlocks)).toEqual(manageBlocks);
+});
+
+it("opens Records from its summary and jump button, preserves the shift filter, and closes it on page selection", async () => {
+    serveCharacterRecords();
+    await open();
+    click('[data-memory-page="alice"]');
+    await settle();
+
+    const records = () => target.querySelector<HTMLDetailsElement>("details[data-memory-page-records]");
+    const summary = "[data-memory-page-records] > summary";
+    expect(records()?.open).toBe(false);
+    click(summary);
+    expect(records()?.open).toBe(true);
+
+    const mutual = [...records()!.querySelectorAll<HTMLButtonElement>("[data-memory-page-shifts] button")].find(
+        (button) => button.textContent?.trim() === language.structuredMemory.relationships.mutual,
+    );
+    expect(mutual).toBeDefined();
+    mutual!.click();
+    await settle();
+    expect(mutual?.getAttribute("aria-pressed")).toBe("true");
+    click(summary);
+    expect(records()?.open).toBe(false);
+    expect(records()?.contains(mutual!)).toBe(true);
+
+    click('button[data-memory-page-jump="records"]');
+    await settle();
+    expect(records()?.open).toBe(true);
+    expect(mutual?.getAttribute("aria-pressed")).toBe("true");
+    expect(query('[data-memory-page-shift-row="bob"]')).not.toBeNull();
+    expect(query('[data-memory-page-shift-row="carol"]')).toBeNull();
+
+    click('[data-memory-page="bob"]');
+    await settle();
+    expect(query('[data-memory-page="bob"]')?.getAttribute("aria-current")).toBe("true");
+    expect(records()?.open).toBe(false);
+});
 
 function chooseSelectValue(selector: string, value: string) {
     const select = target.querySelector<HTMLSelectElement>(selector)!;

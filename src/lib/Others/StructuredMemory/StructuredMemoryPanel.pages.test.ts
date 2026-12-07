@@ -48,6 +48,7 @@ import {
     sentEdits,
     serveMemory,
     servePageTools,
+    serveResponseAt,
     serveUnsupported,
     settle,
     setupStructuredMemoryPanel,
@@ -535,6 +536,70 @@ it("searches page and event text, selects hits, and restores the tree when clear
     expect(query('[data-memory-event="event"]')?.textContent).toContain("The gate opened");
 });
 
+it("omits a one-part scene jump bar and shows the overview and facts jumps for a note", async () => {
+    serveMemory();
+    const state = servePageTools();
+    state.pages[1] = { ...state.pages[1], id: "note", type: "note", sections: [] };
+    await open();
+
+    const partNames = () =>
+        [...target.querySelectorAll("[data-memory-page-part]")].map((part) =>
+            part.getAttribute("data-memory-page-part"),
+        );
+    click('[data-memory-page="scene"]');
+    await settle();
+    expect(partNames()).toEqual(["overview"]);
+    expect(query("[data-memory-page-jump]")).toBeNull();
+    expect(query("[data-memory-page-facts]")).toBeNull();
+    expect(query("[data-memory-entry-slot]")).toBeNull();
+
+    click('[data-memory-page="note"]');
+    await settle();
+    expect(partNames()).toEqual(["overview", "facts"]);
+    expect(
+        [...target.querySelectorAll<HTMLButtonElement>("button[data-memory-page-jump]")].map(
+            (button) => button.dataset.memoryPageJump,
+        ),
+    ).toEqual(["overview", "facts"]);
+    expect(query('[data-memory-page-part="overview"]')?.textContent).toContain(
+        language.structuredMemory.pages.noSections,
+    );
+    expect(query("[data-memory-entry-slot]")).toBeNull();
+});
+
+it("starts the naming read in Read and shows pending and failed Records outside a fold", async () => {
+    serveMemory();
+    const namingRead = deferred<Response>();
+    serveResponseAt("/api/memory/structured/c/k/find?page=scene", () => namingRead.promise);
+    await open();
+    click('[data-memory-page="scene"]');
+    await settle();
+
+    const recordsPart = '[data-memory-page-part="records"]';
+    expect(reads("find?page=scene")).toHaveLength(1);
+    expect(query(recordsPart)?.textContent).toContain(language.structuredMemory.panel.loading);
+    expect(query("[data-memory-page-knowledge]")).toBeNull();
+    expect(query(recordsPart)?.querySelector("details")).toBeNull();
+    expect(query("[data-memory-page-records]")).toBeNull();
+    expect(
+        [...target.querySelectorAll<HTMLButtonElement>("button[data-memory-page-jump]")].map((button) => [
+            button.dataset.memoryPageJump,
+            button.textContent?.trim(),
+        ]),
+    ).toEqual([
+        ["overview", language.structuredMemory.pages.headings.overview],
+        ["records", language.structuredMemory.pages.records.title],
+    ]);
+
+    namingRead.resolve(Response.json({ error: "Unavailable" }, { status: 500 }));
+    await settle();
+    const failure = query(`${recordsPart} [data-memory-page-events-failure]`);
+    expect(failure?.getAttribute("role")).toBe("alert");
+    expect(failure?.closest("details")).toBeNull();
+    expect(query(recordsPart)?.textContent).not.toContain(language.structuredMemory.panel.loading);
+    expect(query("[data-memory-page-records]")).toBeNull();
+});
+
 it("reads what events and threads say of a page, keeps a long event list short, and links to Timeline", async () => {
     const state = serveMemory();
     const pages = language.structuredMemory.pages;
@@ -617,6 +682,7 @@ it("reads what events and threads say of a page, keeps a long event list short, 
     await open();
     click('[data-memory-page="p"]');
     await settle();
+    click("[data-memory-page-records] > summary");
     expect(reads("find")).toHaveLength(1);
     // Read asks at once: the newest five and the one graded important, newest first.
     expect(eventLinks()).toEqual(["e6", "e5", "e4", "e3", "e2", "e0"]);
@@ -764,6 +830,7 @@ it("says when a page's lookup fails and when its event list was cut", async () =
     fail = false;
     click("[data-memory-panel-refresh]");
     await settle();
+    click("[data-memory-page-records] > summary");
     expect(query("[data-memory-page-events-failure]")).toBeNull();
     // The cut drops the oldest event, and the line says the list holds the newest.
     expect(query("[data-memory-page-event]")?.dataset.memoryPageEvent).toBe(`e${MEMORY_FIND_HITS_MAX}`);

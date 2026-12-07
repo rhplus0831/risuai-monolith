@@ -3670,6 +3670,12 @@ export const languageEnglish = {
         },
         pages: {
             back: "Back",
+            jumpToSection: "Page sections",
+            records: {
+                title: "Records",
+                threads: (count: number) => `${count} ${count === 1 ? "thread" : "threads"}`,
+                counterparts: (count: number) => `${count} ${count === 1 ? "counterpart" : "counterparts"}`,
+            },
             slotsSummary: (included: number, omitted: number) =>
                 `Latest send: ${included} ${included === 1 ? "section" : "sections"} included, ${omitted} left out`,
             facts: {

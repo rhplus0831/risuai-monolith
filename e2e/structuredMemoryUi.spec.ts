@@ -366,6 +366,21 @@ test("memory pages scroll independently with a pinned header, narrow Back naviga
                 .locator("[data-memory-section-body] p")
                 .evaluate((node) => parseFloat(getComputedStyle(node).fontSize));
             expect(headingSize).toBeGreaterThanOrEqual(paragraphSize);
+
+            const factsJump = panel.locator('button[data-memory-page-jump="facts"]');
+            const factsHeading = body.locator('[data-memory-page-part="facts"] [data-memory-page-facts] h3');
+            await expect(factsHeading).not.toBeInViewport();
+            const beforeJump = await scrollTop(body);
+            await factsJump.click();
+            await expect(factsHeading).toBeInViewport({ ratio: 1 });
+            await expect(ledger).toBeVisible();
+            expect(await scrollTop(body)).toBeGreaterThan(beforeJump);
+            const headerBottom = await factsJump.evaluate(
+                (button) => button.closest("nav")!.parentElement!.getBoundingClientRect().bottom,
+            );
+            const factsTop = (await factsHeading.boundingBox())!.y;
+            expect(factsTop).toBeGreaterThanOrEqual(headerBottom);
+
             await scrollToEnd(body);
             const bodyPosition = await scrollTop(body);
             expect(bodyPosition).toBeGreaterThan(0);
@@ -375,6 +390,7 @@ test("memory pages scroll independently with a pinned header, narrow Back naviga
                 panel.locator("[data-memory-page-type]"),
                 panel.getByRole("button", { name: "Read", exact: true }),
                 panel.getByRole("button", { name: "Manage", exact: true }),
+                factsJump,
             ]) {
                 await expect(pinned).toBeInViewport({ ratio: 1 });
                 await expectBounded(pinned);

@@ -157,6 +157,25 @@ chapters read releases the controls.
 
 See [Threads](threads.md) for panel targets, quiet-thread reports, composer reminders, and review.
 
+### A page's Read parts
+
+`PagesTab.svelte` groups Read into parts, each marked `data-memory-page-part`, in this order: `overview` (aliases and
+links, prose sections, `entryLists`, the no-sections line), `relationships` (`relationshipsRead`), `facts` (`pageFacts`,
+then the knowledge of the `/find?page=` answer once it has answered), and `records` (`MemoryPageShifts`, the threads and
+the events naming the page). `readParts` decides which parts render and feeds both the body and the bar, so the two
+agree.
+
+With two or more parts, the pinned header holds the jump bar: one button per part (`data-memory-page-jump`) with the
+loaded count of relationships, `selectedFacts` while the facts read is held, or naming events once answered. A press
+scrolls the part to the top of the detail's body; it unmounts nothing. Manage, the trash and Evidence missing get no
+bar.
+
+Records is a closed `<details>` (`data-memory-page-records`) whose summary counts events, threads and the counterparts
+of `groupPageShifts`; its contents stay mounted while closed, so the shift filters survive. Records in the bar opens it
+first, and selecting another page closes it. While the naming read is pending the part is a loading line; when it
+failed, the part holds `data-memory-page-events-failure` outside any fold; an answer with no events and no threads
+leaves the part out.
+
 ### The Evidence missing tab
 
 The panel lists Evidence missing when health counts flagged sections or the tab is selected. Without health, a notice
@@ -243,7 +262,8 @@ current name, then the saved one, with a localized label for missing custom mode
   Facts and Threads tabs.
 - Browser: `e2e/structuredMemoryUi.spec.ts` checks the two-pane scrolling, the narrow switch with Back and the
   short-viewport fallback at the default and a 390 px width, and that a Read section heading's computed font size is not
-  below its body's; component tests see no layout.
+  below its body's, and that the jump bar's Facts button brings the facts heading into view below the pinned header;
+  component tests see no layout.
 - Focused: the tab command under [read's tests](read.md#tests) runs the panel's test files.
 
 ## Known Hazards
