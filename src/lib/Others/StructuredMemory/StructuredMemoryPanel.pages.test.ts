@@ -102,6 +102,266 @@ async function chooseUnsupported() {
 const preserveCheckbox = () =>
     target.querySelector<HTMLInputElement>(`input[alt="${language.structuredMemory.pages.unsupported.preserve}"]`)!;
 
+const pane = () => query("[data-memory-two-pane]")?.getAttribute("data-pane");
+
+it("reveals selected rows and lets Back preserve a draft while Stay declines navigation", async () => {
+    serveMemory();
+    await open();
+    expect(pane()).toBe("list");
+    const list = query("[data-memory-pane-list]");
+    const detail = query("[data-memory-page-detail]");
+    const body = query("[data-memory-pane-body]");
+    expect(list).not.toBeNull();
+    expect(body).not.toBeNull();
+    expect(detail?.contains(body)).toBe(true);
+    expect(body?.textContent).toContain(language.structuredMemory.pages.select);
+
+    click('[data-memory-page="p"]');
+    await settle();
+    expect(pane()).toBe("detail");
+    const title = query("[data-memory-page-detail] h2");
+    const badge = query("[data-memory-page-detail] [data-memory-page-type]");
+    expect(title?.textContent).toBe("The gate");
+    expect(badge?.textContent?.trim()).toBe(language.structuredMemory.pages.types.location);
+    for (const header of [title, badge, pageViewButton("read"), pageViewButton("manage")]) {
+        expect(header).toBeTruthy();
+        expect(detail?.contains(header!)).toBe(true);
+        expect(body?.contains(header!)).toBe(false);
+    }
+    expect(body?.querySelector('[data-memory-section="Facts"]')?.textContent).toContain("Original memory");
+    expect(
+        query("[data-memory-pane-back]")!.compareDocumentPosition(title!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await choosePageView("manage");
+    press("[data-memory-section-edit]");
+    typeSection("Draft for the gate");
+    click("[data-memory-pane-back]");
+    await settle();
+    expect(pane()).toBe("list");
+    expect(query('[data-memory-page="p"]')?.getAttribute("aria-current")).toBe("true");
+    expect(query("[data-memory-pane-list]")).toBe(list);
+    expect(query("[data-memory-page-detail]")).toBe(detail);
+    expect(query("[data-memory-pane-body]")).toBe(body);
+    expect(target.querySelector("textarea")?.value).toBe("Draft for the gate");
+    expect(alertSelect).not.toHaveBeenCalled();
+    expect(alertConfirm).not.toHaveBeenCalled();
+
+    // The selected row still reveals its detail, without a draft question.
+    click('[data-memory-page="p"]');
+    await settle();
+    expect(pane()).toBe("detail");
+    expect(alertSelect).not.toHaveBeenCalled();
+    click("[data-memory-pane-back]");
+    vi.mocked(alertSelect).mockResolvedValueOnce("0");
+    click('[data-memory-page="scene"]');
+    await settle();
+    expect(alertSelect).toHaveBeenCalledOnce();
+    expect(pane()).toBe("list");
+    expect(query('[data-memory-page="p"]')?.getAttribute("aria-current")).toBe("true");
+    expect(target.querySelector("textarea")?.value).toBe("Draft for the gate");
+    expect(sentEdits()).toEqual([]);
+});
+
+it("reveals search hits, detail links and page jumps from another tab", async () => {
+    const state = serveMemory();
+    state.page.links = ["scene"];
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) =>
+        url.startsWith("/api/memory/structured/c/k/find?q=")
+            ? Response.json({
+                  revision: state.revision,
+                  hits: [{ kind: "page", id: "p", title: "The gate", excerpt: "Original memory" }],
+                  next: null,
+              })
+            : fetch(url, init, options),
+    );
+    await open();
+    typePageField("[data-memory-page-filter] input", "gate");
+    click("[data-memory-search-text]");
+    await settle();
+    expect(pane()).toBe("list");
+    click('[data-memory-find-id="p"]');
+    await settle();
+    expect(pane()).toBe("detail");
+    typePageField("[data-memory-page-filter] input", "");
+    await settle();
+    expect(query('[data-memory-page="p"]')?.getAttribute("aria-current")).toBe("true");
+    // Both panes stay mounted, so this also models following a detail link on a wide screen after Back.
+    click("[data-memory-pane-back]");
+    click('[data-memory-page-link="scene"]');
+    await settle();
+    expect(pane()).toBe("detail");
+    expect(query('[data-memory-page="scene"]')?.getAttribute("aria-current")).toBe("true");
+
+    await chooseTab("threads");
+    await chooseThreadFilter("all");
+    click("[data-memory-thread] button[aria-expanded]");
+    await settle();
+    click('[data-memory-link="p"]');
+    await settle();
+    expect(query('[data-memory-panel="pages"]')).not.toBeNull();
+    expect(pane()).toBe("detail");
+    expect(query('[data-memory-page="p"]')?.getAttribute("aria-current")).toBe("true");
+    expect(query("[data-memory-page-detail] h2")?.textContent).toBe("The gate");
+    expect(sentEdits()).toEqual([]);
+});
+
+it("reveals created and trash pages, preserves the pane for tool answers and returns to the list after purge", async () => {
+    const state = servePageTools();
+    state.pages[1].type = "note";
+    const note: MemoryPage = { ...state.pages[0], id: "note", type: "note", title: "Travel notes" };
+    const merged = deferred<void>();
+    releases.push(() => merged.resolve());
+    vi.mocked(alertConfirm).mockResolvedValue(true);
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (!url.endsWith("/page-tools")) return fetch(url, init, options);
+        const { tool } = JSON.parse(init!.body as string);
+        if (tool.kind === "create") {
+            state.pages.push(note);
+            state.revision = "created";
+            return Response.json({ revision: state.revision, data: note });
+        }
+        if (tool.kind === "merge") {
+            await merged.promise;
+            state.pages = state.pages.filter(({ id }) => id !== note.id);
+            state.trash = [{ ...note, trashedAt: 1 }];
+            state.revision = "merged";
+            return Response.json({ revision: state.revision, data: state.pages.find(({ id }) => id === "target") });
+        }
+        expect(tool.kind).toBe("purge");
+        state.trash = [];
+        state.revision = "purged";
+        return Response.json({ revision: state.revision, data: null });
+    });
+    await open();
+    press("[data-memory-new-note]");
+    typePageField("[data-memory-new-note-title] input", "Travel notes");
+    typePageField("[data-memory-new-note-heading] input", "Facts");
+    typePageField("[data-memory-new-note-body] textarea", "Original memory");
+    expect(pane()).toBe("list");
+    press("[data-memory-new-note-save]");
+    await settle();
+    expect(pane()).toBe("detail");
+    expect(query('[data-memory-page="note"]')?.getAttribute("aria-current")).toBe("true");
+    expect(query("[data-memory-page-detail] h2")?.textContent).toBe("Travel notes");
+
+    const select = target.querySelector<HTMLSelectElement>("[data-memory-merge-target]")!;
+    const querySelector = select.querySelector.bind(select);
+    // happy-dom does not implement :checked for a select's selected option.
+    const selectedOption = vi
+        .spyOn(select, "querySelector")
+        .mockImplementation((selector) =>
+            selector === ":checked" ? (select.options[select.selectedIndex] ?? null) : querySelector(selector),
+        );
+    changeSelect("[data-memory-merge-target]", "target");
+    selectedOption.mockRestore();
+    press("[data-memory-merge]");
+    await settle();
+    click("[data-memory-pane-back]");
+    expect(pane()).toBe("list");
+    merged.resolve();
+    await settle();
+    expect(pane()).toBe("list");
+    expect(query('[data-memory-page="target"]')?.getAttribute("aria-current")).toBe("true");
+    expect(query("[data-memory-page-detail] h2")?.textContent).toBe("The harbor");
+
+    click('[data-memory-trash-page="note"]');
+    await settle();
+    expect(pane()).toBe("detail");
+    expect(query('[data-memory-trash-page="note"]')?.getAttribute("aria-current")).toBe("true");
+    press("[data-memory-purge]");
+    await settle();
+    expect(pane()).toBe("list");
+    expect(query('[aria-current="true"]')).toBeNull();
+    expect(query('[data-memory-trash-page="note"]')).toBeNull();
+    expect(query("[data-memory-page-detail] [data-memory-pane-body]")?.textContent).toContain(
+        language.structuredMemory.pages.select,
+    );
+    expect(reads("page-tools").map(([, init]) => JSON.parse(init!.body as string))).toEqual([
+        {
+            revision: "before-tool",
+            tool: { kind: "create", type: "note", title: "Travel notes", heading: "Facts", body: "Original memory" },
+        },
+        { revision: "created", tool: { kind: "merge", sourceId: "note", targetId: "target" } },
+        { revision: "merged", tool: { kind: "purge", pageId: "note" } },
+    ]);
+});
+
+it("keeps Back available while a page record is pending and after its read fails", async () => {
+    serveMemory();
+    const record = deferred<Response>();
+    releases.push(() => record.resolve(Response.json({ error: "Record unavailable" }, { status: 503 })));
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation((url, init, options) =>
+        url.endsWith("/records/pages/p") ? record.promise : fetch(url, init, options),
+    );
+    await open();
+    click('[data-memory-page="p"]');
+    await settle();
+    expect(reads("records/pages/p")).toHaveLength(1);
+    expect(pane()).toBe("detail");
+    const detail = query("[data-memory-page-detail]");
+    expect(detail?.querySelector("[data-memory-pane-body]")?.textContent).toContain(
+        language.structuredMemory.panel.loading,
+    );
+    expect(detail?.querySelector("[data-memory-pane-back]")).not.toBeNull();
+    click("[data-memory-pane-back]");
+    await settle();
+    expect(pane()).toBe("list");
+    expect(query('[data-memory-page="p"]')?.getAttribute("aria-current")).toBe("true");
+    click('[data-memory-page="p"]');
+    await settle();
+    expect(pane()).toBe("detail");
+    record.resolve(Response.json({ error: "Record unavailable" }, { status: 503 }));
+    await settle();
+    expect(query("[data-memory-page-detail]")).toBe(detail);
+    expect(detail?.querySelector("[data-memory-pane-body] [data-memory-page-failure]")?.textContent).toContain(
+        "Record unavailable",
+    );
+    expect(pane()).toBe("detail");
+    expect(detail?.querySelector("[data-memory-pane-back]")).not.toBeNull();
+    click("[data-memory-pane-back]");
+    await settle();
+    expect(pane()).toBe("list");
+    expect(query('[data-memory-page="p"]')?.getAttribute("aria-current")).toBe("true");
+    expect(alertSelect).not.toHaveBeenCalled();
+    expect(alertConfirm).not.toHaveBeenCalled();
+});
+
+it("keeps the chosen pane during automatic Evidence missing selection and advancement", async () => {
+    const state = serveUnsupported();
+    state.pages.push({ ...state.pages[2], id: "r", title: "Last flagged page" });
+    await open();
+    await chooseUnsupported();
+    expect(pane()).toBe("list");
+    expect(query('[data-memory-page="p"]')?.getAttribute("aria-current")).toBe("true");
+    expect(query("[data-memory-page-detail] h2")?.textContent).toBe("The gate");
+    expect(query('[data-memory-page-detail] [data-memory-section="Facts"]')).not.toBeNull();
+    expect(query('[data-memory-page="clear"]')).toBeNull();
+
+    const resolvePage = async (id: string) => {
+        const page = state.pages.find((page) => page.id === id)!;
+        page.sections = page.sections.map((section) => ({ ...section, unsupported: false }));
+        state.revision = `resolved-${id}`;
+        click("[data-memory-panel-refresh]");
+        await settle();
+        expect(query(`[data-memory-page="${id}"]`)).toBeNull();
+    };
+    await resolvePage("p");
+    expect(pane()).toBe("list");
+    expect(query('[data-memory-page="q"]')?.getAttribute("aria-current")).toBe("true");
+    click('[data-memory-page="q"]');
+    await settle();
+    expect(pane()).toBe("detail");
+    await resolvePage("q");
+    expect(pane()).toBe("detail");
+    expect(query('[data-memory-page="r"]')?.getAttribute("aria-current")).toBe("true");
+    expect(query("[data-memory-page-detail] h2")?.textContent).toBe("Last flagged page");
+    expect(sentEdits()).toEqual([]);
+});
+
 it("shows the newest valid report's slots only for its verified selected character page", async () => {
     install([message("older", "char"), message("latest", "char"), message("invalid", "char")]);
     const state = serveMemory();

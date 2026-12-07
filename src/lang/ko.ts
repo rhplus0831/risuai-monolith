@@ -3548,6 +3548,7 @@ export const languageKorean = {
             clearConfirm: "제외된 후보를 모두 영구 삭제할까요?",
         },
         pages: {
+            back: "목록으로",
             facts: {
                 title: "사실·비밀",
                 add: "사실 추가",

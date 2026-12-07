@@ -275,6 +275,200 @@ async function contents(s: Session, path: string) {
     return result.body;
 }
 
+test("memory pages scroll independently with a pinned header, narrow Back navigation and a short-viewport fallback", async ({
+    context,
+    baseURL,
+}) => {
+    const s = await session(context, baseURL!);
+    const longPage = memoryPage("Archive 01", {
+        type: "note",
+        sections: [
+            ...Array.from({ length: 12 }, (_, i) =>
+                section(
+                    `Ledger ${i + 1}`,
+                    Array.from(
+                        { length: 12 },
+                        (_, line) => `Harbor entry ${i + 1}.${line + 1}: the tide and cargo were recorded.`,
+                    ).join("\n"),
+                ),
+            ),
+            section("End of archive", "The final harbor entry."),
+        ],
+    });
+    const otherLongPage = memoryPage("Archive 30", {
+        type: "note",
+        sections: longPage.sections.map((entry) => ({ ...entry, body: `Second archive: ${entry.body}` })),
+    });
+    const pages = [
+        longPage,
+        ...Array.from({ length: 28 }, (_, i) =>
+            memoryPage(`Archive ${String(i + 2).padStart(2, "0")}`, {
+                type: "note",
+                sections: [section("Notes", "A harbor record.")],
+            }),
+        ),
+        otherLongPage,
+    ];
+    const events = Array.from({ length: 24 }, (_, i) => memoryEvent(`Harbor event ${i + 1}`, defaultMessages));
+    await withChat(s, { records: { pages, events } }, async ({ page }) => {
+        const defaultViewport = page.viewportSize()!;
+        let panel = await openMemory(page);
+        const root = page.locator("[data-memory-pages]");
+        const container = panel.locator(':scope > div[tabindex="-1"]');
+        const shell = panel.locator("[data-memory-two-pane]");
+        const list = panel.locator("[data-memory-pane-list]");
+        const body = panel.locator("[data-memory-pane-body]");
+        const title = panel.locator("[data-memory-page-detail] h2");
+        const row = (id: string) => panel.locator(`[data-memory-page="${id}"]`);
+        const scrollTop = (element: Locator) => element.evaluate((node) => node.scrollTop);
+        const scrollToEnd = (element: Locator) =>
+            element.evaluate((node) => {
+                node.scrollTop = node.scrollHeight;
+            });
+        const expectBounded = async (element: Locator) => {
+            const outer = (await container.boundingBox())!;
+            const inner = (await element.boundingBox())!;
+            expect(inner.width).toBeGreaterThan(0);
+            expect(inner.height).toBeGreaterThan(0);
+            expect(inner.x).toBeGreaterThanOrEqual(outer.x - 1);
+            expect(inner.y).toBeGreaterThanOrEqual(outer.y - 1);
+            expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width + 1);
+            expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height + 1);
+        };
+        const expectIndependentScrollers = async () => {
+            await expect(shell).toBeVisible();
+            await expectBounded(root);
+            await expectBounded(shell);
+            expect(await container.evaluate((node) => node.scrollHeight - node.clientHeight)).toBe(0);
+        };
+
+        const expectOtherPageAtTop = async () => {
+            await expect(title).toHaveText(otherLongPage.title);
+            await expect(body.getByText(otherLongPage.sections.at(-1)!.body, { exact: true })).toBeAttached();
+            expect(await body.evaluate((node) => node.scrollHeight - node.clientHeight)).toBeGreaterThan(0);
+            await expect.poll(() => scrollTop(body)).toBe(0);
+        };
+
+        await test.step("Pages fills the panel and its two panes scroll independently", async () => {
+            await expectIndependentScrollers();
+            await expect(row(pages.at(-1)!.id)).toBeAttached();
+            await row(longPage.id).click();
+            await expect(title).toHaveText(longPage.title);
+            await expectIndependentScrollers();
+            await expect(list).toBeVisible();
+            await expect(body).toBeVisible();
+            await expect(panel.locator("[data-memory-pane-back]")).toBeHidden();
+            await scrollToEnd(body);
+            const bodyPosition = await scrollTop(body);
+            expect(bodyPosition).toBeGreaterThan(0);
+            expect(await scrollTop(list)).toBe(0);
+            for (const pinned of [
+                title,
+                panel.locator("[data-memory-page-type]"),
+                panel.getByRole("button", { name: "Read", exact: true }),
+                panel.getByRole("button", { name: "Manage", exact: true }),
+            ]) {
+                await expect(pinned).toBeInViewport({ ratio: 1 });
+                await expectBounded(pinned);
+            }
+            await scrollToEnd(list);
+            expect(await scrollTop(list)).toBeGreaterThan(0);
+            expect(await scrollTop(body)).toBe(bodyPosition);
+            expect(await scrollTop(container)).toBe(0);
+            await row(otherLongPage.id).click();
+            await expectOtherPageAtTop();
+        });
+
+        await test.step("a narrow panel opens on the list and Back preserves the current row", async () => {
+            await panel.locator("[data-memory-panel-close]").click();
+            await expect(panel).toBeHidden();
+            await page.setViewportSize({ width: 390, height: defaultViewport.height });
+            await page.locator('[role="button"].sidebar-dark-animation').click();
+            panel = await openMemory(page);
+            await expectIndependentScrollers();
+            await expect(shell).toHaveAttribute("data-pane", "list");
+            await expect(list).toBeVisible();
+            await expect(body).toBeAttached();
+            await expect(body).toBeHidden();
+            await row(longPage.id).click();
+            await expect(title).toHaveText(longPage.title);
+            await expect(shell).toHaveAttribute("data-pane", "detail");
+            await expect(body).toBeVisible();
+            await expect(list).toBeAttached();
+            await expect(list).toBeHidden();
+            const back = panel.locator("[data-memory-pane-back]");
+            await expect(back).toBeInViewport({ ratio: 1 });
+            expect((await back.boundingBox())!.y + (await back.boundingBox())!.height).toBeLessThanOrEqual(
+                (await title.boundingBox())!.y,
+            );
+            await scrollToEnd(body);
+            expect(await scrollTop(body)).toBeGreaterThan(0);
+            await expect(title).toBeInViewport({ ratio: 1 });
+            await expect(panel.getByRole("button", { name: "Read", exact: true })).toBeInViewport({ ratio: 1 });
+            await expect(panel.getByRole("button", { name: "Manage", exact: true })).toBeInViewport({ ratio: 1 });
+            await back.click();
+            await expect(shell).toHaveAttribute("data-pane", "list");
+            await expect(list).toBeVisible();
+            await expect(body).toBeAttached();
+            await expect(body).toBeHidden();
+            await expect(row(longPage.id)).toHaveAttribute("aria-current", "true");
+            await row(otherLongPage.id).click();
+            await expectOtherPageAtTop();
+        });
+
+        await test.step("a short viewport keeps the last row and page ending reachable", async () => {
+            await page.setViewportSize({ width: 390, height: 360 });
+            await expect
+                .poll(() => container.evaluate((node) => node.scrollHeight - node.clientHeight))
+                .toBeGreaterThan(0);
+            expect((await shell.boundingBox())!.height).toBeGreaterThan((await container.boundingBox())!.height);
+            await panel.locator("[data-memory-pane-back]").click();
+            await scrollToEnd(list);
+            await scrollToEnd(container);
+            expect(await scrollTop(container)).toBeGreaterThan(0);
+            await expect(row(pages.at(-1)!.id)).toBeInViewport({ ratio: 1 });
+            await row(longPage.id).click();
+            await expect(title).toHaveText(longPage.title);
+            await scrollToEnd(body);
+            await scrollToEnd(container);
+            expect(await scrollTop(container)).toBeGreaterThan(0);
+            const contentEnd = await body
+                .locator(":scope > div")
+                .evaluate((node) => node.getBoundingClientRect().bottom);
+            const bounds = (await container.boundingBox())!;
+            expect(contentEnd).toBeGreaterThan(bounds.y);
+            expect(contentEnd).toBeLessThanOrEqual(bounds.y + bounds.height + 1);
+            // Footer controls follow the last section; both the footer and that section must be reachable.
+            const lastSection = body.getByText("The final harbor entry.", { exact: true });
+            await lastSection.evaluate((node) => node.scrollIntoView({ block: "center" }));
+            await expect(lastSection).toBeInViewport({ ratio: 1 });
+        });
+
+        await test.step("Timeline keeps using the panel container as its scroller", async () => {
+            await page.setViewportSize(defaultViewport);
+            await panel.getByRole("button", { name: "Timeline", exact: true }).click();
+            const timeline = panel.locator("[data-memory-timeline]");
+            await expect(timeline).toBeVisible();
+            await expect(container.locator("[data-memory-timeline]")).toHaveCount(1);
+            await expect(timeline.locator("[data-memory-event]").first()).toBeVisible();
+            expect(await timeline.evaluate((node) => node.scrollHeight - node.clientHeight)).toBe(0);
+            await expect
+                .poll(() => container.evaluate((node) => node.scrollHeight - node.clientHeight))
+                .toBeGreaterThan(0);
+            await container.evaluate((node) => {
+                node.scrollTop = 0;
+            });
+            const before = (await timeline.boundingBox())!.y;
+            await scrollToEnd(container);
+            const moved = await scrollTop(container);
+            expect(moved).toBeGreaterThan(0);
+            expect(before - (await timeline.boundingBox())!.y).toBeCloseTo(moved, 0);
+            expect(await scrollTop(timeline)).toBe(0);
+            await expect(timeline.locator("[data-memory-event]").last()).toBeInViewport({ ratio: 1 });
+        });
+    });
+});
+
 test("oversize chats report health unavailable and still open Pages", async ({ context, baseURL }) => {
     const s = await session(context, baseURL!);
     const body = "항".repeat(STRUCTURED_MEMORY_LIMITS.sectionBodyChars);

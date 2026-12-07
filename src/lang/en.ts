@@ -3669,6 +3669,7 @@ export const languageEnglish = {
             clearConfirm: "Permanently delete all dismissed candidates?",
         },
         pages: {
+            back: "Back",
             facts: {
                 title: "Facts & secrets",
                 add: "Add fact",

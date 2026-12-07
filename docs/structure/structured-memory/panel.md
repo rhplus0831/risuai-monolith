@@ -19,6 +19,9 @@
 - `src/lib/Others/StructuredMemory/PreviewTab.svelte`: preview view; `run`.
 - `src/lib/Others/StructuredMemory/PagesTab.svelte`: page reader, editor, search, per-page facts, and flagged sections;
   `readRecord`, `sendChange`, `openAskedEntry`, `sectionReverts`.
+- `src/lib/Others/StructuredMemory/MemoryTwoPane.svelte`: the two-pane shell of Pages and Evidence missing; a list pane
+  and a detail body that scroll apart, a pinned header, the narrow `pane` switch with Back, and the body's scroll reset
+  on `resetKey`.
 - `src/lib/Others/StructuredMemory/FactsTab.svelte` & `MemoryFactHolders.svelte`: knowledge fact manager, filters, and
   holders editor.
 - `src/lib/Others/StructuredMemory/UnsupportedTab.svelte`: the Evidence missing tab, `PagesTab` under
@@ -45,6 +48,14 @@
 width; concurrent `readStructuredMemoryContents` share a request by chat/epoch/write count, last departing reader
 aborts. Preview runs on demand and ignores stale answers. Other tabs abort on teardown/chat change; `chatEntry(ref)`
 supplies preset settings.
+
+The selected tab renders in one container that scrolls. Pages and Evidence missing fill its height and scroll inside
+`MemoryTwoPane` (`data-memory-pane-list`, `data-memory-pane-body`), so the title and Read/Manage switch stay pinned.
+Below the shell's minimum height the container scrolls instead, and every control stays reachable. Other tabs scroll in
+the container. Choosing another page scrolls the body to its top before a history entry or search hit scrolls; a reset
+that comes while the body is hidden waits until it shows. Below `sm` one pane shows: `pane` turns to `"detail"` when
+`select` accepts a navigation the user made (rows, search hits, links in the detail, `focus`, `createPage`), stays for
+`runTool`, and Back (`data-memory-pane-back`) or a cleared selection sets `"list"`.
 
 The panel and HypaV3 modal use `memoryTranscriptGate` to pin the chat while mounted and call `ensureFullChatLoaded`.
 `chatWindow` must hold the transcript and metadata. The gate checks live residency since paging can re-window a pinned
@@ -136,8 +147,9 @@ See [Threads](threads.md) for panel targets, quiet-thread reports, composer remi
 
 The panel lists Evidence missing when health counts flagged sections or the tab is selected. Without health, a notice
 marks counts unknown and the page count still controls listing ([size limit](#limitations)). `PagesTab` filters its tree
-by `unsupportedPages` and owns selection and section display. Accepted contents update the count through `onContents`
-without a second request.
+by `unsupportedPages` and owns selection and section display. Its automatic first selection and its move to the next
+flagged page leave the narrow `pane` as it is. Accepted contents update the count through `onContents` without a second
+request.
 
 Keep sends `sectionKeep` with `preserve` checked by default. `keepAll` chains answer revisions. `sectionReverts` offers
 a [revert](records.md#the-revert-route) when the heading's latest standing entry is a revertable writer change whose
@@ -210,6 +222,8 @@ current name, then the saved one, with a localized label for missing custom mode
   `TimelineTab.test.ts` drives the Timeline request bounds.
 - `LogTab.test.ts`, `StructuredMemoryPanel.facts.test.ts` and `StructuredMemoryPanel.threads.test.ts` cover the Log,
   Facts and Threads tabs.
+- Browser: `e2e/structuredMemoryUi.spec.ts` checks the two-pane scrolling, the narrow switch with Back and the
+  short-viewport fallback at the default and a 390 px width; component tests see no layout.
 - Focused: the tab command under [read's tests](read.md#tests) runs the panel's test files.
 
 ## Known Hazards

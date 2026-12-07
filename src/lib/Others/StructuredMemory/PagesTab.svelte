@@ -10,6 +10,7 @@
 <script lang="ts">
     import MemoryEntryList from "./MemoryEntryList.svelte";
     import MemoryPageShifts from "./MemoryPageShifts.svelte";
+    import MemoryTwoPane from "./MemoryTwoPane.svelte";
     import {
         ChevronDownIcon,
         ChevronRightIcon,
@@ -249,6 +250,10 @@
     let pageFactFields = $state<PageFactFields>(blankPageFact());
 
     let selectedId = $state<string | null>(null);
+    let pane = $state<"list" | "detail">("list");
+    $effect(() => {
+        if (selectedId === null) pane = "list";
+    });
     let highlightedEntry = $state<{ pageId: string; entryId: string } | null>(null);
     let view = $state<string | number>("read");
     /** The tab's copy of the selected page, with the revision the next edit names. */
@@ -1207,14 +1212,16 @@
         splitTitle = "";
     }
 
-    async function select(id: string, guard = true) {
+    async function select(id: string, { guard = true, reveal = true }: { guard?: boolean; reveal?: boolean } = {}) {
         if (id === selectedId) {
+            if (reveal) pane = "detail";
             return;
         }
         const ref = chatRef;
         const previous = selectedId;
         if (guard && draftScope.dirty() && !(await draftScope.leave())) return;
         if (!mounted || !sameChat(ref) || selectedId !== previous) return;
+        if (reveal) pane = "detail";
         preserveForms();
         entryScroll = null;
         if (askedEntry?.pageId !== id) {
@@ -1245,7 +1252,7 @@
         const next = pages.slice(position + 1).find(({ id }) => unsupportedIds.has(id)) ?? flagged[0];
         untrack(() => {
             if (next) {
-                void select(next.id, false);
+                void select(next.id, { guard: false, reveal: false });
             } else {
                 preserveForms();
                 resetTools();
@@ -1269,7 +1276,7 @@
                     view = "manage";
                 }
                 askedEntry = historyId === undefined ? null : { pageId: id, historyId };
-                void select(id, false);
+                void select(id, { guard: false });
                 openAskedEntry();
             });
         }
@@ -1693,6 +1700,7 @@
             selectedId = data.id;
             view = "manage";
             keepRecord({ revision, data }, true);
+            pane = "detail";
             if (cleared) {
                 newNoteOpen = false;
                 newNoteFreeHeading = "";
@@ -3543,7 +3551,7 @@
     {/each}
 {/snippet}
 
-{#snippet pageDetail(page: MemoryPage)}
+{#snippet pageDetailHeader(page: MemoryPage)}
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         <h2 class="min-w-0 text-xl font-semibold break-words">{page.title}</h2>
         <span class="px-1.5 text-xs rounded-sm bg-darkbutton text-textcolor2" data-memory-page-type>
@@ -3564,6 +3572,9 @@
             </div>
         {/if}
     </div>
+{/snippet}
+
+{#snippet pageDetailBody(page: MemoryPage)}
     {#if page.type === "character" && usedSlots}
         {@const manifestText = language.structuredMemory.manifest}
         <div class="flex flex-col gap-0.5 text-xs text-textcolor2" data-memory-page-slots>
@@ -3789,7 +3800,7 @@
     {/if}
 {/snippet}
 
-{#snippet listControls()}
+{#snippet listControls(includeForm = true)}
     {#if only !== "unsupported"}
         <div class="flex items-start min-w-0 gap-2">
             <form
@@ -3825,7 +3836,7 @@
                 </button>
             {/if}
         </div>
-        {@render newNoteForm()}
+        {#if includeForm}{@render newNoteForm()}{/if}
     {/if}
 {/snippet}
 
@@ -3885,7 +3896,7 @@
     {/if}
 {/snippet}
 
-<div class="flex flex-col min-w-0 gap-2 text-sm" data-memory-pages data-read-only={readOnly}>
+<div class="flex flex-col flex-1 min-w-0 min-h-0 gap-2 text-sm" data-memory-pages data-read-only={readOnly}>
     {#if only === "unsupported"}
         <CheckInput
             check={preserve}
@@ -3931,9 +3942,17 @@
             {@render importControls()}
         {/if}
     {:else}
-        <div class="flex flex-col min-w-0 gap-3 sm:flex-row">
-            <div class="flex flex-col min-w-0 gap-2 sm:w-52 sm:shrink-0">
-                {@render listControls()}
+        <MemoryTwoPane
+            bind:pane
+            resetKey={selectedId}
+            backLabel={text.back}
+            detailAttributes={{ "data-memory-page-detail": true }}
+        >
+            {#snippet listHeader()}
+                {@render listControls(false)}
+            {/snippet}
+            {#snippet list()}
+                {#if only !== "unsupported"}{@render newNoteForm()}{/if}
                 {#if showingSearch}
                     {@render searchHits()}
                 {:else}
@@ -4035,19 +4054,22 @@
                         {/if}
                     </ul>
                 {/if}
-            </div>
-            <div class="flex flex-col flex-1 min-w-0 gap-2" data-memory-page-detail>
+            {/snippet}
+            {#snippet header()}
+                {#if selectedId !== null && copy}{@render pageDetailHeader(copy.data)}{/if}
+            {/snippet}
+            {#snippet body()}
                 {#if recordFailure !== null}
                     <p role="alert" class="text-draculared" data-memory-page-failure>{recordFailure}</p>
                 {/if}
                 {#if selectedId === null}
                     <p class="text-textcolor2">{text.select}</p>
                 {:else if copy}
-                    {@render pageDetail(copy.data)}
+                    {@render pageDetailBody(copy.data)}
                 {:else if recordFailure === null}
                     <p class="text-textcolor2">{panelText.loading}</p>
                 {/if}
-            </div>
-        </div>
+            {/snippet}
+        </MemoryTwoPane>
     {/if}
 </div>
