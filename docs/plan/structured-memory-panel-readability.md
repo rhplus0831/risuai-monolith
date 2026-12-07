@@ -14,7 +14,7 @@ the Settings tab (D22), and separate scrolling needs room (Limitations). Two cla
 height chain (A24, settled first by slice 1's browser spec) and focus, announcements and the browser's text search
 across folds (A25, Manual Checks). After the audit the owner had the panel's sections split out of `read.md` into
 `panel.md` (`e41ed5c2a`); the Guide lines and the guide-size rule below name the new guide, and nothing else changed.
-No slice has landed.
+Landed: 1 (`9f143e9a8`).
 
 Sources: the dialog shell, the status rows, `TABS`, `pressRebuild`, `chooseTab`, `languageChange` and the header
 comment of `src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte`; `select`, `createPage`, `runTool`,
