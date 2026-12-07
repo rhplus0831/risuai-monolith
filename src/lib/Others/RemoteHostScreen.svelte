@@ -1,17 +1,25 @@
 <script lang="ts">
     import { language } from "src/lang";
     import { feedConnected } from "src/ts/network/eventFeed";
-    import { generationClientId } from "src/ts/network/generationJobs";
+    import {
+        generationClientId,
+        generationPluginWorkActive,
+        onGenerationPluginWork,
+    } from "src/ts/network/generationJobs";
     import { clientName } from "src/ts/network/handoff";
-    import { hostCommandLog, hostMode } from "src/ts/network/remoteHost";
+    import { hostBusy, hostCommandLog, hostMode } from "src/ts/network/remoteHost";
     import { runningGenerations } from "src/ts/process/generationProgress.svelte";
+    import { anyLocalSend } from "src/ts/process/localSends";
     import { safeBootOff } from "src/ts/safeBoot";
     import { characterList } from "src/ts/storage/characterStore.svelte";
+    import { saving } from "src/ts/storage/resourceSync.svelte";
     import { alertStore } from "src/ts/stores.svelte";
 
     const clientId = generationClientId();
     const pluginsOff = safeBootOff("plugins");
     const hasDialogs = $derived($alertStore && alertStore.hasDialogs());
+    let pluginWorkActive = $state(generationPluginWorkActive());
+    $effect(() => onGenerationPluginWork(() => (pluginWorkActive = generationPluginWorkActive())));
     const jobs = $derived.by(() => {
         const characters = characterList();
         return runningGenerations()
@@ -21,6 +29,7 @@
                 name: characters.find((character) => character.chaId === entry.characterId)?.name || entry.characterId,
             }));
     });
+    const busy = $derived($hostBusy || jobs.length > 0 || $anyLocalSend || pluginWorkActive || saving.state);
 </script>
 
 <!-- Covers plugin full-screen containers (1000), while alerts (1100) remain answerable.
@@ -32,6 +41,7 @@
     data-feed-connected={$feedConnected ? "true" : "false"}
     data-dialogs={hasDialogs ? "true" : "false"}
     data-plugins-off={pluginsOff ? "true" : "false"}
+    data-busy={busy ? "true" : "false"}
 >
     <div class="mx-auto flex min-h-full w-full max-w-2xl flex-col justify-center gap-6 p-6">
         <h1 id="remote-host-title" class="text-2xl font-bold">{language.serverJob.remoteHost.title}</h1>

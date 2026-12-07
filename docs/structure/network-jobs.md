@@ -165,8 +165,9 @@ send asks another browser to start the send and provide those callbacks.
 - `runHostCommand` checks `canSelectCharacter` and chat availability before and after plugin startup, before pinning or
   selecting. A send gets `pluginsOff` in safe boot, and while a plugin is
   [withheld here](plugin-sandbox.md#off-on-this-device), checked at the same two points. Missing owners, archived
-  groups, and missing, trashed or known-absent chats give `chatMissing` on the first attempt. A read marked `attempted`
-  reports `uncertain` on a pre-send refusal.
+  groups, and missing, trashed or known-absent chats give `chatMissing` on the first attempt. A pre-send dynamic
+  `import()` failure refuses a first attempt with `unsupported`. Any read marked `attempted` reports `uncertain` on
+  refusal.
 - `jobChannel.ts` suppresses TTS and page notification notices while the tab is in host mode.
   `prepareHostCompletionHold` takes a mutation mark before a local or relayed host send when notifications are enabled
   and a running v3 plugin opted in. The send passes `context.completionHoldMs` for a

@@ -213,7 +213,8 @@ in [self-host-server](self-host-server.md).
   [chat instances](plugin-chat-instances.md#what-a-chat-instance-sees) use the same grants.
 - `scheduleRestart` and `tick` use the app's visible Remote Host screen to measure ready time. Only a full minute of
   live, ready time resets backoff. A live plugins-off page can accrue ready time while waiting for safe boot to settle.
-  See the [reload limits](#limitations).
+  Once settled and idle (`data-busy="false"`, plugins not off), `tick` clicks `[data-server-update-reload] button` once
+  per target build on `[data-server-update-notice]`. See the [reload limits](#limitations).
 
 ### CI
 
@@ -398,9 +399,11 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
 
 ### Limitations
 
-- To pick up a new server build, restart the headless script or send “Reload page” from another device. The script logs
-  feed state changes and the app owns reconnection. See the [decision in the archive](../archived-plan/README.md) at
-  `f545e0fb8`.
+- When the live-update `hello` reports a new `build` (`data-server-update-notice`), the headless host clicks reload once
+  for that build after safe-boot settling while idle. Rebuilds without a new `hello.build` (same-commit `-dirty`
+  rebuilds or replacing `dist/` without a reconnect) still need a script restart or a remote “Reload page”. The script
+  logs feed state changes and the app owns reconnection. See the [decision in the archive](../archived-plan/README.md)
+  at `f545e0fb8`.
 - `vite.config.ts`'s `server.proxy` forwards uploads, but Vite's HTTP listener keeps Node's 300 s `requestTimeout`; the
   backend's four-hour upload allowance does not extend the dev listener's deadline. Decision: Large Asset Import and
   Export, kept limits, [archive](../archived-plan/README.md).

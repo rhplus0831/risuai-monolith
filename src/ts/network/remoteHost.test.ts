@@ -877,6 +877,95 @@ describe("remote host completion holds", () => {
     });
 });
 
+describe("pre-send dynamic import failures and hostBusy", () => {
+    it.each([false, true])(
+        "handles a stale-chunk dynamic import error before sendChat with attempted=%s",
+        async (attempted) => {
+            read.attempted = attempted;
+            stubs.started.mockRejectedValueOnce(
+                new TypeError(
+                    "Failed to fetch dynamically imported module: http://127.0.0.1:6039/assets/v3.svelte-CwTg8ren.js",
+                ),
+            );
+            await deliver();
+            expect(stubs.send).not.toHaveBeenCalled();
+            expect(sessionStorage.getItem(savedKey)).toBeNull();
+            expect(reports()).toEqual([
+                attempted
+                    ? { clientId: "host-client", attempt: 7, state: "uncertain" }
+                    : { clientId: "host-client", attempt: 7, state: "refused", code: "unsupported" },
+            ]);
+        },
+    );
+
+    it("reports uncertain when a non-import error happens before sendChat starts", async () => {
+        stubs.started.mockRejectedValueOnce(new Error("plugin boot failed"));
+        await deliver();
+        expect(stubs.send).not.toHaveBeenCalled();
+        expect(reports().at(-1)).toMatchObject({
+            clientId: "host-client",
+            attempt: 7,
+            state: "uncertain",
+            result: expect.objectContaining({
+                reports: [{ kind: "error", text: "plugin boot failed" }],
+            }),
+        });
+    });
+
+    it("reports uncertain when a dynamic import error happens after sendChat starts", async () => {
+        stubs.send.mockRejectedValueOnce(
+            new TypeError("Failed to fetch dynamically imported module: http://127.0.0.1:6039/assets/later.js"),
+        );
+        await deliver();
+        expect(stubs.send).toHaveBeenCalledTimes(1);
+        expect(reports().at(-1)).toMatchObject({
+            clientId: "host-client",
+            attempt: 7,
+            state: "uncertain",
+        });
+    });
+
+    it("tracks hostBusy while a command run and its completion release are active", async () => {
+        expect(get(host.hostBusy)).toBe(false);
+        const sending = deferred<boolean>();
+        stubs.send.mockImplementation(async (_index, arg) => {
+            const ok = await sending.promise;
+            arg?.onEnd?.(end);
+            return ok;
+        });
+        const { settings } = await import("../storage/settingsViews.svelte");
+        const { pluginFixture } = await import("../plugins/tests/pluginsMock");
+        settings.ui.notification = true;
+        settings.ui.completionWaitMaxSeconds = 10;
+        settings.plugins = [pluginFixture("notes", { completionWait: true, completionQuietSeconds: 1 })];
+        stubs.instance.mockReturnValue({} as ReturnType<typeof stubs.instance>);
+        const flush = deferred<Awaited<ReturnType<typeof stubs.flush>>>();
+        stubs.flush.mockReturnValue(flush.promise);
+
+        try {
+            const delivery = deliver();
+            await until(() => stubs.send.mock.calls.length === 1);
+            expect(get(host.hostBusy)).toBe(true);
+
+            sending.resolve(true);
+            await delivery;
+            expect(get(host.hostBusy)).toBe(true);
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(stubs.flush).toHaveBeenCalledTimes(1);
+            expect(get(host.hostBusy)).toBe(true);
+
+            flush.resolve({ discarded: [], refused: [] });
+            await host.completionReleasesSettled();
+            expect(get(host.hostBusy)).toBe(false);
+        } finally {
+            sending.resolve(true);
+            flush.resolve({ discarded: [], refused: [] });
+            await finishDeliveries();
+            await host.completionReleasesSettled();
+        }
+    });
+});
+
 describe("remote host reloads", () => {
     it.each(["applied", "failed", "pluginsOff"] as const)(
         "reports running then done with %s for a plugins reload, without a work hold or duplicate execution",

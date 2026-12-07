@@ -57,8 +57,11 @@ it("shows Reload and Dismiss controls for a server build update", () => {
 
     const banner = target.querySelector("[data-server-update-notice]")!;
     expect(banner).not.toBeNull();
+    expect(banner.getAttribute("data-server-update-notice")).toBe("server-build");
     expect(banner.textContent).toContain(language.serverUpdateNotice.replace("{build}", "server-build"));
-    const [reload, dismiss] = [...banner.querySelectorAll("button")];
+    const reload = banner.querySelector<HTMLButtonElement>("[data-server-update-reload] button")!;
+    const [, dismiss] = [...banner.querySelectorAll("button")];
+    expect(reload).not.toBeNull();
     expect(reload.textContent?.trim()).toBe(language.serverUpdateReload);
     expect(dismiss.textContent?.trim()).toBe(language.resourceNoticeDismiss);
 

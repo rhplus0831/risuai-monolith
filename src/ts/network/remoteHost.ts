@@ -40,6 +40,9 @@ export type HostCommandEntry = {
 
 const commands = writable<readonly HostCommandEntry[]>([]);
 export const hostCommandLog = readonly(commands);
+const busy = writable(false);
+/** Whether this tab has an active host run, startup recovery, or completion hold release. */
+export const hostBusy = readonly(busy);
 
 /** Keep the ten newest command statuses, replacing a command's previous entry. */
 export function noteHostCommand(entry: HostCommandEntry): void {
@@ -115,6 +118,17 @@ const recoveredEpochs = new Set<string>();
 const completionReleases = new Set<Promise<void>>();
 let epochHalted = false;
 
+function syncBusy(): void {
+    busy.set(runs.size > 0 || recoveries.size > 0 || completionReleases.size > 0);
+}
+
+function isDynamicImportError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+    return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS for/i.test(
+        message,
+    );
+}
+
 /** Resolves once every pending detached completion release has settled. */
 export async function completionReleasesSettled(): Promise<void> {
     while (completionReleases.size) await Promise.all(completionReleases);
@@ -158,7 +172,11 @@ export async function prepareHostCompletionHold(requestId = uuid()) {
                 // The server's deadline covers a wait that could not finish.
             });
             completionReleases.add(pending);
-            void pending.then(() => completionReleases.delete(pending));
+            syncBusy();
+            void pending.then(() => {
+                completionReleases.delete(pending);
+                syncBusy();
+            });
         },
     };
 }
@@ -407,8 +425,10 @@ export async function recoverHostCommands(epoch: string): Promise<void> {
             })
             .finally(() => {
                 recoveries.delete(entry.commandId);
+                syncBusy();
             });
         recoveries.set(entry.commandId, recovery);
+        syncBusy();
     }
     await Promise.all(recoveries.values());
 }
@@ -431,6 +451,7 @@ export async function receiveHostCommand(frame: Extract<EventFeedFrame, { type: 
     }
     const run: HostRun = { commandId: frame.commandId, epoch: frame.epoch, controller: new AbortController() };
     runs.set(frame.commandId, run);
+    syncBusy();
     if (frame.stop) run.controller.abort();
     await runHostCommand(run)
         .catch(() => {
@@ -438,6 +459,7 @@ export async function receiveHostCommand(frame: Extract<EventFeedFrame, { type: 
         })
         .finally(() => {
             runs.delete(run.commandId);
+            syncBusy();
         });
 }
 
@@ -499,6 +521,7 @@ async function runHostCommand(run: HostRun) {
     const reports: SendReport[] = [];
     let releasePlugins: (() => void) | undefined;
     let releaseChat: (() => void) | undefined;
+    let started = false;
     try {
         const [{ safeBootOff }, { pluginsWithheldHere }, chats, selection, { isLocalSend }] = await Promise.all([
             import("../safeBoot"),
@@ -539,6 +562,7 @@ async function runHostCommand(run: HostRun) {
         selection.setChatOpen(true);
         stores.settingsOpen.set(false);
         stores.gridOpenStore.set(false);
+        started = true;
         rememberCommand(saved);
         queueReport(reporter, { state: "running" });
         let refusal: RemoteSendResult["refusal"];
@@ -577,18 +601,22 @@ async function runHostCommand(run: HostRun) {
         completionHold?.releaseAfter(result);
     } catch (error) {
         if (!epochHalted && run.epoch === getResourceEpoch()) {
-            reports.push({ kind: "error", text: error instanceof Error ? error.message : String(error) });
-            queueReport(reporter, {
-                state: "uncertain",
-                result: {
-                    ok: false,
-                    settled: false,
-                    requestUncertain: true,
-                    outcome: "unknown",
-                    blockedChats: [],
-                    reports,
-                },
-            });
+            if (!started && isDynamicImportError(error)) {
+                refuse("unsupported");
+            } else {
+                reports.push({ kind: "error", text: error instanceof Error ? error.message : String(error) });
+                queueReport(reporter, {
+                    state: "uncertain",
+                    result: {
+                        ok: false,
+                        settled: false,
+                        requestUncertain: true,
+                        outcome: "unknown",
+                        blockedChats: [],
+                        reports,
+                    },
+                });
+            }
         }
     } finally {
         releasePlugins?.();

@@ -23,16 +23,56 @@ function connectedSocket(event: string) {
 
 function createPage(pluginsOff: boolean) {
     let lockScreenVisible = true;
+    let busy = false;
+    let feed = "true";
+    let serverUpdate: { build: string; click: ReturnType<typeof vi.fn<() => Promise<void>>> } | null = null;
+    let navigateFrame: (() => void) | null = null;
     const screen = {
-        getAttribute: () => "false",
-        evaluate: () => ({ feed: "true", pluginsOff, commands: [] }),
+        getAttribute: (name: string) => {
+            if (name === "data-dialogs") return "false";
+            return null;
+        },
+        evaluate: () => ({ feed, pluginsOff, busy, commands: [] }),
+        dispose() {},
+    };
+    const updateButton = {
+        click: async () => {
+            await serverUpdate?.click();
+        },
+        dispose() {},
+    };
+    const updateElement = {
+        getAttribute: async (name: string) =>
+            name === "data-server-update-notice" ? (serverUpdate?.build ?? null) : null,
+        $: async (selector: string) =>
+            serverUpdate && selector === "[data-server-update-reload] button" ? updateButton : null,
         dispose() {},
     };
     return Object.assign(new EventEmitter(), {
         isClosed: () => false,
-        $: (selector: string) => (lockScreenVisible && selector === "[data-remote-host-screen]" ? screen : null),
+        $: (selector: string) => {
+            if (lockScreenVisible && selector === "[data-remote-host-screen]") return screen;
+            if (serverUpdate && selector === "[data-server-update-notice]") return updateElement;
+            return null;
+        },
         hideLockScreen() {
             lockScreenVisible = false;
+        },
+        setBusy(next: boolean) {
+            busy = next;
+        },
+        setFeed(next: boolean) {
+            feed = next ? "true" : "false";
+        },
+        setServerUpdate(build: string | null, onReload = vi.fn(async () => {})) {
+            serverUpdate = build ? { build, click: onReload } : null;
+            return onReload;
+        },
+        setNavigator(listener: () => void) {
+            navigateFrame = listener;
+        },
+        navigateSameTab() {
+            navigateFrame?.();
         },
         async close() {},
         goto: vi.fn(async (_url: string, _options: { waitUntil: string; timeout: number }) => {}),
@@ -47,7 +87,11 @@ function createContext(pluginsOff: boolean) {
         setDefaultTimeout() {},
         addInitScript() {},
         pages: () => (page ? [page] : []),
-        newCDPSession: async () => Object.assign(new EventEmitter(), { send() {} }),
+        newCDPSession: async (target: ReturnType<typeof createPage>) => {
+            const session = Object.assign(new EventEmitter(), { send() {} });
+            target.setNavigator(() => session.emit("Page.frameNavigated", { frame: {} }));
+            return session;
+        },
         newPage: vi.fn(async () => (page = createPage(pluginsOff))),
     });
 }
@@ -284,4 +328,84 @@ it("launches a replacement context and navigates when the first context closes",
         "http://127.0.0.1:6001/",
         expect.objectContaining({ waitUntil: "commit" }),
     );
+});
+
+it("clicks the server update reload button once settled and idle", async () => {
+    const host = runHost();
+    await vi.advanceTimersByTimeAsync(0);
+    const page = host.currentPage();
+    const click = page.setServerUpdate("2026.12.07 · abcdef123");
+
+    // Ready at 0 ms; safe-boot settle window is 11_000 ms.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(click).not.toHaveBeenCalled();
+    expect(host.lines).toContainEqual(
+        expect.stringContaining("Server update available (2026.12.07 · abcdef123); waiting to reload"),
+    );
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(host.lines).toContainEqual(expect.stringContaining("Reloading for server update: 2026.12.07 · abcdef123"));
+});
+
+it("waits while busy before clicking the server update reload button", async () => {
+    const host = runHost();
+    await vi.advanceTimersByTimeAsync(0);
+    const page = host.currentPage();
+    page.setBusy(true);
+    const click = page.setServerUpdate("2026.12.07 · abcdef123");
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(click).not.toHaveBeenCalled();
+    expect(
+        host.lines.filter((line) =>
+            line.includes("Server update available (2026.12.07 · abcdef123); waiting to reload"),
+        ),
+    ).toHaveLength(1);
+
+    page.setBusy(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(click).toHaveBeenCalledTimes(1);
+});
+
+it("skips repeating automatic reload for the same build, but reloads for a newer build or after a clean feed", async () => {
+    const host = runHost();
+    await vi.advanceTimersByTimeAsync(0);
+    const page = host.currentPage();
+    const click = vi.fn(async () => {
+        page.navigateSameTab();
+    });
+    page.setServerUpdate("build-2", click);
+
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(click).toHaveBeenCalledTimes(1);
+
+    // The same build's banner remains after the tab navigated: do not loop.
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(
+        host.lines.filter((line) => line.includes("Server update build-2 still pending after reload; skipping")),
+    ).toHaveLength(1);
+
+    // A different server build triggers one new reload.
+    page.setServerUpdate("build-3", click);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(click).toHaveBeenCalledTimes(2);
+
+    // Clearing the banner while the feed is connected resets the guard so build-3 can be retried later.
+    page.setServerUpdate(null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    page.setServerUpdate("build-3", click);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(click).toHaveBeenCalledTimes(3);
+});
+
+it("does not click server update reload while plugins are off", async () => {
+    const host = runHost({ pluginsOff: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const page = host.currentPage();
+    const click = page.setServerUpdate("build-2");
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(click).not.toHaveBeenCalled();
 });

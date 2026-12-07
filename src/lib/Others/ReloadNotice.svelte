@@ -12,7 +12,8 @@
      * Dismiss shows the next queued conflict reason, and clears the conflict store when none is queued;
      * the draft reminder's own dismissal lasts for this component lifetime and leaves drafts intact.
      * Review opens RecoveryDrafts and hides its reminder while open.
-     * The server update notice offers a reload and dismisses by server build.
+     * The server update notice offers a reload and dismisses by server build; util/headlessHost.mjs
+     * reads data-server-update-notice and clicks [data-server-update-reload] button when idle.
      * The status panel sits above the alert layer and therefore above a plugin's full-screen container
      * without making the page inert or trapping focus. Its controls stop keydown, keyup and keypress
      * propagation so they cannot answer an underlying alert through src/ts/hotkey.ts; earlier capture
@@ -53,13 +54,15 @@
                 >
             {/if}
             {#if $serverUpdateNotice !== null}
-                <div class="flex flex-col not-first:mt-4" data-server-update-notice="">
+                <div class="flex flex-col not-first:mt-4" data-server-update-notice={$serverUpdateNotice.serverBuild}>
                     <span class="text-textcolor whitespace-pre-wrap">
                         {language.serverUpdateNotice.replace("{build}", $serverUpdateNotice.serverBuild)}
                     </span>
-                    <Button className="mt-4" onclick={() => window.location.reload()}
-                        >{language.serverUpdateReload}</Button
-                    >
+                    <div class="contents" data-server-update-reload="">
+                        <Button className="mt-4" onclick={() => window.location.reload()}
+                            >{language.serverUpdateReload}</Button
+                        >
+                    </div>
                     <Button className="mt-4" onclick={dismissServerUpdateNotice}
                         >{language.resourceNoticeDismiss}</Button
                     >

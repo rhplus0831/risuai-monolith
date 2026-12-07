@@ -127,6 +127,10 @@ export function pluginsOffReloadAt(readyAt, now, waitMs) {
     return Math.max(now + waitMs, readyAt + SAFE_BOOT_SETTLE_MS + SAFE_BOOT_MARGIN_MS);
 }
 
+export function serverUpdateSettled(readyAt, now) {
+    return readyAt !== null && now - readyAt >= SAFE_BOOT_SETTLE_MS + SAFE_BOOT_MARGIN_MS;
+}
+
 export function oneLine(text) {
     return String(text)
         .replace(/[\s\u0000-\u001f\u007f-\u009f]+/gu, " ")

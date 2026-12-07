@@ -11,6 +11,9 @@ import {
     redactCredentials,
     RESTART_MIN_MS,
     resetRestartWait,
+    SAFE_BOOT_MARGIN_MS,
+    SAFE_BOOT_SETTLE_MS,
+    serverUpdateSettled,
 } from "./headlessHostConfig.mjs";
 
 describe("headless host configuration", () => {
@@ -212,6 +215,13 @@ describe("headless host restart timing", () => {
         const backedOffReload = pluginsOffReloadAt(100_000, 160_000, 300_000);
         expect(backedOffReload).toBeGreaterThanOrEqual(460_000);
         expect(backedOffReload).toBeLessThanOrEqual(520_000);
+    });
+
+    it("requires readyAt and the safe-boot settle window before serverUpdateSettled is true", () => {
+        const settleWindow = SAFE_BOOT_SETTLE_MS + SAFE_BOOT_MARGIN_MS;
+        expect(serverUpdateSettled(null, 200_000)).toBe(false);
+        expect(serverUpdateSettled(100_000, 100_000 + settleWindow - 1)).toBe(false);
+        expect(serverUpdateSettled(100_000, 100_000 + settleWindow)).toBe(true);
     });
 });
 

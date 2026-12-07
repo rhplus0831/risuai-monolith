@@ -5,7 +5,9 @@ import { language } from "src/lang";
 import { alertWait } from "src/ts/alert";
 import { feedConnected } from "src/ts/network/eventFeed";
 import { hostMode, noteHostCommand } from "src/ts/network/remoteHost";
+import { beginLocalSend } from "src/ts/process/localSends";
 import { safeBootOff } from "src/ts/safeBoot";
+import { saving } from "src/ts/storage/resourceSync.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { alertStore } from "src/ts/stores.svelte";
 import RemoteHostScreen from "./RemoteHostScreen.svelte";
@@ -157,4 +159,25 @@ it("exposes each command's fields and omits the code attribute when no code is p
     expect(uncodedRows[0].getAttribute("data-command-type")).toBe("reload");
     expect(uncodedRows[0].getAttribute("data-command-state")).toBe("running");
     expect(uncodedRows[0].hasAttribute("data-command-code")).toBe(false);
+});
+
+it("exposes data-busy while a local send or resource save is active", () => {
+    const lock = hostScreen();
+    expect(lock.getAttribute("data-busy")).toBe("false");
+
+    const releaseSend = beginLocalSend({ chaId: "c", chatId: "chat" });
+    flushSync();
+    expect(lock.getAttribute("data-busy")).toBe("true");
+
+    releaseSend?.();
+    flushSync();
+    expect(lock.getAttribute("data-busy")).toBe("false");
+
+    saving.state = true;
+    flushSync();
+    expect(lock.getAttribute("data-busy")).toBe("true");
+
+    saving.state = false;
+    flushSync();
+    expect(lock.getAttribute("data-busy")).toBe("false");
 });

@@ -56,8 +56,9 @@
   and input.
 - [Headless host](build-test-platforms.md#headless-host) reads `data-terminal-notice` on the terminal dialog and finds
   its single OK button there. `data-reload-notice` identifies the reload panel only while it shows a reload reason.
-  Change these selectors with `util/headlessHost.mjs` and see the [host lock](ui-theming.md#other-ui). The upgrade
-  notice's `data-server-update-notice` block has no headless reader.
+  `data-server-update-notice` carries the server build id on the upgrade block, and its reload control lives inside
+  `[data-server-update-reload] button`; `util/headlessHost.mjs` clicks it once per target build when idle and settled.
+  Change these selectors with `util/headlessHost.mjs` and see the [host lock](ui-theming.md#other-ui).
 
 ### Other modules
 

@@ -1,8 +1,9 @@
 /**
  * An unattended Remote Host on this machine's server. The tab owns all app work: this process
  * only sets the two host preferences before boot, reads DOM markers and the app's auth answer,
- * and supplies Escape, the terminal notice's OK, or the password once. It never clears safe boot.
- * Run state (passwordUsed and restartWait) survives pages and browser relaunches; load state does not.
+ * and supplies Escape, the terminal notice's OK, the server update notice's reload when idle, or
+ * the password once. It never clears safe boot. Run state (passwordUsed, restartWait and
+ * lastUpdateReloadBuild) survives pages and browser relaunches; load state does not.
  */
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -27,6 +28,7 @@ import {
     readHeadlessHostConfig,
     redactCredentials,
     resetRestartWait,
+    serverUpdateSettled,
 } from "./headlessHostConfig.mjs";
 
 const rootDir = fileURLToPath(new URL("../", import.meta.url));
@@ -42,6 +44,7 @@ let load;
 let restart;
 let restartWait = RESTART_MIN_MS;
 let passwordUsed = false;
+let lastUpdateReloadBuild = null;
 let stopping = false;
 let shutdownPromise;
 let rootUrl;
@@ -155,6 +158,8 @@ function newLoad() {
         commands: new Map(),
         reloadNotice: false,
         pluginsOff: false,
+        serverUpdateLogged: null,
+        serverUpdateReloaded: false,
     };
 }
 
@@ -467,6 +472,7 @@ async function tick() {
     const state = await screen.evaluate((root) => ({
         feed: root.getAttribute("data-feed-connected"),
         pluginsOff: root.getAttribute("data-plugins-off") === "true",
+        busy: root.getAttribute("data-busy") === "true",
         commands: Array.from(root.querySelectorAll("li[data-command-id]"), (row) => ({
             id: row.getAttribute("data-command-id"),
             type: row.getAttribute("data-command-type"),
@@ -496,6 +502,42 @@ async function tick() {
         document.pluginsOff = true;
         log("Plugins are off for this page load");
         scheduleRestart("plugins off", true);
+    }
+    const update = await page.$("[data-server-update-notice]");
+    if (update) {
+        try {
+            const build = await update.getAttribute("data-server-update-notice");
+            if (!isCurrent(page, document)) return;
+            if (build && !state.pluginsOff && !document.serverUpdateReloaded) {
+                if (lastUpdateReloadBuild === build) {
+                    if (document.serverUpdateLogged !== build) {
+                        document.serverUpdateLogged = build;
+                        log(`Server update ${build} still pending after reload; skipping automatic reload`);
+                    }
+                } else if (!state.busy && serverUpdateSettled(document.readyAt, Date.now())) {
+                    const button = await update.$("[data-server-update-reload] button");
+                    try {
+                        if (button && isCurrent(page, document)) {
+                            lastUpdateReloadBuild = build;
+                            document.serverUpdateReloaded = true;
+                            document.serverUpdateLogged = build;
+                            log(`Reloading for server update: ${build}`);
+                            await button.click();
+                            return; // The app owns the resulting reload.
+                        }
+                    } finally {
+                        await button?.dispose();
+                    }
+                } else if (document.serverUpdateLogged !== build) {
+                    document.serverUpdateLogged = build;
+                    log(`Server update available (${build}); waiting to reload`);
+                }
+            }
+        } finally {
+            await update.dispose();
+        }
+    } else if (state.feed === "true" && !document.serverUpdateReloaded) {
+        lastUpdateReloadBuild = null;
     }
 }
 

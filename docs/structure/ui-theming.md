@@ -157,8 +157,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   mode stays reachable above an alert or status overlay. Follow [app shell](app-shell.md#entry-and-screens) for screen
   and drop behavior.
 - `util/headlessHost.mjs` reads the lock's `data-remote-host-screen` presence marker, `data-feed-connected`,
-  `data-dialogs`, `data-plugins-off`, and each command's `data-command-id`, `data-command-type`, `data-command-state`
-  and optional `data-command-code`. Change producer and reader together, including the
+  `data-dialogs`, `data-plugins-off`, `data-busy`, and each command's `data-command-id`, `data-command-type`,
+  `data-command-state` and optional `data-command-code`. Change producer and reader together, including the
   [terminal and reload notices](global-api.md#terminal-and-reload-notices). See
   [headless host](build-test-platforms.md#headless-host).
 - `src/lib/Others/GenerationProgressWindow.svelte`: the [live feed](live-updates.md#feed-connection)'s non-preview jobs.
