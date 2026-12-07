@@ -13,6 +13,7 @@
     import MemoryLinkButton from "./MemoryLinkButton.svelte";
     import MemoryRelationshipHistory from "./MemoryRelationshipHistory.svelte";
     import MemoryOneHop from "./MemoryOneHop.svelte";
+    import { SECTION_HEADING } from "./panelStyles";
 
     let {
         pageId,
@@ -55,7 +56,7 @@
 {#if groups.length}
     <section class="flex w-full min-w-0 flex-col gap-3 break-words" data-memory-page-shifts>
         <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-xs font-semibold text-textcolor2">{language.structuredMemory.pages.shifts} · {count}</h3>
+            <h3 class={SECTION_HEADING}>{language.structuredMemory.pages.shifts} · {count}</h3>
             <div class="flex flex-wrap items-center gap-1">
                 {#each ["list", "onehop"] as mode}
                     <button

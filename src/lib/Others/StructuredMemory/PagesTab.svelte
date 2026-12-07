@@ -108,6 +108,14 @@
     import MemoryFactHolders from "./MemoryFactHolders.svelte";
     import MemoryLinkButton from "./MemoryLinkButton.svelte";
     import { codeText, memoryReadFailureText } from "./memoryText";
+    import {
+        DIVIDED_LIST,
+        DIVIDED_LIST_ROW,
+        PROSE_LINE_HEIGHT,
+        SECTION_CONTENT_GAP,
+        SECTION_HEADING,
+        SECTION_STACK_GAP,
+    } from "./panelStyles";
 
     /**
      * Pages keeps a revision-bound copy of one page. Edits through
@@ -196,8 +204,6 @@
     /** The facts a page's knowledge list shows before a person asks for all of them. */
     const FACTS_AT_ONCE = 8;
     const RELATIONSHIPS_AT_ONCE = 8;
-    /** Read's section and block headings: smaller and dimmer than the text under them. */
-    const LABEL = "text-xs font-semibold text-textcolor2";
     /** The section a character's every event replaces, which Read shows first and sets apart. */
     const CURRENT_STATE = "currentState";
     const GRADES = Array.from({ length: gradeMax + 1 }, (_, grade) => grade);
@@ -2445,20 +2451,25 @@
 {#snippet relationshipsRead(page: MemoryPage)}
     {#if PAGE_SLOT_SCHEMAS[page.type].hasRelationships && page.relationships && page.relationships.length > 0}
         <section
-            class="flex flex-col max-w-2xl min-w-0 gap-3 break-words"
+            class={["flex flex-col max-w-2xl min-w-0 break-words", SECTION_CONTENT_GAP]}
             data-memory-relationships-read
             data-memory-section="relationships"
         >
-            <h3 class={LABEL}>{text.headings.relationships} · {page.relationships.length}</h3>
-            {#each relationshipsAll ? page.relationships : page.relationships.slice(0, RELATIONSHIPS_AT_ONCE) as rel (rel.id)}
-                <div class="flex flex-col min-w-0 gap-1" data-memory-relationship-row={rel.id}>
-                    <div class="flex flex-wrap items-center gap-2">
-                        {@render relationshipTarget(rel.target)}
-                        {@render relationshipFlags(rel)}
+            <h3 class={SECTION_HEADING}>{text.headings.relationships} · {page.relationships.length}</h3>
+            <div class={DIVIDED_LIST}>
+                {#each relationshipsAll ? page.relationships : page.relationships.slice(0, RELATIONSHIPS_AT_ONCE) as rel (rel.id)}
+                    <div
+                        class={["flex flex-col min-w-0 gap-1", DIVIDED_LIST_ROW]}
+                        data-memory-relationship-row={rel.id}
+                    >
+                        <div class="flex flex-wrap items-center gap-2">
+                            {@render relationshipTarget(rel.target)}
+                            {@render relationshipFlags(rel)}
+                        </div>
+                        <p class="whitespace-pre-wrap" data-memory-relationship-standing>{rel.standing}</p>
                     </div>
-                    <p class="whitespace-pre-wrap" data-memory-relationship-standing>{rel.standing}</p>
-                </div>
-            {/each}
+                {/each}
+            </div>
             {#if page.relationships.length > RELATIONSHIPS_AT_ONCE}
                 <button
                     type="button"
@@ -2612,7 +2623,7 @@
                 ? (page.relationships ?? []).filter((rel) => rel.unsupported)
                 : (page.relationships ?? [])}
         <section class="flex flex-col min-w-0 gap-2" data-memory-relationships-manage>
-            <h3 class="font-semibold">{text.headings.relationships} · {relationships.length}</h3>
+            <h3 class={SECTION_HEADING}>{text.headings.relationships} · {relationships.length}</h3>
             {#each relationships as rel (rel.id)}
                 {@render relationshipBlock(page, rel)}
             {:else}
@@ -3155,9 +3166,9 @@
 {/snippet}
 
 {#snippet namingEventList(quiet: boolean)}
-    <ul class="flex flex-col items-start min-w-0 gap-1">
+    <ul class={quiet ? DIVIDED_LIST : "flex flex-col items-start min-w-0 gap-1"}>
         {#each shownNamingEvents as event (event.id)}
-            <li class="flex flex-wrap items-center min-w-0 max-w-full gap-2">
+            <li class={["flex flex-wrap items-center min-w-0 max-w-full gap-2", quiet && DIVIDED_LIST_ROW]}>
                 <MemoryLinkButton
                     {quiet}
                     label={event.title}
@@ -3224,8 +3235,8 @@
 {/snippet}
 
 {#snippet pageFacts(page: MemoryPage)}
-    <section class="flex min-w-0 max-w-2xl flex-col gap-2 break-words" data-memory-page-facts>
-        <h3 class={LABEL}>{pageFactText.title} · {selectedFacts.length}</h3>
+    <section class={["flex min-w-0 max-w-2xl flex-col break-words", SECTION_CONTENT_GAP]} data-memory-page-facts>
+        <h3 class={SECTION_HEADING}>{pageFactText.title} · {selectedFacts.length}</h3>
         {#if factsFailure}
             <p role="alert" class="text-draculared">{factsFailure}</p>
             <Button size="sm" styled="outlined" disabled={sending} onclick={() => readPageFacts()}
@@ -3234,10 +3245,10 @@
         {:else if factsRevision !== contents?.revision}
             <p class="text-textcolor2">{panelText.loading}</p>
         {:else}
-            <ul class="flex min-w-0 flex-col divide-y divide-darkborderc border-t border-darkborderc">
+            <ul class={DIVIDED_LIST}>
                 {#each selectedFacts as fact (fact.id)}
                     {@const holder = fact.holders.find(({ pageId }) => pageId === page.id)}
-                    <li class="flex min-w-0 flex-col gap-2 py-2" data-memory-page-fact-item={fact.id}>
+                    <li class={["flex min-w-0 flex-col gap-2", DIVIDED_LIST_ROW]} data-memory-page-fact-item={fact.id}>
                         <p class="whitespace-pre-wrap">{fact.fact}</p>
                         <div class="flex min-w-0 flex-wrap items-center gap-1 text-xs text-textcolor2">
                             <span class="rounded-sm bg-darkbutton px-1.5">{factText.visibilities[fact.visibility]}</span
@@ -3391,11 +3402,14 @@
         <p class="text-textcolor2">{panelText.loading}</p>
     {:else}
         {#if namingKnowledge.length > 0}
-            <section class="flex flex-col max-w-2xl min-w-0 gap-1 break-words" data-memory-page-knowledge>
-                <h3 class={LABEL}>{text.knowledge} · {namingKnowledge.length}</h3>
-                <ul class="flex flex-col min-w-0 border-t divide-y divide-darkborderc border-darkborderc">
+            <section
+                class={["flex flex-col max-w-2xl min-w-0 break-words", SECTION_CONTENT_GAP]}
+                data-memory-page-knowledge
+            >
+                <h3 class={SECTION_HEADING}>{text.knowledge} · {namingKnowledge.length}</h3>
+                <ul class={DIVIDED_LIST}>
                     {#each knowledgeAll ? namingKnowledge : namingKnowledge.slice(0, FACTS_AT_ONCE) as item}
-                        <li class="flex flex-col min-w-0 gap-0.5 py-2">
+                        <li class={["flex flex-col min-w-0 gap-0.5", DIVIDED_LIST_ROW]}>
                             <p class="whitespace-pre-wrap">{item.fact}</p>
                             <div class="flex flex-wrap items-center min-w-0 text-xs gap-x-2 text-textcolor2">
                                 {#if item.stance === "believes"}
@@ -3444,12 +3458,15 @@
             />
         {/if}
         {#if namingThreads.length > 0}
-            <section class="flex flex-col max-w-2xl min-w-0 gap-1 break-words" data-memory-page-threads>
-                <h3 class={LABEL}>{text.threadsNaming}</h3>
-                <ul class="flex flex-col min-w-0 gap-1">
+            <section
+                class={["flex flex-col max-w-2xl min-w-0 break-words", SECTION_CONTENT_GAP]}
+                data-memory-page-threads
+            >
+                <h3 class={SECTION_HEADING}>{text.threadsNaming}</h3>
+                <ul class={DIVIDED_LIST}>
                     {#each namingThreads as thread (thread.id)}
                         <li
-                            class="flex flex-wrap items-center min-w-0 gap-2"
+                            class={["flex flex-wrap items-center min-w-0 gap-2", DIVIDED_LIST_ROW]}
                             class:text-textcolor2={memoryThreadEnded(thread.state)}
                             data-memory-page-thread={thread.id}
                         >
@@ -3463,8 +3480,11 @@
             </section>
         {/if}
         {#if namingEvents.length > 0}
-            <section class="flex flex-col max-w-2xl min-w-0 gap-1 break-words" data-memory-page-events>
-                <h3 class={LABEL}>{text.eventsNaming}</h3>
+            <section
+                class={["flex flex-col max-w-2xl min-w-0 break-words", SECTION_CONTENT_GAP]}
+                data-memory-page-events
+            >
+                <h3 class={SECTION_HEADING}>{text.eventsNaming}</h3>
                 {@render namingEventList(true)}
             </section>
         {/if}
@@ -3540,6 +3560,7 @@
                 threads={contents?.threads ?? []}
                 disabled={actionsOff || inTrash}
                 manage={manage && !inTrash}
+                divided={!manage}
                 onlyUnsupported={only === "unsupported"}
                 highlightEntryId={highlightedEntry?.pageId === page.id ? highlightedEntry.entryId : undefined}
                 {draftLifetime}
@@ -3595,7 +3616,7 @@
         </div>
     {/if}
     {#if effectiveView === "read"}
-        <div class="flex w-full flex-col min-w-0 gap-5" data-memory-page-read>
+        <div class={["flex w-full flex-col min-w-0", SECTION_STACK_GAP]} data-memory-page-read>
             {#if page.aliases.length > 0 || page.links.length > 0 || (only !== "unsupported" && page.type === "scene" && page.placePageId)}
                 <div class="flex flex-col max-w-2xl min-w-0 gap-1 text-xs text-textcolor2">
                     {#if page.aliases.length > 0}
@@ -3623,12 +3644,15 @@
                 {@const wasLines = parts.filter(({ was }) => was).flatMap(({ text }) => text.split("\n")).length}
                 {@const showWas = wasOpen.includes(section.heading)}
                 <section
-                    class={"flex flex-col max-w-2xl min-w-0 gap-1 break-words" +
-                        (section.heading === CURRENT_STATE ? " p-3 rounded-md bg-darkbutton/40" : "")}
+                    class={[
+                        "flex flex-col max-w-2xl min-w-0 break-words",
+                        SECTION_CONTENT_GAP,
+                        section.heading === CURRENT_STATE && "p-3 rounded-md bg-darkbutton/40",
+                    ]}
                     data-memory-section={section.heading}
                 >
                     <div class="flex flex-wrap items-center gap-2">
-                        <h3 class={LABEL}>{codeText(text.headings, section.heading)}</h3>
+                        <h3 class={SECTION_HEADING}>{codeText(text.headings, section.heading)}</h3>
                         {#each FLAGS as flag (flag)}
                             {#if section[flag]}
                                 <span
@@ -3645,7 +3669,9 @@
                     </div>
                     <div data-memory-section-body>
                         {#each showWas ? parts : parts.filter(({ was }) => !was) as part}
-                            <p class="whitespace-pre-wrap" class:text-textcolor2={part.was}>{part.text}</p>
+                            <p class={["whitespace-pre-wrap", PROSE_LINE_HEIGHT]} class:text-textcolor2={part.was}>
+                                {part.text}
+                            </p>
                         {/each}
                     </div>
                     {#if wasLines > 0}
@@ -3783,7 +3809,7 @@
         {@render relationshipsManage(page)}
         {@render entryLists(page, true)}
         {#if page.type !== "scene"}{@render pageFacts(page)}{/if}
-        <h3 class="font-semibold">{text.history}</h3>
+        <h3 class={SECTION_HEADING}>{text.history}</h3>
         {#if history.length === 0}
             <p class="text-textcolor2">{text.noHistory}</p>
         {:else}

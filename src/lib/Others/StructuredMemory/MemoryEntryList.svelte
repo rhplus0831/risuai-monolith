@@ -11,6 +11,7 @@
     } from "../../../../shared/structuredMemory.ts";
     import MemoryLinkButton from "./MemoryLinkButton.svelte";
     import { codeText } from "./memoryText";
+    import { DIVIDED_LIST, DIVIDED_LIST_ROW, SECTION_CONTENT_GAP, SECTION_HEADING } from "./panelStyles";
 
     type EntryEdit = Extract<StructuredMemoryEdit, { kind: `entry${string}` }>;
     type Fields = { label: string; text: string; targetPageId: string; targetThreadId: string };
@@ -22,6 +23,7 @@
         threads = [],
         disabled = false,
         manage = true,
+        divided = !manage,
         onlyUnsupported = false,
         highlightEntryId,
         draftLifetime = {},
@@ -36,6 +38,7 @@
         threads?: readonly { id: string; title: string }[];
         disabled?: boolean;
         manage?: boolean;
+        divided?: boolean;
         onlyUnsupported?: boolean;
         highlightEntryId?: string;
         draftLifetime?: object;
@@ -232,15 +235,10 @@
     </form>
 {/snippet}
 
-<section
-    class="flex max-w-2xl min-w-0 flex-col gap-2 text-textcolor"
-    bind:this={container}
-    data-memory-entry-slot={slot}
->
-    <h3 class="text-xs font-semibold text-textcolor2">{codeText(pageText.headings, slot)}</h3>
+{#snippet entryRows()}
     {#each visible as entry, index (`${entry.id}:${index}`)}
         <article
-            class="flex flex-col gap-2 rounded-sm border border-darkborderc p-2"
+            class={["flex flex-col gap-2", divided ? DIVIDED_LIST_ROW : "rounded-sm border border-darkborderc p-2"]}
             class:bg-darkbutton={highlightEntryId === entry.id}
             data-memory-entry-id={entry.id}
             data-memory-entry-highlighted={highlightEntryId === entry.id || undefined}
@@ -327,6 +325,21 @@
             {/if}
         </article>
     {/each}
+{/snippet}
+
+<section
+    class={["flex max-w-2xl min-w-0 flex-col text-textcolor", SECTION_CONTENT_GAP]}
+    bind:this={container}
+    data-memory-entry-slot={slot}
+>
+    <h3 class={SECTION_HEADING}>{codeText(pageText.headings, slot)}</h3>
+    {#if divided && visible.length > 0}
+        <div class={DIVIDED_LIST}>
+            {@render entryRows()}
+        </div>
+    {:else}
+        {@render entryRows()}
+    {/if}
     {#if visible.length === 0}<p class="text-sm text-textcolor2" data-memory-entry-empty>{copy.entryEmpty}</p>{/if}
     {#if manage && !onlyUnsupported}
         {#if adding}{@render form()}{:else}<button

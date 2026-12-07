@@ -358,6 +358,14 @@ test("memory pages scroll independently with a pinned header, narrow Back naviga
             await expect(list).toBeVisible();
             await expect(body).toBeVisible();
             await expect(panel.locator("[data-memory-pane-back]")).toBeHidden();
+            const ledger = body.locator('[data-memory-section="Ledger 1"]');
+            const headingSize = await ledger
+                .locator("h3")
+                .evaluate((node) => parseFloat(getComputedStyle(node).fontSize));
+            const paragraphSize = await ledger
+                .locator("[data-memory-section-body] p")
+                .evaluate((node) => parseFloat(getComputedStyle(node).fontSize));
+            expect(headingSize).toBeGreaterThanOrEqual(paragraphSize);
             await scrollToEnd(body);
             const bodyPosition = await scrollTop(body);
             expect(bodyPosition).toBeGreaterThan(0);

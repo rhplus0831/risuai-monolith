@@ -22,6 +22,8 @@
 - `src/lib/Others/StructuredMemory/MemoryTwoPane.svelte`: the two-pane shell of Pages and Evidence missing; a list pane
   and a detail body that scroll apart, a pinned header, the narrow `pane` switch with Back, and the body's scroll reset
   on `resetKey`.
+- `src/lib/Others/StructuredMemory/panelStyles.ts`: class strings shared by the page reader and editor: the section
+  heading, the gaps between and inside sections, the divided list and its row, and the prose line height.
 - `src/lib/Others/StructuredMemory/FactsTab.svelte` & `MemoryFactHolders.svelte`: knowledge fact manager, filters, and
   holders editor.
 - `src/lib/Others/StructuredMemory/UnsupportedTab.svelte`: the Evidence missing tab, `PagesTab` under
@@ -223,7 +225,8 @@ current name, then the saved one, with a localized label for missing custom mode
 - `LogTab.test.ts`, `StructuredMemoryPanel.facts.test.ts` and `StructuredMemoryPanel.threads.test.ts` cover the Log,
   Facts and Threads tabs.
 - Browser: `e2e/structuredMemoryUi.spec.ts` checks the two-pane scrolling, the narrow switch with Back and the
-  short-viewport fallback at the default and a 390 px width; component tests see no layout.
+  short-viewport fallback at the default and a 390 px width, and that a Read section heading's computed font size is not
+  below its body's; component tests see no layout.
 - Focused: the tab command under [read's tests](read.md#tests) runs the panel's test files.
 
 ## Known Hazards
