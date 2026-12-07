@@ -50,6 +50,7 @@
         adoptStructuredMemory,
         declineStructuredMemory,
         memoryWriterNotice,
+        rankMemoryStatusRows,
         memoryThreadGroup,
         memoryTranscriptGate,
         newestAssistantMessageId,
@@ -58,6 +59,7 @@
         resetStructuredMemorySummaries,
         takeMemoryPanelTarget,
         type MemoryPanelTarget,
+        type MemoryStatusRow,
         type StructuredMemoryResult,
     } from "src/ts/process/structuredMemory.svelte";
     import { characterList, findCharacter, type AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
@@ -108,21 +110,28 @@
      * before the server's write fence decides. Settings writes chat fields through
      * src/ts/storage/chatStore.svelte.ts's `setChatMeta`, with read-only disabling its controls locally.
      * The writer line uses current contents and settings, since receipts are copies.
-     * The line below counts events with waiting page updates and offers a flush. It is off during a
+     * The pending-updates row counts events with waiting page updates and offers a flush. It is off during a
      * press, read-only state, a live memory task, or any job the chat's feed lists.
      * Evidence missing shares Pages under a filter. Unavailable health keeps counts unknown and offers
      * inspection; when even live pages exceed the scan budget, only the ordinary Pages list is offered.
      * With available health the filter stays visible at zero only while selected, and
      * Tabs share contents to keep the evidence, unresolved, and held counts current.
      * Adoption, reset, rebuild, and recorded language come from server/src/routes/structuredMemory.ts's
-     * contents answer, never the tab's HypaV3 mirror. Adoption and decline precede the writer line; reset
-     * follows it, and decline and reset ask first. The server rechecks every choice.
+     * contents answer, never the tab's HypaV3 mirror. Decline and reset ask first; adoption sends directly.
+     * The server rechecks every choice.
      *
-     * Below those a chat is offered a rebuild and a backfill, each priced and asked first, and a language
-     * change is one more reason to take the rebuild. A chat that holds a run shows it instead: the run is
-     * the server's and outlives this panel, so it stays read-only until the swap or an abandon, and the
-     * writer line's buttons stay off. Pausing, resuming, and above all abandoning are always a press away,
-     * and the contents are read again when the run's task ends.
+     * Status rows rank as: transcript then contents failures; adoption then a paused writer; a rebuild
+     * run then the read-only/task/sync wrapper; pending page updates; then transcript loading, an ordinary
+     * writer notice, unavailable health, reset, language change, unsupported facts, and custom prompt.
+     * The first applying row shows and the rest wait behind a count button. The expanded choice lasts
+     * for this chat while the panel is open. A rebuild run's row is never hidden and follows the first
+     * row when it is not first itself, so pause, resume and abandon stay a press away.
+     *
+     * Settings ends with the rebuild offer: backfill, rebuild and start over, priced and asked first.
+     * A language change keeps a status row outside Settings that opens that tab. A chat that holds a run
+     * shows the run instead of the offer: the run is the server's and outlives this panel, so it stays
+     * read-only until the swap or an abandon, and the writer line's buttons stay off. The contents are
+     * read again when the run's task ends.
      */
 
     const draftScope = createEditorDraftScope();
@@ -201,6 +210,11 @@
         chatRef ? tabLoaders[activeTab.value].component : undefined,
     );
     const chatKey = $derived(chatRef ? chatStatusKey(chatRef) : null);
+    let statusesExpanded = $state(false);
+    $effect(() => {
+        chatKey;
+        statusesExpanded = false;
+    });
     const installVersion = $derived(chatRef ? chatInstallVersion(chatRef) : 0);
     const chatIdentity = $derived.by(() => {
         installVersion;
@@ -489,6 +503,30 @@
 
     let pressing = $state(false);
 
+    const rebuildOffer = $derived<MemoryPanelTabProps["rebuildOffer"]>(
+        chatRef && heldFacts && adoptable === 0 && !rebuild
+            ? { press: pressRebuild, disabled: pressing || readOnly || taskLive, languageChange }
+            : undefined,
+    );
+    const statusRows = $derived.by(() => {
+        const applying: MemoryStatusRow[] = [];
+        if (!transcript.complete)
+            applying.push(transcript.failure === null ? "transcriptLoading" : "transcriptFailure");
+        if (contentsFailure) applying.push("contentsFailure");
+        if (chatRef && adoptable > 0) applying.push("adoption");
+        if (transcript.complete && chatRef && (writerText !== null || writerAction !== null))
+            applying.push(notice.kind === "paused" ? "writerPaused" : "writer");
+        if (chatRef && rebuild) applying.push("rebuildRun");
+        if (readOnly || taskLine || awaitingSync) applying.push("busy");
+        if (chatRef && pendingPatches > 0) applying.push("pendingPatches");
+        if (chatRef && healthUnavailable) applying.push("healthUnavailable");
+        if (chatRef && heldFacts?.resettable) applying.push("reset");
+        if (rebuildOffer && languageChange && activeTab.value !== "settings") applying.push("languageChange");
+        if (unsupportedFacts > 0) applying.push("unsupportedFacts");
+        if (chatRef && writerSettings.fineTuning) applying.push("customPrompt");
+        return rankMemoryStatusRows(applying);
+    });
+
     const findOwner = (ref: ChatRef | null) => characterList().find((entry) => entry?.chaId === ref?.chaId);
 
     async function pressWriter() {
@@ -724,243 +762,218 @@
                 />
             </div>
 
-            {#if unsupportedFacts > 0}
-                <button
-                    type="button"
-                    class="self-start text-xs text-warning-500 underline decoration-dotted underline-offset-4"
-                    onclick={() => open({ tab: "facts" })}
-                    data-memory-unsupported-facts
-                >
-                    {language.structuredMemory.facts.unsupportedCount(unsupportedFacts)}
-                </button>
-            {/if}
-
-            {#if !transcript.complete}
-                {@const detail = transcript.failure}
-                <div class="flex items-center gap-2 text-sm text-textcolor2" role="status">
-                    <span
-                        >{detail === null
-                            ? language.serverJob.chatLoading
-                            : language.chatLoadFailed.replace("{0}", () => detail)}</span
+            {#snippet statusRow(row: MemoryStatusRow)}
+                {#if row === "unsupportedFacts" && unsupportedFacts > 0}
+                    <button
+                        type="button"
+                        class="self-start text-xs text-warning-500 underline decoration-dotted underline-offset-4"
+                        onclick={() => open({ tab: "facts" })}
+                        data-memory-unsupported-facts
                     >
-                    {#if detail !== null}
-                        <Button size="sm" styled="outlined" onclick={transcript.retry}>{language.chatLoadRetry}</Button>
-                    {/if}
-                </div>
-            {/if}
-
-            {#if contentsFailure}
-                <div class="flex items-center gap-2 text-sm text-textcolor2" data-memory-panel-read-failure>
-                    <span role="status">{memoryReadFailureText(contentsFailure)}</span>
-                    <Button size="sm" styled="outlined" onclick={() => (refresh += 1)}>{text.refresh}</Button>
-                </div>
-            {/if}
-
-            {#if readOnly || taskLine || awaitingSync}
-                <div class="flex flex-col gap-1 text-sm text-textcolor2">
-                    {#if readOnly}
-                        <span role="status" data-memory-panel-read-only>
-                            {rebuild ? rebuildText.readOnly[rebuild.mode] : text.readOnly}
-                        </span>
-                    {/if}
-                    {#if taskLine}
-                        <span role="status">{taskLine}</span>
-                    {/if}
-                    {#if awaitingSync}
-                        <span role="status">{language.memoryTasks.awaitingSync}</span>
-                    {/if}
-                </div>
-            {/if}
-
-            {#if chatRef && adoptable > 0}
-                <div
-                    class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
-                    data-memory-adopt
-                >
-                    <span class="min-w-0">{adoptText.offer(adoptable)}</span>
-                    <div class="flex flex-wrap gap-2">
-                        <Button
-                            size="sm"
-                            styled="outlined"
-                            disabled={pressing || readOnly || taskLive}
-                            onclick={pressAdopt}
+                        {language.structuredMemory.facts.unsupportedCount(unsupportedFacts)}
+                    </button>
+                {:else if (row === "transcriptFailure" || row === "transcriptLoading") && !transcript.complete}
+                    {@const detail = transcript.failure}
+                    <div class="flex items-center gap-2 text-sm text-textcolor2" role="status">
+                        <span
+                            >{detail === null
+                                ? language.serverJob.chatLoading
+                                : language.chatLoadFailed.replace("{0}", () => detail)}</span
                         >
-                            <span data-memory-adopt-action>{adoptText.button}</span>
-                        </Button>
-                        <Button
-                            size="sm"
-                            styled="outlined"
-                            disabled={pressing || readOnly || taskLive}
-                            onclick={pressDecline}
-                        >
-                            <span data-memory-decline-action>{adoptText.decline}</span>
-                        </Button>
-                    </div>
-                </div>
-            {/if}
-
-            {#if transcript.complete && chatRef && (writerText !== null || writerAction !== null)}
-                <div
-                    class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
-                    data-memory-writer-line={notice.kind ?? "none"}
-                >
-                    {#if writerText !== null}
-                        <span role="status" class="min-w-0">{writerText}</span>
-                    {/if}
-                    {#if writerAction !== null}
-                        <Button
-                            size="sm"
-                            styled="outlined"
-                            disabled={pressing || readOnly || taskLive}
-                            onclick={pressWriter}
-                        >
-                            <span data-memory-writer-action={writerAction}>
-                                {writerAction === "resume" ? receiptText.resume : receiptText.recordNow}
-                            </span>
-                        </Button>
-                    {/if}
-                </div>
-            {/if}
-
-            {#if chatRef && healthUnavailable}
-                <div
-                    class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
-                    data-memory-health-unavailable
-                >
-                    <span role="status" class="min-w-0">{text.healthUnavailable}</span>
-                    <Button
-                        size="sm"
-                        styled="outlined"
-                        onclick={() => chooseTab(unsupportedPagesUnavailable ? "pages" : "unsupported")}
-                    >
-                        {unsupportedPagesUnavailable ? text.inspectPages : text.unsupported}
-                    </Button>
-                </div>
-            {/if}
-
-            {#if chatRef && pendingPatches > 0}
-                <div
-                    class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
-                    data-memory-pending-patches={pendingPatches}
-                >
-                    <div role="status" class="min-w-0 flex flex-col gap-1">
-                        <span>{language.structuredMemory.flush.pending(pendingPatches)}</span>
-                        {#if pendingPatchStatus && pendingPatchStatus.held > 0}
-                            <span
-                                >{language.structuredMemory.flush.status(
-                                    pendingPatchStatus.actionable,
-                                    pendingPatchStatus.held,
-                                )}</span
+                        {#if detail !== null}
+                            <Button size="sm" styled="outlined" onclick={transcript.retry}
+                                >{language.chatLoadRetry}</Button
                             >
-                            {#if pendingPatchStatus.actionable === 0}
-                                <span>{language.structuredMemory.flush.heldHelp}</span>
-                            {/if}
                         {/if}
                     </div>
-                    <Button
-                        size="sm"
-                        styled="outlined"
-                        disabled={pressing || readOnly || taskLive || jobRunning}
-                        onclick={() => pressRun(pressMemoryFlush)}
-                    >
-                        <span data-memory-pending-patches-action>{language.structuredMemory.flush.button}</span>
-                    </Button>
-                </div>
-            {/if}
-
-            {#if chatRef && writerSettings.fineTuning}
-                <div class="text-sm text-textcolor2" data-memory-custom-prompt>{receiptText.customPrompt}</div>
-            {/if}
-
-            {#if chatRef && heldFacts?.resettable}
-                <div
-                    class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
-                    data-memory-reset
-                >
-                    <span class="min-w-0">{adoptText.resetOffer}</span>
-                    <Button
-                        size="sm"
-                        styled="outlined"
-                        disabled={pressing || readOnly || taskLive}
-                        onclick={pressReset}
-                    >
-                        <span data-memory-reset-action>{adoptText.reset}</span>
-                    </Button>
-                </div>
-            {/if}
-
-            {#if chatRef && rebuild}
-                <div
-                    class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
-                    data-memory-rebuild={rebuild.mode}
-                >
-                    <div class="flex flex-col min-w-0 gap-1">
-                        <span role="status" data-memory-rebuild-progress>{rebuildLine}</span>
-                        {#if rebuildStop !== null}
-                            <span role="status" data-memory-rebuild-stop>{rebuildStop}</span>
+                {:else if row === "contentsFailure" && contentsFailure}
+                    <div class="flex items-center gap-2 text-sm text-textcolor2" data-memory-panel-read-failure>
+                        <span role="status">{memoryReadFailureText(contentsFailure)}</span>
+                        <Button size="sm" styled="outlined" onclick={() => (refresh += 1)}>{text.refresh}</Button>
+                    </div>
+                {:else if row === "busy" && (readOnly || taskLine || awaitingSync)}
+                    <div class="flex flex-col gap-1 text-sm text-textcolor2">
+                        {#if readOnly}
+                            <span role="status" data-memory-panel-read-only>
+                                {rebuild ? rebuildText.readOnly[rebuild.mode] : text.readOnly}
+                            </span>
+                        {/if}
+                        {#if taskLine}
+                            <span role="status">{taskLine}</span>
+                        {/if}
+                        {#if awaitingSync}
+                            <span role="status">{language.memoryTasks.awaitingSync}</span>
                         {/if}
                     </div>
-                    <div class="flex flex-wrap gap-2">
-                        {#if taskLive}
-                            <Button size="sm" styled="outlined" disabled={pressing} onclick={pressPause}>
-                                <span data-memory-rebuild-pause>{rebuildText.pause}</span>
-                            </Button>
-                        {:else if rebuild.resumable}
+                {:else if row === "adoption" && chatRef && adoptable > 0}
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
+                        data-memory-adopt
+                    >
+                        <span class="min-w-0">{adoptText.offer(adoptable)}</span>
+                        <div class="flex flex-wrap gap-2">
                             <Button
                                 size="sm"
                                 styled="outlined"
-                                disabled={pressing}
-                                onclick={() =>
-                                    pressRun((owner, ref) => pressMemoryRebuildResume(owner, ref, rebuild.mode))}
+                                disabled={pressing || readOnly || taskLive}
+                                onclick={pressAdopt}
                             >
-                                <span data-memory-rebuild-resume>{rebuildText.resume}</span>
+                                <span data-memory-adopt-action>{adoptText.button}</span>
+                            </Button>
+                            <Button
+                                size="sm"
+                                styled="outlined"
+                                disabled={pressing || readOnly || taskLive}
+                                onclick={pressDecline}
+                            >
+                                <span data-memory-decline-action>{adoptText.decline}</span>
+                            </Button>
+                        </div>
+                    </div>
+                {:else if (row === "writerPaused" || row === "writer") && transcript.complete && chatRef && (writerText !== null || writerAction !== null)}
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
+                        data-memory-writer-line={notice.kind ?? "none"}
+                    >
+                        {#if writerText !== null}
+                            <span role="status" class="min-w-0">{writerText}</span>
+                        {/if}
+                        {#if writerAction !== null}
+                            <Button
+                                size="sm"
+                                styled="outlined"
+                                disabled={pressing || readOnly || taskLive}
+                                onclick={pressWriter}
+                            >
+                                <span data-memory-writer-action={writerAction}>
+                                    {writerAction === "resume" ? receiptText.resume : receiptText.recordNow}
+                                </span>
                             </Button>
                         {/if}
-                        <Button size="sm" styled="outlined" disabled={pressing} onclick={pressAbandon}>
-                            <span data-memory-rebuild-abandon>{rebuildText.abandon}</span>
+                    </div>
+                {:else if row === "healthUnavailable" && chatRef && healthUnavailable}
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
+                        data-memory-health-unavailable
+                    >
+                        <span role="status" class="min-w-0">{text.healthUnavailable}</span>
+                        <Button
+                            size="sm"
+                            styled="outlined"
+                            onclick={() => chooseTab(unsupportedPagesUnavailable ? "pages" : "unsupported")}
+                        >
+                            {unsupportedPagesUnavailable ? text.inspectPages : text.unsupported}
                         </Button>
                     </div>
-                </div>
-            {:else if chatRef && heldFacts && adoptable === 0}
-                <div
-                    class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
-                    data-memory-rebuild-offer
+                {:else if row === "pendingPatches" && chatRef && pendingPatches > 0}
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
+                        data-memory-pending-patches={pendingPatches}
+                    >
+                        <div role="status" class="min-w-0 flex flex-col gap-1">
+                            <span>{language.structuredMemory.flush.pending(pendingPatches)}</span>
+                            {#if pendingPatchStatus && pendingPatchStatus.held > 0}
+                                <span
+                                    >{language.structuredMemory.flush.status(
+                                        pendingPatchStatus.actionable,
+                                        pendingPatchStatus.held,
+                                    )}</span
+                                >
+                                {#if pendingPatchStatus.actionable === 0}
+                                    <span>{language.structuredMemory.flush.heldHelp}</span>
+                                {/if}
+                            {/if}
+                        </div>
+                        <Button
+                            size="sm"
+                            styled="outlined"
+                            disabled={pressing || readOnly || taskLive || jobRunning}
+                            onclick={() => pressRun(pressMemoryFlush)}
+                        >
+                            <span data-memory-pending-patches-action>{language.structuredMemory.flush.button}</span>
+                        </Button>
+                    </div>
+                {:else if row === "customPrompt" && chatRef && writerSettings.fineTuning}
+                    <div class="text-sm text-textcolor2" data-memory-custom-prompt>{receiptText.customPrompt}</div>
+                {:else if row === "reset" && chatRef && heldFacts?.resettable}
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
+                        data-memory-reset
+                    >
+                        <span class="min-w-0">{adoptText.resetOffer}</span>
+                        <Button
+                            size="sm"
+                            styled="outlined"
+                            disabled={pressing || readOnly || taskLive}
+                            onclick={pressReset}
+                        >
+                            <span data-memory-reset-action>{adoptText.reset}</span>
+                        </Button>
+                    </div>
+                {:else if row === "rebuildRun" && chatRef && rebuild}
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
+                        data-memory-rebuild={rebuild.mode}
+                    >
+                        <div class="flex flex-col min-w-0 gap-1">
+                            <span role="status" data-memory-rebuild-progress>{rebuildLine}</span>
+                            {#if rebuildStop !== null}
+                                <span role="status" data-memory-rebuild-stop>{rebuildStop}</span>
+                            {/if}
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            {#if taskLive}
+                                <Button size="sm" styled="outlined" disabled={pressing} onclick={pressPause}>
+                                    <span data-memory-rebuild-pause>{rebuildText.pause}</span>
+                                </Button>
+                            {:else if rebuild.resumable}
+                                <Button
+                                    size="sm"
+                                    styled="outlined"
+                                    disabled={pressing}
+                                    onclick={() =>
+                                        pressRun((owner, ref) => pressMemoryRebuildResume(owner, ref, rebuild.mode))}
+                                >
+                                    <span data-memory-rebuild-resume>{rebuildText.resume}</span>
+                                </Button>
+                            {/if}
+                            <Button size="sm" styled="outlined" disabled={pressing} onclick={pressAbandon}>
+                                <span data-memory-rebuild-abandon>{rebuildText.abandon}</span>
+                            </Button>
+                        </div>
+                    </div>
+                {:else if row === "languageChange" && rebuildOffer && languageChange && activeTab.value !== "settings"}
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2">
+                        <span class="min-w-0 text-warning-500" data-memory-language-notice>
+                            {rebuildText.languageChanged(languageChange.recorded, languageChange.current)}
+                        </span>
+                        <Button size="sm" styled="outlined" onclick={() => chooseTab("settings")}>
+                            {text.openSettings}
+                        </Button>
+                    </div>
+                {/if}
+            {/snippet}
+
+            {#each statusRows.shown as row (row)}
+                {@render statusRow(row)}
+            {/each}
+            {#if statusRows.hidden.length > 0}
+                <button
+                    type="button"
+                    class="self-start rounded-md border border-darkborderc px-2 py-1 text-sm text-textcolor2 hover:bg-darkbg focus:outline-hidden focus:ring-2 focus:ring-selected"
+                    data-memory-status-more
+                    aria-expanded={statusesExpanded}
+                    onclick={() => (statusesExpanded = !statusesExpanded)}
                 >
-                    <div class="flex flex-col min-w-0 gap-1">
-                        <span class="text-xs text-textcolor2">{rebuildText.offer}</span>
-                        {#if languageChange}
-                            <span class="text-xs text-warning-500" data-memory-rebuild-language>
-                                {rebuildText.languageChanged(languageChange.recorded, languageChange.current)}
-                            </span>
-                        {/if}
-                    </div>
-                    <div class="flex flex-wrap gap-2">
-                        <Button
-                            size="sm"
-                            styled="outlined"
-                            disabled={pressing || readOnly || taskLive}
-                            onclick={() => pressRebuild("backfill")}
-                        >
-                            <span data-memory-rebuild-action="backfill">{rebuildText.fillGaps}</span>
-                        </Button>
-                        <Button
-                            size="sm"
-                            styled="outlined"
-                            disabled={pressing || readOnly || taskLive}
-                            onclick={() => pressRebuild("rebuild")}
-                        >
-                            <span data-memory-rebuild-action="rebuild">{rebuildText.rebuild}</span>
-                        </Button>
-                        <Button
-                            size="sm"
-                            styled="outlined"
-                            disabled={pressing || readOnly || taskLive}
-                            onclick={() => pressRebuild("fresh")}
-                        >
-                            <span data-memory-rebuild-action="fresh">{rebuildText.fresh}</span>
-                        </Button>
-                    </div>
-                </div>
+                    {statusesExpanded
+                        ? text.statusHide(statusRows.hidden.length)
+                        : text.statusMore(statusRows.hidden.length)}
+                </button>
+                {#if statusesExpanded}
+                    {#each statusRows.hidden as row (row)}
+                        {@render statusRow(row)}
+                    {/each}
+                {/if}
             {/if}
 
             <div class="flex flex-col flex-1 min-h-0 overflow-y-auto" tabindex="-1">
@@ -975,6 +988,7 @@
                             {open}
                             {jump}
                             rebuild={() => pressRebuild("rebuild")}
+                            {rebuildOffer}
                             onContents={keepContents}
                             {beginContentsRead}
                         />

@@ -35,12 +35,13 @@
   `RunTokenBreakdown.svelte` renders ratios and expanded stage and slot usage.
 - `src/lib/Others/StructuredMemory/MemoryEventFacts.svelte`: an event's state changes, knowledge, relationship shifts,
   and thread changes, shared by Log and Timeline; `Props`.
-- `src/lib/Others/StructuredMemory/SettingsTab.svelte`: chat override editor and the owner's writer instructions;
-  `setLanguage`, `setHighlightMode`, `setOwnerInstructions`.
+- `src/lib/Others/StructuredMemory/SettingsTab.svelte`: chat override editor, the owner's writer instructions, and the
+  rebuild offer from the panel's `rebuildOffer`; `setLanguage`, `setHighlightMode`, `setOwnerInstructions`.
 - `src/lib/Others/StructuredMemory/MemoryLinkButton.svelte`: record and message link; `Props`.
 - `src/ts/process/structuredMemory.svelte.ts` supplies the tabs' props and jump targets; `MemoryPanelTabProps`,
-  `MemoryPanelTarget`, `takeMemoryPanelTarget`, `memoryTranscriptGate`, `memoryWriterNotice`. [Read](read.md#files)
-  lists its route client and adapters, `memoryText.ts` and `memoryRecordPress.ts`.
+  `rankMemoryStatusRows` and `MEMORY_STATUS_ROWS`, `MemoryPanelTarget`, `takeMemoryPanelTarget`, `memoryTranscriptGate`,
+  `memoryWriterNotice`. [Read](read.md#files) lists its route client and adapters, `memoryText.ts` and
+  `memoryRecordPress.ts`.
 
 ## Flows
 
@@ -68,10 +69,18 @@ Coverage, message positions and “message gone” labels, last-send badges, Thr
 state changes, Timeline ages, re-record, keep, the orphan sweep and the writer line's record press.
 
 The contents route in `server/src/routes/structuredMemory.ts` is authoritative for `adoption`, `rebuild`,
-`recordedLanguage`, `health`, `unsupportedPages` and `heldCandidates`. The panel's header comment owns where the
-[adoption choice](lifecycle.md#the-adoption-choice) and reset appear. [Rebuild controls](rebuild.md#a-run) keep the
+`recordedLanguage`, `health`, `unsupportedPages` and `heldCandidates`. [Rebuild controls](rebuild.md#a-run) keep the
 read-only fence after task end until contents rereads. Releasing read-only also catches record-now work inside a
 generation job.
+
+The status rows between the tab bar and the tab are ordered by `rankMemoryStatusRows` over `MEMORY_STATUS_ROWS`:
+failures, the [adoption choice](lifecycle.md#the-adoption-choice) and a paused writer line, a rebuild run and the
+read-only lines, pending page updates, then the rest; the header comment gives the whole order. The first row renders. A
+run's row is never hidden and follows it, so pause, resume and abandon stay a press away. The rest render only after the
+count button (`data-memory-status-more`) is pressed, a choice kept for the chat while the panel is open. Hiding a row
+changes rendering only. The rebuild offer is Settings' last block, passed as `rebuildOffer` while contents are held with
+nothing adoptable and no run. Outside Settings a language change adds a row (`data-memory-language-notice`) whose button
+opens Settings.
 
 “Apply now” appears for positive `health.pendingPatches` (missing means zero). Without health the panel counts active
 marked rows and contents omits `pendingPatchStatus`. That status splits actionable and held events by stored targets
@@ -224,12 +233,15 @@ through the response body. A timed-out edit rereads before enabling controls bec
 
 Settings writes chat overrides with `setChatMeta` in `src/ts/storage/chatStore.svelte.ts` and owner's
 [writer instructions](writer.md#pages-and-calls) with `updateCharacter` in `src/ts/storage/characterStore.svelte.ts`.
+Its rebuild offer presses the panel's `pressRebuild`, priced and asked first, and is off while a press runs, read-only
+holds or a memory task is live.
 
 ### The writer line
 
 `memoryWriterNotice` documents priority across contents, settings and newest receipt. Contents overrides the receipt
 reason with `writerBlockingReason` from `jobMemoryBlockingReason` as of the read, using the binding without reading
-messages. An unresolved binding omits it. The panel and receipt line share `pressMemoryRecord`.
+messages. An unresolved binding omits it. The panel and receipt line share `pressMemoryRecord`. A `paused` notice ranks
+with the adoption choice among the status rows, and any other kind with the rest.
 
 ### The Log
 

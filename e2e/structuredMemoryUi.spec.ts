@@ -588,6 +588,8 @@ test("oversize chats report health unavailable and still open Pages", async ({ c
         expect((await contents(s, path)).health).toBe("unavailable");
         const panel = await openMemory(page);
         await panel.getByRole("button", { name: "Threads", exact: true }).click();
+        // The writer line ranks above the health line, which waits behind the status count.
+        await panel.locator('[data-memory-status-more][aria-expanded="false"]').click();
         const warning = panel.locator("[data-memory-health-unavailable]");
         await expect(warning.getByRole("status")).toHaveText(
             "The health check is unavailable for this large chat. You can still inspect its pages.",

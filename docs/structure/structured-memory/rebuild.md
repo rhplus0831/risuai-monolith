@@ -33,8 +33,10 @@
   `clearStructuredMemory`, `abandonStructuredMemoryRebuild`.
 - `src/lib/Others/StructuredMemory/memoryRecordPress.ts`: command presses and confirmation; `pressMemoryRecord`,
   `pressMemoryRebuild`, `pressMemoryClear`, `pressMemoryRebuildResume`, `recordTurns`.
-- `src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte`: rebuild controls and contents refresh; component
-  contract, `rebuild`, `readOnly`, `languageChange`. Other controls: [panel](panel.md#the-memory-panel).
+- `src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte`: the run's row and contents refresh; component
+  contract, `rebuild`, `rebuildOffer`, `readOnly`, `languageChange`. Other controls: [panel](panel.md#the-memory-panel).
+- `src/lib/Others/StructuredMemory/SettingsTab.svelte`: the rebuild offer's three buttons, from the panel's
+  `rebuildOffer`.
 - `server/src/routes/generations.ts` parses the rebuild command in `parseCommand`. `server/src/jobs/commandRunner.ts`
   dispatches it in `createGenerationRunner`.
 - `server/src/jobs/generationJobs.ts`: run-based job lock; `rebuildLocks`, `memoryRebuilding`.
@@ -74,8 +76,10 @@ A run is a persisted row, outliving tasks and processes. The Structured Memory w
 bodyless `POST .../rebuild/abandon`; the route cancels the task and removes the run and staging in one synchronous step.
 Its comment owns refusals and no-run behavior.
 
-The panel uses the run from contents in addition to the tab's task fence. It rereads contents when a known run's task
-ends and after a successful abandon. `/threads` rounds also carry rebuild status for revision-bound reminder actions.
+The panel uses the run from contents in addition to the tab's task fence. Its run row (`data-memory-rebuild`) is never
+hidden behind the status count, and the offer (`data-memory-rebuild-offer`) is in the Settings tab only while no run
+exists. It rereads contents when a known run's task ends and after a successful abandon. `/threads` rounds also carry
+rebuild status for revision-bound reminder actions.
 
 Run-specific controls use the mode in `StructuredMemoryRebuildMode`. The job refusal `memoryRebuilding` has no run
 details, so its localized message names all three modes.
@@ -230,8 +234,9 @@ cadence conversion. The server accepts `turns` 1 or 2 without checking cadence.
 ### The language change
 
 The writer's `openRun` stores `language`; the contents route reads the newest `recorded` run's language as
-`recordedLanguage`. The panel's `languageChange` compares it with `structuredMemoryWriterLanguage` and offers a line
-beside the rebuild buttons. The comparison starts no work; a person must press. The panel owns the no-language case.
+`recordedLanguage`. The panel's `languageChange` compares it with `structuredMemoryWriterLanguage` and warns beside the
+rebuild buttons in Settings; outside Settings a status row (`data-memory-language-notice`) says so and opens Settings.
+The comparison starts no work; a person must press. The panel owns the no-language case.
 
 ## State
 

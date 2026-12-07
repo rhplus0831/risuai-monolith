@@ -84,6 +84,12 @@ export const click = (selector: string) => {
     query(selector)!.click();
     flushSync();
 };
+export async function expandStatusRows() {
+    if (query('[data-memory-status-more][aria-expanded="false"]')) {
+        click("[data-memory-status-more]");
+        await settle();
+    }
+}
 export const reads = (route = "coverage") => io.authFetch.mock.calls.filter(([url]) => url.includes(`/${route}`));
 export async function open() {
     instance = mount(StructuredMemoryPanel, { target });

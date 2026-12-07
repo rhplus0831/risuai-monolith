@@ -109,6 +109,7 @@ import {
     type StructuredMemoryPageToolAnswer,
     type StructuredMemoryProjectionAnswer,
     type StructuredMemoryRebuild,
+    type StructuredMemoryRebuildMode,
     type StructuredMemoryRecordAnswer,
     type StructuredMemoryRecordKind,
     type StructuredMemoryResetAnswer,
@@ -752,6 +753,38 @@ export function memoryWriterNotice({
         return { kind, ...present("reason", reason), action };
     }
     return cadence === "manual" ? { kind: "notAutomatic", reason: "manual", action } : { kind: null, action };
+}
+
+/** Panel status priority: failures, recording held, runs, pending updates, then other notices. */
+export const MEMORY_STATUS_ROWS = [
+    "transcriptFailure",
+    "contentsFailure",
+    "adoption",
+    "writerPaused",
+    "rebuildRun",
+    "busy",
+    "pendingPatches",
+    "transcriptLoading",
+    "writer",
+    "healthUnavailable",
+    "reset",
+    "languageChange",
+    "unsupportedFacts",
+    "customPrompt",
+] as const;
+
+export type MemoryStatusRow = (typeof MEMORY_STATUS_ROWS)[number];
+
+/** The first applying row shows; a rebuild run stays beside it so its controls are always reachable. */
+export function rankMemoryStatusRows(applying: Iterable<MemoryStatusRow>): {
+    shown: MemoryStatusRow[];
+    hidden: MemoryStatusRow[];
+} {
+    const present = new Set(applying);
+    const ordered = MEMORY_STATUS_ROWS.filter((row) => present.has(row));
+    const shown: MemoryStatusRow[] = ordered.slice(0, 1);
+    if (present.has("rebuildRun") && shown[0] !== "rebuildRun") shown.push("rebuildRun");
+    return { shown, hidden: ordered.filter((row) => !shown.includes(row)) };
 }
 
 function chatPath(ref: ChatRef): string {
@@ -2715,6 +2748,12 @@ export type MemoryPanelTabProps = {
     jump: (target: MessageJumpTarget) => void;
     /** The panel's priced, confirmed rebuild press. */
     rebuild?: () => void | Promise<void>;
+    /** Settings' rebuild choices, when the chat has contents, no adoption choice and no run. */
+    rebuildOffer?: {
+        press: (mode: StructuredMemoryRebuildMode) => void | Promise<void>;
+        disabled: boolean;
+        languageChange: { recorded: string; current: string } | null;
+    };
 };
 
 /**

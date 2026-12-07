@@ -3318,6 +3318,9 @@ export const languageKorean = {
             loading: "불러오는 중…",
             usedInLastSend: "마지막 전송에 포함됨",
             showMore: (left: number) => `더 보기 (${left}개 남음)`,
+            statusMore: (count: number) => `${count}개 더 보기`,
+            statusHide: (count: number) => `${count}개 숨기기`,
+            openSettings: "설정 열기",
             memoryOff: "이 채팅은 메모리가 꺼져 있습니다.",
             readRefused: {
                 chatGone: "이 채팅이 더 이상 존재하지 않습니다.",

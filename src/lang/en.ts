@@ -3433,6 +3433,9 @@ export const languageEnglish = {
             loading: "Loading…",
             usedInLastSend: "Used in last send",
             showMore: (left: number) => `Show more (${left} left)`,
+            statusMore: (count: number) => `${count} more`,
+            statusHide: (count: number) => `Hide ${count}`,
+            openSettings: "Open Settings",
             memoryOff: "Memory is off for this chat.",
             readRefused: {
                 chatGone: "This chat no longer exists.",

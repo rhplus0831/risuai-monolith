@@ -56,6 +56,7 @@ import {
     memoryReceiptView,
     memoryTestResultView,
     memoryWriterNotice,
+    rankMemoryStatusRows,
     standingMemoryReport,
     newestAssistantMessageId,
     readStructuredMemoryContents,
@@ -85,6 +86,45 @@ afterEach(() => {
     vi.useRealTimers();
     setEpochMismatchListener(null);
     setResourceEpoch("");
+});
+
+it("ranks status rows from failures through held recording, runs, updates, and other notices", () => {
+    const priority = [
+        "transcriptFailure",
+        "contentsFailure",
+        "adoption",
+        "writerPaused",
+        "rebuildRun",
+        "busy",
+        "pendingPatches",
+        "transcriptLoading",
+        "writer",
+        "healthUnavailable",
+        "reset",
+        "languageChange",
+        "unsupportedFacts",
+        "customPrompt",
+    ] as const;
+    for (let i = 0; i < priority.length; i++) {
+        const applying = priority.slice(i);
+        const result = rankMemoryStatusRows([...applying].reverse());
+        expect(result.shown[0]).toBe(priority[i]);
+        expect(result.hidden).toEqual(applying.filter((row) => row !== priority[i] && row !== "rebuildRun"));
+    }
+});
+
+it("keeps a rebuild run directly after a higher priority status row", () => {
+    expect(rankMemoryStatusRows(["pendingPatches", "rebuildRun", "adoption", "contentsFailure"])).toEqual({
+        shown: ["contentsFailure", "rebuildRun"],
+        hidden: ["adoption", "pendingPatches"],
+    });
+});
+
+it("shows a primary rebuild run once and hides lower priority status rows", () => {
+    expect(rankMemoryStatusRows(["pendingPatches", "busy", "rebuildRun"])).toEqual({
+        shown: ["rebuildRun"],
+        hidden: ["busy", "pendingPatches"],
+    });
 });
 
 it("counts facts once per subject or holder and groups people by count with contents-order ties", () => {

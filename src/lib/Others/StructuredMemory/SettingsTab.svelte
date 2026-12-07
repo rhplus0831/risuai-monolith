@@ -27,9 +27,10 @@
      * settings page rather than editing them here.
      */
 
-    let { chatRef, readOnly }: MemoryPanelTabProps = $props();
+    let { chatRef, readOnly, rebuildOffer }: MemoryPanelTabProps = $props();
 
     const text = language.structuredMemory.settingsTab;
+    const rebuildText = language.structuredMemory.rebuild;
 
     const heldChat = $derived(findChat(chatRef));
     const controlsOff = $derived(readOnly || heldChat === undefined);
@@ -134,4 +135,48 @@
             <span data-memory-settings-link>{text.openMemorySettings}</span>
         </Button>
     </div>
+    {#if rebuildOffer}
+        <div
+            class="flex flex-wrap items-center justify-between gap-2 text-sm text-textcolor2"
+            data-memory-rebuild-offer
+        >
+            <div class="flex flex-col min-w-0 gap-1">
+                <span class="text-xs text-textcolor2">{rebuildText.offer}</span>
+                {#if rebuildOffer.languageChange}
+                    <span class="text-xs text-warning-500" data-memory-rebuild-language>
+                        {rebuildText.languageChanged(
+                            rebuildOffer.languageChange.recorded,
+                            rebuildOffer.languageChange.current,
+                        )}
+                    </span>
+                {/if}
+            </div>
+            <div class="flex flex-wrap gap-2">
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={rebuildOffer.disabled}
+                    onclick={() => rebuildOffer.press("backfill")}
+                >
+                    <span data-memory-rebuild-action="backfill">{rebuildText.fillGaps}</span>
+                </Button>
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={rebuildOffer.disabled}
+                    onclick={() => rebuildOffer.press("rebuild")}
+                >
+                    <span data-memory-rebuild-action="rebuild">{rebuildText.rebuild}</span>
+                </Button>
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={rebuildOffer.disabled}
+                    onclick={() => rebuildOffer.press("fresh")}
+                >
+                    <span data-memory-rebuild-action="fresh">{rebuildText.fresh}</span>
+                </Button>
+            </div>
+        </div>
+    {/if}
 </div>

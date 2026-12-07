@@ -35,6 +35,7 @@ import {
     click,
     deferred,
     epoch,
+    expandStatusRows,
     install,
     instance,
     logRound,
@@ -49,6 +50,7 @@ import {
     revision,
     serveAdoptionContents,
     serveAnchoredEvent,
+    serveResponseAt,
     settle,
     setupStructuredMemoryPanel,
     target,
@@ -122,6 +124,169 @@ function serveRebuildContents() {
     });
     return state;
 }
+
+it("shows only the first of two status rows until the count is expanded and removes the hidden status on collapse", async () => {
+    serveAdoptionContents();
+    await open();
+
+    expect(query("[data-memory-adopt]")).not.toBeNull();
+    expect(query("[data-memory-writer-line]")).toBeNull();
+    expect(document.querySelector("[data-memory-writer-line] [role=status]")).toBeNull();
+    expect(query("[data-memory-status-more]")?.textContent?.trim()).toBe(language.structuredMemory.panel.statusMore(1));
+    expect(query("[data-memory-status-more]")?.getAttribute("aria-expanded")).toBe("false");
+
+    await expandStatusRows();
+    const writer = query("[data-memory-writer-line]");
+    const status = writer?.querySelector('[role="status"]');
+    expect(writer?.dataset.memoryWriterLine).toBe("notAutomatic");
+    expect(status).not.toBeNull();
+    expect(document.contains(status!)).toBe(true);
+    expect(query("[data-memory-adopt]")?.nextElementSibling).toBe(query("[data-memory-status-more]"));
+    expect(query("[data-memory-status-more]")?.nextElementSibling).toBe(writer);
+    expect(query("[data-memory-status-more]")?.getAttribute("aria-expanded")).toBe("true");
+    expect(query("[data-memory-status-more]")?.textContent?.trim()).toBe(language.structuredMemory.panel.statusHide(1));
+
+    click("[data-memory-status-more]");
+    await settle();
+    expect(query("[data-memory-status-more]")?.getAttribute("aria-expanded")).toBe("false");
+    expect(query("[data-memory-status-more]")?.textContent?.trim()).toBe(language.structuredMemory.panel.statusMore(1));
+    expect(query("[data-memory-adopt]")).not.toBeNull();
+    expect(query("[data-memory-writer-line]")).toBeNull();
+    expect(document.contains(status!)).toBe(false);
+    expect(document.querySelector("[data-memory-writer-line] [role=status]")).toBeNull();
+});
+
+it("keeps a rebuild run directly below a contents failure and counts the read-only row and pending updates as hidden", async () => {
+    const contents = serveRebuildContents();
+    contents.recordedLanguage = null;
+    contents.rebuild = { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };
+    (contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">).pendingPatches = 3;
+    settings.hypaV3Presets.items[0].settings.structured!.cadence = "everyTurn";
+    await open();
+
+    serveResponseAt("/api/memory/structured/c/k", () => new Response(null, { status: 503 }));
+    click("[data-memory-panel-refresh]");
+    await settle();
+
+    const failure = query("[data-memory-panel-read-failure]");
+    const run = query("[data-memory-rebuild]");
+    expect(failure).not.toBeNull();
+    expect(failure?.nextElementSibling).toBe(run);
+    expect(run?.nextElementSibling).toBe(query("[data-memory-status-more]"));
+    expect(query("[data-memory-rebuild-progress]")?.textContent).toBe(language.structuredMemory.rebuild.progress(1, 5));
+    expect(query("[data-memory-rebuild-stop]")).not.toBeNull();
+    for (const action of ["resume", "abandon"]) {
+        expect(query(`[data-memory-rebuild-${action}]`)?.closest("button")?.disabled).toBe(false);
+    }
+    expect(query("[data-memory-status-more]")?.textContent?.trim()).toBe(language.structuredMemory.panel.statusMore(2));
+    expect(query("[data-memory-status-more]")?.getAttribute("aria-expanded")).toBe("false");
+    expect(query("[data-memory-panel-read-only]")).toBeNull();
+    expect(query("[data-memory-pending-patches]")).toBeNull();
+    expect(query("[data-memory-writer-line]")).toBeNull();
+
+    await expandStatusRows();
+    const readOnly = query("[data-memory-panel-read-only]");
+    const pending = query("[data-memory-pending-patches]");
+    expect(readOnly?.textContent?.trim()).toBe(language.structuredMemory.rebuild.readOnly.rebuild);
+    expect(query("[data-memory-status-more]")?.nextElementSibling).toBe(readOnly?.parentElement);
+    expect(readOnly?.parentElement?.nextElementSibling).toBe(pending);
+    expect(pending?.textContent).toContain(language.structuredMemory.flush.pending(3));
+    expect(failure?.nextElementSibling).toBe(run);
+});
+
+it("offers the rebuild choices last in Settings, off while read-only, a memory task is live, or a press is pending", async () => {
+    const contents = serveRebuildContents();
+    contents.recordedLanguage = null;
+    settings.hypaV3Presets.items[0].settings.structured!.cadence = "everyTurn";
+    io.runServerJob.mockResolvedValue(previewAnswer({}));
+    const confirm = vi.mocked(alertConfirm);
+    await open();
+    await expandStatusRows();
+    expect(query("[data-memory-rebuild-offer]")).toBeNull();
+    expect(query("[data-memory-rebuild-action]")).toBeNull();
+    await chooseTab("settings");
+    const offer = query("[data-memory-rebuild-offer]");
+    const text = language.structuredMemory.rebuild;
+    expect(offer).not.toBeNull();
+    expect(query("[data-memory-settings]")?.lastElementChild).toBe(offer);
+    expect(offer?.textContent).toContain(text.offer);
+    expect(
+        [...offer!.querySelectorAll<HTMLElement>("[data-memory-rebuild-action]")].map(
+            (el) => el.dataset.memoryRebuildAction,
+        ),
+    ).toEqual(["backfill", "rebuild", "fresh"]);
+    const buttons = () => [...offer!.querySelectorAll<HTMLButtonElement>("button")];
+    expect(buttons().map((button) => button.disabled)).toEqual([false, false, false]);
+    expect(io.runServerJob).not.toHaveBeenCalled();
+
+    const release = beginLocalSend(ref)!;
+    releases.push(release);
+    flushSync();
+    expect(buttons().map((button) => button.disabled)).toEqual([true, true, true]);
+    buttons().forEach((button) => button.click());
+    await settle();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(io.runServerJob).not.toHaveBeenCalled();
+    release();
+    await settle();
+    expect(buttons().map((button) => button.disabled)).toEqual([false, false, false]);
+
+    noteMemoryTaskFrame({
+        characterId: "c",
+        chatId: "k",
+        status: { kind: "structuredMemory", taskId: "writer", state: "running", done: 0, total: 1 },
+    });
+    await settle();
+    expect(buttons().map((button) => button.disabled)).toEqual([true, true, true]);
+    resetMemoryTasks();
+    await settle();
+    expect(buttons().map((button) => button.disabled)).toEqual([false, false, false]);
+
+    const answer = deferred<boolean>();
+    confirm.mockReturnValueOnce(answer.promise);
+    press('[data-memory-rebuild-action="rebuild"]');
+    await settle();
+    expect(confirm).toHaveBeenLastCalledWith(text.confirmRebuild(text.cost(1, 1700)));
+    expect(buttons().map((button) => button.disabled)).toEqual([true, true, true]);
+    answer.resolve(false);
+    await settle();
+    expect(io.runServerJob).not.toHaveBeenCalled();
+    expect(buttons().map((button) => button.disabled)).toEqual([false, false, false]);
+
+    contents.adoption.adoptable = 1;
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query("[data-memory-rebuild-offer]")).toBeNull();
+    contents.adoption.adoptable = 0;
+    contents.rebuild = { mode: "rebuild", done: 1, total: 5, resumable: true };
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query("[data-memory-rebuild-offer]")).toBeNull();
+});
+
+it("opens Settings from the language-change status and replaces that status with the rebuild offer warning", async () => {
+    install([]);
+    serveRebuildContents();
+    settings.hypaV3Presets.items[0].settings.structured!.cadence = "everyTurn";
+    settings.hypaV3Presets.items[0].settings.structured!.language = "Korean";
+    await open();
+    const warning = language.structuredMemory.rebuild.languageChanged("English", "Korean");
+    const notice = query("[data-memory-language-notice]");
+    expect(notice?.textContent?.trim()).toBe(warning);
+    expect(query("[data-memory-settings]")).toBeNull();
+    expect(query("[data-memory-rebuild-offer]")).toBeNull();
+    expect(query("[data-memory-rebuild-language]")).toBeNull();
+    const button = notice?.parentElement?.querySelector("button");
+    expect(button?.textContent?.trim()).toBe(language.structuredMemory.panel.openSettings);
+    button!.click();
+    await settle();
+    expect(query('[data-memory-panel="settings"]')).not.toBeNull();
+    expect(query("[data-memory-settings]")).not.toBeNull();
+    expect(query("[data-memory-language-notice]")).toBeNull();
+    expect(query("[data-memory-rebuild-offer] [data-memory-rebuild-language]")?.textContent?.trim()).toBe(warning);
+    expect(alertConfirm).not.toHaveBeenCalled();
+    expect(io.runServerJob).not.toHaveBeenCalled();
+});
 
 it("rereads contents and the active tab when the open chat is installed, and when switching chats", async () => {
     // As with an idle checkpoint load, the fixture's local work has already been saved.
@@ -324,6 +489,7 @@ it("places the adoption choice above the writer line and confirms decline before
         return fetch(url, init, options);
     });
     await open();
+    await expandStatusRows();
     expect(
         query("[data-memory-adopt]")!.compareDocumentPosition(query("[data-memory-writer-line]")!) &
             Node.DOCUMENT_POSITION_FOLLOWING,
@@ -406,6 +572,7 @@ it("shows Reset only on the server's offer, confirms it and rereads held summari
         contents.adoption.resettable = true;
         click("[data-memory-panel-refresh]");
         await settle();
+        await expandStatusRows();
         expect(query("[data-memory-reset]")).not.toBeNull();
         const requests = reads("reset-summaries").length;
         vi.mocked(alertConfirm).mockResolvedValueOnce(false);
@@ -442,6 +609,7 @@ it("shows nothing to record only when a backfill has neither calls nor folds", a
     );
     vi.mocked(alertConfirm).mockReset().mockResolvedValue(true);
     await open();
+    await chooseTab("settings");
     press('[data-memory-rebuild-action="backfill"]');
     await settle();
     expect(alertToast).toHaveBeenCalledExactlyOnceWith(language.structuredMemory.rebuild.nothing);
@@ -461,6 +629,7 @@ it("confirms a fold-only backfill without a model cost and starts it only on yes
     io.runServerJob.mockResolvedValue(previewAnswer({}));
     const confirm = vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
     await open();
+    await chooseTab("settings");
     press('[data-memory-rebuild-action="backfill"]');
     await settle();
     const text = language.structuredMemory.rebuild;
@@ -494,6 +663,7 @@ it("includes both model cost and folds in a mixed backfill confirmation", async 
     );
     const confirm = vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
     await open();
+    await chooseTab("settings");
     press('[data-memory-rebuild-action="backfill"]');
     await settle();
     const text = language.structuredMemory.rebuild;
@@ -520,6 +690,7 @@ it("starts over a chat with no turn to record by clearing its records, asking fi
     const confirm = vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
     const text = language.structuredMemory.rebuild;
     await open();
+    await chooseTab("settings");
     press('[data-memory-rebuild-action="fresh"]');
     await settle();
     expect(confirm).toHaveBeenCalledExactlyOnceWith(text.confirmFreshEmpty);
@@ -547,6 +718,7 @@ it("offers a language rebuild without starting it and confirms rebuild, start ov
     io.runServerJob.mockResolvedValue(previewAnswer({}));
     const confirm = vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
     await open();
+    await chooseTab("settings");
     expect(query("[data-memory-rebuild-language]")?.textContent).toContain("English");
     expect(query("[data-memory-rebuild-language]")?.textContent).toContain("Korean");
     expect(io.runServerJob).not.toHaveBeenCalled();
@@ -595,6 +767,7 @@ it("includes the older-turn grouping note in rebuild confirmations only when cos
     preset.rebuildOlderMaxTokens = 6000;
     const confirm = vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
     await open();
+    await chooseTab("settings");
     press('[data-memory-rebuild-action="fresh"]');
     await settle();
     const text = language.structuredMemory.rebuild;
@@ -734,6 +907,7 @@ it("retains stopped rebuild controls and the write fence until a refresh confirm
     expect(query("[data-memory-rebuild-resume]")).not.toBeNull();
     expect(query("[data-memory-rebuild-abandon]")).not.toBeNull();
     const readOnly = () => query("[data-memory-panel-read-only]");
+    await expandStatusRows();
     expect(readOnly()?.textContent).toContain(language.structuredMemory.rebuild.readOnly.rebuild);
     expect(query("[data-memory-panel-read-failure]")).not.toBeNull();
 
@@ -751,6 +925,7 @@ it("shows run progress and pause or resumable controls and always permits abando
     io.runServerJob.mockResolvedValue(previewAnswer({}));
     vi.mocked(alertConfirm).mockReset().mockResolvedValue(true);
     await open();
+    await expandStatusRows();
     expect(query("[data-memory-panel-read-only]")?.textContent?.trim()).toBe(
         language.structuredMemory.rebuild.readOnly.rebuild,
     );
@@ -1061,6 +1236,7 @@ it("disables applying waiting updates while read-only, a memory task is live, or
     const button = () => query("[data-memory-pending-patches-action]")!.closest("button")!;
     const assertDisabled = async () => {
         flushSync();
+        await expandStatusRows();
         expect(button().disabled).toBe(true);
         button().click();
         await settle();

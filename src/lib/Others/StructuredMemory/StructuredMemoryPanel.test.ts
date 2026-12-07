@@ -44,6 +44,7 @@ import {
     click,
     context,
     deferred,
+    expandStatusRows,
     facts,
     included,
     install,
@@ -112,6 +113,7 @@ it("switches Coverage and Log with SegmentedControl and refreshes after each cha
         language.structuredMemory.panel.coverage,
     );
     const assertFence = (held: boolean) => {
+        if (query('[data-memory-status-more][aria-expanded="false"]')) click("[data-memory-status-more]");
         expect(!!query("[data-memory-panel-read-only]")).toBe(held);
         expect(query("[data-memory-coverage]")?.dataset.readOnly).toBe(String(held));
     };
@@ -227,7 +229,10 @@ it("polls only while a task's terminal revision is ahead of the held chat", asyn
         timeouts.mockRestore();
     });
     const polls = () => timeouts.mock.calls.filter(([, delay]) => delay === 1000);
-    const status = () => query("[data-memory-panel-read-only]");
+    const status = () => {
+        if (query('[data-memory-status-more][aria-expanded="false"]')) click("[data-memory-status-more]");
+        return query("[data-memory-panel-read-only]");
+    };
     // The memory-task endpoint loses the start answer, leaving an uncertain fence.
     const flush = vi.spyOn(resourceSync, "flushResources").mockResolvedValue({ discarded: [], refused: [] });
     try {
@@ -1277,6 +1282,7 @@ it("shows the current custom mode on the panel and the stored custom mode on Log
         throw new Error(`Unexpected request: ${url}`);
     });
     await open();
+    await expandStatusRows();
     expect(query("[data-memory-custom-prompt]")?.textContent).toContain("Custom prompt");
     structured.fineTuning = false;
     flushSync();
@@ -1391,6 +1397,7 @@ it.each([false, true])(
             });
         });
         await open();
+        await expandStatusRows();
         const notice = query("[data-memory-health-unavailable]");
         expect(notice?.textContent).toContain("The health check is unavailable");
         expect(target.textContent).not.toMatch(/0 unsupported sections|0 pending repairs|Missing evidence \(0/);

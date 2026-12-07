@@ -220,9 +220,10 @@ while `coveredMessages` requires a readable, active, unsuppressed event for the 
 ### The adoption choice
 
 `adoptionHold` and `POST .../adopt` share eligibility. A chat with adoptable summaries and no live page, event, thread
-or decline waits for the panel's choice. Runs and trashed pages are excluded from this test. The held chat gets no send
-gap question or writer hand-off ([writer](writer.md#the-writer-task)), keeping one memory owner until the choice.
-Plugins read real summaries while they remain ([projection](projection.md#the-hypav3-projection)).
+or decline waits for the panel's choice, a status row that ranks below failures and above a run. Runs and trashed pages
+are excluded from this test. The held chat gets no send gap question or writer hand-off
+([writer](writer.md#the-writer-task)), keeping one memory owner until the choice. Plugins read real summaries while they
+remain ([projection](projection.md#the-hypav3-projection)).
 
 The route header defines when bodyless `POST .../decline` sets `adoptionDeclined` and moves the memory revision. The
 writer then starts from the oldest turn.
