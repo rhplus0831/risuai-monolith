@@ -103,6 +103,11 @@ failure still returns the record.
 - `/find?page=...` joins knowledge facts, relationship shifts, threads and events. `PagesTab.svelte` shows per-page
   facts, navigates `kind: "fact"` hits to `FactsTab`, and rejects stale answers. `FactsTab.svelte` manages
   `factAdd`/`factEdit`/ `factLock`/`factSuppress`/`factKeep`/`factRelease`/`factDelete`.
+- Read holds no edit controls. Its page facts (`pageFacts`) list secrets first, eight at once
+  (`data-memory-page-facts-all`), with "Open in Facts" as a quiet link; Reveal, Lock, Delete and Add
+  (`data-memory-page-fact-reveal`, `-delete`, `-add-open`, `-add`, `-add-save`) render in Manage only. A character
+  page's last-send slot lines (`data-memory-page-slots`) are a closed `<details>` first in the body in both views; its
+  summary counts the slots the report includes and leaves out, not stored sections.
 
 `MemoryPageShifts.svelte` groups the already-loaded page mention events by counterparty without more requests. It shows
 latest incoming/outgoing changes, filters, sorting, optional notes and expandable chronological history. Six rows

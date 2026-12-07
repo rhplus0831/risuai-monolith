@@ -795,9 +795,11 @@ test("Preview, the context meter and Pages show selected and omitted sections fr
 
                 const panel = await openMemory(page);
                 await panel.locator(`[data-memory-page="${cast.id}"]`).click();
-                await expect(panel.locator("[data-memory-page-slots]")).toContainText(
-                    "Latest send: section breakdown (stored sections)",
-                );
+                const slots = panel.locator("[data-memory-page-slots]");
+                const summary = slots.locator("summary");
+                await expect(summary).toHaveText(/^Latest send: \d+ sections? included, \d+ left out$/);
+                await summary.click();
+                await expect(slots.locator("[data-memory-slots-included]")).toBeVisible();
                 await verifySlots(panel, false);
                 expect(sends).toBe(2);
                 expect(embeddingCalls.flat().some((entry) => entry.includes("signal lens"))).toBe(true);

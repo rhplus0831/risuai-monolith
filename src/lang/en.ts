@@ -3670,6 +3670,8 @@ export const languageEnglish = {
         },
         pages: {
             back: "Back",
+            slotsSummary: (included: number, omitted: number) =>
+                `Latest send: ${included} ${included === 1 ? "section" : "sections"} included, ${omitted} left out`,
             facts: {
                 title: "Facts & secrets",
                 add: "Add fact",

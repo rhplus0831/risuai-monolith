@@ -445,6 +445,7 @@
     let namingOpen = $state(false);
     let namingAll = $state(false);
     let knowledgeAll = $state(false);
+    let pageFactsAll = $state(false);
     let relationshipsAll = $state(false);
     /** Headings of the selected page whose "(was: ...)" lines Read is showing. */
     let wasOpen = $state<string[]>([]);
@@ -662,6 +663,10 @@
             (fact) => fact.subjectPageId === selectedId || fact.holders.some(({ pageId }) => pageId === selectedId),
         ),
     );
+    const readFacts = $derived([
+        ...selectedFacts.filter(({ visibility }) => visibility === "secret"),
+        ...selectedFacts.filter(({ visibility }) => visibility !== "secret"),
+    ]);
     const factActionsOff = $derived(
         actionsOff ||
             inTrash ||
@@ -1169,6 +1174,7 @@
             namingOpen = false;
             namingAll = false;
             knowledgeAll = false;
+            pageFactsAll = false;
             wasOpen = [];
             relationshipsAll = false;
             namingResult = null;
@@ -3234,7 +3240,7 @@
     </div>
 {/snippet}
 
-{#snippet pageFacts(page: MemoryPage)}
+{#snippet pageFacts(page: MemoryPage, read: boolean)}
     <section class={["flex min-w-0 max-w-2xl flex-col break-words", SECTION_CONTENT_GAP]} data-memory-page-facts>
         <h3 class={SECTION_HEADING}>{pageFactText.title} · {selectedFacts.length}</h3>
         {#if factsFailure}
@@ -3245,14 +3251,25 @@
         {:else if factsRevision !== contents?.revision}
             <p class="text-textcolor2">{panelText.loading}</p>
         {:else}
+            {@const facts = read ? readFacts : selectedFacts}
             <ul class={DIVIDED_LIST}>
-                {#each selectedFacts as fact (fact.id)}
+                {#each read && !pageFactsAll ? facts.slice(0, FACTS_AT_ONCE) : facts as fact (fact.id)}
                     {@const holder = fact.holders.find(({ pageId }) => pageId === page.id)}
                     <li class={["flex min-w-0 flex-col gap-2", DIVIDED_LIST_ROW]} data-memory-page-fact-item={fact.id}>
                         <p class="whitespace-pre-wrap">{fact.fact}</p>
                         <div class="flex min-w-0 flex-wrap items-center gap-1 text-xs text-textcolor2">
-                            <span class="rounded-sm bg-darkbutton px-1.5">{factText.visibilities[fact.visibility]}</span
-                            >
+                            {#if read}
+                                {#if fact.visibility === "secret"}
+                                    <span class="flex items-center gap-1">
+                                        <LockIcon size={12} class="shrink-0" aria-hidden="true" />
+                                        {factText.visibilities.secret}
+                                    </span>
+                                {/if}
+                            {:else}
+                                <span class="rounded-sm bg-darkbutton px-1.5"
+                                    >{factText.visibilities[fact.visibility]}</span
+                                >
+                            {/if}
                             {#if holder}<span class="rounded-sm bg-darkbutton px-1.5"
                                     >{factText.stances[holder.stance]}</span
                                 >{/if}
@@ -3278,44 +3295,70 @@
                                 {/each}
                             </div>
                         {/if}
-                        <div class="flex flex-wrap gap-2">
-                            <Button
-                                size="sm"
-                                styled="outlined"
-                                disabled={sending}
-                                onclick={() => open({ tab: "facts", id: fact.id })}>{pageFactText.openInFacts}</Button
-                            >
-                            {#if !inTrash && only !== "unsupported"}
-                                {#if fact.visibility === "secret"}<Button
+                        {#if read}
+                            <div class="flex text-xs text-textcolor2">
+                                <MemoryLinkButton
+                                    quiet
+                                    label={pageFactText.openInFacts}
+                                    disabled={sending}
+                                    onclick={() => open({ tab: "facts", id: fact.id })}
+                                />
+                            </div>
+                        {:else}
+                            <div class="flex flex-wrap gap-2">
+                                <Button
+                                    size="sm"
+                                    styled="outlined"
+                                    disabled={sending}
+                                    onclick={() => open({ tab: "facts", id: fact.id })}
+                                    >{pageFactText.openInFacts}</Button
+                                >
+                                {#if !inTrash && only !== "unsupported"}
+                                    {#if fact.visibility === "secret"}<Button
+                                            size="sm"
+                                            styled="outlined"
+                                            disabled={factActionsOff}
+                                            onclick={() =>
+                                                changePageFact({
+                                                    kind: "factEdit",
+                                                    factId: fact.id,
+                                                    visibility: "common",
+                                                })}
+                                            ><span data-memory-page-fact-reveal>{pageFactText.reveal}</span></Button
+                                        >{/if}
+                                    <Button
                                         size="sm"
                                         styled="outlined"
                                         disabled={factActionsOff}
                                         onclick={() =>
-                                            changePageFact({ kind: "factEdit", factId: fact.id, visibility: "common" })}
-                                        ><span data-memory-page-fact-reveal>{pageFactText.reveal}</span></Button
-                                    >{/if}
-                                <Button
-                                    size="sm"
-                                    styled="outlined"
-                                    disabled={factActionsOff}
-                                    onclick={() =>
-                                        changePageFact({ kind: "factLock", factId: fact.id, locked: !fact.locked })}
-                                    >{fact.locked ? factText.unlock : factText.lock}</Button
-                                >
-                                <Button
-                                    size="sm"
-                                    styled="outlined"
-                                    disabled={factActionsOff}
-                                    onclick={() => deletePageFact(fact)}
-                                    ><span data-memory-page-fact-delete>{factText.delete}</span></Button
-                                >
-                            {/if}
-                        </div>
+                                            changePageFact({ kind: "factLock", factId: fact.id, locked: !fact.locked })}
+                                        >{fact.locked ? factText.unlock : factText.lock}</Button
+                                    >
+                                    <Button
+                                        size="sm"
+                                        styled="outlined"
+                                        disabled={factActionsOff}
+                                        onclick={() => deletePageFact(fact)}
+                                        ><span data-memory-page-fact-delete>{factText.delete}</span></Button
+                                    >
+                                {/if}
+                            </div>
+                        {/if}
                     </li>
                 {:else}<li class="py-2 text-textcolor2">{pageFactText.empty}</li>{/each}
             </ul>
+            {#if read && facts.length > FACTS_AT_ONCE}
+                <button
+                    type="button"
+                    class="self-start text-xs transition-colors text-textcolor2 hover:text-textcolor"
+                    onclick={() => (pageFactsAll = !pageFactsAll)}
+                    data-memory-page-facts-all
+                >
+                    {pageFactsAll ? text.showFewer : text.showAll(facts.length)}
+                </button>
+            {/if}
         {/if}
-        {#if !inTrash && only !== "unsupported"}
+        {#if !read && !inTrash && only !== "unsupported"}
             {#if pageFactOpen}
                 <fieldset
                     class="flex min-w-0 flex-col gap-2 rounded-md border border-darkborderc p-2"
@@ -3598,22 +3641,31 @@
 {#snippet pageDetailBody(page: MemoryPage)}
     {#if page.type === "character" && usedSlots}
         {@const manifestText = language.structuredMemory.manifest}
-        <div class="flex flex-col gap-0.5 text-xs text-textcolor2" data-memory-page-slots>
-            <span class="font-semibold">{manifestText.latestStoredSections}</span>
-            <span data-memory-slots-included>
-                {manifestText.included}: {usedSlots.included.length > 0
-                    ? usedSlots.included.map((slot) => text.headings[slot]).join(", ")
-                    : manifestText.noneIncluded}
-            </span>
-            {#each CHARACTER_SECTION_SLOTS as slot}
-                {@const reason = usedSlots.omitted?.[slot]}
-                {#if reason !== undefined}
-                    <span data-memory-slot-omitted={slot}
-                        >{text.headings[slot]}: {manifestText.slotOmissions[reason]}</span
-                    >
-                {/if}
-            {/each}
-        </div>
+        {@const omitted = usedSlots.omitted}
+        <details data-memory-page-slots>
+            <summary class="cursor-pointer text-xs text-textcolor2">
+                {text.slotsSummary(
+                    usedSlots.included.length,
+                    CHARACTER_SECTION_SLOTS.filter((slot) => omitted?.[slot] !== undefined).length,
+                )}
+            </summary>
+            <div class="mt-1 flex flex-col gap-0.5 text-xs text-textcolor2">
+                <span class="font-semibold">{manifestText.latestStoredSections}</span>
+                <span data-memory-slots-included>
+                    {manifestText.included}: {usedSlots.included.length > 0
+                        ? usedSlots.included.map((slot) => text.headings[slot]).join(", ")
+                        : manifestText.noneIncluded}
+                </span>
+                {#each CHARACTER_SECTION_SLOTS as slot}
+                    {@const reason = usedSlots.omitted?.[slot]}
+                    {#if reason !== undefined}
+                        <span data-memory-slot-omitted={slot}
+                            >{text.headings[slot]}: {manifestText.slotOmissions[reason]}</span
+                        >
+                    {/if}
+                {/each}
+            </div>
+        </details>
     {/if}
     {#if effectiveView === "read"}
         <div class={["flex w-full flex-col min-w-0", SECTION_STACK_GAP]} data-memory-page-read>
@@ -3697,7 +3749,7 @@
             {#if readSections(page).length === 0 && (!PAGE_SLOT_SCHEMAS[page.type].hasRelationships || !page.relationships?.length) && !page.entries?.length && !(page.type === "scene" && page.placePageId)}
                 <p class="text-textcolor2">{text.noSections}</p>
             {/if}
-            {#if page.type !== "scene"}{@render pageFacts(page)}{/if}
+            {#if page.type !== "scene"}{@render pageFacts(page, true)}{/if}
             {@render pageMentions()}
         </div>
     {:else}
@@ -3808,7 +3860,7 @@
         {/if}
         {@render relationshipsManage(page)}
         {@render entryLists(page, true)}
-        {#if page.type !== "scene"}{@render pageFacts(page)}{/if}
+        {#if page.type !== "scene"}{@render pageFacts(page, false)}{/if}
         <h3 class={SECTION_HEADING}>{text.history}</h3>
         {#if history.length === 0}
             <p class="text-textcolor2">{text.noHistory}</p>

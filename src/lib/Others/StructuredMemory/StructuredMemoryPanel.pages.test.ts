@@ -362,7 +362,7 @@ it("keeps the chosen pane during automatic Evidence missing selection and advanc
     expect(sentEdits()).toEqual([]);
 });
 
-it("shows the newest valid report's slots only for its verified selected character page", async () => {
+it("folds the newest valid report's slots in both views of its verified character page", async () => {
     install([message("older", "char"), message("latest", "char"), message("invalid", "char")]);
     const state = serveMemory();
     state.page.type = "character";
@@ -391,15 +391,21 @@ it("shows the newest valid report's slots only for its verified selected charact
     click('[data-memory-page="p"]');
     await settle();
     const text = language.structuredMemory;
-    const slots = query("[data-memory-page-slots]")!;
-    expect(slots).not.toBeNull();
-    expect(slots.textContent).toContain(text.manifest.latestStoredSections);
-    expect(slots.querySelector("[data-memory-slots-included]")?.textContent?.trim()).toBe(
-        `${text.manifest.included}: ${text.pages.headings.inventory}`,
-    );
-    expect(slots.querySelector('[data-memory-slot-omitted="identity"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe(
-        `${text.pages.headings.identity}: ${text.manifest.slotOmissions.cold}`,
-    );
+    for (const view of ["read", "manage"] as const) {
+        await choosePageView(view);
+        const slots = query("[data-memory-page-slots]")!;
+        expect(slots).toBeInstanceOf(HTMLDetailsElement);
+        expect(slots.parentElement?.firstElementChild).toBe(slots);
+        expect(slots.hasAttribute("open")).toBe(false);
+        expect(slots.querySelector("summary")?.textContent?.trim()).toBe(text.pages.slotsSummary(1, 1));
+        expect(slots.textContent).toContain(text.manifest.latestStoredSections);
+        expect(slots.querySelector("[data-memory-slots-included]")?.textContent?.trim()).toBe(
+            `${text.manifest.included}: ${text.pages.headings.inventory}`,
+        );
+        expect(
+            slots.querySelector('[data-memory-slot-omitted="identity"]')?.textContent?.replace(/\s+/g, " ").trim(),
+        ).toBe(`${text.pages.headings.identity}: ${text.manifest.slotOmissions.cold}`);
+    }
     click('[data-memory-page="scene"]');
     await settle();
     expect(query("[data-memory-page-slots]")).toBeNull();

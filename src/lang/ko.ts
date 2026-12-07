@@ -3549,6 +3549,8 @@ export const languageKorean = {
         },
         pages: {
             back: "목록으로",
+            slotsSummary: (included: number, omitted: number) =>
+                `최근 전송: 항목 ${included}개 포함, ${omitted}개 제외`,
             facts: {
                 title: "사실·비밀",
                 add: "사실 추가",

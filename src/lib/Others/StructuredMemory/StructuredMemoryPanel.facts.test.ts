@@ -13,9 +13,11 @@ import {
     type StructuredMemoryEdit,
 } from "../../../../shared/structuredMemory.ts";
 import {
+    choosePageView,
     chooseTab,
     click,
     open,
+    press,
     query,
     ref,
     sentEdits,
@@ -383,19 +385,37 @@ it("creates, edits, reveals, locks, suppresses, keeps, releases, and deletes fac
     flushSync();
 });
 
-it("displays per-page facts in PagesTab and navigates to FactsTab from both page facts and find hits", async () => {
+it("keeps page fact edits in Manage and opens Facts from Read rows and search hits", async () => {
     serveFactsAndPages();
     await open();
     await chooseTab("pages");
 
     click('[data-memory-page="ada"]');
     await settle();
-    expect(query("[data-memory-page-facts]")).not.toBeNull();
-    expect(query('[data-memory-page-fact-item="f-secret"]')).not.toBeNull();
+    await choosePageView("read");
+    const secret = '[data-memory-page-fact-item="f-secret"]';
+    const factText = language.structuredMemory.facts;
+    const factButton = (label: string) => {
+        const row = query(secret);
+        expect(row).not.toBeNull();
+        return [...row!.querySelectorAll("button")].find((button) => button.textContent?.trim() === label);
+    };
+    const expectReadFactControlsHidden = () => {
+        for (const selector of [
+            "[data-memory-page-fact-reveal]",
+            "[data-memory-page-fact-delete]",
+            "[data-memory-page-fact-add-open]",
+            "[data-memory-page-fact-add]",
+            "[data-memory-page-fact-add-save]",
+        ]) {
+            expect(query(selector), selector).toBeNull();
+        }
+        expect(factButton(factText.lock)).toBeUndefined();
+        expect(factButton(factText.unlock)).toBeUndefined();
+    };
+    expectReadFactControlsHidden();
 
-    const openInFacts = [
-        ...target.querySelectorAll<HTMLButtonElement>('[data-memory-page-fact-item="f-secret"] button'),
-    ].find((btn) => btn.textContent?.trim() === language.structuredMemory.pages.facts.openInFacts)!;
+    const openInFacts = factButton(language.structuredMemory.pages.facts.openInFacts)!;
     openInFacts.click();
     await settle();
     expect(query('[data-memory-fact-item="f-secret"]')?.getAttribute("aria-current")).toBe("true");
@@ -408,6 +428,92 @@ it("displays per-page facts in PagesTab and navigates to FactsTab from both page
     click('[data-memory-find-kind="fact"]');
     await settle();
     expect(query('[data-memory-fact-item="f-secret"]')?.getAttribute("aria-current")).toBe("true");
+
+    await chooseTab("pages");
+    click('[data-memory-page="ada"]');
+    await settle();
+    await choosePageView("manage");
+    press("[data-memory-page-fact-add-open]");
+    expect(query("[data-memory-page-fact-add]")).not.toBeNull();
+    await choosePageView("read");
+    expectReadFactControlsHidden();
+    await choosePageView("manage");
+    typePageField("[data-memory-page-fact-add] input", "New watchtower signal");
+    press("[data-memory-page-fact-add-save]");
+    await settle();
+
+    press(`${secret} [data-memory-page-fact-reveal]`);
+    await settle();
+    const lock = factButton(factText.lock);
+    expect(lock?.disabled).toBe(false);
+    lock!.click();
+    await settle();
+    press(`${secret} [data-memory-page-fact-delete]`);
+    await settle();
+
+    expect(sentEdits().map(({ edit }) => edit)).toEqual([
+        {
+            kind: "factAdd",
+            fact: "New watchtower signal",
+            visibility: "common",
+            holders: [{ pageId: "ada", stance: "knows" }],
+        },
+        { kind: "factEdit", factId: "f-secret", visibility: "common" },
+        { kind: "factLock", factId: "f-secret", locked: true },
+        { kind: "factDelete", factId: "f-secret" },
+    ]);
+});
+
+it("shows the first eight page facts in Read with secrets first and resets expansion on page selection", async () => {
+    const factsReadOrder = [
+        "common-3",
+        "secret-2",
+        "common-1",
+        "common-4",
+        "secret-1",
+        "common-2",
+        "common-7",
+        "common-5",
+        "common-6",
+    ];
+    serveFactsAndPages(
+        factsReadOrder.map((id, index) => ({
+            id,
+            fact: `Fact ${id}`,
+            visibility: id.startsWith("secret") ? "secret" : "common",
+            subjectPageId: "ada",
+            holders: id.startsWith("secret") ? [{ pageId: "ada", stance: "knows" }] : [],
+            quote: "",
+            provenance: [],
+            sources: [],
+            locked: false,
+            updatedAt: index + 1,
+        })),
+    );
+    await open();
+    await chooseTab("pages");
+    click('[data-memory-page="ada"]');
+    await settle();
+
+    const renderedIds = () =>
+        [...target.querySelectorAll<HTMLElement>("[data-memory-page-fact-item]")].map(
+            (row) => row.dataset.memoryPageFactItem,
+        );
+    const firstEight = ["secret-2", "secret-1", "common-3", "common-1", "common-4", "common-2", "common-7", "common-5"];
+    expect(renderedIds()).toEqual(firstEight);
+    click("[data-memory-page-facts-all]");
+    expect(renderedIds()).toEqual([...firstEight, "common-6"]);
+
+    click('[data-memory-page="harbor"]');
+    await settle();
+    expect(query("[data-memory-page-detail] h2")?.textContent).toBe("Harbor");
+    click('[data-memory-page="ada"]');
+    await settle();
+    expect(renderedIds()).toEqual(firstEight);
+
+    await choosePageView("manage");
+    expect(renderedIds()).toEqual(factsReadOrder);
+    expect(query("[data-memory-page-facts-all]")).toBeNull();
 });
 
 it("clears facts-only chats on Start over instead of skipping /clear", async () => {
