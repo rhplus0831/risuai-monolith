@@ -238,17 +238,24 @@
     let bodyRoot: HTMLElement | null = $state(null);
     let parsedBody: { whenRendered: () => Promise<void> } | undefined = $state();
     /**
-     * Settles once the row's body has rendered its current text. `ChatBody` is keyed only by the reload pointer,
-     * so the wait loops until the bound body stays the same across its render wait and the DOM flush.
+     * Waits for the current display text and its parsed DOM. Full-history admission can leave the body
+     * showing an earlier value, and a reload can replace it while the wait is in progress.
      */
     export async function whenRendered() {
         await tick();
-        while (true) {
+        while (!popupEditorsDestroyed) {
+            const pendingDisplay = displayPrePassWaits.display;
+            const pendingBilingual = displayPrePassWaits.bilingual;
+            if (pendingDisplay || pendingBilingual) {
+                await Promise.all([pendingDisplay?.settled, pendingBilingual?.settled]);
+                await tick();
+                continue;
+            }
+            const { display, bilingual } = prePassRuns;
             const body = parsedBody;
             await body?.whenRendered();
             await tick();
-            // The reload key (including ReloadGUIPointer) can replace ChatBody mid-parse.
-            if (body === parsedBody) return;
+            if (body === parsedBody && display === prePassRuns.display && bilingual === prePassRuns.bilingual) return;
         }
     }
     interface Props {
@@ -298,8 +305,8 @@
         streamingOverride?: boolean;
         streamingOptimizationMode?: StreamingDisplayOptimizationMode;
         rawStreamingText?: string;
-        /** Hides the whole row by visibility, keeping its layout (the greeting while the opening reveals). */
-        pendingReveal?: boolean;
+        /** Keeps the greeting mounted outside layout while newer rows are held. */
+        holdLayout?: boolean;
     }
 
     let {
@@ -339,7 +346,7 @@
         streamingOverride = undefined,
         streamingOptimizationMode = "off",
         rawStreamingText = message,
-        pendingReveal = false,
+        holdLayout = false,
     }: Props = $props();
 
     const editorMessageId = $derived(messageId ?? bookmarkMessageId);
@@ -1313,7 +1320,9 @@
     }
 
     type DisplaySource = "display" | "bilingual" | "copy";
+    type RenderSource = Exclude<DisplaySource, "copy">;
     const prePassRuns = { display: 0, bilingual: 0, copy: 0 };
+    const displayPrePassWaits: Partial<Record<RenderSource, { settled: Promise<void>; resolve: () => void }>> = {};
     // Readiness is committed only with the text it belongs to, never reset while its next pre-pass is pending.
     let displayCbsReadiness = $state({ display: false, bilingual: true });
     type DisplayPrePassResult = { text: string; ready: boolean; current: () => boolean };
@@ -1466,11 +1475,40 @@
         });
     }
 
+    function clearDisplayPrePass(source: RenderSource) {
+        displayPrePassWaits[source]?.resolve();
+        delete displayPrePassWaits[source];
+    }
+
+    function applyDisplayPrePass(
+        source: RenderSource,
+        result: ReturnType<typeof displayPrePass>,
+        apply: (value: DisplayPrePassResult | undefined) => void,
+    ) {
+        // Render waiters can move on as soon as another run supersedes this one, even if its load is still pending.
+        clearDisplayPrePass(source);
+        if (!(result instanceof Promise)) {
+            apply(result);
+            return;
+        }
+        let resolve: () => void;
+        const settled = new Promise<void>((done) => {
+            resolve = done;
+        });
+        const wait = { settled, resolve };
+        displayPrePassWaits[source] = wait;
+        const done = () => {
+            if (displayPrePassWaits[source] === wait) clearDisplayPrePass(source);
+        };
+        void result.then(apply).then(done, done);
+    }
+
     /** Stored bilingual sources also pass admission during strong streaming. */
     function updateBilingualDisplay() {
         const stored = storedBilingual;
         if (!stored) {
             ++prePassRuns.bilingual;
+            clearDisplayPrePass("bilingual");
             bilingualDisplay = null;
             displayCbsReadiness.bilingual = true;
             publishDisplaySource();
@@ -1482,9 +1520,7 @@
             displayCbsReadiness.bilingual = result.ready;
             publishDisplaySource();
         };
-        const result = displayPrePass(stored.source, "bilingual");
-        if (result instanceof Promise) void result.then(apply);
-        else apply(result);
+        applyDisplayPrePass("bilingual", displayPrePass(stored.source, "bilingual"), apply);
     }
 
     function displaya(text: string) {
@@ -1494,10 +1530,8 @@
             displayCbsReadiness.display = result.ready;
             publishDisplaySource();
         };
-        const result = displayPrePass(text);
         // Retain the previous rendered value while the first full read is in flight.
-        if (result instanceof Promise) void result.then(apply);
-        else apply(result);
+        applyDisplayPrePass("display", displayPrePass(text), apply);
         updateBilingualDisplay();
     }
 
@@ -1520,6 +1554,8 @@
 
     function updateDisplayedMessage() {
         if (renderRawStreaming) {
+            ++prePassRuns.display;
+            clearDisplayPrePass("display");
             // A shown stored translation still renders while the text streams (a Continue): its
             // bilingual settings stay current.
             updateBilingualDisplay();
@@ -1553,6 +1589,8 @@
             queueMicrotask(editTranslationTarget.session.release);
         }
         popupEditorsDestroyed = true;
+        clearDisplayPrePass("display");
+        clearDisplayPrePass("bilingual");
         if (activeAutoPopupMessageSessionId !== null) {
             closePopupEditorSession(activeAutoPopupMessageSessionId, "unmount");
             activeAutoPopupMessageSessionId = null;
@@ -2858,7 +2896,7 @@
 <div
     class="flex max-w-full justify-center risu-chat"
     class:flex-col={firstMessage && !!onToggleFirstMessageDisabled}
-    class:chat-row-pending={pendingReveal}
+    class:chat-row-held={holdLayout}
     data-chat-index={idx}
     data-chat-id={currentChat?.message?.[idx]?.chatId ?? ""}
     data-screenshot-selected={screenshotSelection?.has(messageId ? `id:${messageId}` : `#${idx}`) || undefined}

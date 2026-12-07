@@ -324,8 +324,15 @@ describe("append-time window trim", () => {
 });
 
 describe("distant row containment", () => {
-    it("marks only non-intersecting rows far with two scroller heights of margin", () => {
-        const { scroller } = render();
+    async function renderOpened() {
+        const ui = render();
+        for (const row of state.rows) row.settle();
+        await ui.instance.whenRendered();
+        return ui;
+    }
+
+    it("marks only non-intersecting rows far with two scroller heights of margin", async () => {
+        const { scroller } = await renderOpened();
         const observer = Observer.live[0];
         expect(observer.options.root).toBe(scroller);
         expect(observer.options.rootMargin).toMatch(/^800px\b/);
@@ -338,8 +345,8 @@ describe("distant row containment", () => {
         expect(latest("m0").element.classList.contains("far")).toBe(false);
     });
 
-    it("keeps instance, original and partial editors near and clears far for capture", () => {
-        const { props } = render();
+    it("keeps instance, original and partial editors near and clears far for capture", async () => {
+        const { props } = await renderOpened();
         latest("m0").editing = true;
         for (const [id, className] of [
             ["m1", "message-edit-area"],

@@ -25,6 +25,7 @@ import {
     render,
     setLockedMessages,
     setupChatsRows,
+    state,
     type Message,
 } from "./tests/chatsRowsHarness";
 
@@ -32,18 +33,19 @@ setupChatsRows();
 
 const fakeFrames = () =>
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
-/** Ends an opening's reveal at its 1200 ms deadline (under `fakeFrames`): input releases the anchor only after it. */
-const endReveal = () => {
-    vi.advanceTimersByTime(1200);
+/** Settles the opening's rows and flushes the reveal and held-row release frames (under `fakeFrames`). */
+const endReveal = async () => {
+    for (const row of state.rows) row.settle();
+    await vi.advanceTimersByTimeAsync(16 + 48);
     flushSync();
 };
 
 describe("new reply notification", () => {
-    it("reads the bottom before a same-chat character append and marks an unread reply", () => {
+    it("reads the bottom before a same-chat character append and marks an unread reply", async () => {
         settings.ui.autoScrollToNewMessage = true;
         fakeFrames();
         const { props, scroller, append, ids } = render();
-        endReveal();
+        await endReveal();
         // The reader scrolls away from the newest message the opening showed.
         scroller.dispatchEvent(new Event("wheel"));
         const oldIds = ids();
@@ -137,7 +139,7 @@ describe("latest message scroll anchor", () => {
         return { ...ui, natural, push, measure };
     }
 
-    it("opens at the newest message's start, keeps it there as it renders, and lets the reader take over", () => {
+    it("opens at the newest message's start, keeps it there as it renders, and lets the reader take over", async () => {
         const ui = anchored();
         ui.natural.set("m5", { top: -200, height: 700 });
         resize();
@@ -146,31 +148,48 @@ describe("latest message scroll anchor", () => {
         ui.natural.set("m5", { top: -400, height: 900 });
         resize();
         expect(ui.scroller.scrollTop).toBe(-500);
-        endReveal();
+        await endReveal();
         ui.scroller.dispatchEvent(new Event("wheel"));
         ui.natural.set("m5", { top: -600, height: 1100 });
         resize();
         expect(ui.scroller.scrollTop).toBe(-500);
     });
 
-    it("keeps the opening's anchor through input while its newest row is still hidden", async () => {
+    it("keeps the opening's anchor and blocks input until the reveal finishes, reapplying on reveal", async () => {
         const ui = anchored();
-        // The rows are shells and the view is at the bottom: released now, it would stay there.
-        ui.scroller.dispatchEvent(new Event("wheel"));
-        ui.scroller.dispatchEvent(new Event("touchmove"));
-        ui.scroller.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp" }));
-        // The newest row is revealed once it has rendered, here still shorter than the view; the
-        // older rows stay hidden.
+        // While hidden, wheel, touch, key and scrollbar movement cannot release or drift the anchor.
+        const wheel = new WheelEvent("wheel", { deltaY: -120, cancelable: true });
+        const touch = new Event("touchmove", { cancelable: true });
+        const key = new KeyboardEvent("keydown", { key: "PageUp", cancelable: true });
+        ui.scroller.dispatchEvent(wheel);
+        ui.scroller.dispatchEvent(touch);
+        ui.scroller.dispatchEvent(key);
+        expect([wheel.defaultPrevented, touch.defaultPrevented, key.defaultPrevented]).toEqual([true, true, true]);
+        ui.scroller.scrollTop = -250;
+        ui.scroller.dispatchEvent(new Event("scroll"));
+        expect(ui.scroller.scrollTop).toBe(0);
+
+        // Revealing a short newest row leaves older rows revealing; input stays blocked until reveal ends.
         ui.natural.set("m5", { top: 300, height: 200 });
         latest("m5").settle();
         await vi.advanceTimersByTimeAsync(16);
         flushSync();
         const hidden = [...ui.scroller.querySelectorAll<HTMLElement>(".chat-row-pending")];
         expect(hidden.map((row) => row.dataset.messageId)).toEqual(["m4", "m3", "m2", "m1", "m0"]);
+        const midRevealWheel = new WheelEvent("wheel", { deltaY: -120, cancelable: true });
+        ui.scroller.dispatchEvent(midRevealWheel);
+        expect(midRevealWheel.defaultPrevented).toBe(true);
+        // Even without a ResizeObserver tick, revealing m4 reapplies the start anchor for the taller m5.
         ui.natural.set("m5", { top: -200, height: 700 });
-        resize();
+        ui.natural.set("m4", { top: -400, height: 200 });
+        latest("m4").settle();
+        await vi.advanceTimersByTimeAsync(16);
+        flushSync();
+        expect(ui.props.revealing).toBe(false);
         expect(ui.scroller.scrollTop).toBe(-300);
-        ui.scroller.dispatchEvent(new Event("wheel"));
+
+        // After reveal ends, reader input releases the anchor.
+        ui.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
         ui.natural.set("m5", { top: -400, height: 900 });
         resize();
         expect(ui.scroller.scrollTop).toBe(-300);
@@ -203,11 +222,11 @@ describe("latest message scroll anchor", () => {
         expect(ui.scrollWrite.mock.calls).toEqual([[0]]);
     });
 
-    it("does not release the anchor for a click in a row, keys typed in an input, or a sideways wheel", () => {
+    it("does not release the anchor for a click in a row, keys typed in an input, or a sideways wheel", async () => {
         const ui = anchored();
         ui.natural.set("m5", { top: -200, height: 700 });
         resize();
-        endReveal();
+        await endReveal();
         const row = ui.scroller.querySelector(".chat-message-container")!;
         row.dispatchEvent(new Event("pointerdown", { bubbles: true }));
         const input = document.createElement("textarea");
@@ -224,10 +243,10 @@ describe("latest message scroll anchor", () => {
         expect(ui.scroller.scrollTop).toBe(-500);
     });
 
-    it("shows a reply that arrives whole from its start, locked or not", () => {
+    it("shows a reply that arrives whole from its start, locked or not", async () => {
         settings.ui.autoScrollToNewMessage = true;
         const ui = anchored();
-        endReveal();
+        await endReveal();
         ui.scroller.dispatchEvent(new Event("wheel"));
         ui.push({ chatId: "m6", data: "a whole reply", role: "char" });
         ui.natural.set("m6", { top: -100, height: 600 });
@@ -247,10 +266,10 @@ describe("latest message scroll anchor", () => {
         expect(ui.scroller.scrollTop).toBe(-400);
     });
 
-    it("leaves a whole reply where the reader scrolled when its lock ends", () => {
+    it("leaves a whole reply where the reader scrolled when its lock ends", async () => {
         settings.ui.autoScrollToNewMessage = true;
         const ui = anchored();
-        endReveal();
+        await endReveal();
         setLockedMessages(chat, ["m6"]);
         ui.push({ chatId: "m6", data: "a whole reply", role: "char" });
         ui.natural.set("m6", { top: -300, height: 800 });
@@ -323,10 +342,10 @@ describe("latest message scroll anchor", () => {
         expect(ui.scroller.scrollTop).toBe(0);
     });
 
-    it("leaves a reader who scrolled up during the stream where they are", () => {
+    it("leaves a reader who scrolled up during the stream where they are", async () => {
         settings.ui.autoScrollToNewMessage = true;
         const ui = anchored();
-        endReveal();
+        await endReveal();
         setLockedMessages(chat, ["m6"], ["m6"]);
         ui.push({ chatId: "m6", data: "", role: "char" });
         ui.scroller.dispatchEvent(new Event("wheel"));
@@ -340,19 +359,19 @@ describe("latest message scroll anchor", () => {
     describe("keeping the reader's place through editing", () => {
         const wheel = (scroller: HTMLElement) => scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 80 }));
 
-        function reading(scrollTop = -500) {
+        async function reading(scrollTop = -500) {
             const ui = anchored();
             ui.natural.set("m5", { top: -450, height: 700 });
             ui.natural.set("m4", { top: -650, height: 240 });
             resize();
-            endReveal();
+            await endReveal();
             wheel(ui.scroller);
             ui.scroller.scrollTop = scrollTop;
             ui.scroller.dispatchEvent(new Event("scroll"));
             return ui;
         }
 
-        async function open(ui: ReturnType<typeof reading>, id: string, fieldTop: number, reveal?: boolean) {
+        async function open(ui: Awaited<ReturnType<typeof reading>>, id: string, fieldTop: number, reveal?: boolean) {
             const row = latest(id);
             const field = document.createElement("textarea");
             field.className = "message-edit-area";
@@ -367,6 +386,7 @@ describe("latest message scroll anchor", () => {
             return {
                 row,
                 close() {
+                    row.resetRender();
                     row.props.onCloseInlineEditor?.();
                     row.editing = false;
                     field.remove();
@@ -380,7 +400,7 @@ describe("latest message scroll anchor", () => {
             { mode: "popup", action: "close", reveal: false },
             { mode: "popup", action: "save", reveal: false },
         ])("restores the remembered row top once after $mode $action renders", async ({ action, reveal }) => {
-            const ui = reading();
+            const ui = await reading();
             ui.scrollWrite.mockClear();
             const editor = await open(ui, "m5", -550, reveal);
             expect.soft(ui.scrollWrite.mock.calls).toEqual(reveal === false ? [] : [[-650]]);
@@ -402,7 +422,7 @@ describe("latest message scroll anchor", () => {
         });
 
         it("remembers the bottom without revealing the popup field and returns there once after close", async () => {
-            const ui = reading(0);
+            const ui = await reading(0);
             ui.scrollWrite.mockClear();
             const editor = await open(ui, "m5", -100, false);
             expect.soft(ui.scrollWrite).not.toHaveBeenCalled();
@@ -424,7 +444,7 @@ describe("latest message scroll anchor", () => {
         ])(
             "keeps the reader's later transcript scroll when the $mode editor closes",
             async ({ reveal, offsetOnOpen }) => {
-                const ui = reading();
+                const ui = await reading();
                 const editor = await open(ui, "m5", -550, reveal);
                 expect.soft(ui.scroller.scrollTop).toBe(offsetOnOpen);
                 wheel(ui.scroller);
@@ -442,7 +462,7 @@ describe("latest message scroll anchor", () => {
         it.each(["before the first Save", "while the first close is rendering"])(
             "skips the superseded restore when another editor opens %s",
             async (when) => {
-                const ui = reading();
+                const ui = await reading();
                 Object.defineProperty(ui.scroller, "scrollHeight", { value: 2000 });
                 ui.natural.set("m4", { top: -450, height: 200 });
                 const earlier = await open(ui, "m4", -350);
@@ -471,18 +491,18 @@ describe("latest message scroll anchor", () => {
 
     describe("a row mounted again", () => {
         // The reader took over at -500: m5 (700 px) starts 200 px below the view's top.
-        function reading() {
+        async function reading() {
             const ui = anchored();
             ui.natural.set("m5", { top: -200, height: 700 });
             ui.natural.set("m3", { top: -900, height: 300 });
             resize();
-            endReveal();
+            await endReveal();
             ui.scroller.dispatchEvent(new Event("wheel"));
             ui.scroller.scrollTop = -500;
             ui.scroller.dispatchEvent(new Event("scroll"));
             return ui;
         }
-        const edit = (ui: ReturnType<typeof reading>, index: number, data: string) => {
+        const edit = (ui: Awaited<ReturnType<typeof reading>>, index: number, data: string) => {
             const before = latest(`m${index}`);
             ui.props.messages[index].data = data;
             flushSync();
@@ -495,7 +515,7 @@ describe("latest message scroll anchor", () => {
         };
 
         it("keeps its height until the new instance has rendered, then puts its top back", async () => {
-            const ui = reading();
+            const ui = await reading();
             const row = edit(ui, 5, "a longer text");
             expect(row.element.style.minHeight).toBe("700px");
             // The new text is 200 px taller: in the reversed scroller the row's top moved up by as much.
@@ -512,7 +532,7 @@ describe("latest message scroll anchor", () => {
         });
 
         it("leaves the offset alone when it changed, after scroll input, for a row above the view, and under the anchor", async () => {
-            const ui = reading();
+            const ui = await reading();
             const scrolled = edit(ui, 5, "a longer text");
             ui.natural.set("m5", { top: -400, height: 900 });
             ui.scroller.scrollTop = -450;
@@ -552,7 +572,7 @@ describe("latest message scroll anchor", () => {
         });
 
         it("corrects every row of one flush, and keeps nothing for a row never laid out", async () => {
-            const ui = reading();
+            const ui = await reading();
             // m4 lies above m5 and inside the view; m1 was never given a size.
             ui.natural.set("m4", { top: -500, height: 300 });
             resize();
@@ -570,12 +590,12 @@ describe("latest message scroll anchor", () => {
     describe("the reader lock", () => {
         // The reader is at -500 with m3 (300 px) above the view and m5 (700 px) in it; the wheel that took
         // over locked m3. The lock is released three frames after the scroll ends.
-        function scrolling() {
+        async function scrolling() {
             const ui = anchored();
             ui.natural.set("m5", { top: -200, height: 700 });
             ui.natural.set("m3", { top: -900, height: 300 });
             resize();
-            endReveal();
+            await endReveal();
             ui.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
             ui.scroller.scrollTop = -500;
             ui.scroller.dispatchEvent(new Event("scroll"));
@@ -585,13 +605,13 @@ describe("latest message scroll anchor", () => {
             const element = latest(id).element;
             return element.classList.contains("chat-row-locked") ? element.style.height : null;
         };
-        const settle = async (ui: ReturnType<typeof scrolling>) => {
+        const settle = async (ui: Awaited<ReturnType<typeof scrolling>>) => {
             ui.scroller.dispatchEvent(new Event("scrollend"));
             await vi.advanceTimersByTimeAsync(48);
         };
 
         it("keeps rows above the view at their measured height until the scroll has ended", async () => {
-            const ui = scrolling();
+            const ui = await scrolling();
             expect(locked("m3")).toBe("300px");
             expect(locked("m5")).toBeNull();
             // A late image in the locked row: its size reaches the layout only after the scroll.
@@ -606,7 +626,7 @@ describe("latest message scroll anchor", () => {
         });
 
         it("ends after 400 ms without scroll input where scrollend is missing", async () => {
-            const ui = scrolling();
+            const ui = await scrolling();
             await vi.advanceTimersByTimeAsync(399);
             expect(locked("m3")).toBe("300px");
             await vi.advanceTimersByTimeAsync(1 + 48);
@@ -615,7 +635,7 @@ describe("latest message scroll anchor", () => {
         });
 
         it("takes no lock for a sideways or Ctrl wheel, and locks again at the next scroll", async () => {
-            const ui = scrolling();
+            const ui = await scrolling();
             await settle(ui);
             ui.scroller.dispatchEvent(new WheelEvent("wheel", { deltaX: 80 }));
             // happy-dom's WheelEvent leaves out the modifier keys of its init.
@@ -627,7 +647,7 @@ describe("latest message scroll anchor", () => {
         });
 
         it("unlocks a row when an editor opens on it, and every row when an anchor takes over", async () => {
-            const ui = scrolling();
+            const ui = await scrolling();
             ui.natural.set("m2", { top: -1300, height: 400 });
             await settle(ui);
             resize();
@@ -641,7 +661,7 @@ describe("latest message scroll anchor", () => {
         });
 
         it("releases a finger's lock when the touched node was detached before the finger lifted", async () => {
-            const ui = scrolling();
+            const ui = await scrolling();
             await settle(ui);
             const target = document.createElement("span");
             latest("m5").element.append(target);

@@ -273,11 +273,8 @@
     let toggleStickers: boolean = $state(false);
     let showNewMessageButton = $state(false);
     let chatsInstance: any = $state();
-    /**
-     * `Chats.revealing`: the opening's reveal is still running (some of its rows may already show). The separate
-     * greeting row (`pendingReveal`) stays hidden until it ends, by visibility, so its layout does not change.
-     */
     let revealing = $state(false);
+    let showOpeningLoading = $state(false);
     // Rows added above the view wait out the reader's scroll; loading more meanwhile would only
     // stack more of them while the transcript's top stays in reach (held rows add no height).
     let rowsHeld = $state(false);
@@ -345,11 +342,22 @@
         return ref !== null && chatBinding(ref)?.ok === false;
     });
     let messages = $derived(currentChat?.message ?? []);
+    // The greeting and creator notes precede every message. Keep them out of layout until the older rows show.
+    const holdGreeting = $derived(
+        messages.length > 0 && (revealing || rowsHeld) && !takingScreenshot && !isScrollingToMessage,
+    );
     const totalMessages = $derived(chatWindow(currentChatRef())?.totalMessages ?? messages.length);
     // The open chat's identity: only a switch to another chat resets `loadPages`.
     let chatKey = $derived.by(() => {
         const ref = currentChatRef();
         return ref === null ? null : chatKeyOf(ref);
+    });
+    $effect(() => {
+        void chatKey;
+        showOpeningLoading = false;
+        if (!revealing) return;
+        const timer = setTimeout(() => (showOpeningLoading = true), 180);
+        return () => clearTimeout(timer);
     });
     const inputTranslation = createInputTranslation({
         translate,
@@ -2200,6 +2208,7 @@
             onsubmitcapture={blockScreenshotRowSubmit}
             style:--chat-screen-width="{settings.ui.chatScreenWidth ?? 900}px"
             onscroll={(e) => {
+                if (revealing) return;
                 //@ts-expect-error scrollHeight/clientHeight/scrollTop don't exist on EventTarget, but target is HTMLElement here
                 const scrolled = e.target.scrollHeight - e.target.clientHeight + e.target.scrollTop;
                 if (scrolled < 100 && !rowsHeld && !paging && !isScrollingToMessage) void pageHistory("older");
@@ -2891,7 +2900,7 @@
                     <Chat
                         bind:this={greetingInstance}
                         chatRef={greetingChatRef}
-                        pendingReveal={revealing}
+                        holdLayout={holdGreeting}
                         character={createSimpleCharacter(currentCharacter)}
                         name={currentCharacter.name}
                         message={greetingText(currentCharacter, currentChat?.fmIndex)}
@@ -2949,7 +2958,7 @@
                         {language.aiGenerationWarning}
                     </div>
                 {/if}
-                {#if !currentCharacter.removedQuotes && currentCharacter.creatorNotes.length >= 2}
+                {#if !holdGreeting && !currentCharacter.removedQuotes && currentCharacter.creatorNotes.length >= 2}
                     <CreatorQuote
                         quote={currentCharacter.creatorNotes}
                         onRemove={() => {
@@ -2962,6 +2971,13 @@
             <!-- The rows' shared stylesheets, after the rows (and the greeting) as their own copies were. -->
             <div hidden {@attach chatStyles.attach}></div>
         </div>
+        {#if revealing && showOpeningLoading}
+            <div class="pointer-events-none absolute inset-x-0 top-12 z-30 flex justify-center" role="status">
+                <span class="rounded-full border border-darkborderc bg-darkbg/95 px-3 py-1 text-xs text-textcolor2">
+                    {language.loading}
+                </span>
+            </div>
+        {/if}
     {:else}
         <!-- The selected chat loads: nothing chat-dependent renders until it is here. -->
         <div class="h-full w-full flex flex-col items-center justify-center gap-2 text-textcolor2">

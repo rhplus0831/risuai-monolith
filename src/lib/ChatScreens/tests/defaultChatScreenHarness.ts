@@ -14,6 +14,7 @@ export function createComposerMocks(mock: typeof vi) {
         scrollToLatestMessage: mock.fn<ChatsControl["scrollToLatestMessage"]>(),
         readProps: null as ChatsControl["readProps"],
         setHolding: null as ChatsControl["setHolding"],
+        setRevealing: null as ChatsControl["setRevealing"],
         rows: undefined as ChatsControl["rows"],
     };
     const io = {
@@ -153,6 +154,7 @@ export async function mountComposer({
     transcript.scrollToLatestMessage.mockReset();
     transcript.readProps = null;
     transcript.setHolding = null;
+    transcript.setRevealing = null;
     transcript.rows = renderTranscript ? { clicked: () => {} } : undefined;
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     vi.setSystemTime(pageTime);

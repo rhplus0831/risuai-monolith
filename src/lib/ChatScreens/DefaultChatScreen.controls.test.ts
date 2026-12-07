@@ -536,6 +536,71 @@ it("skips loading older messages while transcript rows are held and resumes with
     expect(transcript.readProps!().loadPages).toBe(5);
 });
 
+it("shows delayed opening loading feedback, ignores scroll paging while revealing, and holds the greeting until older rows show", async () => {
+    const { target } = await mountComposer({
+        renderGreeting: true,
+        chatLoadInitialPages: 2,
+        configureCharacter: (character) => {
+            character.firstMessage = "Welcome";
+        },
+        configureChat: (chat) => {
+            chat.message = [{ role: "user", data: "hello", chatId: "u-1" }];
+        },
+    });
+    const scroller = target.querySelector<HTMLElement>(".default-chat-screen")!;
+    Object.defineProperties(scroller, {
+        scrollHeight: { value: 1000, configurable: true },
+        clientHeight: { value: 400, configurable: true },
+    });
+    const greeting = () => target.querySelector<HTMLElement>('[data-chat-index="-1"]')!;
+    const loadingBadge = () => target.querySelector<HTMLElement>('[role="status"]');
+
+    expect(greeting().classList.contains("chat-row-held")).toBe(false);
+    expect(loadingBadge()).toBeNull();
+
+    transcript.setRevealing!(true);
+    flushSync();
+    expect(greeting().classList.contains("chat-row-held")).toBe(true);
+    await vi.advanceTimersByTimeAsync(179);
+    flushSync();
+    expect(loadingBadge()).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    flushSync();
+    expect(loadingBadge()?.textContent?.trim()).toBe(language.loading);
+
+    // Scrolling near the top while revealing does not page older history.
+    scroller.scrollTop = -550;
+    scroller.dispatchEvent(new Event("scroll"));
+    flushSync();
+    expect(transcript.readProps!().loadPages).toBe(2);
+
+    // Holding older rows keeps the greeting held after reveal finishes, until held rows release.
+    transcript.setHolding!(true);
+    transcript.setRevealing!(false);
+    flushSync();
+    expect(loadingBadge()).toBeNull();
+    expect(greeting().classList.contains("chat-row-held")).toBe(true);
+    transcript.setHolding!(false);
+    flushSync();
+    expect(greeting().classList.contains("chat-row-held")).toBe(false);
+});
+
+it("does not hold the greeting on an empty chat during reveal", async () => {
+    const { target } = await mountComposer({
+        renderGreeting: true,
+        configureCharacter: (character) => {
+            character.firstMessage = "Welcome";
+        },
+        configureChat: (chat) => {
+            chat.message = [];
+        },
+    });
+    const greeting = target.querySelector<HTMLElement>('[data-chat-index="-1"]')!;
+    transcript.setRevealing!(true);
+    flushSync();
+    expect(greeting.classList.contains("chat-row-held")).toBe(false);
+});
+
 it("names the shown persona and character in the placeholder and asks for the setup of an incomplete chat", async () => {
     const { input } = await mountComposer();
     const { chatBindingPatch } = await import("src/ts/storage/chatBinding.svelte");

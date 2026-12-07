@@ -27,27 +27,31 @@ type Row = {
     rendered: Promise<void>;
     settle: () => void;
     reject: (error: Error) => void;
+    resetRender: () => void;
 };
 export const state = { rows: [] as Row[] };
 
 export function createChatRowMock() {
     return {
         default: (anchor: Node, props: RowProps) => {
-            let settle!: () => void;
-            let reject!: (error: Error) => void;
-            const rendered = new Promise<void>((resolve, rejectRender) => {
-                settle = resolve;
-                reject = rejectRender;
-            });
+            const createRenderWait = () => {
+                let settle!: () => void;
+                let reject!: (error: Error) => void;
+                const rendered = new Promise<void>((resolve, rejectRender) => {
+                    settle = resolve;
+                    reject = rejectRender;
+                });
+                return { rendered, settle, reject };
+            };
+            const initial = createRenderWait();
             const row: Row = {
                 props,
                 updates: [],
                 element: anchor.parentElement!,
                 editing: false,
                 destroyed: false,
-                rendered,
-                settle,
-                reject,
+                ...initial,
+                resetRender: () => Object.assign(row, createRenderWait()),
             };
             row.element.dataset.messageId = props.messageId;
             state.rows.push(row);

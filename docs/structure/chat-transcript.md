@@ -14,14 +14,15 @@
 
 - `src/lib/ChatScreens/Chats.svelte`: hand-mounted keyed rows, the mount hold, the reader lock, opening reveal,
   containment, and trimming. Read its header and `updateChatBody`, `lockRowsAboveView`, and `whenRendered`.
-- `src/styles.css`: `chat-row-held`, `chat-row-pending`, `chat-row-locked`, and `.chat-message-container.far` turn
-  transcript row state into layout and visibility.
+- `src/styles.css`: `.default-chat-screen.chat-opening`, `chat-row-held`, `chat-row-pending`, `chat-row-locked`, and
+  `.chat-message-container.far` turn transcript opening and row state into layout, touch handling, and visibility.
 
 ### Transcript scrolling
 
 - `Chats.svelte`: `latestAnchor`, `followsLatest`, `keepRowHeight`, and `settleRowHeight` own scroll following and
-  remount correction. See `release` for input during an opening and `openInlineEditor` and `closeInlineEditor` for
-  editor scroll restoration. See [fork chat scroll](../reports/surveys/fork-chat-scroll.md) for browser observations.
+  remount correction. See `setOpeningScrollGuard` and `release` for input during an opening and `openInlineEditor` and
+  `closeInlineEditor` for editor scroll restoration. See [fork chat scroll](../reports/surveys/fork-chat-scroll.md) for
+  browser observations.
 
 ### Message row
 

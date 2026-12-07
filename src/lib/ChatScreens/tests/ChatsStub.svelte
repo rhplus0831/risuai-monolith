@@ -8,6 +8,7 @@
         scrollToLatestMessage: (props: ChatsProps) => void;
         readProps: (() => ChatsProps) | null;
         setHolding: ((holding: boolean) => void) | null;
+        setRevealing?: ((revealing: boolean) => void) | null;
         /** Renders a `.risu-chat` row per message, as `Chat.svelte` does, whose inner control reports its clicks. */
         rows?: {
             clicked: (index: number) => void;
@@ -26,13 +27,16 @@
 
 <script lang="ts">
     import { readScreenshotSelection } from "../screenshotSelection";
-    let { holding = $bindable(false), ...props }: ChatsProps = $props();
+    let { holding = $bindable(false), revealing = $bindable(false), ...props }: ChatsProps = $props();
     const screenshotSelection = readScreenshotSelection();
 
-    const readProps = () => ({ ...props, holding });
+    const readProps = () => ({ ...props, holding, revealing });
     control.readProps = readProps;
     control.setHolding = (held) => {
         holding = held;
+    };
+    control.setRevealing = (next) => {
+        revealing = next;
     };
 
     export function followsLatest() {

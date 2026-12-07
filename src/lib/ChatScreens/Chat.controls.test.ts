@@ -409,15 +409,39 @@ it("hydrates display history and indirect fields before parsing and resolves the
     settings.personas = [{ id: "reader", name: "User", personaPrompt: "{{previouschatlog::0}}", icon: "" }];
     const release = deferred<void>();
     fixture.holdFullRead(() => release.promise);
-    await render("off", { message: source, idx: 1 });
+    let settled = false;
+    const pendingRender = render("off", { message: source, idx: 1 }).then(() => {
+        settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
     expect(fixture.fullReads()).toBe(1);
+    expect(settled).toBe(false);
     expect(target.querySelector(".chattext")?.textContent ?? "").not.toContain("Held user.");
     release.resolve();
-    await finishDisplay();
+    await pendingRender;
+    expect(settled).toBe(true);
     expect(target.querySelector(".chattext")?.textContent?.trim()).toBe(
         "Older user.|Older user.|Older user.|OLDER USER.|3",
     );
     expect(chatStore.chatWindow(ref)).toBeUndefined();
+});
+
+it("resolves whenRendered when an in-flight display pre-pass is interrupted by unmount", async () => {
+    const source = "{{previouschatlog::0}}";
+    const fixture = await windowedRow(source);
+    const release = deferred<void>();
+    fixture.holdFullRead(() => release.promise);
+    let settled = false;
+    const pendingRender = render("off", { message: source, idx: 1 }).then(() => {
+        settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await unmount(instance);
+    rowMounted = false;
+    await pendingRender;
+    expect(settled).toBe(true);
+    release.resolve();
 });
 
 it("hydrates the stored bilingual source even when the displayed translation is plain", async () => {

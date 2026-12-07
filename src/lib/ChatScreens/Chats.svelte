@@ -257,7 +257,7 @@
     let lockPassDone = false;
 
     function lockRowsAboveView(scroller: HTMLElement) {
-        if (lockPassDone || anchor || capturing || suspendTrim || revealBatch) return;
+        if (lockPassDone || anchor || capturing || suspendTrim) return;
         lockPassDone = true;
         markScrolling();
         const viewTop = scroller.getBoundingClientRect().top;
@@ -303,7 +303,7 @@
     const rendered = (row: Row) => !!row.instance && row.renderedInstance === row.instance;
 
     function scheduleRelease() {
-        if (releaseFrame !== undefined || readerScrolling) return;
+        if (releaseFrame !== undefined || readerScrolling || revealBatch || protectedOpeningRow) return;
         if (!lockedRows.size && ![...heldRows].some(rendered)) return;
         setScrollGate(true);
         // The compositor learns of the gate at the next commit, so the rows are shown a frame
@@ -331,16 +331,26 @@
         );
     }
 
-    async function settleHeldRow(row: Row, instance: Row["instance"]) {
+    async function settleRowRender(row: Row, instance: Row["instance"]) {
         try {
             await tick();
+            if (row.instance !== instance || !rowElements.has(row.element)) return;
             await instance.whenRendered?.();
         } catch {
-            // A failed render must not hold the row forever.
+            // A failed render also releases the row's layout hold or opening anchor protection.
         }
-        if (!row.held || row.instance !== instance) return;
+        if (row.instance !== instance || !rowElements.has(row.element)) return;
         row.renderedInstance = instance;
-        scheduleRelease();
+        if (protectedOpeningRow === row) {
+            applyAnchor();
+            clearOpeningProtection();
+        }
+        const next = revealBatch?.rows[revealBatch.next];
+        if (next?.row === row) {
+            if (!row.held) settleRevealImages(next);
+            advanceReveal();
+        }
+        if (row.held) scheduleRelease();
     }
 
     function settleScrolling() {
@@ -362,7 +372,9 @@
         const scroller = chatBody?.parentElement;
         if (!scroller) return;
         const settle = settleScrolling;
-        const active = markScrolling;
+        const active = () => {
+            if (!revealBatch) markScrolling();
+        };
         // The last finger can leave the screen outside the scroller (a second finger started there), or
         // on a node a re-render detached, whose touchend reaches only the node itself.
         const lifted = (event: TouchEvent) => {
@@ -371,6 +383,7 @@
             active();
         };
         const touch = (event: TouchEvent) => {
+            if (revealBatch) return;
             touching = event.touches.length > 0;
             if (event.type === "touchstart") {
                 // A TouchList is not iterable in every engine.
@@ -382,7 +395,7 @@
             }
             active();
         };
-        const events = ["wheel", "scroll", "touchmove"] as const;
+        const events = ["wheel", "touchmove"] as const;
         for (const event of events) scroller.addEventListener(event, active, { passive: true });
         for (const event of ["touchstart", "touchend", "touchcancel"] as const)
             scroller.addEventListener(event, touch, { passive: true });
@@ -408,35 +421,54 @@
     type ScrollAnchor = { mode: "start"; element: Element } | { mode: "end" };
     let anchor: ScrollAnchor | null = null;
 
+    function updateAnchor(next: ScrollAnchor | null) {
+        const previous = anchor;
+        anchor = next;
+        if (
+            protectedOpeningRow &&
+            (!next ||
+                next.mode !== previous?.mode ||
+                (next.mode === "start" && next.element !== protectedOpeningRow.element))
+        ) {
+            clearOpeningProtection();
+        }
+    }
+
     function applyAnchor(keepEditorsVisible = false) {
         const scroller = chatBody?.parentElement;
-        if (!anchor || !scroller) return;
+        if (!anchor || !scroller) return false;
         // An anchor places rows by their natural size.
         unlockRows();
         // A removed row (a deletion's, a reroll's, a write that gave the message a new id) hands
         // following over to the row that is newest now.
-        if (anchor.mode === "start" && !anchor.element.isConnected) anchor = latestAnchor() ?? { mode: "end" };
-        let target = 0;
+        if (anchor.mode === "start" && !anchor.element.isConnected) updateAnchor(latestAnchor() ?? { mode: "end" });
+        let topOffset: number | undefined;
         if (anchor.mode === "start") {
             const rect = anchor.element.getBoundingClientRect();
-            // A new row is empty until its content mounts on the next flush; the resize observer
-            // aligns it once it has a height.
-            if (rect.height === 0) return;
+            // The resize observer can align the row once its body gives it a height.
+            if (!rect.height) return false;
             // Measured rather than scrollIntoView, which can also scroll the scroller's own ancestors
             // (the document, on mobile). The scroller is reversed: 0 is the bottom, and a row shorter
             // than the view leaves it there.
-            target = Math.min(0, scroller.scrollTop + rect.top - scroller.getBoundingClientRect().top);
+            topOffset = rect.top - scroller.getBoundingClientRect().top;
         }
+        const offset = scroller.scrollTop;
+        const target = topOffset === undefined ? 0 : Math.min(0, offset + topOffset);
         if (keepEditorsVisible && wouldClipEditor(scroller, target)) {
-            anchor = null;
-            return;
+            updateAnchor(null);
+            return false;
         }
-        if (Math.abs(scroller.scrollTop - target) >= 1) scroller.scrollTop = target;
-        knownOffset = target;
+        if (Math.abs(offset - target) >= 1) {
+            scroller.scrollTop = target;
+            knownOffset = scroller.scrollTop;
+        } else {
+            knownOffset = offset;
+        }
+        return true;
     }
 
     function setAnchor(next: ScrollAnchor | null) {
-        anchor = next;
+        updateAnchor(next);
         applyAnchor();
     }
 
@@ -450,21 +482,56 @@
     }
 
     const scrollKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+    function isScrollKey(event: KeyboardEvent) {
+        const target = event.target as HTMLElement | null;
+        return (
+            scrollKeys.has(event.key) &&
+            !target?.closest?.("input, textarea, select, [contenteditable]") &&
+            !(event.key === " " && target?.closest?.("button"))
+        );
+    }
+
+    let openingScroller: HTMLElement | undefined;
+    const blockOpeningTouch = (event: TouchEvent) => {
+        if (event.cancelable) event.preventDefault();
+    };
+    const blockOpeningWheel = (event: WheelEvent) => {
+        if (event.deltaY !== 0 && !event.ctrlKey) event.preventDefault();
+    };
+    const blockOpeningKey = (event: KeyboardEvent) => {
+        if (isScrollKey(event)) event.preventDefault();
+    };
+
+    function setOpeningScrollGuard(scroller?: HTMLElement) {
+        if (openingScroller) {
+            openingScroller.classList.remove("chat-opening");
+            openingScroller.removeEventListener("wheel", blockOpeningWheel);
+            openingScroller.removeEventListener("touchmove", blockOpeningTouch);
+            openingScroller.removeEventListener("keydown", blockOpeningKey);
+        }
+        openingScroller = scroller;
+        if (scroller) {
+            scroller.classList.add("chat-opening");
+            scroller.addEventListener("wheel", blockOpeningWheel, { passive: false });
+            scroller.addEventListener("touchmove", blockOpeningTouch, { passive: false });
+            scroller.addEventListener("keydown", blockOpeningKey);
+        }
+    }
+
     $effect(() => {
         const body = chatBody;
         const scroller = body?.parentElement;
         if (!scroller) return;
         const release = () => {
+            if (revealBatch) return;
             readerInputs++;
-            // While an opening still hides its newest row (unrendered, or waiting for its images in
-            // view) there is nothing to take over, and released before the row has rendered the view
-            // would stay at the bottom of whatever it renders. The reveal ends at its deadline at the
-            // latest, so the anchor is never kept for long.
-            if (revealBatch?.next === 0) return;
-            anchor = null;
+            // At the visibility deadline, an empty newest shell still needs its first alignment.
+            if (protectedOpeningRow && anchor) return;
+            updateAnchor(null);
         };
         // Input that can start a scroll animation; a scrollbar drag places the view directly.
         const animatedScroll = () => {
+            if (revealBatch) return;
             release();
             lockRowsAboveView(scroller);
         };
@@ -479,10 +546,7 @@
             if (event.target === scroller) release();
         };
         const key = (event: KeyboardEvent) => {
-            const target = event.target as HTMLElement | null;
-            if (scrollKeys.has(event.key) && !target?.closest?.("input, textarea, select, [contenteditable]")) {
-                animatedScroll();
-            }
+            if (isScrollKey(event)) animatedScroll();
         };
         scroller.addEventListener("wheel", wheel, { passive: true });
         scroller.addEventListener("touchmove", animatedScroll, { passive: true });
@@ -502,23 +566,35 @@
         };
     });
 
-    type RevealRow = { row: Row; settled: boolean; wait?: AbortController };
+    type RevealRow = { row: Row; imagesSettled?: boolean; wait?: AbortController };
     type RevealBatch = { rows: RevealRow[]; next: number };
     let revealBatch: RevealBatch | undefined;
     let revealTimer: ReturnType<typeof setTimeout>;
     let revealFrame: number | undefined;
+    let protectedOpeningRow: Row | undefined;
 
-    function finishReveal() {
+    function clearOpeningProtection() {
+        if (!protectedOpeningRow) return;
+        protectedOpeningRow = undefined;
+        scheduleRelease();
+    }
+
+    function finishReveal(align = true) {
         clearTimeout(revealTimer);
         cancelAnimationFrame(revealFrame);
         revealFrame = undefined;
         const batch = revealBatch;
+        if (!align) clearOpeningProtection();
+        if (!batch) return;
+        if (align && anchor && !capturing && !suspendTrim) applyAnchor();
         revealBatch = undefined;
-        for (const entry of batch?.rows ?? []) {
+        for (const entry of batch.rows) {
             entry.wait?.abort();
             entry.row.element.classList.remove("chat-row-pending");
         }
+        setOpeningScrollGuard();
         revealing = false;
+        if (align) scheduleRelease();
     }
 
     function advanceReveal() {
@@ -535,9 +611,16 @@
                     batch.next++;
                     continue;
                 }
-                if (!entry.settled) return;
+                if (!rendered(entry.row)) return;
+                if (entry.row.held) {
+                    showRow(entry.row);
+                    holding = heldRows.size > 0;
+                }
+                settleRevealImages(entry);
+                if (!entry.imagesSettled) return;
                 entry.row.element.classList.remove("chat-row-pending");
                 batch.next++;
+                applyAnchor();
                 // Within a pixel: the start anchor's whole-pixel scrollTop can leave the newest row's
                 // fractional top just below the scroller's, and the row above it is off screen, its
                 // lazy images unloaded, so waiting on it would hold the reveal until the deadline.
@@ -606,60 +689,70 @@
         });
     }
 
-    async function settleRevealRow(entry: RevealRow) {
-        if (!entry.row.armed) return;
-        entry.wait?.abort();
+    function settleRevealImages(entry: RevealRow) {
+        if (entry.wait || entry.imagesSettled) return;
+        const images = [...entry.row.element.querySelectorAll("img")].filter((image) => !image.complete);
+        if (!images.length) {
+            entry.imagesSettled = true;
+            return;
+        }
+        // The row is in layout now. Measure image intersections after restoring the opening's position.
+        applyAnchor();
         const wait = new AbortController();
         entry.wait = wait;
-        entry.settled = false;
-        try {
-            // createRow's effect mounts the instance on the next Svelte flush.
-            await tick();
-            if (wait.signal.aborted || !entry.row.instance) return;
-            try {
-                await entry.row.instance?.whenRendered?.();
-            } catch {
-                // A failed parse must not strand the reveal queue.
-            }
+        const settled = () => {
             if (wait.signal.aborted) return;
-            await waitForViewImages(
-                [...entry.row.element.querySelectorAll("img")],
-                chatBody?.parentElement ?? null,
-                wait.signal,
-            );
-        } catch {
-            // Failed settle waits count as settled, just like an image error.
-        }
-        if (wait.signal.aborted) return;
-        entry.settled = true;
-        advanceReveal();
+            entry.wait = undefined;
+            entry.imagesSettled = true;
+            advanceReveal();
+        };
+        void waitForViewImages(images, chatBody.parentElement, wait.signal).then(settled, settled);
     }
 
     /**
-     * Hides an opening's rows (`chat-row-pending`, by visibility) and reveals them newest first, each once it has
-     * rendered and its unfinished images in the view have loaded. The mask lifts from the rest when a revealed row
-     * reaches the scroller's top, or at a 1200 ms deadline; deferred and held rows keep their own waits.
+     * Reveals rendered rows newest first, laying out just enough to fill the view and waiting for their in-view
+     * images. The deadline lifts the mask; older rows keep their layout holds and an unrendered newest row
+     * keeps its anchor through the first render.
      */
     function startReveal(shown: Row[]) {
-        finishReveal();
         if (capturing || suspendTrim) return;
-        const batch: RevealBatch = { rows: shown.map((row) => ({ row, settled: false })), next: 0 };
+        cancelAnimationFrame(releaseFrame);
+        releaseFrame = undefined;
+        setScrollGate(false);
+        clearTimeout(quietTimer);
+        touching = false;
+        readerScrolling = false;
+        lockPassDone = false;
+        const batch: RevealBatch = { rows: shown.map((row) => ({ row })), next: 0 };
         revealBatch = batch;
         revealing = true;
         for (const entry of batch.rows) entry.row.element.classList.add("chat-row-pending");
-        if (chatBody.parentElement) chatBody.parentElement.scrollTop = 0;
+        const scroller = chatBody.parentElement;
+        setOpeningScrollGuard(scroller ?? undefined);
+        if (scroller) scroller.scrollTop = 0;
         knownOffset = 0;
-        revealTimer = setTimeout(finishReveal, 1200);
-        for (const entry of batch.rows) void settleRevealRow(entry);
+        revealTimer = setTimeout(() => {
+            const newest = batch.rows.find((entry) => rowElements.has(entry.row.element))?.row;
+            if (
+                newest &&
+                newest.element === chatBody.firstElementChild &&
+                anchor &&
+                (anchor.mode === "end" || anchor.element === newest.element || !anchor.element.isConnected) &&
+                !rendered(newest)
+            ) {
+                protectedOpeningRow = newest;
+            }
+            finishReveal();
+        }, 1200);
     }
 
     // A capture or a suspension (a screenshot, a message jump) shows every mounted row at once and releases the
     // anchor. While `suspendTrim` holds, a new reply never anchors again (with auto-scroll on it sets the indicator).
     $effect(() => {
         if (capturing || suspendTrim) {
-            anchor = null;
+            updateAnchor(null);
             armDeferredRows();
-            finishReveal();
+            finishReveal(false);
             releaseHeldRows();
         }
     });
@@ -802,6 +895,16 @@
         if (!scroller) return;
         const moved = () => {
             const offset = scroller.scrollTop;
+            if (revealBatch || (protectedOpeningRow && anchor)) {
+                if (!revealBatch && offset !== knownOffset) markScrolling();
+                if (!applyAnchor()) {
+                    if (offset !== 0) scroller.scrollTop = 0;
+                    knownOffset = scroller.scrollTop;
+                }
+                return;
+            }
+            // An anchor write can deliver its scroll event after the reveal has finished.
+            if (offset !== knownOffset || readerScrolling) markScrolling();
             if (offset !== knownOffset) lastScrollInput = readerInputs;
             knownOffset = offset;
         };
@@ -838,10 +941,10 @@
                 rect.top < view.top
                     ? Math.floor(rect.top - view.top)
                     : Math.max(0, Math.ceil(rect.bottom - view.bottom));
-            if (rect.height <= view.height && delta && revealBatch?.next !== 0) {
+            if (rect.height <= view.height && delta && !revealBatch && !(protectedOpeningRow && anchor)) {
                 // Only yield an existing anchor if it would clip the editor. The opening's mask still owns its view.
                 place.anchor = anchor;
-                anchor = null;
+                updateAnchor(null);
                 scroller.scrollTop += delta;
             }
         }
@@ -934,7 +1037,7 @@
         let offset = scroller.scrollTop;
         if (kept.editor) {
             if (kept.editor.anchor) {
-                anchor = kept.editor.anchor;
+                updateAnchor(kept.editor.anchor);
                 applyAnchor(true);
                 return;
             }
@@ -1085,10 +1188,14 @@
                         });
                         if (kept) void settleRowHeight(row, row.instance);
                         if (mountBatch?.pending.has(row)) void settleFirstStageRow(mountBatch, row);
-                        if (row.held) void settleHeldRow(row, row.instance);
                         // A replacement instance must settle again while its row is still hidden.
                         const pending = revealBatch?.rows.slice(revealBatch.next).find((entry) => entry.row === row);
-                        if (pending) void settleRevealRow(pending);
+                        if (pending) {
+                            pending.wait?.abort();
+                            pending.wait = undefined;
+                            pending.imagesSettled = false;
+                        }
+                        if (row.held || pending || protectedOpeningRow === row) void settleRowRender(row, row.instance);
                         observer?.unobserve(element);
                         observer?.observe(element);
                     }
@@ -1131,10 +1238,10 @@
         row.element.remove();
         if (mountBatch?.pending.delete(row) && mountBatch.pending.size === 0) armDeferredRows();
         if (heldRows.delete(row)) holding = heldRows.size > 0;
+        if (protectedOpeningRow === row) clearOpeningProtection();
         const pending = revealBatch?.rows.find((entry) => entry.row === row);
         if (pending) {
             pending.wait?.abort();
-            pending.settled = true;
             row.element.classList.remove("chat-row-pending");
             advanceReveal();
         }
@@ -1203,9 +1310,9 @@
         // or a context or mode change) keeps an opening's staging; any other diff arms its rows.
         const sameRows = inputs.length === rows.size && inputs.every(({ key }) => rows.has(key));
         if (!sameRows) armDeferredRows();
-        if (opening) finishReveal();
+        if (opening || !inputs.length) finishReveal(false);
         let firstStage = inputs.length;
-        // Rows older than every row already shown come in above the view: an opening's deferred
+        // Rows older than every row already shown come in above the view: an opening's older
         // rows, or a loaded page. They are held until rendered and the reader stops scrolling.
         let holdFrom = inputs.length;
         if (!opening && !capturing && !suspendTrim) {
@@ -1224,7 +1331,7 @@
                 estimated += Math.min(480, 48 + inputs[firstStage].input.message.data.length * 0.2);
                 firstStage++;
             }
-            holdFrom = firstStage;
+            holdFrom = 1;
         }
         const shown: Row[] = [];
         for (const { key, input } of inputs) {
@@ -1249,6 +1356,7 @@
             if (expected !== row.element) chatBody.insertBefore(row.element, expected);
             previous = row.element;
         }
+        if (shown[0] !== protectedOpeningRow) clearOpeningProtection();
         // Only a wholly new window (opening/switching chats) gets a reveal batch.
         if (opening) {
             if (firstStage < shown.length) {
@@ -1298,9 +1406,9 @@
 
     onDestroy(() => {
         unlockRows();
-        anchor = null;
+        updateAnchor(null);
         armDeferredRows();
-        finishReveal();
+        finishReveal(false);
         cancelAnimationFrame(releaseFrame);
         setScrollGate(false);
         cancelAnimationFrame(retireFrame);
@@ -1322,11 +1430,11 @@
     export async function whenRendered(targetIndex?: number) {
         do {
             armDeferredRows();
-            finishReveal();
+            finishReveal(false);
             releaseHeldRows();
             await tick();
             // A pending opening diff can create a batch during this flush.
-        } while (mountBatch);
+        } while (mountBatch || revealBatch);
         await Promise.all(
             [...rows.values()]
                 .filter((row) => targetIndex === undefined || row.input.idx === targetIndex)
@@ -1456,7 +1564,7 @@
                 // Entering a chat shows its newest message from the start, not its end.
                 setAnchor(latestAnchor());
             } else if (next === "release") {
-                anchor = null;
+                updateAnchor(null);
             } else if (next === "end") {
                 setAnchor({ mode: "end" });
             } else if (next === "start") {

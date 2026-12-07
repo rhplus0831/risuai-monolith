@@ -633,13 +633,17 @@ annotation {
     }
 }
 
-.chat-message-container.chat-row-pending,
-.risu-chat.chat-row-pending {
+.default-chat-screen.chat-opening {
+    touch-action: none;
+}
+
+.chat-message-container.chat-row-pending {
     visibility: hidden;
 }
 
 /* Out of the layout until rendered and the reader stops scrolling (`Chats.svelte`). */
-.chat-message-container.chat-row-held {
+.chat-message-container.chat-row-held,
+.risu-chat.chat-row-held {
     display: none;
 }
 
