@@ -19,13 +19,14 @@
 - `src/lib/Others/StructuredMemory/PreviewTab.svelte`: preview view; `run`.
 - `src/lib/Others/StructuredMemory/PagesTab.svelte`: page reader, editor, search, per-page facts, and flagged sections;
   `readRecord`, `sendChange`, `openAskedEntry`, `sectionReverts`.
-- `src/lib/Others/StructuredMemory/MemoryTwoPane.svelte`: the two-pane shell of Pages and Evidence missing; a list pane
-  and a detail body that scroll apart, a pinned header, the narrow `pane` switch with Back, and the body's scroll reset
-  on `resetKey`.
+- `src/lib/Others/StructuredMemory/MemoryTwoPane.svelte`: the two-pane shell of Pages, Evidence missing and Facts; a
+  list pane and a detail body that scroll apart, a pinned header, the body's scroll reset on `resetKey`, and below `sm`
+  either the `pane` switch with Back (`narrow="switch"`) or the detail alone (`narrow="detail"`).
 - `src/lib/Others/StructuredMemory/panelStyles.ts`: class strings shared by the page reader and editor: the section
   heading, the gaps between and inside sections, the divided list and its row, and the prose line height.
 - `src/lib/Others/StructuredMemory/FactsTab.svelte` & `MemoryFactHolders.svelte`: knowledge fact manager, filters, and
-  holders editor.
+  holders editor. `MemoryFactPeople.svelte` is its people list, fed by `memoryFactPeople` in
+  `structuredMemory.svelte.ts`.
 - `src/lib/Others/StructuredMemory/UnsupportedTab.svelte`: the Evidence missing tab, `PagesTab` under
   `only="unsupported"`.
 - `src/lib/Others/StructuredMemory/TimelineTab.svelte`: event Read and Manage views, Read's text search, the check
@@ -51,13 +52,13 @@ width; concurrent `readStructuredMemoryContents` share a request by chat/epoch/w
 aborts. Preview runs on demand and ignores stale answers. Other tabs abort on teardown/chat change; `chatEntry(ref)`
 supplies preset settings.
 
-The selected tab renders in one container that scrolls. Pages and Evidence missing fill its height and scroll inside
-`MemoryTwoPane` (`data-memory-pane-list`, `data-memory-pane-body`), so the title and Read/Manage switch stay pinned.
-Below the shell's minimum height the container scrolls instead, and every control stays reachable. Other tabs scroll in
-the container. Choosing another page scrolls the body to its top before a history entry or search hit scrolls; a reset
-that comes while the body is hidden waits until it shows. Below `sm` one pane shows: `pane` turns to `"detail"` when
-`select` accepts a navigation the user made (rows, search hits, links in the detail, `focus`, `createPage`), stays for
-`runTool`, and Back (`data-memory-pane-back`) or a cleared selection sets `"list"`.
+The selected tab renders in one container that scrolls. Pages, Evidence missing and Facts fill its height and scroll
+inside `MemoryTwoPane` (`data-memory-pane-list`, `data-memory-pane-body`), so the title and Read/Manage switch, or the
+Facts bar, stay pinned. Below the shell's minimum height the container scrolls instead, and every control stays
+reachable. Other tabs scroll in the container. Choosing another page scrolls the body to its top before a history entry
+or search hit scrolls; a reset that comes while the body is hidden waits until it shows. Below `sm` one pane shows:
+`pane` turns to `"detail"` when `select` accepts a navigation the user made (rows, search hits, links in the detail,
+`focus`, `createPage`), stays for `runTool`, and Back (`data-memory-pane-back`) or a cleared selection sets `"list"`.
 
 The panel and HypaV3 modal use `memoryTranscriptGate` to pin the chat while mounted and call `ensureFullChatLoaded`.
 `chatWindow` must hold the transcript and metadata. The gate checks live residency since paging can re-window a pinned
@@ -190,11 +191,32 @@ a [revert](records.md#the-revert-route) when the heading's latest standing entry
 event was retracted or deleted and the section remains flagged. See
 [retraction and edits](lifecycle.md#retraction-and-edits).
 
+### The Facts tab
+
+`memoryFactPeople` counts a fact once for each live non-scene page that is its subject or a holder; All counts every
+fact, including one without holders or naming only missing pages. `MemoryFactPeople.svelte` (`data-memory-fact-people`)
+lists All, then character pages with facts (most first, contents order on ties), then two groups that start folded
+(`data-memory-fact-people-group`: other types with facts, characters without): a group holding the chosen page shows
+open. A row (`data-memory-fact-person`, `""` for All) sets `pageFilter`; a chosen page that leaves the list resets it to
+All. Below `sm` the shell uses `narrow="detail"` and the bar's select (`data-memory-fact-person-select`) takes the
+list's place with the same entries.
+
+The bar pinned above the facts holds the filter, the search and Add; the filter counts the chosen page's facts. Under
+All the facts show as secrets, then common facts (`data-memory-fact-group`), each by `updatedAt`. `shown` cuts and
+`reveal` indexes this rendered order. A row's head (`data-memory-fact-toggle`, `aria-expanded`) holds the whole text and
+one muted line of marks, with "Believes" when the chosen page only believes it; a secret row has a coloured left edge.
+Only the open row (`detailsId`) shows links, evidence (`data-memory-fact-evidence`), buttons and the edit form.
+
 ### Panel edits
 
 Pages serializes revision-bound [edits](records.md#the-edit-route). `sendChange` owns the optimistic copy and refusal
 recovery. A [new page](pages.md#a-persons-page) uses the contents revision even with no open page. Accepted edits
 advance it before rereads. Read-only keeps the draft and disables Save until a reread checks its base.
+
+An open fact edit lives in its row: when the row closes or leaves the rendered list, FactsTab calls
+`editDraft.preserve()` and clears `editing`, as a second press on Edit does, and Edit restores the draft while
+`fieldsOf(fact)` is unchanged. A reread that finds the edited fact changed still preserves it as a conflict with
+`text.changed`.
 
 Timeline uses the coverage revision for text changes and repairs. Covered requests have a 30 s bound after sign-in
 through the response body. A timed-out edit rereads before enabling controls because it may have committed.
@@ -262,8 +284,9 @@ current name, then the saved one, with a localized label for missing custom mode
   Facts and Threads tabs.
 - Browser: `e2e/structuredMemoryUi.spec.ts` checks the two-pane scrolling, the narrow switch with Back and the
   short-viewport fallback at the default and a 390 px width, and that a Read section heading's computed font size is not
-  below its body's, and that the jump bar's Facts button brings the facts heading into view below the pinned header;
-  component tests see no layout.
+  below its body's, that the jump bar's Facts button brings the facts heading into view below the pinned header, and
+  that Facts' people list and facts scroll apart with the bar pinned at a wide and a 390 px width; component tests see
+  no layout.
 - Focused: the tab command under [read's tests](read.md#tests) runs the panel's test files.
 
 ## Known Hazards

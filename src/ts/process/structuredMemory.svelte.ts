@@ -3280,6 +3280,50 @@ export function memoryChapterOutOfDate(
     return matched !== chapter.events.length;
 }
 
+export type MemoryFactPerson = Pick<MemoryPage, "id" | "title" | "type"> & { facts: number; secrets: number };
+export type MemoryFactPeopleGroups = {
+    all: { facts: number; secrets: number };
+    characters: MemoryFactPerson[];
+    others: MemoryFactPerson[];
+    without: MemoryFactPerson[];
+};
+
+/** Counts each fact once per subject or holder, then groups live non-scene pages by fact count, keeping contents order on ties. */
+export function memoryFactPeople(
+    facts: readonly MemoryFact[],
+    pages: readonly Pick<MemoryPage, "id" | "title" | "type">[],
+): MemoryFactPeopleGroups {
+    const counts = new Map<string, { facts: number; secrets: number }>();
+    let secrets = 0;
+    for (const fact of facts) {
+        const secret = fact.visibility === "secret" ? 1 : 0;
+        secrets += secret;
+        const ids = new Set(fact.holders.map(({ pageId }) => pageId));
+        if (fact.subjectPageId) ids.add(fact.subjectPageId);
+        for (const id of ids) {
+            const count = counts.get(id) ?? { facts: 0, secrets: 0 };
+            count.facts++;
+            count.secrets += secret;
+            counts.set(id, count);
+        }
+    }
+    const groups: MemoryFactPeopleGroups = {
+        all: { facts: facts.length, secrets },
+        characters: [],
+        others: [],
+        without: [],
+    };
+    for (const { id, title, type } of pages) {
+        if (type === "scene") continue;
+        const person = { id, title, type, ...(counts.get(id) ?? { facts: 0, secrets: 0 }) };
+        if (person.facts > 0) (type === "character" ? groups.characters : groups.others).push(person);
+        else if (type === "character") groups.without.push(person);
+    }
+    groups.characters.sort((a, b) => b.facts - a.facts);
+    groups.others.sort((a, b) => b.facts - a.facts);
+    return groups;
+}
+
 /** One type's rows in the Pages tree. */
 export type MemoryPageGroup<Row> = { type: MemoryPageType; rows: Row[] };
 

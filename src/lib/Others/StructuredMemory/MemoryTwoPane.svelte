@@ -8,6 +8,7 @@
         header,
         body,
         pane = $bindable("list"),
+        narrow = "switch",
         resetKey = null,
         backLabel,
         detailAttributes = {},
@@ -17,6 +18,7 @@
         header?: Snippet;
         body: Snippet;
         pane?: "list" | "detail";
+        narrow?: "switch" | "detail";
         resetKey?: string | number | null;
         backLabel: string;
         detailAttributes?: HTMLAttributes<HTMLDivElement>;
@@ -25,6 +27,7 @@
     let detailPane: HTMLDivElement | undefined = $state();
     let detailBody: HTMLDivElement | undefined = $state();
     let wide = $state(false);
+    const effectivePane = $derived(narrow === "detail" ? "detail" : pane);
     // Mounting a held record must leave its entry highlight's scroll alone.
     let previousResetKey = untrack(() => resetKey);
     let resetPending = false;
@@ -42,11 +45,11 @@
             previousResetKey = resetKey;
             resetPending = true;
         }
-        if (!detailPane || !detailBody || (pane !== "detail" && !wide) || !resetPending) return;
+        if (!detailPane || !detailBody || (effectivePane !== "detail" && !wide) || !resetPending) return;
 
         // Apply the impending reveal before scrolling: Chromium ignores scrollTop inside display:none.
         // Doing this before render also lets history-entry and search-hit effects scroll afterward.
-        if (pane === "detail") {
+        if (effectivePane === "detail") {
             detailPane.classList.remove("hidden");
             detailPane.classList.add("flex");
         }
@@ -55,11 +58,11 @@
     });
 </script>
 
-<div class="flex flex-1 min-w-0 min-h-80 gap-3" data-memory-two-pane data-pane={pane}>
+<div class="flex flex-1 min-w-0 min-h-80 gap-3" data-memory-two-pane data-pane={effectivePane}>
     <div
         class="flex-col flex-1 min-w-0 min-h-0 gap-2 sm:flex sm:w-52 sm:flex-none"
-        class:flex={pane === "list"}
-        class:hidden={pane !== "list"}
+        class:flex={effectivePane === "list"}
+        class:hidden={effectivePane !== "list"}
     >
         {#if listHeader}
             <div class="shrink-0">{@render listHeader()}</div>
@@ -71,11 +74,11 @@
     <div
         {...detailAttributes}
         class="flex-col flex-1 min-w-0 min-h-0 gap-2 sm:flex"
-        class:flex={pane === "detail"}
-        class:hidden={pane !== "detail"}
+        class:flex={effectivePane === "detail"}
+        class:hidden={effectivePane !== "detail"}
         bind:this={detailPane}
     >
-        {#if pane === "detail"}
+        {#if narrow === "switch" && effectivePane === "detail"}
             <button
                 type="button"
                 class="self-start shrink-0 px-2 py-1 text-xs transition-colors border rounded-md border-darkborderc text-textcolor2 hover:text-textcolor sm:hidden"

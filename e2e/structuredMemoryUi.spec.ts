@@ -14,6 +14,7 @@ import {
     memorySourceHashFields,
     memorySourceHashOf,
     type MemoryEvent,
+    type MemoryFact,
     type MemoryPage,
     type MemorySection,
     type StructuredMemoryContentsAnswer,
@@ -490,6 +491,86 @@ test("memory pages scroll independently with a pinned header, narrow Back naviga
             expect(await scrollTop(timeline)).toBe(0);
             await expect(timeline.locator("[data-memory-event]").last()).toBeInViewport({ ratio: 1 });
         });
+    });
+});
+
+test("fact people and rows scroll independently while the filter, search and Add stay pinned", async ({
+    context,
+    baseURL,
+}) => {
+    const s = await session(context, baseURL!);
+    const pages = Array.from({ length: 40 }, (_, i) => memoryPage(`Person ${i + 1}`, { type: "character" }));
+    const facts: MemoryFact[] = pages.flatMap((person, i) =>
+        Array.from({ length: 3 }, (_, n) => ({
+            id: randomUUID(),
+            fact: `Harbor fact ${i + 1}.${n + 1}: the tide charts belong to ${person.title}.`,
+            visibility: n === 0 ? "secret" : "common",
+            subjectPageId: person.id,
+            holders: [],
+            quote: "",
+            provenance: [],
+            sources: [],
+            locked: false,
+            updatedAt: i * 3 + n,
+        })),
+    );
+    await withChat(s, { records: { pages, facts } }, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 1000 });
+        const panel = await openMemory(page);
+        await panel.getByRole("button", { name: "Facts & secrets", exact: true }).click();
+        const list = panel.locator("[data-memory-pane-list]");
+        const body = panel.locator("[data-memory-pane-body]");
+        const container = panel.locator(':scope > div[tabindex="-1"]');
+        const select = panel.locator("[data-memory-fact-person-select]");
+        const barControls = [
+            panel.locator("[data-memory-fact-filter]"),
+            panel.getByPlaceholder("Search facts and quotes"),
+            panel.locator("[data-memory-fact-add-open]"),
+        ];
+        const scrollTop = (locator: Locator) => locator.evaluate((node) => node.scrollTop);
+        const scrollToEnd = (locator: Locator) =>
+            locator.evaluate((node) => {
+                node.scrollTop = node.scrollHeight;
+            });
+        const expectBarInViewport = async () => {
+            for (const control of barControls) await expect(control).toBeInViewport({ ratio: 1 });
+            expect(await scrollTop(container)).toBe(0);
+        };
+        await expect(body.locator("[data-memory-fact-item]")).toHaveCount(120);
+        await expect(list).toBeVisible();
+        await expect(select).toBeHidden();
+        await expect(panel.locator("[data-memory-pane-back]")).toHaveCount(0);
+        await expectBarInViewport();
+        const barTop = (await barControls[0].boundingBox())!.y;
+        await scrollToEnd(body);
+        expect(await scrollTop(body)).toBeGreaterThan(0);
+        expect(await scrollTop(list)).toBe(0);
+        await expect(body.locator("[data-memory-fact-item]").last()).toBeInViewport({ ratio: 1 });
+        await expectBarInViewport();
+        const factPosition = await scrollTop(body);
+        await scrollToEnd(list);
+        expect(await scrollTop(list)).toBeGreaterThan(0);
+        expect(await scrollTop(body)).toBe(factPosition);
+        await expect(list.locator(`[data-memory-fact-person="${pages.at(-1)!.id}"]`)).toBeInViewport({ ratio: 1 });
+        await expectBarInViewport();
+        const peoplePosition = await scrollTop(list);
+        await body.evaluate((node) => {
+            node.scrollTop = 0;
+        });
+        expect(await scrollTop(list)).toBe(peoplePosition);
+        await expectBarInViewport();
+        expect((await barControls[0].boundingBox())!.y).toBe(barTop);
+
+        await page.setViewportSize({ width: 390, height: 1000 });
+        await expect(list).toBeHidden();
+        await expect(select).toBeVisible();
+        await expect(body).toBeVisible();
+        await expect(panel.locator("[data-memory-pane-back]")).toHaveCount(0);
+        await scrollToEnd(body);
+        expect(await scrollTop(body)).toBeGreaterThan(0);
+        await expect(body.locator("[data-memory-fact-item]").last()).toBeInViewport({ ratio: 1 });
+        await expectBarInViewport();
+        await expect(select).toBeInViewport({ ratio: 1 });
     });
 });
 

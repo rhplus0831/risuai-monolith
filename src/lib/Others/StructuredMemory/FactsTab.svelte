@@ -1,11 +1,13 @@
 <script lang="ts">
     import { onDestroy, tick, untrack } from "svelte";
+    import { LockIcon } from "@lucide/svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertError } from "src/ts/alert";
     import { useEditorDraft } from "src/ts/gui/editorDrafts.svelte";
     import { chatOwnerToken, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import {
         editStructuredMemory,
+        memoryFactPeople,
         readStructuredMemoryContents,
         readStructuredMemoryFacts,
         type MemoryPanelTabProps,
@@ -25,7 +27,10 @@
         type StructuredMemoryEdit,
     } from "../../../../shared/structuredMemory.ts";
     import MemoryFactHolders from "./MemoryFactHolders.svelte";
+    import MemoryFactPeople from "./MemoryFactPeople.svelte";
     import MemoryLinkButton from "./MemoryLinkButton.svelte";
+    import MemoryTwoPane from "./MemoryTwoPane.svelte";
+    import { DIVIDED_LIST, DIVIDED_LIST_ROW, SECTION_HEADING, SECTION_STACK_GAP } from "./panelStyles";
     import { memoryReadFailureText } from "./memoryText";
 
     let {
@@ -71,10 +76,12 @@
     let generation = 0;
     let mounted = true;
     let currentKey = "";
-    let list: HTMLUListElement | undefined = $state();
+    let factList: HTMLDivElement | undefined = $state();
     const controlsOff = $derived(readOnly || sending || loading || failure !== null || contents === null);
     const pages = $derived((contents?.pages ?? []).filter(({ type }) => type !== "scene"));
     const pageTitles = $derived(new Map(pages.map(({ id, title }) => [id, title])));
+    const people = $derived(memoryFactPeople(facts, pages));
+    const peopleEntries = $derived([...people.characters, ...people.others, ...people.without]);
     const eventTitles = $derived(new Map((contents?.events ?? []).map(({ id, title }) => [id, title])));
     const canAdd = $derived(
         contents !== null && contents.adoption.adoptable === 0 && facts.length < limits.factsPerChat,
@@ -128,24 +135,45 @@
             : value === "unsupported"
               ? !!fact.unsupported
               : fact.visibility === value);
+    const ordered = $derived(facts.toSorted((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)));
+    const personFacts = $derived(
+        ordered.filter(
+            (fact) =>
+                !pageFilter ||
+                fact.subjectPageId === pageFilter ||
+                fact.holders.some(({ pageId }) => pageId === pageFilter),
+        ),
+    );
     const filters = $derived.by(() =>
         (["all", "common", "secret", "suppressed", "unsupported"] as Filter[]).flatMap((value) => {
-            const count = facts.filter((fact) => matches(fact, value)).length;
+            const count = personFacts.filter((fact) => matches(fact, value)).length;
             return (value === "suppressed" || value === "unsupported") && count === 0 && filter !== value
                 ? []
                 : [{ value, label: `${text.filters[value]} (${count})` }];
         }),
     );
-    const ordered = $derived(facts.toSorted((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)));
     const filtered = $derived(
-        ordered.filter(
+        personFacts.filter(
             (fact) =>
                 matches(fact, filter) &&
-                (!pageFilter ||
-                    fact.subjectPageId === pageFilter ||
-                    fact.holders.some(({ pageId }) => pageId === pageFilter)) &&
                 (!query.trim() || `${fact.fact}\n${fact.quote}`.toLowerCase().includes(query.trim().toLowerCase())),
         ),
+    );
+    const rendered = $derived(
+        filter === "all"
+            ? [
+                  ...filtered.filter((fact) => fact.visibility === "secret"),
+                  ...filtered.filter((fact) => fact.visibility === "common"),
+              ]
+            : filtered,
+    );
+    const visibleFacts = $derived(rendered.slice(0, shown));
+    const factGroups = $derived(
+        (["secret", "common"] as const).map((visibility) => ({
+            visibility,
+            count: filtered.filter((fact) => fact.visibility === visibility).length,
+            rows: visibleFacts.filter((fact) => fact.visibility === visibility),
+        })),
     );
     const sameChat = (ref: ChatRef) => ref.chaId === chatRef.chaId && ref.chatId === chatRef.chatId;
 
@@ -195,7 +223,7 @@
             contents = listed.value;
             facts = read.value.facts;
             failure = null;
-            if (pageFilter && !pageTitles.has(pageFilter)) pageFilter = "";
+            if (pageFilter && !peopleEntries.some(({ id }) => id === pageFilter)) pageFilter = "";
             if (publish) publish(listed.value);
             else onContents?.(listed.value, ref);
             break;
@@ -235,6 +263,17 @@
         pageFilter;
         shown = ROWS_AT_ONCE;
     });
+    $effect(() => {
+        if (pageFilter && !peopleEntries.some(({ id }) => id === pageFilter)) pageFilter = "";
+    });
+    $effect(() => {
+        if (editing && (detailsId !== editing.id || !visibleFacts.some(({ id }) => id === editing?.id))) {
+            untrack(() => {
+                editDraft.preserve();
+                editing = null;
+            });
+        }
+    });
 
     async function reveal(id: string) {
         filter = "all";
@@ -245,10 +284,10 @@
         const atGeneration = generation;
         await tick();
         if (!mounted || generation !== atGeneration || highlightedId !== id) return;
-        shown = Math.max(ROWS_AT_ONCE, ordered.findIndex((fact) => fact.id === id) + 1);
+        shown = Math.max(ROWS_AT_ONCE, rendered.findIndex((fact) => fact.id === id) + 1);
         await tick();
         if (!mounted || generation !== atGeneration || highlightedId !== id) return;
-        const row = Array.from(list?.querySelectorAll<HTMLElement>("[data-memory-fact-item]") ?? []).find(
+        const row = Array.from(factList?.querySelectorAll<HTMLElement>("[data-memory-fact-item]") ?? []).find(
             (element) => element.dataset.memoryFactItem === id,
         );
         row?.scrollIntoView?.({ block: "nearest" });
@@ -404,8 +443,170 @@
     {:else}<span class="text-textcolor2">{text.missingPage(id)}</span>{/if}
 {/snippet}
 
+{#snippet factRow(fact: MemoryFact)}
+    <li
+        class={`flex min-w-0 flex-col gap-2 ${DIVIDED_LIST_ROW} focus:outline-hidden focus:ring-2 focus:ring-borderc`}
+        class:bg-selected={highlightedId === fact.id}
+        class:border-l-2={fact.visibility === "secret"}
+        class:border-l-primary-400={fact.visibility === "secret"}
+        class:pl-3={fact.visibility === "secret"}
+        tabindex="-1"
+        aria-current={highlightedId === fact.id ? "true" : undefined}
+        data-memory-fact-item={fact.id}
+    >
+        <button
+            type="button"
+            class="flex min-w-0 flex-col gap-1 text-left"
+            aria-expanded={detailsId === fact.id}
+            data-memory-fact-toggle
+            onclick={() => (detailsId = detailsId === fact.id ? null : fact.id)}
+        >
+            <span class="whitespace-pre-wrap break-words font-medium">{fact.fact}</span>
+            <span class="block w-full min-w-0 break-words text-xs text-textcolor2">
+                {#if fact.visibility === "secret"}
+                    <LockIcon
+                        size={12}
+                        class="inline-block align-text-bottom"
+                        role="img"
+                        aria-label={text.visibilities.secret}
+                    />
+                {/if}
+                {#if fact.subjectPageId}
+                    <span
+                        >{text.about}: {pageTitles.get(fact.subjectPageId) ?? text.missingPage(fact.subjectPageId)} ·
+                    </span>
+                {/if}
+                <span
+                    >{fact.holders.length
+                        ? fact.holders
+                              .map(({ pageId }) => pageTitles.get(pageId) ?? text.missingPage(pageId))
+                              .join(", ")
+                        : text.noHolders}</span
+                >
+                {#if pageFilter && fact.holders.some(({ pageId, stance }) => pageId === pageFilter && stance === "believes")}
+                    <span> · {text.stances.believes}</span>
+                {/if}
+                {#each BADGES as flag}
+                    {#if fact[flag]}<span> · {text.badges[flag]}</span>{/if}
+                {/each}
+            </span>
+        </button>
+        {#if detailsId === fact.id}
+            {#if fact.subjectPageId}
+                <div class="flex min-w-0 flex-wrap items-center gap-1 text-xs">
+                    <span class="text-textcolor2">{text.about}:</span>{@render pageLink(fact.subjectPageId)}
+                </div>
+            {/if}
+            <div class="flex min-w-0 flex-wrap items-center gap-1" aria-label={text.holders}>
+                {#each fact.holders as holder, index (`${holder.pageId}:${index}`)}
+                    <span
+                        class="inline-flex max-w-full items-center gap-1 rounded-full border border-darkborderc px-2 py-0.5 text-xs"
+                        >{@render pageLink(holder.pageId)}<span>{text.stances[holder.stance]}</span></span
+                    >
+                {:else}<span class="text-xs text-textcolor2">{text.noHolders}</span>{/each}
+            </div>
+            <div class="flex min-w-0 flex-col gap-2 text-xs" data-memory-fact-evidence>
+                {#if fact.quote}<div>
+                        <h3 class="font-semibold text-textcolor2">{text.quote}</h3>
+                        <blockquote class="whitespace-pre-wrap break-words border-l-2 border-darkborderc pl-2">
+                            {fact.quote}
+                        </blockquote>
+                    </div>{/if}
+                {#if fact.provenance.length}
+                    <div class="flex min-w-0 flex-wrap items-center gap-1">
+                        <span class="text-textcolor2">{text.provenance}:</span>
+                        {#each fact.provenance as id}<MemoryLinkButton
+                                label={eventTitles.get(id) ?? id}
+                                disabled={sending}
+                                onclick={() => open({ tab: "timeline", id })}
+                            />{/each}
+                    </div>
+                {:else}<p class="text-textcolor2">{text.noEvidence}</p>{/if}
+            </div>
+            <div class="flex flex-wrap gap-2">
+                {#if fact.visibility === "secret"}<Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={actionsOff}
+                        onclick={() => change({ kind: "factEdit", factId: fact.id, visibility: "common" })}
+                        ><span data-memory-fact-reveal>{text.reveal}</span></Button
+                    >{/if}
+                <Button size="sm" styled="outlined" disabled={controlsOff} onclick={() => startEdit(fact)}
+                    ><span data-memory-fact-edit>{text.edit}</span></Button
+                >
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={actionsOff}
+                    onclick={() => change({ kind: "factLock", factId: fact.id, locked: !fact.locked })}
+                    >{fact.locked ? text.unlock : text.lock}</Button
+                >
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={actionsOff}
+                    onclick={() => change({ kind: "factSuppress", factId: fact.id, suppressed: !fact.suppressed })}
+                    >{fact.suppressed ? text.show : text.suppress}</Button
+                >
+                {#if fact.unsupported}
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={actionsOff}
+                        onclick={() => change({ kind: "factKeep", factId: fact.id, preserve: false })}
+                        >{text.keep}</Button
+                    >
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={actionsOff}
+                        onclick={() => change({ kind: "factKeep", factId: fact.id, preserve: true })}
+                        >{text.keepPreserve}</Button
+                    >
+                {/if}
+                {#if fact.userCorrected}<Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={actionsOff}
+                        onclick={() => confirmChange(fact, "factRelease")}>{text.release}</Button
+                    >{/if}
+                <Button
+                    size="sm"
+                    styled="outlined"
+                    disabled={actionsOff}
+                    onclick={() => confirmChange(fact, "factDelete")}
+                    ><span data-memory-fact-delete>{text.delete}</span></Button
+                >
+            </div>
+            {#if fact.unsupported}<p class="text-xs text-textcolor2">{text.keepHint}</p>{/if}
+            {#if editing?.id === fact.id}
+                <fieldset
+                    class="flex min-w-0 flex-col gap-2 rounded-md border border-darkborderc p-2"
+                    disabled={controlsOff}
+                    data-memory-fact-edit-form
+                >
+                    <legend>{text.edit}</legend>
+                    {@render fields(editFields)}
+                    <div class="flex justify-end gap-2">
+                        <Button
+                            size="sm"
+                            styled="outlined"
+                            disabled={sending}
+                            onclick={() => {
+                                editDraft.discard();
+                                editing = null;
+                            }}>{text.cancel}</Button
+                        >
+                        <Button size="sm" disabled={controlsOff || !editFits} onclick={saveEdit}>{text.save}</Button>
+                    </div>
+                </fieldset>
+            {/if}
+        {/if}
+    </li>
+{/snippet}
+
 <div
-    class="flex min-w-0 flex-col gap-3 text-sm"
+    class="flex flex-1 min-w-0 min-h-0 flex-col gap-3 text-sm"
     data-memory-facts
     data-read-only={readOnly}
     aria-busy={loading || sending}
@@ -417,213 +618,102 @@
     {#if notice}<p role="status" class="text-textcolor2">{notice}</p>{/if}
     {#if !contents && loading}<p class="text-textcolor2">{panelText.loading}</p>{/if}
     {#if contents}
-        <div class="max-w-full overflow-x-auto" data-memory-fact-filter={filter}>
-            <SegmentedControl
-                bind:value={() => filter, (value) => (filter = value as Filter)}
-                options={filters}
-                size="sm"
-                margin={false}
-                label={text.filterGroup}
-            />
-        </div>
-        <div class="flex min-w-0 flex-wrap items-end gap-2">
-            <label class="min-w-0 flex-1"
-                ><span class="sr-only">{text.search}</span><TextInput
-                    size="sm"
-                    bind:value={query}
-                    placeholder={text.search}
-                    fullwidth
-                /></label
-            >
-            <label class="flex min-w-0 flex-col gap-1"
-                ><span class="text-xs text-textcolor2">{text.pageFilter}</span>
-                <SelectInput size="sm" bind:value={pageFilter}
-                    ><OptionInput value="">{text.allPages}</OptionInput>{#each pages as page (page.id)}<OptionInput
-                            value={page.id}>{page.title}</OptionInput
-                        >{/each}</SelectInput
-                >
-            </label>
-        </div>
-        {#if !addOpen}<Button
-                size="sm"
-                styled="outlined"
-                className="self-start"
-                disabled={controlsOff || !canAdd || editing !== null}
-                onclick={startAdd}><span data-memory-fact-add-open>{text.add}</span></Button
-            >{/if}
         {#if contents.adoption.adoptable > 0}<p class="text-textcolor2">{text.addHeld}</p>{/if}
         {#if facts.length >= limits.factsPerChat}<p class="text-textcolor2">
                 {text.limitReached(limits.factsPerChat)}
             </p>{/if}
-        {#if addOpen}
-            <fieldset
-                class="flex min-w-0 flex-col gap-2 rounded-md border border-darkborderc p-3"
-                disabled={controlsOff || !canAdd}
-                data-memory-fact-add
-            >
-                <legend>{text.add}</legend>
-                {@render fields(addFields)}
-                <div class="flex justify-end gap-2">
-                    <Button
-                        size="sm"
-                        styled="outlined"
-                        disabled={sending}
-                        onclick={() => {
-                            addDraft.discard();
-                            addOpen = false;
-                        }}>{text.cancel}</Button
-                    >
-                    <Button size="sm" disabled={controlsOff || !canAdd || !addFits} onclick={saveNew}
-                        ><span data-memory-fact-add-save>{text.add}</span></Button
-                    >
-                </div>
-            </fieldset>
-        {/if}
-        <ul class="flex min-w-0 flex-col gap-2" bind:this={list}>
-            {#each filtered.slice(0, shown) as fact (fact.id)}
-                <li
-                    class="flex min-w-0 flex-col gap-2 rounded-md border border-darkborderc p-3 focus:outline-hidden focus:ring-2 focus:ring-borderc"
-                    class:bg-selected={highlightedId === fact.id}
-                    tabindex="-1"
-                    aria-current={highlightedId === fact.id ? "true" : undefined}
-                    data-memory-fact-item={fact.id}
-                >
-                    <p class="whitespace-pre-wrap break-words font-medium">{fact.fact}</p>
-                    <div class="flex min-w-0 flex-wrap items-center gap-1 text-xs text-textcolor2">
-                        <span class="rounded-sm bg-darkbutton px-1.5">{text.visibilities[fact.visibility]}</span>
-                        {#each BADGES as flag}
-                            {#if fact[flag]}<span class="rounded-sm bg-darkbutton px-1.5">{text.badges[flag]}</span
-                                >{/if}
-                        {/each}
-                        {#if fact.subjectPageId}<span>{text.about}:</span>{@render pageLink(fact.subjectPageId)}{/if}
-                    </div>
-                    <div class="flex min-w-0 flex-wrap items-center gap-1" aria-label={text.holders}>
-                        {#each fact.holders as holder, index (`${holder.pageId}:${index}`)}
-                            <span
-                                class="inline-flex max-w-full items-center gap-1 rounded-full border border-darkborderc px-2 py-0.5 text-xs"
-                                >{@render pageLink(holder.pageId)}{#if holder.stance === "believes"}<span
-                                        >{text.stances.believes}</span
-                                    >{/if}</span
-                            >
-                        {:else}<span class="text-xs text-textcolor2">{text.noHolders}</span>{/each}
-                    </div>
-                    <div class="flex flex-wrap gap-2">
-                        {#if fact.visibility === "secret"}<Button
-                                size="sm"
-                                styled="outlined"
-                                disabled={actionsOff}
-                                onclick={() => change({ kind: "factEdit", factId: fact.id, visibility: "common" })}
-                                ><span data-memory-fact-reveal>{text.reveal}</span></Button
-                            >{/if}
-                        <Button size="sm" styled="outlined" disabled={controlsOff} onclick={() => startEdit(fact)}
-                            ><span data-memory-fact-edit>{text.edit}</span></Button
-                        >
-                        <Button
+        <MemoryTwoPane narrow="detail" resetKey={pageFilter} backLabel={language.structuredMemory.pages.back}>
+            {#snippet list()}
+                <MemoryFactPeople {people} bind:value={pageFilter} />
+            {/snippet}
+            {#snippet header()}
+                <div class="flex min-w-0 flex-col gap-2">
+                    <div class="max-w-full overflow-x-auto" data-memory-fact-filter={filter}>
+                        <SegmentedControl
+                            bind:value={() => filter, (value) => (filter = value as Filter)}
+                            options={filters}
                             size="sm"
-                            styled="outlined"
-                            disabled={actionsOff}
-                            onclick={() => change({ kind: "factLock", factId: fact.id, locked: !fact.locked })}
-                            >{fact.locked ? text.unlock : text.lock}</Button
-                        >
-                        <Button
-                            size="sm"
-                            styled="outlined"
-                            disabled={actionsOff}
-                            onclick={() =>
-                                change({ kind: "factSuppress", factId: fact.id, suppressed: !fact.suppressed })}
-                            >{fact.suppressed ? text.show : text.suppress}</Button
-                        >
-                        {#if fact.unsupported}
+                            margin={false}
+                            label={text.filterGroup}
+                        />
+                    </div>
+                    <div class="flex min-w-0 flex-wrap items-end gap-2">
+                        <label class="min-w-0 flex-1">
+                            <span class="sr-only">{text.search}</span>
+                            <TextInput size="sm" bind:value={query} placeholder={text.search} fullwidth />
+                        </label>
+                        <label class="flex min-w-0 flex-col gap-1 sm:hidden">
+                            <span class="text-xs text-textcolor2">{text.pageFilter}</span>
+                            <SelectInput size="sm" bind:value={pageFilter} data-memory-fact-person-select>
+                                <OptionInput value="">{text.filters.all}</OptionInput>
+                                {#each peopleEntries as page (page.id)}<OptionInput value={page.id}
+                                        >{page.title}</OptionInput
+                                    >{/each}
+                            </SelectInput>
+                        </label>
+                        {#if !addOpen}
                             <Button
                                 size="sm"
                                 styled="outlined"
-                                disabled={actionsOff}
-                                onclick={() => change({ kind: "factKeep", factId: fact.id, preserve: false })}
-                                >{text.keep}</Button
-                            >
-                            <Button
-                                size="sm"
-                                styled="outlined"
-                                disabled={actionsOff}
-                                onclick={() => change({ kind: "factKeep", factId: fact.id, preserve: true })}
-                                >{text.keepPreserve}</Button
+                                disabled={controlsOff || !canAdd || editing !== null}
+                                onclick={startAdd}><span data-memory-fact-add-open>{text.add}</span></Button
                             >
                         {/if}
-                        {#if fact.userCorrected}<Button
+                    </div>
+                </div>
+            {/snippet}
+            {#snippet body()}
+                {#if addOpen}
+                    <fieldset
+                        class="flex min-w-0 flex-col gap-2 rounded-md border border-darkborderc p-3"
+                        disabled={controlsOff || !canAdd}
+                        data-memory-fact-add
+                    >
+                        <legend>{text.add}</legend>
+                        {@render fields(addFields)}
+                        <div class="flex justify-end gap-2">
+                            <Button
                                 size="sm"
                                 styled="outlined"
-                                disabled={actionsOff}
-                                onclick={() => confirmChange(fact, "factRelease")}>{text.release}</Button
-                            >{/if}
-                        <Button
-                            size="sm"
-                            styled="outlined"
-                            disabled={actionsOff}
-                            onclick={() => confirmChange(fact, "factDelete")}
-                            ><span data-memory-fact-delete>{text.delete}</span></Button
-                        >
-                    </div>
-                    {#if fact.unsupported}<p class="text-xs text-textcolor2">{text.keepHint}</p>{/if}
-                    {#if editing?.id === fact.id}
-                        <fieldset
-                            class="flex min-w-0 flex-col gap-2 rounded-md border border-darkborderc p-2"
-                            disabled={controlsOff}
-                            data-memory-fact-edit-form
-                        >
-                            <legend>{text.edit}</legend>
-                            {@render fields(editFields)}
-                            <div class="flex justify-end gap-2">
-                                <Button
-                                    size="sm"
-                                    styled="outlined"
-                                    disabled={sending}
-                                    onclick={() => {
-                                        editDraft.discard();
-                                        editing = null;
-                                    }}>{text.cancel}</Button
-                                >
-                                <Button size="sm" disabled={controlsOff || !editFits} onclick={saveEdit}
-                                    >{text.save}</Button
-                                >
-                            </div>
-                        </fieldset>
-                    {/if}
-                    <button
-                        type="button"
-                        class="self-start text-xs text-textcolor2 underline decoration-dotted underline-offset-4 hover:text-textcolor"
-                        aria-expanded={detailsId === fact.id}
-                        onclick={() => (detailsId = detailsId === fact.id ? null : fact.id)}>{text.details}</button
-                    >
-                    {#if detailsId === fact.id}
-                        <div class="flex min-w-0 flex-col gap-2 text-xs" data-memory-fact-evidence>
-                            {#if fact.quote}<div>
-                                    <h3 class="font-semibold text-textcolor2">{text.quote}</h3>
-                                    <blockquote
-                                        class="whitespace-pre-wrap break-words border-l-2 border-darkborderc pl-2"
-                                    >
-                                        {fact.quote}
-                                    </blockquote>
-                                </div>{/if}
-                            {#if fact.provenance.length}
-                                <div class="flex min-w-0 flex-wrap items-center gap-1">
-                                    <span class="text-textcolor2">{text.provenance}:</span>
-                                    {#each fact.provenance as id}<MemoryLinkButton
-                                            label={eventTitles.get(id) ?? id}
-                                            disabled={sending}
-                                            onclick={() => open({ tab: "timeline", id })}
-                                        />{/each}
-                                </div>
-                            {:else}<p class="text-textcolor2">{text.noEvidence}</p>{/if}
+                                disabled={sending}
+                                onclick={() => {
+                                    addDraft.discard();
+                                    addOpen = false;
+                                }}>{text.cancel}</Button
+                            >
+                            <Button size="sm" disabled={controlsOff || !canAdd || !addFits} onclick={saveNew}
+                                ><span data-memory-fact-add-save>{text.add}</span></Button
+                            >
                         </div>
+                    </fieldset>
+                {/if}
+
+                <div class={`flex min-w-0 flex-col ${SECTION_STACK_GAP}`} bind:this={factList}>
+                    {#if !rendered.length}
+                        <p class="text-textcolor2">{facts.length ? text.emptyFilter : text.empty}</p>
+                    {:else if filter === "all"}
+                        {#each factGroups as group (group.visibility)}
+                            {#if group.rows.length}
+                                <section class="flex min-w-0 flex-col gap-2" data-memory-fact-group={group.visibility}>
+                                    <h3 class={SECTION_HEADING}>{text.groups[group.visibility]} ({group.count})</h3>
+                                    <ul class={DIVIDED_LIST}>
+                                        {#each group.rows as fact (fact.id)}{@render factRow(fact)}{/each}
+                                    </ul>
+                                </section>
+                            {/if}
+                        {/each}
+                    {:else}
+                        <ul class={DIVIDED_LIST}>
+                            {#each visibleFacts as fact (fact.id)}{@render factRow(fact)}{/each}
+                        </ul>
                     {/if}
-                </li>
-            {:else}<li class="text-textcolor2">{facts.length ? text.emptyFilter : text.empty}</li>{/each}
-        </ul>
-        {#if filtered.length > shown}<Button
-                size="sm"
-                styled="outlined"
-                className="self-start"
-                onclick={() => (shown += ROWS_AT_ONCE)}>{panelText.showMore(filtered.length - shown)}</Button
-            >{/if}
+                </div>
+                {#if rendered.length > shown}
+                    <Button size="sm" styled="outlined" className="self-start" onclick={() => (shown += ROWS_AT_ONCE)}
+                        >{panelText.showMore(rendered.length - shown)}</Button
+                    >
+                {/if}
+            {/snippet}
+        </MemoryTwoPane>
     {/if}
 </div>

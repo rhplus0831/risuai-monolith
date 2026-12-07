@@ -47,6 +47,7 @@ import {
     memoryChapterLayout,
     memoryChapterOutOfDate,
     memoryPageOrder,
+    memoryFactPeople,
     parseMemoryPageOrder,
     parseMemoryPagesFolded,
     memoryPageHistoryView,
@@ -84,6 +85,62 @@ afterEach(() => {
     vi.useRealTimers();
     setEpochMismatchListener(null);
     setResourceEpoch("");
+});
+
+it("counts facts once per subject or holder and groups people by count with contents-order ties", () => {
+    const pages = [
+        { id: "zed", title: "Zed", type: "character" as const },
+        { id: "bea", title: "Bea", type: "character" as const },
+        { id: "ada", title: "Ada", type: "character" as const },
+        { id: "silent", title: "Silent", type: "character" as const },
+        { id: "harbor", title: "Harbor", type: "location" as const },
+        { id: "scene", title: "Scene", type: "scene" as const },
+        { id: "empty", title: "Empty note", type: "note" as const },
+    ];
+    const fact = (id: string, fields: Partial<MemoryFact>): MemoryFact => ({
+        id,
+        fact: id,
+        visibility: "common",
+        holders: [],
+        quote: "",
+        provenance: [],
+        sources: [],
+        locked: false,
+        updatedAt: 1,
+        ...fields,
+    });
+    const facts = [
+        fact("both", {
+            visibility: "secret",
+            subjectPageId: "ada",
+            holders: [
+                { pageId: "ada", stance: "knows" },
+                { pageId: "ada", stance: "believes" },
+                { pageId: "zed", stance: "knows" },
+            ],
+        }),
+        fact("shared", { subjectPageId: "bea", holders: [{ pageId: "ada", stance: "believes" }] }),
+        fact("secret", { visibility: "secret", subjectPageId: "zed", holders: [{ pageId: "bea", stance: "knows" }] }),
+        fact("subject-only", { subjectPageId: "ada" }),
+        fact("unattached", {}),
+        fact("missing", {
+            visibility: "secret",
+            subjectPageId: "missing",
+            holders: [{ pageId: "trashed", stance: "knows" }],
+        }),
+        fact("scene", { subjectPageId: "scene", holders: [{ pageId: "harbor", stance: "knows" }] }),
+    ];
+
+    expect(memoryFactPeople(facts, pages)).toEqual({
+        all: { facts: 7, secrets: 3 },
+        characters: [
+            { id: "ada", title: "Ada", type: "character", facts: 3, secrets: 1 },
+            { id: "zed", title: "Zed", type: "character", facts: 2, secrets: 2 },
+            { id: "bea", title: "Bea", type: "character", facts: 2, secrets: 1 },
+        ],
+        others: [{ id: "harbor", title: "Harbor", type: "location", facts: 1, secrets: 0 }],
+        without: [{ id: "silent", title: "Silent", type: "character", facts: 0, secrets: 0 }],
+    });
 });
 
 it("orders pages by last-send usage, numeric case-insensitive title, or contents order", () => {
