@@ -3607,6 +3607,8 @@ export const languageKorean = {
             links: "연결된 문서",
             filter: "제목으로 문서 찾기",
             filterNone: "일치하는 문서 제목이 없습니다.",
+            order: "문서 정렬",
+            orders: { used: "마지막 전송 포함 우선", name: "이름순", contents: "추가된 순" },
             searchText: "본문 검색",
             usedLegend: (count: number) => `마지막 전송에 포함됨 · ${count}`,
             wasLines: (count: number) => `이전 내용 (${count})`,

@@ -135,6 +135,7 @@ import {
 } from "../../../shared/structuredMemory.ts";
 import type { LLMModel } from "../../../shared/llm.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
+import { preference } from "../network/preference";
 import type { ChatRef } from "../storage/chatStore.svelte";
 import { readWithDeadline } from "../storage/readDeadline";
 import { epochMismatch, getResourceEpoch } from "../storage/resourceClient";
@@ -3289,6 +3290,50 @@ export function memoryPageTree<Row extends { type: MemoryPageType }>(rows: reado
         const grouped = rows.filter((row) => row.type === type);
         return grouped.length > 0 ? [{ type, rows: grouped }] : [];
     });
+}
+
+/** Page order options offered in the Pages tab, with `used` as the default. */
+export const MEMORY_PAGE_ORDERS = ["used", "name", "contents"] as const;
+export type MemoryPageOrder = (typeof MEMORY_PAGE_ORDERS)[number];
+
+const memoryPageTitleCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "accent" });
+
+/** Orders a copy of the rows by last-send usage, title, or contents order. Ties keep contents order. */
+export function memoryPageOrder<Row extends { id: string; title: string }>(
+    rows: readonly Row[],
+    order: MemoryPageOrder,
+    used: ReadonlySet<string>,
+): Row[] {
+    switch (order) {
+        case "used": {
+            const usedRows: Row[] = [];
+            const otherRows: Row[] = [];
+            for (const row of rows) {
+                (used.has(row.id) ? usedRows : otherRows).push(row);
+            }
+            return usedRows.concat(otherRows);
+        }
+        case "name":
+            return rows.toSorted((a, b) => memoryPageTitleCollator.compare(a.title, b.title));
+        case "contents":
+            return [...rows];
+    }
+}
+
+/** Stores comma-separated folded page types as a JSON string in localStorage under `risu-memory-pages-folded`. */
+export const memoryPagesFoldedPreference = preference<string>("risu-memory-pages-folded", "");
+/** Stores the chosen page order as a JSON string in localStorage under `risu-memory-pages-order`. */
+export const memoryPagesOrderPreference = preference<string>("risu-memory-pages-order", "used");
+
+/** Reads the saved page order, defaulting to `used` for unknown values. */
+export function parseMemoryPageOrder(stored: string): MemoryPageOrder {
+    return MEMORY_PAGE_ORDERS.find((order) => order === stored) ?? "used";
+}
+
+/** Parses comma-separated folded page types, ignoring `scene` and unknown names. */
+export function parseMemoryPagesFolded(stored: string): Set<MemoryPageType> {
+    const folded = new Set(stored.split(","));
+    return new Set(MEMORY_PAGE_TYPES.filter((type) => type !== "scene" && folded.has(type)));
 }
 
 /** One page history entry as the Pages tab lists it. */

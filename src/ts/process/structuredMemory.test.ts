@@ -46,6 +46,9 @@ import {
     memoryTimelineRows,
     memoryChapterLayout,
     memoryChapterOutOfDate,
+    memoryPageOrder,
+    parseMemoryPageOrder,
+    parseMemoryPagesFolded,
     memoryPageHistoryView,
     memoryBlockEntries,
     memoryPagePath,
@@ -81,6 +84,35 @@ afterEach(() => {
     vi.useRealTimers();
     setEpochMismatchListener(null);
     setResourceEpoch("");
+});
+
+it("orders pages by last-send usage, numeric case-insensitive title, or contents order", () => {
+    const ten = { id: "ten", title: "Page 10" };
+    const two = { id: "two", title: "Page 2" };
+    const twenty = { id: "twenty", title: "Page 20" };
+    const tied = { id: "tied", title: "page 2" };
+    const rows = Object.freeze([ten, two, twenty, tied]);
+    const used = new Set(["tied", "ten"]);
+    const unused = new Set<string>();
+
+    expect(memoryPageOrder(rows, "used", used)).toEqual([ten, tied, two, twenty]);
+    expect(memoryPageOrder(rows, "used", unused)).toEqual([ten, two, twenty, tied]);
+    for (const usedIds of [used, unused]) {
+        expect(memoryPageOrder(rows, "name", usedIds)).toEqual([two, tied, ten, twenty]);
+        expect(memoryPageOrder(rows, "contents", usedIds)).toEqual([ten, two, twenty, tied]);
+    }
+});
+
+it("defaults an unknown saved page order to used", () => {
+    expect(parseMemoryPageOrder("recent")).toBe("used");
+    expect(parseMemoryPageOrder("used")).toBe("used");
+    expect(parseMemoryPageOrder("name")).toBe("name");
+    expect(parseMemoryPageOrder("contents")).toBe("contents");
+});
+
+it("reads saved folded page types and ignores the scene and unknown names", () => {
+    expect(parseMemoryPagesFolded("location,scene,unknown,note")).toEqual(new Set(["location", "note"]));
+    expect(parseMemoryPagesFolded("")).toEqual(new Set());
 });
 
 it("accepts well-formed run summaries on the first round and keeps the runs when an optional summary is malformed", async () => {

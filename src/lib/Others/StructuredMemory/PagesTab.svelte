@@ -40,9 +40,15 @@
         type StructuredMemoryCoverage,
         memoryMessageIndexes,
         memoryPageHistoryView,
+        memoryPageOrder,
+        memoryPagesFoldedPreference,
+        memoryPagesOrderPreference,
         memoryPageTree,
+        MEMORY_PAGE_ORDERS,
         memoryTextDiff,
         memoryTextSearch,
+        parseMemoryPageOrder,
+        parseMemoryPagesFolded,
         readStructuredMemoryContents,
         readStructuredMemoryFacts,
         readStructuredMemoryRecord,
@@ -88,6 +94,7 @@
         type MemoryContextMode,
         type MemoryCreatablePageType,
         type MemoryPage,
+        type MemoryPageType,
         type MemoryFact,
         type MemoryFactHolder,
         type MemoryFactVisibility,
@@ -129,12 +136,16 @@
      * count until asked for; the fold closes again on another selection. Manage holds the page tools, section controls, sources, and history. The choice lasts across page
      * selections while mounted; trash and `only: "unsupported"` show Manage without changing that choice.
      * Links name live pages by title and select them, or open Pages from the unsupported view; missing
-     * links show disabled ids, and sending disables live links. A title-only filter narrows the tree before
-     * grouping and resets its row limit when changed; the trash stays unfiltered. Search text submits
-     * that input, including in chats with only events, and replaces the tree with bounded plain-text hits
-     * until the trimmed input changes; its button shows only for typed text whose hits are not already
-     * showing. `memoryTextSearch` reruns the submitted query on refresh. A page the last send used carries
-     * a dot in the tree, which one legend line above the tree names and counts among the listed pages.
+     * links show disabled ids, and sending disables live links.
+     *
+     * The tree groups title matches by type with the scene first. Each other group shows its match count.
+     * Folding and order within groups are device-local. The selected page's group opens automatically,
+     * and a title filter opens all matching groups and resets the row budget. The budget counts open rows
+     * and extends through the selection when it is in the tree. The trash stays unfiltered. Search text
+     * submits the filter input, including in chats with only events, and replaces the tree with bounded
+     * plain-text hits until the trimmed input changes; its button shows only for typed text whose hits are
+     * not already showing. `memoryTextSearch` reruns the submitted query on refresh. A page the last send
+     * used carries a dot in the tree, which one legend line names and counts among the listed pages.
      *
      * One page lookup per selection and refresh answers what the events and threads say of the page.
      * Read asks for it at once and shows, each only when it has rows: what the page knows or believes,
@@ -158,8 +169,9 @@
      * selects Manage and opens that diff only after its page is held, keeping its scroll request until
      * both the diff and history list render. Only a Pages target changes this selection. A new selection
      * or a person's history click cancels the scroll.
-     * With `only: "unsupported"`, this same view lists flagged pages and sections, selects the next
-     * flagged page after resolution, and offers evidence keeps and the latest retracted writer revert.
+     * With `only: "unsupported"`, this same view lists flagged pages in contents order within each plain
+     * group, selects the next flagged page after resolution, and offers evidence keeps and the latest
+     * retracted writer revert for flagged sections.
      * Keeps can mark text user-corrected for rebuilds; that choice lasts only while the tab is mounted.
      */
 
@@ -530,12 +542,36 @@
     );
     /** Listed pages the last send used: the tree's legend counts them and each carries a dot. */
     const usedCount = $derived(listedPages.filter(({ id }) => usedPages.has(id)).length);
-    /** The tree in order, a group's first row carrying its type, so "show more" counts rows. */
-    const treeRows = $derived(
-        memoryPageTree(listedPages).flatMap(({ type, rows }) =>
-            rows.map((row, index) => ({ row, group: index === 0 ? type : null })),
-        ),
+    const pageOrder = $derived(parseMemoryPageOrder($memoryPagesOrderPreference));
+    const foldedPageTypes = $derived(parseMemoryPagesFolded($memoryPagesFoldedPreference));
+    const orderedGroups = $derived(
+        memoryPageTree(listedPages).map(({ type, rows }) => ({
+            type,
+            rows: only === "unsupported" ? rows : memoryPageOrder(rows, pageOrder, usedPages),
+        })),
     );
+    const tree = $derived.by(() => {
+        let openRowCount = 0;
+        let selectedIndex = -1;
+        const groups = orderedGroups.map(({ type, rows }) => {
+            const selectedInGroup = rows.findIndex(({ id }) => id === selectedId);
+            const open =
+                only === "unsupported" ||
+                type === "scene" ||
+                selectedInGroup >= 0 ||
+                normalizedQuery !== "" ||
+                !foldedPageTypes.has(type);
+            const firstRowIndex = openRowCount;
+            if (open) {
+                openRowCount += rows.length;
+                if (selectedInGroup >= 0) selectedIndex = firstRowIndex + selectedInGroup;
+            }
+            return { type, rows, open, firstRowIndex };
+        });
+        return { groups, openRowCount, selectedIndex };
+    });
+    const rowLimit = $derived(Math.max(shownRows, tree.selectedIndex + 1));
+    const remainingRows = $derived(Math.max(0, tree.openRowCount - rowLimit));
     const history = $derived(copy ? memoryPageHistoryView(copy.data) : []);
     /**
      * Newest standing entries only, matching revertChange's treatment of reverted and revert entries. The
@@ -1294,15 +1330,13 @@
         }
     });
 
-    // A row selected from another tab stays reachable past "show more".
-    $effect(() => {
-        const index = treeRows.findIndex(({ row }) => row.id === selectedId);
-        untrack(() => {
-            if (index >= shownRows) {
-                shownRows = index + 1;
-            }
+    function togglePageGroup(type: MemoryPageType) {
+        memoryPagesFoldedPreference.update((stored) => {
+            const folded = parseMemoryPagesFolded(stored);
+            if (!folded.delete(type)) folded.add(type);
+            return [...folded].join(",");
         });
-    });
+    }
 
     $effect(() => {
         query;
@@ -3880,7 +3914,7 @@
 
 {#snippet listControls(includeForm = true)}
     {#if only !== "unsupported"}
-        <div class="flex items-start min-w-0 gap-2">
+        <div class="flex flex-wrap items-start min-w-0 gap-2">
             <form
                 class="flex flex-col flex-1 min-w-0 gap-1"
                 data-memory-page-filter
@@ -3912,6 +3946,21 @@
                     <PlusIcon size={16} aria-hidden="true" />
                     {toolText.newPage}
                 </button>
+            {/if}
+            {#if contents && contents.pages.length > 0}
+                <SelectInput
+                    size="sm"
+                    className="w-full min-w-0"
+                    value={pageOrder}
+                    aria-label={text.order}
+                    onchange={(event) =>
+                        memoryPagesOrderPreference.set(parseMemoryPageOrder(event.currentTarget.value))}
+                    data-memory-page-order
+                >
+                    {#each MEMORY_PAGE_ORDERS as order (order)}
+                        <OptionInput value={order}>{text.orders[order]}</OptionInput>
+                    {/each}
+                </SelectInput>
             {/if}
         </div>
         {#if includeForm}{@render newNoteForm()}{/if}
@@ -4044,45 +4093,64 @@
                         {#if normalizedQuery !== "" && listedPages.length === 0}
                             <li class="px-2 text-textcolor2" data-memory-page-filter-none>{text.filterNone}</li>
                         {/if}
-                        {#each treeRows.slice(0, shownRows) as { row, group } (row.id)}
-                            {#if group !== null}
-                                <li class="px-2 mt-2 text-xs text-textcolor2" data-memory-page-group={group}>
-                                    {codeText(text.types, group)}
-                                </li>
-                            {/if}
-                            <li class="min-w-0">
-                                <button
-                                    type="button"
-                                    class={"flex items-center w-full min-w-0 px-2 py-1 text-left transition-colors rounded-md gap-x-2 hover:bg-selected disabled:cursor-not-allowed" +
-                                        (row.id === selectedId ? " bg-selected" : "")}
-                                    aria-current={row.id === selectedId}
-                                    disabled={sending}
-                                    onclick={() => select(row.id)}
-                                    data-memory-page={row.id}
-                                >
-                                    {#if usedPages.has(row.id)}
-                                        <span
-                                            class="rounded-full size-1.5 shrink-0 bg-secondary-500"
-                                            role="img"
-                                            aria-label={panelText.usedInLastSend}
-                                            title={panelText.usedInLastSend}
-                                            data-memory-used
-                                        ></span>
-                                    {:else if usedCount > 0}
-                                        <span class="size-1.5 shrink-0"></span>
-                                    {/if}
-                                    <span class="min-w-0 break-words">{row.title}</span>
-                                </button>
+                        {#each tree.groups as { type, rows, open, firstRowIndex } (type)}
+                            {@const visibleRows = open ? rows.slice(0, Math.max(0, rowLimit - firstRowIndex)) : []}
+                            <li class="mt-2 text-xs text-textcolor2" data-memory-page-group={type}>
+                                {#if type === "scene" || only === "unsupported"}
+                                    <span class="px-2">{codeText(text.types, type)}</span>
+                                {:else}
+                                    <button
+                                        type="button"
+                                        class="flex items-center w-full min-w-0 gap-1 px-2 py-1 text-left transition-colors rounded-md hover:bg-selected hover:text-textcolor"
+                                        aria-expanded={open}
+                                        data-memory-page-group-toggle={type}
+                                        onclick={() => togglePageGroup(type)}
+                                    >
+                                        {#if open}
+                                            <ChevronDownIcon size={12} class="shrink-0" aria-hidden="true" />
+                                        {:else}
+                                            <ChevronRightIcon size={12} class="shrink-0" aria-hidden="true" />
+                                        {/if}
+                                        <span class="min-w-0 break-words">{codeText(text.types, type)}</span>
+                                        <span class="ml-auto shrink-0 tabular-nums">{rows.length}</span>
+                                    </button>
+                                {/if}
                             </li>
+                            {#each visibleRows as row (row.id)}
+                                <li class="min-w-0">
+                                    <button
+                                        type="button"
+                                        class={"flex items-center w-full min-w-0 px-2 py-1 text-left transition-colors rounded-md gap-x-2 hover:bg-selected disabled:cursor-not-allowed" +
+                                            (row.id === selectedId ? " bg-selected" : "")}
+                                        aria-current={row.id === selectedId}
+                                        disabled={sending}
+                                        onclick={() => select(row.id)}
+                                        data-memory-page={row.id}
+                                    >
+                                        {#if usedPages.has(row.id)}
+                                            <span
+                                                class="rounded-full size-1.5 shrink-0 bg-secondary-500"
+                                                role="img"
+                                                aria-label={panelText.usedInLastSend}
+                                                title={panelText.usedInLastSend}
+                                                data-memory-used
+                                            ></span>
+                                        {:else if usedCount > 0}
+                                            <span class="size-1.5 shrink-0"></span>
+                                        {/if}
+                                        <span class="min-w-0 break-words">{row.title}</span>
+                                    </button>
+                                </li>
+                            {/each}
                         {/each}
-                        {#if treeRows.length > shownRows}
+                        {#if remainingRows > 0}
                             <li>
                                 <button
                                     type="button"
                                     class="px-2 py-1 my-1 transition-colors border rounded-md border-darkborderc text-textcolor2 hover:text-textcolor"
                                     onclick={() => (shownRows += ROWS_AT_ONCE)}
                                 >
-                                    {panelText.showMore(treeRows.length - shownRows)}
+                                    {panelText.showMore(remainingRows)}
                                 </button>
                             </li>
                         {/if}

@@ -3728,6 +3728,8 @@ export const languageEnglish = {
             links: "Linked pages",
             filter: "Find page by title",
             filterNone: "No matching page titles.",
+            order: "Page order",
+            orders: { used: "Used in last send first", name: "By name", contents: "Order added" },
             searchText: "Search text",
             usedLegend: (count: number) => `Used in last send · ${count}`,
             wasLines: (count: number) => `Earlier text (${count})`,

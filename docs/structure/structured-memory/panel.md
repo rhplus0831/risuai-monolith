@@ -93,6 +93,13 @@ The [coverage route](records.md#the-read-routes) returns event facts in storage 
 `jump(target)` calls `setChatOpen`, then `requestMessageJump` with a message id or `{ greeting: true }`, then closes the
 panel.
 
+The Pages list groups title matches with `memoryPageTree`, the scene first. Every other group's header is a button
+(`data-memory-page-group-toggle`, `aria-expanded`) with the number of title matches, and folds the group. A group
+holding the selected page, and every group while the title filter has text, shows open. The order select
+(`data-memory-page-order`) orders rows inside each group with `memoryPageOrder`: used in the last send first (the
+default, else contents order), by name, or as added. `shownRows` counts open groups' rows only, and the list always
+renders through the selected row.
+
 Pages handles Read, Manage and history targets. For the saved scene's required-lane charge, Manage requests
 `sceneBudget=1`. The server counts with the bound model and uses the tab's matching descriptor for Plugin. Counting
 failure still returns the record.
@@ -154,9 +161,10 @@ See [Threads](threads.md) for panel targets, quiet-thread reports, composer remi
 
 The panel lists Evidence missing when health counts flagged sections or the tab is selected. Without health, a notice
 marks counts unknown and the page count still controls listing ([size limit](#limitations)). `PagesTab` filters its tree
-by `unsupportedPages` and owns selection and section display. Its automatic first selection and its move to the next
-flagged page leave the narrow `pane` as it is. Accepted contents update the count through `onContents` without a second
-request.
+by `unsupportedPages` and owns selection and section display. Its list keeps contents order with plain group labels, no
+folding and no order select, since the move to the next flagged page walks the contents' pages. Its automatic first
+selection and its move to the next flagged page leave the narrow `pane` as it is. Accepted contents update the count
+through `onContents` without a second request.
 
 Keep sends `sectionKeep` with `preserve` checked by default. `keepAll` chains answer revisions. `sectionReverts` offers
 a [revert](records.md#the-revert-route) when the heading's latest standing entry is a revertable writer change whose
@@ -205,6 +213,10 @@ current name, then the saved one, with a localized label for missing custom mode
 ## State
 
 - Panel rows derive from the held chat and route answers. A Pages edit or read answer replaces the tab's copy.
+- The Pages list's folded groups and order are device-local `preference` stores in `structuredMemory.svelte.ts`:
+  `memoryPagesFoldedPreference` (`risu-memory-pages-folded`, type names joined by commas, unknown names and the scene
+  ignored) and `memoryPagesOrderPreference` (`risu-memory-pages-order`, an unknown value reads as `used`). Tests set and
+  reset the stores themselves, since clearing `localStorage` leaves their values.
 
 ## Coupling
 

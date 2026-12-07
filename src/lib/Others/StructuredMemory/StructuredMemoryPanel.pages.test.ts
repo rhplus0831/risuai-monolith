@@ -13,6 +13,8 @@ import { pendingMessageJump } from "src/ts/messageSearch.svelte";
 import {
     requestMemoryPanelTarget,
     memoryGreetingHash,
+    memoryPagesFoldedPreference,
+    memoryPagesOrderPreference,
     type MemoryPanelTarget,
 } from "src/ts/process/structuredMemory.svelte";
 import {
@@ -84,9 +86,13 @@ setupStructuredMemoryPanel(io);
 beforeEach(() => {
     resetCompactDraftAcknowledgement();
     vi.mocked(alertSelect).mockReset().mockResolvedValue("0");
+    memoryPagesFoldedPreference.set("");
+    memoryPagesOrderPreference.set("used");
 });
 afterEach(() => {
     for (const record of editorDrafts.records) discardEditorDraft(record.id);
+    memoryPagesFoldedPreference.set("");
+    memoryPagesOrderPreference.set("used");
 });
 
 const unsupportedButton = () =>
@@ -103,6 +109,15 @@ const preserveCheckbox = () =>
     target.querySelector<HTMLInputElement>(`input[alt="${language.structuredMemory.pages.unsupported.preserve}"]`)!;
 
 const pane = () => query("[data-memory-two-pane]")?.getAttribute("data-pane");
+const visiblePageIds = () =>
+    [...target.querySelectorAll<HTMLElement>("[data-memory-page]")].map(({ dataset }) => dataset.memoryPage);
+const visiblePageGroups = () =>
+    [...target.querySelectorAll<HTMLElement>("li[data-memory-page-group]")].map(
+        ({ dataset }) => dataset.memoryPageGroup,
+    );
+const pageGroupToggle = (type: MemoryPage["type"]) => `[data-memory-page-group-toggle="${type}"]`;
+const filterPageTitles = (value: string) => typePageField("[data-memory-page-filter] input", value);
+const pageOrderSelect = "[data-memory-page-order]";
 
 it("reveals selected rows and lets Back preserve a draft while Stay declines navigation", async () => {
     serveMemory();
@@ -966,6 +981,203 @@ it("filters page titles without case or surrounding spaces and removes empty typ
     expect(target.querySelectorAll("[data-memory-page]")).toHaveLength(3);
     expect(query('[data-memory-page-group="scene"]')).not.toBeNull();
     expect(query("[data-memory-page-filter-none]")).toBeNull();
+});
+
+it("keeps page groups folded after remounting and ignores invalid saved group names", async () => {
+    memoryPagesFoldedPreference.set("scene,unknown");
+    serveMemory();
+    await open();
+
+    const scene = query('li[data-memory-page-group="scene"]');
+    expect(scene?.textContent?.trim()).toBe(language.structuredMemory.pages.types.scene);
+    expect(scene?.querySelector("button")).toBeNull();
+    expect(visiblePageGroups()).toEqual(["scene", "location"]);
+    expect(visiblePageIds()).toEqual(["scene", "p"]);
+
+    const location = pageGroupToggle("location");
+    expect(query(location)).toBeInstanceOf(HTMLButtonElement);
+    expect(query(location)?.closest("li")?.dataset.memoryPageGroup).toBe("location");
+    expect(query(location)?.getAttribute("aria-expanded")).toBe("true");
+    expect(query(location)?.querySelector('svg[aria-hidden="true"]')).toBeInstanceOf(SVGElement);
+    press(location);
+    expect(query(location)?.getAttribute("aria-expanded")).toBe("false");
+    expect(visiblePageIds()).toEqual(["scene"]);
+    expect(localStorage.getItem("risu-memory-pages-folded")).toBe(JSON.stringify("location"));
+
+    await unmount(instance!);
+    mountedPanel.instance = undefined;
+    await open();
+    expect(query(location)?.getAttribute("aria-expanded")).toBe("false");
+    expect(visiblePageIds()).toEqual(["scene"]);
+    press(location);
+    expect(query(location)?.getAttribute("aria-expanded")).toBe("true");
+    expect(visiblePageIds()).toEqual(["scene", "p"]);
+    expect(localStorage.getItem("risu-memory-pages-folded")).toBe(JSON.stringify(""));
+});
+
+it("opens filtered and selected page groups and counts only title matches", async () => {
+    memoryPagesFoldedPreference.set("location,note");
+    const state = servePageTools();
+    state.pages[2].title = "Current scene";
+    state.pages.push({ ...state.pages[0], id: "note", type: "note", title: "Gate notes" });
+    await open();
+
+    const location = pageGroupToggle("location");
+    const note = pageGroupToggle("note");
+    const expectHeader = (selector: string, label: string, count: number, expanded: boolean) => {
+        expect(query(selector)?.textContent?.trim().replace(/\s+/g, " ")).toBe(`${label} ${count}`);
+        expect(query(selector)?.getAttribute("aria-expanded")).toBe(String(expanded));
+    };
+    const labels = language.structuredMemory.pages.types;
+    expectHeader(location, labels.location, 2, false);
+    expectHeader(note, labels.note, 1, false);
+    expect(visiblePageIds()).toEqual(["scene"]);
+
+    filterPageTitles("gate");
+    expect(visiblePageGroups()).toEqual(["location", "note"]);
+    expectHeader(location, labels.location, 1, true);
+    expectHeader(note, labels.note, 1, true);
+    expect(visiblePageIds()).toEqual(["p", "note"]);
+    press('[data-memory-page="p"]');
+    await settle();
+    press("[data-memory-pane-back]");
+
+    filterPageTitles("");
+    expectHeader(location, labels.location, 2, true);
+    expectHeader(note, labels.note, 1, false);
+    expect(visiblePageIds()).toEqual(["scene", "p", "target"]);
+    expect(query('[data-memory-page="p"]')?.getAttribute("aria-current")).toBe("true");
+    press('[data-memory-page="scene"]');
+    await settle();
+    expectHeader(location, labels.location, 2, false);
+    expect(visiblePageIds()).toEqual(["scene"]);
+});
+
+it("defaults to last-send usage and sorts pages within their existing groups", async () => {
+    memoryPagesOrderPreference.set("recent");
+    const state = servePageTools();
+    state.pages[0].title = "Page 10";
+    state.pages[1].title = "Page 2";
+    state.pages.push(
+        { ...state.pages[0], id: "note", title: "Aardvark", type: "note" },
+        { ...state.pages[0], id: "cast", title: "Zed", type: "character" },
+        { ...state.pages[0], id: "last", title: "Page 20" },
+    );
+    await open();
+
+    const select = target.querySelector<HTMLSelectElement>(pageOrderSelect)!;
+    expect(select).not.toBeNull();
+    expect([...select.options].map(({ value }) => value)).toEqual(["used", "name", "contents"]);
+    expect(select.value).toBe("used");
+    expect(visiblePageIds()).toEqual(["scene", "cast", "p", "target", "last", "note"]);
+
+    patchMessage(ref, "a1", {
+        generationInfo: {
+            context: context({
+                kind: "structuredMemory",
+                tokens: 80,
+                coverage: "covered",
+                items: [
+                    { ...included("note"), kind: "page", lane: "pages" },
+                    { ...included("last"), kind: "page", lane: "pages" },
+                ],
+            }),
+        },
+    });
+    await settle();
+    expect(visiblePageIds()).toEqual(["scene", "cast", "last", "p", "target", "note"]);
+
+    changeSelect(pageOrderSelect, "name");
+    const groupedRows = [...target.querySelectorAll<HTMLElement>("li[data-memory-page-group], [data-memory-page]")].map(
+        ({ dataset }) => dataset.memoryPage ?? `group-${dataset.memoryPageGroup}`,
+    );
+    expect(groupedRows).toEqual([
+        "group-scene",
+        "scene",
+        "group-character",
+        "cast",
+        "group-location",
+        "target",
+        "p",
+        "last",
+        "group-note",
+        "note",
+    ]);
+    expect(localStorage.getItem("risu-memory-pages-order")).toBe(JSON.stringify("name"));
+    changeSelect(pageOrderSelect, "contents");
+    expect(visiblePageIds()).toEqual(["scene", "cast", "p", "target", "last", "note"]);
+    changeSelect(pageOrderSelect, "used");
+    expect(visiblePageIds()).toEqual(["scene", "cast", "last", "p", "target", "note"]);
+});
+
+it("budgets only open rows and renders through the selected page as the list changes", async () => {
+    memoryPagesOrderPreference.set("contents");
+    const state = servePageTools();
+    const page = state.pages[0];
+    state.pages = [
+        { ...page, id: "cast", type: "character", title: "Cast" },
+        { ...state.pages[2], title: "Current scene" },
+        ...Array.from({ length: 200 }, (_, i) => ({ ...page, id: `archive-${i + 1}`, title: `Archive ${i + 1}` })),
+        { ...page, id: "selected", title: "Marker" },
+        { ...page, id: "archive-201", title: "Archive 201" },
+        { ...page, id: "last", title: "Zulu" },
+    ];
+    await open();
+
+    const cast = pageGroupToggle("character");
+    const expectWindow = (length: number, last: string) => {
+        const ids = visiblePageIds();
+        expect(ids).toHaveLength(length);
+        expect(ids.at(-1)).toBe(last);
+    };
+    expectWindow(200, "archive-198");
+    press(cast);
+    expectWindow(200, "archive-199");
+    const showMore = [...target.querySelectorAll<HTMLButtonElement>("[data-memory-pane-list] button")].find(
+        (button) => button.textContent?.trim() === language.structuredMemory.panel.showMore(4),
+    );
+    expect(showMore).toBeDefined();
+    showMore!.click();
+    flushSync();
+    expectWindow(204, "last");
+    press(cast);
+
+    filterPageTitles("Marker");
+    press('[data-memory-page="selected"]');
+    await settle();
+    press("[data-memory-pane-back]");
+
+    const expectSelected = (length: number) => {
+        expect(query('[data-memory-page="selected"]')?.getAttribute("aria-current")).toBe("true");
+        expectWindow(length, "selected");
+    };
+    filterPageTitles("");
+    expectSelected(203);
+    press(cast);
+    expectSelected(202);
+    changeSelect(pageOrderSelect, "name");
+    expectSelected(203);
+    expect(query('[data-memory-page="archive-201"]')).not.toBeNull();
+});
+
+it("keeps the Evidence missing list grouped in contents order with plain headers", async () => {
+    memoryPagesFoldedPreference.set("location,note");
+    memoryPagesOrderPreference.set("name");
+    const state = serveUnsupported();
+    state.pages[0].title = "Zulu";
+    state.pages[2].title = "Alpha";
+    state.pages.push(
+        { ...state.pages[0], id: "note", type: "note", title: "Flagged note" },
+        { ...state.pages[0], id: "scene", type: "scene", title: "Current scene" },
+    );
+    await open();
+    await chooseUnsupported();
+
+    expect(visiblePageGroups()).toEqual(["scene", "location", "note"]);
+    expect(query("[data-memory-page-group-toggle]")).toBeNull();
+    expect(query("li[data-memory-page-group] button")).toBeNull();
+    expect(query(pageOrderSelect)).toBeNull();
+    expect(visiblePageIds()).toEqual(["scene", "p", "q", "note"]);
 });
 
 it("follows live page links by title in both views and disables unknown page ids", async () => {
