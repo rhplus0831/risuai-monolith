@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { PencilIcon, PinIcon, PinOffIcon, PlusIcon, TrashIcon, XIcon } from "@lucide/svelte";
     import { onDestroy, onMount, setContext, untrack } from "svelte";
     import { get } from "svelte/store";
@@ -335,9 +336,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
     class="fixed top-0 left-0 w-full h-full z-30 bg-black/50 flex justify-center items-center p-2"
-    onclick={(event) => {
-        if (event.target === event.currentTarget) void requestClose();
-    }}
+    {@attach backdropDismiss(() => void requestClose())}
     onkeydown={(event) => {
         if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
             void requestClose();

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { untrack } from "svelte";
     import { requestMessageJump } from "src/ts/messageSearch.svelte";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
@@ -144,11 +145,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
     class="fixed top-0 left-0 w-full h-full z-30 bg-black/50 flex justify-center items-center"
-    onclick={(event) => {
-        if (event.target === event.currentTarget) {
-            close();
-        }
-    }}
+    {@attach backdropDismiss(() => close())}
     onkeydown={(event) => {
         if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
             close();

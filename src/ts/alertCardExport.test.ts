@@ -9,6 +9,7 @@ import { initHotkey } from "./hotkey";
 import { selectCharacter } from "./storage/selection.svelte";
 import { installFlatDatabase } from "./storage/tests/installFlatDatabase";
 import { alertStore } from "./stores.svelte";
+import { press } from "./tests/pointerPress";
 
 beforeAll(() => {
     initHotkey();
@@ -32,7 +33,7 @@ afterEach(() => {
 });
 
 describe("card export dismissal", () => {
-    it("cancels on a backdrop click, leaving panel clicks open", async () => {
+    it("cancels on a backdrop click, leaving panel clicks and drags out of the panel open", async () => {
         selectCharacter("exported-character");
         const target = document.createElement("div");
         document.body.append(target);
@@ -46,13 +47,14 @@ describe("card export dismissal", () => {
             expect(get(alertStore).type).toBe("cardexport");
             const backdrop = target.querySelector<HTMLElement>("[data-alert-dialog]")!;
             const panel = backdrop.querySelector<HTMLElement>(":scope > div")!;
-            panel.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+            press(panel);
+            press(panel, backdrop);
             await tick();
             expect(settled).not.toHaveBeenCalled();
             expect(get(alertStore).type).toBe("cardexport");
             expect(backdrop.isConnected).toBe(true);
 
-            expect(() => backdrop.dispatchEvent(new MouseEvent("click", { bubbles: true }))).not.toThrow();
+            expect(() => press(backdrop)).not.toThrow();
             flushSync();
             await tick();
             expect(get(alertStore).type).not.toBe("cardexport");

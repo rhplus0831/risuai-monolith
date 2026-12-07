@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { ArrowLeft } from "@lucide/svelte";
     import { language } from "src/lang";
     import TextInput from "./GUI/TextInput.svelte";
@@ -39,9 +40,7 @@
         class="fixed top-0 w-full h-full left-0 bg-black/50 z-50 flex justify-center items-center"
         role="button"
         tabindex="0"
-        onclick={() => {
-            openOptions = false;
-        }}
+        {@attach backdropDismiss(() => (openOptions = false))}
     >
         <div
             class="w-96 max-w-full max-h-full overflow-y-auto overflow-x-hidden bg-bgcolor p-4 flex flex-col"

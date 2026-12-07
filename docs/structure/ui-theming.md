@@ -67,6 +67,11 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/ts/gui/dialogLayers.ts`: `topBindingLayer` names the topmost open popup editor, picker, or chat dialog, and
   `topEscapeOwner` adds the terminal notice, alerts, the memory modal and the memo panel. Follow
   [Escape order](app-shell.md#escape-order) when adding capture handlers. Components own local dismissal behavior.
+- `src/ts/gui/backdropDismiss.ts`: `{@attach backdropDismiss(close)}` on a backdrop closes the dialog only when the
+  press began and ended on the backdrop itself. A click goes to the common ancestor of press and release, so an
+  `onclick` that checks `event.target === event.currentTarget`, or a panel that stops propagation, closes the dialog
+  when a text selection is dragged out of the panel. A backdrop that is a sibling under the panel, as in
+  `InputHookPicker`, needs no helper.
 - `dialogLayerZ` holds the layer values. `PopupEditor`, `AlertComp` (through `alertLayerZIndex`) and
   `UnsavedEditorDrafts` read it; other components own their z-index classes, and the terminal notice is a modal dialog
   in the top layer. `alertLayerZIndex` lifts an alert above an open popup editor unless that alert is the editor's
@@ -316,7 +321,9 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `e2e` for the sidebar and settings: `e2e/personaBinding.spec.ts` (binding panel and Chat Settings dialog),
   `e2e/readersCharacters.spec.ts` (sidebar folder menu stays addressed while the order changes),
   `e2e/welcomeAndChatSettings.spec.ts` (catalog and home icons, chat screen settings).
-- `e2e` for layers: `e2e/popupEditorLayers.spec.ts` (popup editor and alert stacking, Escape ownership).
+- `e2e` for layers: `e2e/popupEditorLayers.spec.ts` (popup editor and alert stacking, Escape ownership, a press dragged
+  out over the backdrop). `backdropDismiss.test.ts` covers the helper; tests press with `press` from
+  `src/ts/tests/pointerPress.ts`.
 - `installFlatDatabase.ts` ([persistence](persistence.md#tests)) gives most component tests their records.
 - `OocPanel.test.ts` mocks the OOC module and stands in for `ChatBody` with `tests/OocChatBodyStub.svelte`.
   `OocBookmarkLayers.svelte` mounts bookmarks and OOC together for Escape priority.

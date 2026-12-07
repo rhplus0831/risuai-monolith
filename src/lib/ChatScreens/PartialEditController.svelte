@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { CheckIcon, XIcon } from "@lucide/svelte";
     import { createEventDispatcher, onDestroy } from "svelte";
@@ -809,12 +810,7 @@
 {#snippet MatchSelectionModal(mode: MatchingMode, matches: RangeResultWithContext[], title: string)}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div
-        class="partial-edit-overlay"
-        onclick={(e) => {
-            if (e.target === e.currentTarget) cancelMatchSelection();
-        }}
-    >
+    <div class="partial-edit-overlay" {@attach backdropDismiss(() => cancelMatchSelection())}>
         <div class="partial-match-selection-modal">
             <div class="match-selection-header">
                 <span class="match-selection-title">{title}</span>
@@ -867,12 +863,7 @@
 {#if showMatchFailedModal}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div
-        class="partial-edit-overlay"
-        onclick={(e) => {
-            if (e.target === e.currentTarget) showMatchFailedModal = false;
-        }}
-    >
+    <div class="partial-edit-overlay" {@attach backdropDismiss(() => (showMatchFailedModal = false))}>
         <div class="partial-match-failed-modal">
             <div class="partial-match-failed-header">
                 <span class="partial-match-failed-title">{language.partialEdit.matchFailedTitle}</span>
@@ -892,12 +883,7 @@
 {#if isConfirmingDelete}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div
-        class="partial-edit-overlay"
-        onclick={(e) => {
-            if (e.target === e.currentTarget) handleCancelDelete();
-        }}
-    >
+    <div class="partial-edit-overlay" {@attach backdropDismiss(() => handleCancelDelete())}>
         <div class="partial-delete-modal">
             <div class="partial-delete-header">
                 <span class="partial-delete-title">{language.partialEdit.deleteModalTitle}</span>
@@ -950,12 +936,7 @@
 {#if isEditing && matchingState.selectedRange}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div
-        class="partial-edit-overlay"
-        onclick={(e) => {
-            if (e.target === e.currentTarget) handleCancel();
-        }}
-    >
+    <div class="partial-edit-overlay" {@attach backdropDismiss(() => handleCancel())}>
         <div class="partial-edit-modal">
             <div class="partial-edit-header">
                 <span class="partial-edit-title">{language.partialEdit.editModalTitle}</span>

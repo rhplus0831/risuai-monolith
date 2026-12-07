@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { PlusIcon, ArrowLeftIcon, DownloadIcon, UploadIcon } from "@lucide/svelte";
     import { language } from "src/lang";
@@ -2502,14 +2503,12 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
             class="text-textcolor absolute top-0 bottom-0 bg-black/50 max-w-full w-full h-full z-40 flex justify-center items-center"
-            onclick={(e) => {
-                if (e.target === e.currentTarget) {
-                    contextMenu = false;
-                    if (menuMode === 0) {
-                        clearTriggerSelection();
-                    }
+            {@attach backdropDismiss(() => {
+                contextMenu = false;
+                if (menuMode === 0) {
+                    clearTriggerSelection();
                 }
-            }}
+            })}
             oncontextmenu={(e) => {
                 if (e.target === e.currentTarget) {
                     e.preventDefault();

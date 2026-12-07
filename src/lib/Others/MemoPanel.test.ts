@@ -15,6 +15,7 @@ import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { loadedStore, memoPanelOpen, openPersonaList } from "src/ts/stores.svelte";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
+import { press } from "src/ts/tests/pointerPress";
 import MemoPanel from "./MemoPanel.svelte";
 
 vi.mock("src/ts/alert", async () => {
@@ -414,7 +415,7 @@ it.each(["Close button", "scrim", "Escape"])(
         await type("Keep this draft");
         const close = () => {
             if (action === "Close button") click(button(labels.close));
-            else if (action === "scrim") click(dialog()!.parentElement!);
+            else if (action === "scrim") press(dialog()!.parentElement!);
             else escape();
         };
         close();

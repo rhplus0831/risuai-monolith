@@ -31,6 +31,7 @@
 </script>
 
 <script lang="ts">
+    import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { registerAlertLayer } from "src/ts/alertQueue";
     import {
         activeChatList,
@@ -1026,7 +1027,7 @@
         class="fixed top-0 left-0 h-full w-full bg-black/50 flex flex-col items-center justify-center"
         role="button"
         tabindex="0"
-        onclick={cancelCardExport}
+        {@attach backdropDismiss(() => cancelCardExport())}
     >
         <div
             class="bg-darkbg rounded-md p-4 max-w-full flex flex-col w-2xl"

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { TrashIcon, XIcon } from "@lucide/svelte";
     import { language } from "src/lang";
     import { removeBlockedRealmCreator } from "src/ts/realmBlocking";
@@ -24,7 +25,7 @@
     class="top-0 left-0 z-50 fixed w-full h-full bg-black/50 flex justify-center items-center text-textcolor"
     role="button"
     tabindex="0"
-    onclick={onClose}
+    {@attach backdropDismiss(() => onClose())}
 >
     <div
         class="flex max-h-full w-xl max-w-full flex-col gap-4 overflow-y-auto rounded-md bg-darkbg p-6"

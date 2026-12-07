@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { currentChatRef, findChat } from "src/ts/storage/chatStore.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { onDestroy, onMount, tick, untrack } from "svelte";
@@ -110,7 +111,7 @@
     class="fixed top-0 left-0 w-full h-full bg-black/50 backdrop-blur-sm flex items-center justify-center"
     data-popup-editor
     style:z-index={dialogLayerZ.popupEditor}
-    onclick={() => closePopupEditorSession(sessionId)}
+    {@attach backdropDismiss(() => closePopupEditorSession(sessionId))}
 >
     <div
         bind:this={panel}

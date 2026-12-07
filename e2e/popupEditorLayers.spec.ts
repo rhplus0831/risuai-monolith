@@ -136,3 +136,23 @@ test("Escape from Preview closes only the popup and a held repeat leaves Setting
         .poll(() => page.evaluate(() => (document.activeElement as HTMLTextAreaElement)?.value))
         .toBe("Settings editor base");
 });
+
+test("a press started in the text and released over the backdrop keeps the popup open; a backdrop press closes it", async ({
+    page,
+}) => {
+    await openSettingsEditor(page);
+    const popup = page.locator("[data-popup-editor]");
+    const field = popup.locator("textarea");
+    const text = (await field.boundingBox())!;
+    const panel = (await popup.getByRole("dialog").boundingBox())!;
+    const outside = { x: panel.x / 2, y: text.y + 10 };
+    // As when a text selection is dragged out: the browser sends the click to the backdrop, the common ancestor of the
+    // textarea and the release.
+    await page.mouse.move(text.x + 40, text.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(outside.x, outside.y, { steps: 5 });
+    await page.mouse.up();
+    await expect(popup).toBeVisible();
+    await page.mouse.click(outside.x, outside.y);
+    await expect(popup).toHaveCount(0);
+});

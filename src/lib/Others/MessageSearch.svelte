@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { tick, untrack } from "svelte";
     import { get } from "svelte/store";
     import { XIcon } from "@lucide/svelte";
@@ -304,11 +305,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
     <div
         class="fixed top-0 left-0 w-full h-full z-30 bg-bgcolor/80 flex justify-center items-center"
-        onclick={(event) => {
-            if (event.target === event.currentTarget) {
-                close();
-            }
-        }}
+        {@attach backdropDismiss(() => close())}
     >
         <div
             class="bg-darkbg p-3 rounded-md flex flex-col max-w-4xl w-full max-h-[90%] text-textcolor border border-darkborderc"
