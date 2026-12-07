@@ -38,12 +38,12 @@ ties rounds together.
   own; the last one to leave, or `CHAT_MEMORY_WRITE_DEADLINE_MS`, aborts the shared request.
 - A scene read with `sceneBudget=1` adds the saved scene and total required-page charges against `requiredCap`.
   `savedSceneBudget` passes request cancellation to the tokenizer.
-  [Pages in the panel](read.md#pages-timeline-and-threads)
+  [Pages in the panel](panel.md#pages-timeline-and-threads)
 - `/coverage` reads no chat: the tab reconciles its normalized citations against the transcript it holds. The route
-  header and `firstSourceIndex` own the fields and ordering. [The memory panel](read.md#the-memory-panel)
+  header and `firstSourceIndex` own the fields and ordering. [The memory panel](panel.md#the-memory-panel)
 - `/story` sends stored display fields, including for retracted events, to join by id with coverage. `parseStoryRound`
   preserves a valid date or ordinal independently of missing time text and validates grades through `storedGrade`.
-  [Timeline](read.md#pages-timeline-and-threads)
+  [Timeline](panel.md#pages-timeline-and-threads)
 - `/relationships` pages non-retracted events with valid relationship shifts in storage order, charging stored bytes
   before body reads. It bounds display fields and resolves source positions against the current chat. The client
   `readStructuredMemoryRelationships` collects at one revision with cancellation and the memory-write deadline, then
@@ -63,7 +63,7 @@ ties rounds together.
 - `/find` takes one text query or one page id. See `registerStructuredMemoryRoutes`, `findPageHits` and `findEventHits`
   for matches, `pageMention` and the round cap. The tab's `findStructuredMemory` restarts on revision change. Text
   search stops at its hit cap, while page lookup reads all rounds to keep the newest events by current transcript
-  position and the newest threads by storage order. [Pages and Timeline](read.md#pages-timeline-and-threads)
+  position and the newest threads by storage order. [Pages and Timeline](panel.md#pages-timeline-and-threads)
 
 - A round reads the revision alone and lists only its kinds: `/runs`, `/threads` and windowed event reads by `seq`
   cursor (`readKindPage`), the others by position. The byte budget is `RouteLimits.memoryPackageRoundBytes` in
@@ -87,7 +87,7 @@ ties rounds together.
 - Timeline's edits, removals and reads, chapter reads and checks, and record-now estimates use
   `CHAT_MEMORY_WRITE_DEADLINE_MS`; panel callers opt into it for coverage rounds. Chapter generation and remakes use a
   [server job](writer.md#the-chapter-call). `readAnswer` starts the deadline after sign-in, covers the response body and
-  forwards caller cancellation. [Panel edits](read.md#panel-edits)
+  forwards caller cancellation. [Panel edits](panel.md#panel-edits)
 
 ### The edit route
 
@@ -160,7 +160,7 @@ evidence through `flagUnsupportedSections`, then commits through `store.memory.w
 ### The remove route
 
 `POST .../events/remove` `{ revision, ids, orphans? }` deletes retracted events for good, the tab's
-`removeStructuredMemoryEvents` from [Timeline's Manage view](read.md#pages-timeline-and-threads). With `orphans: true`
+`removeStructuredMemoryEvents` from [Timeline's Manage view](panel.md#pages-timeline-and-threads). With `orphans: true`
 (the bulk orphan sweep; a boolean when present) the route skips each retracted event that still cites a stored message,
 or the greeting while the chat has one, checked against the server's transcript in the write's step. It follows the edit
 route's admission order and fence, and `removeRetractedEvents` in `server/src/prompt/memory/structured/reconcile.ts`
@@ -323,7 +323,7 @@ counts bound text that holds headings, fences or `---`.
   `structuredMemoryRoutes*.test.ts` (`structuredMemoryRoutes.facts.test.ts` for `/facts`, `/find`, `/edits` `fact*`,
   `/clear` and merge fact remapping) for the real fence and restore maintenance harnesses.
 - `src/lib/Others/StructuredMemory/TimelineTab.test.ts` controls edit and reread timing with scripted route replies and
-  fake timers. See [read](read.md#tests) for the panel and [lifecycle](lifecycle.md#tests) for the adoption flow.
+  fake timers. See [panel](panel.md#tests) for the panel and [lifecycle](lifecycle.md#tests) for the adoption flow.
 - Focused command: `pnpm --silent test:agent structuredMemory edits TimelineTab`. No dedicated `slow` or `e2e` cases.
   See [store](store.md#tests) for the store, staging and backup tests.
 

@@ -196,8 +196,8 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
 
 - The [writer](writer.md#a-writer-run) provides the captured settings, stage connections and retry behavior.
   `analysis.ts` and `patches.ts` share `answerJson`, `readList` and `readConfidence`.
-- The [panel](read.md#the-memory-panel) exposes the count and command. The [lifecycle guide](lifecycle.md) owns repairs,
-  page reference remapping, copies and rewind behavior.
+- The [panel](panel.md#the-memory-panel) exposes the count and command. The [lifecycle guide](lifecycle.md) owns
+  repairs, page reference remapping, copies and rewind behavior.
 
 ## Invariants
 

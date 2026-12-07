@@ -5,8 +5,8 @@
 - Owns what a person does to a `structuredMemory` page as a whole: the trash, merge, split, rename, the alias list, a
   person's own page, the lorebook export, and importing a Markdown package.
 - Page and section edits and the Markdown renderers are in [records](records.md). See
-  [the panel](read.md#pages-timeline-and-threads) for page navigation and [rebuild](rebuild.md#what-a-rebuild-keeps) for
-  the lifetime of personal changes.
+  [the panel](panel.md#pages-timeline-and-threads) for page navigation and [rebuild](rebuild.md#what-a-rebuild-keeps)
+  for the lifetime of personal changes.
 
 ## Files
 
@@ -36,7 +36,7 @@
 route calls `applyPageTool`, checks the flagged pages with `flagUnsupportedSections`, and writes one change set at the
 tab's revision. The tab selects the answered page and rereads contents. Admission follows
 [the edit route](records.md#the-edit-route). The server's `fenced` also refuses a trashed chat with 409 `fenced`. The
-panel makes the controls read-only during a known send, job, task, or rebuild. See [Panel edits](read.md#panel-edits)
+panel makes the controls read-only during a known send, job, task, or rebuild. See [Panel edits](panel.md#panel-edits)
 for draft handling as the fence lifts.
 
 ### A person's page
@@ -68,7 +68,7 @@ naming form whose base the reread changed and keeps its text as a conflicted dra
 `/records/pages/:id` still reads a trashed page for the panel; `/edits` page edits and `/revert` refuse it 400. Trash
 preserves reference ids, so restoring the page reconnects them where they still point to it. Use `applyPageTool` for
 restore, purge, and name-collision rules. The Log resolves trashed titles from contents. After purge it uses the receipt
-or run's saved label when present. [The Log](read.md#the-log) owns that lookup.
+or run's saved label when present. [The Log](panel.md#the-log) owns that lookup.
 
 The contents answer's `trashBytes` sums the trashed pages' stored JSON, history included (`store.memory.trashStats`).
 The trash group in `PagesTab.svelte` shows it with the count and offers Empty trash and Prune older than 30 days, each

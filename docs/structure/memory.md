@@ -55,7 +55,7 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   notice and readback.
 - `src/lib/Others/HypaV3Modal.svelte` and its `src/lib/Others/HypaV3Modal/` children edit a synced `hypaV3Data` copy.
   The modal shares the Structured Memory panel's whole-transcript gate (`memoryTranscriptGate`,
-  [the memory panel](structured-memory/read.md#the-memory-panel)): orphan marks, reroll, a connected message's contents
+  [the memory panel](structured-memory/panel.md#the-memory-panel)): orphan marks, reroll, a connected message's contents
   and translation, and the next summarization target wait for `transcriptComplete` (an expanded connected message shows
   a loading status until then). See [memory writes](#memory-writes) and the comments on `memoryWriteFence` and
   `resolveBulkTargets`.
@@ -253,7 +253,7 @@ invalid answer ends the job. See [the memory toggle count](#the-memory-toggle-co
   controls read-only and preserve pending input during this fence. The copy-save guard undoes a racing edit. See
   [chat store](chat-store.md#server-memory-writes) for terminal revision and hydration rules.
 - Local lore uses `loreWriteFenced` in `src/ts/storage/chatFieldDraft.svelte.ts`. Its job fence includes feed-listed
-  previews and has no task fence. See [Structured Memory panel edits](structured-memory/read.md#panel-edits) and
+  previews and has no task fence. See [Structured Memory panel edits](structured-memory/panel.md#panel-edits) and
   [receipts](structured-memory/read.md#receipts) for their separate edit guards.
 - HypaV3 reset captures the chat before confirmation and rechecks selection and fences before writing.
 - A chat's `firstMessageDisabled` leaves the greeting out of the history memory reads

@@ -34,7 +34,7 @@
 - `src/lib/Others/StructuredMemory/memoryRecordPress.ts`: command presses and confirmation; `pressMemoryRecord`,
   `pressMemoryRebuild`, `pressMemoryClear`, `pressMemoryRebuildResume`, `recordTurns`.
 - `src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte`: rebuild controls and contents refresh; component
-  contract, `rebuild`, `readOnly`, `languageChange`. Other controls: [read](read.md#the-memory-panel).
+  contract, `rebuild`, `readOnly`, `languageChange`. Other controls: [panel](panel.md#the-memory-panel).
 - `server/src/routes/generations.ts` parses the rebuild command in `parseCommand`. `server/src/jobs/commandRunner.ts`
   dispatches it in `createGenerationRunner`.
 - `server/src/jobs/generationJobs.ts`: run-based job lock; `rebuildLocks`, `memoryRebuilding`.

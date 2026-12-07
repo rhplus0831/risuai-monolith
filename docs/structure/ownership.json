@@ -499,10 +499,10 @@
     { "match": "src/ts/process/{structuredMemory,chatMemoryInherit}.svelte.ts", "guide": "structured-memory" },
     {
       "match": "src/lib/Others/StructuredMemory/{TimelineTab.{svelte,test.ts},HeldTab.svelte,RunTokenBreakdown.svelte}",
-      "guide": "structured-memory/read"
+      "guide": "structured-memory/panel"
     },
     { "match": "src/lib/Others/StructuredMemory/ThreadsTab.svelte", "guide": "structured-memory/threads" },
-    { "match": "src/ts/process/structuredMemoryTextSearch.test.ts", "guide": "structured-memory/read" },
+    { "match": "src/ts/process/structuredMemoryTextSearch.test.ts", "guide": "structured-memory/panel" },
     {
       "match": "src/ts/process/chatStatus.{svelte.ts,test.ts}",
       "guide": "chat-pipeline",

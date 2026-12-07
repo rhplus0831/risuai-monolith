@@ -63,7 +63,7 @@ To cite a previously unrecorded greeting, re-record the earliest eligible event.
 separate analysis call. [Writer windows](writer.md#the-writers-windows) own the eligibility check.
 
 The panel withholds re-record, keep and the orphan sweep until `memoryTranscriptGate` reports the whole transcript
-([memory panel](read.md#the-memory-panel)).
+([memory panel](panel.md#the-memory-panel)).
 
 The [edit route](records.md#the-edit-route) sets or releases `userCorrected`. `retireRerecorded` defines what a
 re-record inherits from the event it replaces, including corrected text and thread ownership.
@@ -207,7 +207,7 @@ for a lost answer after commit and for [the race with a send](#limitations).
 
 ### Adopting HypaV3 summaries
 
-The [memory panel](read.md#the-memory-panel) calls `adoptStructuredMemory`, then bodyless `POST .../adopt`. The route
+The [memory panel](panel.md#the-memory-panel) calls `adoptStructuredMemory`, then bodyless `POST .../adopt`. The route
 reads stored `hypaV3Data`, builds with `adoptedEvents` and commits at the read revision in one synchronous step. The
 `adopt.ts` header defines summary conversion, including seal rejection and greeting citation. Adoption writes only
 events and makes no model call. `ADOPTED_WRITER_RUN` names no run row.
@@ -237,7 +237,7 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 - `keptState` records a person's acknowledgment of the current anchors. `rerecord` requests a writer run. A checkpoint
   keeps both in the stored event. Copy and chat-file restore keep `keptState` and drop `rerecord`.
 - `unsupported` is a stored section flag derived from `provenance` over the retraction's change set. A person clears it
-  with [a keep or a revert](read.md#the-evidence-missing-tab).
+  with [a keep or a revert](panel.md#the-evidence-missing-tab).
 - A checkpoint holds a manifest of each kind's chunks beside its messages, and a chunk is the rows' `data` verbatim
   ([A checkpoint](#a-checkpoint)).
 
@@ -246,7 +246,7 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 - `chatStore.ts` classifies message changes. `chatStore.svelte.ts` sends the delete mark through
   [the chat write protocol](../chat-store.md). `reconcileMessageChanges` writes without a fence, so a running writer
   must handle a changed revision or window at [commit](writer.md#a-writer-run).
-- The tab and send both read the shared reconciliation rule ([panel](read.md#the-memory-panel),
+- The tab and send both read the shared reconciliation rule ([panel](panel.md#the-memory-panel),
   [read path](read.md#the-read-path)); [records](records.md#the-edit-route) owns repair admission and memory revisions.
 - Checkpoint chunks and the load transaction are owned by
   [server resources](../server-resources.md#chat-writes-and-checkpoints).
@@ -316,8 +316,8 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 - A pending event that is stale or marked for re-record waits for eligibility or replacement. A keep only clears a mark
   when it writes a repair. Decision: Structured Memory Writer Cost D28.
 - `removeRetractedEvents` keeps historical references, including receipts and runs. Chapters can read out of date and
-  flagged sections keep their [revert offers](read.md#the-evidence-missing-tab). If pages or threads outlive all events,
-  the stored summaries lose reset eligibility. Decision: owner, 2026-11-20.
+  flagged sections keep their [revert offers](panel.md#the-evidence-missing-tab). If pages or threads outlive all
+  events, the stored summaries lose reset eligibility. Decision: owner, 2026-11-20.
 - `staleReasonOf` detects relative changes in source order and spacing. A repeat appended after an earlier deletion can
   read as `inserted`, which a keep answers. The stored `index` holds no capture boundary. Decision: Structured Memory
   D4, archive.
