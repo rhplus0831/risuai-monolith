@@ -3319,7 +3319,8 @@ export function memoryChapterOutOfDate(
     return matched !== chapter.events.length;
 }
 
-export type MemoryFactPerson = Pick<MemoryPage, "id" | "title" | "type"> & { facts: number; secrets: number };
+type MemoryFactPersonCounts = { facts: number; secrets: number; unawareSecrets: number };
+export type MemoryFactPerson = Pick<MemoryPage, "id" | "title" | "type"> & MemoryFactPersonCounts;
 export type MemoryFactPeopleGroups = {
     all: { facts: number; secrets: number };
     characters: MemoryFactPerson[];
@@ -3332,17 +3333,20 @@ export function memoryFactPeople(
     facts: readonly MemoryFact[],
     pages: readonly Pick<MemoryPage, "id" | "title" | "type">[],
 ): MemoryFactPeopleGroups {
-    const counts = new Map<string, { facts: number; secrets: number }>();
+    const counts = new Map<string, MemoryFactPersonCounts>();
+    const empty = { facts: 0, secrets: 0, unawareSecrets: 0 };
     let secrets = 0;
     for (const fact of facts) {
-        const secret = fact.visibility === "secret" ? 1 : 0;
-        secrets += secret;
-        const ids = new Set(fact.holders.map(({ pageId }) => pageId));
+        const secret = fact.visibility === "secret";
+        if (secret) secrets++;
+        const holders = new Set(fact.holders.map(({ pageId }) => pageId));
+        const ids = new Set(holders);
         if (fact.subjectPageId) ids.add(fact.subjectPageId);
         for (const id of ids) {
-            const count = counts.get(id) ?? { facts: 0, secrets: 0 };
+            const count = counts.get(id) ?? { ...empty };
             count.facts++;
-            count.secrets += secret;
+            if (secret && holders.has(id)) count.secrets++;
+            else if (secret && !fact.suppressed && fact.subjectPageId === id) count.unawareSecrets++;
             counts.set(id, count);
         }
     }
@@ -3354,7 +3358,7 @@ export function memoryFactPeople(
     };
     for (const { id, title, type } of pages) {
         if (type === "scene") continue;
-        const person = { id, title, type, ...(counts.get(id) ?? { facts: 0, secrets: 0 }) };
+        const person = { id, title, type, ...(counts.get(id) ?? empty) };
         if (person.facts > 0) (type === "character" ? groups.characters : groups.others).push(person);
         else if (type === "character") groups.without.push(person);
     }

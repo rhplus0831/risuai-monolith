@@ -26,9 +26,9 @@
 - `src/lib/Others/StructuredMemory/panelStyles.ts`: class strings shared by the page reader and editor and the Facts
   tab: the section heading, the gaps between and inside sections, the divided list and its row, and the prose line
   height.
-- `src/lib/Others/StructuredMemory/FactsTab.svelte` & `MemoryFactHolders.svelte`: knowledge fact manager, filters, and
-  holders editor. `MemoryFactPeople.svelte` is its people list, fed by `memoryFactPeople` in
-  `structuredMemory.svelte.ts`.
+- `src/lib/Others/StructuredMemory/FactsTab.svelte`, `MemoryFactHolders.svelte`, `MemoryFactPeople.svelte` &
+  `MemoryFactMatrix.svelte`: knowledge fact manager, filters, holders editor, people list (fed by `memoryFactPeople` in
+  `structuredMemory.svelte.ts`), and read-only character matrix.
 - `src/lib/Others/StructuredMemory/UnsupportedTab.svelte`: the Evidence missing tab, `PagesTab` under
   `only="unsupported"`.
 - `src/lib/Others/StructuredMemory/TimelineTab.svelte`: event Read and Manage views, Read's text search, the check
@@ -50,10 +50,13 @@
 ### The memory panel
 
 `hypaV3ModalOpen` mounts the panel. It starts on Pages unless `takeMemoryPanelTarget` names a tab (`Pages`, `Facts`,
-`Relationships`, `Threads`, `Held` sequence `beginContentsRead`). Display's `structuredMemoryModalWidth` bounds panel
-width; concurrent `readStructuredMemoryContents` share a request by chat/epoch/write count, last departing reader
-aborts. Preview runs on demand and ignores stale answers. Other tabs abort on teardown/chat change; `chatEntry(ref)`
-supplies preset settings.
+`Relationships`, `Threads`, `Held` sequence `beginContentsRead`). `TABS` splits into the five story tabs (`Pages`,
+`Relationships`, `Facts`, `Timeline`, `Threads`, with `Facts` counting `isAsymmetricMemoryFact` items) and the
+inspection/settings tabs (`Held`, `Unsupported`, `Coverage`, `Preview`, `Log`, `Settings`) toggled via
+`data-memory-panel-tools` (whose count sums active held candidates and flagged evidence sections or pages). Display's
+`structuredMemoryModalWidth` bounds panel width; concurrent `readStructuredMemoryContents` share a request by
+chat/epoch/write count, last departing reader aborts. Preview runs on demand and ignores stale answers. Other tabs abort
+on teardown/chat change; `chatEntry(ref)` supplies preset settings.
 
 The selected tab renders in one container that scrolls. Pages, Evidence missing and Facts fill its height and scroll
 inside `MemoryTwoPane` (`data-memory-pane-list`, `data-memory-pane-body`), so the title and Read/Manage switch, or the
@@ -123,10 +126,11 @@ failure still returns the record.
   facts, navigates `kind: "fact"` hits to `FactsTab`, and rejects stale answers. `FactsTab.svelte` manages
   `factAdd`/`factEdit`/ `factLock`/`factSuppress`/`factKeep`/`factRelease`/`factDelete`.
 - Read holds no edit controls. Its page facts (`pageFacts`) list secrets first, eight at once
-  (`data-memory-page-facts-all`), with "Open in Facts" as a quiet link; Reveal, Lock, Delete and Add
-  (`data-memory-page-fact-reveal`, `-delete`, `-add-open`, `-add`, `-add-save`) render in Manage only. A character
-  page's last-send slot lines (`data-memory-page-slots`) are a closed `<details>` first in the body in both views; its
-  summary counts the slots the report includes and leaves out, not stored sections.
+  (`data-memory-page-facts-all`), hiding lock/edit badges and grouping character facts by perspective
+  (`data-memory-page-fact-group`), with "Open in Facts" inline; Reveal, Lock, Delete and Add
+  (`data-memory-page-fact-reveal`, `-delete`, `-add-open`, `-add`, `-add-save`) render in Manage only.
+- A character page's last-send slot lines (`data-memory-page-slots`) render only in Manage as a closed `<details>` first
+  in the body; its summary counts the slots the report includes and leaves out, not stored sections.
 
 `MemoryPageShifts.svelte` groups the already-loaded page mention events by counterparty without more requests. It shows
 latest incoming/outgoing changes, filters, sorting, optional notes and expandable chronological history. Six rows
@@ -142,10 +146,10 @@ projection uses screen pixels so font sizes and rounded direction pills remain c
 take separate curved paths, and standing-only page pairs render as dashed edges without inflating shift counts. Pointer
 selection remembers the down target through pointer capture. Page targets can preselect a node.
 
-`MemoryEntryList.svelte` renders each typed page's entry slots (`allowedEntrySlots`) in Read and Manage. Manage supports
-item edits, optional page/thread links, locks, evidence keeps, preservation, release, and deletion. The 500-character
-warning is advisory; user edits allow 4,000 characters. Search hits highlight and scroll to `entryId`, and history and
-Log show entry labels.
+`MemoryEntryList.svelte` renders each typed page's entry slots (`allowedEntrySlots`), hiding empty slots in Read while
+keeping them in Manage. Manage supports item edits, optional page/thread links, locks, evidence keeps, preservation,
+release, and deletion. The 500-character warning is advisory; user edits allow 4,000 characters. Search hits highlight
+and scroll to `entryId`, and history and Log show entry labels.
 
 In `PagesTab.svelte`, character pages render `MemoryPage.relationships` as per-target rows in Read and Manage (plus
 target linking for `kind: "name"` rows, lock/delete/release controls, `unsupported` Keep/Revert resolution, and a
@@ -172,9 +176,11 @@ See [Threads](threads.md) for panel targets, quiet-thread reports, composer remi
 ### A page's Read parts
 
 `PagesTab.svelte` groups Read into parts, each marked `data-memory-page-part`, in this order: `overview` (aliases and
-links, prose sections, `entryLists`, the no-sections line), `relationships` (`relationshipsRead`), `facts` (`pageFacts`,
-then the knowledge of the `/find?page=` answer once it has answered), and `records` (`MemoryPageShifts`, the threads and
-the events naming the page). `readParts` decides which parts render and feeds both the body and the bar, so the two
+links, prose sections, `entryLists`, the no-sections line, and on typed non-scene pages `data-memory-page-empty-fields`
+with `data-memory-page-empty-manage` listing missing schema fields), `relationships` (`relationshipsRead`), `facts`
+(`pageFacts`, omitted once settled empty), and `records` (`MemoryPageShifts`, the threads and the events naming the
+page). Below `records`, the `/find?page=` event knowledge log renders inside a closed `<details>`
+(`data-memory-page-knowledge`). `readParts` decides which parts render and feeds both the body and the bar, so the two
 agree.
 
 With two or more parts, the pinned header holds the jump bar: one button per part (`data-memory-page-jump`) with the
@@ -204,19 +210,26 @@ event was retracted or deleted and the section remains flagged. See
 
 ### The Facts tab
 
-`memoryFactPeople` counts a fact once for each live non-scene page that is its subject or a holder; All counts every
-fact, including one without holders or naming only missing pages. `MemoryFactPeople.svelte` (`data-memory-fact-people`)
-lists All, then character pages with facts (most first, contents order on ties), then two groups that start folded
+`memoryFactPeople` counts a fact once for each live non-scene page that is its subject or a holder, while keeping held
+`secrets` separate from `unawareSecrets` (non-suppressed secrets about that page that it does not hold); All counts
+every fact, including one without holders or naming only missing pages. `MemoryFactPeople.svelte`
+(`data-memory-fact-people`) lists All, then character pages with facts (most first, contents order on ties), showing
+`data-memory-fact-person-unaware` when `unawareSecrets > 0`, then two groups that start folded
 (`data-memory-fact-people-group`: other types with facts, characters without): a group holding the chosen page shows
 open. A row (`data-memory-fact-person`, `""` for All) sets `pageFilter`; a chosen page that leaves the list resets it to
 All. Below `sm` the shell uses `narrow="detail"` and the bar's select (`data-memory-fact-person-select`) takes the
 list's place with the same entries.
 
-The bar pinned above the facts holds the filter, the search and Add; the filter counts the chosen page's facts. Under
-All the facts show as secrets, then common facts (`data-memory-fact-group`), each by `updatedAt`. `shown` cuts and
-`reveal` indexes this rendered order. A row's head (`data-memory-fact-toggle`, `aria-expanded`) holds the whole text and
-one muted line of marks, with "Believes" when the chosen page only believes it; a secret row has a coloured left edge.
-Only the open row (`detailsId`) shows links, evidence (`data-memory-fact-evidence`), buttons and the edit form.
+The bar pinned above the facts holds the filter (defaulting to `"asymmetric"` via `isAsymmetricMemoryFact`), the view
+toggle (`data-memory-fact-view` switching between List and read-only `MemoryFactMatrix.svelte` `data-memory-fact-matrix`
+with `data-memory-fact-matrix-scope`), the search and Add; the filter counts the chosen page's facts. Choosing a page in
+List groups rows by `data-memory-fact-role-group` (`knows`, `believes`, `unaware`, `about`); under All with no chosen
+page the facts show as secrets, then common facts (`data-memory-fact-group`), each by `updatedAt`. `shown` cuts and
+`reveal` indexes this rendered order (switching to List and widening to `"all"` when needed). A row's head
+(`data-memory-fact-toggle`, `aria-expanded`) holds the whole text and asymmetry chips (knowers, misbelievers,
+`data-memory-fact-unaware-subject`, and `data-memory-fact-unaware-stage` from `scene.participants`); a secret row has a
+coloured left edge. Only the open row (`detailsId`) shows links, evidence (`data-memory-fact-evidence`), buttons and the
+edit form.
 
 ### Panel edits
 

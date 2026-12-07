@@ -101,6 +101,11 @@ const unsupportedButton = () =>
         button.textContent?.startsWith(language.structuredMemory.panel.unsupported),
     );
 async function chooseUnsupported() {
+    const toggle = query("[data-memory-panel-tools]");
+    if (toggle && toggle.getAttribute("aria-pressed") !== "true") {
+        toggle.click();
+        await settle();
+    }
     expect(unsupportedButton()).toBeDefined();
     unsupportedButton()!.click();
     await settle();
@@ -407,21 +412,21 @@ it("folds the newest valid report's slots in both views of its verified characte
     click('[data-memory-page="p"]');
     await settle();
     const text = language.structuredMemory;
-    for (const view of ["read", "manage"] as const) {
-        await choosePageView(view);
-        const slots = query("[data-memory-page-slots]")!;
-        expect(slots).toBeInstanceOf(HTMLDetailsElement);
-        expect(slots.parentElement?.firstElementChild).toBe(slots);
-        expect(slots.hasAttribute("open")).toBe(false);
-        expect(slots.querySelector("summary")?.textContent?.trim()).toBe(text.pages.slotsSummary(1, 1));
-        expect(slots.textContent).toContain(text.manifest.latestStoredSections);
-        expect(slots.querySelector("[data-memory-slots-included]")?.textContent?.trim()).toBe(
-            `${text.manifest.included}: ${text.pages.headings.inventory}`,
-        );
-        expect(
-            slots.querySelector('[data-memory-slot-omitted="identity"]')?.textContent?.replace(/\s+/g, " ").trim(),
-        ).toBe(`${text.pages.headings.identity}: ${text.manifest.slotOmissions.cold}`);
-    }
+    await choosePageView("read");
+    expect(query("[data-memory-page-slots]")).toBeNull();
+    await choosePageView("manage");
+    const slots = query("[data-memory-page-slots]")!;
+    expect(slots).toBeInstanceOf(HTMLDetailsElement);
+    expect(slots.parentElement?.firstElementChild).toBe(slots);
+    expect(slots.hasAttribute("open")).toBe(false);
+    expect(slots.querySelector("summary")?.textContent?.trim()).toBe(text.pages.slotsSummary(1, 1));
+    expect(slots.textContent).toContain(text.manifest.latestStoredSections);
+    expect(slots.querySelector("[data-memory-slots-included]")?.textContent?.trim()).toBe(
+        `${text.manifest.included}: ${text.pages.headings.inventory}`,
+    );
+    expect(slots.querySelector('[data-memory-slot-omitted="identity"]')?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+        `${text.pages.headings.identity}: ${text.manifest.slotOmissions.cold}`,
+    );
     click('[data-memory-page="scene"]');
     await settle();
     expect(query("[data-memory-page-slots]")).toBeNull();
@@ -536,10 +541,26 @@ it("searches page and event text, selects hits, and restores the tree when clear
     expect(query('[data-memory-event="event"]')?.textContent).toContain("The gate opened");
 });
 
-it("omits a one-part scene jump bar and shows the overview and facts jumps for a note", async () => {
+it("omits a one-part scene or empty-fact note jump bar and shows the facts jump once a note has facts", async () => {
     serveMemory();
     const state = servePageTools();
     state.pages[1] = { ...state.pages[1], id: "note", type: "note", sections: [] };
+    let noteFacts: import("../../../../shared/structuredMemory.ts").MemoryFact[] = [];
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url === "/api/memory/structured/c/k") {
+            const response = await fetch(url, init, options);
+            const body = await response.json();
+            return Response.json({
+                ...body,
+                facts: noteFacts.map(({ id, visibility, fact }) => ({ id, visibility, fact, bytes: 50 })),
+            });
+        }
+        if (url.startsWith("/api/memory/structured/c/k/facts")) {
+            return Response.json({ revision: state.revision, facts: noteFacts, next: null, rebuild: null });
+        }
+        return fetch(url, init, options);
+    });
     await open();
 
     const partNames = () =>
@@ -555,16 +576,37 @@ it("omits a one-part scene jump bar and shows the overview and facts jumps for a
 
     click('[data-memory-page="note"]');
     await settle();
+    expect(partNames()).toEqual(["overview"]);
+    expect(query("[data-memory-page-jump]")).toBeNull();
+    expect(query("[data-memory-page-facts]")).toBeNull();
+    expect(query('[data-memory-page-part="overview"]')?.textContent).toContain(
+        language.structuredMemory.pages.noSections,
+    );
+    expect(query("[data-memory-entry-slot]")).toBeNull();
+
+    state.revision = "with-note-fact";
+    noteFacts = [
+        {
+            id: "f-note",
+            fact: "Beacon schedule",
+            visibility: "common",
+            subjectPageId: "note",
+            holders: [],
+            quote: "",
+            provenance: [],
+            sources: [],
+            locked: false,
+            updatedAt: 1,
+        },
+    ];
+    click("[data-memory-panel-refresh]");
+    await settle();
     expect(partNames()).toEqual(["overview", "facts"]);
     expect(
         [...target.querySelectorAll<HTMLButtonElement>("button[data-memory-page-jump]")].map(
             (button) => button.dataset.memoryPageJump,
         ),
     ).toEqual(["overview", "facts"]);
-    expect(query('[data-memory-page-part="overview"]')?.textContent).toContain(
-        language.structuredMemory.pages.noSections,
-    );
-    expect(query("[data-memory-entry-slot]")).toBeNull();
 });
 
 it("starts the naming read in Read and shows pending and failed Records outside a fold", async () => {
@@ -701,6 +743,14 @@ it("reads what events and threads say of a page, keeps a long event list short, 
     click("[data-memory-page-events-all]");
     expect(eventLinks()).toHaveLength(6);
 
+    const knowledge = query("[data-memory-page-knowledge]")!;
+    expect(knowledge).toBeInstanceOf(HTMLDetailsElement);
+    expect(knowledge.hasAttribute("open")).toBe(false);
+    expect(
+        query("[data-memory-page-records]")!.compareDocumentPosition(knowledge) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    click("[data-memory-page-knowledge] > summary");
+    expect(knowledge.hasAttribute("open")).toBe(true);
     expect(rows("[data-memory-page-knowledge] li")).toEqual([
         `The <b>hinge</b> is weak ${pages.believes} ${pages.secret} Gate opens`,
         "The gate opens at dawn Gate opens",
@@ -1794,14 +1844,12 @@ it("filters missing evidence, keeps with the tab preference, advances pages and 
         return Response.json({ revision: state.revision, kind: "pages", data: p });
     });
     await open();
-    const labels = [...target.querySelectorAll("[data-segment-btn]")].map((button) => button.textContent?.trim());
-    expect(
-        labels.slice(
-            labels.indexOf(language.structuredMemory.panel.threads),
-            labels.indexOf(language.structuredMemory.panel.threads) + 2,
-        ),
-    ).toEqual([language.structuredMemory.panel.threads, `${language.structuredMemory.panel.unsupported} (3)`]);
+    expect(query("[data-memory-panel-tools]")?.textContent?.trim()).toBe(
+        `${language.structuredMemory.panel.tools} (3)`,
+    );
     await chooseUnsupported();
+    const labels = [...target.querySelectorAll("[data-segment-btn]")].map((button) => button.textContent?.trim());
+    expect(labels).toContain(`${language.structuredMemory.panel.unsupported} (3)`);
     expect(
         [...target.querySelectorAll<HTMLElement>("[data-memory-page]")].map(({ dataset }) => dataset.memoryPage),
     ).toEqual(["p", "q"]);

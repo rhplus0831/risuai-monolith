@@ -327,30 +327,32 @@
     {/each}
 {/snippet}
 
-<section
-    class={["flex max-w-2xl min-w-0 flex-col text-textcolor", SECTION_CONTENT_GAP]}
-    bind:this={container}
-    data-memory-entry-slot={slot}
->
-    <h3 class={SECTION_HEADING}>{codeText(pageText.headings, slot)}</h3>
-    {#if divided && visible.length > 0}
-        <div class={DIVIDED_LIST}>
+{#if manage || onlyUnsupported || visible.length > 0}
+    <section
+        class={["flex max-w-2xl min-w-0 flex-col text-textcolor", SECTION_CONTENT_GAP]}
+        bind:this={container}
+        data-memory-entry-slot={slot}
+    >
+        <h3 class={SECTION_HEADING}>{codeText(pageText.headings, slot)}</h3>
+        {#if divided && visible.length > 0}
+            <div class={DIVIDED_LIST}>
+                {@render entryRows()}
+            </div>
+        {:else}
             {@render entryRows()}
-        </div>
-    {:else}
-        {@render entryRows()}
-    {/if}
-    {#if visible.length === 0}<p class="text-sm text-textcolor2" data-memory-entry-empty>{copy.entryEmpty}</p>{/if}
-    {#if manage && !onlyUnsupported}
-        {#if adding}{@render form()}{:else}<button
-                type="button"
-                class={`${buttonClass} self-start`}
-                disabled={unavailable || entries.length >= LIMITS.entriesPerPage}
-                onclick={() => start()}
-                data-memory-entry-add>{copy.entryAdd}</button
-            >{/if}
-        {#if entries.length >= LIMITS.entriesPerPage}<p class="text-xs text-textcolor2">
-                {copy.entryLimitReached}
-            </p>{/if}
-    {/if}
-</section>
+        {/if}
+        {#if visible.length === 0}<p class="text-sm text-textcolor2" data-memory-entry-empty>{copy.entryEmpty}</p>{/if}
+        {#if manage && !onlyUnsupported}
+            {#if adding}{@render form()}{:else}<button
+                    type="button"
+                    class={`${buttonClass} self-start`}
+                    disabled={unavailable || entries.length >= LIMITS.entriesPerPage}
+                    onclick={() => start()}
+                    data-memory-entry-add>{copy.entryAdd}</button
+                >{/if}
+            {#if entries.length >= LIMITS.entriesPerPage}<p class="text-xs text-textcolor2">
+                    {copy.entryLimitReached}
+                </p>{/if}
+        {/if}
+    </section>
+{/if}

@@ -601,6 +601,18 @@ export interface MemoryFact extends MemoryTrustFlags {
     unsupported?: boolean;
 }
 
+export function isAsymmetricMemoryFact(fact: {
+    visibility: MemoryFactVisibility;
+    suppressed?: boolean;
+    believes?: boolean;
+    holders?: readonly Pick<MemoryFactHolder, "stance">[];
+}): boolean {
+    if (fact.suppressed) return false;
+    if (fact.visibility === "secret") return true;
+    if (fact.believes) return true;
+    return fact.holders?.some(({ stance }) => stance === "believes") ?? false;
+}
+
 /** One fact as the writer returns it; it carries no grade because code owns grades. */
 export interface MemoryKnowledgeDraft {
     factId?: string;
@@ -1473,7 +1485,11 @@ export type StructuredMemoryContents = {
     trash: StructuredMemoryContentsRow<MemoryPage, "id" | "title">[];
     events: (StructuredMemoryContentsRow<MemoryEvent, "id" | "title" | "status"> & { pendingPatch?: true })[];
     threads: StructuredMemoryContentsRow<MemoryThread, "id" | "title" | "state">[];
-    facts: (StructuredMemoryContentsRow<MemoryFact, "id" | "visibility"> & { fact?: string })[];
+    facts: (StructuredMemoryContentsRow<MemoryFact, "id" | "visibility"> & {
+        fact?: string;
+        believes?: true;
+        suppressed?: true;
+    })[];
     runs: (StructuredMemoryContentsRow<MemoryRun, "id" | "result"> & { kind?: Exclude<MemoryRunKind, "record"> })[];
 };
 

@@ -318,15 +318,17 @@ function prepareTable(db: DatabaseSync, description: MemoryTable) {
             : "";
     const fact =
         description === MEMORY_TABLES.facts || description === MEMORY_STAGED_TABLES.facts
-            ? ", CASE WHEN json_valid(data) THEN json_extract(data, '$.fact') END AS fact"
+            ? ", CASE WHEN json_valid(data) THEN json_extract(data, '$.fact') END AS fact" +
+              ", CASE WHEN json_valid(data) AND json_extract(data, '$.suppressed') = 1 THEN 1 END AS suppressed" +
+              ", CASE WHEN json_valid(data) AND json_type(data, '$.holders') = 'array' AND EXISTS (SELECT 1 FROM json_each(data, '$.holders') WHERE json_valid(value) AND json_extract(value, '$.stance') = 'believes') THEN 1 END AS believes"
             : "";
     // An update leaves `id` and `createdRevision` as the row has them.
     const updates = writtenColumns(description)
         .filter((column) => column !== "id" && column !== "createdRevision")
         .map((column) => `${column} = excluded.${column}`);
     return {
-        // `octet_length` takes the size from the row's header. Events and runs also read their JSON
-        // for pending marks and run kinds; text SQLite cannot parse leaves those fields absent.
+        // `octet_length` takes the size from the row's header. Events, runs, and facts also read their JSON
+        // for summary fields; text SQLite cannot parse leaves those fields absent.
         selectContents: db.prepare(
             `SELECT ${listed.join(", ")}, octet_length(data) AS bytes${pendingPatch}${kind}${fact} FROM ${table} WHERE chatSeq = ? ORDER BY seq`,
         ),
@@ -939,13 +941,15 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
                 facts: (
                     (kinds.includes("facts") ? tables.facts.selectContents.all(seq) : []) as (Omit<
                         MemoryContents["facts"][number],
-                        "fact"
-                    > & { fact: unknown })[]
-                ).map(({ id, visibility, bytes, fact }) => ({
+                        "fact" | "suppressed" | "believes"
+                    > & { fact: unknown; suppressed: number | null; believes: number | null })[]
+                ).map(({ id, visibility, bytes, fact, suppressed, believes }) => ({
                     id,
                     visibility,
                     bytes,
                     ...(typeof fact === "string" ? { fact } : {}),
+                    ...(suppressed === 1 ? { suppressed: true as const } : {}),
+                    ...(believes === 1 ? { believes: true as const } : {}),
                 })),
                 runs: runs.map(({ kind, ...row }) => {
                     const known = listedRunKind(kind);

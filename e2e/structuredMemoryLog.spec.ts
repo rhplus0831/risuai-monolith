@@ -407,6 +407,7 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
         await settle(page);
         await chatMenu.click();
         await page.getByText("Structured Memory", { exact: true }).click();
+        await panel.locator("[data-memory-panel-tools]").click();
         await logTab.click();
 
         const log = panel.locator("[data-memory-log]");
@@ -607,6 +608,7 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
 
         await test.step("Retain a trashed or purged page's name, and localize the fallback for an older run", async () => {
             const participants = record.locator("p").filter({ hasText: "Participants:" });
+            await panel.locator("[data-memory-panel-tools]").click();
             await logTab.click();
             await disclosure(record).click();
             await participants.getByRole("button", { name: landing.title, exact: true }).click();
@@ -615,11 +617,13 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
             const trashed = panel.locator(`[data-memory-trash-page="${landing.id}"]`);
             await expect(trashed).toBeVisible();
 
+            await panel.locator("[data-memory-panel-tools]").click();
             await logTab.click();
             await disclosure(record).click();
             await expect(participants.getByText(landing.title, { exact: true })).toBeVisible();
             await expect(participants.getByRole("button", { name: landing.title, exact: true })).toHaveCount(0);
 
+            await panel.locator("[data-memory-panel-tools]").click();
             await panel.getByRole("button", { name: "Pages", exact: true }).click();
             await trashed.click();
             await panel.locator("[data-memory-purge]").click();
@@ -628,6 +632,7 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
             const saved = await contents();
             expect([...saved.pages, ...saved.trash]).not.toContainEqual(expect.objectContaining({ id: landing.id }));
 
+            await panel.locator("[data-memory-panel-tools]").click();
             await logTab.click();
             await disclosure(record).click();
             await expect(participants.getByText(landing.title, { exact: true })).toBeVisible();
@@ -657,6 +662,7 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
                 await route.fulfill({ response, json: legacy });
             });
             try {
+                await localized.locator("[data-memory-panel-tools]").click();
                 await localizedLog.click();
                 const localizedRecord = localized.locator(
                     '[data-memory-run-kind="record"][data-memory-run="recorded"]',

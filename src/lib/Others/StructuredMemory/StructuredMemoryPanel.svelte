@@ -17,6 +17,11 @@
         log: lazyComponent(() => import("./LogTab.svelte")),
         settings: lazyComponent(() => import("./SettingsTab.svelte")),
     };
+
+    const STORY_TAB_VALUES = ["pages", "relationships", "facts", "timeline", "threads"] as const;
+    const TOOL_TAB_VALUES = ["held", "unsupported", "coverage", "preview", "log", "settings"] as const;
+    const STORY_TAB_SET = new Set<keyof typeof tabLoaders>(STORY_TAB_VALUES);
+    const TOOL_TAB_SET = new Set<keyof typeof tabLoaders>(TOOL_TAB_VALUES);
 </script>
 
 <script lang="ts">
@@ -78,6 +83,7 @@
     import Button from "src/lib/UI/GUI/Button.svelte";
     import SegmentedControl from "src/lib/UI/GUI/SegmentedControl.svelte";
     import {
+        isAsymmetricMemoryFact,
         normalizeStructuredMemorySettings,
         structuredMemoryWriterLanguage,
         writerPaused,
@@ -176,15 +182,26 @@
 
     let tab = $state<string | number>(TABS[0].value);
     let refresh = $state(0);
+    let lastStoryTab = $state<keyof typeof tabLoaders>("pages");
+    let lastToolTab = $state<keyof typeof tabLoaders | null>(null);
 
-    const tabs = $derived(
+    const storyTabs = $derived(
+        TABS.filter(({ value }) => STORY_TAB_SET.has(value)).map((entry) => {
+            if (entry.value === "facts" && factsCount > 0) return { ...entry, label: `${text.facts} (${factsCount})` };
+            if (entry.value === "threads" && unresolvedThreads > 0)
+                return { ...entry, label: `${text.threads} (${unresolvedThreads})` };
+            return entry;
+        }),
+    );
+    const toolTabs = $derived(
         TABS.filter(
             ({ value }) =>
-                value !== "unsupported" ||
-                (!unsupportedPagesUnavailable &&
-                    (healthUnavailable ||
-                        (unsupportedSections !== null && unsupportedSections > 0) ||
-                        tab === "unsupported")),
+                TOOL_TAB_SET.has(value) &&
+                (value !== "unsupported" ||
+                    (!unsupportedPagesUnavailable &&
+                        (healthUnavailable ||
+                            (unsupportedSections !== null && unsupportedSections > 0) ||
+                            tab === "unsupported"))),
         ).map((entry) => {
             if (entry.value === "unsupported")
                 return {
@@ -196,14 +213,14 @@
                               ? text.unsupported
                               : `${text.unsupported} (${unsupportedSections})`,
                 };
-            if (entry.value === "facts" && factsCount > 0) return { ...entry, label: `${text.facts} (${factsCount})` };
-            if (entry.value === "threads" && unresolvedThreads > 0)
-                return { ...entry, label: `${text.threads} (${unresolvedThreads})` };
             if (entry.value === "held" && heldCount > 0) return { ...entry, label: `${text.held} (${heldCount})` };
             return entry;
         }),
     );
-    const activeTab = $derived(tabs.find(({ value }) => value === tab) ?? tabs[0]);
+    const allTabs = $derived([...storyTabs, ...toolTabs]);
+    const activeTab = $derived(allTabs.find(({ value }) => value === tab) ?? storyTabs[0]);
+    const toolsView = $derived(TOOL_TAB_SET.has(activeTab.value));
+    const tabs = $derived(toolsView ? toolTabs : storyTabs);
     const chatRef = $derived(currentChatRef());
     const transcript = memoryTranscriptGate(() => chatRef, chatStore);
     const ActiveTab: Component<TabProps> | undefined = $derived(
@@ -214,6 +231,20 @@
     $effect(() => {
         chatKey;
         statusesExpanded = false;
+    });
+    let tabHistoryChatKey = untrack(() => chatKey);
+    // Count/label refreshes must not restore the previous chat's remembered tab.
+    const activeTabValue = $derived(activeTab.value);
+    $effect(() => {
+        const value = activeTabValue;
+        if (tabHistoryChatKey !== chatKey) {
+            tabHistoryChatKey = chatKey;
+            lastStoryTab = "pages";
+            lastToolTab = null;
+            return;
+        }
+        if (STORY_TAB_SET.has(value)) lastStoryTab = value;
+        if (TOOL_TAB_SET.has(value)) lastToolTab = value;
     });
     const installVersion = $derived(chatRef ? chatInstallVersion(chatRef) : 0);
     const chatIdentity = $derived.by(() => {
@@ -271,6 +302,14 @@
     const factsCount = $derived(heldFacts?.factsCount ?? 0);
     const unsupportedFacts = $derived(heldFacts?.unsupportedFacts ?? 0);
     const heldCount = $derived(heldFacts?.heldCount ?? 0);
+    const toolsAttention = $derived(
+        heldCount +
+            (!unsupportedPagesUnavailable
+                ? healthUnavailable
+                    ? (unsupportedPages ?? 0)
+                    : (unsupportedSections ?? 0)
+                : 0),
+    );
     const pendingPatches = $derived(heldFacts?.pendingPatches ?? 0);
     const pendingPatchStatus = $derived(heldFacts?.pendingPatchStatus);
     /** The chat's rebuild as the server last said: a run holds the chat whether or not its task is live. */
@@ -353,7 +392,7 @@
             unsupportedPages: value.unsupportedPages.length,
             unsupportedPagesUnavailable: value.unsupportedPagesUnavailable === true,
             unresolvedThreads: value.threads.filter(({ state }) => memoryThreadGroup(state) === "unresolved").length,
-            factsCount: value.facts.length,
+            factsCount: value.facts.filter(isAsymmetricMemoryFact).length,
             unsupportedFacts: value.health === "unavailable" ? 0 : (value.health.unsupportedFacts ?? 0),
             heldCount: value.heldCandidates?.filter(({ dismissed }) => !dismissed).length ?? 0,
             adoptable: value.adoption.adoptable,
@@ -702,6 +741,23 @@
         asked = null;
     }
 
+    function toggleTools() {
+        if (toolsView) {
+            void chooseTab(lastStoryTab);
+            return;
+        }
+        const targetToolTab =
+            lastToolTab && toolTabs.some(({ value }) => value === lastToolTab)
+                ? lastToolTab
+                : toolTabs.some(({ value }) => value === "unsupported") &&
+                    ((unsupportedSections ?? 0) > 0 || (healthUnavailable && (unsupportedPages ?? 0) > 0))
+                  ? "unsupported"
+                  : heldCount > 0
+                    ? "held"
+                    : "settings";
+        void chooseTab(targetToolTab);
+    }
+
     /** Leaves for the message. The panel can sit over a closed chat, so the jump opens it. */
     async function jump(messageId: Parameters<typeof requestMessageJump>[1]) {
         const identity = chatIdentity;
@@ -729,6 +785,17 @@
             <div class="flex items-center justify-between">
                 <h1 class="text-lg font-semibold sm:text-2xl">{text.title}</h1>
                 <div class="flex items-center gap-2">
+                    <button
+                        type="button"
+                        class="rounded-md border border-darkborderc px-2.5 py-1 text-xs sm:text-sm transition-colors {toolsView
+                            ? 'bg-selected text-textcolor'
+                            : 'text-textcolor2 hover:text-textcolor'}"
+                        aria-pressed={toolsView}
+                        onclick={toggleTools}
+                        data-memory-panel-tools
+                    >
+                        {toolsAttention > 0 ? `${text.tools} (${toolsAttention})` : text.tools}
+                    </button>
                     <button
                         type="button"
                         class="p-2 transition-colors text-textcolor2 hover:text-textcolor"

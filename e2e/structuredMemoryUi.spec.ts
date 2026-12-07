@@ -311,7 +311,19 @@ test("memory pages scroll independently with a pinned header, narrow Back naviga
         otherLongPage,
     ];
     const events = Array.from({ length: 24 }, (_, i) => memoryEvent(`Harbor event ${i + 1}`, defaultMessages));
-    await withChat(s, { records: { pages, events } }, async ({ page }) => {
+    const longPageFact: MemoryFact = {
+        id: randomUUID(),
+        fact: "Harbor tide ledger fact.",
+        visibility: "common",
+        subjectPageId: longPage.id,
+        holders: [],
+        quote: "",
+        provenance: [],
+        sources: [],
+        locked: false,
+        updatedAt: 1,
+    };
+    await withChat(s, { records: { pages, events, facts: [longPageFact] } }, async ({ page }) => {
         const defaultViewport = page.viewportSize()!;
         let panel = await openMemory(page);
         const root = page.locator("[data-memory-pages]");
@@ -517,7 +529,8 @@ test("fact people and rows scroll independently while the filter, search and Add
     await withChat(s, { records: { pages, facts } }, async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: 1000 });
         const panel = await openMemory(page);
-        await panel.getByRole("button", { name: "Facts & secrets", exact: true }).click();
+        await panel.getByRole("button", { name: /^Facts & secrets(?: \(\d+\))?$/ }).click();
+        await panel.locator("[data-memory-fact-filter] button", { hasText: /^All \(/ }).click();
         const list = panel.locator("[data-memory-pane-list]");
         const body = panel.locator("[data-memory-pane-body]");
         const container = panel.locator(':scope > div[tabindex="-1"]');
@@ -871,6 +884,7 @@ test("Preview, the context meter and Pages show selected and omitted sections fr
                 for (const unavailable of [true, false]) {
                     cold = unavailable;
                     const panel = await openMemory(page);
+                    await panel.locator("[data-memory-panel-tools]").click();
                     await panel.getByRole("button", { name: "Preview", exact: true }).click();
                     await panel.locator("[data-memory-preview-run]").click();
                     const preview = panel.locator("[data-memory-manifest]");
@@ -894,6 +908,7 @@ test("Preview, the context meter and Pages show selected and omitted sections fr
 
                 const panel = await openMemory(page);
                 await panel.locator(`[data-memory-page="${cast.id}"]`).click();
+                await panel.getByRole("button", { name: "Manage", exact: true }).click();
                 const slots = panel.locator("[data-memory-page-slots]");
                 const summary = slots.locator("summary");
                 await expect(summary).toHaveText(/^Latest send: \d+ sections? included, \d+ left out$/);

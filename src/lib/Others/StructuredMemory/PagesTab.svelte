@@ -216,6 +216,7 @@
     const RECENT_EVENTS = 5;
     /** The facts a page's knowledge list shows before a person asks for all of them. */
     const FACTS_AT_ONCE = 8;
+    const PAGE_FACT_ROLES = ["knows", "believes", "unaware", "about"] as const;
     const RELATIONSHIPS_AT_ONCE = 8;
     /** The section a character's every event replaces, which Read shows first and sets apart. */
     const CURRENT_STATE = "currentState";
@@ -466,6 +467,7 @@
     let composing = false;
     let namingOpen = $state(false);
     let recordsOpen = $state(false);
+    let knowledgeOpen = $state(false);
     let readStack = $state<HTMLDivElement>();
     let namingAll = $state(false);
     let knowledgeAll = $state(false);
@@ -745,7 +747,11 @@
 
         const parts: PageReadPart[] = ["overview"];
         if (PAGE_SLOT_SCHEMAS[page.type].hasRelationships && page.relationships?.length) parts.push("relationships");
-        if (page.type !== "scene" || hasNamingKnowledge) parts.push("facts");
+        if (
+            page.type !== "scene" &&
+            (factsFailure !== null || factsRevision !== contents?.revision || selectedFacts.length > 0)
+        )
+            parts.push("facts");
         if (!namingAnswered || namingEvents.length > 0 || namingThreads.length > 0) parts.push("records");
         return parts;
     });
@@ -836,6 +842,39 @@
             ...sections.filter(({ heading }) => heading === CURRENT_STATE),
             ...sections.filter(({ heading }) => heading !== CURRENT_STATE),
         ];
+    }
+
+    function emptyFieldLabels(page: MemoryPage): string[] {
+        if (page.type === "scene" || isFreeHeadingPageType(page.type)) return [];
+
+        const headings = new Set(readSections(page).map(({ heading }) => heading));
+        const labels = allowedProseSlots(page.type)
+            .filter((slot) => !headings.has(slot))
+            .map((slot) => codeText(text.headings, slot));
+        for (const slot of allowedEntrySlots(page.type)) {
+            if (!headings.has(slot) && !page.entries?.some((entry) => entry.slot === slot))
+                labels.push(codeText(text.headings, slot));
+        }
+        if (PAGE_SLOT_SCHEMAS[page.type].hasRelationships && !page.relationships?.length)
+            labels.push(text.headings.relationships);
+        if (factsFailure === null && factsRevision === contents?.revision && selectedFacts.length === 0)
+            labels.push(pageFactText.title);
+        return labels;
+    }
+
+    function groupPageFacts(facts: MemoryFact[], pageId: string) {
+        const groups: Record<(typeof PAGE_FACT_ROLES)[number], MemoryFact[]> = {
+            knows: [],
+            believes: [],
+            unaware: [],
+            about: [],
+        };
+        for (const fact of facts) {
+            const holder = fact.holders.find((holder) => holder.pageId === pageId);
+            const role = holder?.stance ?? (fact.visibility === "secret" ? "unaware" : "about");
+            groups[role].push(fact);
+        }
+        return PAGE_FACT_ROLES.map((role) => ({ role, facts: groups[role] })).filter((group) => group.facts.length > 0);
     }
 
     function toggleWas(heading: string) {
@@ -1250,6 +1289,7 @@
             namingController?.abort();
             namingOpen = false;
             recordsOpen = false;
+            knowledgeOpen = false;
             namingAll = false;
             knowledgeAll = false;
             pageFactsAll = false;
@@ -3311,6 +3351,95 @@
 {/snippet}
 
 {#snippet pageFacts(page: MemoryPage, read: boolean)}
+    {#snippet pageFactRow(fact: MemoryFact)}
+        {@const holder = fact.holders.find(({ pageId }) => pageId === page.id)}
+        <li class={["flex min-w-0 flex-col gap-2", DIVIDED_LIST_ROW]} data-memory-page-fact-item={fact.id}>
+            <p class="whitespace-pre-wrap">{fact.fact}</p>
+            <div class="flex min-w-0 flex-wrap items-center gap-1 text-xs text-textcolor2">
+                {#if read}
+                    {#if fact.visibility === "secret"}
+                        <span class="flex items-center gap-1">
+                            <LockIcon size={12} class="shrink-0" aria-hidden="true" />
+                            {factText.visibilities.secret}
+                        </span>
+                    {/if}
+                {:else}
+                    <span class="rounded-sm bg-darkbutton px-1.5">{factText.visibilities[fact.visibility]}</span>
+                {/if}
+                {#if holder}<span class="rounded-sm bg-darkbutton px-1.5">{factText.stances[holder.stance]}</span>{/if}
+                {#if fact.subjectPageId === page.id}<span>{pageFactText.about}</span>{/if}
+                {#if read && page.type === "character" && !holder && fact.visibility === "secret"}
+                    <span class="text-warning-500">{pageFactText.unawareBadge}</span>
+                {/if}
+                {#if !read && fact.locked}<span>{factText.badges.locked}</span>{/if}
+                {#if !read && fact.userCorrected}<span>{factText.badges.userCorrected}</span>{/if}
+                {#if fact.suppressed}<span>{factText.badges.suppressed}</span>{/if}
+                {#if fact.unsupported}<span>{factText.badges.unsupported}</span>{/if}
+                {#if read}
+                    <MemoryLinkButton
+                        quiet
+                        label={pageFactText.openInFacts}
+                        disabled={sending}
+                        onclick={() => open({ tab: "facts", id: fact.id })}
+                    />
+                {/if}
+            </div>
+            {#if fact.visibility === "secret" && fact.holders.some(({ pageId }) => pageId !== page.id)}
+                <div class="flex min-w-0 flex-wrap items-center gap-1 text-xs text-textcolor2">
+                    <span>{factText.holders}:</span>
+                    {#each fact.holders.filter(({ pageId }) => pageId !== page.id) as other, index (`${other.pageId}:${index}`)}
+                        {#if pageTitles.has(other.pageId)}
+                            <MemoryLinkButton
+                                label={pageTitles.get(other.pageId)!}
+                                quiet
+                                disabled={sending}
+                                onclick={() => open({ tab: "pages", id: other.pageId })}
+                            />
+                        {:else}<span>{factText.missingPage(other.pageId)}</span>{/if}
+                        {#if other.stance === "believes"}<span>({factText.stances.believes})</span>{/if}
+                    {/each}
+                </div>
+            {/if}
+            {#if !read}
+                <div class="flex flex-wrap gap-2">
+                    <Button
+                        size="sm"
+                        styled="outlined"
+                        disabled={sending}
+                        onclick={() => open({ tab: "facts", id: fact.id })}>{pageFactText.openInFacts}</Button
+                    >
+                    {#if !inTrash && only !== "unsupported"}
+                        {#if fact.visibility === "secret"}<Button
+                                size="sm"
+                                styled="outlined"
+                                disabled={factActionsOff}
+                                onclick={() =>
+                                    changePageFact({
+                                        kind: "factEdit",
+                                        factId: fact.id,
+                                        visibility: "common",
+                                    })}><span data-memory-page-fact-reveal>{pageFactText.reveal}</span></Button
+                            >{/if}
+                        <Button
+                            size="sm"
+                            styled="outlined"
+                            disabled={factActionsOff}
+                            onclick={() => changePageFact({ kind: "factLock", factId: fact.id, locked: !fact.locked })}
+                            >{fact.locked ? factText.unlock : factText.lock}</Button
+                        >
+                        <Button
+                            size="sm"
+                            styled="outlined"
+                            disabled={factActionsOff}
+                            onclick={() => deletePageFact(fact)}
+                            ><span data-memory-page-fact-delete>{factText.delete}</span></Button
+                        >
+                    {/if}
+                </div>
+            {/if}
+        </li>
+    {/snippet}
+
     <section class={["flex min-w-0 max-w-2xl flex-col break-words", SECTION_CONTENT_GAP]} data-memory-page-facts>
         <h3 class={SECTION_HEADING}>{pageFactText.title} · {selectedFacts.length}</h3>
         {#if factsFailure}
@@ -3322,101 +3451,25 @@
             <p class="text-textcolor2">{panelText.loading}</p>
         {:else}
             {@const facts = read ? readFacts : selectedFacts}
-            <ul class={DIVIDED_LIST}>
-                {#each read && !pageFactsAll ? facts.slice(0, FACTS_AT_ONCE) : facts as fact (fact.id)}
-                    {@const holder = fact.holders.find(({ pageId }) => pageId === page.id)}
-                    <li class={["flex min-w-0 flex-col gap-2", DIVIDED_LIST_ROW]} data-memory-page-fact-item={fact.id}>
-                        <p class="whitespace-pre-wrap">{fact.fact}</p>
-                        <div class="flex min-w-0 flex-wrap items-center gap-1 text-xs text-textcolor2">
-                            {#if read}
-                                {#if fact.visibility === "secret"}
-                                    <span class="flex items-center gap-1">
-                                        <LockIcon size={12} class="shrink-0" aria-hidden="true" />
-                                        {factText.visibilities.secret}
-                                    </span>
-                                {/if}
-                            {:else}
-                                <span class="rounded-sm bg-darkbutton px-1.5"
-                                    >{factText.visibilities[fact.visibility]}</span
-                                >
-                            {/if}
-                            {#if holder}<span class="rounded-sm bg-darkbutton px-1.5"
-                                    >{factText.stances[holder.stance]}</span
-                                >{/if}
-                            {#if fact.subjectPageId === page.id}<span>{pageFactText.about}</span>{/if}
-                            {#if fact.locked}<span>{factText.badges.locked}</span>{/if}
-                            {#if fact.userCorrected}<span>{factText.badges.userCorrected}</span>{/if}
-                            {#if fact.suppressed}<span>{factText.badges.suppressed}</span>{/if}
-                            {#if fact.unsupported}<span>{factText.badges.unsupported}</span>{/if}
-                        </div>
-                        {#if fact.visibility === "secret" && fact.holders.some(({ pageId }) => pageId !== page.id)}
-                            <div class="flex min-w-0 flex-wrap items-center gap-1 text-xs text-textcolor2">
-                                <span>{factText.holders}:</span>
-                                {#each fact.holders.filter(({ pageId }) => pageId !== page.id) as other, index (`${other.pageId}:${index}`)}
-                                    {#if pageTitles.has(other.pageId)}
-                                        <MemoryLinkButton
-                                            label={pageTitles.get(other.pageId)!}
-                                            quiet
-                                            disabled={sending}
-                                            onclick={() => open({ tab: "pages", id: other.pageId })}
-                                        />
-                                    {:else}<span>{factText.missingPage(other.pageId)}</span>{/if}
-                                    {#if other.stance === "believes"}<span>({factText.stances.believes})</span>{/if}
-                                {/each}
-                            </div>
-                        {/if}
-                        {#if read}
-                            <div class="flex text-xs text-textcolor2">
-                                <MemoryLinkButton
-                                    quiet
-                                    label={pageFactText.openInFacts}
-                                    disabled={sending}
-                                    onclick={() => open({ tab: "facts", id: fact.id })}
-                                />
-                            </div>
-                        {:else}
-                            <div class="flex flex-wrap gap-2">
-                                <Button
-                                    size="sm"
-                                    styled="outlined"
-                                    disabled={sending}
-                                    onclick={() => open({ tab: "facts", id: fact.id })}
-                                    >{pageFactText.openInFacts}</Button
-                                >
-                                {#if !inTrash && only !== "unsupported"}
-                                    {#if fact.visibility === "secret"}<Button
-                                            size="sm"
-                                            styled="outlined"
-                                            disabled={factActionsOff}
-                                            onclick={() =>
-                                                changePageFact({
-                                                    kind: "factEdit",
-                                                    factId: fact.id,
-                                                    visibility: "common",
-                                                })}
-                                            ><span data-memory-page-fact-reveal>{pageFactText.reveal}</span></Button
-                                        >{/if}
-                                    <Button
-                                        size="sm"
-                                        styled="outlined"
-                                        disabled={factActionsOff}
-                                        onclick={() =>
-                                            changePageFact({ kind: "factLock", factId: fact.id, locked: !fact.locked })}
-                                        >{fact.locked ? factText.unlock : factText.lock}</Button
-                                    >
-                                    <Button
-                                        size="sm"
-                                        styled="outlined"
-                                        disabled={factActionsOff}
-                                        onclick={() => deletePageFact(fact)}
-                                        ><span data-memory-page-fact-delete>{factText.delete}</span></Button
-                                    >
-                                {/if}
-                            </div>
-                        {/if}
-                    </li>
-                {:else}<li class="py-2 text-textcolor2">{pageFactText.empty}</li>{/each}
-            </ul>
+            {@const visiblePageFacts = read && !pageFactsAll ? facts.slice(0, FACTS_AT_ONCE) : facts}
+            {#if read && page.type === "character"}
+                {#each groupPageFacts(visiblePageFacts, page.id) as group (group.role)}
+                    <section class="flex min-w-0 flex-col gap-1" data-memory-page-fact-group={group.role}>
+                        <h4 class="text-xs font-semibold text-textcolor2">{pageFactText.groups[group.role]}</h4>
+                        <ul class={DIVIDED_LIST}>
+                            {#each group.facts as fact (fact.id)}
+                                {@render pageFactRow(fact)}
+                            {/each}
+                        </ul>
+                    </section>
+                {/each}
+            {:else}
+                <ul class={DIVIDED_LIST}>
+                    {#each visiblePageFacts as fact (fact.id)}
+                        {@render pageFactRow(fact)}
+                    {:else}<li class="py-2 text-textcolor2">{pageFactText.empty}</li>{/each}
+                </ul>
+            {/if}
             {#if read && facts.length > FACTS_AT_ONCE}
                 <button
                     type="button"
@@ -3510,50 +3563,51 @@
 
 {#snippet pageKnowledge()}
     {#if hasNamingKnowledge}
-        <section
-            class={["flex flex-col max-w-2xl min-w-0 break-words", SECTION_CONTENT_GAP]}
-            data-memory-page-knowledge
-        >
-            <h3 class={SECTION_HEADING}>{text.knowledge} · {namingKnowledge.length}</h3>
-            <ul class={DIVIDED_LIST}>
-                {#each knowledgeAll ? namingKnowledge : namingKnowledge.slice(0, FACTS_AT_ONCE) as item}
-                    <li class={["flex flex-col min-w-0 gap-0.5", DIVIDED_LIST_ROW]}>
-                        <p class="whitespace-pre-wrap">{item.fact}</p>
-                        <div class="flex flex-wrap items-center min-w-0 text-xs gap-x-2 text-textcolor2">
-                            {#if item.stance === "believes"}
-                                <span class="flex items-center gap-1">
-                                    <CircleQuestionMarkIcon size={12} class="shrink-0" aria-hidden="true" />
-                                    {text.believes}
-                                </span>
-                            {/if}
-                            {#if item.secret}
-                                <span class="flex items-center gap-1">
-                                    <LockIcon size={12} class="shrink-0" aria-hidden="true" />
-                                    {text.secret}
-                                </span>
-                            {/if}
-                            <MemoryLinkButton
-                                quiet
-                                label={item.eventTitle}
-                                disabled={sending}
-                                onclick={() => open({ tab: "timeline", id: item.eventId })}
-                                data-memory-page-fact-event={item.eventId}
-                            />
-                        </div>
-                    </li>
-                {/each}
-            </ul>
-            {#if namingKnowledge.length > FACTS_AT_ONCE}
-                <button
-                    type="button"
-                    class="self-start text-xs transition-colors text-textcolor2 hover:text-textcolor"
-                    onclick={() => (knowledgeAll = !knowledgeAll)}
-                    data-memory-page-knowledge-all
-                >
-                    {knowledgeAll ? text.showFewer : text.showAll(namingKnowledge.length)}
-                </button>
-            {/if}
-        </section>
+        <details data-memory-page-knowledge bind:open={knowledgeOpen}>
+            <summary class={["cursor-pointer", SECTION_HEADING]}>
+                {text.knowledge} <span class="text-xs font-normal text-textcolor2">· {namingKnowledge.length}</span>
+            </summary>
+            <div class={["mt-2 flex flex-col max-w-2xl min-w-0 break-words", SECTION_CONTENT_GAP]}>
+                <ul class={DIVIDED_LIST}>
+                    {#each knowledgeAll ? namingKnowledge : namingKnowledge.slice(0, FACTS_AT_ONCE) as item}
+                        <li class={["flex flex-col min-w-0 gap-0.5", DIVIDED_LIST_ROW]}>
+                            <p class="whitespace-pre-wrap">{item.fact}</p>
+                            <div class="flex flex-wrap items-center min-w-0 text-xs gap-x-2 text-textcolor2">
+                                {#if item.stance === "believes"}
+                                    <span class="flex items-center gap-1">
+                                        <CircleQuestionMarkIcon size={12} class="shrink-0" aria-hidden="true" />
+                                        {text.believes}
+                                    </span>
+                                {/if}
+                                {#if item.secret}
+                                    <span class="flex items-center gap-1">
+                                        <LockIcon size={12} class="shrink-0" aria-hidden="true" />
+                                        {text.secret}
+                                    </span>
+                                {/if}
+                                <MemoryLinkButton
+                                    quiet
+                                    label={item.eventTitle}
+                                    disabled={sending}
+                                    onclick={() => open({ tab: "timeline", id: item.eventId })}
+                                    data-memory-page-fact-event={item.eventId}
+                                />
+                            </div>
+                        </li>
+                    {/each}
+                </ul>
+                {#if namingKnowledge.length > FACTS_AT_ONCE}
+                    <button
+                        type="button"
+                        class="self-start text-xs transition-colors text-textcolor2 hover:text-textcolor"
+                        onclick={() => (knowledgeAll = !knowledgeAll)}
+                        data-memory-page-knowledge-all
+                    >
+                        {knowledgeAll ? text.showFewer : text.showAll(namingKnowledge.length)}
+                    </button>
+                {/if}
+            </div>
+        </details>
     {/if}
 {/snippet}
 
@@ -3747,6 +3801,7 @@
 
 {#snippet pageOverview(page: MemoryPage)}
     {@const sections = readSections(page)}
+    {@const emptyLabels = emptyFieldLabels(page)}
     <section class={["flex min-w-0 flex-col", SECTION_STACK_GAP]} data-memory-page-part="overview">
         {#if page.aliases.length > 0 || page.links.length > 0 || (only !== "unsupported" && page.type === "scene" && page.placePageId)}
             <div class="flex flex-col max-w-2xl min-w-0 gap-1 text-xs text-textcolor2">
@@ -3827,11 +3882,29 @@
         {#if sections.length === 0 && !readParts.includes("relationships") && !page.entries?.length && !(page.type === "scene" && page.placePageId)}
             <p class="text-textcolor2">{text.noSections}</p>
         {/if}
+        {#if emptyLabels.length > 0}
+            <div
+                class="flex flex-wrap items-center gap-x-2 gap-y-1 max-w-2xl text-xs text-textcolor2"
+                data-memory-page-empty-fields
+            >
+                <span>{text.emptyFields}: {emptyLabels.join(" · ")}</span>
+                {#if only !== "unsupported" && !inTrash}
+                    <button
+                        type="button"
+                        class="underline decoration-dotted underline-offset-2 hover:text-textcolor transition-colors"
+                        onclick={() => (view = "manage")}
+                        data-memory-page-empty-manage
+                    >
+                        {text.addInManage}
+                    </button>
+                {/if}
+            </div>
+        {/if}
     </section>
 {/snippet}
 
 {#snippet pageDetailBody(page: MemoryPage)}
-    {#if page.type === "character" && usedSlots}
+    {#if page.type === "character" && usedSlots && effectiveView !== "read"}
         {@const manifestText = language.structuredMemory.manifest}
         {@const omitted = usedSlots.omitted}
         <details data-memory-page-slots>
@@ -3868,13 +3941,13 @@
                     {@render relationshipsRead(page.relationships ?? [])}
                 {:else if part === "facts"}
                     <section class={["flex min-w-0 flex-col", SECTION_STACK_GAP]} data-memory-page-part="facts">
-                        {#if page.type !== "scene"}{@render pageFacts(page, true)}{/if}
-                        {@render pageKnowledge()}
+                        {@render pageFacts(page, true)}
                     </section>
                 {:else}
                     {@render pageRecords(page.id)}
                 {/if}
             {/each}
+            {@render pageKnowledge()}
         </div>
     {:else}
         {#if page.type === "scene" && sceneBudget}

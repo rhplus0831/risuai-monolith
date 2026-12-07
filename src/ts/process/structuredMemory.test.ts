@@ -174,12 +174,12 @@ it("counts facts once per subject or holder and groups people by count with cont
     expect(memoryFactPeople(facts, pages)).toEqual({
         all: { facts: 7, secrets: 3 },
         characters: [
-            { id: "ada", title: "Ada", type: "character", facts: 3, secrets: 1 },
-            { id: "zed", title: "Zed", type: "character", facts: 2, secrets: 2 },
-            { id: "bea", title: "Bea", type: "character", facts: 2, secrets: 1 },
+            { id: "ada", title: "Ada", type: "character", facts: 3, secrets: 1, unawareSecrets: 0 },
+            { id: "zed", title: "Zed", type: "character", facts: 2, secrets: 1, unawareSecrets: 1 },
+            { id: "bea", title: "Bea", type: "character", facts: 2, secrets: 1, unawareSecrets: 0 },
         ],
-        others: [{ id: "harbor", title: "Harbor", type: "location", facts: 1, secrets: 0 }],
-        without: [{ id: "silent", title: "Silent", type: "character", facts: 0, secrets: 0 }],
+        others: [{ id: "harbor", title: "Harbor", type: "location", facts: 1, secrets: 0, unawareSecrets: 0 }],
+        without: [{ id: "silent", title: "Silent", type: "character", facts: 0, secrets: 0, unawareSecrets: 0 }],
     });
 });
 

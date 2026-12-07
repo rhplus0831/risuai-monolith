@@ -406,14 +406,17 @@ it("groups a character's Read blocks and counts loaded items in the jump bar and
         "[data-memory-page-aliases]",
         "[data-memory-page-links]",
         '[data-memory-section="identity"]',
-        '[data-memory-entry-slot="inventory"]',
     ];
     expect(inOrder(part("overview"), overviewBlocks)).toEqual(overviewBlocks);
     expect(query(`${part("relationships")}[data-memory-relationships-read]`)).not.toBeNull();
-    const factBlocks = ["[data-memory-page-facts]", "[data-memory-page-knowledge]"];
-    expect(inOrder(part("facts"), factBlocks)).toEqual(factBlocks);
+    expect(inOrder(part("facts"), ["[data-memory-page-facts]"])).toEqual(["[data-memory-page-facts]"]);
     const recordBlocks = ["[data-memory-page-shifts]", "[data-memory-page-threads]", "[data-memory-page-events]"];
     expect(inOrder(part("records"), recordBlocks)).toEqual(recordBlocks);
+    expect(query("[data-memory-page-knowledge]")?.hasAttribute("open")).toBe(false);
+    expect(inOrder("[data-memory-page-read]", [part("records"), "[data-memory-page-knowledge]"])).toEqual([
+        part("records"),
+        "[data-memory-page-knowledge]",
+    ]);
 
     const jumpButtons = () =>
         [...target.querySelectorAll<HTMLButtonElement>("button[data-memory-page-jump]")].map((button) => [
@@ -640,6 +643,8 @@ it("manages per-target relationships, warns cleanly at 500+ chars without blocki
 it("resolves unsupported relationships via Keep and Revert in the Unsupported tab", async () => {
     serveCharacterRelationships();
     await open();
+    click("[data-memory-panel-tools]");
+    await settle();
     const unsupportedBtn = [...target.querySelectorAll<HTMLButtonElement>("[data-segment-btn]")].find((b) =>
         b.textContent?.startsWith(language.structuredMemory.panel.unsupported),
     )!;

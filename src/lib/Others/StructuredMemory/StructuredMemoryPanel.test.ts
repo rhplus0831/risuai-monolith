@@ -108,7 +108,8 @@ it("switches Coverage and Log with SegmentedControl and refreshes after each cha
     );
     await open();
     await chooseTab("coverage");
-    expect(target.querySelectorAll("[data-segment-btn]")).toHaveLength(10);
+    expect(target.querySelectorAll("[data-segment-btn]")).toHaveLength(5);
+    expect(query("[data-memory-panel-tools]")?.getAttribute("aria-pressed")).toBe("true");
     expect(query('[data-segment-btn][aria-pressed="true"]')?.textContent).toBe(
         language.structuredMemory.panel.coverage,
     );
@@ -198,7 +199,7 @@ it("aborts pending contents when switching tabs, switching chats, and unmounting
         await open();
         expect(requests).toHaveLength(1);
         expect(requests[0].signal.aborted).toBe(false);
-        await chooseTab("coverage");
+        await chooseTab("threads");
         expect(requests).toHaveLength(2);
         expect(requests[0].signal.aborted).toBe(true);
         expect(requests[1].signal.aborted).toBe(false);
@@ -933,18 +934,18 @@ it("opens Pages by default and Timeline for a pending target, with reading tabs 
                 `[role="group"][aria-label="${tabs.sections}"] [data-segment-btn]`,
             ),
         ].map((button) => button.textContent?.trim());
-    expect(tabLabels()).toEqual([
-        tabs.pages,
-        tabs.relationships,
-        tabs.facts,
-        tabs.held,
-        tabs.timeline,
-        tabs.threads,
-        tabs.coverage,
-        tabs.preview,
-        tabs.log,
-        tabs.settings,
-    ]);
+    expect(tabLabels()).toEqual([tabs.pages, tabs.relationships, tabs.facts, tabs.timeline, tabs.threads]);
+    expect(query("[data-memory-panel-tools]")?.getAttribute("aria-pressed")).toBe("false");
+    expect(query("[data-memory-panel-tools]")?.textContent?.trim()).toBe(tabs.tools);
+
+    click("[data-memory-panel-tools]");
+    await settle();
+    expect(query("[data-memory-panel-tools]")?.getAttribute("aria-pressed")).toBe("true");
+    expect(query('[data-memory-panel="settings"]')).not.toBeNull();
+    expect(tabLabels()).toEqual([tabs.held, tabs.coverage, tabs.preview, tabs.log, tabs.settings]);
+    click("[data-memory-panel-tools]");
+    await settle();
+    expect(query('[data-memory-panel="pages"]')).not.toBeNull();
 
     await unmount(instance!);
     mountedPanel.instance = undefined;
@@ -957,13 +958,13 @@ it("opens Pages by default and Timeline for a pending target, with reading tabs 
     serveUnsupported();
     click("[data-memory-panel-refresh]");
     await settle();
+    expect(tabLabels()).toEqual([tabs.pages, tabs.relationships, tabs.facts, tabs.timeline, tabs.threads]);
+    expect(query("[data-memory-panel-tools]")?.textContent?.trim()).toBe(`${tabs.tools} (3)`);
+    click("[data-memory-panel-tools]");
+    await settle();
+    expect(query('[data-memory-panel="unsupported"]')).not.toBeNull();
     expect(tabLabels()).toEqual([
-        tabs.pages,
-        tabs.relationships,
-        tabs.facts,
         tabs.held,
-        tabs.timeline,
-        tabs.threads,
         `${tabs.unsupported} (3)`,
         tabs.coverage,
         tabs.preview,
@@ -1403,12 +1404,21 @@ it.each([false, true])(
         expect(target.textContent).not.toMatch(/0 unsupported sections|0 pending repairs|Missing evidence \(0/);
         const button = notice!.querySelector<HTMLButtonElement>("button")!;
         expect(button.textContent?.trim()).toBe(overCap ? "View pages" : "Missing evidence");
-        const tabs = [...target.querySelectorAll("[data-segment-btn]")].map((tab) => tab.textContent?.trim());
-        if (overCap) expect(tabs.some((label) => label?.startsWith("Missing evidence"))).toBe(false);
-        else expect(tabs).toContain("Missing evidence (2 pages)");
+        const storyTabLabels = [...target.querySelectorAll("[data-segment-btn]")].map((tab) => tab.textContent?.trim());
+        expect(storyTabLabels.some((label) => label?.startsWith("Missing evidence"))).toBe(false);
+        expect(query("[data-memory-panel-tools]")?.textContent?.trim()).toBe(
+            overCap ? language.structuredMemory.panel.tools : `${language.structuredMemory.panel.tools} (2)`,
+        );
         button.click();
         await settle();
         expect(query(`[data-memory-panel="${overCap ? "pages" : "unsupported"}"]`)).not.toBeNull();
+        expect(query("[data-memory-panel-tools]")?.getAttribute("aria-pressed")).toBe(overCap ? "false" : "true");
+        if (!overCap) {
+            const toolTabLabels = [...target.querySelectorAll("[data-segment-btn]")].map((tab) =>
+                tab.textContent?.trim(),
+            );
+            expect(toolTabLabels).toContain("Missing evidence (2 pages)");
+        }
         expect(query('[data-memory-page="p"]')).not.toBeNull();
         expect(query('[data-memory-page="clear"]') !== null).toBe(overCap);
     },
@@ -1576,4 +1586,68 @@ it("shows one plugin warning above the Structured Memory preview only while with
         await device.setPluginOffHere("notes", false);
         await device.setPluginOffHere("search", false);
     }
+});
+
+it("counts only asymmetric facts on the Facts tab badge and remembers Story/Tool tabs across toggles", async () => {
+    const state = serveMemory();
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url === "/api/memory/structured/c/k") {
+            return Response.json({
+                revision: state.revision,
+                pages: [{ id: "p", title: "The gate", type: "location", bytes: 100 }],
+                trash: [],
+                events: [],
+                threads: [],
+                facts: [
+                    { id: "f-common", visibility: "common", fact: "Common fact", bytes: 50 },
+                    { id: "f-believes", visibility: "common", fact: "Misbelief", believes: true, bytes: 50 },
+                    { id: "f-secret", visibility: "secret", fact: "Secret fact", bytes: 50 },
+                    {
+                        id: "f-suppressed-secret",
+                        visibility: "secret",
+                        fact: "Hidden secret",
+                        suppressed: true,
+                        bytes: 50,
+                    },
+                ],
+                runs: [],
+                adoption: { adoptable: 0, declined: false, resettable: false },
+                rebuild: null,
+                recordedLanguage: null,
+                health: {
+                    paused: false,
+                    lastRunFailed: false,
+                    storedStale: 0,
+                    pendingRepairs: 0,
+                    unsupportedSections: 0,
+                    overBudgetSections: 0,
+                },
+                unsupportedPages: [],
+            });
+        }
+        return fetch(url, init, options);
+    });
+    await open();
+
+    const tabs = language.structuredMemory.panel;
+    const labels = () =>
+        [
+            ...target.querySelectorAll<HTMLButtonElement>(
+                `[role="group"][aria-label="${tabs.sections}"] [data-segment-btn]`,
+            ),
+        ].map((button) => button.textContent?.trim());
+
+    expect(labels()).toContain(`${tabs.facts} (2)`);
+    await chooseTab("threads");
+    click("[data-memory-panel-tools]");
+    await settle();
+    expect(query('[data-memory-panel="settings"]')).not.toBeNull();
+    await chooseTab("log");
+    click("[data-memory-panel-tools]");
+    await settle();
+    expect(query('[data-memory-panel="threads"]')).not.toBeNull();
+    click("[data-memory-panel-tools]");
+    await settle();
+    expect(query('[data-memory-panel="log"]')).not.toBeNull();
 });

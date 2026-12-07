@@ -249,6 +249,8 @@ export function serveMemory(
     });
     return state;
 }
+const TOOL_TABS = new Set(["held", "coverage", "preview", "log", "settings"]);
+
 export async function chooseTab(
     name:
         | "pages"
@@ -262,6 +264,12 @@ export async function chooseTab(
         | "log"
         | "settings",
 ) {
+    const wantTools = TOOL_TABS.has(name);
+    const toggle = query("[data-memory-panel-tools]");
+    if (toggle && toggle.getAttribute("aria-pressed") !== String(wantTools)) {
+        toggle.click();
+        await settle();
+    }
     // A label can carry a count, as "Threads (2)" does.
     const label = language.structuredMemory.panel[name];
     const button = [

@@ -272,19 +272,24 @@ it("renders facts with duplicate holder keys safely, filters by visibility/searc
     await settle();
 
     const items = () => [...target.querySelectorAll<HTMLElement>("[data-memory-fact-item]")];
-    expect(items().map((el) => el.dataset.memoryFactItem)).toEqual(["f-secret", "f-unsupported", "f-suppressed"]);
+    expect(query("[data-memory-fact-filter]")?.getAttribute("data-memory-fact-filter")).toBe("asymmetric");
+    expect(items().map((el) => el.dataset.memoryFactItem)).toEqual(["f-secret"]);
 
     const filterGroup = query("[data-memory-fact-filter]")!;
+    const allButton = [...filterGroup.querySelectorAll("button")].find((btn) =>
+        btn.textContent?.startsWith(`${language.structuredMemory.facts.filters.all} (`),
+    )!;
+    allButton.click();
+    flushSync();
+    expect(items().map((el) => el.dataset.memoryFactItem)).toEqual(["f-secret", "f-unsupported", "f-suppressed"]);
+
     const secretButton = [...filterGroup.querySelectorAll("button")].find((btn) =>
-        btn.textContent?.includes(language.structuredMemory.facts.filters.secret),
+        btn.textContent?.startsWith(`${language.structuredMemory.facts.filters.secret} (`),
     )!;
     secretButton.click();
     flushSync();
     expect(items().map((el) => el.dataset.memoryFactItem)).toEqual(["f-secret"]);
 
-    const allButton = [...filterGroup.querySelectorAll("button")].find((btn) =>
-        btn.textContent?.includes(language.structuredMemory.facts.filters.all),
-    )!;
     allButton.click();
     flushSync();
 
@@ -317,6 +322,7 @@ it("creates, edits, reveals, locks, suppresses, keeps, releases, and deletes fac
     await open();
     await chooseTab("facts");
     await settle();
+    chooseFactFilter("all");
 
     click("[data-memory-fact-add-open]");
     typePageField("[data-memory-fact-add] input", "New watchtower signal");
@@ -644,6 +650,8 @@ it("groups facts under All and narrows counts and belief marks to the chosen per
     );
     await open();
     await chooseTab("facts");
+    expect(factIds()).toEqual(["new-secret", "old-secret"]);
+    chooseFactFilter("all");
 
     expect(query('[data-memory-fact-person=""]')?.getAttribute("aria-current")).toBe("true");
     expect(query('[data-memory-fact-person=""]')?.textContent).toContain(language.structuredMemory.facts.factCount(6));
@@ -674,15 +682,21 @@ it("groups facts under All and narrows counts and belief marks to the chosen per
     );
     expect(factIds()).toEqual(["new-secret", "old-secret", "recent-common", "suppressed", "unsupported", "missing"]);
     expect(query(factHead("missing"))?.textContent).toContain(language.structuredMemory.facts.missingPage("gone"));
-    expect(query(factHead("old-secret"))?.textContent).not.toContain(language.structuredMemory.facts.stances.believes);
+    expect(query(factHead("old-secret"))?.textContent).toContain(language.structuredMemory.facts.believedBy);
 
     click('[data-memory-fact-person="ada"]');
     expect(personSelect().value).toBe("ada");
     expect(factIds()).toEqual(["new-secret", "old-secret", "recent-common"]);
+    expect(
+        [...target.querySelectorAll<HTMLElement>("[data-memory-fact-role-group]")].map(
+            (group) => group.dataset.memoryFactRoleGroup,
+        ),
+    ).toEqual(["knows", "believes", "about"]);
     expect(filterButtons().map((button) => button.textContent?.trim())).toEqual([
-        `${language.structuredMemory.facts.filters.all} (3)`,
-        `${language.structuredMemory.facts.filters.common} (1)`,
+        `${language.structuredMemory.facts.filters.asymmetric} (2)`,
         `${language.structuredMemory.facts.filters.secret} (2)`,
+        `${language.structuredMemory.facts.filters.common} (1)`,
+        `${language.structuredMemory.facts.filters.all} (3)`,
     ]);
     expect(query(factHead("old-secret"))?.textContent).toContain(language.structuredMemory.facts.stances.believes);
     expect(query(factHead("recent-common"))?.textContent).not.toContain(
@@ -703,7 +717,7 @@ it("groups facts under All and narrows counts and belief marks to the chosen per
             `${language.structuredMemory.facts.filters[special]} (0)`,
         );
         chooseFactFilter("all");
-        expect(filterButtons()).toHaveLength(3);
+        expect(filterButtons()).toHaveLength(4);
     }
 });
 
@@ -733,6 +747,7 @@ it("shares the person select with the people list and resets All when a page lea
     ]);
     await open();
     await chooseTab("facts");
+    chooseFactFilter("all");
     chooseSelectElement(personSelect(), "harbor");
     expect(query('[data-memory-fact-person="harbor"]')?.getAttribute("aria-current")).toBe("true");
     expect(query('[data-memory-fact-people-group="others"]')?.getAttribute("aria-expanded")).toBe("true");
@@ -759,6 +774,7 @@ it("shows evidence and actions only for the pressed row and sends its fact edits
     ]);
     await open();
     await chooseTab("facts");
+    chooseFactFilter("all");
     for (const id of ["secret", "keep", "preserve"]) {
         expect(query(factHead(id))?.getAttribute("aria-expanded")).toBe("false");
         expect(query(factRow(id))!.querySelectorAll("button")).toHaveLength(1);
@@ -820,6 +836,7 @@ it("puts away and restores a draft when its row closes or navigation removes it"
     ]);
     await open();
     await chooseTab("facts");
+    chooseFactFilter("all");
     const departures = [
         () => click(factHead("draft")),
         () => click(factHead("other")),
@@ -854,6 +871,7 @@ it("opens the current fact after Reveal and keeps the old draft as a copyable co
     serveFactsAndPages([fact("secret", { fact: "Saved secret", visibility: "secret" })]);
     await open();
     await chooseTab("facts");
+    chooseFactFilter("all");
     const recovery = mount(UnsavedEditorDrafts, { target });
     try {
         click(factHead("secret"));
@@ -927,6 +945,7 @@ it("preserves an edited fact as a conflict when a reread removes it", async () =
     const state = serveFactsAndPages([fact("gone", { subjectPageId: "harbor" }), fact("remaining")]);
     await open();
     await chooseTab("facts");
+    chooseFactFilter("all");
     click(factHead("gone"));
     press(`${factRow("gone")} [data-memory-fact-edit]`);
     typePageField("[data-memory-fact-edit-form] input", "Draft of a removed fact");
@@ -939,4 +958,208 @@ it("preserves an edited fact as a conflict when a reread removes it", async () =
     expect(target.textContent).toContain(language.structuredMemory.facts.changed);
     expect(editorDrafts.records).toMatchObject([{ state: "conflicted", value: { fact: "Draft of a removed fact" } }]);
     expect(sentEdits()).toEqual([]);
+});
+
+it("highlights unaware subjects and on-stage characters, role groups, and the read-only Matrix view", async () => {
+    const pages: MemoryPage[] = [
+        person("ada"),
+        person("bea"),
+        person("cora"),
+        person("dan"),
+        { ...person("scene", "scene"), participants: ["ada", "cora"] },
+    ];
+    const factsList: MemoryFact[] = [
+        fact("secret-unaware", {
+            fact: "Ada is the missing heir",
+            visibility: "secret",
+            subjectPageId: "ada",
+            holders: [{ pageId: "bea", stance: "knows" }],
+            updatedAt: 40,
+        }),
+        fact("common-belief", {
+            fact: "The harbor lighthouse is haunted",
+            visibility: "common",
+            holders: [{ pageId: "ada", stance: "believes" }],
+            updatedAt: 30,
+        }),
+        fact("common-plain", {
+            fact: "Tide rises at noon",
+            visibility: "common",
+            subjectPageId: "cora",
+            holders: [{ pageId: "ada", stance: "knows" }],
+            updatedAt: 20,
+        }),
+        fact("suppressed-secret", {
+            fact: "Forgotten secret",
+            visibility: "secret",
+            suppressed: true,
+            updatedAt: 10,
+        }),
+    ];
+    serveFactsAndPages(factsList, { pages });
+    await open();
+    await chooseTab("facts");
+
+    // Default filter is asymmetric: shows secret + common-belief, omits plain common and suppressed secret.
+    expect(factIds()).toEqual(["secret-unaware", "common-belief"]);
+    expect(query(`${factRow("secret-unaware")} [data-memory-fact-unaware-subject]`)?.textContent).toContain("ada");
+    expect(query(`${factRow("secret-unaware")} [data-memory-fact-unaware-stage]`)?.textContent).toContain("cora");
+    expect(query(`${factRow("secret-unaware")} [data-memory-fact-unaware-stage]`)?.textContent).not.toContain("dan");
+
+    // Ada has an unaware secret kept from her; Bea holds 1 secret and 0 unaware secrets.
+    expect(query('[data-memory-fact-person="ada"] [data-memory-fact-person-unaware]')?.textContent?.trim()).toBe("1");
+    expect(query('[data-memory-fact-person="bea"] [data-memory-fact-person-unaware]')).toBeNull();
+
+    // Selecting Ada shows her unaware secret under the unaware role group.
+    click('[data-memory-fact-person="ada"]');
+    expect(
+        [...target.querySelectorAll<HTMLElement>("[data-memory-fact-role-group]")].map(
+            (group) => group.dataset.memoryFactRoleGroup,
+        ),
+    ).toEqual(["believes", "unaware"]);
+    click('[data-memory-fact-person=""]');
+
+    // Editing a fact and toggling to Matrix preserves the draft and closes the form cleanly.
+    click(factHead("secret-unaware"));
+    press(`${factRow("secret-unaware")} [data-memory-fact-edit]`);
+    typePageField("[data-memory-fact-edit-form] input", "Preserved before matrix");
+
+    const viewButtons = () => [...target.querySelectorAll<HTMLButtonElement>("[data-memory-fact-view] button")];
+    viewButtons()
+        .find((btn) => btn.textContent?.trim() === language.structuredMemory.facts.views.matrix)!
+        .click();
+    flushSync();
+
+    expect(query("[data-memory-fact-matrix]")).not.toBeNull();
+    expect(query("[data-memory-fact-edit-form]")).toBeNull();
+    expect(editorDrafts.records).toMatchObject([{ state: "preserved", value: { fact: "Preserved before matrix" } }]);
+
+    // Relevant scope shows ada, cora (stage), bea (holder), omitting dan (offstage & unreferenced).
+    const headers = () =>
+        [...target.querySelectorAll<HTMLElement>("[data-memory-fact-matrix] thead th")]
+            .slice(1)
+            .map((th) => th.textContent?.trim());
+    expect(headers().some((text) => text?.startsWith("dan"))).toBe(false);
+    expect(headers().some((text) => text?.startsWith("ada"))).toBe(true);
+    expect(headers().some((text) => text?.startsWith("bea"))).toBe(true);
+    expect(headers().some((text) => text?.startsWith("cora"))).toBe(true);
+
+    // Switch scope to all characters and check dan appears.
+    const scopeButtons = () => [
+        ...target.querySelectorAll<HTMLButtonElement>("[data-memory-fact-matrix-scope] button"),
+    ];
+    scopeButtons()
+        .find((btn) => btn.textContent?.trim() === language.structuredMemory.facts.matrix.scopes.all)!
+        .click();
+    flushSync();
+    expect(headers().some((text) => text?.startsWith("dan"))).toBe(true);
+
+    // Cell stances reflect knows, believes, unaware-subject, unaware, and common.
+    expect(query('[data-memory-fact-cell="secret-unaware:bea"]')?.getAttribute("data-stance")).toBe("knows");
+    expect(query('[data-memory-fact-cell="secret-unaware:ada"]')?.getAttribute("data-stance")).toBe("unaware-subject");
+    expect(query('[data-memory-fact-cell="secret-unaware:cora"]')?.getAttribute("data-stance")).toBe("unaware");
+    expect(query('[data-memory-fact-cell="common-belief:ada"]')?.getAttribute("data-stance")).toBe("believes");
+    expect(query('[data-memory-fact-cell="common-belief:bea"]')?.getAttribute("data-stance")).toBe("common");
+
+    // Clicking a matrix row switches back to List with that fact expanded and highlighted.
+    click("[data-memory-fact-matrix] tbody th button");
+    await settle();
+    expect(query("[data-memory-fact-matrix]")).toBeNull();
+    expect(query('[data-memory-fact-item="secret-unaware"]')?.getAttribute("aria-current")).toBe("true");
+    expect(query(factHead("secret-unaware"))?.getAttribute("aria-expanded")).toBe("true");
+});
+
+it("groups character page Read facts by perspective and hides empty slots with an Add in Manage line", async () => {
+    const pages: MemoryPage[] = [
+        {
+            ...person("ada"),
+            sections: [
+                { heading: "identity", body: "Watchman", provenance: [], sources: [], locked: false, updatedAt: 1 },
+            ],
+            entries: [
+                {
+                    id: "e-inv",
+                    slot: "inventory",
+                    label: "Lantern",
+                    text: "Iron lantern",
+                    provenance: [],
+                    sources: [],
+                    locked: false,
+                    updatedAt: 1,
+                },
+            ],
+        },
+        person("bea"),
+    ];
+    const factsList: MemoryFact[] = [
+        fact("f-knows", {
+            fact: "Harbor gate code",
+            visibility: "secret",
+            holders: [{ pageId: "ada", stance: "knows" }],
+            locked: true,
+            userCorrected: true,
+            updatedAt: 40,
+        }),
+        fact("f-believes", {
+            fact: "The pier is safe",
+            visibility: "common",
+            holders: [{ pageId: "ada", stance: "believes" }],
+            updatedAt: 30,
+        }),
+        fact("f-unaware", {
+            fact: "Ada is being watched",
+            visibility: "secret",
+            subjectPageId: "ada",
+            holders: [{ pageId: "bea", stance: "knows" }],
+            updatedAt: 20,
+        }),
+        fact("f-about", {
+            fact: "Ada works night shifts",
+            visibility: "common",
+            subjectPageId: "ada",
+            holders: [],
+            updatedAt: 10,
+        }),
+    ];
+    serveFactsAndPages(factsList, { pages });
+    await open();
+    await chooseTab("pages");
+    click('[data-memory-page="ada"]');
+    await settle();
+
+    // Empty entry slots and their placeholder lines are hidden in Read mode; empty fields appear in one line.
+    expect(query('[data-memory-entry-slot="inventory"]')).not.toBeNull();
+    for (const emptySlot of ["condition", "goals", "openContinuity"]) {
+        expect(query(`[data-memory-entry-slot="${emptySlot}"]`)).toBeNull();
+    }
+    expect(query("[data-memory-entry-empty]")).toBeNull();
+    const emptyLine = query("[data-memory-page-empty-fields]");
+    expect(emptyLine?.textContent).toContain(language.structuredMemory.pages.headings.currentState);
+    expect(emptyLine?.textContent).toContain(language.structuredMemory.pages.headings.condition);
+    expect(emptyLine?.textContent).toContain(language.structuredMemory.pages.headings.relationships);
+    expect(emptyLine?.textContent).not.toContain(language.structuredMemory.pages.headings.inventory);
+
+    // Character Read view groups facts by perspective and hides internal lock/userCorrected badges.
+    expect(
+        [...target.querySelectorAll<HTMLElement>("[data-memory-page-fact-group]")].map(
+            (group) => group.dataset.memoryPageFactGroup,
+        ),
+    ).toEqual(["knows", "believes", "unaware", "about"]);
+    expect(query('[data-memory-page-fact-item="f-knows"]')?.textContent).not.toContain(
+        language.structuredMemory.facts.badges.locked,
+    );
+    expect(query('[data-memory-page-fact-item="f-knows"]')?.textContent).not.toContain(
+        language.structuredMemory.facts.badges.userCorrected,
+    );
+    expect(query('[data-memory-page-fact-item="f-unaware"]')?.textContent).toContain(
+        language.structuredMemory.pages.facts.unawareBadge,
+    );
+
+    // Clicking "Add in Manage" switches to Manage where empty entry slots and maintenance badges appear.
+    click("[data-memory-page-empty-manage]");
+    await settle();
+    expect(query('[data-memory-entry-slot="goals"] [data-memory-entry-empty]')).not.toBeNull();
+    expect(query('[data-memory-page-fact-item="f-knows"]')?.textContent).toContain(
+        language.structuredMemory.facts.badges.locked,
+    );
 });

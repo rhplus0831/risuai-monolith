@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { DatabaseSync } from "node:sqlite";
+import path from "node:path";
 import { expect, it } from "vitest";
 import type { MemoryFact, MemoryPage } from "../../../shared/structuredMemory.ts";
 import {
@@ -229,4 +231,59 @@ it("finds facts by query text and pageId, remaps facts on page merge, and clears
     const clearedFactsOnly = await answer(await s.json(`${base}/clear`, { revision: factsOnlyRev }));
     expect(clearedFactsOnly.cleared).toBe(true);
     expect(s.store.memory.readContents(characterId, chatId)?.facts).toEqual([]);
+});
+
+it("projects believes and suppressed flags in contents facts and survives malformed fact JSON rows", async () => {
+    const s = await server();
+    const ada = charPage("ada", "Ada");
+    const common: MemoryFact = {
+        id: "f-common",
+        fact: "Harbor opens at dawn",
+        visibility: "common",
+        holders: [{ pageId: "ada", stance: "knows" }],
+        quote: "",
+        provenance: [],
+        sources: [],
+        locked: false,
+        updatedAt: 1,
+    };
+    const misbelief: MemoryFact = {
+        ...common,
+        id: "f-believes",
+        fact: "Bridge is closed",
+        holders: [{ pageId: "ada", stance: "believes" }],
+        updatedAt: 2,
+    };
+    const suppressed: MemoryFact = {
+        ...common,
+        id: "f-suppressed",
+        fact: "Old rumor",
+        visibility: "secret",
+        suppressed: true,
+        updatedAt: 3,
+    };
+    const badHolders: MemoryFact = {
+        ...common,
+        id: "f-corrupt",
+        fact: "Corrupt holders",
+        updatedAt: 4,
+    };
+    s.write({ pages: [ada], facts: [common, misbelief, suppressed, badHolders] });
+    const db = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"));
+    try {
+        db.prepare("UPDATE memory_facts SET data = ? WHERE id = ?").run(
+            '{"id":"f-corrupt","holders":"not-array"}',
+            "f-corrupt",
+        );
+    } finally {
+        db.close();
+    }
+
+    const contents = await answer(await s.request(base));
+    expect(contents.facts).toEqual([
+        { id: "f-common", visibility: "common", fact: "Harbor opens at dawn", bytes: expect.any(Number) },
+        { id: "f-believes", visibility: "common", fact: "Bridge is closed", believes: true, bytes: expect.any(Number) },
+        { id: "f-suppressed", visibility: "secret", fact: "Old rumor", suppressed: true, bytes: expect.any(Number) },
+        { id: "f-corrupt", visibility: "common", bytes: expect.any(Number) },
+    ]);
 });

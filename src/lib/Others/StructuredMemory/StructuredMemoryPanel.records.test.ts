@@ -1104,6 +1104,10 @@ it("shows held candidate count badge and supports dismiss, restore, and promote 
     });
 
     await open();
+    const toolsLabel = () => query("[data-memory-panel-tools]")?.textContent?.trim();
+    expect(toolsLabel()).toBe(`${language.structuredMemory.panel.tools} (1)`);
+    click("[data-memory-panel-tools]");
+    await settle();
     const heldLabel = () =>
         [
             ...target.querySelectorAll(
@@ -1125,11 +1129,13 @@ it("shows held candidate count badge and supports dismiss, restore, and promote 
     buttonNamed(language.structuredMemory.held.dismiss).click();
     await settle();
     expect(heldLabel()).toBe(language.structuredMemory.panel.held);
+    expect(toolsLabel()).toBe(language.structuredMemory.panel.tools);
 
     // Restore brings it back, then Promote creates the page and opens Pages tab.
     buttonNamed(language.structuredMemory.held.restore).click();
     await settle();
     expect(heldLabel()).toBe(`${language.structuredMemory.panel.held} (1)`);
+    expect(toolsLabel()).toBe(`${language.structuredMemory.panel.tools} (1)`);
 
     buttonNamed(language.structuredMemory.held.promote).click();
     await settle();

@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { ChevronDownIcon, ChevronRightIcon, LockIcon } from "@lucide/svelte";
+    import { ChevronDownIcon, ChevronRightIcon, EyeOffIcon, LockIcon } from "@lucide/svelte";
     import { language } from "src/lang";
     import type { MemoryFactPeopleGroups } from "src/ts/process/structuredMemory.svelte";
 
@@ -8,7 +8,7 @@
     let folded = $state({ others: true, without: true });
 </script>
 
-{#snippet person(id: string, title: string, facts: number, secrets: number)}
+{#snippet person(id: string, title: string, facts: number, secrets: number, unawareSecrets = 0)}
     <button
         type="button"
         class="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left transition-colors hover:bg-selected"
@@ -29,13 +29,23 @@
             </span>
             <span class="sr-only">, {text.secretCount(secrets)}</span>
         {/if}
+        {#if id !== "" && unawareSecrets > 0}
+            <span
+                class="inline-flex shrink-0 items-center gap-1 text-xs tabular-nums text-warning-500"
+                data-memory-fact-person-unaware
+                aria-hidden="true"
+            >
+                <EyeOffIcon size={12} aria-hidden="true" />{unawareSecrets}
+            </span>
+            <span class="sr-only">, {text.unawareSecretCount(unawareSecrets)}</span>
+        {/if}
     </button>
 {/snippet}
 
 <div class="flex min-w-0 flex-col gap-0.5" data-memory-fact-people>
     {@render person("", text.filters.all, people.all.facts, people.all.secrets)}
     {#each people.characters as row (row.id)}
-        {@render person(row.id, row.title, row.facts, row.secrets)}
+        {@render person(row.id, row.title, row.facts, row.secrets, row.unawareSecrets)}
     {/each}
     {#each ["others", "without"] as const as group (group)}
         {@const rows = people[group]}
@@ -55,7 +65,7 @@
             </button>
             {#if open}
                 {#each rows as row (row.id)}
-                    {@render person(row.id, row.title, row.facts, row.secrets)}
+                    {@render person(row.id, row.title, row.facts, row.secrets, row.unawareSecrets)}
                 {/each}
             {/if}
         {/if}
