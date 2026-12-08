@@ -229,7 +229,109 @@ async function seedWorld(s: SearchServer) {
     await s.batch({ chats: [createChat("§playground", "pk", [m("p1", "hit playground")])] });
 }
 
+async function seedPinnedChats(s: SearchServer) {
+    const snapshot = (id: string, characterId: string, name?: unknown) => ({
+        kind: "characterVersions",
+        id,
+        baseRevision: null,
+        data: { id, characterId, label: id, createdAt: 1, card: { name } },
+    });
+    const chats = [
+        { id: "pinned", pin: "old" },
+        { id: "unnamed", pin: "unnamed" },
+        { id: "non-string-name", pin: "non-string-name" },
+        { id: "missing", pin: "gone" },
+        { id: "unlisted", pin: "unlisted" },
+        { id: "wrong-owner", pin: "foreign" },
+    ];
+    await s.batch({
+        ops: [
+            character("alice", {
+                versions: ["old", "unnamed", "non-string-name", "gone", "foreign"].map((id) => ({
+                    id,
+                    label: id,
+                    characterVersion: "1",
+                    createdAt: 1,
+                })),
+            }),
+            character("bob"),
+            snapshot("old", "alice", "Snapshot Alice"),
+            snapshot("unnamed", "alice"),
+            snapshot("non-string-name", "alice", 42),
+            snapshot("unlisted", "alice", "Unlisted Alice"),
+            snapshot("foreign", "bob", "Snapshot Bob"),
+        ],
+        chats: chats.map(({ id, pin }) => ({
+            characterId: "alice",
+            chatId: id,
+            baseRevision: null,
+            ops: [
+                {
+                    op: "create",
+                    chat: {
+                        characterVersionId: pin,
+                        name: `Chat ${id}`,
+                        message: [
+                            m(`${id}-first`, "A beacon flashed.", "char"),
+                            m(`${id}-last`, "The beacon is blue.", "char"),
+                        ],
+                    },
+                },
+            ],
+        })),
+    });
+}
+
 describe("POST /api/chats/search hits", () => {
+    it.each([
+        { name: "chat", scope: { characterId: "alice", chatId: "pinned" } },
+        { name: "character", scope: { characterId: "alice" } },
+        { name: "all", scope: {} },
+    ])("labels pinned hits with the snapshot card in $name scope across cursor pages", async ({ scope }) => {
+        const s = await createSearchServer();
+        await seedPinnedChats(s);
+        const pages = await s.allPages({ ...scope, query: "beacon", limit: 1 });
+        const hits = pages.flatMap((page) => page.hits).filter((hit) => hit.chatId === "pinned");
+
+        expect(hits).toMatchObject([
+            {
+                characterId: "alice",
+                chatId: "pinned",
+                messageId: "pinned-last",
+                chatName: "Chat pinned",
+                role: "char",
+                snippet: "The beacon is blue.",
+                matchStart: 4,
+                matchLength: 6,
+            },
+            {
+                characterId: "alice",
+                chatId: "pinned",
+                messageId: "pinned-first",
+                chatName: "Chat pinned",
+                role: "char",
+                snippet: "A beacon flashed.",
+                matchStart: 2,
+                matchLength: 6,
+            },
+        ]);
+        expect(hits.map(({ characterName }) => characterName)).toEqual(["Snapshot Alice", "Snapshot Alice"]);
+    });
+
+    it("uses an empty name for unnamed snapshots and the head name for invalid pins", async () => {
+        const s = await createSearchServer();
+        await seedPinnedChats(s);
+        const { hits } = await s.page({ characterId: "alice", query: "blue" });
+        expect(Object.fromEntries(hits.map(({ chatId, characterName }) => [chatId, characterName]))).toEqual({
+            pinned: "Snapshot Alice",
+            unnamed: "",
+            "non-string-name": "",
+            missing: "Name of alice",
+            unlisted: "Name of alice",
+            "wrong-owner": "Name of alice",
+        });
+    });
+
     it("finds Korean and English text with snippets whose offsets point at the match, newest chat and message first", async () => {
         const s = await createSearchServer();
         const english = `${"p".repeat(100)}WORLD${"s".repeat(200)}`;

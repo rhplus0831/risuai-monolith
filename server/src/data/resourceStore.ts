@@ -71,6 +71,7 @@ import {
     type StructuredMemorySettings,
 } from "../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
+import { overlayPinnedVersion } from "../jobs/effectiveCharacter.ts";
 import {
     applyItemPatch,
     applyFieldPatch,
@@ -1089,6 +1090,15 @@ export function createResourceStore(options: {
     const selectSearchCharacter = db.prepare(
         "SELECT json_extract(data, '$.name') AS name, json_extract(data, '$.trashTime') AS trashTime, " +
             "json_extract(data, '$.type') AS type, octet_length(data) AS bytes FROM resources WHERE kind = ? AND id = ?",
+    );
+    const selectSearchVersions = db.prepare(
+        "SELECT CASE json_type(data, '$.versions') WHEN 'array' THEN json_extract(data, '$.versions') END AS versions, " +
+            "octet_length(data) AS bytes FROM resources WHERE kind = ? AND id = ?",
+    );
+    const selectSearchVersionName = db.prepare(
+        "SELECT seq, revision, json_extract(data, '$.characterId') AS characterId, " +
+            "CASE json_type(data, '$.card.name') WHEN 'text' THEN json_extract(data, '$.card.name') END AS name, " +
+            "octet_length(data) AS bytes FROM resources WHERE kind = ? AND id = ? AND json_type(data, '$.card') = 'object'",
     );
     const selectRecordBytes = db.prepare("SELECT octet_length(data) AS bytes FROM resources WHERE kind = ? AND id = ?");
     // One setting, without parsing its whole section in JavaScript.
@@ -4104,9 +4114,9 @@ export function createResourceStore(options: {
          * end (`next` null). Before the first batch and after every
          * yield it checks, in order: `signal` (throws its reason), the store being open
          * (`ResourceStoreClosedError`), the epoch (`MessageSearchEpochError` once a restore replaced
-         * the data), and `between` (the route's maintenance gate). A character's eligibility and name
-         * are read once per page, so trashing one mid-page takes effect on the next page. Refuses to
-         * start inside a store transaction.
+         * the data), and `between` (the route's maintenance gate). A head's eligibility and name are
+         * read once per page, and each chat's labels are resolved on its first hit. Refuses to start
+         * inside a store transaction.
          */
         async searchMessages(
             request: {
@@ -4181,8 +4191,51 @@ export function createResourceStore(options: {
                 }
             }
             const hits: MessageSearchHit[] = [];
-            const chatNames = new Map<number, string>();
+            const chatLabels = new Map<number, Pick<MessageSearchHit, "chatName" | "characterName">>();
             let scannedBytes = 0;
+            let pinBytes = 0;
+            let pinBytesAtBatchStart = 0;
+            const pageFull = () => hits.length >= request.limit || scannedBytes + pinBytes >= options.budgetBytes;
+            const versionsKind = kinds.get(RESOURCE_KIND.characterVersions);
+            // The resolver needs membership and ownership, but search only displays the card's name.
+            const pinnedVersions = {
+                get<T>(kind: ResourceKind<T>, id: string): { revision: string; data: T } | null {
+                    const row = selectSearchVersionName.get(kind.name, id) as
+                        | { seq: number; revision: number; characterId: unknown; name: unknown; bytes: number }
+                        | undefined;
+                    if (!row) return null;
+                    pinBytes += row.bytes;
+                    return {
+                        revision: token(row.seq, row.revision),
+                        data: { characterId: row.characterId, card: { name: row.name } } as T,
+                    };
+                },
+            };
+            const labelChat = (chat: MessageSearchChat) => {
+                const { name: chatName, characterVersionId } = chatTables.searchChatLabel(chat.seq);
+                let characterName = character(chat.characterId).info?.name ?? "";
+                if (characterVersionId && versionsKind) {
+                    const owner = selectSearchVersions.get(RESOURCE_KIND.characters, chat.characterId) as
+                        { versions: string | null; bytes: number } | undefined;
+                    if (owner) {
+                        pinBytes += owner.bytes;
+                        const pinned = overlayPinnedVersion(
+                            pinnedVersions,
+                            versionsKind,
+                            {
+                                chaId: chat.characterId,
+                                versions: owner.versions ? JSON.parse(owner.versions) : null,
+                                name: "",
+                            },
+                            { characterVersionId },
+                        );
+                        if (pinned.versionId !== undefined) {
+                            characterName = typeof pinned.character.name === "string" ? pinned.character.name : "";
+                        }
+                    }
+                }
+                return { chatName, characterName };
+            };
             const visit = (chat: MessageSearchChat, row: MessageSearchRow) => {
                 scannedBytes += row.bytes;
                 if (row.hit !== null) {
@@ -4192,20 +4245,19 @@ export function createResourceStore(options: {
                         request.query,
                     );
                     if (!match) {
-                        return scannedBytes >= options.budgetBytes;
+                        return pageFull();
                     }
-                    let chatName = chatNames.get(chat.seq);
-                    if (chatName === undefined) {
-                        chatName = chatTables.searchChatName(chat.seq);
-                        chatNames.set(chat.seq, chatName);
+                    let labels = chatLabels.get(chat.seq);
+                    if (!labels) {
+                        labels = labelChat(chat);
+                        chatLabels.set(chat.seq, labels);
                     }
                     const { snippet, matchStart, matchLength } = match;
                     hits.push({
                         characterId: chat.characterId,
                         chatId: chat.id,
                         messageId: row.id,
-                        chatName,
-                        characterName: character(chat.characterId).info?.name ?? "",
+                        ...labels,
                         role: message.role === "user" ? "user" : "char",
                         ...(typeof message.time === "number" && Number.isFinite(message.time)
                             ? { time: message.time }
@@ -4215,10 +4267,12 @@ export function createResourceStore(options: {
                         matchLength,
                     });
                 }
-                return hits.length >= request.limit || scannedBytes >= options.budgetBytes;
+                // Pin lookups have their own batch charge because they happen after a message matches.
+                return pageFull() || pinBytes - pinBytesAtBatchStart >= options.batchBytes;
             };
             let resume: MessageSearchResume = request.cursor ? { message: request.cursor } : null;
             for (;;) {
+                pinBytesAtBatchStart = pinBytes;
                 const batch = chatTables.searchBatch({
                     scope,
                     pattern: request.query,
@@ -4228,7 +4282,7 @@ export function createResourceStore(options: {
                     visit,
                 });
                 resume = batch.resume;
-                if (batch.stopped && resume && "message" in resume) {
+                if (batch.stopped && pageFull() && resume && "message" in resume) {
                     return { hits, next: resume.message, scannedBytes };
                 }
                 if (batch.end) {

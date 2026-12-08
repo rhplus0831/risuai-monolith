@@ -31,7 +31,6 @@ Words the entries use:
 
 - [Backup and sync](#backup-and-sync): 2
 - [CBS and transforms](#cbs-and-transforms): 1
-- [Characters and modules](#characters-and-modules): 1
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 3
 - [Structured Memory](#structured-memory): 3
@@ -63,24 +62,6 @@ Words the entries use:
 **Why it matters:** a batch of cache-hit probes with large rendered bodies can amplify response serialization memory concurrently outside the render cap.
 
 **Suggested handling:** account full cache-hit and continuation payloads against an aggregate response budget under a bounded serialization pool.
-
-## Characters and modules
-
-### Message search names a pinned chat's hits with the head card's name
-
-`searchMessages` (`server/src/data/resourceStore.ts:4094`) reads each character's name from its `characters` record
-(`character`, `:4116`) and puts it in every hit (`:4191`), in all three scopes; `server/src/routes/messageSearch.ts:244`
-forwards the hits and `src/lib/Others/MessageSearch.svelte:376` shows the name as it is. A chat whose
-`Chat.characterVersionId` names a snapshot runs on that snapshot's card (`overlayPinnedVersion`,
-`server/src/jobs/effectiveCharacter.ts`), so when that card has another name, the chat's hits show the head's name, not
-the one the chat shows. Display only. Read, not run.
-
-**Why it matters:** chat-scoped readers show a pinned chat under its snapshot's card (`persistence.md` › Character
-versions); a hit that names another character than the chat it opens reads as a wrong match.
-
-**Suggested handling:** resolve each hit's name from its chat's effective character in `searchMessages` (the chat's pin
-through `overlayPinnedVersion`, read once per chat as `chatNames` is), or keep the head's name and record it as a
-Limitation.
 
 ## Plugins
 

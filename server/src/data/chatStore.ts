@@ -1977,7 +1977,11 @@ export function createChatTables(
     const searchNextCharacterChat = db.prepare(
         "SELECT seq, characterId, id FROM chats WHERE characterId = ? AND seq < ? AND trashedAt IS NULL ORDER BY seq DESC LIMIT 1",
     );
-    const searchChatName = db.prepare("SELECT json_extract(meta, '$.name') AS name FROM chats WHERE seq = ?");
+    const searchChatLabel = db.prepare(
+        "SELECT json_extract(meta, '$.name') AS name, " +
+            "CASE json_type(meta, '$.characterVersionId') WHEN 'text' THEN json_extract(meta, '$.characterVersionId') END " +
+            "AS characterVersionId FROM chats WHERE seq = ?",
+    );
     const searchAnchor = db.prepare("SELECT position FROM messages WHERE chatSeq = ? AND id = ?");
     // `octet_length` is the stored text's UTF-8 size (`length` on TEXT counts characters).
     // `substr(text, 1)` preserves LIKE's stop at the first NUL; SQLite's lower folds ASCII only.
@@ -4000,10 +4004,13 @@ export function createChatTables(
             return tokens.token(order.seq, revision);
         },
 
-        /** A chat's metadata `name` for a search hit ("" when it has none or the chat is gone). */
-        searchChatName(seq: number): string {
-            const row = searchChatName.get(seq) as { name: unknown } | undefined;
-            return typeof row?.name === "string" ? row.name : "";
+        /** The chat metadata needed to label its first hit on a search page. */
+        searchChatLabel(seq: number): { name: string; characterVersionId?: string } {
+            const row = searchChatLabel.get(seq);
+            return {
+                name: typeof row?.name === "string" ? row.name : "",
+                characterVersionId: typeof row?.characterVersionId === "string" ? row.characterVersionId : undefined,
+            };
         },
 
         /**
