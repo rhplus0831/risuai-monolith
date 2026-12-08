@@ -532,9 +532,17 @@ export function storedMemoryGreeting(stored: unknown): MemoryGreetingSource | nu
     return { fmIndex: stored.fmIndex, hash: stored.hash };
 }
 
-/** Whether a citation names the current greeting; no greeting can match a group or reset chat. */
+/** Whether a citation names the current greeting at its exact index. */
 export function greetingCited(source: MemoryGreetingSource | null, current: MemoryGreetingSource | null): boolean {
     return source !== null && current !== null && source.fmIndex === current.fmIndex && source.hash === current.hash;
+}
+
+/** A historical citation still matches when the same normalized greeting text moves to another index. */
+export function greetingTextMatches(
+    source: MemoryGreetingSource | null,
+    current: MemoryGreetingSource | null,
+): boolean {
+    return source !== null && current !== null && source.hash === current.hash;
 }
 
 /** The greeting that starts this solo chat's eligible history, using its effective stored index. */

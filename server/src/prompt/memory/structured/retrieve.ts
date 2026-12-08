@@ -16,7 +16,7 @@ import {
     MEMORY_STALE_REASONS,
     MEMORY_GREETING_EVIDENCE_ID,
     storedMemoryGreeting,
-    greetingCited,
+    greetingTextMatches,
     isStoryDate,
     type MemoryEvent,
     memoryEventCovers,
@@ -614,7 +614,7 @@ async function evidenceItems(
                 !used.has(index) &&
                 hasText(entries[index]) &&
                 (entries[index].greeting === undefined ||
-                    greetingCited(storedMemoryGreeting(event.greeting), entries[index].greeting ?? null)),
+                    greetingTextMatches(storedMemoryGreeting(event.greeting), entries[index].greeting ?? null)),
         );
         for (const index of [...new Set(fresh)].slice(0, RETRIEVAL_LIMITS.excerptsPerEvent)) {
             used.add(index);
@@ -636,7 +636,7 @@ async function evidenceItems(
                 (entries[index].greeting !== undefined
                     ? window.dropped.has(index) &&
                       covering.some((event) =>
-                          greetingCited(storedMemoryGreeting(event.greeting), entries[index].greeting ?? null),
+                          greetingTextMatches(storedMemoryGreeting(event.greeting), entries[index].greeting ?? null),
                       )
                     : entries[index].messageId !== undefined),
         )

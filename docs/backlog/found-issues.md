@@ -33,7 +33,7 @@ Words the entries use:
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 2
-- [Structured Memory](#structured-memory): 3
+- [Structured Memory](#structured-memory): 2
 
 ## Backup and sync
 
@@ -108,24 +108,3 @@ Words the entries use:
 **Why it matters:** a multi-tab user confirming an outdated Abandon prompt can discard a newly started rebuild's staged progress.
 
 **Suggested handling:** include a stable rebuild run ID in status responses and require it to match on abandon.
-
-### Greeting citations read "changed" after a card change that keeps the greeting text
-
-`greetingCited` (`shared/structuredMemory.ts:536-538`) matches a stored greeting citation only when its `fmIndex` and
-its text hash both equal the current greeting's. A `followLatest` merge, an activation whose unpinned chats follow the
-new card (`pinUnpinnedChats` not true) and a Chat Binding version switch move the chat's `fmIndex` with
-`transitionGreetingIndex` (`shared/characterVersions.ts:199-213`) to wherever the new card holds the same text. Events
-citing the old index then fail the check although the text is unchanged: the Coverage, Timeline and Pages tabs
-(`CoverageTab.svelte:95`, `TimelineTab.svelte:229`, `PagesTab.svelte:496`) mark them "changed" through
-`memoryGreetingChanged` (`src/ts/process/structuredMemory.svelte.ts:2960-2970`) until the user keeps the current
-greeting, retrieval no longer offers the greeting as such an event's evidence once it has left the window
-(`server/src/prompt/memory/structured/retrieve.ts:617`, `:639`), and `repeatsEvent` (`analysis.ts:582-600`) no longer
-counts a new recording as a repeat of one. `structured-memory/lifecycle.md` › Character versions states the panel side.
-Read, not run.
-
-**Why it matters:** a user who merges an updated card sees greeting citations flagged for a change that did not happen,
-and the greeting drops out of retrieved evidence.
-
-**Suggested handling:** the owner decides whether a citation names the greeting's text (compare the hash alone) or its
-place (keep the index and record the panel behavior as a Limitation); a third option is to rewrite the chat's greeting
-citations when a card change moves `fmIndex`.

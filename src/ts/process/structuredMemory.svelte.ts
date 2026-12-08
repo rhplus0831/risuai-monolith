@@ -42,6 +42,7 @@ import {
     memoryGreetingHashFields,
     memoryChatGreeting,
     greetingCited,
+    greetingTextMatches,
     type MemoryGreetingSource,
     type MemoryRunKind,
     type MemoryRunSubject,
@@ -2964,7 +2965,7 @@ export function memoryGreetingChanged(
     const source = storedMemoryGreeting(event.greeting);
     return (
         source !== null &&
-        !greetingCited(source, current) &&
+        !greetingTextMatches(source, current) &&
         !greetingCited(storedMemoryGreeting(event.greetingKept), current)
     );
 }

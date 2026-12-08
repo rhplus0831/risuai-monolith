@@ -3,7 +3,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
 import type { MemoryEvent, MemoryThread } from "../../../../../shared/structuredMemory.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../../../data/kinds.ts";
-import { messageSourceHash } from "../../../data/memoryStore.ts";
+import { greetingSourceHash, messageSourceHash } from "../../../data/memoryStore.ts";
 import { createResourceStore } from "../../../data/resourceStore.ts";
 import { memoryRecords, writeMemory } from "../../../tests/memoryFixtures.ts";
 import { admitAnalysis, parseAnalysis } from "./analysis.ts";
@@ -290,6 +290,51 @@ describe("analysis admission", () => {
         writeMemory(store, "c", "k", { events: [admitted.event] });
 
         expect(store.memory.readRecord("c", "k", "events", stored.id)!.data.sources).toEqual([null, first, repeat]);
+    });
+
+    it.each([
+        { windowType: "an ordinary later window", citeGreeting: false },
+        { windowType: "a window with a new greeting citation", citeGreeting: true },
+    ])("consolidates a repeat after the greeting moves for $windowType", ({ citeGreeting }) => {
+        const text = "Cara, I will return.";
+        const original = { fmIndex: 0, hash: greetingSourceHash(text) };
+        const current = { ...original, fmIndex: 1 };
+        const previous: Message = { chatId: "first", role: "char", data: "Cara made a promise." };
+        const later: Message = { chatId: "later", role: "char", data: "Cara repeated her promise." };
+        const first = { messageId: "first", index: 0, hash: messageSourceHash(previous) };
+        const next = { messageId: "later", index: 1, hash: messageSourceHash(later) };
+        const lastEvent = {
+            ...memoryRecords(["saved"], "Cara promises to return.").events[0],
+            createdRevision: 1,
+            greeting: original,
+            sources: [first],
+        };
+        const parsed = parseAnalysis(JSON.stringify(draft({ title: lastEvent.title, summary: lastEvent.summary })));
+        if (!parsed.ok) throw new Error(parsed.error);
+
+        const admitted = admitAnalysis({
+            draft: parsed.analysis.event,
+            warnings: parsed.warnings,
+            window: {
+                messages: [later],
+                sources: [next],
+                ...(citeGreeting ? { greeting: { source: current, text } } : {}),
+            },
+            messages: [previous, later],
+            currentGreeting: current,
+            runId: "repeat-run",
+            pages: new Set(),
+            threads: new Map(),
+            lastEvent,
+            newId: () => "new-event",
+        });
+        expect(admitted.repeated).toBe(true);
+        expect(admitted.event).toMatchObject({
+            id: "saved",
+            greeting: original,
+            repeatCount: 1,
+            sources: [first, next],
+        });
     });
 
     it("rejects user-only quotes as quoteNotFound under omission and keeps the full source coverage", () => {

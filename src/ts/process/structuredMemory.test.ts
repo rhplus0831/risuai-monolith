@@ -9,6 +9,7 @@ import { memoryEntityResolver, memoryTimestampText, storyTimeText } from "src/li
 import { language } from "src/lang";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import {
+    greetingCited,
     memoryChapterMark,
     type MemoryChapter,
     type StructuredMemoryCoverageEvent,
@@ -27,6 +28,8 @@ import {
     abandonStructuredMemoryRebuild,
     memoryMessageHash,
     memoryGreetingHash,
+    memoryGreetingChanged,
+    memoryPanelGreeting,
     memoryMessageHasher,
     reconcileMemoryCoverage,
     buildStructuredMemoryPackage,
@@ -2328,6 +2331,17 @@ it("hashes the unexpanded greeting identically in the tab and server with the gr
         expect(greetingSourceHash(stored)).toBe(expected);
         expect(memoryGreetingHash(stored)).toBe(expected);
     }
+});
+
+it("keeps a moved greeting citation unchanged while exact slot matching rejects it", () => {
+    const text = "The beacon is blue.";
+    const card = { firstMessage: "Welcome.", alternateGreetings: [text, "Come in."] };
+    const movedCard = { ...card, alternateGreetings: ["Come in.", `<p>${text}</p>`] };
+    const original = memoryPanelGreeting(card, { fmIndex: 0, message: [] })!.source!;
+    const moved = memoryPanelGreeting(movedCard, { fmIndex: 1, message: [] })!.source!;
+    expect(moved).toEqual({ fmIndex: 1, hash: original.hash });
+    expect(greetingCited(original, moved)).toBe(false);
+    expect(memoryGreetingChanged({ greeting: original }, moved)).toBe(false);
 });
 
 it("joins the greeting as the first coverage row and orders its event before surviving message sources", () => {

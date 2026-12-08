@@ -10,7 +10,7 @@ import {
     type MemoryEvent,
     type MemoryEventDraft,
     memoryGrade,
-    greetingCited,
+    greetingTextMatches,
     storedMemoryGreeting,
     type MemoryGreetingSource,
     type MemoryKnowledge,
@@ -589,7 +589,7 @@ function repeatsEvent(
     const before = new Set(last.participants);
     const greeting = storedMemoryGreeting(last.greeting);
     if (
-        (greeting !== null && !greetingCited(greeting, currentGreeting)) ||
+        (greeting !== null && !greetingTextMatches(greeting, currentGreeting)) ||
         last.status !== "active" ||
         before.size !== participants.length ||
         !participants.every((id) => before.has(id)) ||

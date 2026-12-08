@@ -2335,44 +2335,54 @@ it("places a greeting-only event at the greeting and excerpts it through either 
     }
 });
 
-it("never excerpts a changed greeting through event sources or the dropped pool, even when kept", async () => {
+it.each([
+    { reason: "eventSource", eventsOpen: true },
+    { reason: "matchedMessage", eventsOpen: false },
+])("excerpts a moved greeting as $reason and omits edited text even when kept", async ({ reason, eventsOpen }) => {
     const { host } = harness();
     const recorded = { fmIndex: -1, hash: "original beacon" };
     for (const current of [
         { ...recorded, fmIndex: 0 },
         { ...recorded, hash: "edited beacon" },
     ]) {
+        const moved = current.hash === recorded.hash;
         for (const kept of [false, true]) {
-            for (const eventsOpen of [true, false]) {
-                const result = await retrieveLanes(
-                    host,
-                    input({
-                        events: [
-                            event("opening", [], { greeting: recorded, ...(kept ? { greetingKept: current } : {}) }),
-                        ],
-                        entries: [
-                            {
-                                messageId: undefined,
-                                role: undefined,
-                                greeting: current,
-                                text: "The beacon is now red.",
-                            },
-                            entry("query", "beacon", "user"),
-                        ],
-                        settings: settings({
-                            laneTargets: {
-                                flow: 0,
-                                pages: 0,
-                                events: eventsOpen ? 1000 : 0,
-                                evidence: 1000,
-                                threads: 0,
-                            },
-                        }),
+            const result = await retrieveLanes(
+                host,
+                input({
+                    events: [event("opening", [], { greeting: recorded, ...(kept ? { greetingKept: current } : {}) })],
+                    entries: [
+                        {
+                            messageId: undefined,
+                            role: undefined,
+                            greeting: current,
+                            text: moved ? "The beacon is blue." : "The beacon is now red.",
+                        },
+                        entry("query", "beacon", "user"),
+                    ],
+                    settings: settings({
+                        laneTargets: {
+                            flow: 0,
+                            pages: 0,
+                            events: eventsOpen ? 1000 : 0,
+                            evidence: 1000,
+                            threads: 0,
+                        },
                     }),
-                );
-                expect(result.eventsOpen).toBe(eventsOpen);
-                expect(items(result, "evidence"), JSON.stringify({ current, kept, eventsOpen })).toEqual([]);
-            }
+                }),
+            );
+            expect(result.eventsOpen).toBe(eventsOpen);
+            expect(items(result, "evidence"), JSON.stringify({ current, kept, eventsOpen })).toEqual(
+                moved
+                    ? [
+                          expect.objectContaining({
+                              id: MEMORY_GREETING_EVIDENCE_ID,
+                              line: `[m:${MEMORY_GREETING_EVIDENCE_ID}] character: "The beacon is blue."`,
+                              reason,
+                          }),
+                      ]
+                    : [],
+            );
         }
     }
 });
