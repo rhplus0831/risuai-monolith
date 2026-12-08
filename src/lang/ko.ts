@@ -2440,6 +2440,7 @@ export const languageKorean = {
             "trash-time-refreshed": "휴지통에 있는 캐릭터가 복원 직후 자동 삭제되지 않도록 보관 시점을 갱신함",
             "shape-repaired": "원본 RisuAI에서 불러올 때 오류가 날 수 있는 목록 구조를 보정함",
             "memory-projected": "구조화 메모리 사건을 HypaV3 요약 형식으로 변환한 채팅",
+            "plugin-typescript-compiled": "JavaScript로 변환한 TypeScript 플러그인",
         },
         excluded: {
             "api-keys": "API 키 (사용자 선택에 따라 제외됨)",
@@ -2453,6 +2454,7 @@ export const languageKorean = {
             "message-candidates": "메시지의 다른 응답 후보 (리롤 후보 제외, 현재 선택된 응답만 유지)",
             "persona-modules": "페르소나별 모듈 연결 설정",
             "translator-steps": "원본 RisuAI에서 지원하지 않는 번역 단계 설정",
+            "plugin-typescript-uncompilable": "JavaScript로 변환할 수 없었던 TypeScript 플러그인",
             "plugin-storage": "원본 RisuAI가 브라우저 로컬에만 보관하는 플러그인 데이터",
             inlays: "인레이 이미지가 포함된 채팅 (인레이 이미지 파일은 백업에 포함되지 않음)",
             "memory-unreadable": "구조화 메모리 데이터를 읽을 수 없었던 채팅",

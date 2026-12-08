@@ -1951,6 +1951,7 @@ export const languageEnglish = {
             "trash-time-refreshed": "Trashed characters kept, so RisuAI does not delete them at once",
             "shape-repaired": "Lists RisuAI could not load, repaired",
             "memory-projected": "Chats whose structured memory events became HypaV3 summaries",
+            "plugin-typescript-compiled": "TypeScript plugins converted to JavaScript",
         },
         excluded: {
             "api-keys": "API keys (left out by your choice)",
@@ -1964,6 +1965,7 @@ export const languageEnglish = {
             "message-candidates": "Alternative message replies (reroll candidates; selected reply kept)",
             "persona-modules": "Persona module links",
             "translator-steps": "Translator settings RisuAI has no place for",
+            "plugin-typescript-uncompilable": "TypeScript plugins that could not be converted to JavaScript",
             "plugin-storage": "Plugin data RisuAI keeps in the browser",
             inlays: "Chats with inlay images (the images are not in the file)",
             "memory-unreadable": "Chats whose structured memory could not be read",

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
+import type { RisuPlugin } from "../../../shared/plugins.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { COLLECTION_KIND, DROPPED_FIELDS, SECTION_KIND } from "../../../shared/sections.ts";
 import { collectAssetReferences, collectUpstreamAssetReferences } from "../data/upstream/assetReferences.ts";
@@ -781,6 +782,47 @@ describe("buildUpstreamDatabase: characters and chats", () => {
         expect(excluded(report, "plugin-storage")).toMatchObject({ count: 3, examples: ["plug"] });
         expect(db.plugins).toEqual([{ name: "plug", displayName: "Plug" }]);
         expect(report.counts).toMatchObject({ plugins: 1, modules: 1 });
+    });
+
+    it("exports deferred TypeScript plugins as JavaScript and reports scripts it cannot convert", async () => {
+        const defaults = { version: "3.0" as const, arguments: {}, realArg: {}, customLink: [], argMeta: {} };
+        const typescript = { scriptLanguage: "typescript" } as const;
+        const javascript = { ...defaults, name: "JavaScript", enabled: true, script: "const  count = 3;\n" };
+        const plugins = [
+            { ...defaults, ...typescript, name: "Enabled", enabled: true, script: "const count: number = 1;" },
+            { ...defaults, ...typescript, name: "Disabled", enabled: false, script: "const count: number = 2;" },
+            javascript,
+            { ...defaults, ...typescript, name: "Invalid", enabled: true, script: "const count: number = ;" },
+            { ...defaults, ...typescript, name: "Module", enabled: true, script: "export const count: number = 4;" },
+        ] satisfies RisuPlugin[];
+        const snapshot = await snapshotOf((w) => {
+            w.put(RESOURCE_KIND.plugins, "main", plugins);
+            w.put(RESOURCE_KIND.pluginStorage, "main", { _pluginStorage: { ignored: 1 }, keep: { value: true } });
+        });
+
+        const { decoded, exported } = libraryRoundTrip(snapshot);
+        const [enabled, disabled, unchanged, ...rejected] = decoded.plugins as RisuPlugin[];
+        expect(enabled?.script.trim()).toBe("const count = 1;");
+        expect(disabled?.script.trim()).toBe("const count = 2;");
+        expect(enabled).toMatchObject({ name: "Enabled", enabled: true });
+        expect(disabled).toMatchObject({ name: "Disabled", enabled: false });
+        expect(enabled).not.toHaveProperty("scriptLanguage");
+        expect(disabled).not.toHaveProperty("scriptLanguage");
+        expect(unchanged).toEqual(javascript);
+        expect(rejected).toEqual([]);
+        expect(exported.report.counts.plugins).toBe(3);
+        expect(converted(exported.report, "plugin-typescript-compiled")).toMatchObject({
+            count: 2,
+            examples: ["Enabled", "Disabled"],
+        });
+        expect(excluded(exported.report, "plugin-typescript-uncompilable")).toMatchObject({
+            count: 2,
+            examples: ["Invalid", "Module"],
+        });
+        expect(excluded(exported.report, "plugin-storage")?.examples).toEqual(["Enabled", "Disabled", "JavaScript"]);
+        expect(decoded.pluginCustomStorage).toEqual({ keep: { value: true } });
+        const source = snapshot.rows.find(({ kind, id }) => kind === RESOURCE_KIND.plugins && id === "main");
+        expect(JSON.parse(source!.text)).toEqual(plugins);
     });
 });
 

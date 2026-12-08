@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+import { Script } from "node:vm";
 import { CHARACTER_TTS_CREDENTIAL_TYPES } from "../../../../shared/llm/credentialSlots.ts";
 import { chatMemoryAlgorithm, chatMemoryEnabled, type ChatMemorySettings } from "../../../../shared/chatMemory.ts";
 import type {
@@ -15,6 +17,7 @@ import { credentialSlotOf, type CredentialSlotName } from "../../../../shared/ll
 import { resolveModelInfo } from "../../../../shared/llm/models.ts";
 import { FLAT_SECRET_FIELDS, NESTED_SECRET_FIELDS } from "../../../../shared/llmSecrets.ts";
 import { isAdditionalHeaderParam, redactUrlCredentials } from "../../../../shared/logRedaction.ts";
+import { transpilePluginCode } from "../../../../shared/pluginCodeTranspiler.ts";
 import { normalizePersonas } from "../../../../shared/personas.ts";
 import {
     normalizeModelPresets,
@@ -62,7 +65,8 @@ import { collectUpstreamAssetReferences } from "./assetReferences.ts";
  * The metatron store → upstream RisuAI flat `Database` exporter: the inverse of `importDatabase.ts`'s
  * conversion, for a `.bin` upstream's "Load Backup" restores. It reads the rows of a validated store
  * copy (`readSnapshotFile` of a `backupTo` file: every record normalized, the chat tables checked)
- * and does no I/O. The export stage calls `writeUpstreamDatabase` (`risuSave.ts`) to write `database.risudat`.
+ * without reading or writing backup files. The export stage calls `writeUpstreamDatabase` (`risuSave.ts`)
+ * to write `database.risudat`.
  * Upstream behavior is read from RisuAI `669b12ce`; "U" below is its `src/ts/`.
  *
  * - Settings: the sections and collections as a job's projection holds them (`databaseProjection.ts`),
@@ -306,7 +310,7 @@ const SLOT_NESTED_FIELDS: Partial<Record<CredentialSlotName, [string, string]>> 
 
 /**
  * Synchronously projects validated snapshot rows and chat tables into a detached upstream database,
- * referenced assets, and `shared/upstreamExportReport.ts`'s report, without I/O. Rows are parsed here
+ * referenced assets, and `shared/upstreamExportReport.ts`'s report. Rows are parsed here
  * so repairs cannot affect the store copy. Missing requested selections fall back to the first record
  * and are reported; `hasAsset` moves absent references into `report.missing`.
  * `server/src/data/databaseProjection.ts` supplies the same settings/persona/character projection
@@ -439,7 +443,7 @@ export function buildUpstreamDatabase(
     const modules = asList<Root>(records.get(RESOURCE_KIND.modules));
     modules.forEach((module, index) => repairModule(module, `modules[${index}]`, report));
     db.modules = modules;
-    const plugins = asList<Root>(records.get(RESOURCE_KIND.plugins));
+    const plugins = upstreamPlugins(asList<Root>(records.get(RESOURCE_KIND.plugins)), report);
     db.plugins = plugins;
     db.pluginCustomStorage = upstreamPluginStorage(records.get(RESOURCE_KIND.pluginStorage), plugins, report);
 
@@ -1024,6 +1028,31 @@ function repairCharacterOrder(value: unknown, report: UpstreamExportReport): unk
 
 // ---------------------------------------------------------------------------------------------
 // Plugins
+
+const require = createRequire(import.meta.url);
+
+/** Compile deferred source even for disabled plugins, which can be enabled after restore. */
+function upstreamPlugins(plugins: Root[], report: UpstreamExportReport): Root[] {
+    return plugins.filter((plugin) => {
+        if (plugin.scriptLanguage !== "typescript") return true;
+        // Load the compiler only when needed so ordinary exports can use the worker's smaller heaps.
+        const { transform } = require("sucrase") as typeof import("sucrase");
+        const names = typeof plugin.name === "string" ? [plugin.name] : [];
+        try {
+            if (typeof plugin.script !== "string") throw new TypeError("Invalid plugin script");
+            const script = transpilePluginCode(plugin.script, transform);
+            // The plugin host runs the code inside an async function in a classic script.
+            new Script(`(async () => {\n${script}\n});`);
+            plugin.script = script;
+            delete plugin.scriptLanguage;
+        } catch {
+            addEntry(report.excluded, "plugin-typescript-uncompilable", names);
+            return false;
+        }
+        addEntry(report.converted, "plugin-typescript-compiled", names);
+        return true;
+    });
+}
 
 /**
  * `pluginCustomStorage` without what upstream keeps in its device storage (`_pluginStorage`,

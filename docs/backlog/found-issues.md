@@ -29,7 +29,7 @@ Words the entries use:
 
 ## Contents
 
-- [Backup and sync](#backup-and-sync): 3
+- [Backup and sync](#backup-and-sync): 2
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Characters and modules](#characters-and-modules): 3
 - [Diagnostics](#diagnostics): 1
@@ -42,14 +42,6 @@ Words the entries use:
 - [Test tooling](#test-tooling): 7
 
 ## Backup and sync
-
-### RisuAI-compatible exports copy uncompiled TypeScript plugins
-
-`exportDatabase.ts:437` copies an enabled plugin whose `scriptLanguage` is `"typescript"` (deferred from safe boot) without compiling `plugin.script` to JavaScript. Upstream's v3 plugin loader runs `plugin.script` directly as JavaScript, so TypeScript type annotations fail to parse and the exporter adds no entry to the omitted-items report. Reproduced with an in-memory export (`wr3-inv-formats` F5).
-
-**Why it matters:** importing a Metatron RisuAI-compatible backup into upstream silently ships a broken plugin instead of either compiling it or reporting it as incompatible.
-
-**Suggested handling:** compile deferred TypeScript plugins to JavaScript during `exportDatabase` (matching `pluginCodeTranspiler`) and report any unconvertible plugin under the compatibility report.
 
 ### Chat-history downloads and restores lack a concurrency slot and deadline
 

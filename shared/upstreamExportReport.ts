@@ -25,6 +25,8 @@ export const UPSTREAM_EXPORT_CONVERTED_CODES = [
     "shape-repaired",
     /** Structured memory written as plain `hypaV3Data`; counted per chat, the examples are character names. */
     "memory-projected",
+    /** Deferred TypeScript compiled to JavaScript; the examples are plugin names. */
+    "plugin-typescript-compiled",
 ] as const;
 
 /** Data the exporter did not export. */
@@ -53,6 +55,8 @@ export const UPSTREAM_EXPORT_EXCLUDED_CODES = [
     "persona-modules",
     /** Translator pipeline settings upstream has no place for; the examples are preset names. */
     "translator-steps",
+    /** TypeScript plugins whose scripts could not be converted to runnable JavaScript. */
+    "plugin-typescript-uncompilable",
     /** Plugin storage upstream keeps outside the backup; counted per entry, the examples are plugin names. */
     "plugin-storage",
     /** Chats with inlay references; the inlays are not exported. The examples are character names. */
