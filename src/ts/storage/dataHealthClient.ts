@@ -8,6 +8,7 @@ import {
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { authFetch } from "./serverAuth";
 import { epochMismatch as noteEpochMismatch, getResourceEpoch, ResourceRequestError } from "./resourceClient";
+import { language } from "src/lang";
 
 async function request<T>(
     path: string,
@@ -28,7 +29,14 @@ async function request<T>(
     const result = await response.json().catch(() => null);
     if (response.status === 412) throw noteEpochMismatch(result?.epoch ?? "");
     if (!response.ok || result === null) {
-        const message = typeof result?.error === "string" ? result.error : `Request failed (${response.status})`;
+        const message =
+            result?.error === "DataHealthScanBusy"
+                ? language.storagePage.health.scanBusy
+                : result?.error === "DataHealthScanAborted"
+                  ? language.storagePage.health.scanAborted
+                  : typeof result?.error === "string"
+                    ? result.error
+                    : `Request failed (${response.status})`;
         throw new ResourceRequestError(response.ok ? 0 : response.status, message, result?.error ?? null);
     }
     const epoch = result.epoch ?? result.report?.epoch;

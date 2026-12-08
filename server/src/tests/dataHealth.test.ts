@@ -1,12 +1,36 @@
 // @vitest-environment node
-import { mkdirSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, it, vi } from "vitest";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { MessageChannel, type Worker, type WorkerOptions } from "node:worker_threads";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { DataHealthRepairResult, DataHealthReport } from "../../../shared/dataHealth.ts";
 import * as changeFeed from "../data/changeFeed.ts";
 import { diskWithFree } from "./assetSweepFixtures.ts";
 import { createResourceTestClient, json, type ResourceTestClient } from "./testSupport.ts";
+
+const healthWorker = vi.hoisted(() => ({
+    start: undefined as ((worker: typeof Worker, entry: string | URL, options?: WorkerOptions) => Worker) | undefined,
+}));
+vi.mock("node:worker_threads", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("node:worker_threads")>();
+    return {
+        ...actual,
+        Worker: new Proxy(actual.Worker, {
+            construct(Worker, [entry, options]: [string | URL, WorkerOptions?]) {
+                if (healthWorker.start && String(entry).endsWith("/dataHealthWorker.ts")) {
+                    return healthWorker.start(Worker, entry, options);
+                }
+                return new Worker(entry, options);
+            },
+        }),
+    };
+});
+vi.mock("node:fs", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("node:fs")>();
+    return { ...actual, lstatSync: vi.fn(actual.lstatSync) };
+});
 
 const scanPath = "/api/storage/health/scan";
 const repairPath = "/api/storage/health/repair";
@@ -74,6 +98,68 @@ async function scan(server: ResourceTestClient) {
     return (await response.json()) as DataHealthReport;
 }
 
+function holdAssetCheck(asset: string) {
+    const { port1, port2 } = new MessageChannel();
+    const reachedAsset = deferred();
+    port1.once("message", () => reachedAsset.resolve());
+    const gate = new Int32Array(new SharedArrayBuffer(4));
+    const releaseAsset = () => {
+        Atomics.store(gate, 0, 1);
+        Atomics.notify(gate, 0);
+    };
+    // Pause the real worker after it has started reading, without changing its scan implementation.
+    const preload = `
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        import { workerData } from "node:worker_threads";
+        const { asset, gate, ready } = workerData.testAssetCheck;
+        const lstat = fs.lstatSync;
+        fs.lstatSync = (file, options) => {
+            if (file === asset) {
+                ready.postMessage("reached asset");
+                Atomics.wait(gate, 0, 0);
+            }
+            return lstat(file, options);
+        };
+        syncBuiltinESMExports();
+    `;
+    const allowExit = deferred();
+    const terminating = vi.fn();
+    healthWorker.start = (Worker, entry, options) => {
+        healthWorker.start = undefined;
+        const data: unknown = options?.workerData;
+        if (data === null || typeof data !== "object") throw new Error("Missing scan worker data");
+        const worker = new Worker(entry, {
+            ...options,
+            workerData: { ...data, testAssetCheck: { asset, gate, ready: port2 } },
+            transferList: [...(options?.transferList ?? []), port2],
+            execArgv: [
+                ...(options?.execArgv ?? process.execArgv),
+                "--import",
+                `data:text/javascript,${encodeURIComponent(preload)}`,
+            ],
+        });
+        const terminate = worker.terminate.bind(worker);
+        vi.spyOn(worker, "terminate").mockImplementation(async () => {
+            terminating();
+            await allowExit.promise;
+            return terminate();
+        });
+        return worker;
+    };
+    const release = () => {
+        releaseAsset();
+        allowExit.resolve();
+    };
+    onTestFinished(() => {
+        healthWorker.start = undefined;
+        release();
+        port1.close();
+        port2.close();
+    });
+    return { reachedAsset: reachedAsset.promise, terminating, release };
+}
+
 it("reports no findings for a clean store", async ({ onTestFinished }) => {
     const server = await createResourceTestClient();
     onTestFinished(server.close);
@@ -114,6 +200,101 @@ it("finds orphaned records, broken order entries, and missing or empty asset fil
         repairAction: null,
     });
 });
+
+it.each(["scan", "repair"] as const)("checks referenced assets off the serving thread during %s", async (action) => {
+    const server = await createResourceTestClient({
+        assetLifecycle: { statfs: async () => diskWithFree(Number.MAX_SAFE_INTEGER) },
+    });
+    onTestFinished(server.close);
+    const key = "assets/missing.png";
+    await server.create("characters", "c", { chaId: "c", image: key });
+    const stat = vi.mocked(lstatSync);
+    stat.mockClear();
+    let report: DataHealthReport;
+    if (action === "scan") {
+        report = await scan(server);
+    } else {
+        const response = await server.json(repairPath, { actions: ["repair_chat_orders"] });
+        expect(response.status).toBe(200);
+        report = ((await response.json()) as DataHealthRepairResult).report;
+    }
+    expect(report.totalFindings).toBe(1);
+    expect(report.findings).toMatchObject([{ code: "missing_record_asset", detail: key }]);
+    expect(stat.mock.calls.filter(([file]) => String(file) === path.join(server.savePath, key))).toEqual([]);
+});
+
+it("serves health checks and refuses another scan while the worker reads a single database snapshot", async ({
+    onTestFinished,
+}) => {
+    const { server, db } = await fixture(onTestFinished);
+    seedFindings(db, server.savePath);
+    const held = holdAssetCheck(path.join(server.savePath, "assets/missing-record.png"));
+    const first = scan(server);
+    try {
+        expect(await Promise.race([held.reachedAsset.then(() => true), first.then(() => false)])).toBe(true);
+        expect((await server.app.request("/health")).status).toBe(200);
+        const concurrent = await server.request(scanPath, { method: "POST" });
+        expect(concurrent.status).toBe(409);
+        expect(await concurrent.json()).toEqual({ error: "DataHealthScanBusy" });
+        db.prepare("UPDATE resources SET data = '{}' WHERE kind = 'pluginStorage' AND id = 'main'").run();
+    } finally {
+        held.release();
+        await first;
+    }
+    expect((await first).findings).toContainEqual(expect.objectContaining({ code: "orphan_owned_plugin_storage" }));
+    expect((await scan(server)).findings.map(({ code }) => code)).not.toContain("orphan_owned_plugin_storage");
+});
+
+it.each(["scan disconnect", "repair disconnect", "shutdown"] as const)(
+    "holds the scan slot until its worker stops after %s",
+    async (end) => {
+        const { server, db } = await fixture(onTestFinished);
+        seedFindings(db, server.savePath);
+        const held = holdAssetCheck(path.join(server.savePath, "assets/missing-record.png"));
+        const abort = new AbortController();
+        const repairScan = end === "repair disconnect";
+        const first = repairScan
+            ? server.json(repairPath, repair, { signal: abort.signal })
+            : server.request(scanPath, { method: "POST", signal: abort.signal });
+        const settled = vi.fn();
+        const response = first.then((result) => {
+            settled();
+            return result;
+        });
+        const orphan = db.prepare("SELECT id FROM chats WHERE id = 'orphan'");
+        const disposed = vi.fn<() => void>();
+        let disposing: Promise<void> | undefined;
+        try {
+            expect(await Promise.race([held.reachedAsset.then(() => true), response.then(() => false)])).toBe(true);
+            if (repairScan) expect(orphan.get()).toBeUndefined();
+            if (end === "shutdown") {
+                server.context.beginShutdown();
+                disposing = server.context.dispose().then(disposed);
+            } else {
+                abort.abort();
+            }
+            expect(held.terminating).toHaveBeenCalledOnce();
+            if (end === "shutdown") {
+                await nextTurn();
+                expect(disposed).not.toHaveBeenCalled();
+            } else {
+                const competing = await server.request(scanPath, { method: "POST" });
+                expect(competing.status).toBe(409);
+                expect(await competing.json()).toEqual({ error: "DataHealthScanBusy" });
+            }
+            expect(settled).not.toHaveBeenCalled();
+        } finally {
+            held.release();
+            await response;
+            await disposing;
+        }
+        expect((await response).status).toBe(end === "shutdown" ? 503 : 400);
+        if (end !== "shutdown") {
+            expect((await scan(server)).integrity).toBe("ok");
+            if (repairScan) expect(orphan.get()).toBeUndefined();
+        }
+    },
+);
 
 it("checks JWT and epoch on both routes and rejects invalid repair actions", async ({ onTestFinished }) => {
     const server = await createResourceTestClient();

@@ -1,6 +1,11 @@
 import { isValidCharacterTrashTime } from "../../../shared/characters.ts";
 import { lstatSync } from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
+import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { backup, type DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { Worker } from "node:worker_threads";
+import type { DataHealthWorkerInput, DataHealthWorkerMessage } from "./dataHealthWorker.ts";
 import {
     DATA_HEALTH_LIST_CAP,
     DATA_HEALTH_REPAIR_ACTIONS,
@@ -21,6 +26,45 @@ type ResourceRow = { kind: string; id: string; data: string };
 type ChatRow = { seq: number; characterId: string; id: string; trashedAt: number | null };
 type OrderRow = { seq: number; characterId: string; revision: number; ids: string };
 type Repaired = DataHealthRepairResult["repaired"];
+const NEVER_ABORTED = new AbortController().signal;
+
+/** Await termination before releasing the scan slot or removing an in-memory store's private copy. */
+function runScan(file: string, savePath: string | undefined, signal: AbortSignal): Promise<DataHealthReport> {
+    return new Promise((resolve, reject) => {
+        signal.throwIfAborted();
+        const cancelled = new Int32Array(new SharedArrayBuffer(4));
+        const worker = new Worker(new URL("./dataHealthWorker.ts", import.meta.url), {
+            workerData: { file, savePath, cancelled } satisfies DataHealthWorkerInput,
+            resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 32, stackSizeMb: 4 },
+        });
+        let settled = false;
+        const settle = (outcome: { report: DataHealthReport } | { error: unknown }) => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener("abort", onAbort);
+            void worker
+                .terminate()
+                .catch(() => {})
+                .then(() => {
+                    if (signal.aborted) reject(signal.reason);
+                    else if ("report" in outcome) resolve(outcome.report);
+                    else reject(outcome.error);
+                });
+        };
+        const onAbort = () => {
+            Atomics.store(cancelled, 0, 1);
+            settle({ error: signal.reason });
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        worker.on("message", (message: DataHealthWorkerMessage) => {
+            settle(message.type === "done" ? { report: message.report } : { error: new Error(message.message) });
+        });
+        worker.on("error", (error) => settle({ error: new Error(error.message) }));
+        worker.on("exit", (code) =>
+            settle({ error: new Error(`The data health scan stopped before it finished (exit code ${code})`) }),
+        );
+    });
+}
 
 export class DataHealthConflictError extends Error {
     constructor(message = "Data health repair is unavailable while generation jobs are running") {
@@ -41,7 +85,7 @@ export function validateDataHealthActions(actions: unknown): DataHealthRepairAct
     return actions as DataHealthRepairAction[];
 }
 
-/** SQL stays on the store's writer connection, including for in-memory stores. */
+/** Repairs stay on the writer; scans use a worker-owned read transaction, even for in-memory stores. */
 export function createDataHealthAdapter(
     db: DatabaseSync,
     hooks: {
@@ -55,7 +99,11 @@ export function createDataHealthAdapter(
         changedOrder: (characterId: string, revision: string | null) => void;
         countWrite: () => void;
     },
-): { scan: (savePath?: string) => DataHealthReport; repair: (actions: readonly DataHealthRepairAction[]) => Repaired } {
+): {
+    scan: (savePath?: string, signal?: AbortSignal) => Promise<DataHealthReport>;
+    scanSnapshot: (savePath?: string, check?: () => void) => DataHealthReport;
+    repair: (actions: readonly DataHealthRepairAction[]) => Repaired;
+} {
     function state() {
         const resources = db
             .prepare(
@@ -132,8 +180,30 @@ export function createDataHealthAdapter(
     }
 
     return {
-        scan(savePath) {
+        async scan(savePath, signal = NEVER_ABORTED) {
             hooks.assertOpen();
+            signal.throwIfAborted();
+            const file = db.location();
+            if (file) return runScan(file, savePath, signal);
+            const directory = await fs.mkdtemp(path.join(tmpdir(), "risu-data-health-"));
+            try {
+                const copy = path.join(directory, "resources.sqlite");
+                await backup(db, copy, { progress: () => signal.throwIfAborted() });
+                return await runScan(copy, savePath, signal);
+            } finally {
+                await fs.rm(directory, { recursive: true, force: true });
+            }
+        },
+        /** Called only by the read worker; a row and one character's chat IDs are walked at a time. */
+        scanSnapshot(savePath, check = () => {}) {
+            hooks.assertOpen();
+            check();
+            function* rows<T>(sql: string, ...params: SQLInputValue[]): Generator<T> {
+                for (const row of db.prepare(sql).iterate(...params)) {
+                    check();
+                    yield row as T;
+                }
+            }
             const categories = new Map<DataHealthFindingCode, DataHealthCategorySummary>();
             const findings: DataHealthFinding[] = [];
             let totalFindings = 0;
@@ -161,13 +231,19 @@ export function createDataHealthAdapter(
                         ...(characterId === undefined ? {} : { characterId }),
                     });
             }
-            for (const row of db.prepare("PRAGMA integrity_check(10)").all()) {
+            for (const row of rows<Record<string, unknown>>("PRAGMA integrity_check(10)")) {
                 for (const value of Object.values(row)) {
                     if (value !== "ok") add("sqlite_integrity", "database", "", String(value), null, "error");
                 }
             }
-            const { resources, characters, chats, orders, activeChats } = state();
-            for (const chat of chats) {
+            const characters = new Map<string, Record<string, unknown>>();
+            for (const row of rows<ResourceRow>(
+                "SELECT id, data FROM resources WHERE kind = 'characters' ORDER BY seq",
+            )) {
+                const data = JSON.parse(row.data) as Record<string, unknown>;
+                characters.set(row.id, { trashTime: data.trashTime });
+            }
+            for (const chat of rows<ChatRow>("SELECT characterId, id FROM chats ORDER BY seq")) {
                 if (!characters.has(chat.characterId))
                     add(
                         "orphan_chat",
@@ -179,8 +255,7 @@ export function createDataHealthAdapter(
                         chat.characterId,
                     );
             }
-            const byCharacter = new Map(orders.map((order) => [order.characterId, order]));
-            for (const order of orders) {
+            for (const order of rows<OrderRow>("SELECT characterId FROM chatOrders ORDER BY seq")) {
                 if (!characters.has(order.characterId))
                     add(
                         "orphan_chat_order",
@@ -191,8 +266,16 @@ export function createDataHealthAdapter(
                     );
             }
             for (const id of characters.keys()) {
-                const order = byCharacter.get(id);
-                const checked = chatOrder(order ? JSON.parse(order.ids) : [], activeChats.get(id) ?? []);
+                check();
+                const order = db.prepare("SELECT ids FROM chatOrders WHERE characterId = ?").get(id) as
+                    { ids: string } | undefined;
+                const active: string[] = [];
+                for (const chat of rows<{ id: string }>(
+                    "SELECT id FROM chats WHERE characterId = ? AND trashedAt IS NULL ORDER BY seq",
+                    id,
+                ))
+                    active.push(chat.id);
+                const checked = chatOrder(order ? JSON.parse(order.ids) : [], active);
                 for (const chatId of checked.dangling)
                     add(
                         "dangling_chat_order_entry",
@@ -206,7 +289,9 @@ export function createDataHealthAdapter(
                 for (const chatId of checked.missing)
                     add("missing_chat_order_entry", "chatOrders", id, chatId, "repair_chat_orders", "warning", id);
             }
-            for (const row of resources) {
+            for (const row of rows<ResourceRow>(
+                "SELECT kind, id, data FROM resources WHERE kind IN ('characters', 'characterOrder', 'inlays', 'personas', 'modules', 'plugins', 'pluginStorage') ORDER BY seq",
+            )) {
                 const data: unknown = JSON.parse(row.data);
                 if (
                     row.kind === RESOURCE_KIND.characterOrder &&
@@ -233,6 +318,7 @@ export function createDataHealthAdapter(
                           ? data
                           : [];
                 for (const record of records) {
+                    check();
                     if (!isPlainObject(record)) continue;
                     const assets: unknown[] = [];
                     const pairs = (value: unknown) => {
@@ -246,6 +332,7 @@ export function createDataHealthAdapter(
                     } else if (row.kind === RESOURCE_KIND.personas) assets.push(record.icon);
                     else if (row.kind === RESOURCE_KIND.modules) pairs(record.assets);
                     for (const asset of assets) {
+                        check();
                         if (
                             typeof asset === "string" &&
                             asset.startsWith("assets/") &&
@@ -260,17 +347,18 @@ export function createDataHealthAdapter(
                     }
                 }
             }
-            const pluginRow = resources.find(
-                (row) => row.kind === RESOURCE_KIND.plugins && row.id === SINGLETON_RESOURCE_ID,
-            );
+            const singleton = (kind: string) =>
+                db.prepare("SELECT data FROM resources WHERE kind = ? AND id = ?").get(kind, SINGLETON_RESOURCE_ID) as
+                    { data: string } | undefined;
+            check();
+            const pluginRow = singleton(RESOURCE_KIND.plugins);
             const plugins: unknown = pluginRow ? JSON.parse(pluginRow.data) : [];
-            const storageRow = resources.find(
-                (row) => row.kind === RESOURCE_KIND.pluginStorage && row.id === SINGLETON_RESOURCE_ID,
-            );
+            const storageRow = singleton(RESOURCE_KIND.pluginStorage);
             const storage: unknown = storageRow ? JSON.parse(storageRow.data) : null;
             if (Array.isArray(plugins) && isPlainObject(storage) && isPlainObject(storage._ownedPluginStorage)) {
                 const installed = new Set(plugins.map((plugin) => (isPlainObject(plugin) ? plugin.name : undefined)));
                 for (const [key, value] of Object.entries(storage._ownedPluginStorage)) {
+                    check();
                     if ((key.includes("\u0000") || isPlainObject(value)) && !installed.has(key.split("\u0000", 1)[0]))
                         add(
                             "orphan_owned_plugin_storage",
@@ -366,9 +454,17 @@ export function createDataHealth(options: {
     hasActiveGenerations: () => boolean;
     shuttingDown: () => boolean;
     savePath?: string;
+    shutdown?: AbortSignal;
 }) {
     const { store, snapshots, maintenance, hasActiveGenerations, shuttingDown, savePath } = options;
     let repairing = false;
+    let scanning = false;
+    const scanSignal = (signal: AbortSignal) =>
+        options.shutdown ? AbortSignal.any([signal, options.shutdown]) : signal;
+    function reserveScan() {
+        if (scanning) throw new DataHealthConflictError("DataHealthScanBusy");
+        scanning = true;
+    }
     function admit(expectedEpoch: string | undefined, repair: boolean) {
         if (shuttingDown()) throw new MaintenanceError("The server is shutting down");
         maintenance.assertOpen();
@@ -376,19 +472,31 @@ export function createDataHealth(options: {
         if (repair && hasActiveGenerations()) throw new DataHealthConflictError();
     }
     return {
-        scan(expectedEpoch: string | undefined): DataHealthReport {
+        async scan(expectedEpoch: string | undefined, signal = NEVER_ABORTED): Promise<DataHealthReport> {
+            signal = scanSignal(signal);
+            signal.throwIfAborted();
             admit(expectedEpoch, false);
-            return store.dataHealth.scan(savePath);
+            reserveScan();
+            try {
+                const report = await store.dataHealth.scan(savePath, signal);
+                signal.throwIfAborted();
+                admit(expectedEpoch, false);
+                return report;
+            } finally {
+                scanning = false;
+            }
         },
         async repair(
             rawActions: unknown,
             expectedEpoch: string | undefined,
             signal: AbortSignal,
         ): Promise<DataHealthRepairResult> {
+            signal = scanSignal(signal);
             signal.throwIfAborted();
             const actions = validateDataHealthActions(rawActions);
             admit(expectedEpoch, true);
             if (repairing) throw new DataHealthConflictError("Another data health repair is already running");
+            reserveScan();
             repairing = true;
             try {
                 const beforeWriteCount = store.writeCount();
@@ -402,9 +510,13 @@ export function createDataHealth(options: {
                     );
                 }
                 const repaired = store.transaction(() => store.dataHealth.repair(actions));
-                return { snapshotId: snapshot.id, repaired, report: store.dataHealth.scan(savePath) };
+                const report = await store.dataHealth.scan(savePath, signal);
+                signal.throwIfAborted();
+                admit(expectedEpoch, false);
+                return { snapshotId: snapshot.id, repaired, report };
             } finally {
                 repairing = false;
+                scanning = false;
             }
         },
     };

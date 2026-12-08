@@ -1377,6 +1377,7 @@ export function createServerContext(options: {
         maintenance: snapshots.gate,
     });
     registerDataHealthRoutes(app, {
+        shutdown: restoreShutdown.signal,
         store: resources,
         auth,
         limiter: storageRouteLimiter.middleware,

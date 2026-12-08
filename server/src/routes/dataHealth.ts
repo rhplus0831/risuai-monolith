@@ -25,8 +25,10 @@ export function registerDataHealthRoutes(
     app.post(DATA_HEALTH_SCAN_PATH, noStore, options.limiter, authenticated, limitedBody(16 * 1024), async (c) => {
         try {
             if (c.req.raw.body) await c.req.arrayBuffer();
-            return c.json(health.scan(c.req.header(RESOURCE_EPOCH_HEADER)));
+            return c.json(await health.scan(c.req.header(RESOURCE_EPOCH_HEADER), c.req.raw.signal));
         } catch (error) {
+            if (c.req.raw.signal.aborted) return c.json({ error: "DataHealthScanAborted" }, 400);
+            if (error instanceof DataHealthConflictError) return c.json({ error: error.message }, 409);
             return storeErrorResponse(c, error);
         }
     });

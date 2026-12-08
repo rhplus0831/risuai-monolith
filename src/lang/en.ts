@@ -4905,6 +4905,8 @@ export const languageEnglish = {
                 "Check database integrity, record links, and missing assets. Selected repairs take a server snapshot first.",
             scan: "Scan data",
             working: "Working…",
+            scanBusy: "A data health check is already running. Try again once it finishes.",
+            scanAborted: "The data health check was cancelled. Try again.",
             integrityOk: "Database integrity: OK",
             integrityError: "Database integrity: errors found",
             healthy: "No data health issues found.",

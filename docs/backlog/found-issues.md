@@ -28,15 +28,3 @@ Words the entries use:
 - A **Decision:** line is the owner's and stands until the owner changes it.
 
 ## Contents
-
-- [Server storage and health](#server-storage-and-health): 1
-
-## Server storage and health
-
-### Data-health scans run synchronously on the Node serving thread
-
-`server/src/data/dataHealth.ts:164` runs `integrity_check`, materializes relevant rows, and performs synchronous filesystem stats on the Node serving thread during `POST /api/storage/health/scan` (and a repair re-runs the same scan). Traced in source (`wr3-routes` R6).
-
-**Why it matters:** on very large saves, a scan delays unrelated HTTP handlers (including `/health`) until the pass finishes.
-
-**Suggested handling:** move scan work onto a worker with a read snapshot, bound concurrent scans, and check cancellation between database and asset chunks.

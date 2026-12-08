@@ -4841,6 +4841,8 @@ export const languageKorean = {
                 "데이터베이스 무결성, 레코드 연결, 누락된 파일을 검사합니다. 선택한 항목을 복구하기 전에 서버 스냅샷을 만듭니다.",
             scan: "데이터 검사",
             working: "처리 중…",
+            scanBusy: "데이터 검사가 진행 중입니다. 끝난 뒤 다시 시도해 주세요.",
+            scanAborted: "데이터 검사가 취소되었습니다. 다시 시도해 주세요.",
             integrityOk: "데이터베이스 무결성: 정상",
             integrityError: "데이터베이스 무결성: 오류 발견",
             healthy: "데이터 상태에 문제가 없습니다.",
