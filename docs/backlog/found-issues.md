@@ -33,7 +33,6 @@ Words the entries use:
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Characters and modules](#characters-and-modules): 2
 - [OOC session](#ooc-session): 1
-- [Playground](#playground): 1
 - [Plugins](#plugins): 2
 - [Server storage and health](#server-storage-and-health): 3
 - [Structured Memory](#structured-memory): 3
@@ -121,20 +120,6 @@ error text kept as the answer) that nobody chose.
 
 **Suggested handling:** cite D16 for `tools: []`; the owner either accepts the other two (a decision reference) or they
 move to Gotchas, and the stored error text becomes a defect entry if it is not accepted.
-
-## Playground
-
-### Image translation parses a failed request as JSON after alerting it
-
-`src/lib/Playground/PlaygroundImageTrans.svelte:215` alerts `d.result` when `d.type !== "success"` but does not
-return. The manual branch then runs `JSON.parse(jsonOutputTrimmer(d.result))` on the failure text, and the automatic
-branch (`:244`) first sets `output = d.result`, then parses it. Any failed or refused request (a provider failure, or
-the auxiliary-request refusal of a plugin withheld on this device) therefore shows the alert, in automatic mode replaces
-the output with the failure text, and then raises a second error from the parse. Read, not run.
-
-**Why it matters:** one failed request shows two errors and, in automatic mode, loses the previous output.
-
-**Suggested handling:** return after the alert, with `loading = false`.
 
 ## Plugins
 

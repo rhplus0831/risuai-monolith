@@ -213,12 +213,12 @@
             }
 
             if (d.type !== "success") {
-                alertError(d.result);
+                return alertError(d.result);
             }
 
+            const resultParsed = JSON.parse(jsonOutputTrimmer(d.result));
             if (mode === "manual") {
                 let outputObj: any[] = [];
-                const resultParsed = JSON.parse(jsonOutputTrimmer(d.result));
                 if (output) {
                     try {
                         outputObj = JSON.parse(output);
@@ -241,8 +241,7 @@
                 render();
                 return;
             } else {
-                output = d.result;
-                output = JSON.stringify(JSON.parse(jsonOutputTrimmer(d.result)), null, 2);
+                output = JSON.stringify(resultParsed, null, 2);
                 loading = false;
                 render();
             }
