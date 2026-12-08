@@ -36,7 +36,7 @@ Words the entries use:
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 3
 - [Structured Memory](#structured-memory): 3
-- [Test tooling](#test-tooling): 2
+- [Test tooling](#test-tooling): 1
 
 ## Backup and sync
 
@@ -204,27 +204,6 @@ place (keep the index and record the panel behavior as a Limitation); a third op
 citations when a card change moves `fmIndex`.
 
 ## Test tooling
-
-### Eleven browser tests fail only after other specs in one run
-
-`e2e/stage5Features.spec.ts:286` (5B) fails at `:423`, where after "Jump to top" the greeting row
-(`[data-chat-index="-1"] .chattext`, `:405`) is not found, and `:505` (5C) at `:669`, where the recent chat it opened
-shows `" "` as its first row instead of "The blue orchids are blooming.". `e2e/terminalNotice.spec.ts:191` fails at
-`:226` (the "Data was restored from a backup. Reloading now." notice never shows) and `:286` at `:294` (the "First char
-reply" row is not visible after `openChat`). All seven tests of `e2e/transformAndWindowedSeam.spec.ts` fail the same
-way: rows never render (`:262` times out waiting for 32 rendered rows, `:548`, `:781`) or render `" "` (`:845`). Run:
-the four stage 5 and terminal-notice tests pass at `6b5253a8d` and at `cc63f8024` in a run of only chatBinding,
-refusedData, stage5Features, structuredMemoryLog and terminalNotice, in that order, and the seven transform seam tests
-pass alone at `6b5253a8d` and at `a2d7f8d18`. All eleven fail at both `6b5253a8d` and `a2d7f8d18` in the 32-spec run
-that `--e2e-since=6b5253a8d` selects, with the same 17 failures at both commits, so they depend on state an earlier spec
-leaves in the run's shared server store. The refused-data test's failed cleanup is the first suspect, not proven, as
-that test also fails ahead of them in the five-spec run.
-
-**Why it matters:** a long run reports eleven failures no change caused, and the tests guard chat row rendering,
-windowed transforms, and the restore notice.
-
-**Suggested handling:** bisect the 32-spec list for the spec whose leftovers break them, starting with refusedData, then
-make that spec clean up on failure or have these tests seed and select what they read.
 
 ### The terminal-notice key containment test fails three runs in four
 

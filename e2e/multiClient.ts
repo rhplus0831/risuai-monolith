@@ -44,6 +44,7 @@ export interface Session {
     context: BrowserContext;
     page: Page;
     errors: string[];
+    blocked: string[];
     batches: Batch[];
     transports: Transport[];
     reads: unknown[];
@@ -64,7 +65,7 @@ export interface Session {
 /** An isolated document with real HTTP, sockets, stores, and durable IndexedDB. */
 export async function session(context: BrowserContext, baseURL: string): Promise<Session> {
     await clearSafeBootAttempts(context);
-    await isolateContext(context);
+    const blocked = await isolateContext(context);
     const page = await context.newPage();
     const batches: Batch[] = [];
     const transports: Transport[] = [];
@@ -225,6 +226,7 @@ export async function session(context: BrowserContext, baseURL: string): Promise
         transports,
         reads,
         errors,
+        blocked,
         navigations,
         document,
         assertDocument,

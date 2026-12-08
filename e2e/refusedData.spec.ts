@@ -31,7 +31,7 @@ test("a refused chat stays badged and its banner exports the locally edited mess
             const { flushResources } = await import("/src/ts/storage/resourceSync.svelte.ts");
             settings.ui.didFirstSetup = true;
             settings.ui.language = "en";
-            settings.ui.theme = "standard";
+            settings.ui.theme = "";
             addCharacter({ ...createBlankChar(), chaId, name: "Refused export character" });
             const chatId = chatList(chaId)[0].id;
             const ref = { chaId, chatId };
