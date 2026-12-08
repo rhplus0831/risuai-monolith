@@ -86,7 +86,8 @@ owns the scan budget and scope. `chatStore.ts` `searchBatch` uses SQLite's ASCII
 Follow the [chat search client](chat-pipeline.md#slash-commands-and-search) for snippet offsets or continuation.
 
 - Every search scope skips archived groups and trashed chats. Naming a group or a trashed chat returns an empty page.
-  The all-chats scope also skips trashed characters and the playground.
+  The all-chats scope also skips trashed characters and the playground. Pinned-chat hits show the listed snapshot card's
+  name (empty label when unnamed, head name if the pin cannot be resolved).
 - A missing character or chat in an eligible scope gives 404. See `searchMessages` for scope and continuation.
 
 ### Chat checkpoint routes
@@ -217,8 +218,9 @@ timer and disposal drains the purge before store close. Each run scans `expiredT
   transaction. A `baseRevision` that differs from the `plugins` record's revision (null when absent) is a conflict. It
   removes every entry with the name, adds the name to `pendingPluginStorageDeletion` unless `deleteOwnedStorage` is
   false, and runs `reconcilePluginStorageInTransaction`.
-- The answer (`PluginUninstallResult` in `shared/pluginUninstall.ts`) carries the epoch, the committed `plugins` and
-  `pluginStorage` records or `null` for an absent one, and the removed plugin and owned-namespace counts.
+- The answer (`PluginUninstallResult` in `shared/pluginUninstall.ts`) carries versioned revision acknowledgements and
+  bounded removal summaries (never full singleton bodies; storage summaries over 16 KiB return `null` to trigger
+  readback).
 - `reconcilePluginStorageInTransaction` prunes the `_ownedPluginStorage` namespaces of pending names that are no longer
   installed and deletes those rows; an installed name waits. `commitTransaction` runs it in every write while the table
   is not empty, and store open and storage maintenance (`reconcilePendingPluginStorageDeletions`) run it as well.
@@ -281,7 +283,8 @@ timer and disposal drains the purge before store close. Each run scans `expiredT
 - Delete answers `characterVersionGone` for an id `versions` does not list and `versionInUse` with `chatCount` (trashed
   chats included) while a chat names it; jobs do not fence it. Otherwise it writes the head without the entry and
   deletes the record when it names the character; a listed entry whose record is missing or names another character only
-  leaves the list.
+  leaves the list. Live `characterVersions` PUTs, batch replacements, and field patches require a stored owner character
+  (trashed or created in the same batch counts).
 
 ## State
 

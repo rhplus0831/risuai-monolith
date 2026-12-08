@@ -72,9 +72,11 @@ A run is a persisted row, outliving tasks and processes. The Structured Memory w
    rebuild and fresh ignoring the important-event override. At the cursor's end, the task flushes eligible staged events
    and finishes section compaction before the swap.
 
-`DELETE /api/memory/tasks/...` pauses the task and keeps the run. The panel's `abandonStructuredMemoryRebuild` calls
-bodyless `POST .../rebuild/abandon`; the route cancels the task and removes the run and staging in one synchronous step.
-Its comment owns refusals and no-run behavior.
+`DELETE /api/memory/tasks/...` pauses the task and keeps the run. Every persisted rebuild has an opaque `runId`,
+retained across restart and resume. The panel's `abandonStructuredMemoryRebuild` sends the `runId` captured before
+confirmation to `POST .../rebuild/abandon`; a replacement run returns 409 `changed` without cancelling its task or
+deleting staging, and a matching run cancels and clears staging in one synchronous step. Its comment owns refusals and
+no-run behavior.
 
 The panel uses the run from contents in addition to the tab's task fence. Its run row (`data-memory-rebuild`) is never
 hidden behind the status count, and the offer (`data-memory-rebuild-offer`) is in the Settings tab only while no run

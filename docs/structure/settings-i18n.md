@@ -84,8 +84,9 @@ Pages live in `src/lib/Setting/Pages/`.
   `ChatFormatSettings`, and `LanguageSettings` (the UI language only).
 - Interaction › Input holds the send key per platform: `acc.sendWithEnter` binds `sendKeyDesktop` and
   `interaction.sendKeyMobile` binds `sendKeyMobile`. Both read through `resolveSendKeyMode` in `shared/database.ts`,
-  which falls back to the legacy `sendWithEnter`. The desktop write also sets `sendWithEnter` to `value === "enter"`.
-  The composer's key handling is in [Composer and drafts](chat-pipeline.md#composer-and-drafts).
+  which falls back to legacy `sendWithEnter`. A desktop edit first materializes an unset `sendKeyMobile` to its current
+  resolved mode, then updates `sendKeyDesktop` and `sendWithEnter` in one batch. See
+  [Composer and drafts](chat-pipeline.md#composer-and-drafts).
 - Advanced › Requests & tools registers `DiagnosticsPanel`, `BrowserLogPanel`, and `TrafficPanel` as searchable custom
   items in `src/ts/setting/advancedSettingsData.ts`. See [browser diagnostics](diagnostics.md#browser).
 - `DeviceLinkSettings`: `Device/DeviceNameInput.svelte` edits `clientName`. `Device/RemoteHostControls.svelte` selects
@@ -407,7 +408,5 @@ Pages live in `src/lib/Setting/Pages/`.
   `PromptSettings.svelte` leaves them out of the editor. See [Archived groups](characters-modules.md#archived-groups).
 - `PromptSettings.svelte` shows the `promptSettings.sendName` checkbox only while it is `true`, so it can be turned off
   but not on. Prompt assembly still reads it.
-- An unset `sendKeyMobile` resolves from `sendWithEnter`, which the desktop select writes. Choosing a desktop mode other
-  than Enter therefore makes such a mobile composer send with Shift+Enter.
 - `globalscript` (`settings.globalscript`) and the global lore-book pages (`settings.loreBook`,
   `selectedLoreBookPage()`) have no settings page.

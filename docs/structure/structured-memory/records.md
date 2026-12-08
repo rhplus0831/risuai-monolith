@@ -53,10 +53,12 @@ ties rounds together.
   `readStructuredMemoryRelationshipStandings` collects all rounds at one revision.
 - `/facts` pages stored `MemoryFact` records in storage order by `seq` cursor (or up to 20 explicit `ids=`), charging
   stored bytes; the client `readStructuredMemoryFacts` reads all rounds at one revision.
-- Windowed reads keep a long chat's panel bounded. `/coverage` and `/story` take `direction` and `limit` (1 to 500,
-  `windowOptions`) and then page events by `seq` through `readKindPage`; a windowed coverage round adds the unrecorded
-  writer runs only at cursor 0. `/story?ids=` (up to 200) and `/threads?ids=` (up to 20) read by id (`requestedIds`).
-  `/runs?view=summary` drops the detail fields (`summarizeLogRun`), and `GET .../runs/:runId` reads one run whole.
+- Windowed reads keep a long chat's panel bounded: `/coverage` and `/story` take `direction` and `limit` (1 to 500,
+  `windowOptions`) and page events by `seq` through `readKindPage`; windowed `/coverage` charges initial-window writer
+  runs against the same stored-byte budget as events and pages overflow runs with `runsNext`/`runsCursor`.
+- `/story?ids=` (up to 200), `/threads?ids=` (up to 20), and `/facts?ids=` (up to 20) charge stored bytes before reads
+  and continue by position; the client exhausts continuations at one revision. `/runs?view=summary` drops details
+  (`summarizeLogRun`), and `GET .../runs/:runId` reads one run whole.
 - `/chapters` returns displayable rows at the current memory revision. Its byte cap, in the route header with the cost
   and remove contracts, charges even malformed rows, which server and tab omit from display.
   [Chapter writes](store.md#chapter-writes) say what changes without a revision.

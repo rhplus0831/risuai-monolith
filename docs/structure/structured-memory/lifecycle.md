@@ -154,16 +154,19 @@ A merge, an activation, or a snapshot deletion ([store side](../server-resources
 writes at most a chat's `characterVersionId`, `fmIndex`, and `loreOverrides` through `writeChatMeta`, and a Chat Binding
 switch the same fields through `setChatMeta`. The chat keeps its seq, so its records, chapters, and runs stay as they
 are. A pinned chat records with its snapshot's greeting and the head's `structuredMemoryLanguage` and
-`structuredMemoryInstructions` ([effective character](../server-generation.md#effective-character)). The panel reads the
-greeting from `settledEffectiveCharacter`, and `greetingCited` compares index and hash, so a card change that moves
-`fmIndex` or the greeting text marks carried greeting citations "changed". A duplicate leaves pinned chats out
-([character duplicate](../characters-modules.md#character-duplicate)) and copies no records for the others.
+`structuredMemoryInstructions` ([effective character](../server-generation.md#effective-character)). The panel, evidence
+retrieval, and repeat consolidation match historical greeting citations by normalized text hash, so moving unchanged
+text across `fmIndex` slots keeps the match (Keep and freshness checks still require exact index and hash). A duplicate
+leaves pinned chats out ([character duplicate](../characters-modules.md#character-duplicate)) and copies no records for
+the others.
 
 ### Chat files
 
 JSON chat files carry live and trashed pages, events and threads, preserving coverage and Page Trash on an unchanged
-round trip even to another server. `readStructuredMemoryFile` reads `/package?includeTrash=1`. They omit the run
-history, which can contain prompts kept for writer retries. The imported Log starts empty.
+transcript. Single-chat `exportChat` rechecks transcript bounds and omitted metadata after the memory read, retrying
+full hydration once if a window intervened. round trip even to another server. `readStructuredMemoryFile` reads
+`/package?includeTrash=1`. They omit the run history, which can contain prompts kept for writer retries. The imported
+Log starts empty.
 
 The greeting citation and `greetingKept` cross as stored, with the same "changed" label when the imported chat's
 greeting differs.

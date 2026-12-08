@@ -216,8 +216,9 @@ The Storage › Data health page ([settings](settings-i18n.md#pages)) calls thes
 - `createDataHealth` in `server/src/data/dataHealth.ts` admits a scan or a repair only outside shutdown, with the
   maintenance gate open and `x-resource-epoch` equal to the store's epoch. A repair also answers 409 while a generation
   job is live (`hasActiveGenerations`, `generationJobs.live()` in `server/src/app.ts`).
-- A scan runs on the store's writer connection: `PRAGMA integrity_check(10)`, the chat, order, plugin storage and
-  asset-reference checks, and an `lstat` of each referenced file under `save/assets/`. It returns at most
+- Scans and post-repair rescans share one cancellable worker (`server/src/data/dataHealthWorker.ts`, 409 when busy)
+  reading a private read-only SQLite snapshot off the serving thread: `PRAGMA integrity_check(10)`, chat/order/plugin
+  checks, and asset `lstat` calls stop between chunks on disconnect or shutdown. It returns at most
   `DATA_HEALTH_LIST_CAP` findings and counts the rest.
 - A repair validates its actions and reserves the single repair slot (409 when busy) before taking a labeled safety
   snapshot with `snapshots.snapshotNow` (507 when the disk preflight fails). Disconnect cancels before the snapshot

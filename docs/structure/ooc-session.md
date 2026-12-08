@@ -179,8 +179,9 @@ text.
 
 - An OOC answer that is streaming when the page reloads is not resumed or stored; only its partial text returns, on this
   browser (Decision: OOC Session D5, owner, 2026-11-14). `tools: []` disables dispatched tool calls and
-  [configured web search](llm-requests.md#provider-responses-and-tools). Providers can add tools of their own. An error
-  a provider appends to the stream as reply text is stored as part of the answer.
+  [configured web search](llm-requests.md#provider-responses-and-tools) (OOC Session D16, archive). OpenAI Responses
+  protocol error events fail the stream with a redacted typed error, leaving the exchange unanswered (shared with main
+  chat).
 
 ### Gotchas
 

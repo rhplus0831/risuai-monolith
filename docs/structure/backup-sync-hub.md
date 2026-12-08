@@ -48,8 +48,9 @@ and keeps what spans files.
     `collectAssetReferences`), `server/src/data/upstream/archive.ts` (`planUpstreamArchive`, `readColdRecord`,
     `readColdEntry`, `upstreamAssetRecordName`), `server/src/data/upstream/risuSave.ts` (`decodeUpstreamSave`,
     `encodeUpstreamDatabase`, and the export's streaming `writeUpstreamDatabase`);
-  - export: `server/src/data/upstream/exportDatabase.ts` (`buildUpstreamDatabase`, `METATRON_CHAT_FIELDS`),
-    `server/src/data/upstream/exportStage.ts` (`stageUpstreamExport`).
+  - export: `server/src/data/upstream/exportDatabase.ts` (`buildUpstreamDatabase`, `METATRON_CHAT_FIELDS`, compiling
+    deferred TypeScript plugins on the export copy via `shared/pluginCodeTranspiler.ts` and reporting unconvertible ones
+    under `plugin-typescript-uncompilable`), `server/src/data/upstream/exportStage.ts` (`stageUpstreamExport`).
 
 ## Flows
 

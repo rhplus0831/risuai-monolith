@@ -31,8 +31,10 @@
   `structuredMemory.svelte.ts`), and read-only character matrix.
 - `src/lib/Others/StructuredMemory/UnsupportedTab.svelte`: the Evidence missing tab, `PagesTab` under
   `only="unsupported"`.
-- `src/lib/Others/StructuredMemory/TimelineTab.svelte`: event Read and Manage views, Read's text search, the check
-  notice, and repairs; `reconciled`, `readStory`, `reveal`, `sendRepair`, `rerecord`.
+- `src/lib/Others/StructuredMemory/TimelineTab.svelte`: event Read and Manage views (Manage also surfaces retained
+  chapters with only retracted surviving members once chapter and coverage revisions match and member statuses are
+  known, with chapter-only Delete), Read's text search, the check notice, and repairs; `reconciled`, `readStory`,
+  `reveal`, `sendRepair`, `rerecord`.
 - `src/lib/Others/StructuredMemory/LogTab.svelte` owns run summaries, filters, `readRound`, and `exportLog`.
   `RunTokenBreakdown.svelte` renders ratios and expanded stage and slot usage.
 - `src/lib/Others/StructuredMemory/MemoryEventFacts.svelte`: an event's state changes, knowledge, relationship shifts,

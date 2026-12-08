@@ -113,8 +113,11 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
   `server/src/routes/backupsUpstreamExport.ts`. A pending export key set can make a mark incomplete or stall a batch
   until its wait budget expires.
 - The mark walks every `resources` row, `characterVersions` snapshots included, so a file only a snapshot's card names
-  stays referenced. The storage report's owners come from `attribute`, which names characters, settings, modules,
-  personas, presets, and folders only: such a file counts in the totals under no owner.
+  stays referenced. `attribute` unions live snapshot card assets into the owning character's row under the head's name;
+  legacy orphan snapshots still keep their files referenced under no owner.
+- Single (`/api/write`) and batch (`/api/assets/write`) asset uploads reserve staging capacity in the shared
+  `server/src/http/stagingBudget.ts` pool with incremental free-space checks, keeping failed cleanup charged until
+  removed.
 - The mark also reads the [chat history](chat-history.md) through `readReferenceChunk`; see the module header for its
   roots and for what makes a run incomplete.
 - The mark, snapshot indexing and the sweep's synchronous re-mark share one recognizer (`walkJson`), whose nested JSON

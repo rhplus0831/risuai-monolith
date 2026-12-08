@@ -294,8 +294,10 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
   one entry (`expectedRow`). With no held `plugins` record it returns `false` unsent; the caller then removes the entry
   through an ordinary save.
 - While the request runs, `pluginUninstallWrite` holds `runCycle`, `flushResources`, pagehide chat sends, and feed or
-  job adoption of both records; edits stay queued. The answer becomes the saved base without an echo write; a local edit
-  made meanwhile merges through `mergeConcurrentChange` or becomes a conflict draft. Held hydrations then replay.
+  job adoption of both records; edits stay queued. The compact acknowledgement keeps matching unchanged records, applies
+  bounded removal summaries only to the exact base revision, and otherwise reads the canonical resource under the hold.
+  Local edits made meanwhile merge through `mergeConcurrentChange` or become conflict drafts, then held hydrations
+  replay.
 - `uninstallPluginAtomic` bounds its single attempt with `requestAllowanceMs` and throws `ResourceRequestDeadlineError`
   with `notSent` if it expires.
 - A 409 or failed request reaches the caller; nothing is adopted, and an uncertain failure (neither epoch mismatch, 409,

@@ -55,9 +55,10 @@ JWT + epoch, authenticated limiter; each route's contract is its registration's 
   restart the render after the first save.
 - See the `src/ts/parser/transformClient.ts` header for batching, subscriber cancellation, permit lifetime and the
   failure toast. See [server confirmations](#transform-confirmations) for the first-call answer.
-- Two-call transform chunks share the transcript charge and must fit the snapshot and retained-scope budgets; consult
-  the [capacity measurement](../../reports/measurements/server/transform-snapshot-2026-11-09.md) before changing those
-  budgets.
+- Two-call transform chunks share the transcript charge and must fit the snapshot and retained-scope budgets; both calls
+  also bound aggregate serialized responses to 4 MiB and retain their render permit through JSON serialization and
+  compression. Consult the [capacity measurement](../../reports/measurements/server/transform-snapshot-2026-11-09.md)
+  before changing those budgets.
 - `ChatBody` opts into provisional text on stored and plain display paths. `serverProcessScript` requires an exact
   cached `editdisplay` message result and a current capture with no unacknowledged work at capture time. Translation
   inputs and auto-translate probes wait for the answer.

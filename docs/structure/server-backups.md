@@ -72,9 +72,11 @@ Realm bodies capped at 4 KiB).
 ### Archive export and import
 
 - See the version-2 route comments in `server/src/routes/backups.ts` for manifest checks, the restore queue and install.
-  Export scrubs the copy with `runExportScrubWorker`: it deletes `llmSecrets` and blanks the `secrets` credential
-  leaves, keeping their readable fields. Server snapshots keep both records. For a full export the worker also returns
-  the asset keys the archived rows name, so `manifest.missing` lists absent files.
+  Export reserves copy/output capacity in `server/src/http/stagingBudget.ts` until stream cleanup and scrubs the copy
+  with `runExportScrubWorker` (disconnect or shutdown terminates and awaits the worker before staging removal): it
+  deletes `llmSecrets` and blanks `secrets` credential leaves, keeping readable fields. Server snapshots keep both
+  records. For a full export the worker also returns the asset keys the archived rows name, so `manifest.missing` lists
+  absent files.
 - Snapshots and v2 archives copy every resource row and chat, so they keep `characterVersions` snapshots and
   `Chat.characterVersionId`. The full export maps each row through `collectAssetReferences`, which reads a snapshot's
   `card` as a character, so a file only a snapshot names is archived. Partial selection is

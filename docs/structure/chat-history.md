@@ -7,8 +7,10 @@
   that captures changed chats and runs the cleanup, the capture the resource store asks for before a loss, and the
   `/api/chat-history` routes over them.
 - The capture dialog streams a capture as a chat file or asks the server to restore it as a fresh chat in the resource
-  store. Restore never replaces the source chat. The Storage page's panel shows the history's status and lineages, runs
-  a pass, deletes captures, and exports or imports the history file.
+  store (downloads and restores share four reader slots with a 2-minute preparation deadline and 5-minute total download
+  deadline; excess transfers return 409 and cancellation/expiry closes the private snapshot). Restore never replaces the
+  source chat. The Storage page's panel shows the history's status and lineages, runs a pass, deletes captures, and
+  exports or imports the history file.
 - Neighbors: [server resources](server-resources.md) owns the resource store, the chat tables, and the checkpoint pages
   whose cutting rule captures share. [Structured memory](structured-memory/README.md) owns the record tables a capture
   reads. Whole-store snapshots and archives belong to [server backups](server-backups.md); the history is in neither,

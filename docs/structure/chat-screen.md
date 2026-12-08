@@ -114,7 +114,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 ### Chat navigation
 
-- The `data-chat-nav` bar (Top, Prev, Turn, Next, Bottom) shows over a shown chat outside screenshot selection.
+- The `data-chat-nav` bar (Top, Prev, Turn, Next, Bottom) floats over the transcript row below the banner stack on a
+  shown chat outside screenshot selection, so wrapped banners never overlap its controls.
 - Every control runs through `scrollToChatTarget`, the owner a claimed jump also uses. A press stops a running jump, and
   the same chat and owner rechecks follow every await. Top targets the greeting. Bottom loads the newest server slice
   and clears `windowEnd`.

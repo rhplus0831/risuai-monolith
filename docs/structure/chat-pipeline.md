@@ -161,9 +161,10 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 6. While a plugin is [withheld here](plugin-sandbox.md#off-on-this-device), composer sends ask `composerSendRefusal`
    before `idsFor` or any consumption (a relayable send goes on); removal rerolls and appending callers ask
    `localSendRefusal` first; `sendChatOnServer` refuses all but previews before the pin (`reportError.ts`).
-7. An empty Send that would append `*says nothing*` (`useSayNothing` on, the tail not the user's) asks
+7. An empty Send (never Continue) that would append `*says nothing*` (`useSayNothing` on, the tail not the user's) asks
    `sayNothingConfirm` after that refusal and before anything is consumed. A yes runs `sendMain` again from the top
-   while the same chat is shown; Continue never asks.
+   while the same chat is shown; empty Continue stays on the character reply, and the server stops an explicit Continue
+   before locking a user row unless its own input stage supplied that row.
 
 ### Reroll
 
