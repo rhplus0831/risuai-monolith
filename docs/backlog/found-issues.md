@@ -29,17 +29,18 @@ Words the entries use:
 
 ## Contents
 
-- [Backup and sync](#backup-and-sync): 4
+- [Backup and sync](#backup-and-sync): 5
 - [Build, test, and platforms](#build-test-and-platforms): 2
 - [CBS and transforms](#cbs-and-transforms): 1
-- [Characters and modules](#characters-and-modules): 1
+- [Characters and modules](#characters-and-modules): 4
+- [Diagnostics](#diagnostics): 1
 - [OOC session](#ooc-session): 1
 - [Playground](#playground): 1
 - [Plugins](#plugins): 2
-- [Server storage and health](#server-storage-and-health): 2
+- [Server storage and health](#server-storage-and-health): 3
 - [Settings](#settings): 2
-- [Structured Memory](#structured-memory): 4
-- [Test tooling](#test-tooling): 3
+- [Structured Memory](#structured-memory): 5
+- [Test tooling](#test-tooling): 7
 
 ## Backup and sync
 
@@ -79,6 +80,21 @@ setting did not carry over; `backup-sync-hub.md` › Recipes says metatron-only 
 **Why it matters:** overlapping exports can contend for disk space and continue worker CPU/disk activity after disconnect on large saves.
 
 **Suggested handling:** reserve export staging capacity before copying, pass request/shutdown abort signals to the scrub worker, and await worker exit before removing staging files.
+
+### The partial backup report names a missing snapshot profile image "Unknown Asset"
+
+`selectPartialBackupAssets` (`shared/backups.ts:26`) selects a `characterVersions` snapshot card's `image` for a partial
+archive (`:37-39`), and the server lists it in `manifest.missing` when the file is absent. The tab labels missing keys
+with `partialAssets` (`src/ts/drive/backuplocal.ts:83-105`), built from `buildBackupInventory`
+(`src/ts/storage/snapshots.svelte.ts:232`), which holds only the characters' own records; no boot reads snapshots
+(`BOOT_RESOURCE_KINDS`, `shared/resources.ts:415`). `reportMissing` therefore lists such a key as "Unknown Asset"
+(`backuplocal.ts:210`). The full backup's labels (`referencedAssets`, `:37`) also come from the characters alone, as
+their comment says, so a file only a snapshot names is unlabelled there too. Read, not run.
+
+**Why it matters:** cosmetic; the user cannot tell which character a missing image belongs to.
+
+**Suggested handling:** have the manifest carry each missing key's owner and role, which the server's partial selection
+already has, or accept it and record it in `backup-sync-hub.md` › Limitations.
 
 ## Build, test, and platforms
 
@@ -139,6 +155,76 @@ built, and the copied chats then record from the start again at the model's cost
 
 **Suggested handling:** the owner decides. Either copy the records through the memory transfer chat-file import uses
 (`restoreChatMemory`), or keep the behavior and record it as a Limitation with the decision.
+
+### A version snapshot can name a character that does not exist
+
+`normalizeCharacterVersionRecord` (`server/src/data/normalize/characterVersions.ts:16-36`) checks that a snapshot's
+`characterId` is a resource id (`:21`), not that the character exists. `deleteCharacterVersions`
+(`server/src/data/resourceStore.ts:1626-1635`) removes a character's snapshots only inside that character's delete
+(`:2289`, `:3593`, `:3812`), and `applyChanges` refuses a snapshot op only when the same batch deletes its owner
+(`:2146-2171`). So `PUT /api/resources/characterVersions/:id` (`server/src/routes/resources.ts:552`) or a batch op
+naming an unknown or already deleted character stores a snapshot no character owns, as would a write inside a
+`store.transaction` body (`resourceStore.ts:4354`) after that body deleted the owner (latent: merge and activate write a
+snapshot only for the head their fences found). The tab writes the kind through no resource route. No data-health check
+or sweep looks for such a record: the asset mark walks it (`server/src/data/assetLifecycle.ts:667-675`), so its files
+are never collected, and the full export keeps them in every archive (`server/src/data/exportScrub/worker.ts:89-97`).
+Read, not run.
+
+**Why it matters:** only a hand-made request or a future server helper reaches it today, but no head lists such a
+snapshot, so the UI never shows it, and it keeps its files and its archive bytes for good.
+
+**Suggested handling:** either refuse a `characterVersions` write whose `characterId` names no character (counting one
+the same batch creates), or add a data-health finding and repair that removes snapshots without an owner; with a server
+test.
+
+### Message search names a pinned chat's hits with the head card's name
+
+`searchMessages` (`server/src/data/resourceStore.ts:4094`) reads each character's name from its `characters` record
+(`character`, `:4116`) and puts it in every hit (`:4191`), in all three scopes; `server/src/routes/messageSearch.ts:244`
+forwards the hits and `src/lib/Others/MessageSearch.svelte:376` shows the name as it is. A chat whose
+`Chat.characterVersionId` names a snapshot runs on that snapshot's card (`overlayPinnedVersion`,
+`server/src/jobs/effectiveCharacter.ts`), so when that card has another name, the chat's hits show the head's name, not
+the one the chat shows. Display only. Read, not run.
+
+**Why it matters:** chat-scoped readers show a pinned chat under its snapshot's card (`persistence.md` › Character
+versions); a hit that names another character than the chat it opens reads as a wrong match.
+
+**Suggested handling:** resolve each hit's name from its chat's effective character in `searchMessages` (the chat's pin
+through `overlayPinnedVersion`, read once per chat as `chatNames` is), or keep the head's name and record it as a
+Limitation.
+
+### CharConfig writes its tab store during render for a private card
+
+The `{:else if licensed === "private"}` branch of `src/lib/SideBars/CharConfig.svelte:696-700` runs
+`{(() => { $CharConfigSubMenu = 0; })()}` in the template. It renders only while `$CharConfigSubMenu` (a `writable`,
+`src/ts/stores.svelte.ts:187`) is not 0, since tab 0 takes the first branch (`:653`) and a private card hides the tab
+bar (`:592`): that is, when the selected character changes to a `private`-licensed card while the editor shows another
+tab. Svelte 5.57.1 compiles such an expression into a derived that the template effect reads, and the store write then
+sets the component's store source inside that derived, which Svelte's `set` refuses with `state_unsafe_mutation`. No
+`svelte:boundary` wraps `CharConfig`. Read, and a minimal copy of the branch compiled to that shape; not run in the app.
+
+**Why it matters:** selecting an imported private card while the editor shows another tab can throw during the editor's
+update instead of showing the private card's restricted editor.
+
+**Suggested handling:** reset the tab in an `$effect` that runs when the selected card is private (or derive the shown
+tab as 0 for a private card) instead of writing the store in the template, with a component test that selects a private
+card while another tab is open.
+
+## Diagnostics
+
+### The traffic meter files the character version routes under `other`
+
+`DATA_PREFIXES` in `src/ts/diagnostics/trafficMeter.ts:143` lists `/api/character-trash/` but not
+`/api/character-versions/`. The tab posts merges, activations and snapshot deletions to
+`/api/character-versions/{merge,activate,delete}` (`src/ts/storage/resourceClient.ts:601`), templates `apiRouteTemplate`
+knows (`shared/diagnostics.ts:505-507`), so `trafficGroup` (`trafficMeter.ts:150-177`) files their bytes under `other`
+instead of `data`, where the character trash requests go. Read, not run.
+
+**Why it matters:** the opt-in meter is where the user judges data traffic, and these requests show up beside proxies,
+backups and imports.
+
+**Suggested handling:** add `/api/character-versions/` to `DATA_PREFIXES` and the three routes to the meter's group test
+(`src/ts/diagnostics/trafficMeter.test.ts`, "shows each key under its group").
 
 ## OOC session
 
@@ -213,6 +299,21 @@ removal text. Traced by reading, not run.
 
 **Suggested handling:** pass the incremental free-space check into `spool` and enforce a shared staging byte cap across `/api/write` and batch asset writes.
 
+### The storage report names no owner for a file only a version snapshot uses
+
+`attribute` (`server/src/data/assetLifecycle.ts:324-356`), which the mark calls for every `resources` row (`:675`), maps
+`characters`, `ui`, `modules`, `personas`, `presets` and `characterOrder` records to owners and has no case for
+`characterVersions`. The mark still walks snapshot rows, so a file only a snapshot's card names stays referenced and is
+never collected, but the report counts it in the referenced totals (`:1018-1025`) under no owner (`:999-1017`), and the
+Storage page's owner list (`src/lib/Setting/Pages/Storage/StorageOwners.svelte`) has no row for it. `assets.md` › Asset
+mark states this. Read; not checked in the Storage page.
+
+**Why it matters:** after a merge the old card's emotions and additional assets often live only in its snapshot, so the
+bytes a versioned character holds are missing from the owner list.
+
+**Suggested handling:** in `attribute`, give a snapshot's `card` an owner: its `characterId` as a `character`, or an
+owner of its own named after the character and the snapshot's label.
+
 ## Settings
 
 ### Choosing a desktop send key changes the mobile send key
@@ -282,6 +383,27 @@ load in full and read again, or refuse with a notice.
 
 **Suggested handling:** expose retained chapters with no live members in Timeline Manage with their synopsis and Remove action without requiring deleted/retracted events to render inline.
 
+### Greeting citations read "changed" after a card change that keeps the greeting text
+
+`greetingCited` (`shared/structuredMemory.ts:536-538`) matches a stored greeting citation only when its `fmIndex` and
+its text hash both equal the current greeting's. A `followLatest` merge, an activation whose unpinned chats follow the
+new card (`pinUnpinnedChats` not true) and a Chat Binding version switch move the chat's `fmIndex` with
+`transitionGreetingIndex` (`shared/characterVersions.ts:199-213`) to wherever the new card holds the same text. Events
+citing the old index then fail the check although the text is unchanged: the Coverage, Timeline and Pages tabs
+(`CoverageTab.svelte:95`, `TimelineTab.svelte:229`, `PagesTab.svelte:496`) mark them "changed" through
+`memoryGreetingChanged` (`src/ts/process/structuredMemory.svelte.ts:2960-2970`) until the user keeps the current
+greeting, retrieval no longer offers the greeting as such an event's evidence once it has left the window
+(`server/src/prompt/memory/structured/retrieve.ts:617`, `:639`), and `repeatsEvent` (`analysis.ts:582-600`) no longer
+counts a new recording as a repeat of one. `structured-memory/lifecycle.md` › Character versions states the panel side.
+Read, not run.
+
+**Why it matters:** a user who merges an updated card sees greeting citations flagged for a change that did not happen,
+and the greeting drops out of retrieved evidence.
+
+**Suggested handling:** the owner decides whether a citation names the greeting's text (compare the hash alone) or its
+place (keep the index and record the panel behavior as a Limitation); a third option is to rewrite the chat's greeting
+citations when a card change moves `fmIndex`.
+
 ## Test tooling
 
 ### Two browser checks seed `secrets` with its masked credential leaves
@@ -328,3 +450,70 @@ it.
 
 **Suggested handling:** check what the flush run records as its subject in the server's run log, then fix the run's page
 count or the expectation.
+
+### The Chat Binding browser tests time out picking a Model Presets row
+
+`e2e/chatBinding.spec.ts:421` ("an unbound chat refuses to send and opens the binding dialog…") and `:737` ("a settings
+pick shows the tab's prompt…") both time out (120 s) in `pick` (`:392-402`) at the row click (`:397-400`), waiting for a
+button named `/E2E Model A$/` that is not an archive control (`[data-preset-archive-action]`) in the `div.z-40` list
+under the "Model Presets" heading. Run: both fail at `6b5253a8d` and at `cc63f8024` in a run of only chatBinding,
+refusedData, stage5Features, structuredMemoryLog and terminalNotice, in that order, where chatBinding starts on the
+run's fresh store (`playwright-harness.md` › State), so no other spec's state causes it. Cause not traced: the list, the
+fixture's model preset (`:194`), or the selector.
+
+**Why it matters:** the spec is the browser check of chat binding; while it fails for everyone, a real binding
+regression in it goes unseen.
+
+**Suggested handling:** run the spec alone (`pnpm --silent test:agent --e2e e2e/chatBinding.spec.ts`), see what the
+Model Presets list shows at the click, and fix the list, the fixture or the selector.
+
+### The refused-data browser test times out on its JSON export and leaves its fixture behind
+
+`e2e/refusedData.spec.ts:7` ("a refused chat stays badged and its banner exports the locally edited message as JSON")
+times out waiting for the download (`:74-77`) after the banner's export action and "Export as JSON". Its `finally` then
+fails at `:105` (`page.unroute` after the page closed), so the cleanup's `page.evaluate` (`:106-116`) never runs and the
+fixture it flushed (`:20-34`) stays in the run's server store: the "Refused export character", its pinned "Refused
+export chat", the "Refused export folder" in `characterOrder`, and the `ui` changes. Run: fails at `6b5253a8d` and at
+`cc63f8024` in the same five-spec run as the Chat Binding tests. Why no download fires is not traced.
+
+**Why it matters:** it is the browser check of the refused chat's export, and the specs of one run share one server
+store (`playwright-harness.md` › Browser specs), so its leftovers reach every later spec.
+
+**Suggested handling:** find why no download fires, then make the cleanup independent of the page: unroute in a `try` of
+its own and remove the fixture through the API or a fresh page when the test's page is gone.
+
+### Eleven browser tests fail only after other specs in one run
+
+`e2e/stage5Features.spec.ts:286` (5B) fails at `:423`, where after "Jump to top" the greeting row
+(`[data-chat-index="-1"] .chattext`, `:405`) is not found, and `:505` (5C) at `:669`, where the recent chat it opened
+shows `" "` as its first row instead of "The blue orchids are blooming.". `e2e/terminalNotice.spec.ts:191` fails at
+`:226` (the "Data was restored from a backup. Reloading now." notice never shows) and `:286` at `:294` (the "First char
+reply" row is not visible after `openChat`). All seven tests of `e2e/transformAndWindowedSeam.spec.ts` fail the same
+way: rows never render (`:262` times out waiting for 32 rendered rows, `:548`, `:781`) or render `" "` (`:845`). Run:
+the four stage 5 and terminal-notice tests pass at `6b5253a8d` and at `cc63f8024` in a run of only chatBinding,
+refusedData, stage5Features, structuredMemoryLog and terminalNotice, in that order, and the seven transform seam tests
+pass alone at `6b5253a8d` and at `a2d7f8d18`. All eleven fail at both `6b5253a8d` and `a2d7f8d18` in the 32-spec run
+that `--e2e-since=6b5253a8d` selects, with the same 17 failures at both commits, so they depend on state an earlier spec
+leaves in the run's shared server store. The refused-data test's failed cleanup is the first suspect, not proven, as
+that test also fails ahead of them in the five-spec run.
+
+**Why it matters:** a long run reports eleven failures no change caused, and the tests guard chat row rendering,
+windowed transforms, and the restore notice.
+
+**Suggested handling:** bisect the 32-spec list for the spec whose leftovers break them, starting with refusedData, then
+make that spec clean up on failure or have these tests seed and select what they read.
+
+### The terminal-notice key containment test fails three runs in four
+
+`e2e/terminalNotice.spec.ts:341` ("no key event leaves the notice for the page's own listeners behind it…") run alone
+with `--repeat-each=4` fails 3 of 4 at `6b5253a8d` and at `cc63f8024`. In a failing run `seen` holds
+`keyup:Escape:page`, `keydown:Enter:page` and `keypress:Enter:page`: key events reach the page instead of the notice,
+although `noticeState` found focus on the notice's OK button before the first key (`:376`). The `seen` (`:390`) or
+`leaked` (`:400`) assertion then fails; in a 26-spec run `leaked` held `document keyup:Escape:page` and
+`window keyup:Escape:page`. Whether the notice loses focus or the test presses keys too early is not traced.
+
+**Why it matters:** the test guards the notice's key containment, which keeps a key on the notice from reaching a
+panel's `window` handler behind it; failing most runs, it cannot tell a real leak from noise.
+
+**Suggested handling:** record `document.activeElement` with each event in the capture listener to see where focus is
+when a key reaches the page, then fix the notice's focus handling or make the test wait until focus stays on OK.
