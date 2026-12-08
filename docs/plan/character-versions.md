@@ -6,7 +6,7 @@ card/upstream export, and full native backup retention). Audited before its run 
 ([report](../reports/audits/plan-runner/character-versions-2026-12-08.md)); narrowed by that audit for the owner to
 confirm: a merge copies no chat and leaves the source character in the catalog, a duplicate of a versioned character
 leaves out its pinned chats, TTS mode and VITS model are head-local, read-only is a product promise, and partial
-archives keep head-category snapshot assets only. Landed: 1 (`e5ac90003`), 2 (`88de312b1`), 3 (`70e25a4fe`), 4 (`df0954fe1`), 5 (`1d498d53e`).
+archives keep head-category snapshot assets only. Landed: 1 (`e5ac90003`), 2 (`88de312b1`), 3 (`70e25a4fe`), 4 (`df0954fe1`), 5 (`1d498d53e`), 6 (`d8e418489`).
 
 Sources: `shared/database.ts` (`character`, `Chat`, `folder`), `shared/characters.ts` (`normalizeCharacter`,
 `CHARACTER_TRASH_RETENTION_MS`), `shared/resources.ts` (`RESOURCE_KIND`, `BOOT_CACHE_ELIGIBILITY`), `shared/chats.ts`
