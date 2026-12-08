@@ -23,9 +23,13 @@ const pages: SettingsView[] = [
         ready: "interaction.header",
         menu: 22,
         block: ["interaction.header"],
-        field: ["acc.newChatBinding", "interaction.contextMeterTurnUnit", "interaction.contextMeterFixedWarn"],
-        row: [
+        field: [
             "acc.sendWithEnter",
+            "acc.newChatBinding",
+            "interaction.contextMeterTurnUnit",
+            "interaction.contextMeterFixedWarn",
+        ],
+        row: [
             "interaction.loreBudgetStop",
             "interaction.generationProgressWindow",
             "acc.clickToEdit",
