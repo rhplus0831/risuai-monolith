@@ -36,7 +36,7 @@ Words the entries use:
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 3
 - [Structured Memory](#structured-memory): 3
-- [Test tooling](#test-tooling): 5
+- [Test tooling](#test-tooling): 4
 
 ## Backup and sync
 
@@ -204,20 +204,6 @@ place (keep the index and record the panel behavior as a Limitation); a third op
 citations when a card change moves `fmIndex`.
 
 ## Test tooling
-
-### The Log browser test expects the flush run to touch two pages and gets none
-
-`e2e/structuredMemoryLog.spec.ts:248` ("Structured Memory Log summarizes and filters runs, opens linked records, and
-fits on mobile") fails at `:399`: the `flush` run's `subject` is `{ events: 2, pages: 0 }`, and the spec expects
-`pages: 2`. Apply now itself succeeds. Run: it fails at `372274dcb` in a clean worktree and at `5f71d6b97`. Cause not
-traced: either the server's flush run no longer counts the pages it updated, or the spec's expectation is stale. The
-wrapper's selection skips this spec for panel changes, so it only runs when named.
-
-**Why it matters:** it is the only browser check of the deferred page-update flush, and it fails for everyone who runs
-it.
-
-**Suggested handling:** check what the flush run records as its subject in the server's run log, then fix the run's page
-count or the expectation.
 
 ### The Chat Binding browser tests time out picking a Model Presets row
 

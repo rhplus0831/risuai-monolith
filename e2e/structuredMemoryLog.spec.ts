@@ -12,6 +12,7 @@ import type {
     MemoryThread,
     StructuredMemoryChaptersAnswer,
     StructuredMemoryContentsAnswer,
+    StructuredMemoryPackageRound,
     StructuredMemoryRunDetail,
     StructuredMemoryRunsRound,
 } from "../shared/structuredMemory.ts";
@@ -27,7 +28,7 @@ const memoryPath = `/api/memory/structured/${ref.chaId}/${ref.chatId}`;
 const modelName = "Harbor recorder";
 const rawIdentifier = /\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|xcustom:::/i;
 const rawAnswer = "<strong data-raw-model-markup>Unparsed response</strong> " + "harbor".repeat(100);
-const heading = "Gate schedule";
+const heading = "overview";
 const updatedBody = "The harbor gate closes at dusk.";
 const eventTitle = "The dusk crossing";
 const chapter = { title: "The first crossings", synopsis: "The crew surveyed the harbor." };
@@ -253,7 +254,7 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
         JSON.stringify({ ...analysis, pageCandidates: [{ targetId: harbor.id, reason: "Gate hours", confidence: 1 }] }),
         JSON.stringify({
             patches: [
-                { pageId: quay.id, heading: "Arrival", op: "upsert", body: "We reach the quay." },
+                { pageId: quay.id, heading: "currentState", op: "upsert", body: "We reach the quay." },
                 { pageId: harbor.id, heading, op: "upsert", body: updatedBody },
             ],
         }),
@@ -340,6 +341,18 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
             await waitForRun(2, "flush");
             await expect(pendingLine).toHaveCount(0);
             expect((await contents()).pendingPatchStatus).toEqual({ actionable: 0, held: 0 });
+            const [flushed] = await readRuns();
+            expect(flushed.receipt?.warnings).not.toContainEqual(expect.objectContaining({ kind: "notASlot" }));
+            const saved = await s.api<StructuredMemoryPackageRound>(`${memoryPath}/package`);
+            expect(saved.status).toBe(200);
+            for (const [id, slot, body] of [
+                [quay.id, "currentState", "We reach the quay."],
+                [harbor.id, heading, updatedBody],
+            ]) {
+                expect(saved.body.pages.find((entry) => entry.id === id)?.sections).toContainEqual(
+                    expect.objectContaining({ heading: slot, body }),
+                );
+            }
 
             await timelineTab.click();
             await panel.locator("[data-memory-chapters-make]").click();
@@ -507,7 +520,7 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
                 has: page.getByRole("heading", { name: "Applied changes", exact: true }),
             });
             await expect(changes.getByRole("button", { name: harbor.title, exact: true })).toBeVisible();
-            await expect(changes.getByRole("button", { name: heading, exact: true })).toBeVisible();
+            await expect(changes.getByRole("button", { name: "Overview", exact: true })).toBeVisible();
         });
 
         await test.step("Resolve names in event facts and keep the failed answer as plain text", async () => {
@@ -579,6 +592,7 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
             await expect(panel.locator(`[data-memory-page="${harbor.id}"]`)).toHaveAttribute("aria-current", "true");
             await expect(panel.locator("[data-memory-page-detail]")).toContainText(updatedBody);
 
+            await panel.locator("[data-memory-panel-tools]").click();
             await logTab.click();
             await disclosure(record).click();
             await record
