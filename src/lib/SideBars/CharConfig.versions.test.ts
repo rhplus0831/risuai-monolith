@@ -1,0 +1,221 @@
+// @vitest-environment happy-dom
+
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
+vi.mock("src/ts/tokenizer", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/tokenizer")>()),
+    countTokens: vi.fn(async () => 0),
+}));
+vi.mock("src/lib/SideBars/LoreBook/LoreBookSetting.svelte", () => ({ default: () => {} }));
+vi.mock("src/lib/SideBars/Scripts/RegexList.svelte", () => ({ default: () => {} }));
+vi.mock("src/lib/SideBars/Scripts/TriggerList.svelte", () => ({ default: () => {} }));
+vi.mock("src/lib/SideBars/Toggles.svelte", () => ({ default: () => {} }));
+vi.mock("src/ts/storage/characterVersions.svelte", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/storage/characterVersions.svelte")>()),
+    activateCharacterVersion: vi.fn(),
+    deleteCharacterVersion: vi.fn(),
+    effectiveCharacterState: vi.fn(),
+    extractVersionAsCharacter: vi.fn(),
+}));
+
+import type { CharacterVersionMeta } from "../../../shared/characterVersions.ts";
+import { normalizeCharacter } from "../../../shared/characters.ts";
+import type { ChatRecord } from "../../../shared/chats.ts";
+import { language } from "src/lang";
+import { alertConfirm, alertInput, alertSelect } from "src/ts/alert";
+import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+import {
+    activateCharacterVersion,
+    deleteCharacterVersion,
+    effectiveCharacterState,
+    extractVersionAsCharacter,
+} from "src/ts/storage/characterVersions.svelte";
+import { assembleChats, selectChat, trashedChatList } from "src/ts/storage/chatStore.svelte";
+import { selectCharacter } from "src/ts/storage/selection.svelte";
+import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import { CharConfigSubMenu } from "src/ts/stores.svelte";
+import CharConfig from "./CharConfig.svelte";
+
+const chaId = "guide";
+const canal = { id: "canal", label: "Canal draft", characterVersion: "", createdAt: 1 } satisfies CharacterVersionMeta;
+const river = {
+    id: "river",
+    label: "River edition",
+    characterVersion: "",
+    createdAt: 2,
+} satisfies CharacterVersionMeta;
+const bay = { id: "bay", label: "Bay edition", characterVersion: "", createdAt: 3 } satisfies CharacterVersionMeta;
+const strings = language.characterVersions;
+
+let target: HTMLDivElement;
+let instance: ReturnType<typeof mount> | undefined;
+
+function chat(id: string, versionId?: string, trashedAt: number | null = null): ChatRecord {
+    return {
+        id,
+        characterId: chaId,
+        revision: "r1",
+        trashedAt,
+        data: {
+            id,
+            name: id,
+            note: "",
+            localLore: [],
+            message: [],
+            ...(versionId === undefined ? {} : { characterVersionId: versionId }),
+        },
+    };
+}
+
+beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    const owner = normalizeCharacter({
+        chaId,
+        type: "character",
+        name: "Travel guide",
+        characterVersion: "Current edition",
+        versions: [canal, river, bay],
+    });
+    const chats = [
+        chat("latest"),
+        chat("canal-chat", "canal"),
+        chat("retired-river-chat", "river", 4),
+        chat("missing-card-chat", "deleted-card"),
+    ];
+    installFlatDatabase({
+        characters: [owner, { chaId: "other", type: "character", name: "Other guide" }],
+    });
+    assembleChats([owner], chats, [{ characterId: chaId, revision: "o1", ids: chats.map((entry) => entry.id) }]);
+    selectCharacter(chaId);
+    selectChat(chaId, "latest");
+    CharConfigSubMenu.set(6);
+    vi.mocked(effectiveCharacterState).mockImplementation(() => ({
+        state: "ready",
+        character: selectedCharacter()!,
+        versionId: canal.id,
+    }));
+});
+
+afterEach(async () => {
+    if (instance) await unmount(instance);
+    instance = undefined;
+    target?.remove();
+    selectCharacter(null);
+    CharConfigSubMenu.set(0);
+    vi.useRealTimers();
+});
+
+function render() {
+    target = document.createElement("div");
+    document.body.append(target);
+    instance = mount(CharConfig, { target });
+    flushSync();
+}
+
+function findButton(scope: ParentNode, label: string) {
+    return [...scope.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent?.trim() === label,
+    )!;
+}
+
+const row = (id: string) => target.querySelector<HTMLElement>(`[data-char-config-version="${id}"]`)!;
+
+async function settle() {
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+}
+
+it("shows a read-only notice for the open chat's snapshot and for a deleted snapshot", () => {
+    render();
+    const notice = () => target.querySelector("[data-char-config-version-notice]");
+    expect(notice()).toBeNull();
+
+    selectChat(chaId, "canal-chat");
+    flushSync();
+    expect(notice()?.textContent).toContain('This chat uses version "Canal draft"');
+    expect(notice()?.textContent).toContain("Edits here change the main version");
+    expect(notice()?.querySelector("button, input, textarea, select")).toBeNull();
+
+    selectChat(chaId, "missing-card-chat");
+    flushSync();
+    expect(notice()?.textContent ?? "").toContain("The version this chat uses was deleted");
+});
+
+it("opens the merge dialog from the share tab with the character being edited as the source", () => {
+    render();
+    findButton(target, "Merge into another character…").click();
+    flushSync();
+
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.querySelector("h2")?.textContent).toBe("Merge as a new version");
+    expect(dialog?.querySelector("[data-merge-source-name]")?.textContent).toBe("Travel guide");
+});
+
+it("lists newest versions first, counts trashed chats, and only enables deletion for an unused version", async () => {
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    vi.mocked(deleteCharacterVersion).mockResolvedValueOnce({ characterId: chaId, revision: "r2" });
+    render();
+
+    expect(trashedChatList(chaId).map((entry) => entry.id)).toEqual(["retired-river-chat"]);
+    expect(target.querySelector("h2")?.textContent).toBe("Version history");
+    const entries = [...target.querySelectorAll<HTMLElement>("[data-char-config-version]")];
+    expect(entries.map((entry) => entry.dataset.charConfigVersion)).toEqual(["bay", "river", "canal"]);
+    expect(row("bay").textContent).toContain("Used by 0 chats");
+    expect(row("river").textContent).toContain("Used by 1 chat");
+    expect(row("canal").textContent).toContain("Used by 1 chat");
+
+    const trashedUse = findButton(row("river"), "Delete");
+    expect(trashedUse.disabled).toBe(true);
+    expect(findButton(row("canal"), "Delete").disabled).toBe(true);
+    trashedUse.click();
+    expect(deleteCharacterVersion).not.toHaveBeenCalled();
+
+    const unused = findButton(row("bay"), "Delete");
+    expect(unused.disabled).toBe(false);
+    unused.click();
+    await settle();
+    expect(deleteCharacterVersion).toHaveBeenCalledExactlyOnceWith({ characterId: "guide", versionId: "bay" });
+});
+
+it("clones the chosen snapshot as a separate character", async () => {
+    vi.mocked(extractVersionAsCharacter).mockResolvedValueOnce("cloned-guide");
+    render();
+
+    findButton(row("canal"), "Clone as separate character").click();
+    await settle();
+
+    expect(extractVersionAsCharacter).toHaveBeenCalledExactlyOnceWith("guide", "canal");
+});
+
+it.each([
+    { choice: "keep existing chats on the current card", selectedOption: "0", pinUnpinnedChats: true },
+    { choice: "move existing chats to the promoted version", selectedOption: "1", pinUnpinnedChats: false },
+])("makes a snapshot the main version and can $choice", async ({ selectedOption, pinUnpinnedChats }) => {
+    vi.mocked(alertSelect).mockResolvedValueOnce(selectedOption);
+    vi.mocked(alertInput).mockResolvedValueOnce("Before promotion");
+    vi.mocked(activateCharacterVersion).mockResolvedValueOnce({
+        characterId: chaId,
+        revision: "r2",
+        version: { id: "saved-head", label: "Before promotion", characterVersion: "Current edition", createdAt: 4 },
+    });
+    render();
+
+    findButton(row("river"), "Make main version").click();
+    await settle();
+
+    expect(alertSelect).toHaveBeenCalledExactlyOnceWith(
+        [strings.activateKeepChats, strings.activateMoveChats],
+        expect.stringContaining("River edition"),
+    );
+    expect(alertInput).toHaveBeenCalledTimes(1);
+    expect(activateCharacterVersion).toHaveBeenCalledExactlyOnceWith({
+        characterId: "guide",
+        versionId: "river",
+        snapshotLabel: "Before promotion",
+        pinUnpinnedChats,
+    });
+});

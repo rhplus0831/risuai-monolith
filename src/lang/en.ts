@@ -2071,6 +2071,70 @@ export const languageEnglish = {
             count === 1
                 ? "1 chat that uses an earlier character version was not copied."
                 : `${count} chats that use an earlier character version were not copied.`,
+        merge: "Merge into another character…",
+        mergeTitle: "Merge as a new version",
+        mergeSource: "Card to merge",
+        mergeTarget: "Target character",
+        mergeSearch: "Search characters",
+        mergeNoTargets: "No matching characters",
+        mergeLabel: "Name for the previous card",
+        mergeLabelHelp: "The target's current card is kept as a version with this name.",
+        mergeExistingChats: "Existing chats of the target",
+        mergePinPrevious: "Keep existing chats on the previous version (recommended)",
+        mergeFollowLatest: "Move existing chats to the new version",
+        mergeSubmit: "Merge",
+        mergeOrphaned:
+            "These chats have character lorebook overrides whose original entries the new card does not have:",
+        mergeOrphanedPin: "Keep chats on previous version",
+        mergeOrphanedPrune: "Remove overrides and move",
+        back: "Back",
+        mergeDone: (target: string, source: string, label: string) =>
+            `"${target}" now uses the card of "${source}". Its previous card is kept as version "${label}".`,
+        mergeSourceKept: (source: string) =>
+            `"${source}" and its chats are unchanged. Move it to the trash if you no longer need it.`,
+        trashSource: "Move source to trash",
+        keepSource: "Keep and close",
+        close: "Close",
+        mergeStale: "A character changed or is in the trash. Check both characters and try again.",
+        mergeGenerating:
+            "A reply or memory rebuild is running for one of these characters. Try again when it finishes.",
+        groupArchived: "Groups cannot have character versions. Choose a character instead.",
+        requestFailed: "The request did not complete. Check the connection and try again.",
+        field: "Character version",
+        latest: "Latest version",
+        deleted: "Deleted",
+        versionDeleted: "This version was deleted. Choose another version.",
+        switchOrphaned:
+            "These character lorebook overrides have no original entry in the chosen version and will be removed from this chat:",
+        switchQuestion: "Switch the version?",
+        switchChanged: "This chat's lorebook overrides changed. Check them and try again.",
+        pinnedNotice: (label: string) =>
+            `This chat uses version "${label}". Edits here change the main version, which this chat does not use.`,
+        pinnedGoneNotice:
+            "The version this chat uses was deleted. Switch the chat to another version in its chat settings.",
+        history: "Version history",
+        chatCount: (count: number) => (count === 1 ? "Used by 1 chat" : `Used by ${count} chats`),
+        inUseHint: (count: number) =>
+            count === 1
+                ? "1 chat uses this version, so it cannot be deleted."
+                : `${count} chats use this version, so it cannot be deleted.`,
+        clone: "Clone as separate character",
+        activate: "Make main version",
+        delete: "Delete",
+        activateAsk: (label: string) => `Make "${label}" the main version?\nThe current card is kept as a new version.`,
+        activateKeepChats: "Keep existing chats on the current card (recommended)",
+        activateMoveChats: "Move existing chats to this version",
+        activateLabel: "Name for the version that keeps the current card",
+        orphanedChats:
+            "These chats have character lorebook overrides whose original entries this version does not have:",
+        pruneQuestion: "Remove these overrides and continue?",
+        stale: "This character changed or is in the trash. Check it and try again.",
+        generating: "A reply or memory rebuild is running for this character. Try again when it finishes.",
+        deleteConfirm: (label: string) => `Delete version "${label}"? This cannot be undone.`,
+        versionInUse: (count: number) =>
+            count === 1
+                ? "1 chat still uses this version. Switch it to another version before deleting."
+                : `${count} chats still use this version. Switch them to another version before deleting.`,
     },
     characterTrash: {
         changed: "The character changed. Check its current state and try again.",

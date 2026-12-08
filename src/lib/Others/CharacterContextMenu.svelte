@@ -10,6 +10,7 @@
         y,
         favorite,
         onClose,
+        onMerge,
     }: {
         chaId: string;
         name: string;
@@ -17,6 +18,8 @@
         y: number;
         favorite: boolean;
         onClose: (restoreFocus?: boolean) => void;
+        /** Opens the merge dialog with this row's character as the source; called after the menu closed. */
+        onMerge: (chaId: string) => void;
     } = $props();
     let menu: HTMLDivElement;
     let left = $state(0);
@@ -60,12 +63,14 @@
         };
     });
 
-    async function act(action: "favorite" | "duplicate" | "delete") {
+    async function act(action: "favorite" | "duplicate" | "merge" | "delete") {
         const id = chaId;
         const characterName = name;
+        const merge = onMerge;
         onClose(true);
         if (action === "favorite") toggleCharacterFavorite(id);
         else if (action === "duplicate") await duplicateCharacter(id);
+        else if (action === "merge") merge(id);
         else await removeChar(id, characterName);
     }
 </script>
@@ -92,6 +97,13 @@
         onclick={() => act("duplicate")}
     >
         {language.characterCatalog.duplicate}
+    </button>
+    <button
+        role="menuitem"
+        class="block w-full rounded p-2 text-left hover:bg-selected focus:bg-selected"
+        onclick={() => act("merge")}
+    >
+        {language.characterVersions.merge}
     </button>
     <button
         role="menuitem"

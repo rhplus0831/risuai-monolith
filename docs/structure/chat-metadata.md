@@ -82,6 +82,10 @@ Each module's rules are in its doc comments; an entry names the path and what to
 - Chat-side readers use the active family of `settingsViews.svelte.ts`. The chat store registers the binding source with
   `setOpenChatBindingSource`, using summary fields while the chat loads. The settings screen uses the edited family over
   the tab's selection. Its writes have no first-record fallback.
+- When the owner has stored versions, `ChatBindingPanel.svelte` adds a "Character version" row (latest, the pinned
+  label, or deleted) with an inline picker. A switch keeps the shown greeting by text (`transitionGreetingIndex`; a gone
+  snapshot keeps the stored `fmIndex`), prunes lore overrides the target card lacks only after a confirmation, and
+  writes `characterVersionId`, `fmIndex`, and `loreOverrides` in one `setChatMeta`.
 - Read `initialChatBinding` and `importedChatBinding` in `src/ts/storage/chatBinding.svelte.ts` for fresh and imported
   chats. A full copy or branch keeps its source's binding. Plugin writes preserve the four fields through
   `pluginPreservedChatKeys` ([plugin write rules](plugin-data-access.md#gotchas)).

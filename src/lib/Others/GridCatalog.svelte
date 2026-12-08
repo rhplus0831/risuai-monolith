@@ -23,6 +23,7 @@
     } from "./characterCatalog";
     import CharacterActions from "./CharacterActions.svelte";
     import CharacterContextMenu from "./CharacterContextMenu.svelte";
+    import CharacterVersionMergeDialog from "./CharacterVersionMergeDialog.svelte";
     import RecentChatsList from "../UI/RecentChatsList.svelte";
     import { collectRecentChats } from "../UI/recentChatsProjection";
     import {
@@ -81,6 +82,8 @@
             opener,
         };
     }
+    /** The source character of the open merge dialog (the menu's "Merge into another character"). */
+    let mergeSourceId = $state<string | null>(null);
     function closeMenu(restoreFocus = false) {
         const opener = menu?.opener;
         menu = null;
@@ -399,6 +402,18 @@
             y={menu.y}
             favorite={favoriteIds.has(menu.chaId)}
             onClose={closeMenu}
+            onMerge={(chaId) => {
+                mergeSourceId = chaId;
+            }}
         />
     {/key}
+{/if}
+
+{#if mergeSourceId !== null}
+    <CharacterVersionMergeDialog
+        sourceChaId={mergeSourceId}
+        close={() => {
+            mergeSourceId = null;
+        }}
+    />
 {/if}

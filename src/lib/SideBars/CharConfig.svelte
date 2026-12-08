@@ -4,9 +4,19 @@
     import { auxFetchJson } from "src/ts/network/auxFetch";
     import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
-    import { currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
+    import { chatCharacterVersionId, chatList, currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
     import { memoryEditorWriteFence } from "src/ts/storage/chatFieldDraft.svelte";
-    import { selectedCharacter, characterList } from "src/ts/storage/characterStore.svelte";
+    import { selectedCharacter, characterList, findCharacter } from "src/ts/storage/characterStore.svelte";
+    import {
+        activateCharacterVersion,
+        chatVersionPin,
+        deleteCharacterVersion,
+        effectiveCharacterState,
+        extractVersionAsCharacter,
+    } from "src/ts/storage/characterVersions.svelte";
+    import type { CharacterVersionOrphanedOverrides } from "../../../shared/characterVersions.ts";
+    import { SvelteSet } from "svelte/reactivity";
+    import CharacterVersionMergeDialog from "../Others/CharacterVersionMergeDialog.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { language } from "../../lang";
     import { countTokens, tokenCountInput, type TokenCountInput } from "../../ts/tokenizer";
@@ -46,7 +56,7 @@
         changeCharImage,
     } from "../../ts/characters";
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
-    import { alertError, alertNormal, showHypaV2Alert } from "../../ts/alert";
+    import { alertConfirm, alertError, alertInput, alertNormal, alertSelect, showHypaV2Alert } from "../../ts/alert";
     import {
         ASSET_LIST_PAGE,
         assetExtension,
@@ -97,6 +107,14 @@
      * in one write to the list as it then is; a failed save alerts and adds none. `addCharEmotion`
      * (`src/ts/characters.ts`), `src/lib/Setting/Pages/Module/ModuleMenu.svelte`, and
      * `src/lib/ChatScreens/AssetInput.svelte` add assets the same way.
+     *
+     * Character versions: the editor always edits the head record. A notice above the tabs says so
+     * when the open chat is pinned to a stored snapshot, or that the snapshot it names was deleted.
+     * The share tab opens the merge dialog with this character as the source and lists the stored
+     * snapshots newest first, each with the number of the character's chats (trashed ones included)
+     * that name it, and offers cloning it out as a new character, making it the head card again, and
+     * deleting it (not while a chat names it). Each action re-reads the character by id after its
+     * awaits, and a row's buttons wait while one of its actions runs.
      */
 
     const currentCharacter = $derived.by(() => {
@@ -129,6 +147,183 @@
         const ref = currentChatRef();
         return ref ? `${ref.chaId}\u0000${ref.chatId}` : null;
     });
+    const versionStrings = language.characterVersions;
+    /** The open chat's pin to a stored snapshot of this character, for the notice above the tabs. */
+    const openChatPin = $derived.by(() => {
+        const ref = currentChatRef();
+        if (!ref || !currentCharacter || ref.chaId !== currentCharacter.chaId) {
+            return undefined;
+        }
+        const versionId = chatVersionPin(ref);
+        if (versionId === undefined) {
+            return undefined;
+        }
+        const meta = currentCharacter.versions?.find((version) => version.id === versionId);
+        const gone = meta === undefined || effectiveCharacterState(ref).state === "missing";
+        return { label: meta?.label ?? "", gone };
+    });
+    /** Stored snapshots, newest first. */
+    const versionRows = $derived([...(currentCharacter?.versions ?? [])].reverse());
+    /** How many of the character's chats, trashed ones included, name each snapshot. */
+    const versionChatCounts = $derived.by(() => {
+        const counts = new Map<string, number>();
+        const chaId = currentCharacter?.chaId;
+        if (chaId === undefined) {
+            return counts;
+        }
+        for (const entry of chatList(chaId)) {
+            const versionId = chatCharacterVersionId({ chaId, chatId: entry.id });
+            if (versionId !== undefined) {
+                counts.set(versionId, (counts.get(versionId) ?? 0) + 1);
+            }
+        }
+        return counts;
+    });
+    /** Snapshots with an action running, by `${chaId}\u0000${versionId}`. */
+    const busyVersions = new SvelteSet<string>();
+    let mergeSourceId = $state<string | null>(null);
+
+    function versionKey(chaId: string, versionId: string) {
+        return `${chaId}\u0000${versionId}`;
+    }
+
+    /** The character `chaId` as stored now, when it is still a character that lists `versionId`. */
+    function versionOwner(chaId: string, versionId: string) {
+        const head = findCharacter(chaId);
+        if (head?.type !== "character" || head.trashTime) {
+            return undefined;
+        }
+        const meta = head.versions?.find((version) => version.id === versionId);
+        return meta ? { head, meta } : undefined;
+    }
+
+    async function runVersionAction(chaId: string, versionId: string, action: () => Promise<void>) {
+        const key = versionKey(chaId, versionId);
+        if (busyVersions.has(key)) {
+            return;
+        }
+        busyVersions.add(key);
+        try {
+            await action();
+        } catch (error) {
+            console.error("[CharacterVersions]", error);
+            alertError(versionStrings.requestFailed);
+        } finally {
+            busyVersions.delete(key);
+        }
+    }
+
+    function orphanedChatsText(chats: CharacterVersionOrphanedOverrides["chats"]): string {
+        return [
+            versionStrings.orphanedChats,
+            ...chats.map((chat) => `${chat.name}: ${chat.entries.map((entry) => entry.name).join(", ")}`),
+            "",
+            versionStrings.pruneQuestion,
+        ].join("\n");
+    }
+
+    function cloneVersion(chaId: string, versionId: string) {
+        return runVersionAction(chaId, versionId, async () => {
+            if (!versionOwner(chaId, versionId)) {
+                alertError(versionStrings.versionDeleted);
+                return;
+            }
+            const created = await extractVersionAsCharacter(chaId, versionId);
+            if (created === null) {
+                alertError(versionStrings.versionDeleted);
+            }
+        });
+    }
+
+    function activateVersion(chaId: string, versionId: string) {
+        return runVersionAction(chaId, versionId, async () => {
+            const asked = versionOwner(chaId, versionId);
+            if (!asked) {
+                alertError(versionStrings.versionDeleted);
+                return;
+            }
+            const choice = await alertSelect(
+                [versionStrings.activateKeepChats, versionStrings.activateMoveChats],
+                versionStrings.activateAsk(asked.meta.label),
+            );
+            if (choice !== "0" && choice !== "1") {
+                return;
+            }
+            const pinUnpinnedChats = choice === "0";
+            const named = versionOwner(chaId, versionId);
+            if (!named) {
+                alertError(versionStrings.versionDeleted);
+                return;
+            }
+            const own = typeof named.head.characterVersion === "string" ? named.head.characterVersion.trim() : "";
+            const input = await alertInput(
+                versionStrings.activateLabel,
+                undefined,
+                own || `v${(named.head.versions?.length ?? 0) + 1}`,
+            );
+            const snapshotLabel = typeof input === "string" ? input.trim() : "";
+            if (snapshotLabel === "") {
+                return;
+            }
+            if (!versionOwner(chaId, versionId)) {
+                alertError(versionStrings.versionDeleted);
+                return;
+            }
+            const request = { characterId: chaId, versionId, snapshotLabel, pinUnpinnedChats };
+            let answer = await activateCharacterVersion(request);
+            if ("error" in answer && answer.error === "chatLoreOverrideOrphaned") {
+                if (!(await alertConfirm(orphanedChatsText(answer.chats)))) {
+                    return;
+                }
+                if (!versionOwner(chaId, versionId)) {
+                    alertError(versionStrings.versionDeleted);
+                    return;
+                }
+                answer = await activateCharacterVersion({ ...request, pruneOrphanedLoreOverrides: true });
+            }
+            if ("error" in answer) {
+                alertError(
+                    answer.error === "stale"
+                        ? versionStrings.stale
+                        : answer.error === "generating"
+                          ? versionStrings.generating
+                          : answer.error === "groupArchived"
+                            ? versionStrings.groupArchived
+                            : answer.error === "characterVersionGone"
+                              ? versionStrings.versionDeleted
+                              : versionStrings.requestFailed,
+                );
+            }
+        });
+    }
+
+    function deleteVersion(chaId: string, versionId: string) {
+        return runVersionAction(chaId, versionId, async () => {
+            const asked = versionOwner(chaId, versionId);
+            if (!asked) {
+                alertError(versionStrings.versionDeleted);
+                return;
+            }
+            if (!(await alertConfirm(versionStrings.deleteConfirm(asked.meta.label)))) {
+                return;
+            }
+            if (!versionOwner(chaId, versionId)) {
+                alertError(versionStrings.versionDeleted);
+                return;
+            }
+            const answer = await deleteCharacterVersion({ characterId: chaId, versionId });
+            if ("error" in answer) {
+                alertError(
+                    answer.error === "versionInUse"
+                        ? versionStrings.versionInUse(answer.chatCount)
+                        : answer.error === "stale"
+                          ? versionStrings.stale
+                          : versionStrings.versionDeleted,
+                );
+            }
+        });
+    }
+
     let iconRemoveMode = $state(false);
     let viewSubMenu = $state(0);
     let iconButtonSize = window.innerWidth > 360 ? (24 as const) : (20 as const);
@@ -383,6 +578,17 @@
 </script>
 
 {#if currentCharacter}
+    {#if openChatPin}
+        <div
+            class="mb-2 rounded-md border border-darkborderc bg-darkbutton p-2 text-sm"
+            class:text-textcolor={!openChatPin.gone}
+            class:text-draculared={openChatPin.gone}
+            role="status"
+            data-char-config-version-notice
+        >
+            {openChatPin.gone ? versionStrings.pinnedGoneNotice : versionStrings.pinnedNotice(openChatPin.label)}
+        </div>
+    {/if}
     {#if licensed !== "private"}
         <div class="flex mb-2" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
             <button
@@ -1026,12 +1232,63 @@
         {/if}
 
         <Button
+            onclick={() => {
+                mergeSourceId = currentCharacter.chaId;
+            }}
+            className="mt-2"
+            size="sm">{versionStrings.merge}</Button
+        >
+
+        <Button
             onclick={async () => {
                 removeChar(currentCharacter.chaId, currentCharacter.name);
             }}
             className="mt-2"
             size="sm">{language.removeCharacter}</Button
         >
+
+        {#if versionRows.length > 0}
+            {@const chaId = currentCharacter.chaId}
+            <h2 class="mt-6 mb-2 text-xl font-bold">{versionStrings.history}</h2>
+            <div class="flex flex-col gap-2" data-char-config-version-history>
+                {#each versionRows as version (version.id)}
+                    {@const chatCount = versionChatCounts.get(version.id) ?? 0}
+                    {@const busy = busyVersions.has(versionKey(chaId, version.id))}
+                    <div
+                        class="flex flex-col gap-1 rounded-md border border-darkborderc p-2"
+                        data-char-config-version={version.id}
+                    >
+                        <div class="flex items-baseline gap-2">
+                            <span class="grow truncate font-semibold text-textcolor">{version.label}</span>
+                            {#if version.characterVersion}
+                                <span class="shrink-0 text-sm text-textcolor2">{version.characterVersion}</span>
+                            {/if}
+                        </div>
+                        <span class="text-xs text-textcolor2">
+                            {new Date(version.createdAt).toLocaleString()} · {versionStrings.chatCount(chatCount)}
+                        </span>
+                        <div class="flex flex-wrap gap-2">
+                            <Button size="sm" disabled={busy} onclick={() => cloneVersion(chaId, version.id)}
+                                >{versionStrings.clone}</Button
+                            >
+                            <Button size="sm" disabled={busy} onclick={() => activateVersion(chaId, version.id)}
+                                >{versionStrings.activate}</Button
+                            >
+                            <Button
+                                size="sm"
+                                styled="danger"
+                                disabled={busy || chatCount > 0}
+                                title={chatCount > 0 ? versionStrings.inUseHint(chatCount) : undefined}
+                                onclick={() => deleteVersion(chaId, version.id)}>{versionStrings.delete}</Button
+                            >
+                        </div>
+                        {#if chatCount > 0}
+                            <span class="text-xs text-textcolor2">{versionStrings.inUseHint(chatCount)}</span>
+                        {/if}
+                    </div>
+                {/each}
+            </div>
+        {/if}
     {:else if $CharConfigSubMenu === 5}
         <h2 class="mb-2 text-2xl font-bold mt-2">TTS</h2>
         <span class="text-textcolor">{language.provider}</span>
@@ -1745,6 +2002,15 @@
             {language.convertToModule}
         </Button>
     {/if}
+{/if}
+
+{#if mergeSourceId !== null}
+    <CharacterVersionMergeDialog
+        sourceChaId={mergeSourceId}
+        close={() => {
+            mergeSourceId = null;
+        }}
+    />
 {/if}
 
 <style>
