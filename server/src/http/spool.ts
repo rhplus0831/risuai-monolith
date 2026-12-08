@@ -33,6 +33,7 @@ export async function spool(
     checkSpace?: (bytes: number) => Promise<void>,
     onChunk?: (chunk: Uint8Array) => void,
     durable = false,
+    onWrite?: (bytes: number) => void,
 ): Promise<boolean> {
     let writeAllowance = Infinity;
     if (checkSpace) {
@@ -73,6 +74,7 @@ export async function spool(
                 signal?.throwIfAborted();
                 const length = Math.min(value.byteLength - written, writeAllowance);
                 const { bytesWritten } = await out.write(value, written, length);
+                onWrite?.(bytesWritten);
                 written += bytesWritten;
                 total += bytesWritten;
                 writeAllowance -= bytesWritten;

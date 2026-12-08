@@ -3,6 +3,7 @@ import { DATA_HEALTH_SCAN_PATH, DATA_HEALTH_REPAIR_PATH } from "../../shared/dat
 import { registerPluginUninstallRoutes } from "./routes/pluginUninstall.ts";
 import { registerDataHealthRoutes } from "./routes/dataHealth.ts";
 import { retryStagingCleanup } from "./http/spool.ts";
+import { createStagingBudget } from "./http/stagingBudget.ts";
 import type { Credential, Database, ModelProfile } from "../../shared/database.ts";
 import { credentialSlotOf } from "../../shared/llm/credentialSlots.ts";
 import { resolveModelInfo } from "../../shared/llm/models.ts";
@@ -1357,7 +1358,9 @@ export function createServerContext(options: {
         shuttingDown: () => shuttingDown,
     });
     auth.registerRoutes(app, { auth: authRouteLimiter.middleware, login: loginRouteLimiter.middleware });
+    const stagingBudget = createStagingBudget(savePath, { statfs: options.assetLifecycle?.statfs });
     registerStorageRoutes(app, {
+        stagingBudget,
         savePath,
         thumbnails,
         auth,

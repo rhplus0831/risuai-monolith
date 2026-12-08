@@ -1,4 +1,6 @@
 import { cleanupStaging, spool } from "../http/spool.ts";
+import { createStagingBudget, type StagingBudget } from "../http/stagingBudget.ts";
+import { InsufficientStorageError } from "../http/diskSpace.ts";
 import { createHash, type Hash, randomUUID } from "node:crypto";
 import { type BigIntStats, type Dirent, mkdirSync, rmSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
@@ -553,6 +555,7 @@ export function registerStorageRoutes(
     app: Hono<AppEnv>,
     arg: {
         savePath: string;
+        stagingBudget?: StagingBudget;
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
         maintenance: MaintenanceGate;
@@ -568,6 +571,7 @@ export function registerStorageRoutes(
 ) {
     const { savePath, auth, limiter, maintenance, thumbnails, maxBatchRecords } = arg;
     const maxWriteBytes = arg.maxWriteBytes ?? 100 * 1024 * 1024;
+    const stagingBudget = arg.stagingBudget ?? createStagingBudget(savePath);
 
     /** Admits a mutation, or answers 503 while maintenance holds the files. */
     function enterMaintenanceGate(c: Context<AppEnv>): { leave: () => void } | { closed: Response } {
@@ -870,6 +874,7 @@ export function registerStorageRoutes(
         }
         // Stage outside admission and key locks; slow uploads must not hold maintenance open.
         const stagedPath = path.join(tmpPath, `${randomUUID()}.tmp`);
+        const reservation = stagingBudget.create(stagedPath);
         const expected = contentNameHash(key);
         const hash = expected === null ? null : createHash("sha256");
         try {
@@ -882,13 +887,14 @@ export function registerStorageRoutes(
                     stagedPath,
                     maxWriteBytes,
                     c.req.raw.signal,
-                    undefined,
+                    (bytes) => reservation.reserve(bytes, c.req.raw.signal),
                     hash
                         ? (chunk) => {
                               hash.update(chunk);
                           }
                         : undefined,
                     true,
+                    reservation.written,
                 ))
             ) {
                 return c.json({ error: "Request body too large" }, 413);
@@ -913,8 +919,12 @@ export function registerStorageRoutes(
             } finally {
                 admitted.leave();
             }
+        } catch (error) {
+            if (error instanceof InsufficientStorageError)
+                return c.json({ error: error.message, needed: error.needed, free: error.free }, 507);
+            throw error;
         } finally {
-            await cleanupStaging(stagedPath);
+            await reservation.cleanup();
         }
         return c.json({ success: true });
     });
@@ -947,19 +957,22 @@ export function registerStorageRoutes(
             out: FileHandle;
             expectedHex: string | null;
             hash: Hash | null;
+            reservation: ReturnType<StagingBudget["create"]>;
         } | null = null;
         /** The first failure: the answer, or the error that becomes a 500, once the body is read. */
         let failure: { response: Response } | { error: unknown } | null = null;
         const refuse = (error: unknown) =>
-            error instanceof AssetBatchFormatError
-                ? { response: c.json({ error: "Invalid asset batch" }, 400) }
-                : { error };
+            error instanceof InsufficientStorageError
+                ? { response: c.json({ error: error.message, needed: error.needed, free: error.free }, 507) }
+                : error instanceof AssetBatchFormatError
+                  ? { response: c.json({ error: "Invalid asset batch" }, 400) }
+                  : { error };
         const dropStaged = async () => {
             const current = staged;
             staged = null;
             if (current) {
                 await current.out.close().catch(() => {});
-                await cleanupStaging(current.file);
+                await current.reservation.cleanup();
             }
         };
         /** Applies one parser event; an answer when it refuses the batch. */
@@ -972,11 +985,21 @@ export function registerStorageRoutes(
                 await fs.mkdir(tmpPath, { recursive: true });
                 const file = path.join(tmpPath, `${randomUUID()}.tmp`);
                 const expectedHex = contentNameHash(event.name);
+                const reservation = stagingBudget.create(file);
+                let out: FileHandle;
+                try {
+                    await reservation.reserve(event.length, c.req.raw.signal);
+                    out = await fs.open(file, "wx");
+                } catch (error) {
+                    await reservation.cleanup();
+                    throw error;
+                }
                 staged = {
                     key: event.name,
                     target,
                     file,
-                    out: await fs.open(file, "wx"),
+                    out,
+                    reservation,
                     expectedHex,
                     hash: expectedHex === null ? null : createHash("sha256"),
                 };
@@ -984,8 +1007,10 @@ export function registerStorageRoutes(
             }
             const current = staged!;
             if (event.type === "data") {
+                await current.reservation.reserve(0, c.req.raw.signal);
                 current.hash?.update(event.bytes);
                 await writeAll(current.out, event.bytes);
+                current.reservation.written(event.bytes.byteLength);
                 return null;
             }
             const stat = current.hash ? await current.out.stat({ bigint: true }) : null;
@@ -1011,6 +1036,7 @@ export function registerStorageRoutes(
             } finally {
                 admitted.leave();
             }
+            await current.reservation.cleanup();
             staged = null;
             written += 1;
             return null;
@@ -1019,9 +1045,14 @@ export function registerStorageRoutes(
         const body = c.req.raw.body;
         if (body) {
             const reader = body.getReader();
+            const signal = c.req.raw.signal;
+            const onAbort = () => void reader.cancel().catch(() => {});
+            signal.addEventListener("abort", onAbort, { once: true });
             try {
+                if (signal.aborted) onAbort();
                 while (true) {
                     const { value, done } = await reader.read();
+                    signal.throwIfAborted();
                     if (done) {
                         break;
                     }
@@ -1051,6 +1082,9 @@ export function registerStorageRoutes(
                     await error.drain();
                 }
                 throw error;
+            } finally {
+                signal.removeEventListener("abort", onAbort);
+                reader.releaseLock();
             }
         }
         if (!failure) {

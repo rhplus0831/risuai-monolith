@@ -10,7 +10,9 @@ import http from "node:http";
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { retryStagingCleanup } from "../http/spool.ts";
+import { diskNeeded, diskWithFree, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     allowListenerOrigin,
@@ -23,9 +25,11 @@ import {
 } from "./testSupport.ts";
 
 let s: ResourceTestClient;
+let free: number;
 beforeEach(async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
-    s = await createResourceTestClient();
+    free = Number.MAX_SAFE_INTEGER;
+    s = await createResourceTestClient({ assetLifecycle: { statfs: async () => diskWithFree(free) } });
 });
 afterEach(async () => {
     await s?.close();
@@ -46,7 +50,7 @@ function deferred() {
 const write = (key: string, body: string) =>
     s.request("/api/write", { method: "POST", headers: { "file-path": hex(key) }, body });
 const read = (key: string) => s.request("/api/read", { headers: { "file-path": hex(key) } });
-const writeBatch = (body: Uint8Array | ReadableStream<Uint8Array>, length?: number) =>
+const writeBatch = (body: Uint8Array | ReadableStream<Uint8Array>, length?: number, signal?: AbortSignal) =>
     s.request("/api/assets/write", {
         method: "POST",
         headers: {
@@ -55,7 +59,41 @@ const writeBatch = (body: Uint8Array | ReadableStream<Uint8Array>, length?: numb
         },
         body: body as RequestInit["body"],
         duplex: "half",
+        signal,
     } as RequestInit);
+
+function pausedBatch(bytes: Uint8Array, signal?: AbortSignal) {
+    const waiting = deferred();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>(
+        {
+            start(stream) {
+                controller = stream;
+                stream.enqueue(bytes.subarray(0, -1));
+            },
+            pull() {
+                waiting.resolve();
+            },
+            cancel() {
+                cancelled = true;
+            },
+        },
+        { highWaterMark: 0 },
+    );
+    return {
+        pending: writeBatch(body, bytes.length, signal),
+        waiting: waiting.promise,
+        get cancelled() {
+            return cancelled;
+        },
+        finish() {
+            if (cancelled) return;
+            controller.enqueue(bytes.subarray(-1));
+            controller.close();
+        },
+    };
+}
 
 async function observePublication() {
     // Pre-create the target: directory creation has its own durability cost.
@@ -167,6 +205,76 @@ describe("batch asset routes", () => {
             expect(readFileSync(file(key.slice("assets/".length)))).toEqual(expected);
         }
         expect(stagedFiles()).toEqual([]);
+    });
+
+    it("refuses single and batch uploads before publishing when disk space is exhausted", async () => {
+        free = 0;
+        const responses = await Promise.all([
+            write("assets/one", "a"),
+            write("assets/two", "b"),
+            writeBatch(buildArchive([["assets/batch", "c"]])),
+        ]);
+        expect.soft(responses.map((response) => response.status)).toEqual([507, 507, 507]);
+        expect.soft(["one", "two", "batch"].filter((name) => existsSync(file(name)))).toEqual([]);
+        expect(stagedFiles()).toEqual([]);
+    });
+
+    it("counts an unfinished batch against a concurrent single upload and releases capacity on completion", async () => {
+        free = diskNeeded(4 * 1024 ** 2);
+        const batch = pausedBatch(buildArchive([["assets/batch", "ab"]]));
+        try {
+            await batch.waiting;
+            expect(stagedFiles()).toHaveLength(1);
+            expect((await write("assets/single", "c")).status).toBe(507);
+            expect(existsSync(file("single"))).toBe(false);
+        } finally {
+            batch.finish();
+            await batch.pending;
+        }
+        expect((await batch.pending).status).toBe(200);
+        expect(readFileSync(file("batch"), "utf8")).toBe("ab");
+        expect((await write("assets/single", "c")).status).toBe(200);
+        expect(stagedFiles()).toEqual([]);
+    });
+
+    it("cancels a paused batch on disconnect and makes its reserved capacity available again", async () => {
+        free = diskNeeded(4 * 1024 ** 2);
+        const abort = new AbortController();
+        const batch = pausedBatch(buildArchive([["assets/aborted", "ab"]]), abort.signal);
+        try {
+            await batch.waiting;
+            abort.abort();
+            await nextTurn();
+            expect(batch.cancelled).toBe(true);
+        } finally {
+            batch.finish();
+            await batch.pending;
+        }
+        expect(existsSync(file("aborted"))).toBe(false);
+        expect(stagedFiles()).toEqual([]);
+        expect((await write("assets/next", "c")).status).toBe(200);
+    });
+
+    it("counts a failed upload's staged file until cleanup succeeds", async () => {
+        free = diskNeeded(4 * 1024 ** 2);
+        const rm = fs.rm;
+        const remove = vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
+            if (path.dirname(String(target)) === path.join(s.savePath, ".tmp")) {
+                throw new Error("temporary removal failure");
+            }
+            await rm(target, options);
+        });
+        const archive = buildArchive([["assets/truncated", "ab"]]);
+        try {
+            expect((await writeBatch(archive.subarray(0, -1))).status).toBe(400);
+            expect(stagedFiles()).toHaveLength(1);
+            expect((await write("assets/next", "c")).status).toBe(507);
+        } finally {
+            remove.mockRestore();
+            await retryStagingCleanup();
+        }
+        expect(stagedFiles()).toEqual([]);
+        expect((await write("assets/next", "c")).status).toBe(200);
     });
 
     it("drains an invalid mid-batch key, returns its index, and keeps only earlier records", async () => {

@@ -31,7 +31,7 @@ Words the entries use:
 
 - [Backup and sync](#backup-and-sync): 2
 - [CBS and transforms](#cbs-and-transforms): 1
-- [Server storage and health](#server-storage-and-health): 2
+- [Server storage and health](#server-storage-and-health): 1
 
 ## Backup and sync
 
@@ -70,11 +70,3 @@ Words the entries use:
 **Why it matters:** on very large saves, a scan delays unrelated HTTP handlers (including `/health`) until the pass finishes.
 
 **Suggested handling:** move scan work onto a worker with a read snapshot, bound concurrent scans, and check cancellation between database and asset chunks.
-
-### Single-file `/api/write` asset staging lacks a free-space check and aggregate staging budget
-
-`server/src/routes/storage.ts:879` spools `/api/write` asset uploads directly to disk without passing an incremental free-space check or sharing an aggregate staging cap across concurrent uploads. Traced in source (`wr3-routes` R10).
-
-**Why it matters:** on a nearly full save volume, concurrent unbudgeted staging can exhaust free disk space needed by other saves before cleanup runs.
-
-**Suggested handling:** pass the incremental free-space check into `spool` and enforce a shared staging byte cap across `/api/write` and batch asset writes.
