@@ -483,6 +483,76 @@ it("counts owner shares and inlay ids while preserving each orphan's since", asy
     expect(f.ledger().inlays).toEqual([]);
 });
 
+it.each([
+    { order: "before", headHasAsset: false },
+    { order: "after", headHasAsset: false },
+    { order: "before", headHasAsset: true },
+    { order: "after", headHasAsset: true },
+])(
+    "attributes snapshot-only assets under the head name when the snapshot sorts $order the head (head asset=$headHasAsset)",
+    async ({ order, headHasAsset }) => {
+        const f = fixture();
+        const snapshotKey = "assets/archived.png";
+        const headKey = "assets/current.png";
+        f.asset(snapshotKey, 8);
+        if (headHasAsset) f.asset(headKey, 4);
+        const head = {
+            kind: kinds.get("characters")!,
+            id: "alice",
+            baseRevision: null,
+            data: { chaId: "alice", name: "Current Alice", ...(headHasAsset ? { image: headKey } : {}) },
+        };
+        const snapshot = {
+            kind: kinds.get("characterVersions")!,
+            id: "original",
+            baseRevision: null,
+            data: {
+                id: "original",
+                characterId: head.id,
+                label: "Original",
+                createdAt: 1,
+                card: {
+                    name: "Archived Alice",
+                    image: snapshotKey,
+                    ...(headHasAsset ? { additionalAssets: [["Portrait", headKey, "png"]] } : {}),
+                },
+            },
+        };
+        f.store.applyBatch(order === "before" ? [snapshot, head] : [head, snapshot]);
+
+        const report = await f.lifecycle.scan();
+        const count = headHasAsset ? 2 : 1;
+        const bytes = headHasAsset ? 12 : 8;
+        expect(report.complete, report.reasons.join("\n")).toBe(true);
+        expect(report.unreferenced.candidates).toEqual([]);
+        expect(report.referenced).toMatchObject({ count, dedupedBytes: bytes, logicalBytes: bytes });
+        expect(report.owners).toEqual([{ kind: "character", id: head.id, name: "Current Alice", bytes, count }]);
+    },
+);
+
+it("keeps an asset referenced by a legacy orphan snapshot without adding a character owner", async () => {
+    const f = fixture();
+    const image = "assets/orphaned-version.png";
+    f.asset(image, 5);
+    f.db.prepare("INSERT INTO resources (kind, id, revision, schemaVersion, data) VALUES (?, ?, 1, 1, ?)").run(
+        "characterVersions",
+        "orphan",
+        JSON.stringify({
+            id: "orphan",
+            characterId: "missing",
+            label: "Original",
+            createdAt: 1,
+            card: { name: "Old card", image },
+        }),
+    );
+
+    const report = await f.lifecycle.scan();
+    expect(report.complete, report.reasons.join("\n")).toBe(true);
+    expect(report.unreferenced.candidates).toEqual([]);
+    expect(report.referenced).toMatchObject({ count: 1, dedupedBytes: 5 });
+    expect(report.owners).toEqual([]);
+});
+
 it("persists snapshot indexes, finds republished keys, and counts only exclusively held bytes", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2030-01-01"));

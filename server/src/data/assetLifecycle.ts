@@ -321,8 +321,21 @@ function ownerFor(root: Roots, kind: AssetOwnerKind, id: string, name = ""): Own
     }
     return owner;
 }
-function attribute(root: Roots, kind: string, id: string, value: unknown) {
-    const add = (ownerKind: AssetOwnerKind, item: unknown, index: number, field: string, recordId?: string) => {
+function attribute(
+    root: Roots,
+    kind: string,
+    id: string,
+    value: unknown,
+    characterName: (id: string) => string | undefined,
+) {
+    const add = (
+        ownerKind: AssetOwnerKind,
+        item: unknown,
+        index: number,
+        field: string,
+        recordId?: string,
+        ownerName?: string,
+    ) => {
         if (!isPlainObject(item)) {
             return;
         }
@@ -330,7 +343,7 @@ function attribute(root: Roots, kind: string, id: string, value: unknown) {
             root,
             ownerKind,
             recordId ?? (typeof item.id === "string" ? item.id : `${ownerKind}:${index}`),
-            typeof item.name === "string" ? item.name : "",
+            ownerName ?? (typeof item.name === "string" ? item.name : ""),
         );
         const db = field === "customBackground" ? { customBackground: item.customBackground } : { [field]: [item] };
         for (const ref of collectUpstreamAssetReferences(db)) {
@@ -339,6 +352,10 @@ function attribute(root: Roots, kind: string, id: string, value: unknown) {
     };
     if (kind === "characters") {
         add("character", value, 0, "characters", id);
+    } else if (kind === "characterVersions") {
+        if (!isPlainObject(value) || typeof value.characterId !== "string" || !isPlainObject(value.card)) return;
+        const name = characterName(value.characterId);
+        if (name !== undefined) add("character", value.card, 0, "characters", value.characterId, name);
     } else if (kind === "ui") {
         add("settings", value, 0, "customBackground", id);
     } else {
@@ -664,6 +681,22 @@ export function createAssetLifecycle(
             await rows("chats", "seq, characterId", "1", (row) =>
                 chatCharacters.set(Number(row.seq), String(row.characterId)),
             );
+            // A live head can own snapshot assets even when its own row misses the content filter.
+            const selectCharacterName =
+                !snapshotId && tables.has("resources")
+                    ? db.prepare(
+                          "SELECT CASE json_type(data, '$.name') WHEN 'text' THEN json_extract(data, '$.name') END AS name " +
+                              "FROM resources WHERE kind = 'characters' AND id = ?",
+                      )
+                    : undefined;
+            const characterNames = new Map<string, string | undefined>();
+            const characterName = (id: string) => {
+                if (!characterNames.has(id)) {
+                    const row = selectCharacterName?.get(id);
+                    characterNames.set(id, row ? (typeof row.name === "string" ? row.name : "") : undefined);
+                }
+                return characterNames.get(id);
+            };
             await rows(
                 "resources",
                 snapshotId ? "kind, id, data" : "kind, id, data, revision",
@@ -672,7 +705,7 @@ export function createAssetLifecycle(
                     const value = parse("resources", row.scanRowid, row.data);
                     walkJson(value, sink());
                     if (!snapshotId) {
-                        attribute(root, String(row.kind), String(row.id), value);
+                        attribute(root, String(row.kind), String(row.id), value, characterName);
                         if (row.kind === "inlays") {
                             root.inlays.set(String(row.id), {
                                 asset:

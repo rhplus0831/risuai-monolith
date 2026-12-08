@@ -32,7 +32,7 @@ Words the entries use:
 - [Backup and sync](#backup-and-sync): 2
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Plugins](#plugins): 1
-- [Server storage and health](#server-storage-and-health): 3
+- [Server storage and health](#server-storage-and-health): 2
 - [Structured Memory](#structured-memory): 3
 
 ## Backup and sync
@@ -90,21 +90,6 @@ Words the entries use:
 **Why it matters:** on a nearly full save volume, concurrent unbudgeted staging can exhaust free disk space needed by other saves before cleanup runs.
 
 **Suggested handling:** pass the incremental free-space check into `spool` and enforce a shared staging byte cap across `/api/write` and batch asset writes.
-
-### The storage report names no owner for a file only a version snapshot uses
-
-`attribute` (`server/src/data/assetLifecycle.ts:324-356`), which the mark calls for every `resources` row (`:675`), maps
-`characters`, `ui`, `modules`, `personas`, `presets` and `characterOrder` records to owners and has no case for
-`characterVersions`. The mark still walks snapshot rows, so a file only a snapshot's card names stays referenced and is
-never collected, but the report counts it in the referenced totals (`:1018-1025`) under no owner (`:999-1017`), and the
-Storage page's owner list (`src/lib/Setting/Pages/Storage/StorageOwners.svelte`) has no row for it. `assets.md` › Asset
-mark states this. Read; not checked in the Storage page.
-
-**Why it matters:** after a merge the old card's emotions and additional assets often live only in its snapshot, so the
-bytes a versioned character holds are missing from the owner list.
-
-**Suggested handling:** in `attribute`, give a snapshot's `card` an owner: its `characterId` as a `character`, or an
-owner of its own named after the character and the snapshot's label.
 
 ## Structured Memory
 
