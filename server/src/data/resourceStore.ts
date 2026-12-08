@@ -1762,6 +1762,12 @@ export function createResourceStore(options: {
         return !!row && isValidCharacterTrashTime(JSON.parse(row.data).trashTime);
     }
 
+    function assertCharacterVersionOwner(characterId: unknown, prefix = "") {
+        if (typeof characterId !== "string" || !selectRevision.get(RESOURCE_KIND.characters, characterId)) {
+            throw new ResourceValidationError(`${prefix}characterVersion.characterId must name an existing character`);
+        }
+    }
+
     function assertOpen() {
         if (closed) {
             throw new ResourceStoreClosedError();
@@ -2315,6 +2321,14 @@ export function createResourceStore(options: {
                           update.run(kind.schemaVersion, text, kind.name, id, base.seq, base.revision);
                           return { kind: kind.name, id, revision: token(base.seq, revision) };
                       });
+            // Check the normalized rows against the final resource set, so a batch can create
+            // an owner before or after writing its snapshot.
+            for (const [index, { kind, id, revision }] of results.entries()) {
+                if (kind === RESOURCE_KIND.characterVersions && revision !== null) {
+                    const row = selectCharacterVersionOwner.get(kind, id);
+                    assertCharacterVersionOwner(row?.characterId, `ops[${index}]: `);
+                }
+            }
             const chatOutcome = chatTables.apply(
                 chatGroups,
                 chatOrders,
@@ -3530,6 +3544,9 @@ export function createResourceStore(options: {
             return publishing(() =>
                 atomically(() => {
                     const { text, stored } = prepared ?? serialize(ownCharacterTrashTime(kind, id, normalized));
+                    if (kind.name === RESOURCE_KIND.characterVersions) {
+                        assertCharacterVersionOwner(isPlainObject(stored) ? stored.characterId : undefined);
+                    }
                     let seq: number;
                     let revision: number;
                     if (baseRevision === null) {

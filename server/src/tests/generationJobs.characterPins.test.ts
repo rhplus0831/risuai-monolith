@@ -72,6 +72,7 @@ it.each(["unlisted", "missing record", "another owner"])(
         } else if (reason === "missing record") {
             s.store.delete(s.versionKind, s.versionId, s.store.revisionOf(s.versionKind, s.versionId)!);
         } else {
+            s.store.put(characters, "someone-else", { chaId: "someone-else" }, null);
             const record = s.store.get(s.versionKind, s.versionId)!;
             s.store.put(
                 s.versionKind,

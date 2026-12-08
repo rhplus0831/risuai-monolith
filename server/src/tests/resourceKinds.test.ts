@@ -1,4 +1,6 @@
 // @vitest-environment node
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { defaultHotkeys } from "../../../shared/hotkeys.ts";
 import { parseRevisionToken, RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
@@ -779,6 +781,7 @@ describe("every registered kind over the resource routes", () => {
         it(`${c.kind} (${shape}): normalized on write, read back everywhere, revision advanced, stale writes 409, batch persisted, bad values 400`, async () => {
             expect(kind).toBeDefined();
             const s = await server();
+            if (c.kind === "characterVersions") await s.create("characters", "c1", { chaId: "c1" });
 
             // The fresh store: a materialized singleton exists with its fresh-boot value; anything
             // else is absent until a client writes it.
@@ -1226,6 +1229,105 @@ describe("every registered kind over the resource routes", () => {
 });
 
 describe("character version validation", () => {
+    const kind = RESOURCE_KIND.characterVersions;
+    const snapshot = (id: string, characterId: string) => ({
+        id,
+        characterId,
+        label: "Original",
+        createdAt: 1,
+        card: {},
+    });
+    const createOwner = (id: string) => ({ kind: "characters", id, baseRevision: null, data: { chaId: id } });
+
+    it.each(["PUT", "batch replacement"])(
+        "rejects a snapshot with a missing owner on %s without creating a row",
+        async (method) => {
+            const s = await server();
+            const data = snapshot("v1", "missing");
+            const write = { baseRevision: null, data };
+            const response =
+                method === "PUT" ? await s.put(kind, data.id, write) : await s.batch([{ kind, id: data.id, ...write }]);
+            expect({ status: response.status, stored: (await s.get(kind, data.id)).status }).toEqual({
+                status: 400,
+                stored: 404,
+            });
+            expect(await response.json()).toMatchObject({
+                error: expect.stringContaining("characterVersion.characterId must name an existing character"),
+            });
+        },
+    );
+
+    it("rolls back a snapshot owner patch to a missing character and the earlier batch write", async () => {
+        const s = await server();
+        await s.create("characters", "owner", { chaId: "owner" });
+        const revision = await s.create(kind, "v1", snapshot("v1", "owner"));
+        const original = await (await s.get(kind, "v1")).json();
+        const response = await s.batch([
+            createOwner("unrelated"),
+            { kind, id: "v1", baseRevision: revision, patch: { set: { characterId: "missing" } } },
+        ]);
+
+        expect({
+            status: response.status,
+            snapshot: await (await s.get(kind, "v1")).json(),
+            unrelated: (await s.get("characters", "unrelated")).status,
+        }).toEqual({ status: 400, snapshot: original, unrelated: 404 });
+        expect(await response.json()).toMatchObject({
+            error: expect.stringContaining("characterVersion.characterId must name an existing character"),
+        });
+    });
+
+    it.each(["before", "after"])(
+        "accepts a batch creating a character %s its snapshot write or patch",
+        async (order) => {
+            const s = await server();
+            await s.create("characters", "owner", { chaId: "owner" });
+            const revision = await s.create(kind, "reassigned", snapshot("reassigned", "owner"));
+            const owner = createOwner("new-owner");
+            const writes = [
+                { kind, id: "created", baseRevision: null, data: snapshot("created", owner.id) },
+                { kind, id: "reassigned", baseRevision: revision, patch: { set: { characterId: owner.id } } },
+            ];
+            const response = await s.batch(order === "before" ? [owner, ...writes] : [...writes, owner]);
+
+            expect(response.status, await response.text()).toBe(200);
+            for (const { id } of writes) {
+                expect(await (await s.get(kind, id)).json()).toMatchObject({ data: snapshot(id, owner.id) });
+            }
+        },
+    );
+
+    it("accepts a snapshot whose character is in the trash", async () => {
+        const s = await server();
+        const revision = await s.create("characters", "owner", { chaId: "owner" });
+        const trash = await s.json("/api/character-trash/trash", { characterId: "owner", revision });
+        expect(trash.status, await trash.text()).toBe(200);
+
+        const data = snapshot("v1", "owner");
+        await s.create(kind, data.id, data);
+        expect(await (await s.get(kind, data.id)).json()).toMatchObject({ data });
+    });
+
+    it("deletes a legacy orphan snapshot in a batch", async () => {
+        const s = await server();
+        const data = snapshot("v1", "missing");
+        const db = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"));
+        try {
+            db.prepare("INSERT INTO resources (kind, id, revision, schemaVersion, data) VALUES (?, ?, 1, 1, ?)").run(
+                kind,
+                data.id,
+                JSON.stringify(data),
+            );
+        } finally {
+            db.close();
+        }
+        const stored = (await (await s.get(kind, data.id)).json()) as Stored;
+        expect(stored.data).toEqual(data);
+        const response = await s.batch([{ kind, id: data.id, baseRevision: stored.revision, delete: true }]);
+        expect(response.status, await response.text()).toBe(200);
+        expect((await s.get(kind, data.id)).status).toBe(404);
+    });
+
     it("preserves sparse snapshot cards unchanged and idempotently, and refuses invalid records", async () => {
         const s = await server();
         const valid = {
@@ -1241,6 +1343,7 @@ describe("character version validation", () => {
             before,
         );
         expect(valid).toStrictEqual(before);
+        await s.create("characters", valid.characterId, { chaId: valid.characterId });
         const revision = await s.create("characterVersions", "v1", valid);
         const stored = (await (await s.get("characterVersions", "v1")).json()) as Stored;
         expect(stored.data).toStrictEqual(before);

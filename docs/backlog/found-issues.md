@@ -31,7 +31,7 @@ Words the entries use:
 
 - [Backup and sync](#backup-and-sync): 2
 - [CBS and transforms](#cbs-and-transforms): 1
-- [Characters and modules](#characters-and-modules): 2
+- [Characters and modules](#characters-and-modules): 1
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 3
 - [Structured Memory](#structured-memory): 3
@@ -65,27 +65,6 @@ Words the entries use:
 **Suggested handling:** account full cache-hit and continuation payloads against an aggregate response budget under a bounded serialization pool.
 
 ## Characters and modules
-
-### A version snapshot can name a character that does not exist
-
-`normalizeCharacterVersionRecord` (`server/src/data/normalize/characterVersions.ts:16-36`) checks that a snapshot's
-`characterId` is a resource id (`:21`), not that the character exists. `deleteCharacterVersions`
-(`server/src/data/resourceStore.ts:1626-1635`) removes a character's snapshots only inside that character's delete
-(`:2289`, `:3593`, `:3812`), and `applyChanges` refuses a snapshot op only when the same batch deletes its owner
-(`:2146-2171`). So `PUT /api/resources/characterVersions/:id` (`server/src/routes/resources.ts:552`) or a batch op
-naming an unknown or already deleted character stores a snapshot no character owns, as would a write inside a
-`store.transaction` body (`resourceStore.ts:4354`) after that body deleted the owner (latent: merge and activate write a
-snapshot only for the head their fences found). The tab writes the kind through no resource route. No data-health check
-or sweep looks for such a record: the asset mark walks it (`server/src/data/assetLifecycle.ts:667-675`), so its files
-are never collected, and the full export keeps them in every archive (`server/src/data/exportScrub/worker.ts:89-97`).
-Read, not run.
-
-**Why it matters:** only a hand-made request or a future server helper reaches it today, but no head lists such a
-snapshot, so the UI never shows it, and it keeps its files and its archive bytes for good.
-
-**Suggested handling:** either refuse a `characterVersions` write whose `characterId` names no character (counting one
-the same batch creates), or add a data-health finding and repair that removes snapshots without an owner; with a server
-test.
 
 ### Message search names a pinned chat's hits with the head card's name
 
