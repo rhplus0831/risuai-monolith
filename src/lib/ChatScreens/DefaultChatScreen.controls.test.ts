@@ -11,6 +11,7 @@ import {
     b,
     drive,
     flushSync,
+    loreJobs,
     mountComposer,
     selectChat,
     setupComposerTests,
@@ -383,6 +384,46 @@ it("keeps desktop sendKeyDesktop across viewport resizes unless the device point
         DynamicGUI.set(prevMobileGui);
     }
 });
+
+it.each([
+    { mobile: "Enter", desktopMode: "ctrlEnter", legacyFlag: true, shiftKey: false },
+    { mobile: "Enter", desktopMode: "buttonOnly", legacyFlag: true, shiftKey: false },
+    { mobile: "Shift+Enter", desktopMode: "enter", legacyFlag: false, shiftKey: true },
+])(
+    "keeps inherited mobile $mobile after choosing desktop $desktopMode",
+    async ({ desktopMode, legacyFlag, shiftKey }) => {
+        const ui = await mountComposer();
+        const jobs = await loreJobs();
+        const { interactionSettingsItems } = await import("src/ts/setting/interactionSettingsData");
+        const { getModelInfoForMode } = await import("src/ts/model/modellist");
+        const { settingContext, updateSettingValue } = await import("src/ts/setting/utils");
+        const matchMedia = window.matchMedia.bind(window);
+        vi.spyOn(window, "matchMedia").mockImplementation((query) => {
+            const result = matchMedia(query);
+            if (query === "(pointer: coarse)") Object.defineProperty(result, "matches", { value: true });
+            return result;
+        });
+        jobs.settings.ui.sendWithEnter = legacyFlag;
+        expect(jobs.settings.ui.sendKeyMobile).toBeUndefined();
+        const desktop = interactionSettingsItems.find((item) => item.id === "acc.sendWithEnter")!;
+        updateSettingValue(
+            desktop,
+            desktopMode,
+            settingContext({ modelInfo: getModelInfoForMode("model"), subModelInfo: getModelInfoForMode("submodel") }),
+        );
+
+        ui.type("mobile draft");
+        const pressEnter = (shiftKey: boolean) => {
+            const event = new KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true, cancelable: true });
+            ui.input().dispatchEvent(event);
+            return event.defaultPrevented;
+        };
+        expect.soft(pressEnter(!shiftKey)).toBe(false);
+        expect(pressEnter(shiftKey)).toBe(true);
+        await jobs.finish(0, { stop: false });
+        expect(jobs.post(0)).toMatchObject({ kind: "send", context: { input: "mobile draft" } });
+    },
+);
 
 it("keeps plugin panel classes and attributes on the HTML wrapper inside the section", async () => {
     const { target } = await mountComposer();

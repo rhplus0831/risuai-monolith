@@ -8,6 +8,7 @@
  */
 
 import { language } from "src/lang";
+import { batchRecordWrites } from "src/ts/storage/records.svelte";
 import type { SettingItem, SettingSection } from "./types";
 import { itemsById } from "./sections";
 import { DEFAULT_NEW_CHAT_BINDING } from "../../../shared/chatBinding.ts";
@@ -35,8 +36,13 @@ export const interactionSettingsItems: SettingItem[] = [
         getValue: (ctx) => resolveSendKeyMode(ctx.settings.ui, false),
         setValue: (value, ctx) => {
             if (!SEND_KEY_MODES.includes(value)) return;
-            ctx.settings.ui.sendKeyDesktop = value;
-            ctx.settings.ui.sendWithEnter = value === "enter";
+            const ui = ctx.settings.ui;
+            batchRecordWrites(() => {
+                // Preserve the inherited mobile key before updating the upstream compatibility flag.
+                if (ui.sendKeyMobile === undefined) ui.sendKeyMobile = resolveSendKeyMode(ui, true);
+                ui.sendKeyDesktop = value;
+                ui.sendWithEnter = value === "enter";
+            });
         },
         options: { selectOptions: sendKeyOptions },
         keywords: ["send", "enter", "keyboard", "submit", "desktop"],

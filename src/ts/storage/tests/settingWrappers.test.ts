@@ -447,6 +447,44 @@ describe("SettingTextarea", () => {
 });
 
 describe("SettingSelect", () => {
+    it.each([
+        { profile: "fresh", initialUi: {}, mobileMode: "enter", desktopMode: "ctrlEnter", legacyFlag: false },
+        {
+            profile: "legacy",
+            initialUi: { sendWithEnter: false },
+            mobileMode: "shiftEnter",
+            desktopMode: "enter",
+            legacyFlag: true,
+        },
+    ])(
+        "keeps the $profile profile's inherited mobile shortcut after a desktop edit and reload",
+        ({ initialUi, mobileMode, desktopMode, legacyFlag }) => {
+            applyRaw("ui", initialUi);
+            const shortcuts = interactionSettingsItems.filter(
+                (item) => item.id === "acc.sendWithEnter" || item.id === "interaction.sendKeyMobile",
+            );
+            const [desktop, mobile] = shortcuts.map((item) =>
+                render(SettingSelect, { item, ctx: ctx() }).query<HTMLSelectElement>("select"),
+            );
+            expect(mobile.value).toBe(mobileMode);
+            expect(recordData("ui")).not.toHaveProperty("sendKeyMobile");
+
+            chooseOption(desktop, desktopMode);
+            flushSync();
+            expect.soft(mobile.value).toBe(mobileMode);
+
+            const savedUi = JSON.parse(JSON.stringify(recordData("ui")));
+            expect.soft(savedUi).toMatchObject({
+                sendKeyDesktop: desktopMode,
+                sendKeyMobile: mobileMode,
+                sendWithEnter: legacyFlag,
+            });
+            applyRaw("ui", savedUi);
+            flushSync();
+            expect([desktop.value, mobile.value]).toEqual([desktopMode, mobileMode]);
+        },
+    );
+
     it("reads legacy send shortcuts without a write and saves independent device choices", () => {
         settings.ui.sendWithEnter = false;
         const shortcuts = interactionSettingsItems.filter(

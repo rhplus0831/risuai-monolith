@@ -36,7 +36,6 @@ Words the entries use:
 - [Playground](#playground): 1
 - [Plugins](#plugins): 2
 - [Server storage and health](#server-storage-and-health): 3
-- [Settings](#settings): 1
 - [Structured Memory](#structured-memory): 3
 - [Test tooling](#test-tooling): 7
 
@@ -211,23 +210,6 @@ bytes a versioned character holds are missing from the owner list.
 
 **Suggested handling:** in `attribute`, give a snapshot's `card` an owner: its `characterId` as a `character`, or an
 owner of its own named after the character and the snapshot's label.
-
-## Settings
-
-### Choosing a desktop send key changes the mobile send key
-
-The desktop select's setter (`src/ts/setting/interactionSettingsData.ts:36-40`) writes `sendWithEnter = value ===
-"enter"`, and `resolveSendKeyMode` (`shared/database.ts:162-167`) resolves an absent `sendKeyMobile` from
-`sendWithEnter`. For a user who never set the mobile key, choosing Ctrl+Enter or Send button only on desktop makes the
-mobile composer send on Shift+Enter (`DefaultChatScreen.svelte:2229`), and the mobile select shows that value. The
-guide records it as a Gotcha only. Traced by reading. Needs an owner decision: the coupling is a remnant of the single
-`sendWithEnter` setting, not a recorded choice.
-
-**Why it matters:** a desktop-only choice changes another platform, and many soft keyboards cannot type Shift+Enter.
-
-**Suggested handling:** the owner decides. Either materialize `sendKeyMobile` from the old resolved value on the first
-desktop write, or stop the mobile fallback reading `sendWithEnter` once `sendKeyDesktop` is set; or keep it and record
-the decision.
 
 ## Structured Memory
 
