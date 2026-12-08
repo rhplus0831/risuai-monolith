@@ -29,7 +29,7 @@ Words the entries use:
 
 ## Contents
 
-- [Backup and sync](#backup-and-sync): 5
+- [Backup and sync](#backup-and-sync): 4
 - [Build, test, and platforms](#build-test-and-platforms): 2
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Characters and modules](#characters-and-modules): 3
@@ -80,21 +80,6 @@ setting did not carry over; `backup-sync-hub.md` › Recipes says metatron-only 
 **Why it matters:** overlapping exports can contend for disk space and continue worker CPU/disk activity after disconnect on large saves.
 
 **Suggested handling:** reserve export staging capacity before copying, pass request/shutdown abort signals to the scrub worker, and await worker exit before removing staging files.
-
-### The partial backup report names a missing snapshot profile image "Unknown Asset"
-
-`selectPartialBackupAssets` (`shared/backups.ts:26`) selects a `characterVersions` snapshot card's `image` for a partial
-archive (`:37-39`), and the server lists it in `manifest.missing` when the file is absent. The tab labels missing keys
-with `partialAssets` (`src/ts/drive/backuplocal.ts:83-105`), built from `buildBackupInventory`
-(`src/ts/storage/snapshots.svelte.ts:232`), which holds only the characters' own records; no boot reads snapshots
-(`BOOT_RESOURCE_KINDS`, `shared/resources.ts:415`). `reportMissing` therefore lists such a key as "Unknown Asset"
-(`backuplocal.ts:210`). The full backup's labels (`referencedAssets`, `:37`) also come from the characters alone, as
-their comment says, so a file only a snapshot names is unlabelled there too. Read, not run.
-
-**Why it matters:** cosmetic; the user cannot tell which character a missing image belongs to.
-
-**Suggested handling:** have the manifest carry each missing key's owner and role, which the server's partial selection
-already has, or accept it and record it in `backup-sync-hub.md` › Limitations.
 
 ## Build, test, and platforms
 

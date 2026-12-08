@@ -281,6 +281,9 @@ and keeps what spans files.
 - A partial archive keeps a character version snapshot's assets only in the categories it keeps for characters, today
   the profile image; its emotions and additional assets are left out. Decision: Character Versions plan audit,
   2026-12-08 ([report](../reports/audits/plan-runner/character-versions-2026-12-08.md)).
+- A missing asset referenced only by a `characterVersions` snapshot (such as a historical profile image) is listed by
+  key under `"Unknown Asset"` in both partial and full native backup reports, because tab boot does not load snapshots.
+  Decision: owner, 2026-12-09 (found-issues review).
 - The upstream RisuAI `.bin` export drops `characterVersions` snapshots and `Chat.characterVersionId` pins; a pinned
   chat exports under the head card. Decision: owner, 2026-12-08.
 - Realm legacy JSON loads hub resources through `getHubResources` in the tab. A transient fetch failure ends the import.
