@@ -356,3 +356,8 @@ Left by the run: the items of the plan's Not In This Plan that are still open wo
 - Ordering a page's relationships by their latest change.
 - Keeping the selected page, the Read/Manage view and the open folds across tab switches and panel openings. A tab component exists only while it is selected, so its local state ends with a tab switch.
 - Splitting `PagesTab.svelte` (192 KB), or moving its snippets into components, waits for the owner (the plan's D11).
+
+## Character Versions and Per-Chat Version Pinning
+
+- `registerOocRoutes` (`server/src/routes/ooc.ts:101`) finds the `characterVersions` kind in `DEFAULT_RESOURCE_KINDS`, not in the kinds `app.ts` builds the app with, so a test app built with other kinds answers a pinned chat's OOC request with 500. `app.ts` (`:1315`) could pass its `resourceKinds`.
+- The tab does not refuse a send from a chat pinned to a snapshot its owner's `versions` does not list (only a hand-made request or a race makes one); the server refuses the send with the same message after the user's message was appended.
