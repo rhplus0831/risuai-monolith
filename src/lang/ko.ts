@@ -1175,6 +1175,7 @@ export const languageKorean = {
     pluginResetPermissionsConfirm:
         '"{name}" 플러그인의 권한을 초기화할까요?\n\n이후 권한이 필요할 때 다시 허용 여부를 묻습니다.',
     pluginPermissionResetError: "플러그인 권한을 초기화하지 못했습니다: {error}",
+    pluginReloadError: "플러그인을 다시 불러오지 못했습니다.\n{error}",
     pluginPermissionsEdit: "권한",
     pluginCompletionWait: "완료 알림을 보내기 전에 이 플러그인 기다리기",
     pluginCompletionQuietSeconds: "플러그인 작업이 없는 시간 (초)",

@@ -40,6 +40,7 @@ vi.mock("src/ts/plugins/apiV3/runtime", async (importOriginal) => ({
 it("keeps local plugins after an atomic uninstall conflict and adopts the server list on retry", async ({
     onTestFinished,
 }) => {
+    vi.clearAllMocks();
     vi.useFakeTimers();
     onTestFinished(() => {
         resourceSync.stopResourceSync();
@@ -115,6 +116,7 @@ it("keeps local plugins after an atomic uninstall conflict and adopts the server
     await resourceSync.flushResources();
     const revision = fake.record("plugins", "main")!.revision;
     vi.mocked(loadPlugins).mockClear();
+    vi.mocked(resetPluginPermissions).mockClear();
 
     await removeFirst();
     expect(uninstall).toHaveBeenCalledExactlyOnceWith(targetPlugin.name, {
@@ -128,8 +130,10 @@ it("keeps local plugins after an atomic uninstall conflict and adopts the server
             body: JSON.stringify({ name: targetPlugin.name, baseRevision: revision, deleteOwnedStorage: true }),
         }),
     );
-    expect(alertError).toHaveBeenCalledWith(expect.stringContaining("Revision conflict"));
+    expect(alertError).toHaveBeenCalledExactlyOnceWith("Revision conflict");
     expect(settings.plugins.map(({ name }) => name)).toEqual([targetPlugin.name, otherPlugin.name]);
+    expect(removeButtons()[0].disabled).toBe(false);
+    expect(resetPluginPermissions).not.toHaveBeenCalled();
     expect(loadPlugins).not.toHaveBeenCalled();
     expect(settings.pluginFolders).toEqual([folder]);
 
@@ -241,3 +245,50 @@ it.each(["atomic uninstall", "duplicate name", "reinstallation during reload"] a
         expect(deleteStorage).toHaveBeenCalledExactlyOnceWith(plugin.name);
     },
 );
+
+it.each([
+    {
+        stage: "permission reset",
+        message: language.pluginPermissionResetError.replace("{error}", "Error: Grant write failed"),
+        deletesStorage: true,
+    },
+    { stage: "reload", message: "Could not reload plugins.\nError: Reload failed", deletesStorage: false },
+])("reports a $stage error after removing the plugin", async ({ stage, message, deletesStorage }) => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    const plugin = pluginFixture("Remove me");
+    installFlatDatabase({ plugins: [plugin] });
+    vi.mocked(alertConfirmWithCheckbox).mockResolvedValue({ confirmed: true, checked: true });
+    vi.spyOn(resourceSync, "uninstallPluginWithStorage").mockResolvedValue(false);
+    const deleteStorage = vi.spyOn(pluginStorage, "deleteOwnedPluginStorage").mockImplementation(() => {});
+    if (stage === "permission reset") {
+        vi.mocked(resetPluginPermissions).mockRejectedValueOnce(new Error("Grant write failed"));
+    } else {
+        vi.mocked(loadPlugins).mockRejectedValueOnce(new Error("Reload failed"));
+    }
+
+    const target = document.body.appendChild(document.createElement("div"));
+    const instance = mount(PluginSettings, { target });
+    onTestFinished(async () => {
+        await unmount(instance);
+        target.remove();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+    });
+    const removeButton = () => target.querySelector<HTMLButtonElement>(`button[aria-label="${language.pluginRemove}"]`);
+    flushSync();
+    removeButton()!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+
+    expect(alertError).toHaveBeenCalledExactlyOnceWith(message);
+    expect(settings.plugins).toEqual([]);
+    expect(removeButton()).toBeNull();
+    expect(resetPluginPermissions).toHaveBeenCalledExactlyOnceWith(plugin.name, plugin.script);
+    expect(loadPlugins).toHaveBeenCalledOnce();
+    if (deletesStorage) {
+        expect(deleteStorage).toHaveBeenCalledExactlyOnceWith(plugin.name);
+    } else {
+        expect(deleteStorage).not.toHaveBeenCalled();
+    }
+});

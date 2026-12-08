@@ -150,6 +150,14 @@
         void reloadPluginsWhenIdle().catch(() => {});
     }
 
+    function reportPluginReloadError(error: unknown) {
+        alertError(language.pluginReloadError.replace("{error}", String(error)));
+    }
+
+    function reportPluginPermissionResetError(error: unknown) {
+        alertError(language.pluginPermissionResetError.replace("{error}", String(error)));
+    }
+
     type PluginRowTarget = { name: string; row: symbol };
     type PluginFieldContext = PluginRowTarget & { field: string; id: string };
     function resolvePlugin(target: PluginRowTarget) {
@@ -524,10 +532,10 @@
                             } catch (error) {
                                 // Restart running plugins so none keeps a capability the list no longer
                                 // allows, even when the save failed.
-                                await loadPlugins();
+                                await loadPlugins().catch(reportPluginReloadError);
                                 throw error;
                             }
-                            if (saved) await loadPlugins();
+                            if (saved) await loadPlugins().catch(reportPluginReloadError);
                         } catch (error) {
                             alertError(language.pluginPermissionSaveError.replace("{error}", String(error)));
                         } finally {
@@ -554,17 +562,15 @@
                             ) {
                                 const current = resolvePlugin(target);
                                 if (!current) return;
-                                const failure = await resetPluginPermissions(name, current.script).then(
-                                    () => null,
-                                    (error: unknown) => ({ error }),
+                                await resetPluginPermissions(name, current.script).catch(
+                                    reportPluginPermissionResetError,
                                 );
                                 // Restart running plugins so none keeps a capability it already obtained,
                                 // even when the revoke failed.
-                                await loadPlugins();
-                                if (failure) throw failure.error;
+                                await loadPlugins().catch(reportPluginReloadError);
                             }
                         } catch (error) {
-                            alertError(language.pluginPermissionResetError.replace("{error}", String(error)));
+                            alertError(error instanceof Error ? error.message : String(error));
                         } finally {
                             changingPermissions = false;
                         }
@@ -619,21 +625,23 @@
                                 activeMainProfile.currentPluginProvider = "";
                             }
                             notePluginArgumentsChanged();
-                            // Capture the loaded script before reload can unload it. Removal persists even if revocation fails.
-                            const revocation = resetPluginPermissions(name, script);
-                            await Promise.all([
-                                revocation,
-                                (async () => {
-                                    // Dropping the name from the device list reloads the plugins itself.
-                                    await (dropFromDeviceList ? setPluginOffHere(name, false) : loadPlugins());
-                                    // Wait for unload on the local path, then recheck ownership before deleting.
-                                    if (!atomic && removal.checked && unowned && !hasOwner()) {
-                                        deleteOwnedPluginStorage(name);
-                                    }
-                                })(),
+                            // Start revocation first so it can capture the loaded script before unload.
+                            const [revocation, reload] = await Promise.allSettled([
+                                resetPluginPermissions(name, script),
+                                // Dropping the name from the device list reloads the plugins itself.
+                                dropFromDeviceList ? setPluginOffHere(name, false) : loadPlugins(),
                             ]);
+                            if (revocation.status === "rejected") reportPluginPermissionResetError(revocation.reason);
+                            if (reload.status === "rejected") {
+                                reportPluginReloadError(reload.reason);
+                                return;
+                            }
+                            // Wait for unload on the local path, then recheck ownership before deleting.
+                            if (!atomic && removal.checked && unowned && !hasOwner()) {
+                                deleteOwnedPluginStorage(name);
+                            }
                         } catch (error) {
-                            alertError(language.pluginPermissionResetError.replace("{error}", String(error)));
+                            alertError(error instanceof Error ? error.message : String(error));
                         } finally {
                             changingPermissions = false;
                         }

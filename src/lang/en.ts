@@ -1169,6 +1169,7 @@ export const languageEnglish = {
     pluginResetPermissions: "Reset permissions",
     pluginResetPermissionsConfirm: 'Reset permissions for "{name}"?\n\nPermission requests will ask again.',
     pluginPermissionResetError: "Could not reset plugin permissions: {error}",
+    pluginReloadError: "Could not reload plugins.\n{error}",
     pluginPermissionsEdit: "Permissions",
     pluginCompletionWait: "Wait for this plugin before the completion notification",
     pluginCompletionQuietSeconds: "Plugin quiet time (seconds)",

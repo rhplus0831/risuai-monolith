@@ -33,7 +33,7 @@ Words the entries use:
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Characters and modules](#characters-and-modules): 2
 - [OOC session](#ooc-session): 1
-- [Plugins](#plugins): 2
+- [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 3
 - [Structured Memory](#structured-memory): 3
 - [Test tooling](#test-tooling): 7
@@ -122,21 +122,6 @@ error text kept as the answer) that nobody chose.
 move to Gotchas, and the stored error text becomes a defect entry if it is not accepted.
 
 ## Plugins
-
-### A plugin removal failure is reported as a permission reset failure
-
-The trash button's handler in `src/lib/Setting/Pages/PluginSettings.svelte:496-545` wraps the confirmation,
-`uninstallPluginWithStorage`, the local splice, `resetPluginPermissions` and `loadPlugins` in one `try`, and its `catch`
-(`:542-543`) always alerts `pluginPermissionResetError` ("Could not reset plugin permissions: {error}"). When
-`uninstallPluginWithStorage` refuses (`pluginRemovalSaving`, `pluginRemovalChanged`,
-`src/ts/storage/resourceSync.svelte.ts:6400-6441`) or the uninstall request fails, nothing was removed and no reset
-ran, yet the alert names the reset. `PluginSettings.uninstall.test.ts:172` checks only that the message contains the
-removal text. Traced by reading, not run.
-
-**Why it matters:** the user is told the wrong step failed; the inner text is right, so this is wording only.
-
-**Suggested handling:** alert removal failures with a removal message (or the error text alone), keeping
-`pluginPermissionResetError` for a failed `resetPluginPermissions`, and pin the full text in the test.
 
 ### Plugin uninstall responses serialize full singleton records without a response budget
 
