@@ -705,6 +705,33 @@ describe("buildUpstreamDatabase: characters and chats", () => {
         expect(report.counts).toMatchObject({ characters: 4, groups: 1, chats: 5, messages: 4 });
     });
 
+    it.each([true, false])(
+        "omits and reports firstMessageDisabled=%s while keeping the selected greeting",
+        async (disabled) => {
+            const snapshot = await snapshotOf((w) => {
+                w.put(RESOURCE_KIND.characters, "c", {
+                    chaId: "c",
+                    type: "character",
+                    name: "Owner",
+                    firstMessage: "Main greeting",
+                    alternateGreetings: ["First alternate", "Selected alternate"],
+                });
+                w.chat("c", "k", { name: "Chat", firstMessageDisabled: disabled, fmIndex: 1 });
+            });
+
+            const { decoded, exported } = libraryRoundTrip(snapshot);
+            const [chat] = chatsOf(decoded, "Owner");
+            expect(chat).not.toHaveProperty("firstMessageDisabled");
+            expect(chat.fmIndex).toBe(1);
+            expect((characterNamed(decoded, "Owner").alternateGreetings as string[])[1]).toBe("Selected alternate");
+            expect(excluded(exported.report, "chat-fields")).toEqual({
+                code: "chat-fields",
+                count: 1,
+                examples: ["firstMessageDisabled"],
+            });
+        },
+    );
+
     it("strips metatron character fields, refreshes an expired trash time only, and raises lastInteraction", async () => {
         const { db, report } = exportOf(await snapshotOf());
         const alice = characterNamed(db, "Alice");

@@ -234,6 +234,7 @@ const METATRON_CHARACTER_FIELDS = [
 const METATRON_CHAT_FIELDS = [
     "pinned",
     "memos",
+    "firstMessageDisabled",
     "memoryEnabled",
     "memoryMode",
     "memoryPresetId",

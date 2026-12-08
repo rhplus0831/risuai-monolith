@@ -29,7 +29,7 @@ Words the entries use:
 
 ## Contents
 
-- [Backup and sync](#backup-and-sync): 4
+- [Backup and sync](#backup-and-sync): 3
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Characters and modules](#characters-and-modules): 3
 - [Diagnostics](#diagnostics): 1
@@ -42,19 +42,6 @@ Words the entries use:
 - [Test tooling](#test-tooling): 7
 
 ## Backup and sync
-
-### The upstream export keeps `firstMessageDisabled`
-
-`METATRON_CHAT_FIELDS` in `server/src/data/upstream/exportDatabase.ts:226-258` lists the chat fields upstream's `Chat`
-lacks, and `upstreamChat` (`:1225-1231`) strips only those and reports them as `chat-fields`. `firstMessageDisabled`
-(`shared/database.ts:1500`) is not in the list, and upstream's `Chat` has no such field and no reader of it; it is the
-only top-level `Chat` field missing from both. A chat with the greeting disabled is exported with the field kept, and the
-export report does not name it. Read and compared with upstream's `Chat`, not run.
-
-**Why it matters:** upstream sends the greeting the chat disabled, and the report gives the user no sign that the
-setting did not carry over; `backup-sync-hub.md` › Recipes says metatron-only chat fields go in the list.
-
-**Suggested handling:** add `firstMessageDisabled` to `METATRON_CHAT_FIELDS`, with a case in the upstream export test.
 
 ### RisuAI-compatible exports copy uncompiled TypeScript plugins
 
