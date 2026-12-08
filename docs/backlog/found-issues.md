@@ -31,7 +31,6 @@ Words the entries use:
 
 - [Backup and sync](#backup-and-sync): 2
 - [CBS and transforms](#cbs-and-transforms): 1
-- [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 2
 
 ## Backup and sync
@@ -61,16 +60,6 @@ Words the entries use:
 **Why it matters:** a batch of cache-hit probes with large rendered bodies can amplify response serialization memory concurrently outside the render cap.
 
 **Suggested handling:** account full cache-hit and continuation payloads against an aggregate response budget under a bounded serialization pool.
-
-## Plugins
-
-### Plugin uninstall responses serialize full singleton records without a response budget
-
-`server/src/routes/pluginUninstall.ts:52` returns complete `plugins` and `pluginStorage` singleton records synchronously in the HTTP response (even when `deleteOwnedStorage` is false), unbounded by the 16 KiB request limit. Traced in source (`wr3-routes` R16).
-
-**Why it matters:** profiles with large `pluginStorage` payloads pay full singleton serialization cost even for an unrelated or storage-preserving uninstall.
-
-**Suggested handling:** return committed revisions and modified key summaries and let the client reconcile via normal resource reads when needed.
 
 ## Server storage and health
 

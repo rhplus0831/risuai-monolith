@@ -1,5 +1,7 @@
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import type { PluginUninstallResult } from "../../../../shared/pluginUninstall.ts";
 import { parseRevisionToken } from "../../../../shared/resources.ts";
+import { deferred } from "./fakeResourceServer";
 import { advanceUntil, settleFlush } from "./flushRetry";
 import { bootMutations, m, refJ, refK, SAVE_DEBOUNCE_MS, warmMutationGraph } from "./mutationStoresHarness";
 import type { StoreBackedServer } from "./storeBackedServer";
@@ -406,3 +408,102 @@ it("bounds stalled atomic uninstalls, releases saving, and reads back plugins an
     await expect(settleFlush(sync.flushResources())).resolves.toEqual({ discarded: [], refused: [] });
     expect((fake.record("ui", "main")?.data as { theme?: string })?.theme).toBe("unblocked-after-deadline");
 });
+
+it.each([
+    { storageBase: "unchanged", deleteOwnedStorage: false, readback: false },
+    { storageBase: "matching", deleteOwnedStorage: true, readback: false },
+    { storageBase: "advanced", deleteOwnedStorage: true, readback: true },
+    { storageBase: "summary omitted", deleteOwnedStorage: true, readback: true },
+] as const)(
+    "reconciles a compact uninstall acknowledgement with storage $storageBase",
+    async ({ storageBase, deleteOwnedStorage, readback }) => {
+        const { fake, settings, sync, pluginStorageStore } = await boot();
+        const { pluginFixture } = await import("../../plugins/tests/pluginsMock");
+        const allowReadback = deferred<void>();
+        onTestFinished(() => allowReadback.resolve());
+        const remove = pluginFixture("Remove");
+        const keep = pluginFixture("Keep");
+        const removedKey = `${remove.name}\u0000key`;
+        const retained = { [`${keep.name}\u0000key`]: "retained" };
+        const heldStorage = { shared: "original", _ownedPluginStorage: { ...retained, [removedKey]: "delete me" } };
+        const committedStorage = {
+            shared: storageBase === "advanced" ? "another tab's value" : heldStorage.shared,
+            _ownedPluginStorage: deleteOwnedStorage ? retained : heldStorage._ownedPluginStorage,
+        };
+        settings.plugins = [remove, keep];
+        pluginStorageStore.replacePluginCustomStorage(heldStorage);
+        await sync.flushResources();
+        const pluginsBase = fake.record("plugins", "main")!.revision;
+        fake.requests.length = 0;
+        authFetch.mockClear();
+
+        const uninstallPath = "/api/plugins/uninstall";
+        const readbackPath = "/api/resources/pluginStorage/main";
+        const dispatch = authFetch.getMockImplementation()!;
+        authFetch.mockImplementation(async (path, init, options) => {
+            if (path === readbackPath && readback) await allowReadback.promise;
+            if (path !== uninstallPath) return dispatch(path, init, options);
+            options?.beforeDispatch?.();
+            if (storageBase === "advanced") {
+                fake.set("pluginStorage", "main", { ...heldStorage, shared: committedStorage.shared });
+            }
+            const baseRevision = fake.record("pluginStorage", "main")!.revision;
+            fake.set("plugins", "main", [keep]);
+            if (deleteOwnedStorage) fake.set("pluginStorage", "main", committedStorage);
+            const revision = fake.record("pluginStorage", "main")!.revision;
+            const answer: PluginUninstallResult = {
+                version: 1,
+                epoch: fake.store.epoch(),
+                plugins: {
+                    state: "changed",
+                    baseRevision: pluginsBase,
+                    revision: fake.record("plugins", "main")!.revision,
+                    removedKeys: [remove.name],
+                },
+                pluginStorage: deleteOwnedStorage
+                    ? {
+                          state: "changed",
+                          baseRevision,
+                          revision,
+                          removedKeys: storageBase === "summary omitted" ? null : [removedKey],
+                      }
+                    : { state: "unchanged", revision },
+                removedPluginCount: 1,
+                removedOwnedCount: Number(deleteOwnedStorage),
+            };
+            return Response.json(answer);
+        });
+
+        const pending = sync
+            .uninstallPluginWithStorage(remove.name, { deleteOwnedStorage })
+            .catch((error: unknown) => error);
+        // A canonical read can still be in flight when the user edits storage locally.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(authFetch.mock.calls.filter(([path]) => path === readbackPath)).toHaveLength(readback ? 1 : 0);
+        const committedRevision = fake.record("pluginStorage", "main")!.revision;
+        if (!readback) {
+            await expect(pending).resolves.toBe(true);
+            expect(settings.plugins).toEqual([keep]);
+            expect(settings.pluginStorage).toEqual(committedStorage);
+            await sync.flushResources();
+            expect(fake.batchCount()).toBe(0);
+        }
+        pluginStorageStore.setPluginStorageItem("local", "new value");
+        const save = sync.flushResources().catch((error: unknown) => error);
+        if (readback) {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(fake.batchCount()).toBe(0);
+            allowReadback.resolve();
+        }
+
+        await expect(pending).resolves.toBe(true);
+        await expect(save).resolves.toEqual({ discarded: [], refused: [] });
+        expect(settings.plugins).toEqual([keep]);
+        const merged = { ...committedStorage, _pluginStorage: { local: "new value" } };
+        expect(settings.pluginStorage).toEqual(merged);
+        expect(fake.record("pluginStorage", "main")!.data).toEqual(merged);
+        expect(fake.batchBodies()).toMatchObject([
+            { ops: [{ kind: "pluginStorage", id: "main", baseRevision: committedRevision }] },
+        ]);
+    },
+);

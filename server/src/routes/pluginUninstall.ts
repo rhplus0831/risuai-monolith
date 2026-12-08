@@ -49,7 +49,8 @@ export function registerPluginUninstallRoutes(
                 }
                 maintenance.assertOpen();
                 store.assertEpoch(c.req.header(RESOURCE_EPOCH_HEADER));
-                return c.json(store.deletePluginAndOwnedStorage(name, { baseRevision, deleteOwnedStorage }), 200);
+                const acknowledgement = store.deletePluginAndOwnedStorage(name, { baseRevision, deleteOwnedStorage });
+                return c.json(acknowledgement, 200);
             } catch (error) {
                 if (error instanceof ResourceConflictError) {
                     return c.json(

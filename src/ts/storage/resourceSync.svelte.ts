@@ -6390,7 +6390,7 @@ export function resourceSyncIdle(): boolean {
     );
 }
 
-/** Serializes an atomic uninstall with saves and adopts its canonical records without echo writes. */
+/** Serializes an atomic uninstall with saves and applies revision-bound removals without echo writes. */
 export async function uninstallPluginWithStorage(
     name: string,
     options: { deleteOwnedStorage: boolean; expectedRow?: symbol },
@@ -6469,21 +6469,67 @@ export async function uninstallPluginWithStorage(
         );
         assertSaveAdmission();
         for (const kind of kinds) {
-            const record = answer[kind];
             const target = collectionKey(kind);
-            const item: RemoteItem = {
-                kind,
-                id: SINGLETON_RESOURCE_ID,
-                revision: record?.revision ?? null,
-                data: record?.data ?? null,
-            };
+            const saved = persisted.get(target);
+            const ack = answer.version === 1 ? answer[kind] : undefined;
+            if (ack?.state === "unchanged" && ack.revision === saved?.revision) continue;
+            let item: RemoteItem | undefined;
+            if (ack?.state === "absent" && ack.revision === null) {
+                item = { kind, id: SINGLETON_RESOURCE_ID, revision: null, data: null };
+            } else if (
+                ack?.state === "changed" &&
+                saved &&
+                ack.baseRevision === saved.revision &&
+                typeof ack.revision === "string" &&
+                Array.isArray(ack.removedKeys) &&
+                ack.removedKeys.every((key) => typeof key === "string")
+            ) {
+                const data: unknown = JSON.parse(saved.text);
+                const removed = new Set(ack.removedKeys);
+                if (kind === RESOURCE_KIND.plugins && Array.isArray(data)) {
+                    item = {
+                        kind,
+                        id: SINGLETON_RESOURCE_ID,
+                        revision: ack.revision,
+                        data: data.filter((plugin) => !removed.has(plugin?.name)),
+                    };
+                } else if (
+                    kind === RESOURCE_KIND.pluginStorage &&
+                    isPlainObject(data) &&
+                    isPlainObject(data[OWNED_PLUGIN_STORAGE_KEY])
+                ) {
+                    item = {
+                        kind,
+                        id: SINGLETON_RESOURCE_ID,
+                        revision: ack.revision,
+                        data: {
+                            ...data,
+                            [OWNED_PLUGIN_STORAGE_KEY]: Object.fromEntries(
+                                Object.entries(data[OWNED_PLUGIN_STORAGE_KEY]).filter(([key]) => !removed.has(key)),
+                            ),
+                        },
+                    };
+                }
+            }
+            if (!item) {
+                // A different storage base or an omitted key summary needs the canonical resource.
+                // Keep the save/feed hold through this read so concurrent local edits still merge.
+                const record = await deadlineRead((signal) => getResource(kind, SINGLETON_RESOURCE_ID, { signal }));
+                assertSaveAdmission();
+                item = {
+                    kind,
+                    id: SINGLETON_RESOURCE_ID,
+                    revision: record?.revision ?? null,
+                    data: record?.data ?? null,
+                };
+            }
             if (projectRecord(kind, SINGLETON_RESOURCE_ID) === persisted.get(target)?.text) {
-                if (!record) applyRaw(kind, undefined);
+                if (item.revision === null) applyRaw(kind, undefined);
                 applyRemoteRecord(item);
                 settle(target, generation);
                 dirty.delete(target);
             } else {
-                const abandoned = captureRecordConflict(target, undefined, !record);
+                const abandoned = captureRecordConflict(target, undefined, item.revision === null);
                 if (!mergeConcurrentChange(item, target)) {
                     if (abandoned) queueConflictDraft(abandoned);
                     acceptRemote(item, true);

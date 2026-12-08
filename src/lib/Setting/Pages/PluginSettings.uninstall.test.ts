@@ -76,12 +76,14 @@ it("keeps local plugins after an atomic uninstall conflict and adopts the server
         .fn<typeof fetch>()
         .mockResolvedValueOnce(Response.json({ error: "Revision conflict" }, { status: 409 }))
         .mockImplementationOnce(async () => {
+            const baseRevision = fake.record("plugins", "main")!.revision;
             fake.set("plugins", "main", [otherPlugin]);
             const next = fake.record("plugins", "main")!;
             const answer: PluginUninstallResult = {
+                version: 1,
                 epoch: snapshot.epoch,
-                plugins: { revision: next.revision, data: [otherPlugin] },
-                pluginStorage: null,
+                plugins: { state: "changed", baseRevision, revision: next.revision, removedKeys: [targetPlugin.name] },
+                pluginStorage: { state: "absent", revision: null },
                 removedPluginCount: 1,
                 removedOwnedCount: 0,
             };

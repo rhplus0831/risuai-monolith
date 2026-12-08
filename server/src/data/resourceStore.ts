@@ -2706,6 +2706,12 @@ export function createResourceStore(options: {
                 if (options?.baseRevision !== undefined && (record?.revision ?? null) !== options.baseRevision) {
                     throw new ResourceConflictError(record?.revision ?? null);
                 }
+                const revisionOf = (kindName: string): string | null => {
+                    const row = selectRevision.get(kindName, SINGLETON_RESOURCE_ID) as
+                        { seq: number; revision: number } | undefined;
+                    return row ? token(row.seq, row.revision) : null;
+                };
+                const storageBase = revisionOf(RESOURCE_KIND.pluginStorage);
                 if (options?.deleteOwnedStorage !== false) {
                     db.prepare("INSERT OR IGNORE INTO pendingPluginStorageDeletion VALUES (?)").run(name);
                     hasPendingPluginDeletions = true;
@@ -2717,18 +2723,57 @@ export function createResourceStore(options: {
                         : null;
                 const removedPluginCount =
                     remaining && record ? (record.data as unknown[]).length - remaining.length : 0;
+                // Capture only removed namespace keys, including earlier pending consents. Large
+                // summaries use readback instead of growing the acknowledgement with stored data.
+                const removedStorageKeys = (): string[] | null => {
+                    if (!hasPendingPluginDeletions || (record && !remaining)) return [];
+                    const installed = new Set((remaining ?? []).map((plugin) => (plugin as { name: string }).name));
+                    const pending = new Set(
+                        (db.prepare("SELECT name FROM pendingPluginStorageDeletion").all() as { name: string }[])
+                            .map(({ name }) => name)
+                            .filter((name) => !installed.has(name)),
+                    );
+                    if (!pending.size) return [];
+                    const rows = db
+                        .prepare(
+                            "SELECT owned.key, owned.type FROM resources r, " +
+                                "json_each(CASE WHEN json_type(r.data, '$._ownedPluginStorage') = 'object' " +
+                                "THEN r.data ELSE '{}' END, '$._ownedPluginStorage') owned WHERE r.kind = ? AND r.id = ?",
+                        )
+                        .iterate(RESOURCE_KIND.pluginStorage, SINGLETON_RESOURCE_ID) as Iterable<{
+                        key: string;
+                        type: string;
+                    }>;
+                    const keys: string[] = [];
+                    let bytes = 2;
+                    for (const { key, type } of rows) {
+                        if ((!key.includes("\u0000") && type !== "object") || !pending.has(key.split("\u0000", 1)[0]))
+                            continue;
+                        bytes += Buffer.byteLength(JSON.stringify(key), "utf8") + 1;
+                        if (bytes > 16 * 1024) return null;
+                        keys.push(key);
+                    }
+                    return keys;
+                };
+                const storageKeys = removedStorageKeys();
                 if (record && removedPluginCount > 0)
                     store.put(kind, SINGLETON_RESOURCE_ID, remaining, record.revision);
                 const removedOwnedCount = reconcilePluginStorageInTransaction();
-                const plugins = store.get(kind, SINGLETON_RESOURCE_ID);
-                const storageKind = kinds.get(RESOURCE_KIND.pluginStorage);
-                const pluginStorage = storageKind ? store.get(storageKind, SINGLETON_RESOURCE_ID) : null;
+                const acknowledgement = (
+                    kindName: string,
+                    baseRevision: string | null,
+                    removedKeys: string[] | null,
+                ): PluginUninstallResult["plugins"] => {
+                    const revision = revisionOf(kindName);
+                    if (revision === null) return { state: "absent", revision };
+                    if (revision === baseRevision) return { state: "unchanged", revision };
+                    return { state: "changed", baseRevision: baseRevision!, revision, removedKeys };
+                };
                 return {
+                    version: 1 as const,
                     epoch,
-                    plugins: plugins ? { revision: plugins.revision, data: plugins.data as unknown[] } : null,
-                    pluginStorage: pluginStorage
-                        ? { revision: pluginStorage.revision, data: pluginStorage.data as Record<string, unknown> }
-                        : null,
+                    plugins: acknowledgement(RESOURCE_KIND.plugins, record?.revision ?? null, [name]),
+                    pluginStorage: acknowledgement(RESOURCE_KIND.pluginStorage, storageBase, storageKeys),
                     removedPluginCount,
                     removedOwnedCount,
                 };
