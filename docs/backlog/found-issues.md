@@ -36,7 +36,7 @@ Words the entries use:
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 3
 - [Structured Memory](#structured-memory): 3
-- [Test tooling](#test-tooling): 4
+- [Test tooling](#test-tooling): 3
 
 ## Backup and sync
 
@@ -204,22 +204,6 @@ place (keep the index and record the panel behavior as a Limitation); a third op
 citations when a card change moves `fmIndex`.
 
 ## Test tooling
-
-### The Chat Binding browser tests time out picking a Model Presets row
-
-`e2e/chatBinding.spec.ts:421` ("an unbound chat refuses to send and opens the binding dialog…") and `:737` ("a settings
-pick shows the tab's prompt…") both time out (120 s) in `pick` (`:392-402`) at the row click (`:397-400`), waiting for a
-button named `/E2E Model A$/` that is not an archive control (`[data-preset-archive-action]`) in the `div.z-40` list
-under the "Model Presets" heading. Run: both fail at `6b5253a8d` and at `cc63f8024` in a run of only chatBinding,
-refusedData, stage5Features, structuredMemoryLog and terminalNotice, in that order, where chatBinding starts on the
-run's fresh store (`playwright-harness.md` › State), so no other spec's state causes it. Cause not traced: the list, the
-fixture's model preset (`:194`), or the selector.
-
-**Why it matters:** the spec is the browser check of chat binding; while it fails for everyone, a real binding
-regression in it goes unseen.
-
-**Suggested handling:** run the spec alone (`pnpm --silent test:agent --e2e e2e/chatBinding.spec.ts`), see what the
-Model Presets list shows at the click, and fix the list, the fixture or the selector.
 
 ### The refused-data browser test times out on its JSON export and leaves its fixture behind
 

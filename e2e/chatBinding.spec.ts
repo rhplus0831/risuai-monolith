@@ -392,12 +392,15 @@ const picker = (page: Page, heading: string) =>
 async function pick(page: Page, heading: string, name: string) {
     const list = picker(page, heading);
     await expect(list).toBeVisible();
-    // A prompt preset row also holds an archive control labelled "Archive prompt preset: <name>",
-    // whose name ends the same way, so the row is the match that is not that control.
-    await list
-        .getByRole("button", { name: new RegExp(`${name}$`) })
-        .and(list.locator(":not([data-preset-archive-action])"))
-        .click();
+    if (heading === "Persona") {
+        await list.getByRole("button", { name: new RegExp(`${name}$`) }).click();
+    } else {
+        // A preset row's accessible name includes its folder or archive action.
+        await list
+            .locator("button.draggable-preset:not([data-preset-archive-action])")
+            .filter({ has: page.locator("span").and(page.getByText(name, { exact: true })) })
+            .click();
+    }
     await expect(list).toHaveCount(0);
 }
 
