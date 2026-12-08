@@ -36,7 +36,7 @@ Words the entries use:
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 3
 - [Structured Memory](#structured-memory): 3
-- [Test tooling](#test-tooling): 3
+- [Test tooling](#test-tooling): 2
 
 ## Backup and sync
 
@@ -204,21 +204,6 @@ place (keep the index and record the panel behavior as a Limitation); a third op
 citations when a card change moves `fmIndex`.
 
 ## Test tooling
-
-### The refused-data browser test times out on its JSON export and leaves its fixture behind
-
-`e2e/refusedData.spec.ts:7` ("a refused chat stays badged and its banner exports the locally edited message as JSON")
-times out waiting for the download (`:74-77`) after the banner's export action and "Export as JSON". Its `finally` then
-fails at `:105` (`page.unroute` after the page closed), so the cleanup's `page.evaluate` (`:106-116`) never runs and the
-fixture it flushed (`:20-34`) stays in the run's server store: the "Refused export character", its pinned "Refused
-export chat", the "Refused export folder" in `characterOrder`, and the `ui` changes. Run: fails at `6b5253a8d` and at
-`cc63f8024` in the same five-spec run as the Chat Binding tests. Why no download fires is not traced.
-
-**Why it matters:** it is the browser check of the refused chat's export, and the specs of one run share one server
-store (`playwright-harness.md` › Browser specs), so its leftovers reach every later spec.
-
-**Suggested handling:** find why no download fires, then make the cleanup independent of the page: unroute in a `try` of
-its own and remove the fixture through the API or a fresh page when the test's page is gone.
 
 ### Eleven browser tests fail only after other specs in one run
 

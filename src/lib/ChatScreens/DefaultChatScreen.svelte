@@ -2084,59 +2084,14 @@
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-    class="w-full h-full relative"
-    class:flex={chatShown && !!currentChat}
-    class:flex-col={chatShown && !!currentChat}
-    class:min-h-0={chatShown && !!currentChat}
+    class="w-full h-full relative {chatShown && currentChat
+        ? 'grid min-h-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)]'
+        : ''}"
     style={customStyle}
     onclick={() => {
         openMenu = false;
     }}
 >
-    {#if chatShown && currentChat && !screenshotSelecting}
-        <nav
-            data-chat-nav
-            aria-label={language.chatNav.label}
-            class="absolute right-3 top-3 z-30 flex items-center gap-0.5 rounded-full border border-darkborderc bg-bgcolor/95 p-1 text-textcolor shadow-md"
-        >
-            <button
-                type="button"
-                class="rounded-full p-2 hover:bg-darkbutton"
-                aria-label={language.chatNav.top}
-                title={language.chatNav.top}
-                onclick={jumpToTop}><ArrowUpToLine size={18} /></button
-            >
-            <button
-                type="button"
-                class="rounded-full p-2 hover:bg-darkbutton"
-                aria-label={language.chatNav.prev}
-                title={language.chatNav.prev}
-                onclick={() => stepMessage("prev")}><ArrowUp size={18} /></button
-            >
-            <button
-                type="button"
-                class="rounded-full p-2 enabled:hover:bg-darkbutton disabled:opacity-50"
-                aria-label={language.chatNav.turn}
-                title={language.chatNav.turn}
-                disabled={totalMessages === 0}
-                onclick={jumpToTurn}><Hash size={18} /></button
-            >
-            <button
-                type="button"
-                class="rounded-full p-2 hover:bg-darkbutton"
-                aria-label={language.chatNav.next}
-                title={language.chatNav.next}
-                onclick={() => stepMessage("next")}><ArrowDown size={18} /></button
-            >
-            <button
-                type="button"
-                class="rounded-full p-2 hover:bg-darkbutton"
-                aria-label={language.chatNav.bottom}
-                title={language.chatNav.bottom}
-                onclick={scrollToBottom}><ArrowDownToLine size={18} /></button
-            >
-        </nav>
-    {/if}
     {#if chatShown && (showNewMessageButton || windowEnd !== null || chatWindow(currentChatRef())?.hasNewer)}
         {#if settings.ui.newMessageButtonStyle === "bottom-center" || !settings.ui.newMessageButtonStyle}
             <button
@@ -2260,13 +2215,61 @@
             currentChat.message.at(-1)?.role === "char"}
         {@const draftSendDisabled = !composer.draft.trim() || screenBusy}
         {#if displayedChat}
-            <div class="chat-screen-content-width" style:--chat-screen-width="{settings.ui.chatScreenWidth ?? 900}px">
+            <div
+                class="chat-screen-content-width col-start-1 row-start-1"
+                style:--chat-screen-width="{settings.ui.chatScreenWidth ?? 900}px"
+            >
                 <CssImportBanner />
                 <RefusedDataBanner form="chat" chaId={displayedChat.chaId} chatId={displayedChat.chatId} />
             </div>
         {/if}
+        <!-- Anchor the floating controls to the transcript row so the banners can wrap above them. -->
+        {#if !screenshotSelecting}
+            <nav
+                data-chat-nav
+                aria-label={language.chatNav.label}
+                class="absolute col-start-1 col-end-2 row-start-2 row-end-3 right-3 top-3 z-30 flex items-center gap-0.5 rounded-full border border-darkborderc bg-bgcolor/95 p-1 text-textcolor shadow-md"
+            >
+                <button
+                    type="button"
+                    class="rounded-full p-2 hover:bg-darkbutton"
+                    aria-label={language.chatNav.top}
+                    title={language.chatNav.top}
+                    onclick={jumpToTop}><ArrowUpToLine size={18} /></button
+                >
+                <button
+                    type="button"
+                    class="rounded-full p-2 hover:bg-darkbutton"
+                    aria-label={language.chatNav.prev}
+                    title={language.chatNav.prev}
+                    onclick={() => stepMessage("prev")}><ArrowUp size={18} /></button
+                >
+                <button
+                    type="button"
+                    class="rounded-full p-2 enabled:hover:bg-darkbutton disabled:opacity-50"
+                    aria-label={language.chatNav.turn}
+                    title={language.chatNav.turn}
+                    disabled={totalMessages === 0}
+                    onclick={jumpToTurn}><Hash size={18} /></button
+                >
+                <button
+                    type="button"
+                    class="rounded-full p-2 hover:bg-darkbutton"
+                    aria-label={language.chatNav.next}
+                    title={language.chatNav.next}
+                    onclick={() => stepMessage("next")}><ArrowDown size={18} /></button
+                >
+                <button
+                    type="button"
+                    class="rounded-full p-2 hover:bg-darkbutton"
+                    aria-label={language.chatNav.bottom}
+                    title={language.chatNav.bottom}
+                    onclick={scrollToBottom}><ArrowDownToLine size={18} /></button
+                >
+            </nav>
+        {/if}
         <div
-            class="min-h-0 flex-1 w-full flex flex-col-reverse overflow-y-auto relative default-chat-screen"
+            class="col-start-1 row-start-2 min-h-0 w-full flex flex-col-reverse overflow-y-auto relative default-chat-screen"
             bind:this={chatScroller}
             class:metatron-chat-theme={settings.ui.theme === "metatron"}
             class:screenshot-selecting={screenshotSelecting}
