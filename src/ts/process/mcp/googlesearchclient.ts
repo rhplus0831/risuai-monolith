@@ -55,7 +55,7 @@ export class GoogleSearchClient extends MCPClientLike {
     /**
      * Reuses stored `googleSearchCredentials` when the key is set and the engine id is truthy. When prompting, missing,
      * cancelled, or whitespace-only API keys and engine ids reject before either value is written;
-     * both accepted values are trimmed before the credentials are saved together.
+     * both accepted values are trimmed, then the engine id is written to `settings.secrets` and the API key via `setSecret`.
      */
     private async initializeCredentials(): Promise<void> {
         const storedCredentials = settings.secrets.googleSearchCredentials;

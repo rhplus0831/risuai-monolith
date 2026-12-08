@@ -70,7 +70,7 @@ export type GenerationRunnerDeps = {
     mcp?: McpRegistry;
     /** The generation lock: a trigger's reorder replaces the chat only while no message of it is generated. */
     lock: MessageGuard;
-    /** The random source of `presetChain` and the group order (default `Math.random`). */
+    /** The random source of `presetChain`, emotion shuffling, and HypaV3 summary shuffling (default `Math.random`). */
     random?: () => number;
     /** The translation runner a send hands its messages to. */
     translations?: Pick<TranslationRunner, "handOff">;
@@ -239,7 +239,7 @@ export type LuaOutcome = {
 };
 
 /**
- * One run's services: the bindings for its character (`runCharacterId`, the speaker in a group send)
+ * One run's services: the bindings for its character (`runCharacterId`)
  * on the job's chat (`engineCharacterId`, the chat's owner), the native context, the Lua runner, the
  * trigger runtime with its command executor, and the native `request` trigger every request of the
  * bindings runs.

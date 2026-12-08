@@ -79,7 +79,7 @@ import {
  *   also says who is present, which no section holds. In this lane and the next, a page with nothing to
  *   show gives no item.
  * - Pages are found by four channels, in rank order: on stage, named in the last `pageNameMessages`
- *   messages by lore's matching, linked from either of those by one hop, and near the query by a
+ *   messages by `pageNamedInTexts` (titles and aliases at script-aware boundaries, CBS comments stripped), linked from either of those by one hop, and near the query by a
  *   section's similarity, which is a channel of its own and leads to no links. An `always` page finds
  *   others like any page but stays out of the lane, being required. Within a channel the newest section
  *   leads, then similarity. A character offers `currentState` and all shown condition entries. Identity

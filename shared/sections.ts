@@ -120,7 +120,7 @@ export const SECTION_FIELDS = {
         "vertexAccessTokenExpires",
         "OaiCompAPIKeys",
     ],
-    /** Auxiliary credentials (TTS, image generation, DeepL, embeddings, Google search). Stay client-readable. */
+    /** Auxiliary credentials (TTS, image generation, DeepL, embeddings, Google search). Credential leaves are write-only and masked on read; non-secret siblings stay client-readable. */
     secrets: [
         "NAIApiKey",
         "elevenLabKey",

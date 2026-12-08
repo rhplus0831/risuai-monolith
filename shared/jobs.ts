@@ -90,7 +90,7 @@ export const MAX_COMPLETION_HOLD_MS = 630_000;
 
 /**
  * The tab's viewport (CSS pixels) and `navigator.language` when the job was created, and the
- * emotions it showed last (`CharEmotion`) for the chat's character or each member of its group, by
+ * emotions it showed last (`CharEmotion`) for the chat's character, by
  * character id, oldest first (the emotion modes penalize a recent choice).
  */
 export type GenerationClientEnv = {

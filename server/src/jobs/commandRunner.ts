@@ -35,7 +35,7 @@ export type { GenerationRunnerDeps } from "./runSetup.ts";
 /**
  * The generation runner dispatches memory commands to the writer, pending page flush, test run,
  * chapter, thread review, compaction preview, or rebuild handler. Lua buttons, forms, and manual triggers run here.
- * Sends, continues, rerolls, group sends, and previews use `runPromptJob`.
+ * Sends, continues, rerolls, and previews use `runPromptJob`.
  */
 export function createGenerationRunner(services: GenerationRunnerDeps): GenerationRunner {
     return async (job) => {

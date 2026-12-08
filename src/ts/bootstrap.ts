@@ -233,10 +233,10 @@ export async function loadData() {
  * has none yet, which the first save then creates), `pluginStorage` when present, and the characters
  * in creation order, without chats: the chat module holds every chat in its server order
  * (`assembleChats`; the boot read gives summaries, held as unloaded chats). The server creates and normalizes every
- * section, collection, and the presets, so a missing one is an error, not a default. The
- * `llmSecrets` record is masked: its status goes to `llmSecretState`, and the record's credential
- * fields are `""`. Then this client's selection is resolved against the records and the interface
- * language is set.
+ * section, collection, and the presets, so a missing one is an error, not a default. Every
+ * write-only kind (`WRITE_ONLY_KINDS`: `llmSecrets` and `secrets`) arrives masked: its status
+ * goes to `llmSecretState`, and its credential fields are `""`. Then this client's selection is
+ * resolved against the records and the interface language is set.
  */
 export function installBootRecords(snapshot: ResourceReadKindsResult) {
     const single = (kind: string) =>
@@ -250,8 +250,8 @@ export function installBootRecords(snapshot: ResourceReadKindsResult) {
     };
     const fields: RecordFields = {};
     for (const section of Object.values(SECTION_KIND)) {
-        // The write-only `llmSecrets` record arrives masked: its siblings into the record (the
-        // credential fields `""`), its status into `llmSecretState`.
+        // Write-only kinds (`llmSecrets`, `secrets`) arrive masked: their siblings into the
+        // record (credential fields `""`), their status into `llmSecretState`.
         const record = isWriteOnlyKind(section) ? mirrorFields(required(section), section) : required(section);
         const data: Record<string, unknown> = {};
         let any = false;

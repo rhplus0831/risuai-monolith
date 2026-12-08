@@ -22,9 +22,9 @@ jobs:
     timeout-minutes: 60
     env:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
-      # onnxruntime-node's postinstall would download its CUDA providers on every job (.npmrc
-      # turns the side-effects cache off, so the store cache does not keep them); CI runs on
-      # the CPU.
+      # Kept as a fallback guard against CUDA downloads if onnxruntime-node's postinstall is ever
+      # re-enabled; pnpm's `neverBuiltDependencies` currently suppresses that postinstall, and CI
+      # runs on the CPU.
       ONNXRUNTIME_NODE_INSTALL_CUDA: skip
     steps:
       - uses: actions/checkout@v5

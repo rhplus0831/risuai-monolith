@@ -30,7 +30,7 @@ Words the entries use:
 ## Contents
 
 - [Backup and sync](#backup-and-sync): 4
-- [Build, test, and platforms](#build-test-and-platforms): 2
+- [Build, test, and platforms](#build-test-and-platforms): 1
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Characters and modules](#characters-and-modules): 3
 - [Diagnostics](#diagnostics): 1
@@ -96,24 +96,6 @@ past 20 matches the result cap can drop it from the output.
 
 **Suggested handling:** rank a match in the section heading above body hits (or list heading matches first), with a case
 in `util/docsFind.test.ts`.
-
-### Source comments contradict the code in 20 places
-
-The sessions of a guide audit compared source comments with the code they describe at `43c64555c`, and a second reader
-re-read each one with its code. Twenty comments say something the code contradicts, and 28 more places are true but omit
-a case the guides had to state, or have no comment for a contract the guide carries. The list, by the guide whose audit
-found it, with path, identifier and the contradicting line, is in
-[stale comments](../reports/audits/guides/structure-audit-2026-12-05/stale-comments.md). Examples:
-`src/ts/bootstrap.ts` `installBootRecords` says only the `llmSecrets` record arrives masked (every write-only kind does,
-`secrets` included), `shared/sections.ts` `SECTION_FIELDS.secrets` says the auxiliary keys stay client-readable (they
-are write-only), and `shared/lore/activation.ts` and `sendChat` in `src/ts/process/index.svelte.ts` still describe a
-group chat's lore and speakers (a group owner is refused). Read, not run; no comment was edited.
-
-**Why it matters:** the guides point to source comments for module contracts, so a stale comment misleads the next
-editor where the guide sends them.
-
-**Suggested handling:** correct the listed comments against the code in one comment-only commit, and delete this entry
-and the list's fixed lines with it.
 
 ## CBS and transforms
 

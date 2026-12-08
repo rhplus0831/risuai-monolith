@@ -42,7 +42,7 @@ export type TestServerOptions = {
     maxImportBytes?: number;
     /** The generation jobs' runner (the default runs command jobs and sends). */
     generationRunner?: GenerationRunner;
-    /** The default runner's random source (`presetChain`, the group order). */
+    /** The default runner's random source (`presetChain`, emotion shuffle, HypaV3 summary shuffle). */
     generationRandom?: () => number;
     /** The Web Push transport; the default is the real `web-push`. */
     pushTransport?: PushTransport;

@@ -265,7 +265,7 @@ function checkMessagePage(text: string): MessagePage {
     return page;
 }
 
-/** A memory manifest page: exactly the captured kinds, each an array of chunk hashes. */
+/** A memory manifest page: the captured kinds (each an array of chunk hashes) and optional `dependencies`. */
 function checkManifest(text: string): Record<(typeof CAPTURED_MEMORY_KINDS)[number], string[]> {
     const manifest = parseContent(text);
     if (

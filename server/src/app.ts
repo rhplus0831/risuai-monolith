@@ -276,7 +276,7 @@ export function createServerContext(options: {
     scriptWorkerOptions?: ScriptWorkerTimingOptions;
     maxImportBytes?: number;
     generationRunner?: GenerationRunner;
-    /** The default runner's random source (`presetChain`, the group order); default `Math.random`. */
+    /** The default runner's random source (`presetChain`, emotion shuffle, HypaV3 summary shuffle); default `Math.random`. */
     generationRandom?: () => number;
     /** Web Push delivery (tests inject one; the default is `web-push`). */
     pushTransport?: PushTransport;

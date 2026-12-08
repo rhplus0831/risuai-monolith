@@ -7,8 +7,8 @@
  * - `warn`: adds `console.warn`.
  * - `info` (default): adds `console.log` and `console.info`: startup, shutdown, and failures.
  * - `debug`: adds `console.debug`: per-request and per-connection lines (each page load's client
- *   address, failed logins, socket protocol, rate-limit waits) and the `v2ConsoleLog` trigger effect,
- *   which can print chat text.
+ *   address, failed JWT checks on authenticated requests, socket protocol, `TaskRateLimiter`
+ *   queue waits) and the `v2ConsoleLog` trigger effect, which can print chat text.
  *
  * Only the process entry applies it; tests and workers keep the console as it is. The diagnostics
  * journal (`server/src/diagnostics/`) is separate and records whatever the level.

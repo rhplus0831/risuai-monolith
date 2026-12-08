@@ -51,8 +51,7 @@ type SendChatArg = ServerSendArg & {
  * already has a send of this tab (without a chat: while the tab entry is held) or when the target chat
  * is gone (it may be unloaded: the job loads it); holds the target's local send entry (the tab entry
  * without a chat) from before its first await until the send ends. Sends in other chats run beside it.
- * `chatProcessIndex` is kept for the plugin API's and the slash commands' signature and is not read
- * (a group's speakers are chosen by the server).
+ * `chatProcessIndex` is kept for the plugin API's and the slash commands' signature and is not read.
  */
 export async function sendChat(chatProcessIndex = -1, arg: SendChatArg = {}): Promise<boolean> {
     void chatProcessIndex;

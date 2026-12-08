@@ -22,7 +22,7 @@
 
     /**
      * The selected chat's lore overrides: the `globalLore` of the card the chat uses (`effectiveCharacter`: the
-     * owner's, the group's own lore for a group, or the snapshot's for a chat pinned to a character version), nested by
+     * owner's, or the snapshot's for a chat pinned to a character version), nested by
      * non-empty string folder key with repeated and cyclic keys guarded, and the orphans. An entry's override is the
      * first draft override with the id of the owner's first entry with that id, as `mergeOwnerLore`
      * (`shared/lore/overrides.ts`) matches before any folder grouping.

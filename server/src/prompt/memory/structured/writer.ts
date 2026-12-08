@@ -1238,7 +1238,7 @@ function historicalAnalysis(analysis: MemoryAnalysisResult): MemoryAnalysisResul
  * New page ids remain stable because the patches already name them.
  *
  * Compaction follows the dry commit when patches were returned and this is not a dry run, grouping
- * at most `patchesPerCall` targets by body length. An unreadable batch retries singly; returned call
+ * consecutive targets up to `LIMITS.sectionBodyChars` of combined body length (`compactionChunks`). An unreadable batch retries singly; returned call
  * failures and unusable bodies warn, and throws propagate. Prompts and answers are not stored.
  * Each call's input, including a fallback's, is counted before it is
  * sent; output tokens count nonempty successful answers, and duration ends before commit and warming.

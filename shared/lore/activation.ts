@@ -20,7 +20,7 @@ import { mergeOwnerLore, offOverrideIds } from "./overrides.ts";
  * through `input` and `host`; the module also uses `Math.random` (`@@probability`) and `console`.
  */
 export type LoreActivationInput = {
-    /** The chat's owner (a group's own lore and settings for a group chat), before chat overrides. */
+    /** The chat's owner character (before chat overrides; group owners are archived and refused). */
     character: DeepReadonly<Pick<character | groupChat, "name" | "globalLore" | "loreSettings">>;
     /** The chat, including its local lore and overrides of the owner's lore. */
     chat: DeepReadonly<Chat>;

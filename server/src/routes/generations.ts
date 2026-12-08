@@ -30,7 +30,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 const MAX_BROWSER_LANGUAGE_CHARS = 64;
 const MAX_VIEWPORT_PX = 1_000_000;
-/** A group's members at most (the tab sends the chat's character, or each member of its group). */
+/** Bound on distinct character keys accepted in `context.client.emotions`. */
 const MAX_CLIENT_EMOTION_CHARACTERS = 256;
 
 /** `context.client`: a viewport of finite, non-negative sizes and a short language tag. */

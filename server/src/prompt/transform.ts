@@ -214,9 +214,8 @@ function partitionKnownResults(
  * a job that cannot write, ask, or call the tab, with frozen bindings (no character or chat
  * re-read, chat writes refused). The targets share one Lua budget and CBS time.
  *
- * `editdisplay`, in the client's order: Lua `editDisplay` on the source character (the speaking
- * member in a group) with `meta.index`; the `display` trigger on the chat's owner and chat, groups
- * included (today the selection's, skipped for a group: a recorded change); the tab's plugin
+ * `editdisplay`, in the client's order: Lua `editDisplay` on the source character (resolved by
+ * `sourceId`) with `meta.index`; the `display` trigger on the chat's owner and chat; the tab's plugin
  * handlers (the two-call protocol); CBS, the regex scripts, the dynamic assets (`runScriptTail`):
  * `@@emo` returned as the target's emotions, `@@inject` discarded. `editprocess`: the plugin
  * handlers, then `runScriptTail`. A script's own failure keeps today's behavior (Lua: the input, the
