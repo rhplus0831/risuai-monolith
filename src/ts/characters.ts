@@ -35,12 +35,12 @@ import { translateHTML } from "./translator/translator";
 import { captureTransform } from "./parser/transformClient";
 import {
     activeChatList,
+    chatOwnerToken,
     chatWindow,
     ensureFullChatLoaded,
     isActiveChat,
     createChat,
     ensureChat,
-    ensureChatLoaded,
     findChat,
     pinChat,
     validateChatInput,
@@ -257,6 +257,7 @@ export async function exportChat(target: string | ChatRef) {
     try {
         const { chaId, chatId } =
             typeof target === "string" ? { chaId: selectedCharacter()?.chaId, chatId: target } : target;
+        const owner = chaId === undefined ? undefined : chatOwnerToken(chaId);
         const mode = await alertSelect([
             "Export as JSON",
             "Export as TXT",
@@ -271,33 +272,40 @@ export async function exportChat(target: string | ChatRef) {
             mode === "2" || mode === "3"
                 ? (await alertSelect([language.includePersonaName, language.hidePersonaName])) === "1"
                 : false;
-        if (chaId === undefined) {
+        if (chaId === undefined || chatOwnerToken(chaId) !== owner) {
             return;
         }
         const ref = { chaId, chatId };
         const release = pinChat(ref);
         let char: ReturnType<typeof characterRecord>;
-        let chat: Chat;
+        let chat: Chat | undefined;
         let memory: Awaited<ReturnType<typeof readStructuredMemoryFile>> | undefined;
         try {
-            await ensureChatLoaded(ref);
-            // Read before the copy below: a chat newer than its records leaves a turn uncovered, while records
-            // newer than the chat would put pages ahead of their messages.
-            memory = mode === "0" || mode === "2" ? await readStructuredMemoryFile(ref) : undefined;
-            // Found again after the load: the chat as it is now.
-            char = characterRecord(chaId);
-            const found = char ? findChat(ref) : undefined;
-            if (!char || !found) {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                await ensureFullChatLoaded(ref);
+                if (chatOwnerToken(chaId) !== owner) return;
+                // Read memory first so its records never get ahead of the transcript they cite.
+                memory = mode === "0" || mode === "2" ? await readStructuredMemoryFile(ref) : undefined;
+                if (chatOwnerToken(chaId) !== owner) return;
+                char = characterRecord(chaId);
+                const found = char ? findChat(ref) : undefined;
+                if (!found) return;
+                // A jump can replace the held transcript during the memory read, even with the pin held.
+                const state = chatWindow(ref);
+                if (state?.hasOlder || state?.hasNewer || (state?.omittedMeta.length ?? 0) > 0) continue;
+                chat = JSON.parse(JSON.stringify(found)) as Chat;
+                break;
+            }
+            if (!chat) {
+                alertError(language.chatExportIncomplete);
                 return;
             }
-            // A copy: the chat can change while the export translates.
-            chat = JSON.parse(JSON.stringify(found)) as Chat;
             // TXT and HTML name the character and print its greeting: both come from the card this
             // chat uses, and a chat whose version snapshot is gone is not exported under another
             // card. The JSON file holds the chat only, and its folders are the owner's own.
             if (mode !== "0") {
                 const effective = await resolveEffectiveCharacterOrAlert(ref);
-                if (!effective) {
+                if (!effective || chatOwnerToken(chaId) !== owner) {
                     return;
                 }
                 char = effective;

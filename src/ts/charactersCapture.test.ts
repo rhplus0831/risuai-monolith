@@ -300,6 +300,52 @@ describe("handlers that await keep their target", () => {
         expect(chat.chatEntry(ref)?.id).toBe(ref.chatId);
     });
 
+    it.each([
+        { replaceRetry: false, outcome: "exports the full transcript after a missing-message jump" },
+        { replaceRetry: true, outcome: "refuses the export when another jump replaces the retry" },
+    ])("$outcome", async ({ replaceRetry }) => {
+        const { characters, characterStore, chat, downloads, fake } = await boot();
+        const ref = { chaId: "c", chatId: "k" };
+        characterStore.selectCharacter(ref.chaId);
+        chat.selectChat(ref.chaId, ref.chatId);
+        const reading = gate<void>();
+        const memory = gate<Response>();
+        const memoryAnswer = () => Response.json({ revision: "memory", pages: [], events: [], threads: [], runs: [] });
+        const jump = () => chat.loadChatWindow(ref, { messageId: "missing", limit: 2 });
+        const { fetch } = fake;
+        let firstRead = true;
+        vi.spyOn(fake, "fetch").mockImplementation(async (path, init) => {
+            if (path !== `/api/memory/structured/${ref.chaId}/${ref.chatId}`) return fetch(path, init);
+            if (firstRead) {
+                firstRead = false;
+                reading.resolve();
+                return memory.promise;
+            }
+            if (replaceRetry) await jump();
+            return memoryAnswer();
+        });
+        alerts.select.mockResolvedValueOnce("0");
+
+        const exporting = characters.exportChat(ref);
+        await reading.promise;
+        expect(await jump()).toBe(true);
+        expect(chat.chatWindow(ref)).toMatchObject({ startIndex: 1, hasOlder: true, hasNewer: false });
+        memory.resolve(memoryAnswer());
+        await exporting;
+
+        if (replaceRetry) {
+            expect(downloads).toEqual([]);
+            expect(alerts.error).toHaveBeenCalledExactlyOnceWith(language.chatExportIncomplete);
+        } else {
+            expect(alerts.error).not.toHaveBeenCalled();
+            expect(downloads).toHaveLength(1);
+            expect(JSON.parse(downloads[0].data)).toMatchObject({
+                type: "risuChat",
+                data: { id: ref.chatId, message: [{ data: "A" }, { data: "B" }, { data: "C" }] },
+            });
+        }
+    });
+
     it.each(["2", "3"])("HTML export mode %s keeps names literal and sanitizes translated formatting", async (mode) => {
         const { characters, characterStore, chat, character, settings, downloads } = await boot();
         const parser = await import("./parser/parser.svelte");

@@ -2049,6 +2049,7 @@ export const languageEnglish = {
     chatLoadFailed: "This chat could not be loaded: {0}",
     chatLoadTimedOut: "The chat request timed out. Try again.",
     chatLoadRetry: "Try again",
+    chatExportIncomplete: "The full chat could not be loaded for export. Please try again.",
     selectChatToOpen: "Select a chat from the list to start.",
     openMostRecentChat: "Open most recent chat",
     unnamedCharacter: "Unnamed",

@@ -38,7 +38,7 @@ Words the entries use:
 - [Plugins](#plugins): 2
 - [Server storage and health](#server-storage-and-health): 3
 - [Settings](#settings): 1
-- [Structured Memory](#structured-memory): 5
+- [Structured Memory](#structured-memory): 4
 - [Test tooling](#test-tooling): 7
 
 ## Backup and sync
@@ -247,23 +247,6 @@ desktop write, or stop the mobile fallback reading `sendWithEnter` once `sendKey
 the decision.
 
 ## Structured Memory
-
-### `exportChat` copies the chat without re-checking that it is still whole
-
-`exportChat` (`src/ts/characters.ts:276-292`) pins the chat, loads it in full, awaits `readStructuredMemoryFile` (JSON
-and HTML-file exports, up to the 60 s file deadline), then copies `findChat(ref)` without checking `chatWindow(ref)`.
-`loadChatWindow` without `merge` replaces a pinned chat's transcript with the answered window
-(`src/ts/storage/chatStore.svelte.ts:9456-9548`). For a full chat the view's calls are gated on `hasOlder`/`hasNewer`
-or a missing message id, so the path left is a jump to a message id the transcript lacks, which the server answers with
-the last 80 messages (`server/src/data/chatStore.ts:1992-2010`). `duplicateCharacter` checks `hasOlder`, `hasNewer` and
-`omittedMeta` after its load (`characters.ts:878-882`). Traced by reading; whether the UI lets such a jump run during the
-read is not settled.
-
-**Why it matters:** an export is a backup; a file that silently holds only a window loses messages, and its records
-then cite messages it lacks.
-
-**Suggested handling:** after the memory read, check `chatWindow(ref)` as `duplicateCharacter` does; on a partial chat,
-load in full and read again, or refuse with a notice.
 
 ### Structured Memory `/coverage`, `/story?ids=`, and `/threads?ids=` leave records outside the round byte budget
 
