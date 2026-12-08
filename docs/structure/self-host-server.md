@@ -87,8 +87,10 @@ precede the API routes:
      [display transforms](cbs-rendering/transforms.md#transform-routes), [live-update feed](live-update-feed.md#files),
      and [structured memory](structured-memory/README.md#files).
    - [Server resources](server-resources.md#character-trash-store-side) also owns `server/src/routes/characterTrash.ts`
-     (`CHARACTER_TRASH_PATH`) and its purge. [OOC session](ooc-session.md#answer-route-flow) owns
-     `server/src/routes/ooc.ts` (`OOC_ANSWER_PATH`). Both are resource routes for [shutdown admission](#boot).
+     (`CHARACTER_TRASH_PATH`) and its purge, and `server/src/routes/characterVersions.ts` (`CHARACTER_VERSIONS_PATH`,
+     [character versions](server-resources.md#character-version-store-side)).
+     [OOC session](ooc-session.md#answer-route-flow) owns `server/src/routes/ooc.ts` (`OOC_ANSWER_PATH`). All three are
+     resource routes for [shutdown admission](#boot).
    - `GET`/`HEAD /health` (`server/src/routes/health.ts`): unauthenticated, unthrottled readiness probe (`no-store`)
      checking `resources.cursor()` (`503` on shutdown or closed store).
    - `POST /api/plugins/uninstall` (`server/src/routes/pluginUninstall.ts`, `shared/pluginUninstall.ts`): a resource
@@ -182,8 +184,8 @@ admission, wire keys, body caps, and response policy.
   [chat history pass](chat-history.md#flows) after listener setup.
 - On SIGINT, SIGTERM, or SIGHUP, `main.ts` calls `beginShutdown` before draining HTTP, then awaits `dispose`. The app
   tracks admitted resource, auth state-write, push state-write, and asset lifecycle handlers before their first await.
-  Chat trash, character trash, the OOC answer, plugin uninstall and data health are resource routes for this gate and
-  answer with `no-store`, including on refusal. See
+  Chat trash, character trash, character versions, the OOC answer, plugin uninstall and data health are resource routes
+  for this gate and answer with `no-store`, including on refusal. See
   [shutdown during a restore](server-backups.md#shutdown-during-a-restore) for backup and import behavior.
 - Shutdown also refuses transforms, single-file `/api/write` uploads, and credentialed requests to `/proxy` and
   `/proxy2` with 503, `Retry-After: 5`, and `no-store`. Those handlers recheck shutdown after reading the body.

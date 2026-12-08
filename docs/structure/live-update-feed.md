@@ -98,6 +98,10 @@ Trash and restore publish the mark and summary without an order change. Permanen
 publishes a tombstone (`revision: null`) plus an order ref when the store updated the order. See
 [server chat trash](server-resources.md#chat-trash) for write admission.
 
+A [character version change](server-resources.md#character-version-store-side) publishes in one frame the head's ref,
+the new snapshot's ref or a deleted one's tombstone, and for each chat whose pin, `fmIndex`, or `loreOverrides` it
+rewrote, trashed ones included, a ref with summary and trash mark and no body; a tab holding such a chat reads it back.
+
 ### Coalescing and publish order
 
 - See `recordChat`, `mergeChanges` and `coalescedChat` for how repeated refs drop bodies and preserve provable

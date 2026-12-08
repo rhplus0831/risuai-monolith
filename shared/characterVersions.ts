@@ -267,15 +267,21 @@ export type CharacterVersionActivateRequest = {
 export type CharacterVersionActivateAnswer = { characterId: string; revision: string; version: CharacterVersionMeta };
 
 /**
- * An activation's 409: `stale` (the character is missing, in the trash, or at another revision),
- * `generating` (it is held by a job, a chat lock, or a memory rebuild), or the chats whose overrides
- * following the head would orphan.
+ * An activation's 409: `groupArchived` (the character is a group), `stale` (the character is missing,
+ * in the trash, or at another revision), `generating` (it is held by a job, a chat lock, or a memory
+ * rebuild), `characterVersionGone` (the character's `versions` does not list `versionId`, or its
+ * record is missing or names another character), or the chats whose overrides following the head
+ * would orphan.
  */
-export type CharacterVersionActivateRefusal = { error: "stale" | "generating" } | CharacterVersionOrphanedOverrides;
+export type CharacterVersionActivateRefusal =
+    | { error: "groupArchived" | "stale" | "generating" }
+    | { error: "characterVersionGone"; versionId: string }
+    | CharacterVersionOrphanedOverrides;
 
 /**
  * `POST /api/character-versions/delete`: removes snapshot `versionId` from `characterId`'s `versions`
- * and deletes its record. `revision` must be the character's stored one.
+ * and deletes its record when that record names this character. `revision` must be the character's
+ * stored one.
  */
 export type CharacterVersionDeleteRequest = { characterId: string; versionId: string; revision: string };
 
@@ -283,7 +289,11 @@ export type CharacterVersionDeleteRequest = { characterId: string; versionId: st
 export type CharacterVersionDeleteAnswer = { characterId: string; revision: string };
 
 /**
- * A deletion's 409: `stale` (the character is missing or at another revision), or `versionInUse`
+ * A deletion's 409: `stale` (the character is missing, in the trash, or at another revision),
+ * `characterVersionGone` (the character's `versions` does not list `versionId`), or `versionInUse`
  * with the number of the character's chats, trashed ones included, that name the snapshot.
  */
-export type CharacterVersionDeleteRefusal = { error: "stale" } | { error: "versionInUse"; chatCount: number };
+export type CharacterVersionDeleteRefusal =
+    | { error: "stale" }
+    | { error: "characterVersionGone"; versionId: string }
+    | { error: "versionInUse"; chatCount: number };

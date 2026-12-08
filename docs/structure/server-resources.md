@@ -38,7 +38,8 @@ headers and method comments.
 - `server/src/data/chatTrashPurge.ts` (`createChatTrashPurge`), the [purge](#chat-trash-retention).
   `server/src/routes/characterTrash.ts` (`registerCharacterTrashRoutes`, `CHARACTER_TRASH_PATH`) and
   `server/src/data/characterTrashPurge.ts` (`createCharacterTrashPurge`):
-  [character trash](#character-trash-store-side).
+  [character trash](#character-trash-store-side). `server/src/routes/characterVersions.ts`
+  (`registerCharacterVersionRoutes`, `CHARACTER_VERSIONS_PATH`): [character versions](#character-version-store-side).
 - `server/src/data/databaseProjection.ts` (the flat `Database` projection of a job's scope and the upstream export) and
   `server/src/data/recordPatchText.ts` (`diffRecordText`, the stored-text diff for record patches).
 - The store publishes on the [feed](live-update-feed.md#coalescing-and-publish-order).
@@ -196,7 +197,9 @@ The tab derives [last-chatted ordering](chat-store.md#last-chatted) from chats w
   `generating` when `chatHeld` blocks trash or delete. Restore clears the mark regardless of job holds.
 - After receipt replay and retry expiry, legacy batch deletes of existing chats get `useTrash`. Trashed chats reject
   writes with `chatTrashed`, including translation commits and checkpoint mutations. Checkpoint listing works and
-  `autoSave` skips trash. [Tab conflict recovery](resource-sync.md#chat-and-order-conflicts).
+  `autoSave` skips trash. [Tab conflict recovery](resource-sync.md#chat-and-order-conflicts). The
+  [character version routes](#character-version-store-side) are the one writer of a trashed chat's metadata: they move
+  it with the character's other chats, so a restored chat keeps the card it named.
 - Trash blocks generation after request-id replay, manual memory tasks, and translation even on follow-up. The
   Structured Memory `fenced` predicate and rebuild abandonment check the mark. Trash invalidation cancels queued and
   running memory tasks, bypassing `noteSourceReplaced` and leaving no stop reason so paused rebuilds can resume.
@@ -245,6 +248,40 @@ timer and disposal drains the purge before store close. Each run scans `expiredT
   that rechecks the scanned mark and its expiry (`expiredTrashedCharacters`).
 - A whole-store replacement sets every valid character trash mark to the restore time, so retention restarts. Zero stays
   the legacy active sentinel; other invalid marks are removed.
+
+### Character version store side
+
+- `POST /api/character-versions/{merge,activate,delete}` (`registerCharacterVersionRoutes`) takes exactly the keys of
+  its request type in `shared/characterVersions.ts` and the epoch header (16 KiB body cap; a body that is not JSON is
+  400 `Invalid JSON body`, any other shape or a merge of a character into itself 400 `InvalidCharacterVersionRequest`).
+  It checks the maintenance gate before and after the body read (503). A refusal answers 409 with its object, a
+  change 200.
+- `resourceStore.ts` `mergeCharacterVersion`, `activateCharacterVersion`, and `deleteCharacterVersion` each run one
+  `store.transaction`: the epoch (412), then the record fences over every character the request names (`versionHeads`):
+  a missing one is `stale`, a group `groupArchived` (merge and activate), and a valid trash mark or a revision other
+  than the exact one named `stale`.
+- Merge and activate then answer `generating` while `characterHeld`, a chat lock, or a memory rebuild of one of the
+  character's chats (`memory.rebuild.rebuilding`, trashed chats included) holds a character they name. Every refusal
+  returns before the first write, and the writes go through `put` and `delete` inside the transaction, so the refs
+  publish once after commit.
+- Merge and activate (`replaceHeadCard`) keep the displaced head card as a new `characterVersions` record
+  (`extractCardSnapshot`, a new UUID, `createdAt` from the store clock) listed last in `versions`, and write the new
+  card into the head with `overlayCharacterVersion` (absence included; the `characters` normalizer then fills its usual
+  defaults, never the displaced card's values). A merge writes nothing of the source character. Activate needs
+  `versionId` listed and its record naming the character (`characterVersionGone` otherwise); the promoted snapshot and
+  the chats pinned to it stay.
+- Chats that name a snapshot are not touched. The others, trashed ones included, are pinned to the new snapshot
+  (`pinPrevious`, `pinUnpinnedChats`) or follow the new card: `transitionGreetingIndex` moves `fmIndex`, written only
+  when the greeting shown under the new card changes, and an override whose entry the new card's lore lacks refuses the
+  change with `chatLoreOverrideOrphaned`, naming every such chat, unless `pruneOrphanedLoreOverrides` drops it.
+- `chatStore.ts` `cardChats` reads the name, pin, `fmIndex`, and `loreOverrides` of every chat of the character in SQL
+  without parsing the rest of the metadata, and `writeCardChats` writes only `characterVersionId`, `fmIndex`, and
+  `loreOverrides` through `writeChatMeta`, advances the revision by one, and answers the summary the store records with
+  the chat's ref.
+- Delete answers `characterVersionGone` for an id `versions` does not list and `versionInUse` with `chatCount` (trashed
+  chats included) while a chat names it; jobs do not fence it. Otherwise it writes the head without the entry and
+  deletes the record when it names the character; a listed entry whose record is missing or names another character only
+  leaves the list.
 
 ## State
 
@@ -393,6 +430,7 @@ receipts, the vector cache and the [token count cache](tokenizers.md#state) keep
   `pnpm --silent test:agent server/src/tests/{kinds,resourceKinds,normalizeCharacters,normalizeCollections,normalizeModules,normalizeSections}.test.ts`.
 - Chat and character trash routes and timed purges with injected clock and intervals:
   `pnpm --silent test:agent server/src/tests/{chatTrash,chatTrashPurge,characterTrash,characterTrashPurge}.test.ts`.
+- Character version routes: `pnpm --silent test:agent server/src/tests/characterVersions.test.ts`.
 - Browser coverage for lazy chat reads and two-client resource sync lives in `e2e/lazyChats.spec.ts` and
   `e2e/multiClient.spec.ts`.
 

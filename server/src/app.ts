@@ -80,6 +80,7 @@ import { registerAssetLifecycleRoutes } from "./routes/assetLifecycle.ts";
 import { createAuthStore, CRYPTO_PATH, LOGIN_PATH, SET_PASSWORD_PATH } from "./routes/auth.ts";
 import { CHAT_CHECKPOINTS_PATH, registerChatCheckpointRoutes } from "./routes/chatCheckpoints.ts";
 import { CHARACTER_TRASH_PATH, registerCharacterTrashRoutes } from "./routes/characterTrash.ts";
+import { CHARACTER_VERSIONS_PATH, registerCharacterVersionRoutes } from "./routes/characterVersions.ts";
 import { CHAT_TRASH_PATH, registerChatTrashRoutes } from "./routes/chatTrash.ts";
 import {
     CHAT_HISTORY_IMPORT_PATH,
@@ -162,13 +163,13 @@ import type { AppEnv } from "./types.ts";
  * listener, then begins shutdown before draining HTTP and disposing this context.
  *
  * Middleware runs before route authentication: HTTP diagnostics, preview asset headers, shutdown
- * admission/tracking, then body limits. Resource, checkpoint, chat-trash, character-trash, OOC answer,
- * memory-task, structured-memory, auth state-write, push state-write, remote-command, and lifecycle handlers
- * are tracked through their responses before the store closes. Backups/imports manage their own operation
+ * admission/tracking, then body limits. Resource, checkpoint, chat-trash, character-trash, character-version,
+ * OOC answer, memory-task, structured-memory, auth state-write, push state-write, remote-command, and lifecycle
+ * handlers are tracked through their responses before the store closes. Backups/imports manage their own operation
  * admission. Shutdown also refuses history, diagnostics, token, transform, single-file write, and credentialed proxy
  * routes with 503, Retry-After: 5, and no-store. All responses then close their connections. Request-history, chat-history,
- * diagnostics, push, memory-task, structured-memory, checkpoint, chat-trash, character-trash, OOC answer,
- * remote-command, token, and lifecycle responses are no-store even on limiter/body-limit failures, as are
+ * diagnostics, push, memory-task, structured-memory, checkpoint, chat-trash, character-trash, character-version,
+ * OOC answer, remote-command, token, and lifecycle responses are no-store even on limiter/body-limit failures, as are
  * legacy storage, batch asset, proxy, credential, auth, and backup responses. Chat-history routes have independent
  * admission because history lives outside the store's epoch. Its file export and import admit
  * their own operation (`snapshots.track`), check the shutdown again after the auth, and stop at its abort.
@@ -184,8 +185,8 @@ import type { AppEnv } from "./types.ts";
  * The default body limit is 100 MiB, checked before route handlers. Backup, module, CharX, and chat-history
  * imports instead stream under maxImportBytes. Route-local caps replace the app cap for Realm POSTs,
  * diagnostic reports, history shares, translation, message search, memory tasks, structured memory,
- * checkpoints, chat trash, character trash (16 KiB), chat-history download/restore/pin/delete/run/export
- * (64 KiB), tokens, remote-command POSTs (1 MiB), missing-asset checks, resource reads/boot, login/crypto/setup,
+ * checkpoints, chat trash, character trash, character versions (16 KiB), chat-history
+ * download/restore/pin/delete/run/export (64 KiB), tokens, remote-command POSTs (1 MiB), missing-asset checks, resource reads/boot, login/crypto/setup,
  * transforms, and subscription PUT/DELETE. Their modules own the caps and authentication order. Storage batch bodies use the app
  * cap. History and diagnostics routes require JWT; shares cap at 4 KiB and reports at 1 MiB,
  * both after auth in server/src/routes/requestHistory.ts and server/src/routes/diagnostics.ts.
@@ -930,6 +931,8 @@ export function createServerContext(options: {
             c.req.path === STRUCTURED_MEMORY_PATH || c.req.path.startsWith(`${STRUCTURED_MEMORY_PATH}/`);
         const checkpoint = c.req.path === CHAT_CHECKPOINTS_PATH || c.req.path.startsWith(`${CHAT_CHECKPOINTS_PATH}/`);
         const characterTrash = c.req.path === CHARACTER_TRASH_PATH || c.req.path.startsWith(`${CHARACTER_TRASH_PATH}/`);
+        const characterVersion =
+            c.req.path === CHARACTER_VERSIONS_PATH || c.req.path.startsWith(`${CHARACTER_VERSIONS_PATH}/`);
         const chatTrash = c.req.path === CHAT_TRASH_PATH || c.req.path.startsWith(`${CHAT_TRASH_PATH}/`);
         const remoteCommand = c.req.path === REMOTE_COMMANDS_PATH || c.req.path.startsWith(`${REMOTE_COMMANDS_PATH}/`);
         const oocAnswer = c.req.path.replace(/\/+$/, "") === OOC_ANSWER_PATH;
@@ -948,6 +951,7 @@ export function createServerContext(options: {
             checkpoint ||
             chatTrash ||
             characterTrash ||
+            characterVersion ||
             remoteCommand;
         const backup = /^\/api\/backups(?:\/|$)/.test(c.req.path);
         // The module, CharX, and Realm imports are refused like the backup routes.
@@ -1002,8 +1006,8 @@ export function createServerContext(options: {
         // During shutdown every answer closes its connection (`Connection: close`), and a request of the
         // families above is refused with 503 `Retry-After: 5`, `no-store`. This middleware also marks every
         // answer from request history, chat history, diagnostics, memory tasks, structured memory, tokens,
-        // checkpoints, chat and character trash, OOC answers, remote commands, asset lifecycle, legacy storage,
-        // batch assets, proxies, credentials, auth, and backups as `no-store`, including 429 and 413.
+        // checkpoints, chat and character trash, character versions, OOC answers, remote commands, asset lifecycle,
+        // legacy storage, batch assets, proxies, credentials, auth, and backups as `no-store`, including 429 and 413.
         if (shuttingDown) {
             c.header("Connection", "close");
         }
@@ -1042,6 +1046,7 @@ export function createServerContext(options: {
                 checkpoint ||
                 chatTrash ||
                 characterTrash ||
+                characterVersion ||
                 assetLifecycleRoute ||
                 oocAnswer ||
                 remoteCommand ||
@@ -1078,7 +1083,7 @@ export function createServerContext(options: {
     // 1 MiB, 4 KiB, 4 KiB, 2 MiB, 32 MiB, 16 KiB, 4 KiB, 4 KiB, 64 KiB (256 KiB for revisions and health)
     // and a restore's 32 MiB, 16 KiB, 2 MiB, 64 KiB). The six `CHAT_HISTORY_POST_PATHS` (download, restore,
     // pin, delete, run, and export) cap their bodies at 64 KiB. The history import streams under its own cap.
-    // Chat- and character-trash POSTs cap their bodies at 16 KiB after authentication.
+    // Chat-trash, character-trash, and character-version POSTs cap their bodies at 16 KiB after authentication.
     // Every remote-command POST also caps its own body at 1 MiB after authentication.
     app.use((c, next) => {
         const route = c.req.path.replace(/\/+$/, "");
@@ -1104,6 +1109,7 @@ export function createServerContext(options: {
                     route.startsWith(`${CHAT_CHECKPOINTS_PATH}/`) ||
                     route.startsWith(`${CHAT_TRASH_PATH}/`) ||
                     route.startsWith(`${CHARACTER_TRASH_PATH}/`) ||
+                    route.startsWith(`${CHARACTER_VERSIONS_PATH}/`) ||
                     CHAT_HISTORY_POST_PATHS.includes(route) ||
                     route === TOKEN_COUNT_PATH ||
                     route === TOKEN_ENCODE_PATH ||
@@ -1406,6 +1412,13 @@ export function createServerContext(options: {
         maintenance: snapshots.gate,
     });
     registerCharacterTrashRoutes(app, {
+        store: resources,
+        auth,
+        limiter: authenticatedRouteLimiter.middleware,
+        maintenance: snapshots.gate,
+        characterHeld,
+    });
+    registerCharacterVersionRoutes(app, {
         store: resources,
         auth,
         limiter: authenticatedRouteLimiter.middleware,

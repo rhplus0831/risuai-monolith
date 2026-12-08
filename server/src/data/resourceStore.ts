@@ -37,8 +37,27 @@ import {
     type CharacterTrashConflict,
     type CharacterTrashResourceConflict,
 } from "../../../shared/characters.ts";
+import {
+    extractCardSnapshot,
+    overlayCharacterVersion,
+    transitionGreetingIndex,
+    type CharacterCardSnapshot,
+    type CharacterVersionActivateAnswer,
+    type CharacterVersionActivateRefusal,
+    type CharacterVersionActivateRequest,
+    type CharacterVersionDeleteAnswer,
+    type CharacterVersionDeleteRefusal,
+    type CharacterVersionDeleteRequest,
+    type CharacterVersionMergeAnswer,
+    type CharacterVersionMergeRefusal,
+    type CharacterVersionMergeRequest,
+    type CharacterVersionMeta,
+    type CharacterVersionOrphanedOverrides,
+} from "../../../shared/characterVersions.ts";
 import type { character, groupChat, Message } from "../../../shared/database.ts";
+import { greetingIndex } from "../../../shared/greetings.ts";
 import { HIDDEN_HYDRATION_KINDS } from "../../../shared/jobs.ts";
+import { findOrphanedOverrides, orphanedOverrideEntries } from "../../../shared/lore/overrides.ts";
 import type { HypaV3Preset } from "../../../shared/memory.ts";
 import {
     hypaV3DataHoldsSummaries,
@@ -96,6 +115,8 @@ import {
     CHAT_TABLE_COLUMNS,
     CHAT_TABLES_SQL,
     type LiveChatChange,
+    type CardChat,
+    type CardChatWrite,
     type ChatMessageChanges,
     type ChatSnapshotRows,
     type ChatSnapshotSink,
@@ -2459,6 +2480,163 @@ export function createResourceStore(options: {
         countWrite,
     });
 
+    /** A character head as a version change read it in its transaction, at the revision it must replace. */
+    type VersionHead = { kind: ResourceKind; data: Record<string, unknown>; revision: string };
+
+    /**
+     * The record fences of a character version change, in the caller's transaction, over every
+     * character it names: each must be stored, none may be an archived group (`refuseGroups`), and
+     * each must be out of the trash and stored at exactly the revision the request names. The checks
+     * run in that order over all the characters, so the refusal does not depend on which of two
+     * characters a request names first. A store without the `characters` or the `characterVersions`
+     * kind holds no head to change, which reads as a missing character.
+     */
+    function versionHeads(
+        requests: readonly { characterId: string; revision: string }[],
+        refuseGroups: false,
+    ): VersionHead[] | { error: "stale" };
+    function versionHeads(
+        requests: readonly { characterId: string; revision: string }[],
+        refuseGroups: true,
+    ): VersionHead[] | { error: "stale" | "groupArchived" };
+    function versionHeads(
+        requests: readonly { characterId: string; revision: string }[],
+        refuseGroups: boolean,
+    ): VersionHead[] | { error: "stale" | "groupArchived" } {
+        const kind = kinds.get(RESOURCE_KIND.characters);
+        if (!kind || !kinds.has(RESOURCE_KIND.characterVersions)) return { error: "stale" };
+        const heads: VersionHead[] = [];
+        for (const { characterId } of requests) {
+            assertId(kind, characterId);
+            const row = selectOne.get(kind.name, characterId) as
+                { seq: number; revision: number; data: string } | undefined;
+            if (!row) return { error: "stale" };
+            heads.push({
+                kind,
+                data: JSON.parse(row.data) as Record<string, unknown>,
+                revision: token(row.seq, row.revision),
+            });
+        }
+        if (refuseGroups && heads.some((head) => head.data.type === "group")) return { error: "groupArchived" };
+        const stale = heads.some(
+            (head, index) =>
+                isValidCharacterTrashTime(head.data.trashTime) || head.revision !== requests[index].revision,
+        );
+        return stale ? { error: "stale" } : heads;
+    }
+
+    /**
+     * Whether a job, a generation lock, or a memory rebuild of one of its chats (`chats`, trashed ones
+     * included) holds the character: each reads the card, so the head card stays while one runs.
+     */
+    function versionChangeHeld(
+        characterId: string,
+        chats: readonly CardChat[],
+        characterHeld: (characterId: string) => boolean,
+    ): boolean {
+        return (
+            characterHeld(characterId) ||
+            chatTables.characterLocked(characterId) ||
+            chats.some((chat) => store.memory.rebuild.rebuilding(characterId, chat.id))
+        );
+    }
+
+    /** The character's listed snapshots; a head that stores no list has none. */
+    function listedVersions(head: VersionHead): CharacterVersionMeta[] {
+        return Array.isArray(head.data.versions) ? (head.data.versions as CharacterVersionMeta[]) : [];
+    }
+
+    /**
+     * Installs `card` as the head card of a character that passed its fences, in the caller's
+     * transaction: the displaced card becomes a new snapshot named `label`, listed last in the head's
+     * `versions`, and every card field of the head becomes `card`'s, absence included
+     * (`overlayCharacterVersion`); the head-local fields stay. The head is written through `put`, so
+     * the `characters` normalizer fills its usual defaults for card fields `card` lacks.
+     *
+     * Of the character's chats (`chats`, trashed ones included), the ones that name a snapshot stay as
+     * they are. With `pin`, each of the others is pinned to the new snapshot, so it keeps the card it
+     * had. Without it, they move to `card`: a chat keeps the greeting it showed when `card` has that
+     * text (`transitionGreetingIndex`), and a lore override whose entry `card` lacks is dropped when
+     * `prune` is set. Without `prune`, one such override refuses the whole change, naming every chat
+     * that has one, before anything is written. `fmIndex` is written only when the greeting the chat
+     * reads under `card` changes (`greetingIndex`): a missing or out-of-range index that already reads
+     * as the right greeting stays as stored, so the chat is not written for it.
+     */
+    function replaceHeadCard(
+        characterId: string,
+        head: VersionHead,
+        chats: readonly CardChat[],
+        card: CharacterCardSnapshot,
+        label: string,
+        { pin, prune }: { pin: boolean; prune: boolean },
+    ): CharacterVersionMergeAnswer | CharacterVersionOrphanedOverrides {
+        const versionId = randomUUID();
+        const displaced = extractCardSnapshot(head.data as CharacterCardSnapshot);
+        const lore = Array.isArray(card.globalLore) ? card.globalLore : [];
+        const alternates = Array.isArray(card.alternateGreetings) ? card.alternateGreetings.length : 0;
+        const writes: CardChatWrite[] = [];
+        const orphaned: CharacterVersionOrphanedOverrides["chats"] = [];
+        for (const chat of chats) {
+            if (chat.characterVersionId !== undefined) continue;
+            const fields: CardChatWrite["fields"] = {};
+            if (pin) {
+                fields.characterVersionId = versionId;
+            } else {
+                const fmIndex = transitionGreetingIndex(displaced, card, chat.fmIndex);
+                if (greetingIndex(fmIndex, alternates) !== greetingIndex(chat.fmIndex, alternates)) {
+                    fields.fmIndex = fmIndex;
+                }
+                const orphans = new Set<unknown>(findOrphanedOverrides(lore, chat.loreOverrides));
+                if (orphans.size > 0 && !prune) {
+                    orphaned.push({
+                        chatId: chat.id,
+                        name: chat.name,
+                        entries: orphanedOverrideEntries(lore, chat.loreOverrides),
+                    });
+                } else if (orphans.size > 0) {
+                    fields.loreOverrides = chat.loreOverrides.filter((override) => !orphans.has(override));
+                }
+            }
+            if (Object.keys(fields).length > 0) {
+                writes.push({ seq: chat.seq, id: chat.id, revision: chat.revision, fields });
+            }
+        }
+        if (orphaned.length > 0) return { error: "chatLoreOverrideOrphaned", chats: orphaned };
+
+        const version: CharacterVersionMeta = {
+            id: versionId,
+            label,
+            characterVersion: typeof head.data.characterVersion === "string" ? head.data.characterVersion : "",
+            createdAt: now(),
+        };
+        store.put(
+            kinds.get(RESOURCE_KIND.characterVersions)!,
+            versionId,
+            { id: versionId, characterId, label, createdAt: version.createdAt, card: displaced },
+            null,
+        );
+        const { revision } = store.put(
+            head.kind,
+            characterId,
+            {
+                ...overlayCharacterVersion(head.data as CharacterCardSnapshot, card),
+                versions: [...listedVersions(head), version],
+            },
+            head.revision,
+        );
+        for (const summary of chatTables.writeCardChats(characterId, writes)) {
+            recordChat({
+                characterId,
+                id: summary.id,
+                revision: summary.revision,
+                trashedAt: summary.trashedAt ?? null,
+                summary,
+            });
+            countWrite();
+        }
+        return { characterId, revision, version };
+    }
+
     const store = {
         dataHealth,
         /** Durable consent only for owned data; installed namespaces wait until removal. */
@@ -3648,6 +3826,126 @@ export function createResourceStore(options: {
                     trashTime: action === "trash" ? (data.trashTime as number) : null,
                     data,
                 };
+            });
+        },
+
+        /**
+         * The card of character `sourceChaId` becomes the head card of `targetChaId`, whose displaced
+         * card is kept as a new snapshot (`replaceHeadCard`); the fences, the snapshot, the head, and
+         * the target's chats share one transaction. A refusal is answered before any write. Nothing
+         * of the source is written: its record, chats, and snapshots stay as they are.
+         */
+        mergeCharacterVersion(
+            request: CharacterVersionMergeRequest,
+            expectedEpoch: string | undefined,
+            characterHeld: (characterId: string) => boolean,
+        ): CharacterVersionMergeAnswer | CharacterVersionMergeRefusal {
+            const { targetChaId, sourceChaId } = request;
+            return store.transaction((): CharacterVersionMergeAnswer | CharacterVersionMergeRefusal => {
+                assertEpochNow(expectedEpoch);
+                const heads = versionHeads(
+                    [
+                        { characterId: targetChaId, revision: request.targetRevision },
+                        { characterId: sourceChaId, revision: request.sourceRevision },
+                    ],
+                    true,
+                );
+                if ("error" in heads) return heads;
+                const [target, source] = heads;
+                const chats = chatTables.cardChats(targetChaId);
+                if (
+                    versionChangeHeld(targetChaId, chats, characterHeld) ||
+                    versionChangeHeld(sourceChaId, chatTables.cardChats(sourceChaId), characterHeld)
+                ) {
+                    return { error: "generating" };
+                }
+                return replaceHeadCard(
+                    targetChaId,
+                    target,
+                    chats,
+                    extractCardSnapshot(source.data as CharacterCardSnapshot),
+                    request.snapshotLabel,
+                    {
+                        pin: request.existingChatsMode === "pinPrevious",
+                        prune: request.pruneOrphanedLoreOverrides === true,
+                    },
+                );
+            });
+        },
+
+        /**
+         * Snapshot `versionId` of a character becomes its head card, and the displaced head card is
+         * kept as a new snapshot (`replaceHeadCard`), in one transaction. The promoted snapshot must
+         * be listed in the character's `versions` and its record must name the character. It stays,
+         * with the chats pinned to it. A refusal is answered before any write.
+         */
+        activateCharacterVersion(
+            request: CharacterVersionActivateRequest,
+            expectedEpoch: string | undefined,
+            characterHeld: (characterId: string) => boolean,
+        ): CharacterVersionActivateAnswer | CharacterVersionActivateRefusal {
+            const { characterId, versionId } = request;
+            return store.transaction((): CharacterVersionActivateAnswer | CharacterVersionActivateRefusal => {
+                assertEpochNow(expectedEpoch);
+                const heads = versionHeads([{ characterId, revision: request.revision }], true);
+                if ("error" in heads) return heads;
+                const [head] = heads;
+                const chats = chatTables.cardChats(characterId);
+                if (versionChangeHeld(characterId, chats, characterHeld)) return { error: "generating" };
+                const versionsKind = kinds.get(RESOURCE_KIND.characterVersions)!;
+                assertId(versionsKind, versionId);
+                const row = listedVersions(head).some((entry) => entry.id === versionId)
+                    ? (selectOne.get(versionsKind.name, versionId) as { data: string } | undefined)
+                    : undefined;
+                const promoted = row && (JSON.parse(row.data) as { characterId: unknown; card: CharacterCardSnapshot });
+                if (!promoted || promoted.characterId !== characterId) {
+                    return { error: "characterVersionGone", versionId };
+                }
+                return replaceHeadCard(characterId, head, chats, promoted.card, request.snapshotLabel, {
+                    pin: request.pinUnpinnedChats === true,
+                    prune: request.pruneOrphanedLoreOverrides === true,
+                });
+            });
+        },
+
+        /**
+         * Removes snapshot `versionId` from a character's `versions` and deletes its record, in one
+         * transaction, unless a chat of the character (a trashed one included) names it. A listed
+         * snapshot whose record is missing or names another character only leaves the list: the
+         * record of another character is never deleted. Jobs do not fence it, since a snapshot no chat
+         * names is read by none.
+         */
+        deleteCharacterVersion(
+            { characterId, versionId, revision }: CharacterVersionDeleteRequest,
+            expectedEpoch: string | undefined,
+        ): CharacterVersionDeleteAnswer | CharacterVersionDeleteRefusal {
+            return store.transaction((): CharacterVersionDeleteAnswer | CharacterVersionDeleteRefusal => {
+                assertEpochNow(expectedEpoch);
+                const heads = versionHeads([{ characterId, revision }], false);
+                if ("error" in heads) return heads;
+                const [head] = heads;
+                const versionsKind = kinds.get(RESOURCE_KIND.characterVersions)!;
+                assertId(versionsKind, versionId);
+                const versions = listedVersions(head);
+                if (!versions.some((entry) => entry.id === versionId)) {
+                    return { error: "characterVersionGone", versionId };
+                }
+                const chatCount = chatTables
+                    .cardChats(characterId)
+                    .filter((chat) => chat.characterVersionId === versionId).length;
+                if (chatCount > 0) return { error: "versionInUse", chatCount };
+                const written = store.put(
+                    head.kind,
+                    characterId,
+                    { ...head.data, versions: versions.filter((entry) => entry.id !== versionId) },
+                    head.revision,
+                );
+                const row = selectOne.get(versionsKind.name, versionId) as
+                    { seq: number; revision: number; data: string } | undefined;
+                if (row && (JSON.parse(row.data) as { characterId: unknown }).characterId === characterId) {
+                    store.delete(versionsKind, versionId, token(row.seq, row.revision));
+                }
+                return { characterId, revision: written.revision };
             });
         },
 

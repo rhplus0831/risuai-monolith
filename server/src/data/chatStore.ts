@@ -23,7 +23,7 @@ import type {
 } from "../../../shared/chats.ts";
 import { CHAT_META_MERGE_KEYS, formatChatMessagePreview } from "../../../shared/chats.ts";
 import { oocExchangeError } from "../../../shared/ooc.ts";
-import type { Chat, Message, MessageTranslation } from "../../../shared/database.ts";
+import type { Chat, ChatLoreOverride, Message, MessageTranslation } from "../../../shared/database.ts";
 import {
     type ChangeSet,
     type ChatDeltaBody,
@@ -1461,6 +1461,28 @@ type ChatMetaWrite =
     | { kind: "create"; characterId: string; id: string; meta: string }
     | { kind: "update"; seq: number; revision: number; meta: string }
     | { kind: "fields"; seq: number; revision: number; set: Record<string, unknown>; remove: string[] };
+
+/**
+ * What a change of a character's head card reads of one of the character's chats (`cardChats`): where
+ * the chat is stored, and the metadata that depends on the card. `fmIndex` and `characterVersionId`
+ * are absent when the chat stores none (it then names no snapshot and uses the head), and
+ * `loreOverrides` is empty when it stores none.
+ */
+export type CardChat = {
+    seq: number;
+    id: string;
+    revision: number;
+    trashedAt: number | null;
+    name: string;
+    fmIndex?: number;
+    loreOverrides: ChatLoreOverride[];
+    characterVersionId?: string;
+};
+
+/** New values for a chat's card-dependent metadata (`writeCardChats`); a field left out is not written. */
+export type CardChatWrite = Pick<CardChat, "seq" | "id" | "revision"> & {
+    fields: { characterVersionId?: string; fmIndex?: number; loreOverrides?: ChatLoreOverride[] };
+};
 type MessageRow = {
     position: number;
     data: string;
@@ -1929,6 +1951,16 @@ export function createChatTables(
     const selectPatchMessages = db.prepare(TOUCHED_ROWS_SQL);
     const selectCharacterChats = db.prepare(
         "SELECT seq, id, revision, meta, trashedAt FROM chats WHERE characterId = ? ORDER BY seq",
+    );
+    // Each field's JSON type and JSON text, so the whole metadata never crosses the SQLite boundary.
+    const selectCardChats = db.prepare(
+        `SELECT seq, id, revision, trashedAt, ${["name", "fmIndex", "loreOverrides", "characterVersionId"]
+            .map(
+                (field) =>
+                    `json_type(meta, '$.${field}') AS ${field}Type, ` +
+                    `json_quote(json_extract(meta, '$.${field}')) AS ${field}`,
+            )
+            .join(", ")} FROM chats WHERE characterId = ? ORDER BY seq`,
     );
     const selectAllOrders = db.prepare("SELECT seq, characterId, revision, ids FROM chatOrders ORDER BY seq");
     const selectUncachedOrders = db.prepare(
@@ -3892,6 +3924,65 @@ export function createChatTables(
             const next = nextRevision(revision, 1);
             setChatTrash.run(trashedAt, next, seq);
             advanceSummary.run(next, seq, revision);
+        },
+
+        /**
+         * Every chat of a character, trashed ones included, in storage order, with the metadata a
+         * change of the character's head card reads (`CardChat`). A trashed chat is listed because a
+         * restore brings it back with whatever card it names.
+         */
+        cardChats(characterId: string): CardChat[] {
+            type Field = "name" | "fmIndex" | "loreOverrides" | "characterVersionId";
+            const rows = selectCardChats.all(characterId) as (Pick<CardChat, "seq" | "id" | "revision" | "trashedAt"> &
+                Record<Field | `${Field}Type`, string | null>)[];
+            return rows.map((row) => {
+                const chat: CardChat = {
+                    seq: row.seq,
+                    id: row.id,
+                    revision: row.revision,
+                    trashedAt: row.trashedAt,
+                    name: row.nameType === "text" ? (JSON.parse(row.name!) as string) : "",
+                    loreOverrides:
+                        row.loreOverridesType === "array" ? (JSON.parse(row.loreOverrides!) as ChatLoreOverride[]) : [],
+                };
+                if (row.fmIndexType === "integer" || row.fmIndexType === "real") {
+                    chat.fmIndex = JSON.parse(row.fmIndex!) as number;
+                }
+                if (row.characterVersionIdType === "text") {
+                    chat.characterVersionId = JSON.parse(row.characterVersionId!) as string;
+                }
+                return chat;
+            });
+        },
+
+        /**
+         * Writes the named card-dependent fields of each chat (as `cardChats` read it in this
+         * transaction) and advances its revision by one; answers each chat's summary at its new
+         * revision. Only those fields are written, in place, so the rest of the metadata is neither
+         * read nor normalized. A trashed chat is written like an active one, so a restored chat uses
+         * the card this write gave it. It is a metadata write only: no message, order, or memory row
+         * changes.
+         */
+        writeCardChats(characterId: string, writes: readonly CardChatWrite[]): ChatSummary[] {
+            return writes.map(({ seq, id, revision, fields }) => {
+                const set = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+                // The projection is its own `summaryFields`, so the written fields are replaced in it.
+                const projection = JSON.parse(
+                    freshSummaryText(
+                        seq,
+                        revision,
+                        (selectSummary.get(seq) as StoredSummary | undefined) ?? { revision: null, text: null },
+                    ),
+                ) as Record<string, unknown>;
+                writeChatMeta(
+                    { kind: "fields", seq, revision, set, remove: [] },
+                    summaryText({ ...projection, ...set }),
+                );
+                const next = nextRevision(revision, 1);
+                bumpChat.run(1, seq);
+                advanceSummary.run(next, seq, revision);
+                return chatSummary(selectChatSummary.get(characterId, id) as ChatSummaryRow);
+            });
         },
         /** Deletes the chat and returns its changed order's revision. */
         deleteChat(characterId: string, id: string, seq: number): string | null {
