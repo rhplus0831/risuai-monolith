@@ -32,7 +32,6 @@ Words the entries use:
 - [Backup and sync](#backup-and-sync): 2
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Characters and modules](#characters-and-modules): 3
-- [Diagnostics](#diagnostics): 1
 - [OOC session](#ooc-session): 1
 - [Playground](#playground): 1
 - [Plugins](#plugins): 2
@@ -124,22 +123,6 @@ update instead of showing the private card's restricted editor.
 **Suggested handling:** reset the tab in an `$effect` that runs when the selected card is private (or derive the shown
 tab as 0 for a private card) instead of writing the store in the template, with a component test that selects a private
 card while another tab is open.
-
-## Diagnostics
-
-### The traffic meter files the character version routes under `other`
-
-`DATA_PREFIXES` in `src/ts/diagnostics/trafficMeter.ts:143` lists `/api/character-trash/` but not
-`/api/character-versions/`. The tab posts merges, activations and snapshot deletions to
-`/api/character-versions/{merge,activate,delete}` (`src/ts/storage/resourceClient.ts:601`), templates `apiRouteTemplate`
-knows (`shared/diagnostics.ts:505-507`), so `trafficGroup` (`trafficMeter.ts:150-177`) files their bytes under `other`
-instead of `data`, where the character trash requests go. Read, not run.
-
-**Why it matters:** the opt-in meter is where the user judges data traffic, and these requests show up beside proxies,
-backups and imports.
-
-**Suggested handling:** add `/api/character-versions/` to `DATA_PREFIXES` and the three routes to the meter's group test
-(`src/ts/diagnostics/trafficMeter.test.ts`, "shows each key under its group").
 
 ## OOC session
 

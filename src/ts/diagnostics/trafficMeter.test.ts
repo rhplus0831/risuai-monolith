@@ -562,6 +562,29 @@ describe("store", () => {
 });
 
 describe("groups and summaries", () => {
+    it("groups character version requests under Data in the summary and CSV", async () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date(2026, 10, 28, 12));
+        startOn();
+        const routes = [
+            "/api/character-versions/activate",
+            "/api/character-versions/delete",
+            "/api/character-versions/merge",
+        ];
+        for (const route of routes) {
+            meter.meterFetch(new URL(route, ORIGIN), { method: "POST", body: "{}" }, 0);
+        }
+        entries(...routes.map((route) => ({ name: `${ORIGIN}${route}`, transferSize: 12 })));
+
+        const rows = await meter.readTraffic();
+        const summary = meter.summarizeTraffic(rows);
+        expect.soft(summary.groups.data).toEqual(counts({ down: 36, up: 6, requests: 3 }));
+        expect.soft(summary.groups.other).toEqual(counts({}));
+        expect(meter.formatTraffic(rows).trimEnd().split("\n").slice(1)).toEqual(
+            routes.map((route) => `${meter.trafficDay()},data,http,${route},,12,2,1,0`),
+        );
+    });
+
     it("shows each key under its group", () => {
         const group = (channel: "http" | "feed" | "job", route: string, detail = "") =>
             meter.trafficGroup(meter.trafficKey(channel, route, detail));
@@ -572,8 +595,9 @@ describe("groups and summaries", () => {
                 "/api/resources/revisions",
                 "/api/resources/:kind/:id",
                 "/api/llm-secrets/*",
+                "/api/character-trash/restore",
             ].map((route) => group("http", route)),
-        ).toEqual(["data", "data", "data", "data", "data"]);
+        ).toEqual(["data", "data", "data", "data", "data", "data"]);
         expect(group("http", "/api/resources/read", "records")).toBe("data");
         expect(group("http", "/api/resources/read", "chats")).toBe("chat");
         expect(group("http", "/api/resources/read", "mixed")).toBe("other");
