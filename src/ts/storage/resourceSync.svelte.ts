@@ -503,8 +503,11 @@ const parkedListRefresh = new Set<string>();
 let inFlight: Promise<boolean> | null = null;
 let pluginUninstallWrite: Promise<void> | null = null;
 const uninstallKind = (kind: string) => kind === RESOURCE_KIND.plugins || kind === RESOURCE_KIND.pluginStorage;
-/** A direct trash request serializes with the save loop; edits made meanwhile remain queued. */
-let characterTrashWrite: { characterId: string; done: Promise<void> } | null = null;
+/**
+ * A direct request that changes characters by a route of its own (trash, version snapshots)
+ * serializes with the save loop; edits made meanwhile remain queued.
+ */
+let characterTrashWrite: { characterIds: ReadonlySet<string>; done: Promise<void> } | null = null;
 const submittedCharacterDeletes = new WeakSet<CharacterTrashCapture>();
 const characterTrashOwners = new WeakMap<CharacterTrashCapture, string>();
 /** Batch creates return only tokens; imported trash needs its server-stamped canonical fields. */
@@ -5944,7 +5947,7 @@ function applyCollectionPatch(kind: string, id: string, heldText: string, patch:
  */
 function canApplyRemote(key: string, entry: { kind: string; id: string; blockedLocal?: string }): boolean {
     if (pluginUninstallWrite && uninstallKind(entry.kind)) return false;
-    if (characterTrashWrite?.characterId === entry.id && entry.kind === RESOURCE_KIND.characters) return false;
+    if (characterTrashWrite?.characterIds.has(entry.id) && entry.kind === RESOURCE_KIND.characters) return false;
     if (sendingKeys.has(key) || recordQuarantine(key) || isRecordJobBlocked(key) || inDoubt.has(key)) {
         return false;
     }
@@ -6238,7 +6241,7 @@ export function applyHydration(record: HydrationRecord): boolean {
     }
     if (
         (pluginUninstallWrite !== null && uninstallKind(record.kind)) ||
-        (record.kind === RESOURCE_KIND.characters && characterTrashWrite?.characterId === record.id) ||
+        (record.kind === RESOURCE_KIND.characters && characterTrashWrite?.characterIds.has(record.id)) ||
         sendingKeys.has(key) ||
         isRecordJobBlocked(key) ||
         inDoubt.has(key) ||
@@ -6688,7 +6691,7 @@ async function submitCharacterTrash(action: CharacterTrashAction, captured: Char
         const done = new Promise<void>((resolve) => {
             release = resolve;
         });
-        characterTrashWrite = { characterId, done };
+        characterTrashWrite = { characterIds: new Set([characterId]), done };
         fenceCharacterWriteIds([characterId], true);
         const answer = await requestCharacterTrash(action, { characterId, revision }, epoch, {
             beforeDispatch: () => {
@@ -6762,6 +6765,82 @@ async function changeCharacterTrashMembership(action: "trash" | "restore", chara
 
 export const trashCharacter = (characterId: string) => changeCharacterTrashMembership("trash", characterId);
 export const restoreCharacter = (characterId: string) => changeCharacterTrashMembership("restore", characterId);
+
+/**
+ * One request of a character version route (`changeCharacterVersions`), serialized with the save
+ * loop like a trash request. `characterIds` are the characters whose revisions the request names,
+ * the one the route changes first. Each is captured as a trash request captures it
+ * (`captureCharacterTrash`: pending work flushed, the record read back, no unsaved edit), so `send`
+ * gets the stored revisions and the epoch they belong to. While the request runs, saves, feed and
+ * job adoption of these characters, and pagehide chat sends wait; edits stay queued. The captures
+ * are checked again right before dispatch.
+ *
+ * Resolves with the route's answer or its 409 refusal. A capture that no longer holds, a request
+ * that was not sent, and a lost or unreadable answer reject (`language.characterTrash` texts, or the
+ * transport's error); a restore halt rejects too. After an answer without `error`, the changed
+ * character is read back and adopted before this resolves, so its new card and `versions` are in the
+ * tab when the caller continues; a read that fails stays queued for the refresh queue. After any
+ * other outcome every named character is read back, since the request may have been applied.
+ */
+export async function submitCharacterVersionChange<T extends object>(
+    characterIds: readonly string[],
+    send: (revisions: readonly string[], epoch: string, beforeDispatch: () => void) => Promise<T>,
+): Promise<T> {
+    const captures: CharacterTrashCapture[] = [];
+    for (const id of characterIds) {
+        captures.push(await captureCharacterTrash(id, false));
+    }
+    const assertCaptures = () => {
+        for (const captured of captures) assertCharacterTrashCapture(captured);
+    };
+    const epoch = captures[0].epoch;
+    let release: (() => void) | undefined;
+    let applied = false;
+    try {
+        // A save may have started while a later character was captured. Joining it changes no captured token.
+        while (inFlight || characterTrashWrite) {
+            if (characterTrashWrite) await characterTrashWrite.done;
+            else if (inFlight) await inFlight;
+        }
+        assertCaptures();
+        const owners = characterIds.map((id) => chatOwnerToken(id));
+        const done = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        characterTrashWrite = { characterIds: new Set(characterIds), done };
+        fenceCharacterWriteIds(characterIds, true);
+        const answer = await send(
+            captures.map((captured) => captured.revision),
+            epoch,
+            assertCaptures,
+        );
+        assertSaveAdmission();
+        applied = !("error" in answer) && characterIds.every((id, index) => chatOwnerToken(id) === owners[index]);
+        return answer;
+    } finally {
+        if (!halted) {
+            for (const id of applied ? characterIds.slice(0, 1) : characterIds) {
+                characterTrashReadbacks.add(id);
+                try {
+                    await refreshCharacterTrash(id);
+                } catch {
+                    /* An unavailable read cannot tell whether the request committed: the refresh queue reads again. */
+                }
+            }
+        }
+        if (release) {
+            fenceCharacterWriteIds(characterIds, false);
+            characterTrashWrite = null;
+            release();
+            schedule(0);
+            scheduleRefresh(0);
+            for (const record of [...deferredHydrations.values()]) {
+                deferredHydrations.delete(recordKey(record.kind, record.id));
+                applyHydration(record);
+            }
+        }
+    }
+}
 
 /**
  * Settles changes queued before this call. Reports keys discarded since the call (with `scope`,

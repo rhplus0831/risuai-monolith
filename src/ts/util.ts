@@ -1,4 +1,5 @@
 import { characterList, selectedCharacter } from "./storage/characterStore.svelte";
+import { effectiveCharacter } from "./storage/characterVersions.svelte";
 import { chatEntry, currentChatRef } from "./storage/chatStore.svelte";
 import { settings, activePreset, tabPersonaRecord } from "./storage/settingsViews.svelte";
 import { createBlankChar, getCharImage } from "./characters";
@@ -281,12 +282,15 @@ export function defaultEmotion(em: readonly (readonly [string, string])[]) {
     return "";
 }
 
-/** Returns the selected character's emotion or generated image, when available. */
+/**
+ * Returns the open chat's character's emotion or generated image, when available: of the card that
+ * chat uses (`effectiveCharacter`), so a chat pinned to a character version shows its snapshot's.
+ */
 export async function getEmotion(
     chaEmotion: { [key: string]: [string, string, number][] },
     type: "contain" | "plain" | "css",
 ) {
-    const character = selectedCharacter();
+    const character = effectiveCharacter();
     if (!character || character.type === "group") return "";
 
     const latest = chaEmotion[character.chaId]?.at(-1);

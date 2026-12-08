@@ -206,6 +206,20 @@ export class ChatLoreOverrideOrphanedError extends Error {
     }
 }
 
+/**
+ * 409 `characterVersionGone`: the chat is pinned to a character version snapshot that is gone (its
+ * owner does not list it, or its record is missing). This attempt was refused; the chat sends again
+ * once it is switched to another version.
+ */
+export class CharacterVersionGoneError extends Error {
+    readonly versionId: string;
+    constructor(versionId: string) {
+        super("characterVersionGone");
+        this.name = "CharacterVersionGoneError";
+        this.versionId = versionId;
+    }
+}
+
 function storage(): Storage | null {
     try {
         return globalThis.sessionStorage ?? null;
@@ -306,11 +320,11 @@ type FailureBody = {
     epoch?: string;
     problems?: ChatBindingProblem[];
     entries?: unknown;
+    versionId?: unknown;
 };
 
 async function failure(response: Response): Promise<never> {
-    let body: { error?: string; jobId?: string; epoch?: string; problems?: ChatBindingProblem[]; entries?: unknown } =
-        {};
+    let body: FailureBody = {};
     try {
         const parsed = await response.json();
         if (parsed && typeof parsed === "object") {
@@ -343,6 +357,9 @@ function failAnswer(status: number, body: FailureBody): never {
                   .map(({ id, name }) => ({ id, name }))
             : [];
         throw new ChatLoreOverrideOrphanedError(entries);
+    }
+    if (status === 409 && body.error === "characterVersionGone") {
+        throw new CharacterVersionGoneError(typeof body.versionId === "string" ? body.versionId : "");
     }
     if (status === 412 && body.error === "EpochMismatch") {
         // The restore notice and reload, as for any other resource request.
@@ -621,7 +638,8 @@ export async function releaseCompletionHold(requestId: string, epoch: string): P
  * Creates or replays one frozen request for `body.context`'s chat, remembering only an owned job;
  * hooks default to `registeredHooks` in `src/ts/network/jobChannel.ts`.
  * Refusals distinguish `GenerationBusyError`, `GenerationStaleError`, `ChatBindingRefusedError`
- * (409 `chatBindingIncomplete` or `chatBindingMismatch`), and `ChatLoreOverrideOrphanedError`;
+ * (409 `chatBindingIncomplete` or `chatBindingMismatch`), `ChatLoreOverrideOrphanedError`, and
+ * `CharacterVersionGoneError`;
  * an epoch mismatch uses `epochMismatch` in `src/ts/storage/resourceClient.ts`. An uncertain
  * exchange wraps its cause in `GenerationCreateError` so the caller can resolve admission first.
  */

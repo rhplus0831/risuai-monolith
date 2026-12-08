@@ -11,6 +11,17 @@ import {
     type CharacterTrashResult,
     type CharacterTrashResourceConflict,
 } from "../../../shared/characters.ts";
+import type {
+    CharacterVersionActivateAnswer,
+    CharacterVersionActivateRefusal,
+    CharacterVersionActivateRequest,
+    CharacterVersionDeleteAnswer,
+    CharacterVersionDeleteRefusal,
+    CharacterVersionDeleteRequest,
+    CharacterVersionMergeAnswer,
+    CharacterVersionMergeRefusal,
+    CharacterVersionMergeRequest,
+} from "../../../shared/characterVersions.ts";
 import { compareRevision, parseRevisionToken } from "../../../shared/resources.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import {
@@ -180,6 +191,8 @@ type ResourceRequestInit = RequestInit & {
     /** A confirmation's captured epoch must never be replaced by the tab's newer epoch. */
     epoch?: string;
     characterTrash?: boolean;
+    /** A character version route answers its refusal as a 409 body, which its caller reads. */
+    characterVersions?: boolean;
     beforeDispatch?: () => void;
 };
 type DispatchState = { sent: boolean; onDispatch?: () => void };
@@ -217,7 +230,7 @@ async function send(
     } catch (error) {
         throw new ResourceRequestError(0, error instanceof Error ? error.message : String(error), null, !dispatch.sent);
     }
-    if (response.ok || (init.characterTrash && response.status === 409)) {
+    if (response.ok || ((init.characterTrash || init.characterVersions) && response.status === 409)) {
         return response;
     }
     let body: {
@@ -528,6 +541,91 @@ export async function changeCharacterTrash(
             }
         }
         throw new ResourceRequestError(0, "Unreadable character trash response");
+    } catch (error) {
+        if (controller.signal.aborted) throw new ResourceRequestDeadlineError(!dispatch.sent);
+        if (error instanceof ResourceRequestError || error instanceof ResourceEpochMismatchError) throw error;
+        throw new ResourceRequestError(0, error instanceof Error ? error.message : String(error), null, !dispatch.sent);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/** The character version routes: each action's request, its 200 answer, and its 409 refusal. */
+export type CharacterVersionRoutes = {
+    merge: {
+        request: CharacterVersionMergeRequest;
+        answer: CharacterVersionMergeAnswer;
+        refusal: CharacterVersionMergeRefusal;
+    };
+    activate: {
+        request: CharacterVersionActivateRequest;
+        answer: CharacterVersionActivateAnswer;
+        refusal: CharacterVersionActivateRefusal;
+    };
+    delete: {
+        request: CharacterVersionDeleteRequest;
+        answer: CharacterVersionDeleteAnswer;
+        refusal: CharacterVersionDeleteRefusal;
+    };
+};
+export type CharacterVersionAction = keyof CharacterVersionRoutes;
+
+const CHARACTER_VERSION_REFUSALS: Readonly<Record<CharacterVersionAction, readonly string[]>> = {
+    merge: ["groupArchived", "stale", "generating", "chatLoreOverrideOrphaned"],
+    activate: ["groupArchived", "stale", "generating", "characterVersionGone", "chatLoreOverrideOrphaned"],
+    delete: ["stale", "characterVersionGone", "versionInUse"],
+};
+
+/**
+ * `POST /api/character-versions/{merge,activate,delete}`: one attempt, carrying `epoch` (the one the
+ * request's revisions were captured under) and never retried. Resolves with the route's 200 answer
+ * or its 409 refusal object. Anything else throws: a 400 (`InvalidCharacterVersionRequest`) and other
+ * statuses as `ResourceRequestError`, a 412 as `ResourceEpochMismatchError`, an unreadable or lost
+ * answer as a status-0 `ResourceRequestError` (`notSent` tells whether the server can have acted),
+ * and the deadline as `ResourceRequestDeadlineError`. `changedCharacterId` is the character a 200
+ * names: the merge's target, else the request's `characterId`.
+ */
+export async function changeCharacterVersions<A extends CharacterVersionAction>(
+    action: A,
+    request: CharacterVersionRoutes[A]["request"],
+    epoch: string,
+    options: { beforeDispatch?: () => void } = {},
+): Promise<CharacterVersionRoutes[A]["answer"] | CharacterVersionRoutes[A]["refusal"]> {
+    const body = JSON.stringify(request);
+    const changedCharacterId = "targetChaId" in request ? request.targetChaId : request.characterId;
+    const controller = new AbortController();
+    const dispatch = { sent: false };
+    const timer = setTimeout(() => controller.abort(), requestAllowanceMs(utf8ByteLength(body), 0));
+    try {
+        const response = await send(
+            `/api/character-versions/${action}`,
+            {
+                method: "POST",
+                headers: jsonHeaders,
+                body,
+                mutation: true,
+                epoch,
+                characterVersions: true,
+                signal: controller.signal,
+                beforeDispatch: options.beforeDispatch,
+            },
+            dispatch,
+        );
+        const answer: unknown = await response.json();
+        if (isPlainObject(answer)) {
+            if (response.status === 409 && CHARACTER_VERSION_REFUSALS[action].includes(String(answer.error))) {
+                return answer as CharacterVersionRoutes[A]["refusal"];
+            }
+            if (
+                response.status === 200 &&
+                answer.characterId === changedCharacterId &&
+                parseRevisionToken(answer.revision)?.epoch === epoch &&
+                (action === "delete" || (isPlainObject(answer.version) && typeof answer.version.id === "string"))
+            ) {
+                return answer as CharacterVersionRoutes[A]["answer"];
+            }
+        }
+        throw new ResourceRequestError(0, "Unreadable character version response");
     } catch (error) {
         if (controller.signal.aborted) throw new ResourceRequestDeadlineError(!dispatch.sent);
         if (error instanceof ResourceRequestError || error instanceof ResourceEpochMismatchError) throw error;

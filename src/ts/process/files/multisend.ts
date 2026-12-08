@@ -11,7 +11,7 @@ import {
 } from "../../storage/chatStore.svelte";
 import { sendChat } from "../index.svelte";
 import { isChatBusy } from "../chatStatus.svelte";
-import { refuseOrphanedOverrides } from "../loreOverrides";
+import { loadOverrideOwner, overrideOwnerUnloaded, refuseOrphanedOverrides } from "../loreOverrides";
 import { checkServerJobBinding } from "../serverCommands";
 import { downloadFile } from "src/ts/globalApi.svelte";
 import { HypaProcesser } from "../memory/hypamemory";
@@ -73,6 +73,9 @@ async function sendPofile(arg: sendFileArg, ref: ChatRef | null, owner: string |
             if (note !== "") {
                 text = `Note: ${note}\n${text}`;
             }
+            // The override check reads a pinned chat's version snapshot from the cache. Loaded before
+            // the checks, which cover whatever this await let change.
+            if (overrideOwnerUnloaded(ref)) await loadOverrideOwner(ref);
             if (
                 chatOwnerToken(ref.chaId) !== owner ||
                 !findChat(ref) ||

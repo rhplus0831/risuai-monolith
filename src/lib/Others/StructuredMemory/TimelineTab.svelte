@@ -32,6 +32,7 @@
         type StructuredMemoryCoverage,
     } from "src/ts/process/structuredMemory.svelte";
     import { characterList } from "src/ts/storage/characterStore.svelte";
+    import { settledEffectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { chatEntry, findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -224,7 +225,8 @@
     const heldChat = $derived(findChat(chatRef));
     const messages = $derived(transcriptComplete ? (heldChat?.message ?? []) : []);
     const owner = $derived(characterList().find((entry) => entry?.chaId === chatRef.chaId));
-    const greeting = $derived(memoryPanelGreeting(owner, heldChat));
+    // The greeting of the card the chat uses (a pinned chat's snapshot): the head's would mark its citations changed.
+    const greeting = $derived(memoryPanelGreeting(settledEffectiveCharacter(chatRef), heldChat));
     const memoryOn = $derived(chatMemoryEnabled(chatEntry(chatRef), owner, chatMemorySettings()));
     const chapterControlsOff = $derived(readOnly || chapterAction);
     const greetingAvailable = $derived(greeting?.source != null);

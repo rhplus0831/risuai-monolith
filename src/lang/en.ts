@@ -125,6 +125,8 @@ export const languageEnglish = {
         inFlight: "An OOC session question is already in progress. Stop it or wait for it to finish.",
         binding: "Choose this chat's prompt preset, model preset, and persona before asking in the OOC session.",
         loreOrphans: "Resolve this chat's orphaned lore overrides before asking in the OOC session.",
+        characterVersionGone:
+            "The character version this chat uses was deleted. Switch the chat to another version before asking in the OOC session.",
         anchorGone: "This OOC session segment's anchor message is gone. Refresh the session to ask again.",
         pruneFull: "The OOC session log is full. Refresh the session or delete exchanges before asking again.",
         tooLarge: "This OOC session exchange exceeds the storage limit and could not be saved.",
@@ -2062,6 +2064,14 @@ export const languageEnglish = {
         "Could not confirm whether these recovered changes were saved. Retry only if you want to apply them again.",
     resourceRestored: "Data was restored from a backup. Reloading now.",
     characterGenerating: "This character is generating a reply. Wait until it finishes.",
+    characterVersions: {
+        gone: "The character version this chat uses was deleted. Switch the chat to another version to continue.",
+        loadFailed: "Could not load the character version this chat uses. Check the connection and try again.",
+        duplicateLeftOut: (count: number) =>
+            count === 1
+                ? "1 chat that uses an earlier character version was not copied."
+                : `${count} chats that use an earlier character version were not copied.`,
+    },
     characterTrash: {
         changed: "The character changed. Check its current state and try again.",
         notSent: "The request was not sent. Check that your changes have been saved and try again.",
@@ -3450,6 +3460,8 @@ export const languageEnglish = {
                 fenced: "A reply or memory task is running. Try again once it finishes.",
                 superseded: "This change can no longer be reverted because newer changes depend on it.",
                 tooLarge: "These records exceed the server's size limit.",
+                characterVersionGone:
+                    "The character version this chat uses was deleted. Switch the chat to another version to continue.",
             },
             readFailed: (error: string) => `Could not load memory: ${error}`,
         },

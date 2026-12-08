@@ -88,6 +88,9 @@ module. Server RisuAccess uses `server/src/mcp/internal.ts` and shared validatio
   - Plugin installs and arguments: `upsertPlugin` and `setPluginArgument`. The `upsertPlugin` comment defines which host
     options carry over on replacement. See [plugin state](plugin-sandbox.md#state).
 - `src/ts/storage/pluginStorageStore.svelte.ts`: `pluginCustomStorage` ([plugin storage](plugin-storage.md)).
+- `src/ts/storage/characterVersions.svelte.ts`: the tab's version snapshots and a chat's effective character; see
+  [character versions](#character-versions). `shared/characterVersions.ts` holds the field partition
+  (`CARD_SNAPSHOT_FIELDS`, `HEAD_LOCAL_CHARACTER_FIELDS`), `overlayCharacterVersion`, and the lifecycle routes' types.
 
 ### Record wrappers
 
@@ -190,6 +193,29 @@ A conflict reload or live update calls `onRemoteRecordApplied`. The boot registr
 `queueRemoteCharOrderRepair` for another writer's order. That function's comment defines `readRefs` admission and the
 restart fence. See [archived groups](characters-modules.md#archived-groups) for eligibility. Adopting a character trash
 answer repairs the order through `repairCharacterOrder`, the `characterStore.svelte.ts` re-export of `checkCharOrder`.
+
+### Character versions
+
+- A chat whose `Chat.characterVersionId` names a `characterVersions` snapshot reads its owner under that snapshot's card
+  in the tab as on the server ([effective character](server-generation.md#effective-character)). Snapshots are in no
+  boot and no mirror: `characterVersions.svelte.ts` reads each by id on first use (`readRefs`, one read per id) into a
+  reactive cache. An entry is `ready`, `missing`, or `failed`; a failed read is never reported as a gone snapshot (its
+  retry rules are in the module header). Feed invalidation is in [live updates](live-updates.md#live-updates).
+- `effectiveCharacter(ref?)` and `effectiveCharacterState` are the synchronous, reactive display reads: the head for a
+  group, an unpinned chat, or no chat; a read-only view (`effectiveView`) for a pinned chat whose snapshot is loaded;
+  the head as a display fallback while it loads or when it is gone. `settledEffectiveCharacter` answers nothing in those
+  fallback states.
+- The view is one stable object per head record and snapshot: card fields come from the snapshot (an absent one is
+  `undefined` and not a key), every other field is read from the head at each access, and a write through it throws.
+  Chat-scoped readers use it; writers keep the head as their target.
+- Actions await `resolveEffectiveCharacter(ref)` (or `resolveEffectiveCharacterOrAlert`), which reports a gone snapshot
+  as the server's resolver does and never falls back to the head. `resolveEffectiveCharacterSoon` answers without a
+  yield unless a pinned chat's snapshot must be read. A step that must not await reads `resolvedEffectiveCharacterNow`
+  after its caller awaited the snapshot; see `src/ts/process/loreOverrides.ts` for the send admission's order.
+- `mergeCharacterVersions`, `activateCharacterVersion`, and `deleteCharacterVersion` post to `/api/character-versions/`
+  through the save loop ([resource sync](resource-sync.md#character-versions)). `extractVersionAsCharacter` adds a
+  snapshot's card as a new character through `addCharacter`: no head-local field of the source, no `versions`, and the
+  first chat `prepareNewCharacter` supplies.
 
 ### Selection and deletion
 

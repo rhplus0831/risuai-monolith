@@ -835,3 +835,12 @@ describe("manual translation ownership", () => {
         expect(fetchCalls.map((call) => JSON.parse(call.init.body as string).force)).toEqual([false, true]);
     });
 });
+
+it("shows the deleted-version message for a translation 409 and clears pending without writing a translation", async () => {
+    const { stored, chat } = await boot();
+    answerWith(async () => json(409, { error: "characterVersionGone", versionId: "v1" }));
+    expect(await stored.requestStoredTranslation(ref, "a", { force: true })).toBe(false);
+    expect(hoisted.alerts.error).toHaveBeenCalledExactlyOnceWith(language.characterVersions.gone);
+    expect(stored.isStoredTranslationPending(ref, "a")).toBe(false);
+    expect(chat.findChat(ref)!.message[0].translation).toBeUndefined();
+});

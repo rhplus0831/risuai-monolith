@@ -153,6 +153,11 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   id or name) to the job's character with its [effective character](server-generation.md#effective-character). The
   catalog listing stays the stored records. `updateCharacter` refuses card fields of that character, reading the stored
   chat's pin right before the write.
+- The tab host does the same for a request's chat: `RisuAccessClient.callToolForChat` loads the pinned snapshot before
+  the synchronous host is built, `tabRisuAccessHostFor` reads the request chat's character through
+  `resolvedEffectiveCharacterNow` (a gone or unloaded snapshot answers no character, never the stored card), and its
+  `updateCharacter` refuses card fields with the server's message while the chat's pin is set at the write. The
+  Playground host (no request) reads the stored records.
 - Preserve the chat target through `callMCPTool` for graph memory, the implicit character's history, and nested LLM
   requests. AI access gets the captured prompt and model preset ids when the context names that same chat. For `null`
   and omitted targets see `MCPClientLike` and the entrypoint comments in `mcp.ts`.

@@ -95,6 +95,8 @@ export const languageKorean = {
         inFlight: "OOC 세션 질문이 이미 진행 중입니다. 중지하거나 완료될 때까지 기다려 주세요.",
         binding: "OOC 세션에서 질문하기 전에 이 채팅의 프롬프트 프리셋, 모델 프리셋, 페르소나를 선택해 주세요.",
         loreOrphans: "OOC 세션에서 질문하기 전에 이 채팅에서 원본이 사라진 로어 오버라이드를 정리해 주세요.",
+        characterVersionGone:
+            "이 채팅이 사용하는 캐릭터 버전이 삭제되었습니다. 채팅을 다른 버전으로 전환한 뒤 OOC 세션에서 질문해 주세요.",
         anchorGone: "이 OOC 세션 구간의 기준 메시지가 사라졌습니다. 세션을 최신화한 뒤 다시 질문해 주세요.",
         pruneFull: "OOC 세션 기록이 가득 찼습니다. 세션을 최신화하거나 문답을 삭제한 뒤 다시 질문해 주세요.",
         tooLarge: "이 OOC 세션 문답이 저장 한도를 초과하여 저장하지 못했습니다.",
@@ -1022,6 +1024,11 @@ export const languageKorean = {
         "복구된 변경 사항의 저장 여부를 확인할 수 없습니다. 변경 사항을 다시 반영하려는 경우에만 재시도해 주세요.",
     resourceRestored: "백업에서 데이터를 복원했습니다. 페이지를 새로고침합니다.",
     characterGenerating: "이 캐릭터가 답변을 생성하고 있습니다. 완료될 때까지 기다려 주세요.",
+    characterVersions: {
+        gone: "이 채팅이 사용하는 캐릭터 버전이 삭제되었습니다. 채팅을 다른 버전으로 전환한 뒤 계속해 주세요.",
+        loadFailed: "이 채팅이 사용하는 캐릭터 버전을 불러오지 못했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.",
+        duplicateLeftOut: (count: number) => `이전 캐릭터 버전을 사용하는 채팅 ${count}개는 복사하지 않았습니다.`,
+    },
     homePinnedChatsEmpty: "자주 찾는 채팅을 고정해 두면 여기에서 바로 열 수 있습니다.",
     homeShowAllPinnedChats: (count: number) => `고정된 채팅 ${count}개 모두 보기`,
     homeShowFewerPinnedChats: "고정된 채팅 접기",
@@ -3335,6 +3342,8 @@ export const languageKorean = {
                 fenced: "응답 생성 또는 메모리 작업이 진행 중입니다. 끝난 뒤에 편집해 주세요.",
                 superseded: "이후 변경이 쌓여 이 항목은 더 이상 되돌릴 수 없습니다.",
                 tooLarge: "이 기록은 서버 용량 한도를 넘습니다.",
+                characterVersionGone:
+                    "이 채팅이 사용하는 캐릭터 버전이 삭제되었습니다. 채팅을 다른 버전으로 전환한 뒤 계속해 주세요.",
             },
             readFailed: (error: string) => `메모리를 불러오지 못했습니다: ${error}`,
         },

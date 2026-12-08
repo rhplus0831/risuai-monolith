@@ -1,4 +1,4 @@
-import { selectedCharacter } from "../../storage/characterStore.svelte";
+import { effectiveCharacter } from "../../storage/characterVersions.svelte";
 import { activeMainProfile } from "../../storage/settingsViews.svelte";
 import type { ModelProfile } from "../../../../shared/database.ts";
 import { presetFieldValue } from "../../../../shared/presets.ts";
@@ -31,9 +31,9 @@ function loadRenderer() {
  * `renderChatTemplate` (`shared/prompt/chatTemplate.ts`) with the tab's settings: `type` defaults to
  * `instructChatTemplate` and `custom` to `JinjaTemplate`, read from `arg.profile` when one is passed
  * (null: the defaults) and else from the active main profile (`activeMainProfile`). The names default
- * to the selected character's and the user's (`getUserName`); throws when no template type is set,
- * and when no character is selected and `characterName` is not passed. The server's counterpart is
- * `server/src/llm/chatTemplate.ts`.
+ * to the selected chat's character's (`effectiveCharacter`: the card that chat uses) and the user's
+ * (`getUserName`); throws when no template type is set, and when no character is selected and
+ * `characterName` is not passed. The server's counterpart is `server/src/llm/chatTemplate.ts`.
  */
 export const applyChatTemplate = (
     messages: OpenAIChat[],
@@ -47,7 +47,7 @@ export const applyChatTemplate = (
         userName?: string;
     } = {},
 ): string | Promise<string> => {
-    const currentChar = selectedCharacter();
+    const currentChar = effectiveCharacter();
     const field = (name: "instructChatTemplate" | "JinjaTemplate") =>
         arg.profile === undefined
             ? activeMainProfile[name]

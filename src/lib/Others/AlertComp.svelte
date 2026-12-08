@@ -46,7 +46,8 @@
     import { memoryEditorWriteFence } from "src/ts/storage/chatFieldDraft.svelte";
     import { greetingText } from "../../../shared/greetings.ts";
     import { onDestroy, untrack } from "svelte";
-    import { selectedCharacter, characterList, findCharacter } from "src/ts/storage/characterStore.svelte";
+    import { selectedCharacter, characterList } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { alertRequestLogs, type alertData } from "../../ts/alert";
     import { jobDebugInfo } from "../../ts/diagnostics/jobDebugInfo";
 
@@ -278,9 +279,10 @@
         const chaId = branchCharacter;
         if (chaId === null || !branchesReady) return [];
         // Follow greeting edits and stored installs without rebuilding the tree on every stream chunk.
-        const character = findCharacter(chaId);
+        // Each chat's greeting is its own card's (`effectiveCharacter`): a snapshot that arrives rebuilds the tree.
         for (const { id, fmIndex } of branchEntries) {
             chatInstallVersion({ chaId, chatId: id });
+            const character = effectiveCharacter({ chaId, chatId: id });
             if (character) greetingText(character, fmIndex);
         }
         return untrack(() => getChatBranches(chaId));

@@ -41,6 +41,7 @@ import { checkCharOrderAtBoot, queueRemoteCharOrderRepair } from "./storage/char
 import { importBrowserLocalData } from "./storage/browserLocalImport";
 import { assembleChats, initializeChats, seedChats, setRemoteChatListener } from "./storage/chatStore.svelte";
 import { invalidateInlayCaches, noteRemoteInlay, reconcileInlays, seedInlays } from "./process/files/inlays";
+import { noteRemoteCharacterVersion, reconcileCharacterVersions } from "./storage/characterVersions.svelte";
 import { refreshPluginPermissions, seedPluginPermissions } from "./plugins/apiV3/permissionStore";
 import { startEventFeed } from "./network/eventFeed";
 import { registerModelDynamic } from "./model/modellist";
@@ -168,6 +169,11 @@ export async function loadData() {
             setRemoteResourceOwner(RESOURCE_KIND.inlays, { apply: noteRemoteInlay, reconcile: reconcileInlays });
             setRemoteResourceOwner(RESOURCE_KIND.pluginPermissions, {
                 apply: (_id, revision) => refreshPermissionsWithRetry(revision),
+            });
+            // Version snapshots are read by id on demand; the feed only invalidates the ones this tab holds.
+            setRemoteResourceOwner(RESOURCE_KIND.characterVersions, {
+                apply: noteRemoteCharacterVersion,
+                reconcile: reconcileCharacterVersions,
             });
             startEventFeed();
             LoadingStatusState.text = "Loading Plugins...";

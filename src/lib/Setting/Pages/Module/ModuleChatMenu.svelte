@@ -1,6 +1,7 @@
 <script lang="ts">
     import { selectedChat } from "src/ts/storage/chatStore.svelte";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { CircleCheckIcon, Waypoints, XIcon } from "@lucide/svelte";
     import { language } from "src/lang";
@@ -39,7 +40,10 @@
      * one write; the character's `modules` stay per module.
      */
 
-    const currentCharacter = $derived(selectedCharacter());
+    /** The selected character's own record: the target of the character-wide switch. */
+    const headCharacter = $derived(selectedCharacter());
+    /** The open chat's card: the modules a chat pinned to a character version inherits are its snapshot's. */
+    const currentCharacter = $derived(effectiveCharacter());
     const currentChat = $derived(selectedChat());
     // The modules the selected chat's bound persona links: active for this chat besides its own toggles.
     const personaLinked = $derived(personaModuleIdSet(checkPersonaBinded()));
@@ -163,9 +167,9 @@
                                     oncontextmenu={(e) => {
                                         e.preventDefault();
                                         e.stopPropagation();
-                                        currentCharacter.modules = switchAllGlobally(
+                                        headCharacter.modules = switchAllGlobally(
                                             [rmodule.id],
-                                            currentCharacter.modules ?? [],
+                                            headCharacter.modules ?? [],
                                         );
                                     }}
                                 >

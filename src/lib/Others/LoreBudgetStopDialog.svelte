@@ -2,6 +2,7 @@
     import { onMount } from "svelte";
     import { language } from "src/lang";
     import { characterList } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { chatEntry, currentChatRef } from "src/ts/storage/chatStore.svelte";
     import { openSetting } from "src/ts/setting/settingJump.svelte";
     import { settingLocation, type SettingHit } from "src/ts/setting/searchIndex";
@@ -32,6 +33,8 @@
     let { request }: Props = $props();
     const entry = $derived(chatEntry(request.ref));
     const owner = $derived(characterList().find((character) => character?.chaId === request.ref.chaId));
+    /** The stopped chat's character as that chat names it: its snapshot's name for a chat pinned to a character version. */
+    const shownName = $derived(effectiveCharacter(request.ref)?.name);
     /** The limit is the owner's own (`loreSettings.tokenBudget`, 0 included), read now: it names where to change it. */
     const ownBudget = $derived(owner?.type === "character" && owner.loreSettings?.tokenBudget != null);
     const navigable = $derived.by(() => {
@@ -119,7 +122,7 @@
             </h2>
             {#if entry}
                 <span class="text-textcolor2 text-sm truncate">
-                    {owner?.name ? `${owner.name} · ${entry.name}` : entry.name}
+                    {shownName ? `${shownName} · ${entry.name}` : entry.name}
                 </span>
             {/if}
         </div>

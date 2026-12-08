@@ -76,6 +76,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         chatMembershipVersion: vi.fn(() => 0),
         chatSummaryList: vi.fn(() => []),
         chatEntry: vi.fn(() => undefined),
+        chatCharacterVersionId: vi.fn(() => undefined),
         countChatEntries: vi.fn(() => 0),
         isMessageLocked: vi.fn(() => false),
         isMessageStreamed: vi.fn(() => false),

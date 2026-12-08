@@ -24,7 +24,11 @@ const state = vi.hoisted(() => ({
 const key = (ref: { chaId: string; chatId: string }) => `${ref.chaId}/${ref.chatId}`;
 
 vi.mock("src/lang", () => ({
-    language: { serverTransformFailed: "Render failed", chatBinding: { mismatch: "binding changed" } },
+    language: {
+        serverTransformFailed: "Render failed",
+        chatBinding: { mismatch: "binding changed" },
+        characterVersions: { gone: "This character version was deleted" },
+    },
 }));
 vi.mock("../../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
@@ -211,6 +215,24 @@ describe("transformClient handler-change retry recovery", () => {
             };
         };
     }
+
+    it("shows the deleted-version reason when a display transform receives a 409", async () => {
+        const ref = newChat();
+        const page = await bootWithHook();
+        state.handler = () => ({ status: 409, body: { error: "characterVersionGone", versionId: "v1" } });
+        const pending = page.client.serverProcessScript(
+            { chaId: ref.chaId, type: "simple" },
+            "Raw text",
+            "editdisplay",
+            0,
+            {},
+            page.client.captureTransform(0)!,
+            "message",
+        );
+        await flush();
+        expect((await pending).data).toBe("Raw text");
+        expect(state.toasts).toEqual(["Render failed: This character version was deleted"]);
+    });
 
     it.each(["exhausted retries", "expired deadline"] as const)(
         "corrects warm provisional text via onProvisional when handler changes end with %s",

@@ -274,6 +274,10 @@ See [chat pipeline](chat-pipeline.md#files) for `DefaultChatScreen`'s composer a
 - Preset writes and imports must round-trip through `createTranslatorPreset`. See `normalizeTranslatorSteps` for the
   one-to-five-step contract and legacy shape. Nested steps have no record-level identity. Preserve the editor's
   `liveStep` lookup by preset id and step id and the write rules in its `Props` comment.
+- The translator note and the character's `edittrans` scripts come from the card the chat uses (`translationCharacter`
+  in `translator.ts`): a chat pinned to a [character version](persistence.md#character-versions) translates with its
+  snapshot's. `translateHTML` reads an unloaded snapshot before it captures its LLM context; while a snapshot is not
+  loaded or is gone, the note is empty and no character script applies, never the head's.
 - `translateHTML` applies `edittrans` after translation. In the tab, `applyEdittransRegex` collects preset, module, then
   character scripts before applying explicit script priorities. It handles input CBS and move actions without Lua or
   triggers. See [script stages](scripts-triggers.md#script-stages) for the server transform boundary.

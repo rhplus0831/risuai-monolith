@@ -6,7 +6,7 @@
 
 <script lang="ts">
     import { untrack } from "svelte";
-    import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { getCustomBackground, getEmotion } from "../../ts/util";
 
@@ -20,14 +20,16 @@
     import SideBarArrow from "../UI/GUI/SideBarArrow.svelte";
 
     /**
-     * The chat screen's layout around `DefaultChatScreen.svelte`: the `waifu` theme puts the selected character's
+     * The chat screen's layout around `DefaultChatScreen.svelte`: the `waifu` theme puts the open chat's character's
      * emotion image (unless its `viewScreen` is "none") beside the chat column, both widths from the settings;
      * every other theme keeps the classic layout. A custom background that finishes loading after a newer one was
      * chosen is dropped, so the newest choice always wins.
      */
 
+    // The open chat's card (`effectiveCharacter`): a chat pinned to a character version lays out its
+    // snapshot's `viewScreen`.
     const currentCharacter = $derived.by(() => {
-        const character = selectedCharacter();
+        const character = effectiveCharacter();
         return character?.type === "character" ? character : undefined;
     });
     let openChatList = $state(false);

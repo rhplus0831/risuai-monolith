@@ -1,6 +1,7 @@
 import { isRetiredMultisend } from "../../../shared/slashCommands.ts";
 import { language } from "src/lang";
-import { characterList, selectedCharacter } from "../storage/characterStore.svelte";
+import { selectedCharacter } from "../storage/characterStore.svelte";
+import { resolveEffectiveCharacterOrAlert } from "../storage/characterVersions.svelte";
 import {
     appendMessage,
     type ChatRef,
@@ -91,7 +92,9 @@ async function processCommand(command: string, pipe: string, ref: ChatRef | null
     let { commandName, arg, namedArg } = commandParser(command, pipe);
     if (!retired && !commandNames.has(commandName)) return false;
     if (!retired && ref && !(await ensureChatLoaded(ref))) return "";
-    const currentChar = ref ? characterList().find((character) => character?.chaId === ref.chaId) : selectedCharacter();
+    // The card the chat uses (a chat pinned to a character version runs on that snapshot). A gone or
+    // unreadable snapshot is alerted and consumes the command like a missing owner.
+    const currentChar = ref ? await resolveEffectiveCharacterOrAlert(ref) : selectedCharacter();
     if (!currentChar || currentChar.type === "group") {
         // Consume the recognized command when its owner is missing or archived.
         return "";

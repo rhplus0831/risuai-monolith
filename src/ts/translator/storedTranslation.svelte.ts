@@ -292,6 +292,9 @@ async function runRequest(
             if (follow) report(language.translationEditStale);
         } else if (response.status === 409 && error === "chatBindingMismatch") {
             report(language.chatBinding.mismatch);
+        } else if (response.status === 409 && error === "characterVersionGone") {
+            // The chat is pinned to a character version snapshot that is gone.
+            report(language.characterVersions.gone);
         } else {
             report(`${language.translationFailed}: ${error || `HTTP ${response.status}`}`);
         }

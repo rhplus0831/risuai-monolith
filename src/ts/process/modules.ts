@@ -1,4 +1,5 @@
 import { selectedCharacter, characterList } from "../storage/characterStore.svelte";
+import { effectiveCharacter } from "../storage/characterVersions.svelte";
 import { settings, activePreset, readPresetFieldOf, type PresetScope } from "../storage/settingsViews.svelte";
 import { chatDisplayIds } from "../storage/chatBinding.svelte";
 import { language } from "src/lang";
@@ -825,7 +826,8 @@ export function getModules(chatRef?: ModuleChatRef, scope?: PresetScope) {
 
 /** The ids and persona links `getModules` resolves. */
 function enabledModuleIds(chatRef: ModuleChatRef, scope: PresetScope | undefined) {
-    const character = chatRef ? characterList().find((entry) => entry?.chaId === chatRef.chaId) : selectedCharacter();
+    // `modules` is a card field: a chat pinned to a character version links its snapshot's modules.
+    const character = effectiveCharacter(chatRef ?? undefined);
     const currentChat = chatRef ? findChat(chatRef) : selectedChat();
     const persona = checkPersonaBinded(chatRef);
     let ids = settings.enabledModules ?? [];
@@ -1016,7 +1018,7 @@ export function moduleUpdate() {
             backgroundEmbedding += "\n" + module.backgroundEmbedding + "\n";
         }
     });
-    const hideIcon = selectedCharacter()?.hideChatIcon || moduleHideIcon;
+    const hideIcon = effectiveCharacter()?.hideChatIcon || moduleHideIcon;
 
     untrack(() => {
         // Also when empty: unlinking the last module with a background clears it.

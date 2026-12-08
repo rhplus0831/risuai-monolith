@@ -34,7 +34,8 @@ import { waitForResourceFlush } from "../storage/resourceFlushWait";
 import { beginMutationScope, flushResources } from "../storage/resourceSync.svelte";
 import { chatStatusKey, isChatBusy } from "../process/chatStatus.svelte";
 import { beginLocalSend } from "../process/localSends";
-import { refuseOrphanedOverrides } from "../process/loreOverrides";
+import { loadOverrideOwner, overrideOwnerUnloaded, refuseOrphanedOverrides } from "../process/loreOverrides";
+import { resolvedEffectiveCharacterNow } from "../storage/characterVersions.svelte";
 import { requestChatData, type requestDataResponse, type StreamResponseChunk } from "../process/request/request";
 import { runServerJob } from "../process/serverCommands";
 import { getModelInfoForMode, LLMFormat } from "../model/modellist";
@@ -57,6 +58,7 @@ export type OocErrorKind =
     | "inFlight"
     | "binding"
     | "loreOrphans"
+    | "characterVersionGone"
     | "anchorGone"
     | "pruneFull"
     | "tooLarge"
@@ -262,6 +264,9 @@ function guard(ref: ChatRef, ownFlight?: Flight): OocErrorKind | null {
     if (flight && flight !== ownFlight) return "inFlight";
     if (!ownFlight) return null;
     if (!chatBinding(ref)?.ok) return "binding";
+    // Both read the chat's version snapshot from the cache, which `runQuestion` loaded before this
+    // step; neither may await here, between the reservation and the question's write.
+    if (resolvedEffectiveCharacterNow(ref).missingVersionId !== undefined) return "characterVersionGone";
     if (refuseOrphanedOverrides(ref)) return "loreOrphans";
     const anchor = findChat(ref)?.oocSegment?.anchorMessageId;
     if (anchor != null && !heldMessageById(ref, anchor)) return "anchorGone";
@@ -310,6 +315,8 @@ async function runQuestion(
     const release = pinChat(ref);
     try {
         await ensureChatLoaded(ref);
+        // The guard below checks a pinned chat against its version snapshot without awaiting.
+        if (overrideOwnerUnloaded(ref)) await loadOverrideOwner(ref);
         if (flight.controller.signal.aborted) return problem(state, "stopped", "failed", flight.exchangeId);
         if (!sameChat(ref, owner) || !findChat(ref)) return problem(state, "chatGone", "refused", retryId);
         const refusal = guard(ref, flight);
@@ -410,6 +417,8 @@ async function answerQuestion(
                         if (result.code === "chatBusy") return problem(state, "busy", "refused", id);
                         if (result.code === "chatLoreOverrideOrphaned")
                             return problem(state, "loreOrphans", "refused", id);
+                        if (result.code === "characterVersionGone")
+                            return problem(state, "characterVersionGone", "refused", id);
                         if (result.code === "chatBindingIncomplete" || result.code === "chatBindingMismatch") {
                             return problem(state, "binding", "refused", id, result.message);
                         }
@@ -434,6 +443,9 @@ async function answerQuestion(
             if (terminal && terminal !== "lost" && terminal.type === "error") {
                 for (const code of callerErrorCodes) {
                     if (terminal.code === code) return problem(state, code, "failed", id);
+                }
+                if (terminal.code === "characterVersionGone") {
+                    return problem(state, "characterVersionGone", "refused", id);
                 }
             }
             if (!terminal || terminal === "lost" || terminal.type !== "done" || terminal.stopped) {

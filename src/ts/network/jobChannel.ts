@@ -1,4 +1,5 @@
 import { characterList } from "../storage/characterStore.svelte";
+import { resolveEffectiveCharacterSoon, type ResolvedEffectiveCharacter } from "../storage/characterVersions.svelte";
 import { isArchivedGroup } from "../storage/archivedGroup";
 import { settings, type PresetScope } from "../storage/settingsViews.svelte";
 import { setChannelCallSource } from "./channelCallSource";
@@ -985,7 +986,9 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
             // written as an inlay, answered with its id.
             const { characters, use_coords } = event.payload as CallbackPayloads["generateImage"];
             const characterId = String(payload.characterId);
-            const target = characterList().find((entry) => entry?.chaId === characterId);
+            const pending = callbackCharacter(characterId, context.chatRef);
+            const target = pending instanceof Promise ? await pending : pending;
+            stillWanted();
             if (!target || target.type === "group") {
                 throw new CallbackFailed("hook", "The character to generate for is gone");
             }
@@ -1059,7 +1062,9 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
             // The image view of a server send's reply: `stableDiff` with the tab's image settings and
             // keys; its prompt request runs for the job's chat, preset, and persona.
             const characterId = String(payload.characterId);
-            const target = characterList().find((entry) => entry?.chaId === characterId);
+            const pending = callbackCharacter(characterId, context.chatRef);
+            const target = pending instanceof Promise ? await pending : pending;
+            stillWanted();
             if (!target || target.type === "group") {
                 throw new CallbackFailed("hook", "The character to generate for is gone");
             }
@@ -1239,6 +1244,28 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
 }
 
 /**
+ * The character a callback acts for. When it is the owner of the job's chat, it is read under the
+ * card that chat uses: a chat pinned to a character version generates images and reaches its output
+ * listeners with its snapshot's card, as the job that called back ran on it. A promise only when
+ * that snapshot must be read first (the callers await only then, so every other callback keeps its
+ * step); one that is gone fails the callback (`hook`), and a failed read rejects. Any other
+ * character is its stored record; undefined when there is none.
+ */
+function callbackCharacter(characterId: string, chatRef: ChatRef | undefined) {
+    if (chatRef?.chaId !== characterId) {
+        return characterList().find((entry) => entry?.chaId === characterId);
+    }
+    const settled = (resolved: ResolvedEffectiveCharacter) => {
+        if (resolved.missingVersionId !== undefined) {
+            throw new CallbackFailed("hook", "The character version this chat uses is gone");
+        }
+        return resolved.character;
+    };
+    const soon = resolveEffectiveCharacterSoon(chatRef);
+    return soon instanceof Promise ? soon.then(settled) : settled(soon);
+}
+
+/**
  * The `chatOutput` listeners of a server send's reply, in order. Each gets the speaker and the chat
  * as they are now (a plain copy) and indices looked up again: an earlier listener may have changed,
  * reordered, or deleted them. A listener's throw is logged and the next one runs, as in the tab's
@@ -1274,6 +1301,10 @@ async function runChatOutputListeners(
             participants();
             await loadChats(speakerId, true);
             stillWanted();
+            // The chat's own character speaks under the card the chat uses (a pinned chat's snapshot).
+            const pending = speakerId === chaId ? callbackCharacter(speakerId, context.chatRef) : undefined;
+            const card = pending instanceof Promise ? await pending : pending;
+            stillWanted();
             const { characterIndex, speaker } = participants();
             const chatIndex = activeChatList(chaId).findIndex((entry) => entry.id === chatId);
             const chat = chatIndex === -1 ? undefined : findChat({ chaId, chatId });
@@ -1283,7 +1314,7 @@ async function runChatOutputListeners(
             try {
                 await invokeHook(listener, context, {
                     // The legacy shape a plugin listener gets: the speaker with its chats.
-                    char: withChatsCopy(plain(speaker)),
+                    char: withChatsCopy(plain(card ?? speaker)),
                     chat: plain(chat),
                     characterIndex,
                     chatIndex,

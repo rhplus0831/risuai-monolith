@@ -33,7 +33,7 @@
     } from "src/ts/ooc/oocSession.svelte";
     import { chatStatusKey, generatingChatKeys } from "src/ts/process/chatStatus.svelte";
     import { isLocalSend, localSends } from "src/ts/process/localSends";
-    import { characterList } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import {
         currentChatRef,
         chatWindow,
@@ -69,7 +69,8 @@
     });
     const rowScope = $derived(oocPanel.open && ref ? chatStatusKey(ref) : null);
     const chat = $derived(ref ? findChat(ref) : undefined);
-    const character = $derived(characterList().find((entry) => entry.chaId === ref?.chaId));
+    // The card the chat uses: a chat pinned to a character version renders with its snapshot's scripts and assets.
+    const character = $derived(effectiveCharacter(ref));
     const simpleCharacter = $derived(createSimpleCharacter(character));
     const canEditToggles = $derived(!!ref && !!chat && !!character && character.type !== "group");
     const toggleDefinitions = $derived(canEditToggles ? chatToggleDefinitions(ref) : "");

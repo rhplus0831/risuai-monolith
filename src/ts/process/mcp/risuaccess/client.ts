@@ -6,12 +6,14 @@ import { ModuleHandler } from "./modules";
 import { createRisuAccess } from "../../../../../shared/mcp/risuaccess/index.ts";
 import { tabRisuAccessHostFor } from "./host";
 import type { ChatRef } from "src/ts/storage/chatStore.svelte";
+import { resolveEffectiveCharacter } from "src/ts/storage/characterVersions.svelte";
 
 /**
  * `internal:risuai` stays callable without offering tools when no module or additional identifier
- * names it in `src/ts/process/mcp/mcp.ts`. `callTool` is the Playground path: the shared handlers
- * over `tabRisuAccessHost` in `src/ts/process/mcp/risuaccess/host.ts`; a handler's throw answers
- * `Error: <message>`.
+ * names it in `src/ts/process/mcp/mcp.ts`. A request's call (`callToolForChat`) first loads the
+ * version snapshot of a pinned request chat, which the synchronous host then reads. `callTool` is the
+ * Playground path: the shared handlers over `tabRisuAccessHost` in
+ * `src/ts/process/mcp/risuaccess/host.ts`; a handler's throw answers `Error: <message>`.
  */
 export class RisuAccessClient extends MCPClientLike {
     private handlers: MCPToolHandler[];
@@ -95,6 +97,12 @@ backgroundEmbedding is an HTML string mainly for custom styling. It can, and mos
      * built for this call, so concurrent requests for other chats never share a target.
      */
     async callToolForChat(chatRef: ChatRef | null, toolName: string, args: any): Promise<RPCToolCallContent[]> {
+        // The host reads synchronously, and a confirmed write looks its character up and writes with
+        // no await between: the version snapshot of a pinned chat is loaded here, before either. A
+        // snapshot that cannot be read stays unresolved, and the host then answers no character.
+        if (chatRef) {
+            await resolveEffectiveCharacter(chatRef).catch((error) => console.error("[MCP]", error));
+        }
         return await createRisuAccess(tabRisuAccessHostFor(chatRef)).call(toolName, args);
     }
 

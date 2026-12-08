@@ -69,6 +69,7 @@
 
 <script lang="ts">
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import LoreBookData from "./LoreBookData.svelte";
     import Sortable from "sortablejs/modular/sortable.core.esm.js";
     import { DetachedWrapperError, recordValueIdentity, replaceRecordList } from "src/ts/storage/records.svelte";
@@ -190,7 +191,8 @@
                 filterMatches(
                     books,
                     prepared,
-                    (id) => selectedCharacter()?.globalLore.find((e) => e.id === id),
+                    // A chat's link names an entry of the card that chat uses.
+                    (id) => effectiveCharacter()?.globalLore.find((e) => e.id === id),
                     addedFrom,
                 ),
             );

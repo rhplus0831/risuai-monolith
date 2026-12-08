@@ -1108,6 +1108,40 @@ describe("OOC auxiliary plugin admission", () => {
     }
 
     it.each(["direct server", "preview job"] as const)(
+        "explains a deleted character version from the %s OOC route",
+        async (route) => {
+            await prepareRoute(route);
+            const { language } = await import("src/lang");
+            io.authFetch.mockResolvedValue(
+                Response.json(
+                    { error: "characterVersionGone", versionId: "v1", code: "characterVersionGone" },
+                    { status: 409 },
+                ),
+            );
+            io.job.mockResolvedValue({
+                outcome: "started",
+                terminal: {
+                    type: "error",
+                    epoch: chatEpoch,
+                    reason: "failed",
+                    status: 409,
+                    code: "characterVersionGone",
+                    message: "characterVersionGone",
+                },
+            });
+            expect(await m.ooc.askOoc(ref, "Question")).toMatchObject({
+                status: "refused",
+                error: { kind: "characterVersionGone", message: language.ooc.characterVersionGone },
+            });
+            expect(m.ooc.readOocState(ref)).toMatchObject({
+                busy: false,
+                error: { kind: "characterVersionGone", message: language.ooc.characterVersionGone },
+            });
+            expect(io.request).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each(["direct server", "preview job"] as const)(
         "refuses the %s question without writes, then allows each nonblocking device state",
         async (route) => {
             const { settings, device } = await prepareRoute(route);

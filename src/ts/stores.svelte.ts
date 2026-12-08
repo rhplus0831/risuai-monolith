@@ -1,5 +1,6 @@
 import { createSubscriber } from "svelte/reactivity";
-import { type AnyClientCharacter, selectedCharacter } from "./storage/characterStore.svelte";
+import { type AnyClientCharacter } from "./storage/characterStore.svelte";
+import { effectiveCharacter } from "./storage/characterVersions.svelte";
 import { selectedChat, type ChatRef } from "./storage/chatStore.svelte";
 import { settings, activePreset } from "./storage/settingsViews.svelte";
 import { writable } from "svelte/store";
@@ -368,8 +369,9 @@ $effect.root(() => {
         settings.enabledModules;
         settings.enabledModules?.length;
         selectedChat()?.modules?.length;
-        selectedCharacter()?.hideChatIcon;
-        selectedCharacter()?.backgroundHTML;
+        // The open chat's card: a chat pinned to a character version shows its snapshot's.
+        effectiveCharacter()?.hideChatIcon;
+        effectiveCharacter()?.backgroundHTML;
         activePreset.moduleIntergration;
         moduleUpdate();
     });

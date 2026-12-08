@@ -1,4 +1,5 @@
-import { selectedCharacter, characterList } from "../storage/characterStore.svelte";
+import { selectedCharacter } from "../storage/characterStore.svelte";
+import { resolveEffectiveCharacterSoon } from "../storage/characterVersions.svelte";
 import { settings } from "../storage/settingsViews.svelte";
 import { getChatVarOf } from "../parser/chatVar.svelte";
 import { type Message, type loreBook } from "../storage/database.svelte";
@@ -30,7 +31,9 @@ import { isLocalSend } from "./localSends";
 
 /**
  * Provides the tab host for `shared/lore/activation.ts` and lore editor/import/export helpers. Activation pins its
- * captured chat and supplies its ref to variables, CBS, and module lookup; token counts use its display ids. The
+ * captured chat, activates the lore of the card that chat uses (`resolveEffectiveCharacterSoon`: the snapshot of a chat
+ * pinned to a character version), and supplies its ref to variables, CBS, and module lookup; token counts use its
+ * display ids. The editor, import, and export helpers work on the selected character's own record. The
  * calculator in `src/ts/process/infunctions.ts` still reads the selected chat. Replacing the owner's chats invalidates
  * the run. Local lore writes replace the whole array and are fenced by local sends, followed jobs, and locks to avoid
  * overwriting job-written entries. Global lore edits are not fenced. Imports capture their destination before the file
@@ -141,7 +144,19 @@ export async function loadLoreBookV3Prompt(chatRef?: ChatRef | null) {
 }
 
 async function activatePinnedLore(ref: ChatRef | null) {
-    const char = ref ? characterList().find((entry) => entry?.chaId === ref.chaId) : selectedCharacter();
+    // The card the chat uses: a chat pinned to a character version activates that snapshot's lore,
+    // as its server job does, and one whose snapshot is gone activates nothing.
+    // Only a pinned chat whose snapshot is not loaded yields here: every other activation reads its
+    // chat in the caller's own step, before anything queued behind the call runs.
+    let char = selectedCharacter();
+    if (ref) {
+        const soon = resolveEffectiveCharacterSoon(ref);
+        const resolved = soon instanceof Promise ? await soon : soon;
+        if (resolved.missingVersionId !== undefined) {
+            throw new Error(language.characterVersions.gone);
+        }
+        char = resolved.character;
+    }
     const lorechat = ref ? findChat(ref) : selectedChat();
     if (!lorechat) {
         // A chat that is not loaded (the selected one while it loads) has no lore to activate yet.

@@ -1,5 +1,5 @@
 <script module lang="ts">
-    import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { getModuleAssets } from "src/ts/process/modules";
     import { findAssetPrefix } from "src/ts/parser/assetSearch";
     import { Sha256 } from "@aws-crypto/sha256-js";
@@ -70,7 +70,8 @@
     const moduleAssets = $derived(getModuleAssets());
     /** checkImg's normalized assets and per-name results, replaced only when its inputs change. */
     const imageAssets = $derived.by(() => {
-        const assets = moduleAssets.concat(selectedCharacter()?.additionalAssets ?? []);
+        // The open chat's card: a chat pinned to a character version looks images up in its snapshot's assets.
+        const assets = moduleAssets.concat(effectiveCharacter()?.additionalAssets ?? []);
         const list = assets.map((asset) => ({ name: asset[0].toLocaleLowerCase(), path: asset[1] }));
         return {
             list,
@@ -887,7 +888,7 @@
         ) as NodeListOf<HTMLImageElement>;
 
         if (imgs.length > 0) {
-            const styl = selectedCharacter().prebuiltAssetStyle;
+            const styl = effectiveCharacter().prebuiltAssetStyle;
             const { list: normalizedAssets, exact: exactAssets, results } = imageAssets;
 
             imgs.forEach(async (img) => {

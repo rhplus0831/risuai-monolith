@@ -11,6 +11,12 @@ vi.mock("../storage/characterStore.svelte", () => ({
     findCharacter: (chaId: string) => (chaId === state.character.chaId ? state.character : undefined),
 }));
 
+// Every chat of this test follows its owner's card.
+vi.mock("../storage/characterVersions.svelte", () => ({
+    effectiveCharacter: ({ chaId }: { chaId: string }) =>
+        chaId === state.character.chaId ? state.character : undefined,
+}));
+
 vi.mock("../storage/chatStore.svelte", () => ({
     activeChatList: (chaId: string) => (chaId === state.character.chaId ? state.active : []),
     findChat: ({ chatId }: { chaId: string; chatId: string }) => state.chats.get(chatId),

@@ -46,6 +46,12 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
   `src/lib/ChatScreens/BackgroundDom.svelte` and `src/lib/Others/PopupEditor.svelte`. The standalone server LLM
   request's `cbs` callback uses `risuChatParserScoped` and reports a parse failure through
   `src/ts/process/request/transport.ts` (`parseInLoadedChat`).
+- A tab parse for a chat pinned to a [character version](../persistence.md#character-versions) sees that chat's owner
+  under its snapshot's card: `withParseOwner` in `parser.svelte.ts` puts the effective view in the head's place in the
+  database's `characters` for that parse, where shared `contextChar` finds the owner, as the server's job database has
+  it. The parse tracks the pin and the snapshot's arrival.
+- Other characters, and reads outside a parse, stay the stored records. `getChatVar`, `getChatVarOf` and
+  `globalToggleDefinitions` take the character's defaults from the same card.
 - `matcherArg.chatID` is the row's offset in the held message array. The tab also passes the whole-chat coordinates
   `absoluteChatIndex` and `totalMessages` (`withChatCoordinates` in `parser.svelte.ts`), and `chatindex`,
   `lastmessageid`, `pick` and `rollp` answer from them. The server host passes neither and reads its complete chat.

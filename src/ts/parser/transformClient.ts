@@ -704,6 +704,11 @@ async function postOnce(path: string, body: unknown, chunk: Chunk): Promise<Tran
         bindingRefusals.add(error);
         throw error;
     }
+    if (response.status === 409 && answer.error === "characterVersionGone") {
+        // The chat is pinned to a character version snapshot that is gone: the text stays
+        // unprocessed, with the reason as the user reads it elsewhere.
+        throw new Error(language.characterVersions.gone);
+    }
     if (!response.ok) {
         const error = new Error(answer.error ?? `The render failed (${response.status})`);
         if (response.status === 400 || response.status === 413) permanentRefusals.add(error);

@@ -59,6 +59,9 @@ export function createBootMock<K extends keyof BootModules>(
             deleteCharacterForever: vi.fn<BootModules["resourceSync"]["deleteCharacterForever"]>(),
             trashCharacter: vi.fn<BootModules["resourceSync"]["trashCharacter"]>(),
             restoreCharacter: vi.fn<BootModules["resourceSync"]["restoreCharacter"]>(),
+            // Generic: a typed `vi.fn` cannot stand for every `T` it answers.
+            submitCharacterVersionChange:
+                vi.fn() as unknown as BootModules["resourceSync"]["submitCharacterVersionChange"],
 
             seedResources: vi.fn<BootModules["resourceSync"]["seedResources"]>(),
             heldRecordSnapshot: vi.fn<BootModules["resourceSync"]["heldRecordSnapshot"]>(),

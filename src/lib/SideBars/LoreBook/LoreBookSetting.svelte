@@ -1,6 +1,7 @@
 <script lang="ts">
     import { currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { useLocalLoreDraft } from "src/ts/storage/localLoreDraft.svelte";
     import { loreWriteFenced } from "src/ts/storage/chatFieldDraft.svelte";
@@ -59,7 +60,11 @@
     // Open on a switch to a chat with orphans, or when a new orphan appears in the same chat.
     $effect(() => {
         const key = chatKey;
-        const orphans = mergeOwnerLore(currentCharacter?.globalLore ?? [], currentChat?.loreOverrides ?? []).orphans;
+        // Against the lore of the card the chat uses (a pinned chat's snapshot), as the overrides list shows them.
+        const orphans = mergeOwnerLore(
+            effectiveCharacter()?.globalLore ?? [],
+            currentChat?.loreOverrides ?? [],
+        ).orphans;
         const ids = new Map<string, number>();
         for (const override of orphans) ids.set(override.entry.id, (ids.get(override.entry.id) ?? 0) + 1);
         untrack(() => {

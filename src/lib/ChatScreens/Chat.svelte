@@ -5,8 +5,10 @@
         findCharacter,
         type AnyClientCharacter,
     } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
 
+    // The head: this row reads only its existence, id, and speech mode from it.
     const currentCharacter = $derived.by(() => {
         const character = selectedCharacter();
         return character?.type === "character" ? character : undefined;
@@ -2106,7 +2108,10 @@
                 const copyChat = displayedChat;
                 const copyUserName = getUserName(copyChat);
                 const copyUserIcon = getUserIcon(copyChat);
-                const copyCharacterIcon = (copyChat ? findCharacter(copyChat.chaId) : selectedCharacter())?.image ?? "";
+                // The card the row's chat uses: a chat pinned to a character version copies with its
+                // snapshot's image, assets, and scripts, as the row shows them.
+                const copyCharacter = effectiveCharacter(copyChat ?? undefined);
+                const copyCharacterIcon = copyCharacter?.image ?? "";
                 const copyText = renderRawStreaming
                     ? (await displayPrePass(rawStreamingText, "copy"))?.text
                     : msgDisplay;
@@ -2119,7 +2124,7 @@
 
                         const parser = new DOMParser();
                         const doc = parser.parseFromString(
-                            await ParseMarkdown(copyText, selectedCharacter(), "normal", idx, getCbsCondition()),
+                            await ParseMarkdown(copyText, copyCharacter, "normal", idx, getCbsCondition()),
                             "text/html",
                         );
 

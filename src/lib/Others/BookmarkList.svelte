@@ -2,7 +2,7 @@
     import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { untrack } from "svelte";
     import { requestMessageJump } from "src/ts/messageSearch.svelte";
-    import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { get } from "svelte/store";
     import { XIcon, TrashIcon, PencilIcon, BookOpenCheckIcon, BookLockIcon, ArrowRightIcon } from "@lucide/svelte";
     import Chat from "../ChatScreens/Chat.svelte";
@@ -31,8 +31,9 @@
         setChatMeta,
     } from "src/ts/storage/chatStore.svelte";
 
+    // The open chat's card: a chat pinned to a character version shows its snapshot's name, image, and scripts.
     const currentCharacter = $derived.by(() => {
-        const character = selectedCharacter();
+        const character = effectiveCharacter();
         return character?.type === "character" ? character : undefined;
     });
     const close = () => ($bookmarkListOpen = false);

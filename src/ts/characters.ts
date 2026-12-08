@@ -27,6 +27,7 @@ import {
     prepareNewCharacter,
     addPreparedCharacter,
 } from "./storage/characterStore.svelte";
+import { resolveEffectiveCharacterOrAlert } from "./storage/characterVersions.svelte";
 import { AppendableBuffer, changeChatTo, downloadFile, getFileSrc, getThumbSrc } from "./globalApi.svelte";
 import { parseMarkdownSafe } from "./parser/parser.svelte";
 import { escapeHtml, sanitizeExportHtml } from "./parser/safeHtml";
@@ -291,6 +292,16 @@ export async function exportChat(target: string | ChatRef) {
             }
             // A copy: the chat can change while the export translates.
             chat = JSON.parse(JSON.stringify(found)) as Chat;
+            // TXT and HTML name the character and print its greeting: both come from the card this
+            // chat uses, and a chat whose version snapshot is gone is not exported under another
+            // card. The JSON file holds the chat only, and its folders are the owner's own.
+            if (mode !== "0") {
+                const effective = await resolveEffectiveCharacterOrAlert(ref);
+                if (!effective) {
+                    return;
+                }
+                char = effective;
+            }
         } finally {
             release();
         }
@@ -508,9 +519,9 @@ function normalizeImportedChatMemos(chat: unknown) {
  * bound ids that exist here and waits for the user's confirmation before its first send
  * (`importedChatBinding`), and keeps its translator and toggle presets only when they exist here
  * (`importedChatTranslation`, `importedChatTogglePreset`). Its memory preset and connection ids are kept only
- * when they exist here. `records` holds what the file held of each chat's memory, by the chat's place in
- * `chats`; the restores run behind the action. Every chat is validated before the first write, so a refused
- * chat leaves the import unapplied.
+ * when they exist here, and its character version pin only when `chaId` lists that snapshot. `records` holds
+ * what the file held of each chat's memory, by the chat's place in `chats`; the restores run behind the
+ * action. Every chat is validated before the first write, so a refused chat leaves the import unapplied.
  */
 function addChats(chaId: string, chats: Chat[], records: (StructuredMemoryFileRecords | undefined)[] = []): string[] {
     chats.forEach(normalizeImportedChatMemos);
@@ -518,6 +529,8 @@ function addChats(chaId: string, chats: Chat[], records: (StructuredMemoryFileRe
     const scope = beginMutationScope();
     const restores: ChatMemoryRestore[] = [];
     const created: string[] = [];
+    const owner = findCharacter(chaId);
+    const versions = owner?.type === "character" ? (owner.versions ?? []) : [];
     try {
         chats.forEach((chat, index) => {
             delete chat.pinned;
@@ -529,6 +542,11 @@ function addChats(chaId: string, chats: Chat[], records: (StructuredMemoryFileRe
             }
             if (!settings.modelProfiles.some((profile) => profile.id === chat.memoryProfileId)) {
                 delete chat.memoryProfileId;
+            }
+            // A pin names a snapshot of the character the file came from; here it holds only when this
+            // character lists that snapshot.
+            if (!versions.some((version) => version?.id === chat.characterVersionId)) {
+                delete chat.characterVersionId;
             }
             const { id, name } = createChat(chaId, chat, { index });
             created.push(id);
@@ -864,7 +882,11 @@ export function toggleCharacterFavorite(chaId: string): boolean {
 
 const duplicatingCharacters = new Set<string>();
 
-/** Snapshot all active conversations before admitting any part of the new character. */
+/**
+ * Snapshot all active conversations before admitting any part of the new character. The copy holds
+ * the head without `versions` and the chats that follow it; chats pinned to a version snapshot are
+ * left out, and a notice says how many (with none left, the copy gets the default first chat).
+ */
 export async function duplicateCharacter(chaId: string): Promise<string | null> {
     if (duplicatingCharacters.has(chaId)) return null;
     const source = characterSnapshot(chaId);
@@ -897,7 +919,12 @@ export async function duplicateCharacter(chaId: string): Promise<string | null> 
         }
         const cloned = plainClone(source);
         cloned.chaId = uuidv4();
-        const copiedChats = snapshots.map((chat) => {
+        // The snapshots stay the source's: the copy starts without versions, and a chat pinned to one
+        // has no card to run on in the copy, so it is left out.
+        if ("versions" in cloned) delete cloned.versions;
+        const unpinned = snapshots.filter((chat) => !chat!.characterVersionId);
+        const leftOut = snapshots.length - unpinned.length;
+        const copiedChats = unpinned.map((chat) => {
             const copyChat = chat!;
             copyChat.id = uuidv4();
             delete copyChat.pinned;
@@ -998,7 +1025,11 @@ export async function duplicateCharacter(chaId: string): Promise<string | null> 
         delete cloned.trashTime;
         delete cloned.lastInteraction;
         if ("creation_date" in cloned) delete cloned.creation_date;
-        return addPreparedCharacter(prepareNewCharacter({ ...cloned, chats: copiedChats, chatPage: 0 }));
+        const created = addPreparedCharacter(prepareNewCharacter({ ...cloned, chats: copiedChats, chatPage: 0 }));
+        if (leftOut > 0) {
+            alertNormal(language.characterVersions.duplicateLeftOut(leftOut));
+        }
+        return created;
     } catch {
         alertError(language.characterCatalog.duplicateFailed);
         return null;

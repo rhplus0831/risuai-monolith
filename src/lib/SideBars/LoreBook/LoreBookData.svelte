@@ -1,5 +1,6 @@
 <script lang="ts">
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { useLocalLoreDraft } from "src/ts/storage/localLoreDraft.svelte";
     import { getContext } from "svelte";
@@ -89,7 +90,10 @@
     let open = $derived(isOpen);
     const shownOpen = $derived(open || forceOpen);
 
-    const offIds = $derived(offOverrideIds(selectedCharacter()?.globalLore ?? [], selectedChat()?.loreOverrides ?? []));
+    // Overrides match the lore of the card the chat uses: a chat pinned to a character version matches its snapshot's.
+    const offIds = $derived(
+        offOverrideIds(effectiveCharacter()?.globalLore ?? [], selectedChat()?.loreOverrides ?? []),
+    );
     // The selected chat's lore is fenced: the local activation checkbox writes it from any tab.
     const chatFenced = $derived.by(() => {
         const ref = currentChatRef();
@@ -138,7 +142,8 @@
     }
     function getParentLoreName(book: loreBook) {
         if (book.mode === "child") {
-            const value = selectedCharacter()?.globalLore.find((e) => e.id === book.id);
+            // A chat's link names an entry of the card that chat uses.
+            const value = effectiveCharacter()?.globalLore.find((e) => e.id === book.id);
             if (value) {
                 return value.comment.length === 0
                     ? value.key.length === 0

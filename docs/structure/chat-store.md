@@ -165,7 +165,9 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 ### Summaries and refresh
 
 - `ChatSummary`, server `summaryFields`, and tab `metaOf` share `chatMemorySummary` and `chatTranslationSummary`.
-  `SUMMARY_FIELD_TYPES` lets the tab edit or unset projected fields while a chat is unloaded.
+  `SUMMARY_FIELD_TYPES` lets the tab edit or unset projected fields while a chat is unloaded, the version pin
+  `characterVersionId` among them. `chatCharacterVersionId` reads that pin from the loaded chat or its summary and
+  tracks only that field, for the readers of a chat's [effective character](persistence.md#character-versions).
 - A live update reaches `noteRemoteChat` ([chat live updates](live-updates.md#chat-live-updates)); its comment gives
   what a loaded chat, an unloaded member and a new chat take. The idle refresh does not load an unloaded member.
 - The idle and deferred refreshes in `resourceSync.svelte.ts` read a tail window (`chatRefreshWindow`: held rows plus

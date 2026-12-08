@@ -9,7 +9,12 @@ import { boundedDistance } from "./assetSearch";
 import type { ChatStyle } from "./chatStyles";
 import { escapeHtml, sanitizeExportHtml } from "./safeHtml";
 import { untrack } from "svelte";
-import { type AnyClientCharacter, characterList, selectedCharacter } from "../storage/characterStore.svelte";
+import { type AnyClientCharacter, characterList } from "../storage/characterStore.svelte";
+import {
+    effectiveCharacter,
+    effectiveCharacterState,
+    isVersionSnapshotList,
+} from "../storage/characterVersions.svelte";
 import {
     chatCoordinates,
     chatHasUnackedWork,
@@ -80,7 +85,9 @@ import cssSelectorParser from "postcss-selector-parser";
  *
  * - `risuChatParser` is the shared evaluator (`shared/cbs/evaluator.ts`) with the client host (`clientCbsHost`):
  *   the live records through `cbsDatabase`, the selected character (untracked), `CurrentTriggerIdStore`, `window`
- *   for the viewport, `navigator.language`, `findCharacterbyId` in the legacy shape, and `CLIENT_CBS_LIMITS`. One
+ *   for the viewport, `navigator.language`, `findCharacterbyId` in the legacy shape, and `CLIENT_CBS_LIMITS`. A
+ *   parse for a chat pinned to a character version sees that chat's owner under its snapshot's card
+ *   (`withParseOwner`), as the server's job database has it; a character it looks up by id stays the head. One
  *   evaluator serves the tab; a parse for a chat with display ids gets a scoped one (`risuChatParserScoped`, the 16
  *   last-created scopes kept, in creation order: a hit does not renew one). Each evaluator has its own budget.
  * - A parse that reaches its budget throws `CbsLimitError` to its caller. `risuChatParserForDisplay` turns it into
@@ -675,7 +682,8 @@ $effect.root(() => {
 // module's edit from rebuilding either consumer. getModuleAssets preserves its value in that case.
 const parserModuleAssets = $derived(getModuleAssets());
 const parserCharacterAssets = $derived.by(() => {
-    const char = selectedCharacter();
+    // The open chat's card: a chat pinned to a character version names its snapshot's assets.
+    const char = effectiveCharacter();
     if (!char || char.type !== "character") return null;
     return {
         charAssets: (char.additionalAssets ?? []).map((asset) => [...asset]),
@@ -918,7 +926,8 @@ function getClosestMatch(
 }
 
 /**
- * A record's frozen list's index is built once per list (an edit replaces the list). A record list's
+ * A record's frozen list's index is built once per list (an edit replaces the list), and so is the
+ * frozen list of a character version snapshot. A record list's
  * wrapper (a list of another shape) gets its source's, else (until the module root creates the
  * source) one built untracked, with a dependency that reruns the render once the source exists; that
  * one is reused only while the list's write stamp is unchanged, so a lookup after an edit in that
@@ -926,7 +935,7 @@ function getClosestMatch(
  * the render).
  */
 function fuzzyIndexOf(assets: AssetTuples): FuzzyIndex {
-    if (isFrozenAssetList(assets)) {
+    if (isFrozenAssetList(assets) || isVersionSnapshotList(assets)) {
         let index = frozenFuzzyIndexes.get(assets);
         if (!index) {
             index = buildFuzzyIndex(assets);
@@ -1138,7 +1147,7 @@ function parseThoughtsAndTools(data: string) {
  *
  * The transform context is `capturedTransform` (null: none), or captured here before the first await when it is
  * omitted. `{{source::char}}` is the image of the owner of the render's chat (the capture's, else the selected
- * chat), else of the selected character; `{{source::user}}` is that chat's persona icon.
+ * chat) under the card that chat uses, else of the selected character; `{{source::user}}` is that chat's persona icon.
  * Both are read untracked before the first await and shared by both asset passes.
  * The signal is checked before each awaited stage (both asset passes, the script stage, inlays and Markdown)
  * and after the last; Markdown highlighting also checks before each fence and after each language import.
@@ -1212,9 +1221,8 @@ async function prepareMarkdown(
     // Resolve the chat owner's source icon before either asset pass can await.
     // Untracked: a render must not rerun on a persona change elsewhere.
     const sourceIcons = untrack(() => {
-        const sourceChar =
-            (renderRef ? characterList().find((entry) => entry.chaId === renderRef.chaId) : null) ??
-            selectedCharacter();
+        // The card the render's chat uses: a chat pinned to a character version shows its snapshot's image.
+        const sourceChar = (renderRef ? effectiveCharacter(renderRef) : null) ?? effectiveCharacter();
         return {
             charIcon: sourceChar?.image,
             userIcon: char ? getUserIcon(renderRef) : undefined,
@@ -1922,9 +1930,50 @@ function cbsDatabase(presetField?: (rootKey: string) => unknown): CbsDatabase {
     }
     Object.defineProperty(view, "characters", {
         enumerable: true,
-        get: () => characterList() as unknown as CbsDatabase["characters"],
+        get: () => cbsCharacters() as unknown as CbsDatabase["characters"],
     });
     return Object.freeze(view) as CbsDatabase;
+}
+
+/**
+ * The owner of the parse in progress when its chat is pinned to a character version: the effective
+ * view that takes the head's place in the database's `characters` for that parse (`withParseOwner`).
+ * `list` is that list, built on the parse's first read.
+ */
+let parseOwner: { chaId: string; character: AnyClientCharacter; list?: AnyClientCharacter[] } | null = null;
+
+/**
+ * The database's `characters`: the character list. During a parse for a pinned chat, the chat's owner
+ * is the card that chat uses, in the head's place and at its index, so shared CBS finds the owner
+ * (`contextChar`: by the parse's `chatRef`, else at the selected index) as the server's job database
+ * has it. Every other character stays its head, as do the tab's own reads of the list.
+ */
+function cbsCharacters(): AnyClientCharacter[] {
+    const list = characterList();
+    const owner = parseOwner;
+    if (!owner) {
+        return list;
+    }
+    return (owner.list ??= list.map((entry) => (entry?.chaId === owner.chaId ? owner.character : entry)));
+}
+
+/**
+ * Runs a shared CBS evaluation for `arg`'s chat (default: the selected character's selected chat)
+ * with that chat's owner under the card it uses. Tracked: a parse in a `$derived` runs again when
+ * the owner it runs under changes (the chat's pin, its snapshot's arrival). A chat that follows its
+ * owner's card, and one whose snapshot is not loaded, parse as before.
+ */
+function withParseOwner<T>(arg: ClientCbsParseArg, run: () => T): T {
+    // Without a `chatRef`, the selected chat's memoized state: such a parse does not depend on the
+    // held chat object, only on the owner it runs under.
+    const state = arg.chatRef ? effectiveCharacterState(arg.chatRef) : effectiveCharacterState();
+    const previous = parseOwner;
+    parseOwner = state.state === "ready" ? { chaId: state.character.chaId, character: state.character } : null;
+    try {
+        return run();
+    } finally {
+        parseOwner = previous;
+    }
 }
 
 const tabCbsDatabase = cbsDatabase();
@@ -2013,9 +2062,11 @@ export function risuChatParser(da: string, arg: ClientCbsParseArg = {}): string 
             return risuChatParserScoped(da, arg, ids);
         }
     }
-    return clientCbsEvaluator(arg.renderMode).risuChatParser(
-        da,
-        sharedParseArg(isCbsPlainText(da) ? arg : withChatCoordinates(arg)),
+    if (isCbsPlainText(da)) {
+        return clientCbsEvaluator(arg.renderMode).risuChatParser(da, sharedParseArg(arg));
+    }
+    return withParseOwner(arg, () =>
+        clientCbsEvaluator(arg.renderMode).risuChatParser(da, sharedParseArg(withChatCoordinates(arg))),
     );
 }
 
@@ -2025,13 +2076,20 @@ export function isDisplayCbsHistoryFree(text: string, arg: ClientCbsParseArg = {
     arg = withChatCoordinates(arg);
     const ref = arg.chatRef ?? untrack(() => currentChatRef());
     const hasNewer = !!chatWindow(ref)?.hasNewer;
-    if (arg.chatRef) {
-        const ids = chatDisplayIds(arg.chatRef);
-        if (ids.presetId && ids.modelPresetId && ids.personaId) {
-            return isCbsHistoryFree(text, scopedCbsEvaluator(ids, arg.renderMode).host, sharedParseArg(arg), hasNewer);
+    return withParseOwner(arg, () => {
+        if (arg.chatRef) {
+            const ids = chatDisplayIds(arg.chatRef);
+            if (ids.presetId && ids.modelPresetId && ids.personaId) {
+                return isCbsHistoryFree(
+                    text,
+                    scopedCbsEvaluator(ids, arg.renderMode).host,
+                    sharedParseArg(arg),
+                    hasNewer,
+                );
+            }
         }
-    }
-    return isCbsHistoryFree(text, clientCbsEvaluator(arg.renderMode).host, sharedParseArg(arg), hasNewer);
+        return isCbsHistoryFree(text, clientCbsEvaluator(arg.renderMode).host, sharedParseArg(arg), hasNewer);
+    });
 }
 
 /**
@@ -2067,9 +2125,11 @@ export function risuChatParserScoped(
     arg: ClientCbsParseArg,
     scope: { presetId: string; modelPresetId: string; personaId: string },
 ): string {
-    return scopedCbsEvaluator(scope, arg.renderMode).risuChatParser(
-        da,
-        sharedParseArg(isCbsPlainText(da) ? arg : withChatCoordinates(arg)),
+    if (isCbsPlainText(da)) {
+        return scopedCbsEvaluator(scope, arg.renderMode).risuChatParser(da, sharedParseArg(arg));
+    }
+    return withParseOwner(arg, () =>
+        scopedCbsEvaluator(scope, arg.renderMode).risuChatParser(da, sharedParseArg(withChatCoordinates(arg))),
     );
 }
 

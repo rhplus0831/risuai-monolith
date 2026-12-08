@@ -1,5 +1,5 @@
 import { selectedChat } from "src/ts/storage/chatStore.svelte";
-import { selectedCharacter } from "../../../ts/storage/characterStore.svelte";
+import { effectiveCharacter } from "../../../ts/storage/characterVersions.svelte";
 import { risuChatParser } from "src/ts/parser/parser.svelte";
 import { captureTransform, serverProcessScript } from "src/ts/parser/transformClient";
 import { type DeepReadonly, type Message } from "src/ts/storage/database.svelte";
@@ -89,9 +89,12 @@ export function handleDualAction(element: HTMLElement, params: DualActionParams 
     };
 }
 
-/** The selected chat's greeting (`fmIndex`), or null while the chat loads. */
+/**
+ * The selected chat's greeting (`fmIndex`) from the card that chat uses (`effectiveCharacter`: a
+ * pinned chat's snapshot), or null while the chat loads.
+ */
 export function getFirstMessage(): string | null {
-    const char = selectedCharacter();
+    const char = effectiveCharacter();
     const chat = selectedChat();
     if (!chat) {
         // The selected chat is loading.
@@ -111,7 +114,8 @@ export async function processRegexScript(
     msg: DeepReadonly<Message>,
     msgIndex: number = -1,
 ): Promise<DeepReadonly<Message>> {
-    const char = selectedCharacter();
+    // The selected chat's card: its CBS and scripts are a pinned chat's snapshot's.
+    const char = effectiveCharacter();
     const transform = captureTransform(msgIndex);
     const source = risuChatParser(msg.data, { chara: char, role: msg.role });
     // Without a context the regex stage is skipped: the CBS-parsed text stays.

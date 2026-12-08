@@ -2,7 +2,7 @@
     import { chatHypaV3Preset, chatMemoryProfileId, legacyMemoryAlgorithm } from "../../../../shared/chatMemory.ts";
     import { chatMemorySettings, setChatMemoryPreset } from "src/ts/storage/chatMemory.svelte";
     import { chatEntry, currentChatRef, type ChatRef } from "src/ts/storage/chatStore.svelte";
-    import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     // This page shows what the open chat runs with, so it reads the active family on purpose.
     import { activeMainProfile, settings, activePreset } from "src/ts/storage/settingsViews.svelte";
     import Check from "src/lib/UI/GUI/CheckInput.svelte";
@@ -65,7 +65,8 @@
      * existing memory preset is edited in place; otherwise the page edits the Settings default.
      */
 
-    const currentCharacter = $derived(selectedCharacter());
+    // The open chat's card: the estimate counts what that chat sends (a pinned chat's snapshot).
+    const currentCharacter = $derived(effectiveCharacter());
     const profiles = $derived(settings.modelProfiles ?? []);
     const connectionStages = ["patch", "compact", "chapter", "review"] as const;
 

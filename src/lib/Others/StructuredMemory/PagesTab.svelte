@@ -63,7 +63,8 @@
     import { getModelInfoForMode } from "src/ts/model/modellist";
     import { pluginHooks } from "src/ts/plugins/pluginHooks";
     import { chatDisplayIds } from "src/ts/storage/chatBinding.svelte";
-    import { characterList, findCharacter } from "src/ts/storage/characterStore.svelte";
+    import { characterList } from "src/ts/storage/characterStore.svelte";
+    import { settledEffectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { findChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { selectSingleFileHandle } from "src/ts/util";
     import Button from "src/lib/UI/GUI/Button.svelte";
@@ -491,7 +492,8 @@
 
     const heldChat = $derived(findChat(chatRef));
     const messages = $derived(transcriptComplete ? (heldChat?.message ?? []) : []);
-    const greeting = $derived(memoryPanelGreeting(findCharacter(chatRef.chaId), heldChat));
+    // The greeting of the card the chat uses (a pinned chat's snapshot): the head's would mark its citations changed.
+    const greeting = $derived(memoryPanelGreeting(settledEffectiveCharacter(chatRef), heldChat));
     const hashOf = memoryMessageHasher();
     const reconciledCoverage = $derived(
         transcriptComplete && coverage && heldChat

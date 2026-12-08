@@ -44,7 +44,11 @@ const { stubs, BlockedError } = await vi.hoisted(async () => {
 vi.mock("src/lang", async () => {
     const mock = (await import("./tests/serverCommandsHarness")).createServerCommandsLanguageMock();
     return {
-        language: { ...mock.language, devicePlugins: (await import("src/lang/en")).languageEnglish.devicePlugins },
+        language: {
+            ...mock.language,
+            devicePlugins: (await import("src/lang/en")).languageEnglish.devicePlugins,
+            characterVersions: (await import("src/lang/en")).languageEnglish.characterVersions,
+        },
     };
 });
 vi.mock("../plugins/plugins.svelte", async () =>
@@ -856,6 +860,15 @@ describe("runServerJob", () => {
         stubs.create.mockRejectedValueOnce(new ResourceRequestError(409, "groupArchived"));
         expect(await send({ input: "hi" })).toEqual({ outcome: "refused", terminal: null, requestUncertain: false });
         expect(stubs.alertError).toHaveBeenCalledExactlyOnceWith(language.serverJob.groupArchived);
+    });
+
+    it("refuses a send with the deleted-version message when admission returns CharacterVersionGoneError", async () => {
+        const { CharacterVersionGoneError } = await import("../network/generationJobs");
+        const { language } = await import("src/lang");
+        stubs.create.mockRejectedValueOnce(new CharacterVersionGoneError("v1"));
+        expect(await send({ input: "hi" })).toEqual({ outcome: "refused", terminal: null, requestUncertain: false });
+        expect(stubs.alertError).toHaveBeenCalledExactlyOnceWith(language.characterVersions.gone);
+        expect(follows()).toHaveLength(0);
     });
 
     it("reports refused for orphaned lore overrides and alerts once with localized text naming every entry", async () => {

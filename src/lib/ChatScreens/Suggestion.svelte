@@ -5,6 +5,7 @@
         type AnyClientCharacter,
         type ClientCharacter,
     } from "src/ts/storage/characterStore.svelte";
+    import { resolveEffectiveCharacterSoon } from "src/ts/storage/characterVersions.svelte";
     import { settings, activePreset } from "src/ts/storage/settingsViews.svelte";
     import { requestChatData } from "src/ts/process/request/request";
     import { type OpenAIChat } from "../../ts/process/index.svelte";
@@ -193,6 +194,12 @@
             const sameTranscript = () =>
                 heldChatRevision(requestChatRef) === transcriptRevision &&
                 findChat(requestChatRef)?.message.at(-1)?.chatId === transcriptTail;
+            // The prompt names the character of the card this chat uses: a chat pinned to a character
+            // version has its snapshot's name. A snapshot that is gone or unreadable asks nothing.
+            // Only a pinned chat whose snapshot is not loaded waits here.
+            const soon = resolveEffectiveCharacterSoon(requestChatRef);
+            const requestChar = (soon instanceof Promise ? await soon.catch(() => null) : soon)?.character;
+            if (!requestChar) return;
             if (!stillCurrentRequest() || sendingSelectedChat || !sameTranscript()) return;
             const lastMessages = messages.slice(Math.max(messages.length - 10, 0));
             if (lastMessages.length === 0) return;
@@ -203,12 +210,12 @@
             let promptbody: OpenAIChat[] = [
                 {
                     role: "system",
-                    content: replacePlaceholders(prompt, currentChar.name),
+                    content: replacePlaceholders(prompt, requestChar.name),
                 },
                 {
                     role: "user",
                     content: lastMessages
-                        .map((b) => (b.role === "char" ? currentChar.name : getUserName()) + ":" + b.data)
+                        .map((b) => (b.role === "char" ? requestChar.name : getUserName()) + ":" + b.data)
                         .reduce((a, b) => a + "," + b),
                 },
             ];
@@ -217,7 +224,7 @@
                 promptbody = [
                     {
                         role: "system",
-                        content: replacePlaceholders(activePreset.autoSuggestPrompt, currentChar.name),
+                        content: replacePlaceholders(activePreset.autoSuggestPrompt, requestChar.name),
                     },
                     ...lastMessages.map(({ role, data }) => ({
                         role: role === "user" ? ("user" as const) : ("assistant" as const),
@@ -230,7 +237,7 @@
                 {
                     formated: promptbody,
                     bias: {},
-                    currentChar: currentChar as ClientCharacter,
+                    currentChar: requestChar as ClientCharacter,
                     chatRef: requestChatRef,
                     chatOwner: owner,
                 },

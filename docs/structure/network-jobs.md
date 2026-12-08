@@ -253,6 +253,11 @@ send asks another browser to start the send and provide those callbacks.
   delivered listener whose outcome was missed. See [generation channels](server-generation.md#generation-channels).
 - `runChatOutputListeners` builds the plugin's indices from visible characters and active chats, omitting archived
   groups and trashed chats. It treats a missing chat or speaker as a hook failure.
+- `generateImage`, `imggen` and the `chatOutput` listeners' speaker copy read the job chat's own character under the
+  card that chat uses (`callbackCharacter`, over the callback's `targets.chatRef`), so a chat pinned to a
+  [character version](persistence.md#character-versions) generates and reaches its listeners with its snapshot's card. A
+  snapshot that is gone fails the callback as `hook`. Any other character is its stored record, and the `tts` notice
+  keeps the stored record, whose speech settings are the head's.
 - `registeredHooks` adds `pluginsWithheld: true` while `pluginsWithheldHere()` holds and omits it otherwise;
   `parseGenerationHooks` refuses a value that is not a boolean. The server then refuses the job's model requests that
   take plugin hooks ([command jobs](scripts-triggers.md#command-jobs)). The flag is the creating tab's state at create:

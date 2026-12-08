@@ -119,6 +119,10 @@ Read the module header or the named entrypoint with its code.
   state; the function body lists each field. One `addPreparedCharacter` call adds the character with all its chats.
   Trashed chats and Structured Memory records are not copied, and sealed `hypaV3Data` is dropped
   ([copies and branches](structured-memory/lifecycle.md#copies-and-branches)).
+- The copy holds the head without `versions`, and only the chats that follow it: a chat pinned to a version snapshot has
+  no card to run on in the copy and is left out, with a notice of how many (`characterVersions.duplicateLeftOut`). With
+  none left, the copy gets the first chat `prepareNewCharacter` supplies. A snapshot becomes a character of its own
+  through `extractVersionAsCharacter` ([character versions](persistence.md#character-versions)).
 
 ### Card import
 
@@ -153,6 +157,8 @@ Follow [Realm download](backup-sync-hub.md#realm-download) for staging, the card
   ([routes and client](chat-history.md#routes-and-client)).
 - The v2 branch shows its success notice only after `waitForChatMemoryTransfer` reports every created chat's memory
   restore as ok; the other formats show it without a wait.
+- Every format ends in `addChats`, which keeps a chat's `characterVersionId` only when the target character's `versions`
+  lists it, so a file from another character or server follows the head.
 - HTML export escapes the JSON in `.idat` with `escapeHtml`. `importChat` reads `textContent` and accepts an empty
   `note`, preserving literal entity text and angle brackets in the embedded chat.
 
@@ -171,6 +177,9 @@ compatible with existing readers ([card formats](#card-formats)).
   HTML file always omits `memos` from `.idat`, and its success notice says it carries no Structured Memory records when
   the chat has records or their read failed. TXT and HTML Embed export the conversation with its active greeting from
   `shared/greetings.ts` `greetingText`.
+- TXT and both HTML modes name the character and print the greeting of the card the chat uses
+  (`resolveEffectiveCharacterOrAlert`): a chat pinned to a version snapshot exports with that snapshot's, and one whose
+  snapshot is gone alerts `characterVersions.gone` and exports nothing.
 
 ### Drops and deep links
 

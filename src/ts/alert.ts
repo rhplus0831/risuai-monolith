@@ -169,6 +169,8 @@ export function jobErrorText(end: JobFailureInfo["end"]): string | null {
         );
     } else if (end.code === "groupArchived") {
         translated = language.serverJob.groupArchived;
+    } else if (end.code === "characterVersionGone") {
+        translated = language.characterVersions.gone;
     }
     return errorReportText(translated);
 }

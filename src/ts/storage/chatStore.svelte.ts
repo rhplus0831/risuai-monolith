@@ -656,6 +656,8 @@ type ChatEntryMeta = {
     modelPresetId?: string;
     bindingReview?: boolean;
     fmIndex: number;
+    /** The character version snapshot the chat is pinned to; absent while it follows its owner's current card. */
+    characterVersionId?: string;
 } & ChatTranslationFields &
     ChatMemorySummary;
 
@@ -1471,6 +1473,7 @@ function metaOf(
         modelPresetId?: unknown;
         bindingReview?: unknown;
         fmIndex?: unknown;
+        characterVersionId?: unknown;
     } & ChatMemoryInput,
     includeActivity = true,
 ): ChatEntryMeta {
@@ -1509,6 +1512,9 @@ function metaOf(
     }
     if (source.pinned === true) {
         meta.pinned = true;
+    }
+    if (typeof source.characterVersionId === "string" && source.characterVersionId !== "") {
+        meta.characterVersionId = source.characterVersionId;
     }
     // List-editable translation and memory metadata, as the server summary carries them.
     Object.assign(meta, chatTranslationSummary(source as Record<string, unknown>), chatMemorySummary(source));
@@ -1878,6 +1884,18 @@ export function activeChatCount(chaId: string): number {
 export function chatEntry(ref: ChatRef): ChatListEntry | undefined {
     const holding = holdingAt(ref.chaId);
     return holding?.ids.includes(ref.chatId) ? listEntry(holding, ref.chatId) : undefined;
+}
+
+/**
+ * The character version snapshot a member chat is pinned to (`Chat.characterVersionId`), from the
+ * loaded chat, else from its summary; undefined while it follows its owner's current card or is not
+ * a member. Reactive over that one field: the readers that resolve a chat's card run for every row
+ * and CBS variable, and `chatEntry` would subscribe each of them to every list field.
+ */
+export function chatCharacterVersionId(ref: ChatRef): string | undefined {
+    const holding = holdingAt(ref.chaId);
+    const id = (holding?.chats[slot(ref.chatId)] ?? holding?.summaries[slot(ref.chatId)])?.characterVersionId;
+    return typeof id === "string" && id !== "" ? id : undefined;
 }
 
 /**
@@ -4982,6 +5000,7 @@ const SUMMARY_FIELD_TYPES: Readonly<Record<string, "string" | "number" | "boolea
     modelPresetId: "string",
     bindingReview: "boolean",
     fmIndex: "number",
+    characterVersionId: "string",
     memoryEnabled: "boolean",
     memoryMode: "string",
     memoryPresetId: "string",
@@ -5339,12 +5358,12 @@ export type ChatResult = { applied: boolean; conflicts: string[] };
  * (otherwise the order change is dropped with a warning). The locks and the message patches are
  * checked before the mirror changes. A `hypaV3Data` that stays as held (`keepsHeldHypaV3Data`) is
  * dropped from the result alone: the rest of it still applies. `preserveFields` keeps the current
- * values of the named binding or memo fields, both in a diff and in a whole-chat replacement.
+ * values of the named binding, memo, or version pin fields, both in a diff and in a whole-chat replacement.
  */
 export function applyChatResult(
     baseline: ChatBaseline,
     result: DeepReadonly<Chat>,
-    preserveFields: readonly (keyof ChatBindingFields | "memos")[] = [],
+    preserveFields: readonly (keyof ChatBindingFields | "memos" | "characterVersionId")[] = [],
     policy?: PluginChatConflictPolicy,
 ): ChatResult {
     const conflicts: string[] = [];
@@ -5563,14 +5582,14 @@ export function applyChatResult(
  * a supplied read baseline, else the current mirror; new ones are created, and supplied active members exchange slots in the incoming order. Changes to a
  * message being generated are skipped with a warning. Without a read baseline, omitted memory
  * preferences are kept even when a reorder replaces the whole chat. `preserveFields` keeps the named
- * binding or memo fields on existing chats and strips them from new chats.
+ * binding, memo, or version pin fields on existing chats and strips them from new chats.
  */
 export function reconcileCharacterChats(
     chaId: string,
     incoming: readonly DeepReadonly<Chat>[],
     chatPage?: number,
     takeBaseline?: (ref: ChatRef) => ChatBaseline | undefined,
-    preserveFields: readonly (keyof ChatBindingFields | "memos")[] = [],
+    preserveFields: readonly (keyof ChatBindingFields | "memos" | "characterVersionId")[] = [],
     policy?: PluginChatConflictPolicy,
 ) {
     const character = findCharacter(chaId);

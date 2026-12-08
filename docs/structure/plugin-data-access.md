@@ -124,8 +124,11 @@
   character setters preserve the captured identity. Handing back a chat list leaves omitted chats in place.
 - `setDatabase({ plugins })` applies confirmed new or changed API 3.0 entries. Omitted plugins stay installed.
   `setDatabaseLite` drops the key. A chat instance uses `declinePluginInstalls` and can still apply the other keys.
-- `pluginPreservedChatKeys` keeps existing chat binding fields and `memos` through diffs and whole-chat replacement, and
-  strips them from new chats. Full chat reads expose stored memos as read-only in `risuai.d.ts`.
+- `pluginPreservedChatKeys` keeps existing chat binding fields, `memos`, and the version pin `characterVersionId`
+  through diffs and whole-chat replacement, and strips them from new chats. Full chat reads expose stored memos as
+  read-only in `risuai.d.ts`. Plugin character reads and writes stay on the stored record (the head), whatever version a
+  chat is pinned to; only the `chatOutput` listener's speaker copy is the
+  [job chat's card](network-jobs.md#job-callbacks).
 
 ## Recipes
 

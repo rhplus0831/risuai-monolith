@@ -1,5 +1,6 @@
 import { greetingText } from "../../../shared/greetings.ts";
 import { findCharacter } from "../storage/characterStore.svelte";
+import { effectiveCharacter } from "../storage/characterVersions.svelte";
 import { activeChatList, findChat } from "../storage/chatStore.svelte";
 
 type ChatBranch = {
@@ -102,7 +103,9 @@ export function getChatBranches(chaId: string) {
         if (!chat) {
             continue;
         }
-        const fm = greetingText(character, chat.fmIndex);
+        // Each chat's greeting comes from the card it uses: a chat pinned to a character version
+        // shows its snapshot's greeting (the head's until that snapshot is loaded).
+        const fm = greetingText(effectiveCharacter({ chaId, chatId: entry.id }) ?? character, chat.fmIndex);
         const hashes: string[] = [simpleHasher(fm)];
         for (const message of chat.message) {
             hashes.push(simpleHasher(message.data));

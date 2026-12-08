@@ -1,6 +1,7 @@
 <script lang="ts">
     import { getModelInfoForMode } from "src/ts/model/modellist";
     import { selectedCharacter, characterList } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter, resolvedEffectiveCharacterNow } from "src/ts/storage/characterVersions.svelte";
     import { settings, activePreset, activePersona, currentPersonaRecord } from "src/ts/storage/settingsViews.svelte";
     import Suggestion from "./Suggestion.svelte";
     import {
@@ -42,7 +43,7 @@
         chatBindingDialog,
     } from "../../ts/stores.svelte";
     import { chatBinding } from "../../ts/storage/chatBinding.svelte";
-    import { refuseOrphanedOverrides } from "src/ts/process/loreOverrides";
+    import { loadOverrideOwner, overrideOwnerUnloaded, refuseOrphanedOverrides } from "src/ts/process/loreOverrides";
     import { askLoreBudgetStop, wantsLoreBudgetStop } from "src/ts/process/loreBudgetStop";
     import type { ServerSendResult } from "src/ts/process/serverGeneration";
     import { onDestroy, tick, untrack } from "svelte";
@@ -310,10 +311,21 @@
     setChatStyleRegistry(chatStyles);
     onDestroy(() => chatStyles.destroy());
     let { openModuleList = $bindable(false), openChatList = $bindable(false), customStyle = "" }: Props = $props();
-    const currentCharacter = $derived.by(() => {
+    /** The selected character's own record (the head): the target of this screen's character writes. */
+    const headCharacter = $derived.by(() => {
         const character = selectedCharacter();
         return character?.type === "character" ? character : undefined;
     });
+    /**
+     * The character the open chat shows: the head, or the read-only view of the card a chat pinned to
+     * a character version uses (the head while that snapshot loads).
+     */
+    const currentCharacter = $derived.by(() => {
+        const character = effectiveCharacter();
+        return character?.type === "character" ? character : undefined;
+    });
+    /** Creator notes dismissed on a pinned chat: its card is read-only, so the choice lasts while the screen does. */
+    let dismissedQuoteCharacter: object | null = $state.raw(null);
     let currentChat = $derived(selectedChat());
     const ownedJobIds = $derived.by(() => {
         const ref = currentChatRef();
@@ -1121,6 +1133,22 @@
                 return;
             }
         }
+        // A pinned chat's override check below reads its version snapshot from the cache. A snapshot
+        // that is not loaded is read first, with the same rechecks as after the tail read.
+        if (overrideOwnerUnloaded(ref)) {
+            const release = pinChat(ref);
+            try {
+                await loadOverrideOwner(ref);
+            } finally {
+                release();
+            }
+            if (chatOwnerToken(ref.chaId) !== owner || displayGeneration !== display || chatKey !== key || !chatShown)
+                return;
+            if (isScreenBusy(ref)) {
+                alertError(language.chatGenerating);
+                return;
+            }
+        }
         const char = characterOf();
         const cha = findChat(ref)?.message;
         if (!char || char.type === "group" || !cha) {
@@ -1199,6 +1227,18 @@
     async function sendDraftMessage() {
         const ref = currentChatRef();
         if (!ref || ref.chaId === "§playground") return;
+        // The override check below reads a pinned chat's version snapshot from the cache.
+        if (overrideOwnerUnloaded(ref)) {
+            const owner = chatOwnerToken(ref.chaId);
+            const release = pinChat(ref);
+            try {
+                await loadOverrideOwner(ref);
+            } finally {
+                release();
+            }
+            const now = currentChatRef();
+            if (chatOwnerToken(ref.chaId) !== owner || now?.chaId !== ref.chaId || now.chatId !== ref.chatId) return;
+        }
         if (isScreenBusy(ref)) {
             alertError(language.chatGenerating);
             return;
@@ -1373,6 +1413,23 @@
             const current = currentChatRef();
             if (current?.chaId !== ref.chaId || current.chatId !== ref.chatId) return;
         }
+        // The override check further down reads a pinned chat's version snapshot from the cache.
+        if (overrideOwnerUnloaded(ref)) {
+            const release = pinChat(ref);
+            try {
+                await loadOverrideOwner(ref);
+            } finally {
+                release();
+            }
+            const current = currentChatRef();
+            if (current?.chaId !== ref.chaId || current.chatId !== ref.chatId || !currentChat || rerollAwaitsHello) {
+                return;
+            }
+            if (isScreenBusy(ref)) {
+                alertError(language.chatGenerating);
+                return;
+            }
+        }
         let carrier = rerollCarrier(currentChat);
         const next = neighborCandidateId(carrier, 1);
         if (next) {
@@ -1459,6 +1516,15 @@
      * (and the unsafe-restoration alert after it).
      */
     async function rerollByRemoval(ref: ChatRef, askLoreStop: boolean) {
+        // Before the checks: the override check reads a pinned chat's version snapshot from the cache.
+        if (overrideOwnerUnloaded(ref)) {
+            const release = pinChat(ref);
+            try {
+                await loadOverrideOwner(ref);
+            } finally {
+                release();
+            }
+        }
         if (isScreenBusy(ref)) {
             alertError(language.chatGenerating);
             return;
@@ -2183,7 +2249,7 @@
             {/await}
         {/if}
     {:else if !chatShown}
-        <ClosedChatScreen character={currentCharacter} />
+        <ClosedChatScreen character={headCharacter ?? currentCharacter} />
     {:else if currentChat}
         {@const displayedChat = currentChatRef()}
         {@const screenBusy =
@@ -2927,7 +2993,8 @@
                         }}
                         onReroll={() => {
                             const ref = greetingChatRef;
-                            const cha = characterList().find((entry) => entry.chaId === ref?.chaId);
+                            // The greetings of the card the chat uses; nothing moves while its snapshot loads.
+                            const cha = ref ? resolvedEffectiveCharacterNow(ref).character : undefined;
                             const chat = ref ? findChat(ref) : undefined;
                             if (cha && cha.type !== "group" && ref && chat) {
                                 setChatMeta(ref, {
@@ -2937,7 +3004,7 @@
                         }}
                         unReroll={() => {
                             const ref = greetingChatRef;
-                            const cha = characterList().find((entry) => entry.chaId === ref?.chaId);
+                            const cha = ref ? resolvedEffectiveCharacterNow(ref).character : undefined;
                             const chat = ref ? findChat(ref) : undefined;
                             if (cha && cha.type !== "group" && ref && chat) {
                                 setChatMeta(ref, {
@@ -2958,11 +3025,17 @@
                         {language.aiGenerationWarning}
                     </div>
                 {/if}
-                {#if !holdGreeting && !currentCharacter.removedQuotes && currentCharacter.creatorNotes.length >= 2}
+                {#if !holdGreeting && !currentCharacter.removedQuotes && currentCharacter.creatorNotes.length >= 2 && dismissedQuoteCharacter !== currentCharacter}
                     <CreatorQuote
                         quote={currentCharacter.creatorNotes}
                         onRemove={() => {
-                            if (currentCharacter) currentCharacter.removedQuotes = true;
+                            // The head's own card records the choice. A pinned chat shows a version's
+                            // card, which is read-only: there the notes are only hidden for now.
+                            if (currentCharacter && currentCharacter === headCharacter) {
+                                headCharacter.removedQuotes = true;
+                            } else {
+                                dismissedQuoteCharacter = currentCharacter ?? null;
+                            }
                         }}
                     />
                 {/if}

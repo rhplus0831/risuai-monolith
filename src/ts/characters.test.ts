@@ -38,6 +38,7 @@ vi.mock("src/lang", () => ({
         removeConfirm: "?",
         removeConfirm2: "?",
         characterCatalog: { duplicateFailed: "Could not duplicate" },
+        characterVersions: { duplicateLeftOut: (count: number) => `Left out ${count} pinned chats` },
         characterTrash: {
             changed: "changed",
             unknown: "unknown",
@@ -885,4 +886,60 @@ describe("character catalog actions", () => {
         const copiedStory = copy.chats.find(({ data }) => data.name === "Story")!;
         expect(copiedStory.data.message).toHaveLength(120);
     });
+});
+
+it.each([false, true])("duplicates only head chats and reports omissions (all pinned: %s)", async (allPinned) => {
+    const version = { id: "v1", label: "Old", characterVersion: "1", createdAt: 1 };
+    const b = await boot({
+        summaries: true,
+        seed(fake) {
+            fake.set("characters", "a", character("a", "Head", { desc: "Head card", versions: [version] }));
+            fake.chatBatch([
+                {
+                    characterId: "a",
+                    chatId: "story",
+                    baseRevision: fake.chat("a", "story")!.revision,
+                    ops: [{ op: "meta", set: { characterVersionId: "v1" } }],
+                },
+                {
+                    characterId: "a",
+                    chatId: "follow",
+                    baseRevision: null,
+                    ops: [
+                        {
+                            op: "create",
+                            chat: {
+                                id: "follow",
+                                name: "Follows head",
+                                message: [],
+                                note: "",
+                                localLore: [],
+                                ...(allPinned ? { characterVersionId: "v1" } : {}),
+                            },
+                        },
+                    ],
+                },
+            ]);
+        },
+    });
+    const source = JSON.stringify(
+        b.fake.store.readRefs([{ kind: b.fake.kind("characters"), id: "a" }], { chatCollections: ["a"] }),
+    );
+    const id = await b.characters.duplicateCharacter("a");
+    expect(id).toEqual(expect.any(String));
+    expect(id).not.toBe("a");
+    await b.sync.flushResources();
+    const duplicate = b.fake.record("characters", id!)!.data;
+    expect(duplicate).toMatchObject({ name: "Head Copy", desc: "Head card" });
+    expect(duplicate).not.toHaveProperty("versions");
+    const copied = b.fake.store.readRefs([], { chatCollections: [id!] }).chatCollections[0].chats;
+    expect(copied).toHaveLength(1);
+    expect(copied[0].data).toMatchObject({ name: allPinned ? "Chat 1" : "Follows head", message: [] });
+    expect(copied[0].data).not.toHaveProperty("characterVersionId");
+    expect(alerts.normal).toHaveBeenCalledWith(`Left out ${allPinned ? 2 : 1} pinned chats`);
+    expect(
+        JSON.stringify(
+            b.fake.store.readRefs([{ kind: b.fake.kind("characters"), id: "a" }], { chatCollections: ["a"] }),
+        ),
+    ).toBe(source);
 });

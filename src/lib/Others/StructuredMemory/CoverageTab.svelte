@@ -23,6 +23,7 @@
         type StructuredMemoryCoverage,
     } from "src/ts/process/structuredMemory.svelte";
     import { findCharacter } from "src/ts/storage/characterStore.svelte";
+    import { settledEffectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { findChat } from "src/ts/storage/chatStore.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { ChatTokenizer } from "src/ts/tokenizer";
@@ -90,7 +91,8 @@
 
     const heldChat = $derived(findChat(chatRef));
     const messages = $derived(transcriptComplete ? (heldChat?.message ?? []) : []);
-    const greeting = $derived(memoryPanelGreeting(findCharacter(chatRef.chaId), heldChat));
+    // The greeting of the card the chat uses (a pinned chat's snapshot): the head's would mark its citations changed.
+    const greeting = $derived(memoryPanelGreeting(settledEffectiveCharacter(chatRef), heldChat));
     const hashOf = memoryMessageHasher();
     // Only a complete transcript can establish missing or changed citations.
     const reconciled = $derived(

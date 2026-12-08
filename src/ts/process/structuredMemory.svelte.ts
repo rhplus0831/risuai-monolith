@@ -198,10 +198,19 @@ import { authFetch, ensureAuth } from "../storage/serverAuth";
  * moved on, or, for a write, something that can write it holds the chat. A revert can also be
  * `superseded`, when something later stands on the change. A restore and an import can also be `tooLarge`,
  * when their records are over the route's body cap, and so can a projection, when the chat's events are
- * over a read round.
+ * over a read round. A route that reads the chat's card answers `characterVersionGone` for a chat pinned
+ * to a character version snapshot that is gone.
  */
 export type StructuredMemoryRefusal =
-    "chatGone" | "recordGone" | "epoch" | "changed" | "fenced" | "superseded" | "tooLarge" | "duplicateThreadTitle";
+    | "chatGone"
+    | "recordGone"
+    | "epoch"
+    | "changed"
+    | "fenced"
+    | "superseded"
+    | "tooLarge"
+    | "duplicateThreadTitle"
+    | "characterVersionGone";
 
 /**
  * A route's checked value, an expected refusal, or a failed request/invalid answer with error text.
@@ -267,11 +276,26 @@ async function readBody(response: Response): Promise<AnswerBody> {
     }
 }
 
+/**
+ * A 409 `characterVersionGone`: the chat is pinned to a character version snapshot that is gone, so a
+ * route that reads its card (the greeting) wrote and answered nothing. Checked before any 409 is
+ * read as "the memory changed": refreshing cannot help until the chat is switched to another version.
+ */
+function versionGoneOf(response: Response, body: AnswerBody): Unanswered | null {
+    return response.status === 409 && body.error === "characterVersionGone"
+        ? { outcome: "refused", reason: "characterVersionGone" }
+        : null;
+}
+
 /** The refusal or failure of a route's non-2xx answer (a 412 halts saving). */
 function refusalOf(response: Response, body: AnswerBody): Unanswered {
     if (response.status === 412 && body.error === "EpochMismatch") {
         epochMismatch(typeof body.epoch === "string" ? body.epoch : "");
         return { outcome: "refused", reason: "epoch" };
+    }
+    const versionGone = versionGoneOf(response, body);
+    if (versionGone) {
+        return versionGone;
     }
     if (response.status === 404 && (body.reason === "chatGone" || body.reason === "recordGone")) {
         return { outcome: "refused", reason: body.reason };
@@ -284,7 +308,10 @@ function refusalOf(response: Response, body: AnswerBody): Unanswered {
 
 /** A round's 409 refusal means the revision or Log generation the read named changed. */
 function roundRefusalOf(response: Response, body: AnswerBody): Unanswered {
-    return response.status === 409 ? { outcome: "refused", reason: "changed" } : refusalOf(response, body);
+    return (
+        versionGoneOf(response, body) ??
+        (response.status === 409 ? { outcome: "refused", reason: "changed" } : refusalOf(response, body))
+    );
 }
 
 /** An edit's refusal: a 409 says what holds the chat, or that the memory moved on since its revision. */
@@ -292,9 +319,12 @@ function editRefusalOf(response: Response, body: AnswerBody): Unanswered {
     if (response.status === 400 && body.reason === "duplicateThreadTitle") {
         return { outcome: "refused", reason: body.reason };
     }
-    return response.status === 409
-        ? { outcome: "refused", reason: body.reason === "fenced" ? "fenced" : "changed" }
-        : refusalOf(response, body);
+    return (
+        versionGoneOf(response, body) ??
+        (response.status === 409
+            ? { outcome: "refused", reason: body.reason === "fenced" ? "fenced" : "changed" }
+            : refusalOf(response, body))
+    );
 }
 
 /** A revert's refusal: an edit's, and a 409 that says a later change stands on this one. */

@@ -2,7 +2,12 @@ import { auxFetchJson } from "../network/auxFetch";
 import { auxSecretSet } from "../storage/auxSecrets";
 import { resolveDeepLXTarget } from "../../../shared/auxTargets.ts";
 import { getModelInfoForMode } from "../model/modellist";
-import { type AnyClientCharacter, selectedCharacter } from "../storage/characterStore.svelte";
+import { type AnyClientCharacter } from "../storage/characterStore.svelte";
+import {
+    resolvedEffectiveCharacterNow,
+    resolveEffectiveCharacter,
+    settledEffectiveCharacter,
+} from "../storage/characterVersions.svelte";
 import {
     settings,
     activePersona,
@@ -11,6 +16,7 @@ import {
     readPresetFieldOf,
 } from "../storage/settingsViews.svelte";
 import type { ChatContextIds } from "../storage/chatBinding.svelte";
+import { currentChatRef, type ChatRef } from "../storage/chatStore.svelte";
 import { get } from "svelte/store";
 import { type customscript } from "../storage/database.svelte";
 import type { TranslatorPreset } from "./presets";
@@ -704,7 +710,10 @@ export function isExpTranslator() {
 
 /**
  * Rendered-path entrypoint for `src/lib/ChatScreens/ChatBody.svelte`; captures the transform and
- * LLM context before awaiting, sharing the latter between the cache probe and the run.
+ * LLM context before awaiting, sharing the latter between the cache probe and the run. The one
+ * await before the LLM context is the read of the version snapshot of a pinned chat that is not
+ * loaded yet (the transform is captured before it): the note and the character's `edittrans`
+ * scripts are those of the card the chat uses.
  * The non-LLM traversal skips script/style elements and `translate=no` subtrees it visits. With
  * combineTranslation, paragraphs with a blacklisted or `translate=no` descendant at any depth take
  * the per-node path. Other eligible paragraphs are flattened by `getNodetextToSentence` in
@@ -754,10 +763,17 @@ export async function translateHTML(
     }
     // The server transform's context: the caller's, or captured before the first await.
     const transform = capturedTransform === undefined ? captureTransform(chatID) : capturedTransform;
+    // A chat pinned to a character version translates with its snapshot's note and scripts. A
+    // snapshot that is not loaded is read first; the transform context above is already captured.
+    const cardRef = transform?.chatRef ?? currentChatRef();
+    if (cardRef && "unresolved" in resolvedEffectiveCharacterNow(cardRef)) {
+        await resolveEffectiveCharacter(cardRef).catch(() => {});
+        signal?.throwIfAborted();
+    }
     let alwaysExistChar: AnyClientCharacter | simpleCharacterArgument;
     if (charArg !== "") {
         if (typeof charArg === "string") {
-            alwaysExistChar = selectedCharacter();
+            alwaysExistChar = translationCharacter(transform?.chatRef);
         } else {
             alwaysExistChar = charArg;
         }
@@ -1006,11 +1022,21 @@ interface LLMTranslationContext {
     requestIds: ChatContextIds;
 }
 
+/**
+ * The character whose card a translation for chat `ref` reads (default: the selected character's
+ * selected chat): the head, or the snapshot's card for a chat pinned to a character version.
+ * Undefined, never the head, while a pinned chat's snapshot is not loaded or is gone: such a
+ * translation runs without a note and without the card's scripts. Reactive.
+ */
+function translationCharacter(ref?: ChatRef | null): AnyClientCharacter | undefined {
+    return settledEffectiveCharacter(ref ?? undefined);
+}
+
 function resolveTranslatorNote(explicit: string | undefined): string {
     if (explicit !== undefined) {
         return explicit;
     }
-    const currentChar = selectedCharacter();
+    const currentChar = translationCharacter();
     return currentChar?.type === "character" ? (currentChar.translatorNote ?? "") : "";
 }
 
@@ -1018,7 +1044,8 @@ function resolveTranslatorNote(explicit: string | undefined): string {
  * The preset's steps (`arg.preset`, else the selected chat's preset or the global one; a plain copy:
  * an edit or a conflict reload during the requests changes neither the run nor its cache key) and the
  * languages and translator note, each from `arg` when supplied (including an empty note) and otherwise
- * as `translateHTML` resolves it: the language settings and the selected character's note.
+ * as `translateHTML` resolves it: the language settings and the note of the card the selected chat uses
+ * (`translationCharacter`).
  * `runTranslator` captures the note once for all chunks. The request ids are
  * `arg.requestIds` (a caller's capture for several calls), else the settings views' (the selected
  * chat's bound ids where they exist, else the tab's selection).
@@ -1376,7 +1403,7 @@ export function applyEdittransToStoredTranslation(
     if (charArg === "") {
         return text;
     }
-    const alwaysExistChar = typeof charArg === "string" ? selectedCharacter() : charArg;
+    const alwaysExistChar = typeof charArg === "string" ? translationCharacter(transform?.chatRef) : charArg;
     return applyEdittransRegex(text, charArg, alwaysExistChar, chatID, transform);
 }
 

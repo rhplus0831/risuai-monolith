@@ -3,6 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MemoryPage } from "../../../shared/structuredMemory.ts";
 import { setEpochMismatchListener, setResourceEpoch } from "../storage/resourceClient";
 import {
+    readStructuredMemoryContents,
+    readStructuredMemoryCoverage,
+    editStructuredMemory,
     memoryPageHistoryView,
     memoryReceiptView,
     memoryRunView,
@@ -299,4 +302,22 @@ it("serializes structured relationships in renderMemoryPage frontmatter without 
     });
     expect(markdown).toContain('relationships: [{"id":"rel-1"');
     expect(markdown).not.toContain("## relationships");
+});
+
+it("keeps deleted-version refusals distinct from changed memory for reads, rounds, and edits", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+        authFetch.mockImplementation(async () =>
+            Response.json({ error: "characterVersionGone", versionId: "v1" }, { status: 409 }),
+        );
+        const calls = [
+            () => readStructuredMemoryContents(ref),
+            () => readStructuredMemoryCoverage(ref),
+            () => editStructuredMemory(ref, "revision", { kind: "sectionDelete", pageId: "p", heading: "Facts" }),
+        ];
+        for (const call of calls) expect(await call()).toEqual({ outcome: "refused", reason: "characterVersionGone" });
+        expect(authFetch).toHaveBeenCalledTimes(3);
+    } finally {
+        vi.useRealTimers();
+    }
 });

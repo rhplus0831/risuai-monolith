@@ -1,4 +1,5 @@
-import { type ClientCharacter, characterList, selectedCharacter } from "../../storage/characterStore.svelte";
+import { type ClientCharacter, selectedCharacter } from "../../storage/characterStore.svelte";
+import { resolveEffectiveCharacter, type ResolvedEffectiveCharacter } from "../../storage/characterVersions.svelte";
 import {
     settings,
     activeMainProfile,
@@ -908,7 +909,22 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
     // The names of the request's chat, read once now (the selected chat can change during the run):
     // its character and its persona (the captured context's), else the selected ones.
     const chatRef = arg.chatRef ?? arg.pluginContext?.chatRef;
-    const currentChar = chatRef ? characterList().find((entry) => entry?.chaId === chatRef.chaId) : selectedCharacter();
+    // The name comes from the card the chat uses: a chat pinned to a character version has its
+    // snapshot's name, as the server's requests for it have.
+    let currentChar = chatRef ? undefined : selectedCharacter();
+    if (chatRef) {
+        let resolved: ResolvedEffectiveCharacter;
+        try {
+            resolved = await resolveEffectiveCharacter(chatRef);
+        } catch (error) {
+            console.error("[Request]", error);
+            return { type: "fail", result: language.characterVersions.loadFailed };
+        }
+        if (resolved.missingVersionId !== undefined) {
+            return { type: "fail", result: language.characterVersions.gone };
+        }
+        currentChar = resolved.character;
+    }
     const characterName = currentChar?.name ?? "";
     const personaId = arg.pluginContext?.personaId ?? (chatRef ? undefined : arg.requestIds?.personaId);
     const userName =

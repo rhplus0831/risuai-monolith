@@ -546,6 +546,20 @@ describe("alert helpers over the queue", () => {
         vi.restoreAllMocks();
     });
 
+    it("shows the localized deleted-version message for characterVersionGone job failures", () => {
+        const end = {
+            type: "error" as const,
+            epoch: "e",
+            reason: "failed" as const,
+            status: 409,
+            code: "characterVersionGone" as const,
+            message: "characterVersionGone",
+        };
+        expect(jobErrorText(end)).toBe(languageEnglish.characterVersions.gone);
+        alertJobError("job-v1", end);
+        expect(current()).toMatchObject({ msg: languageEnglish.characterVersions.gone });
+    });
+
     it("formats collected job errors with the displayed text without opening a dialog", () => {
         const base = {
             type: "error" as const,

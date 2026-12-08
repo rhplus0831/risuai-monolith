@@ -42,6 +42,15 @@ export class ChatLoreOverrideOrphanedError extends Error {
     }
 }
 
+export class CharacterVersionGoneError extends Error {
+    readonly versionId: string;
+    constructor(versionId: string) {
+        super("characterVersionGone");
+        this.name = "CharacterVersionGoneError";
+        this.versionId = versionId;
+    }
+}
+
 export class GenerationCreateError extends Error {
     readonly uncertain: boolean;
     override readonly cause: unknown;
@@ -128,6 +137,7 @@ export function createGenerationJobsMock(overrides: Partial<GenerationJobsModule
         GenerationStaleError,
         ChatBindingRefusedError,
         ChatLoreOverrideOrphanedError,
+        CharacterVersionGoneError,
         generationClientId: vi.fn<GenerationJobsModule["generationClientId"]>(() => "client"),
         savedGenerationJobs: vi.fn<GenerationJobsModule["savedGenerationJobs"]>(() => ({})),
         savedGenerationJobIds: vi.fn<GenerationJobsModule["savedGenerationJobIds"]>(() => []),

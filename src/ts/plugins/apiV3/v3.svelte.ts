@@ -220,7 +220,7 @@ export { customV3ProviderMetaStore } from "./providerMeta";
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer, type LLMModel } from "src/ts/model/types";
 import { sendChat as processSendChat } from "src/ts/process/index.svelte";
 import { isChatBusy } from "src/ts/process/chatStatus.svelte";
-import { refuseOrphanedOverrides } from "src/ts/process/loreOverrides";
+import { loadOverrideOwner, overrideOwnerUnloaded, refuseOrphanedOverrides } from "src/ts/process/loreOverrides";
 import { checkServerJobBinding } from "src/ts/process/serverCommands";
 import { localSendRefusal } from "../devicePlugins";
 import { readStructuredMemoryProjection, readStructuredMemoryRevisions } from "src/ts/process/structuredMemory.svelte";
@@ -2426,7 +2426,14 @@ function archivedCharacterWrite(char: unknown, chaId: string | undefined): "targ
 }
 
 /** Plugin writes keep these fields on existing chats and omit them from new chats. */
-const pluginPreservedChatKeys = ["promptPresetId", "modelPresetId", "bindedPersona", "bindingReview", "memos"] as const;
+const pluginPreservedChatKeys = [
+    "promptPresetId",
+    "modelPresetId",
+    "bindedPersona",
+    "bindingReview",
+    "memos",
+    "characterVersionId",
+] as const;
 
 function withoutPluginPreservedChatKeys(fields: Record<string, unknown>) {
     if (!Array.isArray(fields.chats)) return fields;
@@ -4766,6 +4773,9 @@ export const makeRisuaiAPIV3 = (
                     // ids) refuses the call.
                     checkPluginChat(ref, owner!);
                     const loaded = await ensureChatLoaded(ref);
+                    // A pinned chat's override check below reads its version snapshot from the cache:
+                    // loaded here, before the step that must not await.
+                    if (overrideOwnerUnloaded(ref)) await loadOverrideOwner(ref);
                     checkPluginChat(ref, owner!, !!loaded);
                 }
                 const target = context ? contextTarget(context) : undefined;

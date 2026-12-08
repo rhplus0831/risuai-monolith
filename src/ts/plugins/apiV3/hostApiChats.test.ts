@@ -1762,3 +1762,20 @@ describe("plugin write safety", () => {
         expect(chatStore.findChat(refK)?.note).toBe("Legacy note");
     });
 });
+
+it("plugin chat replacements preserve the host's version pin when omitted or overwritten", async () => {
+    fakeSaveClock();
+    vi.spyOn(permissionStore, "recordPermissionGrants").mockResolvedValue(undefined);
+    chatStore.setChatMeta(refK, { characterVersionId: "v1" });
+    const api = await makeApi();
+    for (const supplied of [undefined, "other-version"]) {
+        const copy: Chat = await api.getChatFromIndex(0, 0);
+        if (supplied === undefined) delete copy.characterVersionId;
+        else copy.characterVersionId = supplied;
+        copy.note = `Plugin note ${supplied}`;
+        copy.message.reverse();
+        await api.setChatToIndex(0, 0, copy);
+        expect(chatStore.findChat(refK)).toMatchObject({ note: `Plugin note ${supplied}`, characterVersionId: "v1" });
+    }
+    expect(warnings()).toEqual([]);
+});

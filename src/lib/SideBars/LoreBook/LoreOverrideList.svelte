@@ -2,7 +2,7 @@
     import { v4 } from "uuid";
     import { language } from "src/lang";
     import { alertConfirm, alertError } from "src/ts/alert";
-    import { findCharacter, selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter, effectiveCharacterState } from "src/ts/storage/characterVersions.svelte";
     import {
         chatOwnerToken,
         currentChatRef,
@@ -21,15 +21,17 @@
     import LoreOverrideRow, { type EntryState, type FolderState } from "./LoreOverrideRow.svelte";
 
     /**
-     * The selected chat's lore overrides: the chat owner's `globalLore` (the group's own lore for a group), nested by
+     * The selected chat's lore overrides: the `globalLore` of the card the chat uses (`effectiveCharacter`: the
+     * owner's, the group's own lore for a group, or the snapshot's for a chat pinned to a character version), nested by
      * non-empty string folder key with repeated and cyclic keys guarded, and the orphans. An entry's override is the
      * first draft override with the id of the owner's first entry with that id, as `mergeOwnerLore`
      * (`shared/lore/overrides.ts`) matches before any folder grouping.
      *
      * Override or Off pins a full copy into `useLoreOverridesDraft` (`src/ts/storage/loreOverridesDraft.svelte.ts`)
      * in one push, after the loaded-chat and send-fence (`loreWriteFenced`) checks, giving a missing or duplicate
-     * original id a fresh UUID through a nested character write; Override ↔ Off flips `off` on the copy and keeps its
-     * edits. A folder's Off sets `off` on its override, or pins the folder with `off: true`; On removes every override
+     * original id a fresh UUID through a nested character write (a snapshot's entry is frozen, so such an entry
+     * of a pinned chat is not overridden); Override ↔ Off flips `off` on the copy and keeps its edits. A folder's
+     * Off sets `off` on its override, or pins the folder with `off: true`; On removes every override
      * with its id from the draft without confirmation, so members return to their own states; a parent never changes
      * a nested folder. Turn-off-all sets each entry inside the folder, nested folders' included, Off on its own in one
      * draft change, without confirmation (an existing override keeps its edits, a missing one is pinned); no folder's
@@ -58,7 +60,10 @@
     const keyOf = (ref: ChatRef | null) => (ref ? `${ref.chaId}\u0000${ref.chatId}` : "");
     const mountedKey = keyOf(mountedRef);
     const locked = $derived(mountedRef !== null && loreWriteFenced(mountedRef));
-    const ownerLore = () => selectedCharacter()?.globalLore ?? [];
+    // The lore of the card the chat uses: a chat pinned to a character version overrides its snapshot's entries.
+    const ownerLore = () => effectiveCharacter()?.globalLore ?? [];
+    /** A pinned chat's card is a frozen snapshot: its entries cannot be written. */
+    const ownerFrozen = () => effectiveCharacterState().state === "ready";
     const goneEntry = (): loreBook => ({
         key: "",
         comment: "",
@@ -191,12 +196,20 @@
     function writableRef(book: loreBook): ChatRef | undefined {
         const ref = currentChatRef();
         if (!ref || !selectedChat() || keyOf(ref) !== mountedKey || draft.key !== mountedKey) return;
+        // While a pinned chat's snapshot loads (or is gone), the list shows the head's lore, which
+        // is not the chat's: nothing is overridden from it.
+        const owner = effectiveCharacterState(ref).state;
+        if (owner !== "head" && owner !== "ready") return;
         return holdsOriginal(book) ? ref : undefined;
     }
     function pin(book: loreBook, off: boolean) {
         const ref = writableRef(book);
         if (!ref || refuseFenced(ref) || overrideFor(book)) return;
-        if (!book.id || ownerLore().some((entry) => entry !== book && entry.id === book.id)) book.id = v4();
+        if (!book.id || ownerLore().some((entry) => entry !== book && entry.id === book.id)) {
+            // An entry is overridden by its own id; a snapshot's entry cannot be given one.
+            if (ownerFrozen()) return;
+            book.id = v4();
+        }
         const entry = JSON.parse(JSON.stringify($state.snapshot(book))) as ChatLoreOverride["entry"];
         draft.value.push({ entry, off });
     }
@@ -258,8 +271,8 @@
         if (ref && ids.length) void release(ref, ids, true);
     }
     /** Whether releasing changes more than the state: a collected entry copy differs from its original. */
-    function hasEdits(chaId: string, collected: DeepReadonly<ChatLoreOverride[]>) {
-        const lore = findCharacter(chaId)?.globalLore ?? [];
+    function hasEdits({ chaId, chatId }: ChatRef, collected: DeepReadonly<ChatLoreOverride[]>) {
+        const lore = effectiveCharacter({ chaId, chatId })?.globalLore ?? [];
         return collected.some((override) => {
             const original = lore.find((entry) => entry.id === override.entry.id);
             if (original?.mode === "folder") return false;
@@ -291,7 +304,7 @@
             if (!chat) return;
             const collected = collect(chat);
             if (!collected.length) return;
-            if (bulk || hasEdits(ref.chaId, collected)) {
+            if (bulk || hasEdits(ref, collected)) {
                 const before = JSON.stringify($state.snapshot(collected));
                 const count = new Set(collected.map((override) => override.entry.id)).size;
                 const strings = language.chatLoreOverrides;

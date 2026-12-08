@@ -1,6 +1,6 @@
 <script lang="ts">
     import { language } from "src/lang";
-    import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { activePreset } from "src/ts/storage/settingsViews.svelte";
     import TextInput from "../UI/GUI/TextInput.svelte";
     import NumberInput from "../UI/GUI/NumberInput.svelte";
@@ -23,7 +23,7 @@
     import { getUserName, selectSingleFile } from "src/ts/util";
     import { previewChat, sendChat, type OpenAIChat } from "src/ts/process/index.svelte";
     import { isChatBusy } from "src/ts/process/chatStatus.svelte";
-    import { refuseOrphanedOverrides } from "src/ts/process/loreOverrides";
+    import { loadOverrideOwner, overrideOwnerUnloaded, refuseOrphanedOverrides } from "src/ts/process/loreOverrides";
     import { checkServerJobBinding } from "src/ts/process/serverCommands";
     import { alertStore } from "src/ts/stores.svelte";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
@@ -42,7 +42,8 @@
      * (`withheldPreviewNoteMarkdown`), read when the result is shown.
      */
 
-    const currentCharacter = $derived(selectedCharacter());
+    // The open chat's card: a chat pinned to a character version previews and counts its snapshot.
+    const currentCharacter = $derived(effectiveCharacter());
     const currentChat = $derived(selectedChat());
     const chatTokenLabel = $derived(
         chatCoordinates(currentChatRef())?.partial ? language.loadedChatWindow : language.currentChat,
@@ -299,6 +300,9 @@
                 return;
             }
             for (const line of autopilot) {
+                // The override check reads a pinned chat's version snapshot from the cache; the checks
+                // after this await cover whatever it let change.
+                if (overrideOwnerUnloaded(ref)) await loadOverrideOwner(ref);
                 if (!findChat(ref) || isChatBusy(ref) || refuseOrphanedOverrides(ref) || !checkServerJobBinding(ref)) {
                     return;
                 }

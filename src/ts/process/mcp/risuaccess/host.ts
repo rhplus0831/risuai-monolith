@@ -3,7 +3,12 @@ import { language } from "src/lang";
 import { alertConfirm } from "src/ts/alert";
 import { findCharacter, updateCharacter, characterList } from "src/ts/storage/characterStore.svelte";
 import { findModule, setModuleEnabled, updateModule } from "src/ts/storage/collectionStore.svelte";
-import { MutationValidationError } from "src/ts/storage/mutationValidation";
+import {
+    chatVersionPin,
+    patchesCharacterCard,
+    resolvedEffectiveCharacterNow,
+} from "src/ts/storage/characterVersions.svelte";
+import { CHARACTER_FIXED_FIELDS, MutationValidationError } from "src/ts/storage/mutationValidation";
 import type { RisuAccessHost, RisuAccessWrite } from "../../../../../shared/mcp/risuaccess/host.ts";
 import { getCharacter } from "./utils";
 import { type ChatRef, ensureChatLoaded, selectedChatId } from "src/ts/storage/chatStore.svelte";
@@ -28,26 +33,61 @@ function written(write: () => boolean): RisuAccessWrite {
  * character, and that character's history is that chat, as a server job's scope does
  * (`server/src/mcp/internal.ts`). Another character's history is its selected chat in this tab.
  * `null` is a request without a chat: an empty id names no character. `undefined` (a call without a
- * request, the Playground) keeps the selection. A request's host is built per call by
+ * request, the Playground) keeps the selection and reads the stored records. A request's chat that is
+ * pinned to a character version reads its character under that snapshot's card (`asRead`), also when a
+ * lookup by id or name resolves to it, and refuses a patch of that character's card fields, as the
+ * server host does; the catalog listing stays the stored records. A request's host is built per call by
  * `src/ts/process/mcp/risuaccess/client.ts`; failures retain the tab's behavior: a character with
  * no selected chat reads as an empty history when its history is resolved through that selection.
  */
 export function tabRisuAccessHostFor(chatRef: ChatRef | null | undefined): RisuAccessHost {
+    /**
+     * `found` as a tool reads it: the request chat's character under the card that chat uses now,
+     * any other character as stored. The host is synchronous, so a pinned chat's snapshot comes
+     * from the cache, which the call's entry filled (`RisuAccessClient.callToolForChat`). A
+     * snapshot that is gone or not loaded answers no character, never the stored card the chat
+     * does not use.
+     */
+    const asRead = <T extends { chaId: string }>(found: T | undefined): T | undefined =>
+        chatRef && found?.chaId === chatRef.chaId
+            ? (resolvedEffectiveCharacterNow(chatRef).character as unknown as T | undefined)
+            : found;
     return {
+        // The lookup is by the stored id or name; the request chat's character is then read as its chat uses it.
         getCharacter: (id) => {
             if (id || chatRef === undefined) {
-                return getCharacter(id);
+                return asRead(getCharacter(id));
             }
-            return chatRef ? findCharacter(chatRef.chaId) : undefined;
+            return chatRef ? asRead(findCharacter(chatRef.chaId)) : undefined;
         },
-        findCharacter,
+        findCharacter: (chaId) => asRead(findCharacter(chaId)),
         characters: () => characterList(),
         // The request's chat for its character, else the character's selected chat in this tab, loaded first.
         currentMessages: async (char) => {
             const chatId = chatRef && char.chaId === chatRef.chaId ? chatRef.chatId : selectedChatId(char.chaId);
             return chatId === null ? [] : ((await ensureChatLoaded({ chaId: char.chaId, chatId }))?.message ?? []);
         },
-        updateCharacter: (chaId, patch) => written(() => updateCharacter(chaId, patch)),
+        updateCharacter: (chaId, patch) => {
+            // The chat's pin as it is now, in the same synchronous step as the write: a tool's consent
+            // prompt can stay open while the chat is pinned. A patch with a fixed field goes on to
+            // the write's own refusal, as the server's validation precedes its pin check.
+            const fields = Object.keys(patch);
+            if (
+                chatRef &&
+                chaId === chatRef.chaId &&
+                patchesCharacterCard(fields) &&
+                !fields.some((field) => CHARACTER_FIXED_FIELDS.has(field)) &&
+                chatVersionPin(chatRef) !== undefined
+            ) {
+                return findCharacter(chaId)
+                    ? {
+                          ok: false,
+                          error: "This chat uses a saved version of the character, so the character's card cannot be changed from it; nothing was changed",
+                      }
+                    : { ok: false, notFound: true };
+            }
+            return written(() => updateCharacter(chaId, patch));
+        },
         modules: () => settings.modules,
         enabledModules: () => settings.enabledModules || [],
         findModule,

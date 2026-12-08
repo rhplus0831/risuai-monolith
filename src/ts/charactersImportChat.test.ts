@@ -1415,3 +1415,75 @@ it("explains in Korean that an HTML export omits Structured Memory records", asy
         await changeLanguage("en");
     }
 });
+
+describe("version-pinned chat files", () => {
+    it("keeps only version pins listed by the import target, in both the tab and saved chat", async () => {
+        const b = await boot();
+        b.characterStore.updateCharacter(b.alpha, {
+            versions: [{ id: "listed", label: "v1", characterVersion: "1", createdAt: 1 }],
+        });
+        await b.sync.flushResources();
+        const result = b.characters.importChatEnvelope(b.alpha, {
+            type: "risuAllChats",
+            ver: 2,
+            folders: [],
+            data: [
+                { ...chatV2("Known snapshot", null, "known"), characterVersionId: "listed" },
+                { ...chatV2("Other owner's snapshot", null, "unknown"), characterVersionId: "foreign" },
+            ],
+        } as any);
+        expect(result.outcome).toBe("imported");
+        await b.sync.flushResources();
+        for (const entry of b.chatsOf(b.alpha).filter((chat) => chat.name !== "A1")) {
+            const saved = b.fake.chat(b.alpha, entry.id)!.data;
+            if (entry.name === "Known snapshot") {
+                expect(entry.characterVersionId).toBe("listed");
+                expect(saved.characterVersionId).toBe("listed");
+            } else {
+                expect(entry.name).toBe("Other owner's snapshot");
+                expect(entry).not.toHaveProperty("characterVersionId");
+                expect(saved).not.toHaveProperty("characterVersionId");
+            }
+        }
+        expect(b.chatsOf(b.alpha)).toHaveLength(3);
+    });
+
+    it.each(["TXT", "HTML"] as const)(
+        "exports %s with the resolved snapshot's name and greeting, and refuses a gone snapshot",
+        async (format) => {
+            const b = await boot();
+            b.characterStore.updateCharacter(b.alpha, {
+                name: "Head name",
+                firstMessage: "Head greeting",
+                versions: [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }],
+            });
+            b.fake.set("characterVersions", "v1", {
+                id: "v1",
+                characterId: b.alpha,
+                label: "v1",
+                createdAt: 1,
+                card: { name: "Snapshot name", firstMessage: "Snapshot greeting" },
+            });
+            b.chat.setChatMeta({ chaId: b.alpha, chatId: "a1" }, { characterVersionId: "v1", fmIndex: -1 });
+            await b.sync.flushResources();
+            const mode = format === "TXT" ? "1" : "2";
+            const choose = () => {
+                alerts.select.mockResolvedValueOnce(mode);
+                if (format === "HTML") alerts.select.mockResolvedValueOnce("1").mockResolvedValueOnce("0");
+            };
+            choose();
+            await b.characters.exportChat("a1");
+            expect(b.downloads).toHaveLength(1);
+            expect(b.downloads[0].name).toContain("Snapshot name");
+            expect(b.downloads[0].data).toContain("Snapshot name");
+            expect(b.downloads[0].data).toContain("Snapshot greeting");
+            expect(b.downloads[0].data).not.toContain("Head greeting");
+            const versions = await import("./storage/characterVersions.svelte");
+            versions.noteRemoteCharacterVersion("v1", null);
+            choose();
+            await b.characters.exportChat("a1");
+            expect(b.downloads).toHaveLength(1);
+            expect(alerts.error).toHaveBeenLastCalledWith(language.characterVersions.gone);
+        },
+    );
+});

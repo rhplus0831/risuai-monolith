@@ -600,6 +600,14 @@ describe("the requests", () => {
         expect(transport.savedGenerationJobs()).toEqual({ '["c","k"]': "j1" });
     });
 
+    it("classifies a deleted character version 409 separately from a stale chat", async () => {
+        stubs.fetch.mockResolvedValueOnce(json(409, { error: "characterVersionGone", versionId: "v1" }));
+        const creating = transport.createGenerationJob(body);
+        await expect(creating).rejects.toBeInstanceOf(transport.CharacterVersionGoneError);
+        await expect(creating).rejects.toMatchObject({ versionId: "v1", message: "characterVersionGone" });
+        expect(transport.savedGenerationJobs()).toEqual({});
+    });
+
     it("parses an orphaned lore override 409 into a typed refusal with all entry ids and names", async () => {
         const entries = [
             { id: "deleted-title", name: "Lost title" },

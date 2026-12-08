@@ -266,6 +266,22 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
   `recoverConflictedWork` reads it back with the reload notice. A created character that carries a valid `trashTime`,
   such as an import, is read back after its batch for the server-stamped fields.
 
+### Character versions
+
+- `mergeCharacterVersions`, `activateCharacterVersion` and `deleteCharacterVersion`
+  (`src/ts/storage/characterVersions.svelte.ts`) send one `POST /api/character-versions/{merge,activate,delete}` through
+  `submitCharacterVersionChange` and `resourceClient.ts`'s `changeCharacterVersions`. Each named character is captured
+  as a trash request captures it (`captureCharacterTrash`), so the request carries stored revisions with no unsaved edit
+  behind them; a merge names its target and its source.
+- The request is one attempt and shares the trash request's fence (`characterTrashWrite`, here for every named
+  character): saves, feed and job adoption of those characters, and pagehide chat sends wait. The captures are rechecked
+  right before dispatch.
+- A 200 or a route refusal (409 with its `error`) resolves; a changed capture, an unsent request, and a lost or
+  unreadable answer reject. After a 200 the changed character is read back and adopted (`adoptCharacterTrashRecord`)
+  before the call resolves, since the feed announces its new revision without a body; any other outcome reads every
+  named character back. The chats' pins arrive as chat updates. The
+  [server side](server-resources.md#character-version-store-side) owns the refusals.
+
 ### Plugin uninstall
 
 - `uninstallPluginWithStorage`, called from `PluginSettings.svelte` ([plugin uninstall](plugin-sandbox.md#uninstall)),
@@ -361,8 +377,9 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
 - File export, Storage's Take snapshot action and the data health repair (`StorageHealth.svelte`) call `flushResources`
   before their server request. Snapshot restore replaces the live epoch. See [backup and sync](backup-sync-hub.md) and
   [restore halt](live-updates.md#restore-halt).
-- `setRemoteResourceOwner` routes inlays and plugin permissions out of the mirror. See `refreshPluginPermissions` for
-  its revision guard and `getMeta` in `src/ts/process/files/inlays.ts` for cache invalidation and read retry.
+- `setRemoteResourceOwner` routes inlays, plugin permissions and character version snapshots out of the mirror. See
+  `refreshPluginPermissions` for its revision guard, `getMeta` in `src/ts/process/files/inlays.ts` for cache
+  invalidation and read retry, and `noteRemoteCharacterVersion` in `src/ts/storage/characterVersions.svelte.ts`.
 - `setResourceEpoch` starts and `epochMismatch` stops the persistence of the tab's transform results; see
   [transform caches](cbs-rendering/transforms.md#caches).
 

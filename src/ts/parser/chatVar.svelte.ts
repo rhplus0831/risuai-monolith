@@ -1,4 +1,4 @@
-import { characterList, selectedCharacter } from "../storage/characterStore.svelte";
+import { effectiveCharacter } from "../storage/characterVersions.svelte";
 import { settings, activePreset, readPresetFieldOf, type PresetScope } from "../storage/settingsViews.svelte";
 import { chatDisplayIds } from "../storage/chatBinding.svelte";
 import { parseKeyValue } from "../util";
@@ -8,12 +8,14 @@ import { resolveGlobalChatVar, toggleDefinitionsText } from "../../../shared/pro
 
 /**
  * A chat variable of the selected chat, else its default: the character's, then the prompt preset's
- * (`scope`'s, a parse for a captured context; else the settings view's).
+ * (`scope`'s, a parse for a captured context; else the settings view's). The character's defaults,
+ * here and in the readers below, are those of the card the chat uses (`effectiveCharacter`): a chat
+ * pinned to a character version reads its snapshot's `defaultVariables` and `customModuleToggle`.
  * The value is stored in `Chat.scriptstate` under `$` plus the name. Without a selected character, or with no
  * stored value and no default, it reads `"null"`.
  */
 export function getChatVar(key: string, scope?: PresetScope): string {
-    const char = selectedCharacter();
+    const char = effectiveCharacter();
     if (!char) {
         return "null";
     }
@@ -56,7 +58,7 @@ export function setChatVar(key: string, value: string): boolean {
  * chat's display preset.
  */
 export function getChatVarOf(ref: ChatRef | null, key: string, scope?: PresetScope): string {
-    const char = ref ? characterList().find((entry) => entry?.chaId === ref.chaId) : undefined;
+    const char = ref ? effectiveCharacter(ref) : undefined;
     if (!char) {
         return "null";
     }
@@ -84,7 +86,7 @@ export function setChatVarOf(ref: ChatRef | null, key: string, value: string): b
 
 /** The preset, enabled modules, and owner definitions, read only when a toggle needs them. */
 export function globalToggleDefinitions(ref?: ChatRef | null, scope?: PresetScope): string {
-    const char = ref ? characterList().find((entry) => entry?.chaId === ref.chaId) : selectedCharacter();
+    const char = effectiveCharacter(ref ?? undefined);
     const presetText =
         scope || ref
             ? readPresetFieldOf(scope ?? chatDisplayIds(ref!), "customPromptTemplateToggle")

@@ -25,7 +25,7 @@
     import { requestMessageJump } from "src/ts/messageSearch.svelte";
     import { hostMode } from "src/ts/network/remoteHost";
     import { parseMarkdownSafe } from "src/ts/parser/parser.svelte";
-    import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import {
         createEditorDraftScope,
         draftScopeContext,
@@ -50,7 +50,8 @@
 
     /** The selected chat's memo cards and detached editor, mounted by App over the transcript once loaded. */
     const ref = currentChatRef();
-    const currentCharacter = $derived(selectedCharacter());
+    // The open chat's card: a chat pinned to a character version names its snapshot's character.
+    const currentCharacter = $derived(effectiveCharacter());
     const memos = $derived(ref ? listChatMemos(ref) : []);
     const metaReady = $derived(!chatWindow(ref)?.omittedMeta.includes("memos"));
     let hydratingMetadata = false;

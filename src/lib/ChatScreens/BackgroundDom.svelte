@@ -1,10 +1,12 @@
 <script lang="ts">
-    import { selectedCharacter, type AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
+    import { type AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
     import { ParseMarkdown, risuChatParserForDisplay } from "src/ts/parser/parser.svelte";
     import { moduleBackgroundEmbedding, ReloadGUIPointer } from "src/ts/stores.svelte";
 
-    const currentCharacter = $derived(selectedCharacter());
+    // The open chat's card: a chat pinned to a character version shows its snapshot's background.
+    const currentCharacter = $derived(effectiveCharacter());
     let backgroundHTML = $derived(currentCharacter?.backgroundHTML);
     let currentChar: AnyClientCharacter = $derived(currentCharacter);
 

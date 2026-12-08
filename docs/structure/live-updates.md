@@ -61,10 +61,13 @@ Identifiers the flows below name are not repeated here.
 
 ### Live updates
 
-- `noteRemoteChanges` sends `inlays` and `pluginPermissions` to owners set by `setRemoteResourceOwner`.
-  `reconcileRemote` hands each owner its listed revisions, using the owner's `reconcile` or falling back to `apply` for
-  each listed ref. Mirrored entries take a fitting `applyRemotePatch` (`entryPatch ?? patch`) or wait for
-  `applyRemoteUpdates` to read them through `readRefs` beside writes.
+- `noteRemoteChanges` sends `inlays`, `pluginPermissions` and `characterVersions` to owners set by
+  `setRemoteResourceOwner`. `reconcileRemote` hands each owner its listed revisions, using the owner's `reconcile` or
+  falling back to `apply` for each listed ref. Mirrored entries take a fitting `applyRemotePatch`
+  (`entryPatch ?? patch`) or wait for `applyRemoteUpdates` to read them through `readRefs` beside writes.
+- The `characterVersions` owner only invalidates the snapshots the tab has read
+  ([character versions](persistence.md#character-versions)): an older or deleted entry is dropped or held as missing,
+  reactive readers read it again, and a read that began before the update fills nothing.
 - `applyRemoteUpdates` requests a new character's chat summaries with its record. After insertion, `applyRemoteRecord`
   gives the list to the chat store's `applyRemoteCollection`. A chat or order ref that beats insertion keeps a list read
   pending.

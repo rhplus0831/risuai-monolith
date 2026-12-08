@@ -24,6 +24,7 @@ import { reportError } from "./reportError";
 import {
     abortGenerationJob,
     applyGenerationEvent,
+    CharacterVersionGoneError,
     ChatBindingRefusedError,
     ChatLoreOverrideOrphanedError,
     createGenerationJob,
@@ -1431,6 +1432,7 @@ async function runPinnedServerJob(
             error instanceof GenerationStaleError ||
             error instanceof ChatBindingRefusedError ||
             error instanceof ChatLoreOverrideOrphanedError ||
+            error instanceof CharacterVersionGoneError ||
             (error instanceof ResourceRequestError &&
                 error.status === 503 &&
                 ["The server is not accepting generations now", "The server is shutting down"].includes(error.message));
@@ -1450,6 +1452,11 @@ async function runPinnedServerJob(
         }
         if (error instanceof ChatLoreOverrideOrphanedError) {
             errorReport(chatLoreOverrideRefusalText(error.entries));
+            return refusal;
+        }
+        if (error instanceof CharacterVersionGoneError) {
+            // The chat is pinned to a version snapshot that is gone: it sends again once switched.
+            errorReport(language.characterVersions.gone);
             return refusal;
         }
         if (memoryRebuilding) {
