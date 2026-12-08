@@ -29,18 +29,7 @@ Words the entries use:
 
 ## Contents
 
-- [CBS and transforms](#cbs-and-transforms): 1
 - [Server storage and health](#server-storage-and-health): 1
-
-## CBS and transforms
-
-### Transform digest probes bypass the aggregate response serialization budget
-
-`server/src/routes/transform.ts:310` counts digest-only probe targets as 0 bytes against the 4 MiB request source budget, while cache hits for stale `knownKey` hashes return the full rendered output and distinct correlation IDs can reference the same cached message. Serialization and compression occur after releasing the transform render slot. Traced in source (`wr3-routes` R5).
-
-**Why it matters:** a batch of cache-hit probes with large rendered bodies can amplify response serialization memory concurrently outside the render cap.
-
-**Suggested handling:** account full cache-hit and continuation payloads against an aggregate response budget under a bounded serialization pool.
 
 ## Server storage and health
 

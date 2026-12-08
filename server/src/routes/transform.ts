@@ -298,7 +298,7 @@ export function registerTransformRoutes(
     const answer = async <T>(
         c: Parameters<MiddlewareHandler<AppEnv>>[0],
         parse: (body: Record<string, unknown>) => T | string,
-        run: (body: T, signal: AbortSignal) => Promise<unknown>,
+        run: (body: T, signal: AbortSignal, respond: (value: unknown) => Promise<Response>) => Promise<Response>,
     ) => {
         const read = await readJsonBody(c);
         if (!read.ok) {
@@ -316,7 +316,7 @@ export function registerTransformRoutes(
             return c.json({ error: "EpochMismatch", epoch: store.epoch() }, 412);
         }
         try {
-            return compressedJson(c, await run(body, c.req.raw.signal));
+            return await run(body, c.req.raw.signal, (value) => compressedJson(c, value));
         } catch (error) {
             if (error instanceof TransformUnavailableError) {
                 c.header("Retry-After", "5");
@@ -346,9 +346,9 @@ export function registerTransformRoutes(
     };
 
     app.post(TRANSFORM_PATHS[0], noStore, limiter, authenticated, limitBody, (c) =>
-        answer(c, parseTransformRequest, (body, signal) => transforms.transform(body, signal)),
+        answer(c, parseTransformRequest, (body, signal, respond) => transforms.transform(body, signal, respond)),
     );
     app.post(TRANSFORM_PATHS[1], noStore, limiter, authenticated, limitBody, (c) =>
-        answer(c, parseTransformContinue, (body, signal) => transforms.resume(body, signal)),
+        answer(c, parseTransformContinue, (body, signal, respond) => transforms.resume(body, signal, respond)),
     );
 }
