@@ -1048,9 +1048,9 @@
      * (`composerSendRefusal`); one a remote host can take goes on.
      * While the binding is incomplete the send button reads "Set up this chat" and keeps the
      * `button-icon-send` class, so the send hotkey opens the setup too, and the composers are read-only.
-     * The send text is `composerSendText`, which appends the queued
-     * `{{inlayed::id}}` tags; an empty one (Continue included) appends "*says nothing*" only with
-     * `useSayNothing` on and when the last message is not the user's. An empty Send asks first
+     * The send text is `composerSendText`, which appends the queued `{{inlayed::id}}` tags.
+     * An empty Continue extends the last reply. An empty Send can append "*says nothing*" with
+     * `useSayNothing` on when the last message is a character reply or the chat is empty. It asks first
      * (`sayNothingConfirm`), after the plugin refusal and before anything is consumed; a yes runs the
      * send again from the top with `sayNothingConfirmed`, while the same chat is still shown. Consuming the
      * input clears the chat's bundle history, and nothing awaits between it and the send's admission.
@@ -1171,14 +1171,14 @@
         }
 
         const input = composerSendText(snapshot);
-        const saysNothing = input === "" && settings.ui.useSayNothing && cha.at(-1)?.role !== "user";
+        const saysNothing =
+            !continueResponse && input === "" && settings.ui.useSayNothing && cha.at(-1)?.role !== "user";
         // Check before consuming anything. Empty Send can relay, and empty Continue can relay when
-        // it has a last message to name, including the placeholder added below.
+        // it has a last message to name.
         const pluginRefusal = composerSendRefusal({
             remoteSend: get(remoteSend),
             hostMode: get(hostMode),
-            unanchoredEmptyContinue:
-                continueResponse && input === "" && !saysNothing && (cha.at(-1)?.chatId ?? null) === null,
+            unanchoredEmptyContinue: continueResponse && input === "" && (cha.at(-1)?.chatId ?? null) === null,
         });
         if (pluginRefusal) {
             alertError(pluginRefusal);
@@ -1186,7 +1186,7 @@
         }
         // An empty Send that would post the placeholder asks first. The chat can change while the dialog is
         // open, so a yes starts over and rechecks everything; Continue never asks.
-        if (saysNothing && !continueResponse && !sayNothingConfirmed) {
+        if (saysNothing && !sayNothingConfirmed) {
             if (!(await alertConfirm(language.sayNothingConfirm))) return;
             if (chatOwnerToken(ref.chaId) !== owner || displayGeneration !== display || chatKey !== key || !chatShown)
                 return;

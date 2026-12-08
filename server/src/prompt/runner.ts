@@ -610,6 +610,7 @@ async function runSend(
             owner: sendOwner,
             chatAdditonalTokens: caculatedChatTokens,
             continueSend: round.continueSend,
+            sentUserMessageId,
             rerollMessageId: firstRound ? rerollMessageId : undefined,
             // Only the job's first assembly: a later round follows a reply that exists.
             stopOverLoreBudget: firstRound && INPUT_KINDS.has(job.kind) && job.context.stopOverLoreBudget === true,
@@ -1016,6 +1017,7 @@ async function runSpeaker(arg: {
     owner: character;
     chatAdditonalTokens: number;
     continueSend: boolean;
+    sentUserMessageId: string | null;
     /** Only the first round regenerates this carrier. */
     rerollMessageId?: string;
     /** Whether this round's assembly ends the send when the lore budget leaves a required entry out. */
@@ -1456,6 +1458,14 @@ async function runSpeaker(arg: {
                 arg.continueMessageId ?? job.context.continueMessageId ?? chat?.message.at(-1)?.chatId;
             const target = chat?.message.find((message) => message.chatId === continueMessageId);
             if (!continueMessageId || !target) {
+                return { type: "stop" };
+            }
+            // An explicit Continue can extend a user row only when its own input stage supplied it.
+            if (
+                target.role === "user" &&
+                arg.continueMessageId === undefined &&
+                continueMessageId !== arg.sentUserMessageId
+            ) {
                 return { type: "stop" };
             }
             setup.check();

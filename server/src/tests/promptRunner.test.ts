@@ -119,6 +119,49 @@ async function runPromptJob(kind: "continue" | "preview", characterId: string, e
     }
 }
 
+it.each(["buffered", "streaming"] as const)(
+    "stops an empty Continue targeting an existing user row before taking a lock or calling a %s provider",
+    async (mode) => {
+        const messages = [
+            { role: "user", chatId: "question", data: "Question." },
+            { role: "char", chatId: "reply", data: "Earlier reply." },
+            { role: "user", chatId: "placeholder", data: "*says nothing*" },
+        ];
+        const chaId = await seedCharacter({ name: "Ann", messages }, inProcessBatch);
+        const upstream = vi.spyOn(server.context.llmRequests, "runInJob").mockImplementationOnce(async () =>
+            mode === "buffered"
+                ? { type: "success", result: " More." }
+                : {
+                      type: "streaming",
+                      result: new ReadableStream<Record<string, string>>({
+                          start(controller) {
+                              controller.enqueue({ "0": " More." });
+                              controller.close();
+                          },
+                      }),
+                  },
+        );
+        onTestFinished(() => upstream.mockRestore());
+        const locks = vi.fn();
+        onTestFinished(
+            runnerFeed.subscribe((event) => {
+                if (event.type !== "change") return;
+                for (const chat of event.streaming ?? []) {
+                    if (chat.characterId === chaId && chat.streaming.length) locks(chat.streaming);
+                }
+            }),
+        );
+
+        const terminal = await runPromptJob("continue", chaId, { continueMessageId: "placeholder" });
+
+        expect.soft(terminal).toMatchObject({ type: "done", stopped: true });
+        expect.soft(upstream).not.toHaveBeenCalled();
+        expect.soft(locks).not.toHaveBeenCalled();
+        const chat = runnerStore.readRefs([], { chats: [{ characterId: chaId, id: "k" }] }).chats[0].data!;
+        expect(chat.message.map(({ role, chatId, data }) => ({ role, chatId, data }))).toEqual(messages);
+    },
+);
+
 it.each([
     { target: "an imported reply", role: "char", id: "reply", context: { continueMessageId: "reply" } },
     { target: "composer input", role: "user", id: "typed", context: { input: "Before.", userMessageId: "typed" } },
@@ -148,6 +191,22 @@ it.each([
     const reply = runnerStore.readRefs([], { chats: [{ characterId: chaId, id: "k" }] }).chats[0].data!.message.at(-1)!;
     expect(reply).toMatchObject({ chatId: id, role, data: "Before. More." });
     expect(parseContextReport(reply.generationInfo?.context)).toMatchObject({ maxContext: 4000, maxResponse: 100 });
+});
+
+it("extends the user input submitted with a buffered Continue", async () => {
+    const chaId = await seedCharacter({ name: "Ann" }, inProcessBatch);
+    const upstream = vi.spyOn(server.context.llmRequests, "runInJob").mockResolvedValueOnce({
+        type: "success",
+        result: " More.",
+    });
+    onTestFinished(() => upstream.mockRestore());
+
+    expect(await runPromptJob("continue", chaId, { input: "Before.", userMessageId: "typed" })).toMatchObject({
+        type: "done",
+        messageId: "typed",
+    });
+    const chat = runnerStore.readRefs([], { chats: [{ characterId: chaId, id: "k" }] }).chats[0].data!;
+    expect(chat.message.map(({ chatId, data }) => [chatId, data])).toEqual([["typed", "Before. More."]]);
 });
 
 it("previews a prompt with a null stored memory source and preserves the event", async () => {

@@ -1305,7 +1305,7 @@ it("asks before an empty Send posts *says nothing* and sends it only on yes", as
     expect(io.alertError).not.toHaveBeenCalled();
 });
 
-it("sends Continue and an empty Send after the user's message without asking about *says nothing*", async () => {
+it("continues the character reply and sends after a user message without asking about *says nothing*", async () => {
     const ui = await mountComposer();
     const chat = await import("src/ts/storage/chatStore.svelte");
     const { settings } = await import("src/ts/storage/settingsViews.svelte");
@@ -1320,15 +1320,42 @@ it("sends Continue and an empty Send after the user's message without asking abo
     ui.menu();
     ui.click(ui.menuItem(language.continueResponse));
     await until(() => send.mock.calls.length === 1);
-    expect(send.mock.calls[0][1]).toMatchObject({ target: ref, continue: true });
-    expect(chat.findChat(ref)?.message.at(-1)).toMatchObject({ role: "user", data: "*says nothing*" });
+    expect(send.mock.calls[0][1]).toMatchObject({ target: ref, continue: true, continueMessageId: "a-answer" });
+    expect(chat.findChat(ref)?.message.map((message) => message.chatId)).toEqual(["a-user", "a-answer"]);
 
+    chat.appendMessage(ref, { role: "user", data: "Next question", chatId: "next-question" });
     await until(() => ui.target.querySelector(".button-icon-send") !== null);
     ui.click(ui.target.querySelector(".button-icon-send"));
     await until(() => send.mock.calls.length === 2);
-    expect(chat.findChat(ref)?.message).toHaveLength(3);
+    expect(chat.findChat(ref)?.message.map((message) => message.chatId)).toEqual([
+        "a-user",
+        "a-answer",
+        "next-question",
+    ]);
     expect(io.confirm).not.toHaveBeenCalled();
     expect(io.alertError).not.toHaveBeenCalled();
+});
+
+it("submits an empty Continue for the existing reply with *says nothing* enabled", async () => {
+    const ui = await mountComposer();
+    const jobs = await loreJobs();
+    const ref = { chaId: "c", chatId: "a" };
+    jobs.settings.ui.useSayNothing = true;
+    expect(ui.input().value).toBe("");
+
+    ui.menu();
+    ui.click(ui.menuItem(language.continueResponse));
+    await jobs.finish(0, { stop: false });
+
+    expect.soft(jobs.post(0)).toMatchObject({
+        kind: "continue",
+        context: { characterId: ref.chaId, chatId: ref.chatId, input: "", continueMessageId: "a-answer" },
+    });
+    expect(jobs.chat.findChat(ref)?.message.map(({ chatId, role, data }) => [chatId, role, data])).toEqual([
+        ["a-user", "user", "earlier question"],
+        ["a-answer", "char", "earlier answer"],
+    ]);
+    expect(io.confirm).not.toHaveBeenCalled();
 });
 
 it("leaves the composer untouched and sends nothing when the historical tail cannot load", async () => {
