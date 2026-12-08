@@ -196,6 +196,7 @@ export function registerChatHistoryRoutes(
         statfs,
         track,
         shutdown,
+        transferLimits = {},
     }: {
         history: ChatHistoryStore;
         store: ResourceStore;
@@ -218,9 +219,18 @@ export function registerChatHistoryRoutes(
         track: <T>(start: () => Promise<T>) => Promise<T>;
         /** Aborted when shutdown begins. */
         shutdown: AbortSignal;
+        /** Capture readers are held through restore preparation or download consumption. */
+        transferLimits?: { maxActive?: number; preflightMs?: number; streamMs?: number };
     },
 ) {
     const tmpPath = path.join(savePath, ".tmp");
+    const maxTransfers = transferLimits.maxActive ?? 4;
+    const preflightMs = transferLimits.preflightMs ?? 120_000;
+    const streamMs = transferLimits.streamMs ?? 300_000;
+    if (![maxTransfers, preflightMs, streamMs].every((value) => Number.isSafeInteger(value) && value > 0)) {
+        throw new Error("Invalid chat history transfer limits");
+    }
+    let transfers = 0;
     let exporting = false;
     /** Whether a history file import runs; one runs at a time. */
     let importing = false;
@@ -438,16 +448,35 @@ export function registerChatHistoryRoutes(
                 if (shutdown.aborted) return closed(c);
                 if (action === "restore" && maintenance.active) return refuse(c, 409, "maintenance");
                 if (!history.available()) return unavailable(c);
-                const signal = AbortSignal.any([c.req.raw.signal, shutdown]);
+                if (transfers >= maxTransfers) {
+                    c.header("Retry-After", "5");
+                    return refuse(c, 409, "running");
+                }
+                transfers++;
+                const deadline = new AbortController();
+                const signal = AbortSignal.any([c.req.raw.signal, shutdown, deadline.signal]);
+                const expire = () => deadline.abort(new Error("The capture transfer took too long"));
+                let timer = setTimeout(expire, preflightMs);
+                timer.unref?.();
                 let capture: ReturnType<typeof openCapture> | undefined;
                 let release!: () => void;
                 const lifetime = new Promise<void>((resolve) => {
                     release = resolve;
                 });
+                let finished = false;
                 const finish = () => {
-                    capture?.close();
-                    release();
+                    if (finished) return;
+                    finished = true;
+                    clearTimeout(timer);
+                    signal.removeEventListener("abort", finish);
+                    try {
+                        capture?.close();
+                    } finally {
+                        transfers--;
+                        release();
+                    }
                 };
+                signal.addEventListener("abort", finish, { once: true });
                 try {
                     let prepare!: Promise<Response>;
                     // A streamed response keeps the snapshot alive until consumption or cancellation ends.
@@ -473,6 +502,9 @@ export function registerChatHistoryRoutes(
                                 finish();
                                 return c.json(answer);
                             }
+                            clearTimeout(timer);
+                            timer = setTimeout(expire, streamMs);
+                            timer.unref?.();
                             return c.body(
                                 captureStream(
                                     capture.json(body.includeMemos === true, hasMemory, signal),
@@ -496,6 +528,10 @@ export function registerChatHistoryRoutes(
                     return await prepare;
                 } catch (error) {
                     finish();
+                    if (deadline.signal.aborted && !shutdown.aborted) {
+                        c.header("Retry-After", "5");
+                        return refuse(c, 503, "failed");
+                    }
                     if (error instanceof ResourceEpochError) return refuse(c, 409, "epochMismatch");
                     if (error instanceof CaptureRefusal) {
                         const code = error.code;

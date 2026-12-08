@@ -23,6 +23,7 @@ import {
     type ResourceReadRefsResult,
 } from "../../../shared/resources.ts";
 import { InsufficientStorageError } from "../http/diskSpace.ts";
+import * as captureStore from "../data/chatHistoryCapture.ts";
 import * as fileWorker from "../data/chatHistoryFile/runner.ts";
 import { createChatHistoryStore } from "../data/chatHistoryStore.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
@@ -1790,6 +1791,119 @@ it.each(["cancel", "abort", "shutdown"])("releases a streaming capture snapshot 
         await expect(reader.read()).rejects.toBeDefined();
     }
     await client.context.dispose();
+});
+
+it("shares four capture readers between downloads and restores before opening SQLite snapshots", async () => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const [{ id }] = (await captures(client)).captures;
+    const open = captureStore.openCapture;
+    const opening = vi.spyOn(captureStore, "openCapture");
+    const actions = ["download", "restore", "download", "restore"] as const;
+    const entered = deferred();
+    const release = deferred();
+    let waiting = 0;
+    for (const _action of actions) {
+        opening.mockImplementationOnce((...args) => {
+            const reader = open(...args);
+            return {
+                ...reader,
+                async preflight(signal) {
+                    if (++waiting === actions.length) entered.resolve();
+                    await release.promise;
+                    return reader.preflight(signal);
+                },
+            };
+        });
+    }
+    const held = actions.map((action) => client.json(history(action), { id }, {}, null));
+    try {
+        expect(await Promise.race([entered.promise, ...held])).toBeUndefined();
+        for (const action of ["download", "restore"]) {
+            const response = await client.json(history(action), { id }, {}, null);
+            const body: unknown = await response.json();
+            expect.soft(response.status, action).toBe(409);
+            expect.soft(response.headers.get("retry-after"), action).toBe("5");
+            expect.soft(body, action).toEqual({ error: "running" });
+        }
+        expect(opening).toHaveBeenCalledTimes(4);
+    } finally {
+        release.resolve();
+        await Promise.all(held.map(async (request) => (await request).arrayBuffer()));
+    }
+    expect((await Promise.all(held)).map((response) => response.status)).toEqual([200, 200, 200, 200]);
+    const restored = await answer<ChatHistoryRestoreAnswer>(await client.json(history("restore"), { id }, {}, null));
+    expect(restored.characterId).toBe(active.characterId);
+    expect(restored.chatId).not.toBe(active.chatId);
+});
+
+it("releases a paused restore reader at the preflight deadline and refuses the restore", async () => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const [{ id }] = (await captures(client)).captures;
+    const entered = deferred();
+    const release = deferred();
+    const closed = vi.fn();
+    const open = captureStore.openCapture;
+    vi.spyOn(captureStore, "openCapture").mockImplementationOnce((...args) => {
+        const reader = open(...args);
+        return {
+            ...reader,
+            async preflight(signal) {
+                const result = await reader.preflight(signal);
+                entered.resolve();
+                await release.promise;
+                return result;
+            },
+            close() {
+                reader.close();
+                closed();
+            },
+        };
+    });
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now });
+    const pending = client.json(history("restore"), { id }, {}, null);
+    try {
+        expect(await Promise.race([entered.promise, pending])).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect.soft(closed).toHaveBeenCalledOnce();
+    } finally {
+        release.resolve();
+    }
+    const response = await pending;
+    expect.soft(response.status).toBe(503);
+    expect.soft(response.headers.get("retry-after")).toBe("5");
+    expect(await response.json()).toEqual({ error: "failed" });
+});
+
+it("errors an idle capture download at the stream deadline and lets another transfer start", async () => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const [{ id }] = (await captures(client)).captures;
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now });
+    const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+    try {
+        for (let i = 0; i < 4; i++) {
+            const response = await client.json(history("download"), { id }, {}, null);
+            expect(response.status).toBe(200);
+            if (!response.body) throw new Error("Missing capture body");
+            const reader = response.body.getReader();
+            readers.push(reader);
+            expect((await reader.read()).done).toBe(false);
+        }
+        await vi.advanceTimersByTimeAsync(300_000);
+        for (const reader of readers)
+            await expect.soft(reader.read()).rejects.toThrow("The capture transfer took too long");
+        const file = await answer<ChatHistoryEnvelope>(await client.json(history("download"), { id }, {}, null));
+        expect(file.data.message).toEqual([firstMessage]);
+    } finally {
+        await Promise.allSettled(readers.map((reader) => reader.cancel()));
+    }
 });
 
 it("yields while validating pages and rechecks the character after asynchronous preparation", async () => {

@@ -29,19 +29,8 @@ Words the entries use:
 
 ## Contents
 
-- [Backup and sync](#backup-and-sync): 1
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Server storage and health](#server-storage-and-health): 1
-
-## Backup and sync
-
-### Chat-history downloads and restores lack a concurrency slot and deadline
-
-`server/src/routes/chatHistory.ts:454` lets overlapping download or restore requests for the same capture each open a private SQLite read transaction and run full capture preflight without a concurrency limit or route deadline. A stalled download retains its WAL snapshot while concurrent restores materialize duplicate full transcripts and memory rows. Traced in source (`wr3-routes` R8).
-
-**Why it matters:** concurrent or slow capture transfers hold open WAL read snapshots and multiply memory overhead on large captures.
-
-**Suggested handling:** acquire a bounded transfer slot before opening SQLite and enforce an explicit preflight/stream deadline releasing the slot in the reader finalizer.
 
 ## CBS and transforms
 
