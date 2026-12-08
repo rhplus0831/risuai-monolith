@@ -30,7 +30,6 @@ Words the entries use:
 ## Contents
 
 - [Backup and sync](#backup-and-sync): 4
-- [Build, test, and platforms](#build-test-and-platforms): 1
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Characters and modules](#characters-and-modules): 3
 - [Diagnostics](#diagnostics): 1
@@ -80,22 +79,6 @@ setting did not carry over; `backup-sync-hub.md` › Recipes says metatron-only 
 **Why it matters:** overlapping exports can contend for disk space and continue worker CPU/disk activity after disconnect on large saves.
 
 **Suggested handling:** reserve export staging capacity before copying, pass request/shutdown abort signals to the scrub worker, and await worker exit before removing staging files.
-
-## Build, test, and platforms
-
-### `docs:find` ranks the section a heading names no higher than a passing mention
-
-`searchFiles` in `util/docsFind.mjs` ranks sections by total term hits, then guide name, then heading line, and counts a
-hit in the heading line like one in the body. `pnpm docs:find --guide structured-memory "Record now"` returns 8 sections
-with 1 hit each, and `structured-memory/writer › Record now`, the section that heading names, comes last, after the area
-README's `Guides` row and six passing mentions. Run on dev after the Documentation Workflow and Soft Limits plan landed;
-that plan's manual check expected the section among the top results.
-
-**Why it matters:** a search for a concept by its section name buries the section that defines it under mentions, and
-past 20 matches the result cap can drop it from the output.
-
-**Suggested handling:** rank a match in the section heading above body hits (or list heading matches first), with a case
-in `util/docsFind.test.ts`.
 
 ## CBS and transforms
 

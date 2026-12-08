@@ -89,6 +89,27 @@ describe("docs:find", () => {
         }
     });
 
+    it("keeps exact and partial heading matches ahead of body hits at the result cap", () => {
+        const mentions = Array.from({ length: 20 }, (_, index) => `## Example ${index + 1}\nRecord now. Record now.\n`);
+        const root = tree({
+            "docs/structure/writer.md":
+                `# Writer\n## Brief mention\nRecord now.\n${mentions.join("")}` +
+                "## When to record now\nRecord now. Record now.\n" +
+                "## `Record now`\nWrite the current scene.\n",
+        });
+
+        const { out, code } = findCommand(root, ["`ReCoRd   NOW`"]);
+        expect(code).toBe(0);
+        const results = out.split("\n").filter((line) => line.includes(" › "));
+        expect(results).toHaveLength(20);
+        expect(results.slice(0, 3)).toEqual([
+            expect.stringContaining("writer › `Record now`  (1 hit,"),
+            expect.stringContaining("writer › When to record now  (3 hits,"),
+            expect.stringContaining("writer › Example 1  (2 hits,"),
+        ]);
+        expect(results.some((line) => line.includes("Brief mention"))).toBe(false);
+    });
+
     it("scopes searches to an area or one guide and distinguishes invalid arguments from misses", () => {
         const root = tree({
             "docs/structure/structured-memory/README.md": "# Memory index\narea index\n",

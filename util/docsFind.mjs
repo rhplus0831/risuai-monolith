@@ -1,6 +1,7 @@
 // `pnpm docs:find [--guide <name>] [--] <term>...`: finds sections containing every literal term in their own
 // text, including the heading. Case, backticks, and whitespace wrapping are ignored. An area name scopes the
-// search to its guide tree. Results are ranked by total hits and show a snippet and the command to read the section.
+// search to its guide tree. Exact and partial heading matches rank first, then total hits. Results show a snippet
+// and the command to read the section.
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -107,10 +108,11 @@ function sectionSnippet(lines, heading, terms) {
     return snippet.length > 140 ? snippet.slice(0, 137).trimEnd() + "..." : snippet;
 }
 
-/** All sections containing every term, ranked by hits, guide name with STRUCTURE first, then heading position. */
+/** All sections containing every term, sorted by heading match, hits, guide name, and heading position. */
 export function searchFiles(root, rels, terms) {
     const wanted = terms.map(normalize);
     if (wanted.length === 0 || wanted.includes("")) return [];
+    const query = wanted.join(" ");
     const matches = [];
     for (const rel of rels) {
         const guide = nameOfFile(rel);
@@ -124,10 +126,20 @@ export function searchFiles(root, rels, terms) {
             const counts = wanted.map((term) => occurrences(normalized, term));
             if (counts.includes(0)) continue;
             const hits = counts.reduce((sum, count) => sum + count, 0);
-            matches.push({ guide, rel, section, hits, snippet: sectionSnippet(own, section.heading, wanted) });
+            const heading = normalize(section.heading);
+            const headingMatch = heading === query ? 2 : Number(wanted.some((term) => heading.includes(term)));
+            matches.push({
+                guide,
+                rel,
+                section,
+                headingMatch,
+                hits,
+                snippet: sectionSnippet(own, section.heading, wanted),
+            });
         }
     }
     return matches.sort((a, b) => {
+        if (a.headingMatch !== b.headingMatch) return b.headingMatch - a.headingMatch;
         if (a.hits !== b.hits) return b.hits - a.hits;
         if (a.guide === b.guide) return a.section.line - b.section.line;
         if (a.guide === "STRUCTURE" || b.guide === "STRUCTURE") return a.guide === "STRUCTURE" ? -1 : 1;
