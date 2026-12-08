@@ -390,6 +390,9 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 - A send that reaches an imported chat first can fence restore or leave rows, so the restore reports failure. Closing
   the tab despite the unload warning before the request leaves the chat unrestored with no notice or retry. Decision:
   Structured Memory slice 5f, archive.
+- `duplicateCharacter` copies no Structured Memory records (pages, events, facts, threads, chapters, or
+  `adoptionDeclined`) and strips per-message memory receipts; single-chat Copy (`SideChatList`) inherits them instead.
+  Decision: owner, 2026-12-09 (found-issues review).
 
 ### Gotchas
 

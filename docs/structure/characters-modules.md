@@ -138,10 +138,13 @@ Read the module header or the named entrypoint with its code.
   It alerts `duplicateFailed` and adds nothing when a chat stays partial, the owner is trashed, archived or gone, or a
   chat leaves the active list. A trashed or archived source, or an id whose duplicate is still running, returns `null`
   silently.
-- The copy gets new character, chat and message ids, remaps the message references in each chat, and drops server-row
-  state; the function body lists each field. One `addPreparedCharacter` call adds the character with all its chats.
-  Trashed chats and Structured Memory records are not copied, and sealed `hypaV3Data` is dropped
-  ([copies and branches](structured-memory/lifecycle.md#copies-and-branches)).
+- The copy gets new character, chat and message ids, remaps message references in each chat, and drops server-row state
+  and per-message Structured Memory receipts; the function body lists each field. One `addPreparedCharacter` call adds
+  the character with all its chats.
+- Trashed chats and Structured Memory records (pages, events, facts, threads, chapters, and `adoptionDeclined`) are not
+  copied—unlike single-chat Copy (`SideChatList`)—and sealed `hypaV3Data` is dropped
+  ([copies and branches](structured-memory/lifecycle.md#copies-and-branches),
+  [Limitations](structured-memory/lifecycle.md#limitations)).
 - The copy holds the head without `versions`, and only the chats that follow it: a chat pinned to a version snapshot has
   no card to run on in the copy and is left out, with a notice of how many (`characterVersions.duplicateLeftOut`). With
   none left, the copy gets the first chat `prepareNewCharacter` supplies. A snapshot becomes a character of its own

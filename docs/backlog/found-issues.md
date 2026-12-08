@@ -32,7 +32,7 @@ Words the entries use:
 - [Backup and sync](#backup-and-sync): 5
 - [Build, test, and platforms](#build-test-and-platforms): 2
 - [CBS and transforms](#cbs-and-transforms): 1
-- [Characters and modules](#characters-and-modules): 4
+- [Characters and modules](#characters-and-modules): 3
 - [Diagnostics](#diagnostics): 1
 - [OOC session](#ooc-session): 1
 - [Playground](#playground): 1
@@ -141,20 +141,6 @@ and the list's fixed lines with it.
 **Suggested handling:** account full cache-hit and continuation payloads against an aggregate response budget under a bounded serialization pool.
 
 ## Characters and modules
-
-### A duplicated character's chats carry no Structured Memory records
-
-`duplicateCharacter` (`src/ts/characters.ts:867-1003`) copies every active chat's messages, memos, OOC log and legacy
-memory fields with remapped message ids, deletes sealed `hypaV3Data` (`:983-984`), and calls no memory route, so each
-copied chat starts without records, chapters or a decline. `characters-modules.md` › Character duplicate and
-`structured-memory/lifecycle.md` describe this, but no decision records it, and the feature is presented as a full-chat
-duplicate. Read, not run. Needs an owner decision.
-
-**Why it matters:** a user who duplicates a character to branch a long roleplay loses the memory the original chats
-built, and the copied chats then record from the start again at the model's cost.
-
-**Suggested handling:** the owner decides. Either copy the records through the memory transfer chat-file import uses
-(`restoreChatMemory`), or keep the behavior and record it as a Limitation with the decision.
 
 ### A version snapshot can name a character that does not exist
 
