@@ -5,13 +5,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { DiagnosticEventInput } from "../../../../shared/diagnostics.ts";
 import {
     RESOURCE_BOOT_PATH,
+    BOOT_RESOURCE_KINDS,
     chatCollectionClaim,
     type ResourceBootResult,
     RESOURCE_KIND,
     type ResourceBootRequest,
     type ResourceReadKindsResult,
 } from "../../../../shared/resources.ts";
-import { indexedDbBootCacheStore, itemKey, loadBootSnapshot, recordKey } from "../bootCache";
+import { prepareBootRequest, indexedDbBootCacheStore, itemKey, loadBootSnapshot, recordKey } from "../bootCache";
 
 // The boot cache against the real boot route (the equivalence oracle): the snapshot a boot through
 // the cache gives equals `GET /api/resources` exactly (the JSON text of every record, the envelope,
@@ -37,7 +38,7 @@ type Support = { createResourceTestClient(): Promise<TestClient> };
 let support: Support;
 const servers: TestClient[] = [];
 
-const ALL_KINDS = Object.values(RESOURCE_KIND) as string[];
+const BOOT_KINDS = [...BOOT_RESOURCE_KINDS] as string[];
 const APP = "v1";
 
 beforeAll(async () => {
@@ -77,7 +78,7 @@ async function putRecord(s: TestClient, kind: string, id: string, data: unknown)
 }
 
 async function fullRead(s: TestClient): Promise<ResourceReadKindsResult> {
-    const res = await s.request(`/api/resources?kinds=${ALL_KINDS.join(",")}&chatSummaries=1`);
+    const res = await s.request(`/api/resources?kinds=${BOOT_KINDS.join(",")}&chatSummaries=1`);
     expect(res.status).toBe(200);
     return (await res.json()) as ResourceReadKindsResult;
 }
@@ -523,5 +524,29 @@ describe("the boot through the cache against the real route", () => {
             { kind: "bootCache", phase: "cleared", reason: "incomplete" },
         ]);
         expect((await dump()).records.size).toBe(0);
+    });
+});
+
+it("boots every kind except version snapshots and reads a snapshot later by id", async () => {
+    const s = await server();
+    const version = { id: "v1", characterId: "c", label: "Original", createdAt: 1, card: { name: "Historical" } };
+    await s.create("characters", "c", { chaId: "c", name: "Head" });
+    const revision = await s.create("characterVersions", "v1", version);
+    const { request } = prepareBootRequest({ meta: null, records: [], items: new Map() });
+    const expected = Object.values(RESOURCE_KIND)
+        .filter((kind) => kind !== "characterVersions")
+        .sort();
+    expect([...BOOT_RESOURCE_KINDS].sort()).toEqual(expected);
+    expect([...request.kinds].sort()).toEqual(expected);
+    expect(request.chatSummaries).toBe(true);
+    const response = await s.json(RESOURCE_BOOT_PATH, request);
+    expect(response.status).toBe(200);
+    const boot = (await response.json()) as ResourceBootResult;
+    expect(Object.keys(boot.kinds).sort()).toEqual(expected);
+    expect(boot.kinds).not.toHaveProperty("characterVersions");
+    const read = await s.json("/api/resources/read", { refs: [{ kind: "characterVersions", id: "v1" }] });
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({
+        items: [{ kind: "characterVersions", id: "v1", revision, data: version }],
     });
 });

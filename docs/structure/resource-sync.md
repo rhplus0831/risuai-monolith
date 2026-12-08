@@ -45,10 +45,13 @@ The `loadData` contract gives the startup order, including first-boot defaults b
 [journal recovery](draft-recovery.md#boot-recovery) and saving before the browser-local import, feed and plugins. See
 `watchRemoteRecords` for the remote adoption handoff under [Coupling](#coupling).
 
-`seedResources` also keeps the boot revision listing and `cursor`. `startEventFeed` takes them once through
-`takeBootEventFeedSeed`, so the first connect advertises the boot revisions instead of reading a full listing.
-`expandBootAnswer` carries the cursor through a cache-assisted boot. The feed imports `resourceSync.svelte.ts`, never
-the reverse, to avoid a circular import.
+Both boot reads (`prepareBootRequest` and the plain-read fallback in `loadData`) name `BOOT_RESOURCE_KINDS` in
+`shared/resources.ts`: every kind except `characterVersions`, whose snapshots are read by id. `seedResources` also keeps
+the boot revision listing and `cursor`. `startEventFeed` takes them once through `takeBootEventFeedSeed`, so the first
+connect advertises the boot revisions instead of reading a full listing. That listing has no snapshot rows, so while any
+snapshot is stored the first connect's digest misses and the feed reads the full listing once. `expandBootAnswer`
+carries the cursor through a cache-assisted boot. The feed imports `resourceSync.svelte.ts`, never the reverse, to avoid
+a circular import.
 
 ### Boot cache
 

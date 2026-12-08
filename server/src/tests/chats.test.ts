@@ -862,3 +862,16 @@ describe("patchMessage and meta.mergeUnset", () => {
         opRejects({ op: "meta", set: { message: [] }, mergeUnset: 5 }, "chat meta cannot change message");
     });
 });
+
+it("accepts only resource ids for an optional character version pin", () => {
+    expect(normalizeChatMeta({}, "k")).not.toHaveProperty("characterVersionId");
+    expect(normalizeChatMeta({ characterVersionId: "version-1" }, "k")).toHaveProperty(
+        "characterVersionId",
+        "version-1",
+    );
+    for (const characterVersionId of [null, 1, true, {}, [], "", ".", "bad\u0000id", "x".repeat(513)]) {
+        expect(() => normalizeChatMeta({ characterVersionId }, "k"), JSON.stringify(characterVersionId)).toThrow(
+            ResourceValidationError,
+        );
+    }
+});

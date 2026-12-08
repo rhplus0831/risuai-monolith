@@ -1,3 +1,4 @@
+import type { CharacterVersionMeta } from "./characterVersions.ts";
 import type { NewChatBinding } from "./chatBinding.ts";
 import type { ContextMeterTurnUnit, ContextReport } from "./contextReport.ts";
 import type { InputHook } from "./inputHooks.ts";
@@ -979,6 +980,11 @@ export interface character {
     modules?: string[];
     moduleNamespace?: string;
     customModuleToggle?: string;
+    /**
+     * The entries of this character's earlier cards, in the order they were set aside. The cards are
+     * separate `characterVersions` records, so a character record never holds an earlier card.
+     */
+    versions?: CharacterVersionMeta[];
 }
 
 /** Character or group lore limits, with missing values defaulted by `shared/lore/activation.ts`. */
@@ -1526,6 +1532,11 @@ export interface Chat {
     oocSegment?: OocSegment;
     /** Forced OOC toggle values with bare keys, replacing the preset's whole map when present. */
     oocToggles?: Record<string, string>;
+    /**
+     * The id of the `characterVersions` snapshot this chat is pinned to, one of its owner's
+     * `versions`. Present only while pinned: unset it to follow the owner's current card, never null.
+     */
+    characterVersionId?: string;
 }
 
 /** A character-owned chat-list folder; `Chat.folderId` links a chat to its `id`. */

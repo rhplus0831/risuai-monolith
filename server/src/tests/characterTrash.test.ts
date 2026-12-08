@@ -1,5 +1,12 @@
 // @vitest-environment node
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createChangeFeed, type ChangeFeedEvent } from "../data/changeFeed.ts";
+import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import { createResourceStore } from "../data/resourceStore.ts";
 import type { CharacterTrashAction, CharacterTrashAnswer } from "../../../shared/characters.ts";
 import type { GenerationProgressEntry } from "../../../shared/events.ts";
 import { parseRevisionToken, type ResourceReadRefsResult } from "../../../shared/resources.ts";
@@ -233,4 +240,152 @@ describe("character trash routes", () => {
             ).toBe(expected);
         }
     });
+});
+
+it.each(["delete", "applyChanges", "changeCharacterTrash"] as const)(
+    "%s deletes every owned snapshot atomically and publishes its tombstone while preserving another owner's snapshots",
+    (path) => {
+        const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+        const characters = kinds.get("characters")!;
+        const snapshots = kinds.get("characterVersions")!;
+        const feed = createChangeFeed();
+        const events: ChangeFeedEvent[] = [];
+        const dir = mkdtempSync(join(tmpdir(), "risu-version-cascade-"));
+        const file = join(dir, "resources.sqlite");
+        const store = createResourceStore({ file, kinds, feed, now: () => NOW });
+        const db = new DatabaseSync(file);
+        try {
+            store.put(
+                characters,
+                "c",
+                {
+                    chaId: "c",
+                    versions: [
+                        { id: "listed", label: "Old", characterVersion: "1", createdAt: 1 },
+                        // A stale list must not transfer ownership of another character's snapshot.
+                        { id: "foreign", label: "Other", characterVersion: "1", createdAt: 1 },
+                    ],
+                },
+                null,
+            );
+            store.put(characters, "other", { chaId: "other" }, null);
+            for (const [id, characterId] of [
+                ["listed", "c"],
+                ["unlisted", "c"],
+                ["foreign", "other"],
+            ]) {
+                store.put(snapshots, id, { id, characterId, label: id, createdAt: 1, card: { name: id } }, null);
+            }
+            if (path === "changeCharacterTrash") {
+                store.changeCharacterTrash(
+                    "trash",
+                    { characterId: "c", revision: store.get(characters, "c")!.revision },
+                    store.epoch(),
+                    () => false,
+                );
+            }
+            const before = store.readKinds([characters, snapshots]);
+            const foreign = store.get(snapshots, "foreign");
+            const other = store.get(characters, "other");
+            const cursor = store.cursor();
+            const revision = store.get(characters, "c")!.revision;
+            const remove = () => {
+                if (path === "delete") store.delete(characters, "c", revision);
+                else if (path === "applyChanges")
+                    store.applyChanges({ ops: [{ kind: characters, id: "c", baseRevision: revision, delete: true }] });
+                else
+                    expect(
+                        store.changeCharacterTrash(
+                            "delete",
+                            { characterId: "c", revision },
+                            store.epoch(),
+                            () => false,
+                        ),
+                    ).toMatchObject({ deleted: true });
+            };
+            const observed: boolean[] = [];
+            feed.subscribe((event) => {
+                events.push(event);
+                observed.push(
+                    store.get(characters, "c") === null &&
+                        store.get(snapshots, "listed") === null &&
+                        store.get(snapshots, "unlisted") === null,
+                );
+            });
+            // Fail after the listed snapshot's deletion to prove the owner and every snapshot roll back together.
+            db.exec(`CREATE TRIGGER fail_version_delete BEFORE DELETE ON resources
+                WHEN OLD.kind = 'characterVersions' AND OLD.id = 'unlisted'
+                BEGIN SELECT RAISE(ABORT, 'rollback cascade'); END`);
+            expect(remove).toThrow("rollback cascade");
+            db.exec("DROP TRIGGER fail_version_delete");
+            expect(store.readKinds([characters, snapshots])).toEqual(before);
+            expect(store.cursor()).toBe(cursor);
+            expect(events).toEqual([]);
+            remove();
+            expect(store.get(characters, "c")).toBeNull();
+            expect(store.get(snapshots, "listed")).toBeNull();
+            expect(store.get(snapshots, "unlisted")).toBeNull();
+            expect(store.get(snapshots, "foreign")).toEqual(foreign);
+            expect(store.get(characters, "other")).toEqual(other);
+            expect(events).toHaveLength(1);
+            expect(observed).toEqual([true]);
+            const tombstones = [
+                { kind: "characterVersions", id: "listed", revision: null },
+                { kind: "characterVersions", id: "unlisted", revision: null },
+                { kind: "characters", id: "c", revision: null },
+            ];
+            const event = events[0];
+            expect(event.type).toBe("change");
+            if (event.type !== "change") throw new Error("Expected a committed change");
+            expect(event.changes.resources).toHaveLength(3);
+            expect(event.changes.resources).toEqual(expect.arrayContaining(tombstones));
+            expect(store.listChanges(cursor, store.cursor()).changes?.resources).toEqual(
+                expect.arrayContaining(tombstones),
+            );
+        } finally {
+            db.close();
+            store.close();
+            rmSync(dir, { recursive: true, force: true });
+        }
+    },
+);
+
+it("refuses a character delete mixed with snapshot creates, replacements, patches or deletes in either order without writing anything", async () => {
+    const client = await createResourceTestClient();
+    clients.push(client);
+    const ownerRevision = await client.create("characters", "c", { chaId: "c" });
+    await client.create("characters", "other", { chaId: "other" });
+    const version = (id: string, characterId: string) => ({
+        id,
+        characterId,
+        label: "Original",
+        createdAt: 1,
+        card: {},
+    });
+    const ownRevision = await client.create("characterVersions", "own", version("own", "c"));
+    const foreignRevision = await client.create("characterVersions", "foreign", version("foreign", "other"));
+    const snapshotOps = [
+        { id: "new", baseRevision: null, data: version("new", "c") },
+        { id: "own", baseRevision: ownRevision, data: version("own", "other") },
+        { id: "foreign", baseRevision: foreignRevision, data: version("foreign", "c") },
+        { id: "own", baseRevision: ownRevision, patch: { set: { characterId: "other" } } },
+        { id: "foreign", baseRevision: foreignRevision, patch: { set: { characterId: "c" } } },
+        { id: "own", baseRevision: ownRevision, delete: true },
+    ];
+    const before = await body(await client.readKinds("characters,characterVersions"));
+    for (const operation of snapshotOps) {
+        for (const reversed of [false, true]) {
+            const conflicting = [
+                { kind: "characters", id: "c", baseRevision: ownerRevision, delete: true },
+                { kind: "characterVersions", ...operation },
+            ];
+            if (reversed) conflicting.reverse();
+            const response = await client.batch([
+                { kind: "characters", id: "marker", baseRevision: null, data: { chaId: "marker" } },
+                ...conflicting,
+            ]);
+            expect(response.status, JSON.stringify({ operation, reversed })).toBe(400);
+            expect(await body(await client.readKinds("characters,characterVersions"))).toEqual(before);
+        }
+    }
 });

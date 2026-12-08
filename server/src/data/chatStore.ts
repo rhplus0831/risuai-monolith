@@ -731,7 +731,7 @@ type SummaryProjection = Omit<SummaryFields, "lastMessageAt" | "lastMessagePrevi
  * The shape of the stored projection (`summaryText`). Bump it whenever the projection's shape changes:
  * an open that finds another value in the `meta` table's `summaryProjectionVersion` rebuilds every row.
  */
-export const SUMMARY_PROJECTION_VERSION = 4;
+export const SUMMARY_PROJECTION_VERSION = 5;
 
 /**
  * A chat summary's listed fields: the projection of its stored metadata (the JSON copy, never a
@@ -760,6 +760,9 @@ function summaryFields(meta: Record<string, unknown>): SummaryProjection {
     }
     if (meta.pinned === true) {
         fields.pinned = true;
+    }
+    if (typeof meta.characterVersionId === "string") {
+        fields.characterVersionId = meta.characterVersionId;
     }
     // List-editable translation and memory metadata.
     Object.assign(fields, chatTranslationSummary(meta), chatMemorySummary(meta));

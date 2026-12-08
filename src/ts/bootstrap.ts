@@ -19,7 +19,12 @@ import { updateGuisize } from "./gui/guisize";
 import { moduleUpdate } from "./process/modules";
 import { invalidateWorkerFileSources, setDirectAssets, setUsingSw } from "./globalApi.svelte";
 import { invalidateFileSrcCache } from "./parser/parser.svelte";
-import { RESOURCE_KIND, type ResourceReadKindsResult, SINGLETON_RESOURCE_ID } from "../../shared/resources.ts";
+import {
+    BOOT_RESOURCE_KINDS,
+    RESOURCE_KIND,
+    type ResourceReadKindsResult,
+    SINGLETON_RESOURCE_ID,
+} from "../../shared/resources.ts";
 import { readWithDeadline } from "./storage/readDeadline";
 import { readBoot, readKinds } from "./storage/resourceClient";
 import { indexedDbBootCacheStore, loadBootSnapshot, scheduleBootCacheCommit } from "./storage/bootCache";
@@ -75,11 +80,12 @@ export async function loadData() {
             beginSafeBoot();
             LoadingStatusState.text = "Loading Save Data...";
             // Chat summaries, not chats: no message row is read here; a chat is loaded when it is selected
-            // or a consumer needs it. The read skips what the boot cache holds (`bootCache.ts`), falling
-            // back to the plain read; the cache is written after the boot.
+            // or a consumer needs it. Version snapshots are not read either (`BOOT_RESOURCE_KINDS`), so
+            // both reads name the same kinds. The read skips what the boot cache holds (`bootCache.ts`),
+            // falling back to the plain read; the cache is written after the boot.
             // Each boot read is bounded (`BOOT_READ_DEADLINE_MS`): a stalled one fails the boot with its
             // error instead of a loading screen that never ends. The bound is generous, since the plain
-            // read carries every record and summary and a slow link needs the time.
+            // read carries every record of those kinds and every summary, and a slow link needs the time.
             const { snapshot, commit: commitBootCache } = await loadBootSnapshot({
                 store: indexedDbBootCacheStore(appVer),
                 appVer,
@@ -89,7 +95,7 @@ export async function loadData() {
                     ),
                 readKinds: () =>
                     readWithDeadline(BOOT_READ_DEADLINE_MS, "The boot read timed out", (signal) =>
-                        readKinds(Object.values(RESOURCE_KIND), { chatSummaries: true, signal }),
+                        readKinds(BOOT_RESOURCE_KINDS, { chatSummaries: true, signal }),
                     ),
                 report: recordClientEvent,
             });

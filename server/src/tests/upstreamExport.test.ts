@@ -1137,3 +1137,32 @@ describe("upstream character speech credential export", () => {
         expect(excluded(omitted.report, "api-keys")?.examples).toContain("oaiTTSConfig.apiKey");
     });
 });
+
+it("exports only the head to upstream bin, stripping version metadata and chat pins", async () => {
+    const snapshot = await snapshotOf((w) => {
+        w.put("characters", "c", {
+            chaId: "c",
+            name: "Head",
+            firstMessage: "Current greeting",
+            versions: [{ id: "v1", label: "Original", characterVersion: "1", createdAt: 1 }],
+        });
+        w.put("characterVersions", "v1", {
+            id: "v1",
+            characterId: "c",
+            label: "Original",
+            createdAt: 1,
+            card: { name: "Snapshot-only name", firstMessage: "Historical greeting" },
+        });
+        w.chat("c", "k", { name: "Pinned chat", characterVersionId: "v1", message: [] });
+    });
+    const { db } = exportOf(snapshot);
+    const exported = characterNamed(db, "Head");
+    expect(exported).toHaveProperty("firstMessage", "Current greeting");
+    expect(exported).not.toHaveProperty("versions");
+    expect(chatsOf(db, "Head")).toHaveLength(1);
+    expect(chatsOf(db, "Head")[0]).not.toHaveProperty("characterVersionId");
+    expect(db).not.toHaveProperty("characterVersions");
+    expect((db.characters as Root[]).map((character) => character.name)).toEqual(["Head"]);
+    expect(JSON.stringify(db)).not.toContain("Snapshot-only name");
+    expect(JSON.stringify(db)).not.toContain("Historical greeting");
+});

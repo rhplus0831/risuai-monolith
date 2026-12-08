@@ -1,3 +1,4 @@
+import { RESOURCE_KIND } from "../../shared/resources.ts";
 import { Buffer } from "buffer";
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -350,4 +351,33 @@ describe("loadData with safe boot", () => {
         settleWindow();
         expect(mocks.alertError).not.toHaveBeenCalled();
     });
+});
+
+it("the plain-read boot fallback leaves snapshots on demand while loading every other resource kind", async () => {
+    const current = await app();
+    const server = mocks.server!;
+    server.set("characters", "c", { chaId: "c", name: "Head" });
+    server.set("characterVersions", "v1", {
+        id: "v1",
+        characterId: "c",
+        label: "Old",
+        createdAt: 1,
+        card: { name: "Historical" },
+    });
+    const transport = vi.spyOn(server, "fetch");
+    // An unavailable cache deterministically takes loadData's real plain-read fallback.
+    vi.stubGlobal("indexedDB", undefined);
+    await current.loadData();
+    expect(mocks.alertError).not.toHaveBeenCalled();
+    expect(get(current.stores.loadedStore)).toBe(true);
+    const reads = transport.mock.calls
+        .map(([url]) => new URL(url, "http://local"))
+        .filter((url) => url.pathname === "/api/resources" && url.searchParams.has("kinds"));
+    expect(reads).toHaveLength(1);
+    expect(reads[0].searchParams.get("kinds")!.split(",").sort()).toEqual(
+        Object.values(RESOURCE_KIND)
+            .filter((kind) => kind !== "characterVersions")
+            .sort(),
+    );
+    expect(reads[0].searchParams.get("chatSummaries")).toBe("1");
 });

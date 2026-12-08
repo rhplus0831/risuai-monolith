@@ -187,6 +187,7 @@ const captured = {
     lastMemory: "past",
     fmIndex: 2,
     firstMessageDisabled: true,
+    characterVersionId: "version-old",
     bookmarks: ["past"],
     bookmarkNames: { past: "The gate" },
     toolCalls: {
@@ -1128,4 +1129,33 @@ it("round-trips structured facts across checkpoints and clears facts when loadin
     expect(loadCheckpoint(store, saved.id).status).toBe(200);
     expect(store.memory.readContents("c", "k")!.facts).toEqual([]);
     expect(db.prepare("SELECT id FROM memory_facts").all()).toEqual([]);
+});
+
+it("restores a captured version pin by owner-list membership, including a listed snapshot deleted by hand", () => {
+    const { store } = fileStore();
+    seed(store);
+    const versionKind = kinds.get("characterVersions")!;
+    const version = { id: "v1", label: "Original", characterVersion: "1", createdAt: 1 };
+    const owner = store.get(characters, "c")!;
+    store.put(characters, "c", { ...(owner.data as Record<string, unknown>), versions: [version] }, owner.revision);
+    store.put(versionKind, "v1", { id: "v1", characterId: "c", label: "Original", createdAt: 1, card: {} }, null);
+    const unpinned = save(store, "Following head");
+    edit(store, [{ op: "meta", set: { characterVersionId: "v1" } }]);
+    const pinned = save(store, "Pinned");
+    const read = () => store.readRefs([], { chats: [{ characterId: "c", id: "k" }] }).chats[0].data;
+    for (const deletedByHand of [false, true]) {
+        if (deletedByHand) store.delete(versionKind, "v1", store.get(versionKind, "v1")!.revision);
+        edit(store, [{ op: "meta", set: { characterVersionId: "another-version" } }]);
+        expect(loadCheckpoint(store, pinned.id).status).toBe(200);
+        expect(read()).toHaveProperty("characterVersionId", "v1");
+    }
+    expect(loadCheckpoint(store, unpinned.id).status).toBe(200);
+    expect(read()).not.toHaveProperty("characterVersionId");
+    // A snapshot record still exists, but the owner no longer lists it: the pin must be cleared.
+    store.put(versionKind, "v1", { id: "v1", characterId: "c", label: "Original", createdAt: 1, card: {} }, null);
+    const current = store.get(characters, "c")!;
+    store.put(characters, "c", { ...(current.data as Record<string, unknown>), versions: [] }, current.revision);
+    edit(store, [{ op: "meta", set: { characterVersionId: "another-version" } }]);
+    expect(loadCheckpoint(store, pinned.id).status).toBe(200);
+    expect(read()).not.toHaveProperty("characterVersionId");
 });

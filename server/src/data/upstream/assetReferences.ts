@@ -112,8 +112,9 @@ export function collectUpstreamAssetReferences(db: Readonly<Record<string, unkno
  * them): the records placed where an upstream `Database` holds them (`characters` records into
  * `characters`, `presets` into `botPresets`, the `ui` section's `customBackground`, the `personas`,
  * `characterOrder`, and `modules` lists, and `pluginStorage` into `pluginCustomStorage`) and walked by
- * `collectUpstreamAssetReferences`. Other kinds reference no asset; metatron keeps the user icon on
- * the persona.
+ * `collectUpstreamAssetReferences`. A `characterVersions` record's `card` is walked as one more
+ * character, under the card's own name, so a version snapshot's assets count like its owner's.
+ * Other kinds reference no asset; metatron keeps the user icon on the persona.
  */
 export function collectAssetReferences(records: Iterable<{ kind: string; data: unknown }>): UpstreamAssetReference[] {
     const characters: unknown[] = [];
@@ -122,6 +123,11 @@ export function collectAssetReferences(records: Iterable<{ kind: string; data: u
         switch (kind) {
             case RESOURCE_KIND.characters:
                 characters.push(data);
+                break;
+            case RESOURCE_KIND.characterVersions:
+                if (isPlainObject(data) && isPlainObject(data.card)) {
+                    characters.push(data.card);
+                }
                 break;
             case RESOURCE_KIND.ui:
                 if (isPlainObject(data)) {

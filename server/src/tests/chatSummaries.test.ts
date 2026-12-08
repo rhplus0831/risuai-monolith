@@ -928,3 +928,34 @@ it("reopens an old projection with all five chat memory fields, including false,
     );
     expect(JSON.parse((storedProjection(db) as { text: string }).text)).toMatchObject(memory);
 });
+
+it("projects version pins and rebuilds version-4 summaries on open without changing chat revisions", () => {
+    const { store, db, open } = summaryFile();
+    store.applyChanges({
+        ops: [{ kind: characters, id: "c", baseRevision: null, data: { chaId: "c" } }],
+        chats: [
+            group("k", [create({ id: "k", name: "Pinned", characterVersionId: "v1", message: [] })]),
+            group("head", [create({ id: "head", name: "Head", message: [] })]),
+        ],
+    });
+    expect(store.chatSummary("c", "k")).toHaveProperty("characterVersionId", "v1");
+    expect(store.chatSummary("c", "head")).not.toHaveProperty("characterVersionId");
+    const revision = store.chatRevision("c", "k");
+    store.close();
+    // A current-revision projection produced by format 4 has no pin. Opening must rebuild it.
+    db.prepare("UPDATE chatSummaries SET text = json_remove(text, '$.characterVersionId')").run();
+    db.prepare("UPDATE meta SET value = '4' WHERE key = 'summaryProjectionVersion'").run();
+    const reopened = open();
+    expect(reopened.chatRevision("c", "k")).toBe(revision);
+    expect(reopened.readKinds([], { chatSummaries: true }).chatSummaries).toEqual(
+        expect.arrayContaining([
+            expect.objectContaining({ id: "k", characterId: "c", revision, characterVersionId: "v1" }),
+        ]),
+    );
+    const collection = reopened.readRefs([], { chatSummaryCollections: ["c"] }).chatSummaryCollections![0];
+    expect(collection.chats.find((chat) => chat.id === "k")).toHaveProperty("characterVersionId", "v1");
+    expect(reopened.chatSummary("c", "head")).not.toHaveProperty("characterVersionId");
+    expect(db.prepare("SELECT value FROM meta WHERE key = 'summaryProjectionVersion'").get()).toEqual({
+        value: String(SUMMARY_PROJECTION_VERSION),
+    });
+});

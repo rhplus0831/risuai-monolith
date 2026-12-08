@@ -48,6 +48,10 @@ Each module's rules are in its doc comments; an entry names the path and what to
   hook. Copies, branches, and chat imports carry the id.
 - `Chat.loreBudgetWarnOff` is an optional boolean. The meter and send stop honor `true`, and the UI unsets it to restore
   warnings. Copies and chat imports carry it.
+- `Chat.characterVersionId` is an optional resource id naming the `characterVersions` snapshot of its owner that the
+  chat is pinned to; absent, the chat follows the owner's current card. `normalizeChatMeta` refuses any other value.
+  Summaries project it, checkpoints capture it (a load drops a pin the owner's `versions` no longer lists), the
+  settings-only copy carries it, and upstream export strips it.
 - `Chat.firstMessageDisabled` is an optional boolean that `normalizeChatMeta` type-checks. Checkpoints capture it and
   the settings-only copy carries it. When it is `true`, prompt assembly, memory tasks, and Structured Memory leave out
   the greeting ([assembly](server-generation.md#prompt-job-execution), [memory](memory.md#memory-writes),

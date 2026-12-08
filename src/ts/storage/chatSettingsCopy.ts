@@ -44,6 +44,7 @@ export const SETTINGS_COPY_CHAT_FIELDS: Record<keyof ChatMeta, "copy" | "drop" |
     folderId: "copy",
     fmIndex: "copy",
     firstMessageDisabled: "copy",
+    characterVersionId: "copy",
     id: "drop",
     name: "drop",
     pinned: "drop",

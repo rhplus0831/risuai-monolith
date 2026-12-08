@@ -100,3 +100,12 @@ describe("chatSettingsCopy", () => {
         expect(copied.sort()).toEqual(["id", "localLore", "name", "note"]);
     });
 });
+
+it("copies a chat's version pin into its settings-only copy without changing the source", () => {
+    const pinned = { ...source, characterVersionId: "version-1" };
+    const before = structuredClone(pinned);
+    const copy = chatSettingsCopy(pinned, "Pinned settings", "copy");
+    expect(copy).toMatchObject({ id: "copy", name: "Pinned settings", message: [], characterVersionId: "version-1" });
+    expect(pinned).toEqual(before);
+    expect(chatSettingsCopy(source, "Head settings", "head")).not.toHaveProperty("characterVersionId");
+});

@@ -307,9 +307,11 @@ export function createCheckpointService({
         /**
          * { characterId, chatId, id, chatBaseRevision }, with epoch → { epoch, chatRevision, safety }.
          * Refuses generation/rebuild locks with 409 reason: "generating" and a stale chat base with
-         * 409 carrying the current revision. Safety capture, replacement, captured-memory restore,
-         * floor and policy baseline updates, and safety pruning share one transaction. The summary
-         * writer lease is held through it; only committed replacement invalidates retained task input.
+         * 409 carrying the current revision. A captured `characterVersionId` the owner's `versions`
+         * does not list is left out of the loaded chat. Safety capture, replacement, captured-memory
+         * restore, floor and policy baseline updates, and safety pruning share one transaction. The
+         * summary writer lease is held through it; only committed replacement invalidates retained
+         * task input.
          */
         load(request: CheckpointRequest) {
             return respond(() => {
@@ -331,6 +333,18 @@ export function createCheckpointService({
                 }
                 if (current !== chatBaseRevision) {
                     throw new ResourceConflictError(current);
+                }
+                // A captured pin comes back only while its owner still lists that snapshot; otherwise
+                // the chat follows the owner's current card instead of naming a card that is gone.
+                if (composed.characterVersionId !== undefined) {
+                    const owner = store.readCharacter(characterId);
+                    const versions = owner && owner.type !== "group" ? owner.versions : undefined;
+                    if (
+                        !Array.isArray(versions) ||
+                        !versions.some((version) => version?.id === composed.characterVersionId)
+                    ) {
+                        delete composed.characterVersionId;
+                    }
                 }
                 const lease = memoryTasks?.acquireSummaryWriter({ chaId: characterId, chatId }, "checkpoint-load");
                 try {

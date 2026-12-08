@@ -29,7 +29,7 @@ import { chromium } from "playwright-core";
 import { chromePath, clearSafeBootAttempts, openApp, repoRoot, startStack } from "./stack.mjs";
 import { assetTuples, buildBootFixture, seedBootFixture } from "./measureBoot.mjs";
 
-const { RESOURCE_KIND } = await import(path.join(repoRoot, "shared/resources.ts"));
+const { BOOT_RESOURCE_KINDS } = await import(path.join(repoRoot, "shared/resources.ts"));
 const BOOT_PATH = "/api/resources/boot";
 const PLAIN_READ_PATH = "/api/resources";
 const BOOT_MODULE = "/src/ts/storage/bootCache.ts";
@@ -116,10 +116,9 @@ try {
     };
     const plainRead = async () =>
         (
-            await fetch(
-                `${stack.serverURL}${PLAIN_READ_PATH}?kinds=${Object.values(RESOURCE_KIND).join(",")}&chatSummaries=1`,
-                { headers: { "risu-auth": auth } },
-            )
+            await fetch(`${stack.serverURL}${PLAIN_READ_PATH}?kinds=${BOOT_RESOURCE_KINDS.join(",")}&chatSummaries=1`, {
+                headers: { "risu-auth": auth },
+            })
         ).text();
     const single = async (kind, id = "main") => (await api(`/api/resources/${kind}/${id}`)).body;
 

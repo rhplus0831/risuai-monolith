@@ -37,9 +37,10 @@ try {
         if (partial) {
             // Select from the exact copy being archived, without reading or normalizing chats.
             const rows = archived
-                .prepare("SELECT kind, id, data FROM resources WHERE kind IN (?, ?, ?, ?, ?)")
+                .prepare("SELECT kind, id, data FROM resources WHERE kind IN (?, ?, ?, ?, ?, ?)")
                 .all(
                     RESOURCE_KIND.characters,
+                    RESOURCE_KIND.characterVersions,
                     RESOURCE_KIND.personas,
                     RESOURCE_KIND.ui,
                     RESOURCE_KIND.characterOrder,

@@ -28,7 +28,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 /**
  * The stored metadata of chat `id`: every field of the input except `message` and the client-only
  * streaming flags, with `id` set and `name`, `note`, `localLore`, `fmIndex` (-1) defaulted. A present `id`
- * must equal the chat id. Present lore overrides, tool calls, memos, OOC log, segment, and toggles are validated.
+ * must equal the chat id. Present lore overrides, tool calls, memos, OOC log, segment, toggles, and the version pin
+ * (`characterVersionId`, a resource id) are validated.
  * Live writes may defer the memo check until they can compare with stored metadata.
  */
 export function normalizeChatMeta(
@@ -71,6 +72,10 @@ export function normalizeChatMeta(
     }
     if (meta.firstMessageDisabled !== undefined && typeof meta.firstMessageDisabled !== "boolean") {
         throw new ResourceValidationError("chat.firstMessageDisabled must be a boolean");
+    }
+    // A pin names a `characterVersions` record by id; a write does not check that the owner lists it.
+    if (meta.characterVersionId !== undefined && !isValidResourceId(meta.characterVersionId)) {
+        throw new ResourceValidationError("chat.characterVersionId must be a resource id");
     }
     if (meta.toolCalls !== undefined) {
         assertToolCalls(meta.toolCalls);

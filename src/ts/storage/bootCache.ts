@@ -3,6 +3,7 @@ import {
     BOOT_ITEM_HASH_PATTERN,
     BOOT_ITEM_KINDS,
     BOOT_RESOURCE_FORMAT,
+    BOOT_RESOURCE_KINDS,
     chatCollectionClaim,
     isValidResourceId,
     MAX_BOOT_BODY_BYTES,
@@ -209,10 +210,10 @@ export type BootRequestContext = {
 };
 
 /**
- * Requests every kind with chat summaries, as the plain read does. Within the claim count and UTF-8
- * body limits, admits complete records first, then valid chat collections, then available item hashes.
- * An item-backed record is complete when every item text is present. A claim that exceeds the remaining
- * byte budget is skipped so later claims can still fit.
+ * Requests the boot kinds (`BOOT_RESOURCE_KINDS`) with chat summaries, as the plain read does. Within
+ * the claim count and UTF-8 body limits, admits complete records first, then valid chat collections,
+ * then available item hashes. An item-backed record is complete when every item text is present. A
+ * claim that exceeds the remaining byte budget is skipped so later claims can still fit.
  */
 export function prepareBootRequest(contents: BootCacheContents): BootRequestContext {
     const recordCandidates = new Map<string, CachedRecord>();
@@ -255,7 +256,7 @@ export function prepareBootRequest(contents: BootCacheContents): BootRequestCont
         items: [],
         chatCollections: [],
     };
-    const base: ResourceBootRequest = { kinds: Object.values(RESOURCE_KIND), chatSummaries: true };
+    const base: ResourceBootRequest = { kinds: [...BOOT_RESOURCE_KINDS], chatSummaries: true };
     const known: NonNullable<ResourceBootRequest["known"]> = { records, items };
     const request: ResourceBootRequest = { ...base, known };
     const encoder = new TextEncoder();

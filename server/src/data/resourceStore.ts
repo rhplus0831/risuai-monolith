@@ -1086,6 +1086,15 @@ export function createResourceStore(options: {
             "WHERE kind = ? AND id = ? AND seq = ? AND revision = ?",
     );
     const remove = db.prepare("DELETE FROM resources WHERE kind = ? AND id = ? AND seq = ? AND revision = ?");
+    // A character's version snapshots by the owner each record stores, whether or not the character
+    // lists them, without parsing the cards in JavaScript.
+    const selectCharacterVersionIds = db.prepare(
+        "SELECT id FROM resources WHERE kind = ? AND json_extract(data, '$.characterId') = ? ORDER BY seq",
+    );
+    const selectCharacterVersionOwner = db.prepare(
+        "SELECT json_extract(data, '$.characterId') AS characterId FROM resources WHERE kind = ? AND id = ?",
+    );
+    const removeCharacterVersion = db.prepare("DELETE FROM resources WHERE kind = ? AND id = ?");
     const setEpoch = db.prepare("UPDATE meta SET value = ? WHERE key = 'epoch'");
     const selectStagedAttached = db.prepare("SELECT 1 FROM pragma_database_list WHERE name = 'staged'");
     const rewrite = db.prepare("UPDATE resources SET revision = ?, schemaVersion = ?, data = ? WHERE seq = ?");
@@ -1585,6 +1594,22 @@ export function createResourceStore(options: {
         }
         if (removed.order) {
             recordOrder(characterId, null);
+        }
+    }
+
+    /**
+     * Deletes the version snapshots of a deleted character in the caller's transaction and records
+     * each as a deletion. A snapshot belongs to the `characterId` it stores, so one the character's
+     * `versions` did not list goes too. Part of the character's delete: it counts no write of its own.
+     */
+    function deleteCharacterVersions(characterId: string) {
+        if (!kinds.has(RESOURCE_KIND.characterVersions)) {
+            return;
+        }
+        const rows = selectCharacterVersionIds.all(RESOURCE_KIND.characterVersions, characterId) as { id: string }[];
+        for (const { id } of rows) {
+            removeCharacterVersion.run(RESOURCE_KIND.characterVersions, id);
+            recordResource(RESOURCE_KIND.characterVersions, id, null);
         }
     }
 
@@ -2097,6 +2122,32 @@ export function createResourceStore(options: {
                 );
             }
         }
+        // The delete takes the character's version snapshots with it, so an op on one of them in the
+        // same batch (whichever comes first) would be lost, or would leave a snapshot without its owner.
+        // A snapshot is the character's by the owner it stores or by the owner the op gives it.
+        if (deletedCharacters.size > 0) {
+            for (const entry of prepared) {
+                const { kind, id } = entry.operation;
+                if (kind.name !== RESOURCE_KIND.characterVersions) {
+                    continue;
+                }
+                const stored = selectCharacterVersionOwner.get(kind.name, id) as { characterId: unknown } | undefined;
+                const owners: unknown[] = [stored?.characterId];
+                if (entry.mode === "write" && isPlainObject(entry.operation.data)) {
+                    owners.push(entry.operation.data.characterId);
+                } else if (entry.mode === "patch" && entry.patch.type === "fields") {
+                    owners.push(
+                        ...entry.patch.set.filter(([field]) => field === "characterId").map(([, value]) => value),
+                    );
+                }
+                const owner = owners.find((owner) => typeof owner === "string" && deletedCharacters.has(owner));
+                if (owner !== undefined) {
+                    throw new ResourceValidationError(
+                        `the batch deletes character ${owner} and also changes its version snapshot ${id}`,
+                    );
+                }
+            }
+        }
 
         beginTransaction();
         let committed = false;
@@ -2214,6 +2265,7 @@ export function createResourceStore(options: {
                               remove.run(kind.name, id, base!.seq, base!.revision);
                               if (isCharacterKind(kind)) {
                                   recordCharacterCascade(id, chatTables.deleteCharacter(id));
+                                  deleteCharacterVersions(id);
                               }
                               return { kind: kind.name, id, revision: null };
                           }
@@ -3337,7 +3389,8 @@ export function createResourceStore(options: {
 
         /**
          * Deletes the record if `baseRevision` is current; a missing record is a conflict. Deleting a
-         * character also deletes its chats, their messages, and its chat order, in the same transaction.
+         * character also deletes its chats, their messages, its chat order, and its version snapshots, in
+         * the same transaction.
          */
         delete(kind: ResourceKind, id: string, baseRevision: string): void {
             assertWritable();
@@ -3359,6 +3412,7 @@ export function createResourceStore(options: {
                     }
                     if (isCharacterKind(kind)) {
                         recordCharacterCascade(id, chatTables.deleteCharacter(id));
+                        deleteCharacterVersions(id);
                     }
                     countWrite();
                     recordResource(kind.name, id, null);
@@ -3522,7 +3576,10 @@ export function createResourceStore(options: {
                 .sort((a, b) => a.trashTime - b.trashTime);
         },
 
-        /** Incarnation, exact delete revision, membership, ownership and cascade share one transaction. */
+        /**
+         * Incarnation, exact delete revision, membership, ownership and cascade (the chats, the chat
+         * order, and the version snapshots) share one transaction.
+         */
         changeCharacterTrash(
             action: CharacterTrashAction,
             { characterId, revision }: CharacterTrashRequest,
@@ -3574,6 +3631,7 @@ export function createResourceStore(options: {
                 if (action === "delete") {
                     remove.run(kind.name, characterId, row.seq, row.revision);
                     recordCharacterCascade(characterId, chatTables.deleteCharacter(characterId));
+                    deleteCharacterVersions(characterId);
                     recordResource(kind.name, characterId, null);
                     countWrite();
                     return { characterId, revision: current, trashTime, deleted: true };
@@ -3905,10 +3963,11 @@ export function createResourceStore(options: {
          * operation is validated and normalized first (a `ResourceValidationError` names the failing
          * entry; `chats` and `chatOrders` are the raw batch body entries, see `shared/chats.ts`).
          * Then, in one transaction: every resource base revision is compared; resource ops are
-         * applied (creating a character creates its chat order, deleting one deletes its chats);
-         * chat groups are applied in order, then reorders, each checked as `shared/chats.ts`
-         * describes. If anything conflicts, nothing is written and `ResourceBatchConflictError`
-         * lists every conflict. A batch that deletes a character and also names its chats is invalid.
+         * applied (creating a character creates its chat order, deleting one deletes its chats and
+         * its version snapshots); chat groups are applied in order, then reorders, each checked as
+         * `shared/chats.ts` describes. If anything conflicts, nothing is written and
+         * `ResourceBatchConflictError` lists every conflict. A batch that deletes a character and
+         * also names its chats, or a version snapshot it owns or would own, is invalid.
          *
          * A change that rewrites or removes a message a generation job owns (the guard), or deletes
          * a character holding one, conflicts with `reason: "generating"` unless `options.jobToken`

@@ -224,6 +224,7 @@ const METATRON_CHARACTER_FIELDS = [
     "supaMemoryOnCount",
     "structuredMemoryLanguage",
     "structuredMemoryInstructions",
+    "versions",
 ];
 
 /**
@@ -257,6 +258,7 @@ const METATRON_CHAT_FIELDS = [
     "bilingualDisplay",
     "bilingualEmphasis",
     "bilingualSentences",
+    "characterVersionId",
 ];
 
 /** Where `pluginCustomStorage` holds what upstream keeps in its device storage (LocalForage). */

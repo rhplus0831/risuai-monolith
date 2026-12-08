@@ -255,7 +255,7 @@ export type ChatRecord = { characterId: string; id: string; revision: string; tr
 export type ChatOrderRecord = { characterId: string; revision: string; ids: string[] };
 
 /** Bump when the server's chat summary projection changes, including derived fields. */
-export const CHAT_SUMMARY_FORMAT = 4;
+export const CHAT_SUMMARY_FORMAT = 5;
 
 /** Compact plain text for chat lists; non-text and blank messages have no preview. */
 export function formatChatMessagePreview(data: unknown, maxLength = 120): string | undefined {
@@ -293,6 +293,8 @@ export type ChatSummary = {
     modelPresetId?: string;
     bindingReview?: boolean;
     fmIndex: number;
+    /** The version snapshot the chat is pinned to; absent while it follows its owner's current card. */
+    characterVersionId?: string;
 } & ChatTranslationFields &
     ChatMemorySummary;
 

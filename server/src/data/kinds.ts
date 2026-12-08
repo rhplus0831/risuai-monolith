@@ -36,6 +36,7 @@ import { normalizeSecrets } from "./normalize/secrets.ts";
 import { requireArrayOfObjects, requireObject } from "./normalize/shared.ts";
 import { normalizeModules } from "./normalize/modules.ts";
 import { normalizeCharacterRecord } from "./normalize/characters.ts";
+import { normalizeCharacterVersionRecord } from "./normalize/characterVersions.ts";
 import { normalizeUi } from "./normalize/ui.ts";
 import {
     carriesSecretPath,
@@ -225,6 +226,13 @@ export const DEFAULT_RESOURCE_KINDS: readonly ResourceKind[] = [
         shallowNormalize: true,
         normalize(input, { id }) {
             return normalizeCharacterRecord(input, id);
+        },
+    },
+    {
+        name: RESOURCE_KIND.characterVersions,
+        schemaVersion: 1,
+        normalize(input, { id }) {
+            return normalizeCharacterVersionRecord(input, id);
         },
     },
     {

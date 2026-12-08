@@ -232,7 +232,10 @@ timer and disposal drains the purge before store close. Each run scans `expiredT
   `notTrashed` for deleting an active character, or `generating` when `characterHeld` or a chat lock blocks trash or
   delete. Restore ignores job holds; an already satisfied trash or restore answers the current record.
 - Trash stamps `trashTime` with the server clock and restore removes it; a 200 carries the revision, mark, and data. A
-  delete cascades through `chatStore.ts` `deleteCharacter`, so `beforeChatLoss` runs per chat.
+  delete cascades through `chatStore.ts` `deleteCharacter`, so `beforeChatLoss` runs per chat, and deletes every
+  `characterVersions` record whose `characterId` is the character, with a tombstone each (`deleteCharacterVersions`, as
+  `delete` and a batch delete do). A batch that deletes a character and also changes a snapshot it owns or would own is
+  refused with 400, like one that also names its chats.
 - Ordinary writes and record patches keep the stored `trashTime` (`ownCharacterTrashTime`, `preparePatch`); a created
   character that carries a valid mark is stamped with the server clock. A generic delete of a trashed character
   conflicts with `useCharacterTrash`.
@@ -373,6 +376,7 @@ receipts, the vector cache and the [token count cache](tokenizers.md#state) keep
   archives pick it up. Add the kind name to `RESOURCE_KIND` and set its `BOOT_CACHE_ELIGIBILITY` in
   `shared/resources.ts`. For a settings collection, follow [field ownership](persistence.md) for section membership and
   its client view.
+- A kind the tab reads only by id, such as `characterVersions`, stays out of `BOOT_RESOURCE_KINDS`.
 - A kind that `jobScopeKinds` loads also needs a `DISPLAY_KIND_CLASSIFICATION` entry
   ([display transforms](cbs-rendering/transforms.md#recipes)).
 

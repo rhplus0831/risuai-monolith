@@ -14,9 +14,11 @@ function object(value: unknown): Record<string, unknown> {
 }
 
 /**
- * The asset categories of a partial archive: character/group profile images, persona icons (the
- * selected user icon lives on its persona), UI background, folder images (`img` and `imgFile`), and
- * prompt-preset images. Inlays, emotions, additional assets, VITS files, and card assets are excluded.
+ * The asset categories of a partial archive: character/group profile images, the profile image of
+ * each version snapshot's card (a `characterVersions` record, owned by the card's name), persona
+ * icons (the selected user icon lives on its persona), UI background, folder images (`img` and
+ * `imgFile`), and prompt-preset images. Inlays, emotions, additional assets, VITS files, and card
+ * assets are excluded, for a snapshot's card as for a character.
  * Only logical `assets/` keys qualify; duplicate keys keep the last owner/role.
  * The export-scrub worker selects from the snapshot the server archives. The inventory in
  * `src/ts/drive/backuplocal.ts` uses the selection to label missing keys.
@@ -32,6 +34,9 @@ export function selectPartialBackupAssets(records: Iterable<{ kind: string; data
         if (kind === RESOURCE_KIND.characters) {
             const character = object(data);
             add(character.image, character.name, "profile");
+        } else if (kind === RESOURCE_KIND.characterVersions) {
+            const card = object(object(data).card);
+            add(card.image, card.name, "profile");
         } else if (kind === RESOURCE_KIND.ui) {
             add(object(data).customBackground, "", "background");
         } else if (Array.isArray(data)) {

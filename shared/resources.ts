@@ -40,6 +40,7 @@ export const RESOURCE_KIND = {
     pluginStorage: "pluginStorage",
     pluginPermissions: "pluginPermissions",
     characters: "characters",
+    characterVersions: "characterVersions",
     inlays: "inlays",
     // The settings sections (`SECTION_KIND`) and collections (`COLLECTION_KIND`), spelled out here
     // because `shared/sections.ts` imports this module; the `satisfies` below keeps the two in
@@ -76,7 +77,7 @@ export const RESOURCE_KIND = {
 /** A resource kind registered in the shared resource-name table. */
 export type ResourceKindName = (typeof RESOURCE_KIND)[keyof typeof RESOURCE_KIND];
 
-/** The only id a singleton kind (every kind except `characters` and `inlays`) accepts. */
+/** The only id a singleton kind (every kind except `characters`, `characterVersions`, and `inlays`) accepts. */
 export const SINGLETON_RESOURCE_ID = "main";
 
 export const MAX_RESOURCE_ID_LENGTH = 512;
@@ -353,6 +354,10 @@ export const MAX_BOOT_BODY_BYTES = 2 * 1024 * 1024;
  */
 export const BOOT_CACHE_ELIGIBILITY = {
     characters: { decision: "cached", reason: "Whole records; TTS bindings hold credential ids, never keys." },
+    characterVersions: {
+        decision: "eligible",
+        reason: "Card fields only, no TTS binding; no boot reads the kind (BOOT_RESOURCE_KINDS), so nothing claims it.",
+    },
     modules: {
         decision: "cached",
         reason: "Array records with item hashes; no managed credential field or projection.",
@@ -401,6 +406,15 @@ export const BOOT_CACHE_ELIGIBILITY = {
 } as const satisfies {
     readonly [K in ResourceKindName]: { decision: "cached" | "eligible" | "never"; reason: string };
 };
+
+/**
+ * The kinds a boot reads whole, for the boot route and the plain read it falls back to: every kind
+ * except `characterVersions`. A version snapshot is a whole card that only a chat pinned to it names,
+ * so snapshots are left to reads by id and a boot stays the size of the current characters.
+ */
+export const BOOT_RESOURCE_KINDS: readonly ResourceKindName[] = Object.values(RESOURCE_KIND).filter(
+    (kind) => kind !== RESOURCE_KIND.characterVersions,
+);
 
 /** Only measured worthwhile kinds are cached; eligible kinds remain full reads. Free-form content may contain secrets. */
 export const BOOT_CACHED_KINDS: readonly string[] = Object.values(RESOURCE_KIND).filter(

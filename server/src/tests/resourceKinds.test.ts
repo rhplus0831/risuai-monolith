@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { defaultHotkeys } from "../../../shared/hotkeys.ts";
 import { parseRevisionToken, RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import { DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import { normalizeCharacterVersionRecord } from "../data/normalize/characterVersions.ts";
+import { normalizeCharacterRecord } from "../data/normalize/characters.ts";
 import { normalizeUi } from "../data/normalize/ui.ts";
 import { createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
 
@@ -87,6 +89,30 @@ type KindCase = {
 };
 
 const CASES: KindCase[] = [
+    {
+        kind: "characterVersions",
+        id: "v1",
+        fresh: null,
+        write: {
+            id: "v1",
+            characterId: "c1",
+            label: "Original",
+            createdAt: 10,
+            card: { name: "Old", firstMessage: "Hello" },
+        },
+        stored: {
+            id: "v1",
+            characterId: "c1",
+            label: "Original",
+            createdAt: 10,
+            card: { name: "Old", firstMessage: "Hello" },
+        },
+        update: { id: "v1", characterId: "c1", label: "Renamed", createdAt: 10, card: {} },
+        updated: { id: "v1", characterId: "c1", label: "Renamed", createdAt: 10, card: {} },
+        invalid: { id: "v1", characterId: "c1", label: "Invalid", createdAt: 10, card: { ttsMode: "vits" } },
+        refused: /characterVersion.card must not hold ttsMode/,
+    },
+
     {
         kind: "togglePresets",
         fresh: [],
@@ -1196,5 +1222,79 @@ describe("every registered kind over the resource routes", () => {
                 .map((chat) => chat.id)
                 .sort(),
         ).toEqual(["k", "k2"]);
+    });
+});
+
+describe("character version validation", () => {
+    it("preserves sparse snapshot cards unchanged and idempotently, and refuses invalid records", async () => {
+        const s = await server();
+        const valid = {
+            id: "v1",
+            characterId: "owner",
+            label: "",
+            createdAt: 0,
+            card: { name: "Old", extentions: { plugin: { arbitrary: [null, false] } } },
+        };
+        const before = structuredClone(valid);
+        expect(normalizeCharacterVersionRecord(valid, "v1")).toStrictEqual(before);
+        expect(normalizeCharacterVersionRecord(normalizeCharacterVersionRecord(valid, "v1"), "v1")).toStrictEqual(
+            before,
+        );
+        expect(valid).toStrictEqual(before);
+        const revision = await s.create("characterVersions", "v1", valid);
+        const stored = (await (await s.get("characterVersions", "v1")).json()) as Stored;
+        expect(stored.data).toStrictEqual(before);
+        const invalid: unknown[] = [
+            null,
+            { ...valid, id: "different" },
+            { ...valid, characterId: ".." },
+            { ...valid, label: null },
+            { ...valid, createdAt: "0" },
+            { ...valid, card: [] },
+            ...["ttsMode", "versions", "chats", "unknown"].map((field) => ({
+                ...valid,
+                card: { [field]: "forbidden" },
+            })),
+        ];
+        for (const data of invalid) {
+            expect(
+                (await s.put("characterVersions", "v1", { baseRevision: revision, data })).status,
+                JSON.stringify(data),
+            ).toBe(400);
+        }
+        expect(await (await s.get("characterVersions", "v1")).json()).toEqual(stored);
+    });
+
+    it("keeps valid ordered version metadata and refuses malformed or repeated entries without changing the character", async () => {
+        const s = await server();
+        const entry = { id: "v1", label: "Original", characterVersion: "1", createdAt: 0 };
+        const versions = [{ ...entry, id: "v2", createdAt: 20 }, entry];
+        const data = { chaId: "c", versions };
+        const before = structuredClone(data);
+        expect(normalizeCharacterRecord(data, "c").versions).toStrictEqual(before.versions);
+        expect(normalizeCharacterRecord(normalizeCharacterRecord(data, "c"), "c").versions).toStrictEqual(
+            before.versions,
+        );
+        expect(data).toStrictEqual(before);
+        const revision = await s.create("characters", "c", data);
+        const stored = (await (await s.get("characters", "c")).json()) as Stored & { data: { versions: unknown } };
+        expect(stored.data.versions).toStrictEqual(before.versions);
+        const invalid = [
+            null,
+            {},
+            [null],
+            [entry, entry],
+            [{ ...entry, id: "." }],
+            [{ ...entry, label: 1 }],
+            [{ id: "v1", label: "Original", characterVersion: "1" }],
+        ];
+        for (const versions of invalid) {
+            const data = { chaId: "c", versions };
+            expect(
+                (await s.put("characters", "c", { baseRevision: revision, data })).status,
+                JSON.stringify(versions),
+            ).toBe(400);
+        }
+        expect(await (await s.get("characters", "c")).json()).toEqual(stored);
     });
 });

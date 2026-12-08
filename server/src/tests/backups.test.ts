@@ -1094,3 +1094,86 @@ it("holds a version-2 export candidate from its copied database until stream fin
         if (!response.bodyUsed) await response.body?.cancel();
     }
 });
+
+it.each([false, true])(
+    "native v2 export partial=%s retains snapshot records and pins with the appropriate snapshot assets",
+    async (partial) => {
+        vi.useFakeTimers({ toFake: ["Date"], now: 2_000_000_000_000 });
+        const s = await defaultServer();
+        const headImage = "assets/head profile.png";
+        const profile = "assets/historical portrait (1), 'old'.png";
+        const emotion = "assets/historical smile [happy].png";
+        const additional = "assets/historical room, night.webp";
+        const ccAsset = "assets/historical card; illustration.png";
+        const version = {
+            id: "v1",
+            characterId: "c",
+            label: "Original",
+            createdAt: 1,
+            card: {
+                name: "Historical",
+                image: profile,
+                emotionImages: [["happy", emotion]],
+                additionalAssets: [["room", additional, "webp"]],
+                ccAssets: [{ type: "image", uri: ccAsset, name: "art", ext: "png" }],
+            },
+        };
+        await s.create(
+            "characters",
+            "c",
+            character("c", {
+                image: headImage,
+                versions: [{ id: "v1", label: "Original", characterVersion: "1", createdAt: 1 }],
+            }),
+        );
+        await s.create("characterVersions", "v1", version);
+        expect(
+            (
+                await s.json("/api/resources/batch", {
+                    chats: [
+                        {
+                            characterId: "c",
+                            chatId: "k",
+                            baseRevision: null,
+                            ops: [{ op: "create", chat: { name: "Pinned", characterVersionId: "v1", message: [] } }],
+                        },
+                    ],
+                })
+            ).status,
+        ).toBe(200);
+        for (const key of [headImage, profile, emotion, additional, ccAsset])
+            expect((await writeAsset(s, key, `bytes:${key}`)).status).toBe(200);
+        const records = parseArchive(await exportArchive(s, partial ? { partial: true } : {}));
+        const expectedAssets = (
+            partial ? [headImage, profile] : [headImage, profile, emotion, additional, ccAsset]
+        ).sort();
+        expect(
+            records
+                .filter((record) => record.name.startsWith("assets/"))
+                .map((record) => record.name)
+                .sort(),
+        ).toEqual(expectedAssets);
+        const manifest = JSON.parse(
+            records.find((record) => record.name === "manifest.json")!.data.toString("utf8"),
+        ) as BackupArchiveManifest;
+        expect(manifest).toMatchObject({ version: 2, partial, missing: [] });
+        expect([...manifest.assets].sort()).toEqual(expectedAssets);
+        for (const key of expectedAssets)
+            expect(records.find((record) => record.name === key)!.data.toString("utf8")).toBe(`bytes:${key}`);
+        const extracted = path.join(s.rootDir, "versions.sqlite");
+        writeFileSync(extracted, records.find((record) => record.name === "resources.sqlite")!.data);
+        const db = new DatabaseSync(extracted, { readOnly: true });
+        try {
+            const row = db
+                .prepare("SELECT data FROM resources WHERE kind = 'characterVersions' AND id = 'v1'")
+                .get() as { data: string };
+            expect(JSON.parse(row.data)).toEqual(version);
+            const chat = db.prepare("SELECT meta FROM chats WHERE characterId = 'c' AND id = 'k'").get() as {
+                meta: string;
+            };
+            expect(JSON.parse(chat.meta)).toHaveProperty("characterVersionId", "v1");
+        } finally {
+            db.close();
+        }
+    },
+);

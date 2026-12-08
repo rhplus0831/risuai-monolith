@@ -423,9 +423,9 @@ describe("POST /api/resources/boot with chat collections", () => {
             chatSummaries: true,
             known: { chatCollections: [claim(format)] },
         });
-        for (const format of [3, CHAT_SUMMARY_FORMAT + 1]) {
+        for (const format of [4, CHAT_SUMMARY_FORMAT + 1]) {
             const foreign = await bootResult(s, request(format));
-            expect(foreign.chatSummaryFormat).toBe(4);
+            expect(foreign.chatSummaryFormat).toBe(5);
             expect(foreign.cachedChatCollections).toEqual([]);
             expect(foreign.chatSummaries).toEqual(before.chatSummaries);
             expect(foreign.chatSummaries?.[0].lastMessagePreview).toBe("A preview");

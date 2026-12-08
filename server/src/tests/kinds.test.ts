@@ -8,7 +8,16 @@ import { ResourceValidationError } from "../data/resourceStore.ts";
 
 const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
 const kind = (name: string) => kinds.get(name)!;
-const recordKinds = ["presets", "modules", "plugins", "pluginStorage", "pluginPermissions", "characters", "inlays"];
+const recordKinds = [
+    "presets",
+    "modules",
+    "plugins",
+    "pluginStorage",
+    "pluginPermissions",
+    "characters",
+    "characterVersions",
+    "inlays",
+];
 /** The settings sections and collections: singletons the store materializes. */
 const settingsKinds = [
     "providers",
@@ -50,7 +59,7 @@ const accepts = (name: string, id: string, input: unknown) => {
 };
 
 describe("createKindRegistry", () => {
-    it("registers the seven record kinds and all settings singletons, and materializes presets and settings", () => {
+    it("registers the eight record kinds and all settings singletons, and materializes presets and settings", () => {
         expect([...kinds.keys()]).toEqual([...recordKinds, ...settingsKinds]);
         expect(kinds.has("root")).toBe(false);
         expect([...kinds.values()].filter((k) => k.singleton).map((k) => k.name)).toEqual([

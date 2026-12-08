@@ -261,10 +261,11 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
   record views, projections, and `applyToMirror` use the maps. Use the [setting recipe](#recipes) to update a field and
   its owning normalizer together.
 - Register a new kind in `server/src/data/kinds.ts` and `shared/resources.ts` (`RESOURCE_KIND`,
-  `BOOT_CACHE_ELIGIBILITY`). A singleton settings collection uses `COLLECTION_KIND`, `COLLECTION_FIELDS`, and a policy
-  in `src/ts/storage/recordMerge.ts`. Add a `COLLECTION_SELECTION_FIELDS` entry if it carries a selected id. Kinds
-  outside these generic settings maps need explicit boot and sync handling. Every job-scope kind also needs a
-  `DISPLAY_KIND_CLASSIFICATION` entry ([transform keys](cbs-rendering/transforms.md#recipes)).
+  `BOOT_CACHE_ELIGIBILITY`, and `BOOT_RESOURCE_KINDS` unless the tab reads it only by id). A singleton settings
+  collection uses `COLLECTION_KIND`, `COLLECTION_FIELDS`, and a policy in `src/ts/storage/recordMerge.ts`. Add a
+  `COLLECTION_SELECTION_FIELDS` entry if it carries a selected id. Kinds outside these generic settings maps need
+  explicit boot and sync handling. Every job-scope kind also needs a `DISPLAY_KIND_CLASSIFICATION` entry
+  ([transform keys](cbs-rendering/transforms.md#recipes)).
 - A section or settings collection's projection must equal the server's normalized text for an unchanged record
   (`normalize(project(assemble(normalized))) === normalized`); otherwise every boot writes it. So the client applies no
   default to those fields, and boot code must not rewrite them.

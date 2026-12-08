@@ -332,7 +332,7 @@ export async function seedBootFixture(api, name, { providerUrl, cacheCheck } = {
 async function measureBoot() {
     const { checkCacheMeta, checkCachedRecord, expandBootAnswer, isCurrentMeta, itemKey, prepareBootRequest } =
         await import(path.join(repoRoot, "src/ts/storage/bootCache.ts"));
-    const { BOOT_CACHED_KINDS, RESOURCE_KIND, chatCollectionClaim } = await import(
+    const { BOOT_CACHED_KINDS, BOOT_RESOURCE_KINDS, chatCollectionClaim } = await import(
         path.join(repoRoot, "shared/resources.ts")
     );
     const { CHAT_SUMMARY_FORMAT } = await import(path.join(repoRoot, "shared/chats.ts"));
@@ -616,10 +616,9 @@ async function measureBoot() {
             return { status: r.status, body: await r.json().catch(() => null) };
         };
         const plainRead = async () => {
-            const r = await fetch(
-                `${base}${PLAIN_READ_PATH}?kinds=${Object.values(RESOURCE_KIND).join(",")}&chatSummaries=1`,
-                { headers: { "risu-auth": auth } },
-            );
+            const r = await fetch(`${base}${PLAIN_READ_PATH}?kinds=${BOOT_RESOURCE_KINDS.join(",")}&chatSummaries=1`, {
+                headers: { "risu-auth": auth },
+            });
             return r.text();
         };
 
@@ -913,7 +912,7 @@ async function measureBoot() {
             for (let i = 0; i < 3; i++) {
                 repeated = await rawRead(
                     scenario === "plain"
-                        ? `${PLAIN_READ_PATH}?kinds=${Object.values(RESOURCE_KIND).join(",")}&chatSummaries=1`
+                        ? `${PLAIN_READ_PATH}?kinds=${BOOT_RESOURCE_KINDS.join(",")}&chatSummaries=1`
                         : BOOT_PATH,
                     {
                         method: scenario === "plain" ? "GET" : "POST",

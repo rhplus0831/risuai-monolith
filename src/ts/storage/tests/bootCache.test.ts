@@ -6,9 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiagnosticEventInput } from "../../../../shared/diagnostics.ts";
 import {
     BOOT_RESOURCE_FORMAT,
+    BOOT_RESOURCE_KINDS,
     chatCollectionClaim,
     MAX_BOOT_BODY_BYTES,
-    RESOURCE_KIND,
     type ResourceBootRequest,
     type ResourceReadKindsResult,
 } from "../../../../shared/resources.ts";
@@ -48,7 +48,7 @@ const DB_NAME = "risu-boot-cache";
 /** The version the app opens; a fixture of a newer app uses one above it. */
 const DB_VERSION = 2;
 const APP = "v1";
-const ALL_KINDS = Object.values(RESOURCE_KIND) as string[];
+const BOOT_KINDS = [...BOOT_RESOURCE_KINDS] as string[];
 const hashOf = (item: unknown) => createHash("sha256").update(JSON.stringify(item)).digest("base64url").slice(0, 22);
 const marks = () => performance.getEntriesByType("mark").map((entry) => entry.name);
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -85,7 +85,7 @@ function fakeServer(initial: Partial<State> = {}) {
         /** The plain read: every requested kind (`[]` when none), the summaries and orders. */
         full(): ResourceReadKindsResult {
             const kinds: Record<string, Rec[]> = {};
-            for (const kind of ALL_KINDS) {
+            for (const kind of BOOT_KINDS) {
                 kinds[kind] = clone(state.kinds[kind] ?? []);
             }
             return {
@@ -345,9 +345,9 @@ describe("the boot request", () => {
         items: new Map(items),
     });
 
-    it("asks every kind with chat summaries and claims nothing from an empty cache", () => {
+    it("asks every boot kind with chat summaries and claims nothing from an empty cache", () => {
         const context = prepareBootRequest(contents([]));
-        expect(context.request).toEqual({ kinds: ALL_KINDS, chatSummaries: true });
+        expect(context.request).toEqual({ kinds: BOOT_KINDS, chatSummaries: true });
         expect(context.request).not.toHaveProperty("known");
         expect(context.claims.size).toBe(0);
         expect(context.hashes.size).toBe(0);
@@ -512,7 +512,7 @@ describe("the answer expanded against the advertised claims", () => {
     const base = (overrides: Partial<Record<string, unknown>> = {}) => ({
         format: BOOT_RESOURCE_FORMAT,
         epoch: "e1",
-        kinds: Object.fromEntries(ALL_KINDS.map((kind) => [kind, []])),
+        kinds: Object.fromEntries(BOOT_KINDS.map((kind) => [kind, []])),
         chatSummaries: [],
         chatOrders: [],
         ...overrides,
@@ -785,7 +785,7 @@ describe("the answer expanded against the advertised claims", () => {
         answer.chatSummaries = [{ chatId: "x" }];
         answer.chatOrders = [{ characterId: "a" }];
         const expanded = expandBootAnswer(answer, context());
-        expect(Object.keys(expanded.snapshot.kinds)).toEqual(ALL_KINDS);
+        expect(Object.keys(expanded.snapshot.kinds)).toEqual(BOOT_KINDS);
         expect(expanded.snapshot.kinds.characters.map((record) => record.id)).toEqual(["b", "a"]);
         expect(expanded.snapshot).toEqual({
             epoch: "e1",
@@ -1219,7 +1219,7 @@ describe("the boot over the IndexedDB cache", () => {
         const before = await dump();
         const deps = depsFor(server, store);
         deps.readBoot = async () => ({
-            ...(server.answer(deps.requests[0] ?? { kinds: ALL_KINDS, chatSummaries: true }) as object),
+            ...(server.answer(deps.requests[0] ?? { kinds: BOOT_KINDS, chatSummaries: true }) as object),
             format: 2,
         });
         let release!: () => void;
