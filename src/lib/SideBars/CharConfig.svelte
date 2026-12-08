@@ -451,6 +451,8 @@
     const emotionCount = $derived(currentCharacter?.emotionImages?.length ?? 0);
     const emotionIndices = $derived(Array.from({ length: Math.min(shownEmotions, emotionCount) }, (_, index) => index));
     const licensed = $derived(currentCharacter?.license);
+    // A private head shows only the local controls while retaining the last requested tab.
+    const shownTab = $derived(licensed === "private" ? 0 : $CharConfigSubMenu);
 
     $effect.pre(() => {
         if (currentCharacter) {
@@ -592,7 +594,7 @@
     {#if licensed !== "private"}
         <div class="flex mb-2" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
             <button
-                class={$CharConfigSubMenu === 0 ? "text-textcolor " : "text-textcolor2"}
+                class={shownTab === 0 ? "text-textcolor " : "text-textcolor2"}
                 onclick={() => {
                     $CharConfigSubMenu = 0;
                 }}
@@ -600,7 +602,7 @@
                 <UserIcon size={iconButtonSize} />
             </button>
             <button
-                class={$CharConfigSubMenu === 1 ? "text-textcolor" : "text-textcolor2"}
+                class={shownTab === 1 ? "text-textcolor" : "text-textcolor2"}
                 onclick={() => {
                     $CharConfigSubMenu = 1;
                 }}
@@ -608,7 +610,7 @@
                 <SmileIcon size={iconButtonSize} />
             </button>
             <button
-                class={$CharConfigSubMenu === 3 ? "text-textcolor" : "text-textcolor2"}
+                class={shownTab === 3 ? "text-textcolor" : "text-textcolor2"}
                 onclick={() => {
                     $CharConfigSubMenu = 3;
                 }}
@@ -616,7 +618,7 @@
                 <BookIcon size={iconButtonSize} />
             </button>
             <button
-                class={$CharConfigSubMenu === 5 ? "text-textcolor" : "text-textcolor2"}
+                class={shownTab === 5 ? "text-textcolor" : "text-textcolor2"}
                 onclick={() => {
                     $CharConfigSubMenu = 5;
                 }}
@@ -624,7 +626,7 @@
                 <Volume2Icon size={iconButtonSize} />
             </button>
             <button
-                class={$CharConfigSubMenu === 4 ? "text-textcolor" : "text-textcolor2"}
+                class={shownTab === 4 ? "text-textcolor" : "text-textcolor2"}
                 onclick={() => {
                     $CharConfigSubMenu = 4;
                 }}
@@ -632,7 +634,7 @@
                 <Braces size={iconButtonSize} />
             </button>
             <button
-                class={$CharConfigSubMenu === 2 ? "text-textcolor" : "text-textcolor2"}
+                class={shownTab === 2 ? "text-textcolor" : "text-textcolor2"}
                 onclick={() => {
                     $CharConfigSubMenu = 2;
                 }}
@@ -640,7 +642,7 @@
                 <ActivityIcon size={iconButtonSize} />
             </button>
             <button
-                class={$CharConfigSubMenu === 6 ? "text-textcolor" : "text-textcolor2"}
+                class={shownTab === 6 ? "text-textcolor" : "text-textcolor2"}
                 onclick={() => {
                     $CharConfigSubMenu = 6;
                 }}
@@ -650,7 +652,7 @@
         </div>
     {/if}
 
-    {#if $CharConfigSubMenu === 0}
+    {#if shownTab === 0}
         {#if licensed !== "private"}
             <TextInput size="xl" marginBottom placeholder="Character Name" bind:value={currentCharacter.name} />
             <span class="text-textcolor">{language.description} <Help key="charDesc" /></span>
@@ -693,12 +695,7 @@
         {/if}
 
         <Toggles chara={currentCharacter} chatRef={currentChatRef()} />
-    {:else if licensed === "private"}
-        <span>You are not allowed</span>
-        {(() => {
-            $CharConfigSubMenu = 0;
-        })()}
-    {:else if $CharConfigSubMenu === 1}
+    {:else if shownTab === 1}
         <h2 class="mb-2 text-2xl font-bold mt-2">{language.characterDisplay}</h2>
 
         <div class="flex w-full rounded-md border border-selected mb-4">
@@ -1167,10 +1164,10 @@
                 </table>
             </div>
         {/if}
-    {:else if $CharConfigSubMenu === 3}
+    {:else if shownTab === 3}
         <h2 class="mb-2 text-2xl font-bold mt-2">{language.loreBook} <Help key="lorebook" /></h2>
         <LoreBook />
-    {:else if $CharConfigSubMenu === 4}
+    {:else if shownTab === 4}
         <h2 class="mb-2 text-2xl font-bold mt-2">{language.scripts}</h2>
 
         <span class="text-textcolor mt-2">{language.backgroundHTML} <Help key="backgroundHTML" /></span>
@@ -1220,7 +1217,7 @@
             lowLevelAble={currentCharacter.lowLevelAccess}
             popupEditorContext={currentCharacter.chaId}
         />
-    {:else if $CharConfigSubMenu === 6}
+    {:else if shownTab === 6}
         {#if currentCharacter.license !== "CC BY-NC-SA 4.0" && currentCharacter.license !== "CC BY-SA 4.0" && currentCharacter.license !== "CC BY-ND 4.0" && currentCharacter.license !== "CC BY-NC-ND 4.0"}
             <Button
                 size="sm"
@@ -1289,7 +1286,7 @@
                 {/each}
             </div>
         {/if}
-    {:else if $CharConfigSubMenu === 5}
+    {:else if shownTab === 5}
         <h2 class="mb-2 text-2xl font-bold mt-2">TTS</h2>
         <span class="text-textcolor">{language.provider}</span>
         <SelectInput
@@ -1695,7 +1692,7 @@
                 <Check bind:check={currentCharacter.ttsReadOnlyQuoted} name={language.ttsReadOnlyQuoted} />
             </div>
         {/if}
-    {:else if $CharConfigSubMenu === 2}
+    {:else if shownTab === 2}
         <h2 class="mb-2 text-2xl font-bold mt-2">{language.advancedSettings}</h2>
         <span class="text-textcolor mt-2">Bias <Help key="bias" /></span>
         <div class="w-full max-w-full border border-selected rounded-md p-2 mb-2">

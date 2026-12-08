@@ -31,7 +31,7 @@ Words the entries use:
 
 - [Backup and sync](#backup-and-sync): 2
 - [CBS and transforms](#cbs-and-transforms): 1
-- [Characters and modules](#characters-and-modules): 3
+- [Characters and modules](#characters-and-modules): 2
 - [OOC session](#ooc-session): 1
 - [Playground](#playground): 1
 - [Plugins](#plugins): 2
@@ -105,23 +105,6 @@ versions); a hit that names another character than the chat it opens reads as a 
 **Suggested handling:** resolve each hit's name from its chat's effective character in `searchMessages` (the chat's pin
 through `overlayPinnedVersion`, read once per chat as `chatNames` is), or keep the head's name and record it as a
 Limitation.
-
-### CharConfig writes its tab store during render for a private card
-
-The `{:else if licensed === "private"}` branch of `src/lib/SideBars/CharConfig.svelte:696-700` runs
-`{(() => { $CharConfigSubMenu = 0; })()}` in the template. It renders only while `$CharConfigSubMenu` (a `writable`,
-`src/ts/stores.svelte.ts:187`) is not 0, since tab 0 takes the first branch (`:653`) and a private card hides the tab
-bar (`:592`): that is, when the selected character changes to a `private`-licensed card while the editor shows another
-tab. Svelte 5.57.1 compiles such an expression into a derived that the template effect reads, and the store write then
-sets the component's store source inside that derived, which Svelte's `set` refuses with `state_unsafe_mutation`. No
-`svelte:boundary` wraps `CharConfig`. Read, and a minimal copy of the branch compiled to that shape; not run in the app.
-
-**Why it matters:** selecting an imported private card while the editor shows another tab can throw during the editor's
-update instead of showing the private card's restricted editor.
-
-**Suggested handling:** reset the tab in an `$effect` that runs when the selected card is private (or derive the shown
-tab as 0 for a private card) instead of writing the store in the template, with a component test that selects a private
-card while another tab is open.
 
 ## OOC session
 

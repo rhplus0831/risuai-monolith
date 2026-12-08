@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, unmount } from "svelte";
+import { get } from "svelte/store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
@@ -26,7 +27,7 @@ import { normalizeCharacter } from "../../../shared/characters.ts";
 import type { ChatRecord } from "../../../shared/chats.ts";
 import { language } from "src/lang";
 import { alertConfirm, alertInput, alertSelect } from "src/ts/alert";
-import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+import { characterSnapshot, selectedCharacter } from "src/ts/storage/characterStore.svelte";
 import {
     activateCharacterVersion,
     deleteCharacterVersion,
@@ -40,6 +41,7 @@ import { CharConfigSubMenu } from "src/ts/stores.svelte";
 import CharConfig from "./CharConfig.svelte";
 
 const chaId = "guide";
+const privateId = "private-guide";
 const canal = { id: "canal", label: "Canal draft", characterVersion: "", createdAt: 1 } satisfies CharacterVersionMeta;
 const river = {
     id: "river",
@@ -87,7 +89,11 @@ beforeEach(() => {
         chat("missing-card-chat", "deleted-card"),
     ];
     installFlatDatabase({
-        characters: [owner, { chaId: "other", type: "character", name: "Other guide" }],
+        characters: [
+            owner,
+            { chaId: "other", type: "character", name: "Other guide" },
+            normalizeCharacter({ chaId: privateId, type: "character", name: "Private guide", license: "private" }),
+        ],
     });
     assembleChats([owner], chats, [{ characterId: chaId, revision: "o1", ids: chats.map((entry) => entry.id) }]);
     selectCharacter(chaId);
@@ -143,6 +149,35 @@ it("shows a read-only notice for the open chat's snapshot and for a deleted snap
     selectChat(chaId, "missing-card-chat");
     flushSync();
     expect(notice()?.textContent ?? "").toContain("The version this chat uses was deleted");
+});
+
+it("shows the restricted editor for a private head and restores Display on return", () => {
+    CharConfigSubMenu.set(1);
+    render();
+    const heading = () => target.querySelector("h2")?.textContent;
+    expect(heading()).toBe(language.characterDisplay);
+
+    expect(() => flushSync(() => selectCharacter(privateId))).not.toThrow();
+    expect(target.textContent).toContain(language.customNotificationMessage);
+    expect(target.querySelector('[placeholder="Character Name"]')).toBeNull();
+    expect(heading()).not.toBe(language.characterDisplay);
+    expect(get(CharConfigSubMenu)).toBe(1);
+
+    flushSync(() => selectCharacter(chaId));
+    expect(heading()).toBe(language.characterDisplay);
+});
+
+it("keeps Display and shows the notice for a private snapshot pinned to a regular head", () => {
+    const snapshot = { ...characterSnapshot(chaId)!, name: "Private snapshot", license: "private" };
+    vi.mocked(effectiveCharacterState).mockReturnValue({ state: "ready", character: snapshot, versionId: canal.id });
+    CharConfigSubMenu.set(1);
+    render();
+
+    flushSync(() => selectChat(chaId, "canal-chat"));
+
+    expect(target.querySelector("[data-char-config-version-notice]")?.textContent).toContain(canal.label);
+    expect(target.querySelector("h2")?.textContent).toBe(language.characterDisplay);
+    expect(get(CharConfigSubMenu)).toBe(1);
 });
 
 it("opens the merge dialog from the share tab with the character being edited as the source", () => {
