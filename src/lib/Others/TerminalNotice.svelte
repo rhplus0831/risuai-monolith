@@ -35,7 +35,7 @@
             event.preventDefault();
         }}
         onclose={() => {
-            // A browser may still close it (a repeated Escape): it stays until acknowledged.
+            // Keep the notice open until it is acknowledged, even if the browser closes it.
             if ($terminalNotice !== null) {
                 dialog?.showModal();
             }
@@ -43,8 +43,8 @@
         onkeydown={(event) => {
             // No key reaches the page's own listeners behind the notice (a panel's Escape or Enter).
             event.stopPropagation();
-            // A held or composing Enter (the composer had focus) does not acknowledge it.
-            if (event.key === "Enter" && (event.repeat || event.isComposing)) {
+            // Prevent the browser's Escape close action and leave normal OK activation intact.
+            if (event.key === "Escape" || (event.key === "Enter" && (event.repeat || event.isComposing))) {
                 event.preventDefault();
             }
         }}

@@ -36,7 +36,6 @@ Words the entries use:
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 3
 - [Structured Memory](#structured-memory): 3
-- [Test tooling](#test-tooling): 1
 
 ## Backup and sync
 
@@ -202,20 +201,3 @@ and the greeting drops out of retrieved evidence.
 **Suggested handling:** the owner decides whether a citation names the greeting's text (compare the hash alone) or its
 place (keep the index and record the panel behavior as a Limitation); a third option is to rewrite the chat's greeting
 citations when a card change moves `fmIndex`.
-
-## Test tooling
-
-### The terminal-notice key containment test fails three runs in four
-
-`e2e/terminalNotice.spec.ts:341` ("no key event leaves the notice for the page's own listeners behind it…") run alone
-with `--repeat-each=4` fails 3 of 4 at `6b5253a8d` and at `cc63f8024`. In a failing run `seen` holds
-`keyup:Escape:page`, `keydown:Enter:page` and `keypress:Enter:page`: key events reach the page instead of the notice,
-although `noticeState` found focus on the notice's OK button before the first key (`:376`). The `seen` (`:390`) or
-`leaked` (`:400`) assertion then fails; in a 26-spec run `leaked` held `document keyup:Escape:page` and
-`window keyup:Escape:page`. Whether the notice loses focus or the test presses keys too early is not traced.
-
-**Why it matters:** the test guards the notice's key containment, which keeps a key on the notice from reaching a
-panel's `window` handler behind it; failing most runs, it cannot tell a real leak from noise.
-
-**Suggested handling:** record `document.activeElement` with each event in the capture listener to see where focus is
-when a key reaches the page, then fix the notice's focus handling or make the test wait until focus stays on OK.

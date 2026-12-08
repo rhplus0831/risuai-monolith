@@ -375,6 +375,10 @@ test("no key event leaves the notice for the page's own listeners behind it; Spa
     await expect(notice(page)).toBeVisible({ timeout: 10_000 });
     expect(await noticeState(page)).toMatchObject({ message: NOTICE, modal: true, focusOnOk: true });
 
+    await notice(page).evaluate((dialog) => {
+        dialog.addEventListener("close", () => dialog.setAttribute("data-test-closed", ""));
+    });
+
     // Escape, a held (repeated) Enter, and a printable key (its `keypress`): none acknowledges it,
     // and none reaches a bubbling listener of the page.
     await page.keyboard.press("Escape");
@@ -386,6 +390,7 @@ test("no key event leaves the notice for the page's own listeners behind it; Spa
     await page.keyboard.press("a");
     await page.waitForTimeout(1000);
     expect(await noticeState(page)).toMatchObject({ message: NOTICE, modal: true, focusOnOk: true });
+    await expect(notice(page)).not.toHaveAttribute("data-test-closed");
     expect(s.navigations.length).toBe(navigationsBefore);
     expect(seen).toEqual(
         expect.arrayContaining([
@@ -398,6 +403,15 @@ test("no key event leaves the notice for the page's own listeners behind it; Spa
         ]),
     );
     expect(leaked).toEqual([]);
+    const composingEnterPrevented = await notice(page)
+        .getByRole("button", { name: "OK", exact: true })
+        .evaluate(
+            (ok) =>
+                !ok.dispatchEvent(
+                    new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }),
+                ),
+        );
+    expect(composingEnterPrevented).toBe(true);
 
     // Space activates the focused OK (the button's own action, on its keyup): the page reloads, and
     // that key did not leave the dialog either.
