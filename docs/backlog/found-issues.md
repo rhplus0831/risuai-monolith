@@ -33,7 +33,6 @@ Words the entries use:
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 2
-- [Structured Memory](#structured-memory): 1
 
 ## Backup and sync
 
@@ -90,13 +89,3 @@ Words the entries use:
 **Why it matters:** on a nearly full save volume, concurrent unbudgeted staging can exhaust free disk space needed by other saves before cleanup runs.
 
 **Suggested handling:** pass the incremental free-space check into `spool` and enforce a shared staging byte cap across `/api/write` and batch asset writes.
-
-## Structured Memory
-
-### Structured Memory `/coverage`, `/story?ids=`, and `/threads?ids=` leave records outside the round byte budget
-
-`server/src/routes/structuredMemory.ts:1217` applies the row and byte budget to events on `/coverage`, then appends all retained non-recorded writer runs and reads their bodies outside that budget; `/story?ids=` and `/threads?ids=` similarly cap ID counts without applying an aggregate record-byte budget. Traced in source (`wr3-routes` R12).
-
-**Why it matters:** a chat with many retained non-recorded writer runs or large selected story/thread records can exceed the intended per-round read budget.
-
-**Suggested handling:** charge writer runs and by-ID reads against the round byte budget and return continuations for overflow records.

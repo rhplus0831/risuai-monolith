@@ -141,7 +141,13 @@ export type MemoryContents = StructuredMemoryContents & { adoptionDeclined?: tru
 /** One kind's metadata admitted by a round, and the first unserved storage seq, if any. */
 type MemoryContentsPage = { rows: { id: string; bytes: number }[]; next: number | null };
 
-type MemoryPageOptions = { cursor: number; direction: "asc" | "desc"; byteBudget: number; rowCap?: number };
+type MemoryPageOptions = {
+    cursor: number;
+    direction: "asc" | "desc";
+    byteBudget: number;
+    rowCap?: number;
+    ids?: readonly string[];
+};
 
 /** A chat as the revision check names it. */
 export type MemoryChatRef = { characterId: string; chatId: string };
@@ -345,6 +351,7 @@ function prepareTable(db: DatabaseSync, description: MemoryTable) {
         },
         count: db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE chatSeq = ?`),
         selectRecord: db.prepare(`SELECT data FROM ${table} WHERE chatSeq = ? AND id = ?`),
+        selectSize: db.prepare(`SELECT octet_length(data) AS bytes FROM ${table} WHERE chatSeq = ? AND id = ?`),
         selectRows: db.prepare(`SELECT id, data FROM ${table} WHERE chatSeq = ? ORDER BY seq`),
         selectPromptRows: db.prepare(
             `SELECT id, data FROM ${table} WHERE chatSeq = ?${description.statusColumn === "type" ? " AND type != 'trashed'" : description.statusColumn === "state" ? " AND state NOT IN ('done', 'cancelled')" : ""} ORDER BY seq`,
@@ -1675,17 +1682,32 @@ export function createMemoryTables(
          * zero starts at the beginning in either direction. Iteration stops at the row cap or stored-byte
          * budget, always admitting the first row and reading one unserved row for `next`. SQL limits a
          * capped read to the cap plus one; no record body is selected. A missing chat answers null, and
-         * a cursor past the end an empty page.
+         * a cursor past the end an empty page. With explicit ids, cursor/next are positions in that list,
+         * missing ids are skipped, and only the requested records' sizes are read.
          */
         readKindPage(
             characterId: string,
             chatId: string,
             kind: "events" | "runs" | "threads" | "facts",
-            { cursor, direction, byteBudget, rowCap = Infinity }: MemoryPageOptions,
+            { cursor, direction, byteBudget, rowCap = Infinity, ids }: MemoryPageOptions,
         ): MemoryContentsPage | null {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
             if (!chat) {
                 return null;
+            }
+            if (ids) {
+                const rows: MemoryContentsPage["rows"] = [];
+                let charged = 0;
+                for (let index = cursor; index < ids.length; index += 1) {
+                    const size = tables[kind].selectSize.get(chat.seq, ids[index]) as { bytes: number } | undefined;
+                    if (!size) continue;
+                    if (rows.length > 0 && (rows.length >= rowCap || charged + size.bytes > byteBudget)) {
+                        return { rows, next: index };
+                    }
+                    rows.push({ id: ids[index], bytes: size.bytes });
+                    charged += size.bytes;
+                }
+                return { rows, next: null };
             }
             const listed = tables[kind].selectPage[direction].iterate(
                 chat.seq,

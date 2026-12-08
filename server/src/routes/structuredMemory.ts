@@ -837,13 +837,15 @@ type RoundRead = {
  *   partial anchor unanchored), and `keptState` and `rerecord` as stored: the tab reconciles
  *   them with the messages it holds, so this reads no chat. The list comes from the contents, so a
  *   recorded run's body is never read. Bytes, `cursor`, `revision`, and the refusals work as in the
- *   package round.
+ *   package round. With direction/limit, `next` is the event seq cursor and `runsNext` separately
+ *   continues the initial window's unrecorded runs via `runsCursor`, without rereading events.
  * - `GET /api/memory/structured/:characterId/:chatId/story?cursor=N&revision=R`: one round of the chat's
  *   events in contents order, including retracted events, answered `StructuredMemoryStoryRound`: each
  *   event's id, summary, story time, participants, and optional grade as stored, without cutting or
  *   normalizing. Title, status, and order are not repeated: the tab joins by id with the coverage facts
  *   it holds. Rounds charge stored bytes like the package round. Bytes, `cursor`, `revision`, and
- *   refusals work as in the package round.
+ *   refusals work as in the package round. Explicit `ids` on story, threads, and facts use the same
+ *   byte budget; cursor/next are positions in the deduplicated request list, skipping missing ids.
  * - `GET /api/memory/structured/:characterId/:chatId/relationships?cursor=N&revision=R`: bounded
  *   relationship shifts of non-retracted events, in storage order. Charges stored bytes through
  *   `roundOf` before reading bodies. Skips events without valid shifts; `next` still advances over
@@ -1339,6 +1341,11 @@ export function registerStructuredMemoryRoutes(
     app.get(`${STRUCTURED_MEMORY_PATH}/:characterId/:chatId/coverage`, limiter, authenticated, (c) => {
         const options = windowOptions(c);
         if (!options) return c.json({ error: "Invalid direction or limit (1 to 500)" }, 400);
+        const runsCursor = c.req.query("runsCursor");
+        const runPosition = parseCursor(runsCursor);
+        if (runPosition === null || (runsCursor !== undefined && !options.bounded)) {
+            return c.json({ error: "runsCursor requires a window and a non-negative safe integer" }, 400);
+        }
         return answerRound(c, ({ characterId, chatId, revision, cursor, read }) => {
             const eventRows = (rows: readonly { id: string; bytes: number }[]) =>
                 rows.map(({ id, bytes }) => ({ kind: "events", id, bytes }) as const);
@@ -1347,15 +1354,24 @@ export function registerStructuredMemoryRoutes(
                     .filter((run) => isWriterRun(run) && run.result !== "recorded")
                     .map(({ id, bytes }) => ({ kind: "runs", id, bytes }) as const);
             let round;
+            let runsNext: number | null = null;
             if (options.bounded) {
-                const events = store.memory.readKindPage(characterId, chatId, "events", {
-                    cursor,
-                    direction: options.direction,
-                    byteBudget: packageRoundBytes,
-                    rowCap: options.limit,
-                })!;
-                const runs = cursor === 0 ? store.memory.readKinds(characterId, chatId, ["runs"])!.runs : [];
-                round = { rows: [...eventRows(events.rows), ...runRows(runs)], next: events.next };
+                const events =
+                    runsCursor === undefined
+                        ? store.memory.readKindPage(characterId, chatId, "events", {
+                              cursor,
+                              direction: options.direction,
+                              byteBudget: packageRoundBytes,
+                              rowCap: options.limit,
+                          })!
+                        : { rows: [], next: null };
+                const runs =
+                    cursor === 0 || runsCursor !== undefined
+                        ? runRows(store.memory.readKinds(characterId, chatId, ["runs"])!.runs).slice(runPosition)
+                        : [];
+                const combined = roundOf([...eventRows(events.rows), ...runs], 0, packageRoundBytes);
+                runsNext = combined.next === null ? null : runPosition + combined.next - events.rows.length;
+                round = { rows: combined.rows, next: events.next };
             } else {
                 const contents = store.memory.readKinds(characterId, chatId, ["events", "runs"])!;
                 round = roundOf([...eventRows(contents.events), ...runRows(contents.runs)], cursor, packageRoundBytes);
@@ -1403,7 +1419,13 @@ export function registerStructuredMemoryRoutes(
                     });
                 }
             }
-            return { revision, events, runs, next } satisfies StructuredMemoryCoverageRound;
+            return {
+                revision,
+                events,
+                runs,
+                next,
+                ...(options.bounded ? { runsNext } : {}),
+            } satisfies StructuredMemoryCoverageRound;
         });
     });
 
@@ -1426,21 +1448,20 @@ export function registerStructuredMemoryRoutes(
                 participants,
                 ...(grade === undefined ? {} : { grade }),
             });
-            if (ids) {
-                const events = ids.flatMap((id) => {
-                    const record = store.memory.readRecord(characterId, chatId, "events", id);
-                    return record ? [story(record.data)] : [];
-                });
-                return { revision, events, next: null } satisfies StructuredMemoryStoryRound;
-            }
-            const { rows, next } = options.bounded
-                ? store.memory.readKindPage(characterId, chatId, "events", {
-                      cursor,
-                      direction: options.direction,
-                      byteBudget: packageRoundBytes,
-                      rowCap: options.limit,
-                  })!
-                : roundOf(store.memory.readKinds(characterId, chatId, ["events"])!.events, cursor, packageRoundBytes);
+            const { rows, next } =
+                ids || options.bounded
+                    ? store.memory.readKindPage(characterId, chatId, "events", {
+                          cursor,
+                          direction: options.direction,
+                          byteBudget: packageRoundBytes,
+                          rowCap: options.limit,
+                          ids,
+                      })!
+                    : roundOf(
+                          store.memory.readKinds(characterId, chatId, ["events"])!.events,
+                          cursor,
+                          packageRoundBytes,
+                      );
             return {
                 revision,
                 events: rows.map(({ id }) => story(read("events", id))),
@@ -1675,17 +1696,11 @@ export function registerStructuredMemoryRoutes(
         if (ids === null) return c.json({ error: "ids must contain 1 to 20 thread ids" }, 400);
         return answerRound(c, ({ characterId, chatId, revision, cursor, read }) => {
             const rebuild = store.memory.rebuild.status(characterId, chatId);
-            if (ids) {
-                const threads = ids.flatMap((id) => {
-                    const record = store.memory.readRecord(characterId, chatId, "threads", id);
-                    return record ? [record.data] : [];
-                });
-                return { revision, threads, next: null, rebuild } satisfies StructuredMemoryThreadsRound;
-            }
             const { rows, next } = store.memory.readKindPage(characterId, chatId, "threads", {
                 cursor,
                 direction: "asc",
                 byteBudget: packageRoundBytes,
+                ids,
             })!;
             return {
                 revision,
@@ -1701,17 +1716,11 @@ export function registerStructuredMemoryRoutes(
         if (ids === null) return c.json({ error: "ids must contain 1 to 20 fact ids" }, 400);
         return answerRound(c, ({ characterId, chatId, revision, cursor, read }) => {
             const rebuild = store.memory.rebuild.status(characterId, chatId);
-            if (ids) {
-                const facts = ids.flatMap((id) => {
-                    const record = store.memory.readRecord(characterId, chatId, "facts", id);
-                    return record ? [record.data] : [];
-                });
-                return { revision, facts, next: null, rebuild } satisfies StructuredMemoryFactsRound;
-            }
             const { rows, next } = store.memory.readKindPage(characterId, chatId, "facts", {
                 cursor,
                 direction: "asc",
                 byteBudget: packageRoundBytes,
+                ids,
             })!;
             return {
                 revision,

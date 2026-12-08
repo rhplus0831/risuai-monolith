@@ -553,7 +553,8 @@ it("shows more loaded groups before fetching older coverage and only reads the s
     const older = { id: "older", title: "Older event", status: "active", messageIds: [], sourceIndex: 0 };
     const coverage = `${route}/coverage?direction=desc&limit=200`;
     const olderCoverage = `${route}/coverage?direction=desc&cursor=1&limit=200&revision=${revision}`;
-    const story = (ids: string[]) => `${route}/story?${new URLSearchParams({ ids: ids.join(","), revision })}`;
+    const story = (ids: string[]) =>
+        `${route}/story?${new URLSearchParams({ ids: ids.join(","), cursor: "0", revision })}`;
     const firstStory = story(first.map(({ id }) => id).reverse());
     const olderStory = story([older.id]);
     authFetch.mockImplementation(async (url) => {

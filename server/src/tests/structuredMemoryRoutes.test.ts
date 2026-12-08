@@ -14,11 +14,11 @@ import {
     STRUCTURED_MEMORY_LIMITS,
     type StructuredMemoryFindHit,
 } from "../../../shared/structuredMemory.ts";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { loadJobScope } from "../jobs/jobScope.ts";
 import type { Message } from "../../../shared/database.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
-import type { MemoryEvent, MemoryPage, MemoryRun, MemoryThread } from "../../../shared/structuredMemory.ts";
+import type { MemoryEvent, MemoryFact, MemoryPage, MemoryRun, MemoryThread } from "../../../shared/structuredMemory.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { greetingSourceHash, messageSourceHash } from "../data/memoryStore.ts";
 import * as tokenCounters from "../prompt/tokens.ts";
@@ -1917,6 +1917,81 @@ it("continues a bounded newest-first coverage window without gaps or repeated ro
     for (const query of ["direction=newest", "direction=desc&direction=asc", "limit=0", "limit=501", "limit=1.5"]) {
         expect((await s.request(`${base}/coverage?${query}`)).status, query).toBe(400);
     }
+});
+
+it("budgets windowed coverage run bodies and continues them independently of events", async ({ onTestFinished }) => {
+    const s = await server({ routeLimits: { memoryPackageRoundBytes: 512 } });
+    const revision = s.write({
+        events: [event("older"), event("newer")],
+        runs: ["failed-first", "failed-last"].map((id) => ({ ...run(id), input: "x".repeat(512) })),
+    });
+    const observed = observeMemoryRows(["events", "runs"]);
+    onTestFinished(observed.restore);
+    const url = `${base}/coverage?direction=desc&limit=1`;
+    const first = (await answer(await s.request(url))) as RoundIds & { runsNext: number | null };
+    expect(observed.bodies).toEqual({ events: 1, runs: 0 });
+    expect(first.events.map(({ id }) => id)).toEqual(["newer"]);
+    expect(first).toMatchObject({ revision, runs: [], next: expect.any(Number), runsNext: 0 });
+
+    let runsNext = first.runsNext;
+    for (const [index, id] of ["failed-first", "failed-last"].entries()) {
+        const query = new URLSearchParams({ revision, runsCursor: String(runsNext) });
+        const round = await answer(await s.request(`${url}&${query}`));
+        expect(round).toMatchObject({
+            revision,
+            events: [],
+            runs: [{ id, result: "failed" }],
+            next: null,
+            runsNext: index === 0 ? 1 : null,
+        });
+        expect(observed.bodies).toEqual({ events: 1, runs: index + 1 });
+        runsNext = round.runsNext;
+    }
+
+    const query = new URLSearchParams({ revision, cursor: String(first.next) });
+    const last = (await answer(await s.request(`${url}&${query}`))) as RoundIds;
+    expect(last.events.map(({ id }) => id)).toEqual(["older"]);
+    expect(last).toMatchObject({ revision, runs: [], next: null, runsNext: null });
+    expect(observed.bodies).toEqual({ events: 2, runs: 2 });
+});
+
+it.each([
+    { route: "story", kind: "events" },
+    { route: "threads", kind: "threads" },
+    { route: "facts", kind: "facts" },
+] as const)("budgets selected $route bodies in ID order and fences continuations", async ({ route, kind }) => {
+    const s = await server({ routeLimits: { memoryPackageRoundBytes: 512 } });
+    const ids = ["first", "second", "third"];
+    const body = (id: string, small: number) => "x".repeat(id === "first" ? 512 : small);
+    const revision = s.write({
+        events: ids.map((id) => event(id, body(id, 175))),
+        threads: ids.map((id): MemoryThread => ({ id, title: body(id, 330), who: [], state: "open" })),
+        facts: ids.map((id): MemoryFact => ({
+            id,
+            fact: body(id, 330),
+            visibility: "common",
+            holders: [],
+            quote: "",
+            provenance: [],
+            sources: [],
+            locked: false,
+            updatedAt: 1,
+        })),
+    });
+    const observed = observeMemoryRows([kind]);
+    onTestFinished(observed.restore);
+    const query = new URLSearchParams({ ids: "third,missing,first,third,second" });
+    for (const [index, id] of ["third", "first", "second"].entries()) {
+        const round = await answer(await s.request(`${base}/${route}?${query}`));
+        expect(observed.bodies[kind]).toBe(index + 1);
+        expect(round[kind].map((record: { id: string }) => record.id)).toEqual([id]);
+        expect(round).toMatchObject({ revision, next: [2, 3, null][index] });
+        if (round.next !== null) query.set("cursor", String(round.next));
+        query.set("revision", revision);
+    }
+
+    const latest = s.write({ pages: [page("new-revision")] });
+    expect(await answer(await s.request(`${base}/${route}?${query}`), 409)).toMatchObject({ revision: latest });
 });
 
 it("returns only the requested story summaries and validates the selection", async () => {

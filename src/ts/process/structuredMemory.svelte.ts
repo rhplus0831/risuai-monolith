@@ -941,10 +941,11 @@ function parseCoverageRound(
     cursor: number,
     descending = false,
 ): StructuredMemoryCoverageRound | null {
-    const { revision, events, runs, next } = body;
+    const { revision, events, runs, next, runsNext } = body;
     return typeof revision === "string" &&
         Array.isArray(events) &&
         Array.isArray(runs) &&
+        (runsNext === undefined || runsNext === null || isNonnegativeCount(runsNext)) &&
         (descending ? isDescendingCursor(next, cursor) : isForward(next, cursor))
         ? (body as StructuredMemoryCoverageRound)
         : null;
@@ -1873,6 +1874,7 @@ type RoundsOptions = {
     revision?: string;
     signal?: AbortSignal;
     deadlineMs?: number;
+    maxRounds?: number;
 };
 
 /**
@@ -1890,7 +1892,8 @@ async function readRounds<Round extends { revision: string; next: number | null;
     let { revision } = options;
     let logGeneration: number | undefined;
     let cursor = 0;
-    for (;;) {
+    for (let count = 0; ; count += 1) {
+        if (count >= (options.maxRounds ?? Infinity)) return { outcome: "refused", reason: "tooLarge" };
         if (signal?.aborted) return abortedRead(signal);
         const position = cursor;
         const separator = path.includes("?") ? "&" : "?";
@@ -1904,6 +1907,9 @@ async function readRounds<Round extends { revision: string; next: number | null;
         );
         if (round.outcome !== "ok") {
             return round;
+        }
+        if (revision !== undefined && round.value.revision !== revision) {
+            return { outcome: "refused", reason: "changed" };
         }
         const keepReading = take(round.value);
         revision ??= round.value.revision;
@@ -1970,22 +1976,15 @@ export async function readThreads(
     ref: ChatRef,
     options?: RoundsOptions & { ids?: readonly string[] },
 ): Promise<StructuredMemoryResult<Omit<StructuredMemoryThreadsRound, "next">>> {
-    if (options?.ids !== undefined) {
-        const { ids, revision, signal, deadlineMs } = options;
-        if (!ids.length) return { outcome: "ok", value: { revision: revision ?? "", threads: [], rebuild: null } };
-        const params = new URLSearchParams({ ids: ids.join(",") });
-        if (revision !== undefined) params.set("revision", revision);
-        return readAnswer(
-            `${chatPath(ref)}/threads?${params}`,
-            (body) => (body.next === null ? parseThreadsRound(body, 0) : null),
-            roundRefusalOf,
-            { signal, deadlineMs },
-        );
+    const ids = options?.ids;
+    if (ids?.length === 0) {
+        return { outcome: "ok", value: { revision: options?.revision ?? "", threads: [], rebuild: null } };
     }
+    const query = ids ? `?${new URLSearchParams({ ids: ids.join(",") })}` : "";
     const threads: MemoryThread[] = [];
     let rebuild: StructuredMemoryRebuild | null = null;
     const read = await readRounds(
-        `${chatPath(ref)}/threads`,
+        `${chatPath(ref)}/threads${query}`,
         parseThreadsRound,
         (round) => {
             rebuild = round.rebuild;
@@ -1993,7 +1992,7 @@ export async function readThreads(
                 threads.push(thread);
             }
         },
-        options,
+        { deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS, ...options, maxRounds: ids?.length },
     );
     return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, threads, rebuild } } : read;
 }
@@ -2002,22 +2001,15 @@ export async function readFacts(
     ref: ChatRef,
     options?: RoundsOptions & { ids?: readonly string[] },
 ): Promise<StructuredMemoryResult<Omit<StructuredMemoryFactsRound, "next">>> {
-    if (options?.ids !== undefined) {
-        const { ids, revision, signal, deadlineMs } = options;
-        if (!ids.length) return { outcome: "ok", value: { revision: revision ?? "", facts: [], rebuild: null } };
-        const params = new URLSearchParams({ ids: ids.join(",") });
-        if (revision !== undefined) params.set("revision", revision);
-        return readAnswer(
-            `${chatPath(ref)}/facts?${params}`,
-            (body) => (body.next === null ? parseFactsRound(body, 0) : null),
-            roundRefusalOf,
-            { signal, deadlineMs },
-        );
+    const ids = options?.ids;
+    if (ids?.length === 0) {
+        return { outcome: "ok", value: { revision: options?.revision ?? "", facts: [], rebuild: null } };
     }
+    const query = ids ? `?${new URLSearchParams({ ids: ids.join(",") })}` : "";
     const facts: MemoryFact[] = [];
     let rebuild: StructuredMemoryRebuild | null = null;
     const read = await readRounds(
-        `${chatPath(ref)}/facts`,
+        `${chatPath(ref)}/facts${query}`,
         parseFactsRound,
         (round) => {
             rebuild = round.rebuild;
@@ -2025,7 +2017,7 @@ export async function readFacts(
                 facts.push(fact);
             }
         },
-        options,
+        { deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS, ...options, maxRounds: ids?.length },
     );
     return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, facts, rebuild } } : read;
 }
@@ -2068,21 +2060,52 @@ export function readStructuredMemoryCoverage(
 }
 
 /** One indexed coverage window, with the cursor and revision for its next page. */
-export function readStructuredMemoryCoverageWindow(
+export async function readStructuredMemoryCoverageWindow(
     ref: ChatRef,
     options: RoundsOptions & { cursor?: number; limit?: number; direction?: "asc" | "desc" } = {},
 ): Promise<StructuredMemoryResult<StructuredMemoryCoverageRound>> {
-    const { cursor = 0, direction = "asc", limit, revision, signal, deadlineMs } = options;
+    const {
+        cursor = 0,
+        direction = "asc",
+        limit,
+        revision,
+        signal,
+        deadlineMs = CHAT_MEMORY_WRITE_DEADLINE_MS,
+    } = options;
     const params = new URLSearchParams({ direction });
     if (cursor !== 0) params.set("cursor", String(cursor));
     if (limit !== undefined) params.set("limit", String(limit));
     if (revision !== undefined) params.set("revision", revision);
-    return readAnswer(
+    const first = await readAnswer(
         `${chatPath(ref)}/coverage?${params}`,
         (body) => parseCoverageRound(body, cursor, direction === "desc"),
         roundRefusalOf,
         { signal, deadlineMs },
     );
+    if (first.outcome !== "ok") return first;
+    if (revision !== undefined && first.value.revision !== revision) return { outcome: "refused", reason: "changed" };
+    const runs = [...first.value.runs];
+    let next = first.value.runsNext;
+    params.set("revision", first.value.revision);
+    for (let count = 1; next !== undefined && next !== null; count += 1) {
+        if (count >= 1000) return { outcome: "refused", reason: "tooLarge" };
+        const position = next;
+        params.set("runsCursor", String(position));
+        const round = await readAnswer(
+            `${chatPath(ref)}/coverage?${params}`,
+            (body) => (isForward(body.runsNext, position) ? parseCoverageRound(body, 0) : null),
+            roundRefusalOf,
+            { signal, deadlineMs },
+        );
+        if (round.outcome !== "ok") return round;
+        if (round.value.revision !== first.value.revision) return { outcome: "refused", reason: "changed" };
+        runs.push(...round.value.runs);
+        next = round.value.runsNext;
+    }
+    return {
+        outcome: "ok",
+        value: { ...first.value, runs, ...(first.value.runsNext !== undefined ? { runsNext: null } : {}) },
+    };
 }
 
 /** Reads only the selected summaries, tying every batch to the same revision. */
@@ -2098,19 +2121,17 @@ export async function readStructuredMemoryStoryByIds(
     for (let i = 0; i < uniqueIds.length; i += 200) {
         const batch = uniqueIds.slice(i, i + 200);
         const params = new URLSearchParams({ ids: batch.join(",") });
-        if (revision !== undefined) params.set("revision", revision);
-        const round = await readAnswer(
-            `${chatPath(ref)}/story?${params}`,
-            (body) => (body.next === null ? parseStoryRound(body, 0) : null),
-            roundRefusalOf,
-            { signal: options.signal, deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS },
-        );
-        if (round.outcome !== "ok") return round;
-        if (revision !== undefined && round.value.revision !== revision)
-            return { outcome: "refused", reason: "changed" };
-        revision = round.value.revision;
         const wanted = new Set(batch);
-        events.push(...round.value.events.filter(({ id }) => wanted.has(id)));
+        const read = await readRounds(
+            `${chatPath(ref)}/story?${params}`,
+            parseStoryRound,
+            (round) => {
+                events.push(...round.events.filter(({ id }) => wanted.has(id)));
+            },
+            { revision, signal: options.signal, deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS, maxRounds: batch.length },
+        );
+        if (read.outcome !== "ok") return read;
+        revision = read.value;
     }
     return { outcome: "ok", value: { revision: revision ?? "", events } };
 }

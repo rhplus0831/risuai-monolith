@@ -1,0 +1,112 @@
+// @vitest-environment node
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setResourceEpoch } from "../storage/resourceClient";
+import {
+    readStructuredMemoryCoverageWindow,
+    readStructuredMemoryFacts,
+    readStructuredMemoryStoryByIds,
+    readThreads,
+} from "./structuredMemory.svelte";
+
+const { authFetch } = vi.hoisted(() => ({ authFetch: vi.fn<typeof import("../storage/serverAuth").authFetch>() }));
+vi.mock("../storage/serverAuth", async () =>
+    (await import("../storage/tests/serverAuthMock")).createServerAuthMock({ authFetch }),
+);
+vi.mock(import("src/ts/model/modellist"), () => ({ getModelInfo: vi.fn() }));
+
+const ref = { chaId: "character", chatId: "chat" };
+const base = "/api/memory/structured/character/chat";
+const ids = ["first", "last"];
+const revision = "r1";
+
+beforeEach(() => {
+    authFetch.mockReset();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    setResourceEpoch("epoch");
+});
+afterEach(() => {
+    setResourceEpoch("");
+    vi.useRealTimers();
+});
+
+const selections = [
+    { route: "story", key: "events", read: () => readStructuredMemoryStoryByIds(ref, ids, { revision }) },
+    { route: "threads", key: "threads", read: () => readThreads(ref, { ids, revision }) },
+    { route: "facts", key: "facts", read: () => readStructuredMemoryFacts(ref, { ids, revision }) },
+] as const;
+
+it.each(selections)("continues selected $route reads at the requested revision", async ({ route, key, read }) => {
+    authFetch
+        .mockResolvedValueOnce(Response.json({ revision, [key]: [{ id: ids[0] }], next: 1 }))
+        .mockResolvedValueOnce(Response.json({ revision, [key]: [{ id: ids[1] }], next: null }));
+
+    const result = await read();
+    expect(result).toMatchObject({ outcome: "ok", value: { revision, [key]: ids.map((id) => ({ id })) } });
+    expect(authFetch.mock.calls.map(([url]) => url)).toEqual([
+        `${base}/${route}?ids=first%2Clast&cursor=0&revision=r1`,
+        `${base}/${route}?ids=first%2Clast&cursor=1&revision=r1`,
+    ]);
+});
+
+it.each(selections)("rejects a different revision in a selected $route continuation", async ({ key, read }) => {
+    authFetch
+        .mockResolvedValueOnce(Response.json({ revision, [key]: [{ id: ids[0] }], next: 1 }))
+        .mockResolvedValueOnce(Response.json({ revision: "r2", [key]: [{ id: ids[1] }], next: null }));
+
+    expect(await read()).toEqual({ outcome: "refused", reason: "changed" });
+    expect(authFetch).toHaveBeenCalledTimes(2);
+});
+
+it("limits selected story rounds to the number of requested IDs", async () => {
+    authFetch.mockResolvedValueOnce(Response.json({ revision, events: [{ id: ids[0] }], next: 1 }));
+
+    expect(await readStructuredMemoryStoryByIds(ref, [ids[0]])).toEqual({ outcome: "refused", reason: "tooLarge" });
+    expect(authFetch).toHaveBeenCalledOnce();
+});
+
+const initialCoverage = { revision, events: [{ id: "newest" }], runs: [], next: 7, runsNext: 0 };
+
+it("collects windowed coverage run pages and preserves the first event cursor", async () => {
+    const first = { id: "first-run", result: "failed", messageIds: ["m1"] };
+    const last = { id: "last-run", result: "failed", messageIds: ["m2"] };
+    authFetch
+        .mockResolvedValueOnce(Response.json(initialCoverage))
+        .mockResolvedValueOnce(Response.json({ revision, events: [], runs: [first], next: null, runsNext: 1 }))
+        .mockResolvedValueOnce(Response.json({ revision, events: [], runs: [last], next: null, runsNext: null }));
+
+    expect(await readStructuredMemoryCoverageWindow(ref, { direction: "desc", limit: 1 })).toEqual({
+        outcome: "ok",
+        value: { ...initialCoverage, runs: [first, last], runsNext: null },
+    });
+    expect(authFetch.mock.calls.map(([url]) => url)).toEqual([
+        `${base}/coverage?direction=desc&limit=1`,
+        `${base}/coverage?direction=desc&limit=1&revision=r1&runsCursor=0`,
+        `${base}/coverage?direction=desc&limit=1&revision=r1&runsCursor=1`,
+    ]);
+});
+
+it("discards a coverage window when a run continuation changes revision", async () => {
+    authFetch
+        .mockResolvedValueOnce(Response.json(initialCoverage))
+        .mockResolvedValueOnce(Response.json({ revision: "r2", events: [], runs: [], next: null, runsNext: null }));
+
+    expect(await readStructuredMemoryCoverageWindow(ref)).toEqual({ outcome: "refused", reason: "changed" });
+});
+
+it("forwards cancellation to an in-flight coverage continuation and stops reading", async () => {
+    const controller = new AbortController();
+    const reason = new Error("Left Timeline");
+    let continuationSignal: AbortSignal | null | undefined;
+    authFetch.mockResolvedValueOnce(Response.json(initialCoverage)).mockImplementationOnce(async (_url, init) => {
+        continuationSignal = init?.signal;
+        controller.abort(reason);
+        return Response.json({ revision, events: [], runs: [], next: null, runsNext: 1 });
+    });
+
+    expect(await readStructuredMemoryCoverageWindow(ref, { signal: controller.signal })).toEqual({
+        outcome: "failed",
+        error: reason.message,
+    });
+    expect(continuationSignal?.reason).toBe(reason);
+    expect(authFetch).toHaveBeenCalledTimes(2);
+});

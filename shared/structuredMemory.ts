@@ -1796,6 +1796,8 @@ export type StructuredMemoryCoverageRound = {
     events: StructuredMemoryCoverageEvent[];
     runs: StructuredMemoryCoverageRun[];
     next: number | null;
+    /** Windowed reads page unrecorded runs separately, leaving `next` as the event seq cursor. */
+    runsNext?: number | null;
 };
 
 /**
