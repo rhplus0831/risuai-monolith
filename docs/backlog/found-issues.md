@@ -38,7 +38,7 @@ Words the entries use:
 - [Plugins](#plugins): 2
 - [Server storage and health](#server-storage-and-health): 3
 - [Settings](#settings): 1
-- [Structured Memory](#structured-memory): 4
+- [Structured Memory](#structured-memory): 3
 - [Test tooling](#test-tooling): 7
 
 ## Backup and sync
@@ -263,14 +263,6 @@ the decision.
 **Why it matters:** a multi-tab user confirming an outdated Abandon prompt can discard a newly started rebuild's staged progress.
 
 **Suggested handling:** include a stable rebuild run ID in status responses and require it to match on abandon.
-
-### Retained chapters with only retracted members become unreachable in Timeline UI
-
-`src/ts/process/structuredMemory.svelte.ts:2953` preserves chapters whose member events are all retracted (`makeChapters` / `reconcileChapters`), while Timeline filters out retracted events before layout, leaving those retained chapters with no rendered entry or Remove button in UI/Manage. Verified with an in-memory probe (`wr3-seam-memory` M2).
-
-**Why it matters:** synopses preserved across retractions become invisible in Timeline and cannot be inspected or deleted once coverage is complete.
-
-**Suggested handling:** expose retained chapters with no live members in Timeline Manage with their synopsis and Remove action without requiring deleted/retracted events to render inline.
 
 ### Greeting citations read "changed" after a card change that keeps the greeting text
 

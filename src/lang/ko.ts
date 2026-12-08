@@ -3896,6 +3896,7 @@ export const languageKorean = {
                 remake: "다시 만들기",
                 remove: "삭제",
                 stale: "최신 아님",
+                retractedOnly: "철회된 사건만 있는 챕터",
                 dates: (first: string, last: string) => `${first} ~ ${last}`,
                 readFailed: (reason: string) => `챕터를 불러오지 못했습니다: ${reason}`,
                 removeConfirm: (title: string) =>

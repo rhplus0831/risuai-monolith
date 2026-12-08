@@ -67,8 +67,8 @@
     /**
      * Timeline opens in Read and holds the view choice while mounted. Coverage supplies titles and
      * status at one revision. Held messages reconcile those facts and place them in chat order through
-     * memoryTimelineRows. Read omits retracted events and reads stories and chapters together once per
-     * refresh. Missing stories leave titles readable. A failed chapter read leaves loose date groups.
+     * memoryTimelineRows. Both views read chapters with coverage. Read omits retracted events and reads
+     * their stories by id. Missing stories leave titles readable. A failed chapter read leaves loose date groups.
      * A chapter stands at its first listed member still in Read and shows its members in current chat
      * order. Loose events inside its span follow the chapter (the latest anchor for overlapping spans).
      * Each remaining run groups by date and the preset's group size separately. Chapters and groups
@@ -90,7 +90,8 @@
      *
      * Read shows summaries and important stars. An open event shows its story and links to pages and
      * sources. Manage lists every event newest first, unplaced rows last, with badges, facts, edits
-     * and repairs. Both views share the open record and its page and thread titles. A check notice
+     * and repairs, plus retained chapters with no live members. Both views share the open record and
+     * its page and thread titles. A check notice
      * counts stale or marked events once each and reveals the first in Manage without opening it.
      *
      * A jump opens its event in the current view, switching to Manage for a retracted event or an
@@ -105,8 +106,8 @@
      * local edit can therefore be refused `changed`. Retract asks first because no control reverses it.
      * Re-record marks before pressing through `memoryRerecordTarget`; an existing mark goes straight to
      * the press, so a failed press remains retryable.
-     * Edits and repairs refresh both stories and chapters in Read or invalidate both for the next
-     * switch from Manage. Text edits and mark releases also reread the open record. A draft keeps
+     * Edits and repairs refresh coverage and chapters, with fresh stories when Read is open.
+     * Text edits and mark releases also reread the open record. A draft keeps
      * its base title and summary: a read that changes either closes it with `changed`, and selecting
      * another event or closing the event preserves it. Text edits share the repair's send guard; greeting
      * choices hold their own request guard and use the same revisioned repair route.
@@ -129,7 +130,7 @@
     let facts = $state.raw<StructuredMemoryCoverage | null>(null);
     let failure = $state<string | null>(null);
     let coverageNext = $state<number | null>(null);
-    let coverageRevision: string | undefined;
+    let coverageRevision = $state<string>();
     let coverageController: AbortController | undefined;
     let loadingCoverage = $state(false);
     type CoverageOutcome = "ok" | "failed" | "ignored";
@@ -148,8 +149,6 @@
     let stories = $state.raw<ReadonlyMap<string, StructuredMemoryStoryEvent>>(new Map());
     let storyFailure = $state<string | null>(null);
     let storyRevision = $state<string | null>(null);
-    /** The refresh at which Read last requested both the story and the chapters, including failures. */
-    let readAtRefresh: number | null = null;
     let storyController: AbortController | undefined;
     let requestedStories = new Set<string>();
     let readingStory = $state(false);
@@ -175,6 +174,7 @@
 
     let shown = $state(ROWS_AT_ONCE);
     let elementsShown = $state(GROUPS_AT_ONCE);
+    let retractedChaptersShown = $state(GROUPS_AT_ONCE);
     const groupPresses = new SvelteMap<string, boolean>();
     const chapterPresses = new SvelteMap<string, boolean>();
     /** Chapters whose member events are listed; the synopsis alone is the default reading. */
@@ -289,6 +289,21 @@
         return memoryChapterLayout(events, chapterAnswer?.chapters ?? [], eventsPerGroup).reverse();
     });
     const coveredEventIds = $derived(new Set(rows.map(({ event }) => event.id)));
+    const retractedChapters = $derived.by(() => {
+        if (!facts || coverageRevision !== facts.revision || chapterAnswer?.revision !== facts.revision) return [];
+        const statuses = new Map(facts.events.map(({ id, status }) => [id, status]));
+        return chapterAnswer.chapters
+            .filter(
+                ({ events }) =>
+                    events.some(({ id }) => statuses.get(id) === "retracted") &&
+                    events.every(({ id }) => {
+                        const status = statuses.get(id);
+                        // A missing member can still be live on an older coverage page.
+                        return status === "retracted" || (status === undefined && coverageNext === null);
+                    }),
+            )
+            .toReversed();
+    });
     const revisionsMatch = $derived(
         storyRevision !== null && storyRevision === facts?.revision && storyRevision === chapterAnswer?.revision,
     );
@@ -375,7 +390,7 @@
         });
         if (!mounted || controller.signal.aborted || !sameChat(ref)) return "ignored";
         if (result.outcome === "refused" && result.reason === "changed" && revision !== undefined) {
-            if (view === "read") void readChapters();
+            void readChapters();
             resetCoverage();
             return readCoverage(0);
         }
@@ -410,10 +425,10 @@
         readingStory = false;
     }
 
-    function read() {
+    async function read() {
         resetCoverage();
         coverageRead = readCoverage(0);
-        return coverageRead;
+        await Promise.all([coverageRead, readChapters()]);
     }
 
     function readOlder() {
@@ -429,7 +444,10 @@
         if (remaining <= 0 && (await readOlder()) !== "ok") return;
         if (!mounted || !sameChat(ref) || view !== mode) return;
         if (mode === "read") elementsShown += GROUPS_AT_ONCE;
-        else shown += ROWS_AT_ONCE;
+        else {
+            shown += ROWS_AT_ONCE;
+            retractedChaptersShown += GROUPS_AT_ONCE;
+        }
     }
 
     async function readTitles() {
@@ -489,26 +507,6 @@
         if (chapterAction && settledAction === actionNumber) chapterAction = false;
         chapterAnswer = result.outcome === "ok" ? result.value : null;
         chapterFailure = result.outcome === "ok" ? null : text.chapters.readFailed(memoryReadFailureText(result));
-    }
-
-    function readStoryAndChapters() {
-        readAtRefresh = refresh;
-        return Promise.all([readStory(), readChapters()]);
-    }
-
-    /** A local edit can advance coverage without advancing the panel refresh. */
-    async function refreshAfterEdit() {
-        const coverage = read();
-        if (view === "read") {
-            await Promise.all([coverage, readStoryAndChapters()]);
-        } else {
-            readAtRefresh = null;
-            chaptersController?.abort();
-            readingChapters = false;
-            chapterFailure = null;
-            chapterAnswer = null;
-            await coverage;
-        }
     }
 
     async function runChapterAction(press: (ref: ChatRef, beforeSend: () => boolean) => Promise<void>) {
@@ -598,21 +596,15 @@
     });
 
     $effect(() => {
-        const atRefresh = refresh;
-        if (view !== "read") {
-            untrack(() => {
-                if (storyController || readingChapters) readAtRefresh = null;
+        const mode = view;
+        untrack(() => {
+            if (mode === "read") {
+                void readStory();
+            } else {
                 storyController?.abort();
                 storyController = undefined;
                 readingStory = false;
-                chaptersController?.abort();
-                readingChapters = false;
-            });
-            return;
-        }
-        untrack(() => {
-            if (readAtRefresh !== atRefresh) void readStoryAndChapters();
-            else void readStory();
+            }
         });
     });
 
@@ -672,7 +664,7 @@
             alertError(memoryReadFailureText(result));
         }
         if (sameChat(ref)) {
-            await refreshAfterEdit();
+            await read();
         }
         return result.outcome === "ok";
     }
@@ -698,7 +690,7 @@
                 if (editor?.id === edit.eventId) editor = null;
             } else eventDraft.preserve(true);
         }
-        const reads = [refreshAfterEdit()];
+        const reads = [read()];
         if (openId !== null) {
             reads.push(readOpen(openId, result.outcome === "refused" && result.reason === "changed"));
         }
@@ -800,7 +792,7 @@
             if (openId !== null && ids.includes(openId)) {
                 toggle(openId);
             }
-            await refreshAfterEdit();
+            await read();
         }
     }
 
@@ -1063,7 +1055,7 @@
                             readOnly={controlsOff || !transcriptComplete}
                             {jump}
                             {rebuild}
-                            refreshed={refreshAfterEdit}
+                            refreshed={read}
                         />
                     {/if}
                 {/if}
@@ -1201,6 +1193,20 @@
     </li>
 {/snippet}
 
+{#snippet chapterRemoveButton(chapter: MemoryChapter)}
+    <button
+        type="button"
+        class="p-1 ml-auto rounded-md text-textcolor2 enabled:hover:bg-selected enabled:hover:text-textcolor disabled:opacity-50 disabled:cursor-not-allowed"
+        disabled={chapterControlsOff}
+        aria-label={text.chapters.remove}
+        title={text.chapters.remove}
+        onclick={() => removeChapter(chapter)}
+        data-memory-chapter-remove
+    >
+        <Trash2Icon size={16} aria-hidden="true" />
+    </button>
+{/snippet}
+
 <div class="flex flex-col min-w-0 gap-2 text-sm" data-memory-timeline data-read-only={readOnly} bind:this={timeline}>
     <SegmentedControl
         bind:value={view}
@@ -1310,9 +1316,9 @@
                 onclick={() => makeChapters()}
                 data-memory-chapters-make>{text.chapters.make}</button
             >
-            {#if chapterFailure !== null}
-                <p role="alert" class="text-draculared" data-memory-chapters-failure>{chapterFailure}</p>
-            {/if}
+        {/if}
+        {#if chapterFailure !== null}
+            <p role="alert" class="text-draculared" data-memory-chapters-failure>{chapterFailure}</p>
         {/if}
         {#if view === "read" && storyFailure !== null && failure === null}
             <p role="alert" class="text-draculared" data-memory-panel-failure>{storyFailure}</p>
@@ -1419,17 +1425,7 @@
                                                     data-memory-chapter-remake>{text.chapters.remake}</button
                                                 >
                                             {/if}
-                                            <button
-                                                type="button"
-                                                class="p-1 ml-auto rounded-md text-textcolor2 enabled:hover:bg-selected enabled:hover:text-textcolor disabled:opacity-50 disabled:cursor-not-allowed"
-                                                disabled={chapterControlsOff}
-                                                aria-label={text.chapters.remove}
-                                                title={text.chapters.remove}
-                                                onclick={() => removeChapter(chapter)}
-                                                data-memory-chapter-remove
-                                            >
-                                                <Trash2Icon size={16} aria-hidden="true" />
-                                            </button>
+                                            {@render chapterRemoveButton(chapter)}
                                         </div>
                                         {#if eventsOpen}
                                             <ul class="flex flex-col min-w-0 gap-1 mx-2 mb-2">
@@ -1477,9 +1473,30 @@
                         {/each}
                     </ul>
                 {/if}
-            {:else if manageRows.length === 0}
+            {:else if manageRows.length === 0 && retractedChapters.length === 0}
                 <p class="text-textcolor2">{text.empty}</p>
             {:else}
+                {#if retractedChapters.length > 0}
+                    <h3 class="font-semibold">{text.chapters.retractedOnly}</h3>
+                    <ul class="flex flex-col min-w-0 gap-2">
+                        {#each retractedChapters.slice(0, retractedChaptersShown) as chapter (chapter.id)}
+                            <li
+                                class="flex flex-col min-w-0 gap-2 p-2 border rounded-md border-darkborderc"
+                                data-memory-chapter={chapter.id}
+                            >
+                                <div class="flex items-start gap-2">
+                                    <span class="text-base font-semibold break-words min-w-0" data-memory-chapter-title
+                                        >{chapter.title}</span
+                                    >
+                                    {@render chapterRemoveButton(chapter)}
+                                </div>
+                                <p class="whitespace-pre-wrap break-words" data-memory-chapter-synopsis>
+                                    {chapter.synopsis}
+                                </p>
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
                 {#if retractedEvents.length > 0}
                     <div
                         class="flex flex-wrap items-center justify-between gap-2 text-textcolor2"
@@ -1501,7 +1518,11 @@
                     {/each}
                 </ul>
             {/if}
-            {@const remaining = view === "read" ? elements.length - elementsShown : manageRows.length - shown}
+            {@const remaining =
+                view === "read"
+                    ? elements.length - elementsShown
+                    : Math.max(0, manageRows.length - shown) +
+                      Math.max(0, retractedChapters.length - retractedChaptersShown)}
             {#if remaining > 0 || coverageNext !== null}
                 <button
                     type="button"

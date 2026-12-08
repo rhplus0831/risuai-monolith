@@ -4029,6 +4029,7 @@ export const languageEnglish = {
                 remake: "Regenerate",
                 remove: "Delete",
                 stale: "Out of date",
+                retractedOnly: "Chapters with only retracted events",
                 dates: (first: string, last: string) => `${first} – ${last}`,
                 readFailed: (reason: string) => `Could not load chapters: ${reason}`,
                 removeConfirm: (title: string) => `Delete chapter “${title}”? Its events stay in the timeline.`,

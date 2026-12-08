@@ -607,6 +607,96 @@ it("removes only after confirmation and ignores a pre-removal read that finishes
     expect(query(chapterBox(remaining.id))).not.toBeNull();
 });
 
+it("keeps a chapter with only retracted members in Manage until its synopsis is deleted", async () => {
+    const state = serveAnchoredEvent();
+    setMessageText(ref, "a0", "Edited reply");
+    const retired = { id: "withdrawn", status: "retracted" as const, title: "Withdrawn rumor", messageIds: [] };
+    const live = { id: "live", status: "active" as const, title: "The gate closed", messageIds: [] };
+    const olderLive = { ...live, id: "on-older-page", title: "The party reached the gate" };
+    const retained = { ...chapter("gate", state.event), synopsis: "The gate opened. The party crossed before dawn." };
+    const mixed = chapter("mixed", retired, live);
+    const older = chapter("older", retired, olderLive);
+    let chapters = [retained, mixed, older];
+    serveResponseAt(chaptersRoute, () => Response.json({ revision: state.revision, chapters }));
+    serveResponseAt(timelineCoverageRoute, () =>
+        Response.json({
+            revision: state.revision,
+            events: [{ ...state.event, messageIds: ["u0", "a0"], sourceIndex: 0 }, live, retired],
+            runs: [],
+            next: 1,
+        }),
+    );
+    serveResponseAt("/api/memory/structured/c/k/edits", () => {
+        state.event = { ...state.event, status: "retracted" };
+        state.revision = "retracted-revision";
+        return Response.json({ revision: state.revision, kind: "events", data: state.event });
+    });
+    serveResponseAt(`${coverageRoute}?direction=desc&cursor=1&limit=200&revision=retracted-revision`, () =>
+        Response.json({ revision: state.revision, events: [olderLive], runs: [], next: null }),
+    );
+    serveResponseAt(`${chaptersRoute}/remove`, () => {
+        chapters = [mixed, older];
+        return Response.json({ removed: 1 });
+    });
+
+    await open();
+    await chooseTab("timeline");
+    expect(query(chapterBox(retained.id))).not.toBeNull();
+    await chooseTimelineView("manage");
+    expect(query(chapterBox(retained.id))).toBeNull();
+    click(eventToggle(state.event.id));
+    await settle();
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    press('[data-memory-repair="retract"]');
+    await settle();
+    expect(sentEdits()).toEqual([
+        { revision: "seen-revision", edit: { kind: "event", eventId: state.event.id, repair: "retract" } },
+    ]);
+
+    const card = chapterBox(retained.id);
+    const deleteButton = () => target.querySelector<HTMLButtonElement>(`${card} [data-memory-chapter-remove]`);
+    const retractedRow = `${timelineRow(state.event.id)}[data-memory-event-status="retracted"]`;
+    expect(query(`${card} [data-memory-chapter-synopsis]`)?.textContent?.trim()).toBe(retained.synopsis);
+    expect(query(`${card} [data-memory-chapter-title]`)?.textContent?.trim()).toBe(retained.title);
+    expect(query(`${card} [data-memory-event]`)).toBeNull();
+    expect(query(retractedRow)).not.toBeNull();
+    expect(query(chapterBox(mixed.id))).toBeNull();
+    expect(query(chapterBox(older.id))).toBeNull();
+    expect(query(timelineRow(olderLive.id))).toBeNull();
+    const loadMore = [...target.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === language.structuredMemory.log.loadMore,
+    );
+    expect(loadMore).toBeDefined();
+    loadMore!.click();
+    await settle();
+    expect(query(timelineRow(olderLive.id))).not.toBeNull();
+    expect(query(chapterBox(older.id))).toBeNull();
+    await chooseTimelineView("read");
+    expect(query(card)).toBeNull();
+    expect(query(retractedRow)).toBeNull();
+    await chooseTimelineView("manage");
+
+    const release = beginLocalSend(ref)!;
+    releases.push(release);
+    await settle();
+    expect(deleteButton()?.disabled).toBe(true);
+    deleteButton()?.click();
+    await settle();
+    expect(reads("chapters/remove")).toHaveLength(0);
+    release();
+    await settle();
+    expect(deleteButton()?.disabled).toBe(false);
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    deleteButton()?.click();
+    await settle();
+    expect(alertConfirm).toHaveBeenLastCalledWith(expect.stringContaining(retained.title));
+    expect(reads("chapters/remove").map(([, init]) => [init?.method, JSON.parse(init?.body as string)])).toEqual([
+        ["POST", { ids: [retained.id] }],
+    ]);
+    expect(query(card)).toBeNull();
+    expect(query(retractedRow)).not.toBeNull();
+});
+
 it("disables Make synopses while read-only or when chat memory is off", async () => {
     serveTimelineEvents([]);
     await open();
