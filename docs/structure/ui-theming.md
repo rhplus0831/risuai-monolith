@@ -48,6 +48,10 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/lib/SideBars/OpenChatPanel.svelte`: the open-chat view, replacing `SideChatList` in the chat tab except in the
   playground. Its header defines which panels can use the list entry and which wait for the loaded chat. The Chat
   settings dialog reuses `ChatBindingPanel` and `src/lib/SideBars/ChatMemoryPanel.svelte`.
+- `ChatBindingPanel`'s "Character version" row ([behavior](chat-metadata.md#chat-binding)) shows the latest card, the
+  pinned label, or "deleted" in red, and toggles an inline picker: the latest card, then the snapshots newest first with
+  label, card version, and date. Row and choices are disabled while a switch runs or the chat generates, and the picker
+  closes when the panel's chat changes.
 - `src/lib/SideBars/ChatDraftHookPanel.svelte`: chat-specific Draft hook choice (`draftHookId`, `setChatMeta`).
 - `src/lib/SideBars/DevTool.svelte` owns prompt/lore previews and autopilot. `src/lib/SideBars/Toggles.svelte` owns
   per-chat prompt toggles. Its select and text controls fill the remaining row width and wrap below long labels.
@@ -193,7 +197,7 @@ Look for component contracts in their `<script>` headers and module contracts in
   with that row as the source; `CharConfig`'s share tab opens the same dialog. The dialog mounts through `Portal`,
   closes on backdrop press or Escape (yielding to alerts, the terminal notice, and IME composition) except while its
   request runs, and after a merge offers `removeChar` for the source. See
-  [character versions](persistence.md#character-versions).
+  [character versions](characters-modules.md#character-versions).
 - `src/lib/UI/recentChatsProjection.ts` (`collectRecentChats`) projects chat summaries (`chatSummaryList`) and never
   loads a conversation. It skips trashed characters and chats, archived groups, the playground, and chats without a
   positive `lastMessageAt`, and sorts newest first. The preview is the summary's `lastMessagePreview`

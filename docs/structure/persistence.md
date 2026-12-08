@@ -352,6 +352,8 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
 - Focused: `pnpm --silent test:agent records settingsViews presetViews characterStore collectionStore bootSnapshot`.
 - Browser-local import and sign-in: `pnpm --silent test:agent browserLocalImport serverAuth`.
 - Credential queue and summary preview: `pnpm --silent test:agent src/ts/storage/tests/llmSecrets shared/chats.test`.
+- Character versions (snapshot cache, effective view, lifecycle calls, field partition):
+  `pnpm --silent test:agent src/ts/storage/tests/characterVersions.test.ts shared/tests/characterVersions.test.ts`.
 - `src/ts/storage/tests/mutationStoresHarness.ts` boots mutation tests through `installBootRecords` against
   [`StoreBackedServer`](resource-sync.md#tests).
 - `src/ts/storage/tests/installFlatDatabase.ts` installs flat fixtures into the records. `installFlatDatabaseWithChats`

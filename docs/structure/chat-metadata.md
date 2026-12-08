@@ -138,6 +138,8 @@ Each module's rules are in its doc comments; an entry names the path and what to
 
 - Chat bindings and toggles: `pnpm --silent test:agent chatBinding chatToggles togglePresets togglePresetValues`.
 - Copied chat settings: `pnpm --silent test:agent chatSettingsCopy`.
+- The binding panel's character version row:
+  `pnpm --silent test:agent src/lib/SideBars/ChatBindingPanel.versions.test.ts`.
 - Stored reply candidates: `pnpm --silent test:agent shared/tests/rerollCandidates.test.ts`.
 - `e2e`: `e2e/chatBinding.spec.ts`. The binding panel's persona row is covered by `e2e/personaBinding.spec.ts`
   ([persistence](persistence.md#tests)).

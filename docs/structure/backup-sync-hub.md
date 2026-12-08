@@ -65,6 +65,8 @@ and keeps what spans files.
   `SavePartialLocalBackup` labels the server's missing entries with that inventory. `selectPartialBackupAssets` selects
   from the archived snapshot on the server. Full export includes regular asset files within the archive size limit and
   lists keys it cannot archive as missing.
+- For a `characterVersions` snapshot, `selectPartialBackupAssets` takes its card's profile image, the category it takes
+  for a character. See [server backups](server-backups.md#archive-export-and-import) for the full export's asset walk.
 - RisuAI-compatible export uses `SaveUpstreamLocalBackup` for the key choice and report confirmation. After the flush,
   `prepareUpstreamExport(tabExportRequest(...))` projects one server copy with `tabSelectionIds` and the open chat
   (`currentChatRef` as `selectedChat`). The export uses tab preset and persona selection independently of the chat's
@@ -166,6 +168,8 @@ and keeps what spans files.
   goes into `METATRON_ONLY_SETTINGS`. The five folder lists (`moduleFolders`, `personaFolders`, `presetFolders`,
   `modelPresetFolders`, `pluginFolders`) and `characterFavorites` are among them, so they start empty on import from
   upstream.
+- `buildUpstreamDatabase` reads no `characterVersions` record, and `METATRON_CHARACTER_FIELDS` and
+  `METATRON_CHAT_FIELDS` strip `versions` and `characterVersionId`, so every chat exports under its head card.
 - `upstreamCharacters` reports omitted `structuredMemoryInstructions` as `character-fields`. `upstreamChat` reports
   omitted memos as `chat-fields` and omitted translations and reroll candidates as `message-translations` and
   `message-candidates`. See the exporter's field lists for the rest of the projection.
@@ -274,6 +278,11 @@ and keeps what spans files.
 
 - A file referenced only by plugin data is outside the partial archive's categories. The first partial backup dialog
   (`partialBackupFirstConfirm`) lists plugin files as excluded. Decision: owner, 2026-11-20.
+- A partial archive keeps a character version snapshot's assets only in the categories it keeps for characters, today
+  the profile image; its emotions and additional assets are left out. Decision: Character Versions plan audit,
+  2026-12-08 ([report](../reports/audits/plan-runner/character-versions-2026-12-08.md)).
+- The upstream RisuAI `.bin` export drops `characterVersions` snapshots and `Chat.characterVersionId` pins; a pinned
+  chat exports under the head card. Decision: owner, 2026-12-08.
 - Realm legacy JSON loads hub resources through `getHubResources` in the tab. A transient fetch failure ends the import.
   A CharX card's embedded `module.risum` uses the tab's `readModule` to store its assets. Decision: Large Asset Import
   and Export, kept limits, [archive](../archived-plan/README.md).

@@ -182,6 +182,8 @@ Identifiers the flows below name are not repeated here.
   locks.
 - See [resource-sync fixtures](resource-sync.md#tests) for `FakeResourceServer` and `StoreBackedServer`.
 - `src/ts/network/tests/eventSocket.ts` (`FakeSocket`): the shared fake browser socket.
+- Character version snapshot invalidation and reconnect reconciliation: `src/ts/storage/tests/characterVersions.test.ts`
+  ([persistence](persistence.md#tests)).
 - `resourceSyncLazyChats.test.ts` boots from summaries. `resourceSyncFeedPatches.test.ts` can also boot from summaries
   for individual cases. See [resource sync](resource-sync.md#tests) for the wider adapter's summary-boot coverage.
 - `src/ts/storage/tests/networkDeltaClient.test.ts` (persistence) covers the boot-seeded first connect and replay hints,

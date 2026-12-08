@@ -148,6 +148,17 @@ Thread state replays from unretracted crossing events. Retracted events neither 
 and claims, including claims from malformed target chapters. A branch that cuts through a chapter leaves it behind.
 Creation's newest-ten rule does not apply to copying.
 
+### Character versions
+
+A merge, an activation, or a snapshot deletion ([store side](../server-resources.md#character-version-store-side))
+writes at most a chat's `characterVersionId`, `fmIndex`, and `loreOverrides` through `writeChatMeta`, and a Chat Binding
+switch the same fields through `setChatMeta`. The chat keeps its seq, so its records, chapters, and runs stay as they
+are. A pinned chat records with its snapshot's greeting and the head's `structuredMemoryLanguage` and
+`structuredMemoryInstructions` ([effective character](../server-generation.md#effective-character)). The panel reads the
+greeting from `settledEffectiveCharacter`, and `greetingCited` compares index and hash, so a card change that moves
+`fmIndex` or the greeting text marks carried greeting citations "changed". A duplicate leaves pinned chats out
+([character duplicate](../characters-modules.md#character-duplicate)) and copies no records for the others.
+
 ### Chat files
 
 JSON chat files carry live and trashed pages, events and threads, preserving coverage and Page Trash on an unchanged

@@ -114,6 +114,24 @@ Read the module header or the named entrypoint with its code.
   character. A completed trash or delete deselects the character; a permanent delete from the tab also drops its id from
   the synced `settings.ui.characterFavorites` (the server's expired-trash purge does not).
 
+### Character versions
+
+- A character record (the head) holds the current card and lists its earlier cards in `versions`, each a read-only
+  `characterVersions` snapshot. A chat whose `Chat.characterVersionId` names one runs on that card
+  ([effective character](server-generation.md#effective-character)). Details: [tab](persistence.md#character-versions),
+  [routes](server-resources.md#character-version-store-side), [pin](chat-metadata.md#chat-fields).
+- An updated card is imported, then merged from the catalog menu or `CharConfig`'s share tab.
+  `CharacterVersionMergeDialog.svelte` takes it as the source and lists the other untrashed non-group characters by
+  name. The target's card becomes a snapshot under the label (default: its `characterVersion`, else `v<count + 1>`), and
+  its unpinned chats are pinned to it (`pinPrevious`, the default) or follow the new card (`followLatest`).
+- A `chatLoreOverrideOrphaned` answer lists each chat with its entries and offers back, prune
+  (`pruneOrphanedLoreOverrides`), or pin. `stale`, `generating`, `groupArchived`, and a failed request show inline.
+  Success names the snapshot and offers Character Trash for the source (`removeChar`), closing once it is trashed.
+- `CharConfig`'s make main asks whether unpinned chats keep their card (`pinUnpinnedChats`), then the label (same
+  default), and confirms a prune; refusals alert. Speech settings stay the head's ([TTS](media-aux.md#limitations)).
+- `createBaseV2` and `createBaseV3` list their fields, so PNG, CharX, and JSON exports carry the head card and never
+  `versions`. A snapshot exports once cloned out.
+
 ### Character duplicate
 
 - `duplicateCharacter` pins every active chat (`pinChat`), loads each in full (`ensureFullChatLoaded`) and snapshots it.
@@ -378,6 +396,7 @@ files. Both document the dispatch to the card, preset and module importers.
 - `createResourceTestClient` exercises the real import routes and lets tests lower limits.
 - `importFixtures.ts` supplies PNG, CharX, and V2/V3 cards. Codec tests use real RPack.
 - `importRealm.test.ts` uses a local Realm stand-in to control download responses.
+- Merge dialog: `pnpm --silent test:agent src/lib/Others/CharacterVersionMergeDialog.test.ts`.
 - Not tested: the `charxJpeg` export variant, and real ZIP64 or CharX imports larger than 4 GiB through
   `server/src/routes/importCharx.ts` `planCharxFile`.
 
@@ -428,6 +447,15 @@ files. Both document the dispatch to the card, preset and module importers.
 - The module, CharX, and Realm transport waits have no deadline. A silent request waits for an answer, network failure,
   or Cancel. Cancel still applies after a result line until the complete answer arrives. The upload wait retires at
   handoff, before the tab adds records. Decision: Bounded Client Waits D3 and D6, [archive](../archived-plan/README.md).
+- Snapshots are read-only by product promise: no UI and no lifecycle route edits one. The generic resource routes still
+  take a hand-made PUT or DELETE of a `characterVersions` record; a snapshot removed that way reads as gone
+  (`characterVersionGone`) until its chats switch version. Decision: owner, 2026-12-08.
+- A merge copies no chat and writes nothing of the source, which stays in the catalog with its chats and memory; the
+  dialog offers Character Trash for it. Decision: Character Versions plan audit, 2026-12-08
+  ([report](../reports/audits/plan-runner/character-versions-2026-12-08.md)).
+- Duplicating a versioned character copies its head and its unpinned chats only
+  ([character duplicate](#character-duplicate)). Decision: Character Versions plan audit, 2026-12-08
+  ([report](../reports/audits/plan-runner/character-versions-2026-12-08.md)).
 
 ### Gotchas
 
@@ -436,3 +464,5 @@ files. Both document the dispatch to the card, preset and module importers.
 - `characterStore.svelte.ts` imports `./selection.svelte` before anything that loads `../stores.svelte`; the other order
   makes the `stores` and parser module effects read state that is not initialized yet under Vitest (TDZ errors). An
   editor's import sorter can undo it.
+- Cards carry `structuredMemoryInstructions` in `extensions.risuai`, yet it is head-local
+  (`HEAD_LOCAL_CHARACTER_FIELDS`): a merge keeps the target's, and a cloned snapshot has none.

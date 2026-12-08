@@ -75,6 +75,10 @@ Realm bodies capped at 4 KiB).
   Export scrubs the copy with `runExportScrubWorker`: it deletes `llmSecrets` and blanks the `secrets` credential
   leaves, keeping their readable fields. Server snapshots keep both records. For a full export the worker also returns
   the asset keys the archived rows name, so `manifest.missing` lists absent files.
+- Snapshots and v2 archives copy every resource row and chat, so they keep `characterVersions` snapshots and
+  `Chat.characterVersionId`. The full export maps each row through `collectAssetReferences`, which reads a snapshot's
+  `card` as a character, so a file only a snapshot names is archived. Partial selection is
+  [backup-sync-hub](backup-sync-hub.md#flows)'s.
 - An archive can supply mismatching bytes for a missing content-named asset. `restoreValidated` links the file and
   records the failed verification. Repair of an existing asset requires matching bytes.
 - Both exports acquire a shared sweep hold under `snapshots.exclusive` before copying the store, narrow it to named

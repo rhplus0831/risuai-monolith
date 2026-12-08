@@ -315,7 +315,7 @@
     { "match": "server/src/tests/{translate{,.?*}.test,translateHarness}.ts", "guide": "translation" },
     { "match": "server/src/tests/chatHistory*.test.ts", "guide": "chat-history" },
     {
-      "match": "server/src/tests/{{auxiliarySecrets,characterTrash,characterTrashPurge,chatCheckpoint*,chatPatch,chats,chatSourceGeneration,chatStore{,.?*},chatSummaries,chatTrash,chatTrashPurge,chatWindowEfficiency,kinds,messageSearch,normalizationPass,normalizeCharacters,normalizeCollections,normalizeModules,normalizeSections,recordPatchText,rerollRecovery,resource*,sqliteSynchronous}.test,chatStoreHarness,chatDeletion}.ts",
+      "match": "server/src/tests/{{auxiliarySecrets,characterTrash,characterTrashPurge,characterVersions,chatCheckpoint*,chatPatch,chats,chatSourceGeneration,chatStore{,.?*},chatSummaries,chatTrash,chatTrashPurge,chatWindowEfficiency,kinds,messageSearch,normalizationPass,normalizeCharacters,normalizeCollections,normalizeModules,normalizeSections,recordPatchText,rerollRecovery,resource*,sqliteSynchronous}.test,chatStoreHarness,chatDeletion}.ts",
       "guide": "server-resources"
     },
     {
@@ -467,7 +467,7 @@
     },
     { "match": "src/lib/Setting/Pages/StructuredMemoryPrompts.test.ts", "guide": "structured-memory" },
     { "match": "src/ts/process/chatMemoryInherit.test.ts", "guide": "structured-memory" },
-    { "match": "src/lib/Others/GridCatalog.test.ts", "guide": "characters-modules" },
+    { "match": "src/lib/Others/{GridCatalog,CharacterVersionMergeDialog}.test.ts", "guide": "characters-modules" },
     { "match": "src/lib/Setting/{Pages/PersonaSettings,listedPersona}.test.ts", "guide": "characters-modules" },
     { "match": "src/lib/SideBars/CharConfig.*.test.ts", "guide": "characters-modules" },
     { "match": "src/ts/process/modulesImport*.test.ts", "guide": "characters-modules" },
@@ -658,6 +658,10 @@
     },
     { "match": "shared/{chatBinding.ts,tests/chatBinding.test.ts,chatMemos.{ts,test.ts}}", "guide": "chat-metadata" },
     { "match": "src/ts/chatLoadPages.ts", "guide": "persistence" },
+    {
+      "match": "{shared/{characterVersions.ts,tests/characterVersions.test.ts},src/ts/storage/{characterVersions.svelte.ts,tests/characterVersions.test.ts}}",
+      "guide": "persistence"
+    },
     { "match": "src/ts/messageSearch.svelte.ts", "guide": "chat-pipeline" },
     { "match": "src/ts/ooc/**", "guide": "ooc-session" },
     {
@@ -792,7 +796,7 @@
     { "match": "src/lib/Setting/Pages/PersonaSettings.svelte", "guide": "characters-modules" },
     { "match": "src/lib/Setting/Pages/personaGrid.{ts,test.ts}", "guide": "characters-modules" },
     { "match": "src/lib/Setting/listedPersona.svelte", "guide": "characters-modules" },
-    { "match": "src/lib/Others/GridCatalog.svelte", "guide": "characters-modules" },
+    { "match": "src/lib/Others/{GridCatalog,CharacterVersionMergeDialog}.svelte", "guide": "characters-modules" },
     { "match": "src/lib/ChatScreens/AssetInput.svelte", "guide": "characters-modules" },
     { "match": "src/ts/rpack/**", "guide": "characters-modules" },
     {
@@ -873,7 +877,7 @@
       "guide": "chat-history"
     },
     {
-      "match": "server/src/data/{chats,kinds,checkpointStore,checkpointService,contentPages}.ts",
+      "match": "server/src/data/{chats,kinds,checkpointStore,checkpointService,contentPages,normalize/characterVersions}.ts",
       "guide": "server-resources"
     },
     {
@@ -885,7 +889,7 @@
     { "match": "server/src/data/{exportScrub,restore}/**", "guide": "server-backups" },
     { "match": "server/src/http/{spool,fileImport,contentAsset,recordStream}.ts", "guide": "server-backups" },
     {
-      "match": "server/src/routes/{resources,resourceBoot,llmSecrets,messageSearch,chatCheckpoints,chatTrash,characterTrash}.ts",
+      "match": "server/src/routes/{resources,resourceBoot,llmSecrets,messageSearch,chatCheckpoints,chatTrash,characterTrash,characterVersions}.ts",
       "guide": "server-resources"
     },
     {
@@ -906,6 +910,7 @@
       "shared": true,
       "part": "span and meter data assembled for request history"
     },
+    { "match": "server/src/jobs/effectiveCharacter.ts", "guide": "server-generation" },
     { "match": "server/src/jobs/**", "guide": "server-generation" },
     { "match": "server/src/push/completionHolds.ts", "guide": "server-generation" },
     { "match": "server/src/data/generationReceipts.ts", "guide": "server-generation" },

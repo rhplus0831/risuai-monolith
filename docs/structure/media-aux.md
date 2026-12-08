@@ -196,3 +196,11 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
   guide's playground tools beyond image-preview retry, inlay preview and deletion, and subtitle resource cleanup.
 
 ## Known Hazards
+
+### Limitations
+
+- Speech settings and the VITS model `vits` are head-local (`HEAD_LOCAL_CHARACTER_FIELDS`). A chat pinned to a
+  [character version](characters-modules.md#character-versions) speaks with the head's voice: the speech button and the
+  `tts` notice read the stored record, and `speak`'s effective view reads them from the head. A merge keeps the target's
+  model, no snapshot holds one, and a cloned snapshot (`extractVersionAsCharacter`) has none to export. Decision:
+  Character Versions plan audit, 2026-12-08 ([report](../reports/audits/plan-runner/character-versions-2026-12-08.md)).

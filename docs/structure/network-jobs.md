@@ -365,6 +365,8 @@ send asks another browser to start the send and provide those callbacks.
 - Not tested: the full `globalFetch` route-precedence matrix across explicit routing, user preference and userscript
   availability. See `src/ts/globalApiNativeFetch.test.ts` for existing coverage.
 - Not tested: which worker `navigator.serviceWorker.ready` supplies during an upgrade in a real browser.
+- Not tested: `callbackCharacter` in `jobChannel.ts` for a chat pinned to a character version (image callbacks and the
+  `chatOutput` speaker copy).
 
 ## Known Hazards
 

@@ -295,6 +295,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `v2Calculate` substitutes chat variables and calls the calculator directly, outside the CBS evaluator's cooperative
   work/time budget; expensive expressions can hold the server thread. Decision: owner, 2026-11-10 (known-issues review):
   isolation would be designed with the server CBS thread (server-generation).
+- On a chat pinned to a character version snapshot, trigger, Lua, and MCP writes to card fields are refused while
+  chat-local `localLore` and `scriptstate` writes go through ([invariant](#invariants)), so a script that edits its own
+  card behaves differently once its chat is pinned. Decision: Character Versions D6,
+  [archive](../archived-plan/README.md).
 
 ### Gotchas
 
