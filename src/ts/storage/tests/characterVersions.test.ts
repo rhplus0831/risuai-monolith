@@ -515,6 +515,7 @@ it("drops cached snapshots when the database epoch changes", async () => {
     const { StoreBackedServer } = await import("./storeBackedServer");
     const restored = await StoreBackedServer.create();
     onTestFinished(() => restored.close());
+    restored.set("characters", "c", b.fake.record("characters", "c")!.data);
     restored.set("characterVersions", "v1", snapshot("v1", "Restored archive"));
     transport.fetch = restored.fetch;
     const client = await import("../resourceClient");

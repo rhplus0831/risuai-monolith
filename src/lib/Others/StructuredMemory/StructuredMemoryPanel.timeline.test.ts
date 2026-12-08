@@ -1619,7 +1619,7 @@ it("labels changed greeting citations without changing history and hides the lab
     const fetch = io.authFetch.getMockImplementation()!;
     io.authFetch.mockImplementation(async (url, init, options) => {
         if (!url.endsWith("/edits")) return fetch(url, init, options);
-        state.event = { ...state.event, greetingKept: { fmIndex: 0, hash: memoryGreetingHash("Welcome home.") } };
+        state.event = { ...state.event, greetingKept: { fmIndex: 1, hash: memoryGreetingHash("Welcome elsewhere.") } };
         state.revision = "kept-revision";
         return Response.json({ revision: state.revision, kind: "events", data: state.event });
     });
@@ -1644,6 +1644,9 @@ it("labels changed greeting citations without changing history and hides the lab
     await settle();
     expect(changed()).toBeNull();
     setChatMeta(ref, { fmIndex: 0 });
+    await settle();
+    expect(changed()).toBeNull();
+    setChatMeta(ref, { fmIndex: 1 });
     await settle();
     expect(changed()?.textContent).toBe(language.structuredMemory.greeting.changed);
     expect(query('[data-memory-event="e"]')?.dataset.memoryEventStatus).toBe("active");
@@ -1678,16 +1681,16 @@ it("labels changed greeting citations without changing history and hides the lab
                 kind: "event",
                 eventId: "e",
                 repair: "keepGreeting",
-                greeting: { fmIndex: 0, hash: memoryGreetingHash("Welcome home.") },
+                greeting: { fmIndex: 1, hash: memoryGreetingHash("Welcome elsewhere.") },
             },
         },
     ]);
     expect(changed()).toBeNull();
     expect(state.event).toEqual({
         ...original,
-        greetingKept: { fmIndex: 0, hash: memoryGreetingHash("Welcome home.") },
+        greetingKept: { fmIndex: 1, hash: memoryGreetingHash("Welcome elsewhere.") },
     });
-    setChatMeta(ref, { fmIndex: 1 });
+    owner.alternateGreetings = ["Welcome home.", "Welcome somewhere new."];
     await settle();
     expect(changed()?.textContent).toBe(language.structuredMemory.greeting.changed);
     expect(io.runServerJob).not.toHaveBeenCalled();

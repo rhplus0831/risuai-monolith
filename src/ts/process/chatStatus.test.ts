@@ -1629,7 +1629,7 @@ describe("standing quiet threads", () => {
         stubs.healthFetch.mockResolvedValueOnce(threadRound([...first, ...second]));
         expect(await status.readMemoryQuietThreads(a)).toEqual({
             outcome: "ok",
-            value: { revision: "threads-r1", threads: [...first, ...second], rebuild: null, next: null },
+            value: { revision: "threads-r1", threads: [...first, ...second], rebuild: null },
         });
         const remaining = [
             { id: "before", turns: 13 },
@@ -1657,7 +1657,7 @@ describe("standing quiet threads", () => {
         expect(await Promise.all([pending, concurrent])).toEqual(
             Array.from({ length: 2 }, () => ({
                 outcome: "ok",
-                value: { revision: "threads-r1", threads, rebuild: null, next: null },
+                value: { revision: "threads-r1", threads, rebuild: null },
             })),
         );
     });
@@ -1864,6 +1864,7 @@ describe("standing quiet threads", () => {
             const listed = [{ id: "promise", turns: 18 }];
             chat.patchMessage(a, "m2", { generationInfo: { context: quietReport(listed) } });
             const { answer, pending } = holdThreadRead();
+            await settleHealth();
             const signal = stubs.healthFetch.mock.calls.at(-1)?.[1]?.signal;
             expect(signal?.aborted).toBe(false);
             if (change === "switching chats") {
