@@ -4,6 +4,7 @@ import { setResourceEpoch } from "../storage/resourceClient";
 import {
     readStructuredMemoryCoverageWindow,
     readStructuredMemoryFacts,
+    readStructuredMemoryRelationships,
     readStructuredMemoryStoryByIds,
     readThreads,
 } from "./structuredMemory.svelte";
@@ -109,4 +110,121 @@ it("forwards cancellation to an in-flight coverage continuation and stops readin
     });
     expect(continuationSignal?.reason).toBe(reason);
     expect(authFetch).toHaveBeenCalledTimes(2);
+});
+
+it("collects relationship rounds newest-first with unanchored events last and restarts on 409", async () => {
+    authFetch
+        .mockResolvedValueOnce(
+            Response.json({
+                revision: "r1",
+                events: [
+                    {
+                        id: "stale-round",
+                        title: "Old",
+                        sourceIndex: 0,
+                        storyTime: "",
+                        grade: null,
+                        shifts: [{ from: "a", to: "b", direction: "wary", note: "" }],
+                    },
+                ],
+                next: 1,
+            }),
+        )
+        .mockResolvedValueOnce(Response.json({ reason: "changed" }, { status: 409 }))
+        .mockResolvedValueOnce(
+            Response.json({
+                revision: "r2",
+                events: [
+                    {
+                        id: "unanchored",
+                        title: "Undated",
+                        sourceIndex: null,
+                        storyTime: "",
+                        grade: null,
+                        shifts: [{ from: "a", to: "b", direction: "distant", note: "" }],
+                    },
+                    {
+                        id: "tied-earlier",
+                        title: "Tied earlier",
+                        sourceIndex: 2,
+                        storyTime: "Day 1",
+                        grade: 3,
+                        shifts: [{ from: "a", to: "b", direction: "cautious", note: "Note 1" }],
+                    },
+                ],
+                next: 2,
+            }),
+        )
+        .mockResolvedValueOnce(
+            Response.json({
+                revision: "r2",
+                events: [
+                    {
+                        id: "tied-later",
+                        title: "Tied later",
+                        sourceIndex: 2,
+                        storyTime: "Day 1 night",
+                        grade: 4,
+                        shifts: [{ from: "b", to: "a", direction: "warmer", note: "Note 2" }],
+                    },
+                    {
+                        id: "newest",
+                        title: "Newest",
+                        sourceIndex: 5,
+                        storyTime: "Day 2",
+                        grade: 5,
+                        shifts: [{ from: "a", to: "c", direction: "ally", note: "" }],
+                    },
+                ],
+                next: null,
+            }),
+        );
+
+    const result = await readStructuredMemoryRelationships(ref);
+    expect(result).toStrictEqual({
+        outcome: "ok",
+        value: {
+            revision: "r2",
+            events: [
+                {
+                    id: "newest",
+                    title: "Newest",
+                    sourceIndex: 5,
+                    storyTime: "Day 2",
+                    grade: 5,
+                    shifts: [{ from: "a", to: "c", direction: "ally", note: "" }],
+                },
+                {
+                    id: "tied-later",
+                    title: "Tied later",
+                    sourceIndex: 2,
+                    storyTime: "Day 1 night",
+                    grade: 4,
+                    shifts: [{ from: "b", to: "a", direction: "warmer", note: "Note 2" }],
+                },
+                {
+                    id: "tied-earlier",
+                    title: "Tied earlier",
+                    sourceIndex: 2,
+                    storyTime: "Day 1",
+                    grade: 3,
+                    shifts: [{ from: "a", to: "b", direction: "cautious", note: "Note 1" }],
+                },
+                {
+                    id: "unanchored",
+                    title: "Undated",
+                    sourceIndex: null,
+                    storyTime: "",
+                    grade: null,
+                    shifts: [{ from: "a", to: "b", direction: "distant", note: "" }],
+                },
+            ],
+        },
+    });
+    expect(authFetch.mock.calls.map(([url]) => url)).toEqual([
+        `${base}/relationships`,
+        `${base}/relationships?cursor=1&revision=r1`,
+        `${base}/relationships`,
+        `${base}/relationships?cursor=2&revision=r2`,
+    ]);
 });
