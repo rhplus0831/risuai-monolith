@@ -36,7 +36,7 @@ Words the entries use:
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 3
 - [Structured Memory](#structured-memory): 3
-- [Test tooling](#test-tooling): 6
+- [Test tooling](#test-tooling): 5
 
 ## Backup and sync
 
@@ -204,21 +204,6 @@ place (keep the index and record the panel behavior as a Limitation); a third op
 citations when a card change moves `fmIndex`.
 
 ## Test tooling
-
-### The context-meter browser test expects an omitted Goals slot the send report calls empty
-
-`e2e/structuredMemoryUi.spec.ts:773` ("Preview, the context meter and Pages show selected and omitted sections from real
-memory reads") fails at `:858`: the meter's `[data-memory-slot-omitted="goals"]` reads "Goals: empty", and the test
-expects "Goals: embedding unavailable" on the first send. Either the fixture's goals section no longer reaches the send
-report as non-empty, or the omission reason order now puts `empty` ahead of an unavailable embedding. Run: it fails at
-`372274dcb` in a clean worktree and on dev at `842592622`. Everything after `:858` has not run in a browser since,
-including the step that opens a page's slot-diagnostics fold (`data-memory-page-slots`).
-
-**Why it matters:** the spec is selected for every change to the memory panel, so each such change reports a red e2e
-run it did not cause, and the later steps of the test check nothing.
-
-**Suggested handling:** find which of the two holds (the fixture's goals text or the reason order in the send report),
-fix the fixture or the expectation, and run the whole test once.
 
 ### The Log browser test expects the flush run to touch two pages and gets none
 

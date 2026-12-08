@@ -830,8 +830,28 @@ test("Preview, the context meter and Pages show selected and omitted sections fr
                 section("identity", "Harbor lookout"),
                 section("currentState", "On the night shift"),
                 section("relationships", "- Dorian mistrusts the lamp keeper.\n- Dorian has another watch."),
-                section("goals", "Finish cataloguing the tide tables"),
-                section("inventory", "Carries a signal lens"),
+            ],
+            entries: [
+                {
+                    id: randomUUID(),
+                    slot: "goals",
+                    label: "Tide tables",
+                    text: "Finish cataloguing the tide tables",
+                    locked: false,
+                    provenance: [],
+                    sources: [],
+                    updatedAt: 1,
+                },
+                {
+                    id: randomUUID(),
+                    slot: "inventory",
+                    label: "Signal lens",
+                    text: "Carries a signal lens",
+                    locked: false,
+                    provenance: [],
+                    sources: [],
+                    updatedAt: 1,
+                },
             ],
         });
         const messages = [
