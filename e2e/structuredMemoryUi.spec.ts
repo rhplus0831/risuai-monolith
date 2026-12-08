@@ -114,7 +114,7 @@ async function withChat(
             );
         }
         await page.goto("/manifest.json");
-        const [ui, order, presets, personas, models, profiles, custom, memory, media] = await Promise.all([
+        const [ui, order, presets, personas, models, profiles, custom, memory, media, providers] = await Promise.all([
             serverRecord(s, "ui"),
             serverRecord<string[]>(s, "characterOrder"),
             serverRecord<{ id: string }[]>(s, "presets"),
@@ -124,6 +124,7 @@ async function withChat(
             serverRecord<CustomModel[]>(s, "customModels"),
             serverRecord<{ items: HypaV3Preset[]; selectedId: string }>(s, "hypaV3Presets"),
             serverRecord(s, "memoryTranslateMedia"),
+            serverRecord(s, "providers"),
         ]);
         s.setEpoch(ui.epoch);
         const model: CustomModel = {
@@ -157,6 +158,7 @@ async function withChat(
             ["customModels", custom, [...custom.data, model]],
             ["hypaV3Presets", memory, { ...memory.data, items: [...memory.data.items, memoryPreset] }],
             ["memoryTranslateMedia", media, { ...media.data, hypaModel: "custom" }],
+            ["providers", providers, { ...providers.data, useStreaming: false }],
         ] as const;
         const answer = await batch(s, {
             ops: [
