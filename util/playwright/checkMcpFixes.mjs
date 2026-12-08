@@ -16,6 +16,8 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
+import { llmSecretSiblings } from "../../shared/llmSecrets.ts";
+import { SECTION_FIELDS } from "../../shared/sections.ts";
 import { chromePath, isolateContext, openApp, openCharacterChat, startStack, unexpectedEgress } from "./stack.mjs";
 
 const results = [];
@@ -316,6 +318,7 @@ try {
     const media = await single("memoryTranslateMedia");
     const modules = await single("modules");
     const secrets = await single("secrets");
+    const secretSiblings = llmSecretSiblings(secrets.data, SECTION_FIELDS.secrets, "secrets");
     const refreshes = await single("authRefreshes");
     const mcpModule = randomUUID();
     const graphModule = randomUUID();
@@ -357,9 +360,9 @@ try {
                     id: "main",
                     baseRevision: secrets.revision,
                     data: {
-                        ...secrets.data,
+                        ...secretSiblings,
                         hypaCustomSettings: {
-                            ...(secrets.data.hypaCustomSettings ?? {}),
+                            ...secretSiblings.hypaCustomSettings,
                             url: `${providerBase}/v1`,
                             model: "mock-embed",
                         },
@@ -441,6 +444,7 @@ try {
         }),
     });
     check("seeded", seeded.status === 200, seeded);
+    if (seeded.status !== 200) throw new Error(`Could not seed browser check (HTTP ${seeded.status})`);
     await openApp(page, stack.baseURL);
     await page.waitForTimeout(2000);
 

@@ -36,7 +36,7 @@ Words the entries use:
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 3
 - [Structured Memory](#structured-memory): 3
-- [Test tooling](#test-tooling): 7
+- [Test tooling](#test-tooling): 6
 
 ## Backup and sync
 
@@ -204,22 +204,6 @@ place (keep the index and record the panel behavior as a Limitation); a third op
 citations when a card change moves `fmIndex`.
 
 ## Test tooling
-
-### Two browser checks seed `secrets` with its masked credential leaves
-
-`util/playwright/checkMcpFixes.mjs:318`, `:356-366` and `util/playwright/checkServerJobMatrix.mjs:238`, `:335-345` read
-`GET /api/resources/secrets/main`, which answers the masked projection (`maskSecrets`, `shared/llmSecrets.ts:332-353`;
-`hypaCustomSettings.key` always exists after `server/src/data/normalize/secrets.ts:28-32`), and write it back spread in
-their `/api/resources/batch` seed. The batch route prepares the op (`server/src/routes/resources.ts:454-458`), and
-`prepareWrite` refuses any record that carries a credential path, masked or not (`server/src/data/kinds.ts:131-134`), so
-the seed fails and `check("seeded", ...)` (`checkMcpFixes.mjs:443`, `checkServerJobMatrix.mjs:389`) stops both checks
-before any case. Traced by reading, not run.
-
-**Why it matters:** both are the named manual checks for MCP OAuth rotation and the server job matrix; the next run fails
-for a reason unrelated to the code under test.
-
-**Suggested handling:** seed only the readable siblings (build `hypaCustomSettings` or `openaiCompatImage` from `url` and
-`model`, with no flat credential field), set any key through `PUT /api/secrets/...`, and re-run both checks.
 
 ### The context-meter browser test expects an omitted Goals slot the send report calls empty
 

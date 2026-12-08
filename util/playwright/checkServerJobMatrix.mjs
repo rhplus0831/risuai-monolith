@@ -23,6 +23,8 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
+import { llmSecretSiblings } from "../../shared/llmSecrets.ts";
+import { SECTION_FIELDS } from "../../shared/sections.ts";
 import { chromePath, isolateContext, openCharacterChat, startStack, unexpectedEgress } from "./stack.mjs";
 
 const args = process.argv.slice(2);
@@ -236,6 +238,7 @@ try {
     const providers = await single("providers");
     const media = await single("memoryTranslateMedia");
     const secrets = await single("secrets");
+    const secretSiblings = llmSecretSiblings(secrets.data, SECTION_FIELDS.secrets, "secrets");
     const personas = await single("personas");
     // Every seeded chat is bound: a job runs on its chat's binding or not at all, and a character's
     // first chat starts unbound.
@@ -337,9 +340,9 @@ try {
                     id: "main",
                     baseRevision: secrets.revision,
                     data: {
-                        ...secrets.data,
+                        ...secretSiblings,
                         openaiCompatImage: {
-                            ...secrets.data.openaiCompatImage,
+                            ...secretSiblings.openaiCompatImage,
                             url: `${providerBase}/v1/images/generations`,
                         },
                     },
@@ -387,6 +390,7 @@ try {
         }),
     });
     check("seeded", seeded.status === 200, seeded);
+    if (seeded.status !== 200) throw new Error(`Could not seed browser check (HTTP ${seeded.status})`);
     await openApp(page);
     await page.waitForTimeout(1500);
 
