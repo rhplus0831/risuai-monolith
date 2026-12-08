@@ -38,7 +38,7 @@ Words the entries use:
 - [Playground](#playground): 1
 - [Plugins](#plugins): 2
 - [Server storage and health](#server-storage-and-health): 3
-- [Settings](#settings): 2
+- [Settings](#settings): 1
 - [Structured Memory](#structured-memory): 5
 - [Test tooling](#test-tooling): 7
 
@@ -330,15 +330,6 @@ guide records it as a Gotcha only. Traced by reading. Needs an owner decision: t
 **Suggested handling:** the owner decides. Either materialize `sendKeyMobile` from the old resolved value on the first
 desktop write, or stop the mobile fallback reading `sendWithEnter` once `sendKeyDesktop` is set; or keep it and record
 the decision.
-
-### The settings guide's `Pages` section is over the heading target
-
-`docs/structure/settings-i18n.md` › Files › `Pages` is 7,297 bytes (`pnpm docs:read settings-i18n` outline), above the
-7,000-byte heading target and under the 8,000-byte limit.
-
-**Why it matters:** one more page bullet pushes it toward the limit, and a long section is read whole for any one page.
-
-**Suggested handling:** trim it below 7,000 bytes or split it into `####` subsections by settings area.
 
 ## Structured Memory
 

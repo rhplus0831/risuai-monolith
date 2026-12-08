@@ -77,6 +77,8 @@ Look for contracts in module headers, export comments, and component `<script>` 
 
 Pages live in `src/lib/Setting/Pages/`.
 
+#### Core input and display pages
+
 - Declarative: `AccessibilitySettings`, `InteractionSettings`, `AdvancedSettings`, `StorageSettings`, and
   `DeviceLinkSettings` (the header array, then `SettingsSections`), `DisplaySettings` (sectioned per tab),
   `ChatFormatSettings`, and `LanguageSettings` (the UI language only).
@@ -96,6 +98,9 @@ Pages live in `src/lib/Setting/Pages/`.
   through `shared/cssImportPolicy.ts`, then writes `ui.allowedCssImportHosts` through the CSS trust actions so chat
   styles update immediately. The approval policy and session banner belong to
   [CSS rendering](cbs-rendering/display.md#shared-styles).
+
+#### Model, memory, and page-level settings
+
 - `ModelSettings` and `PromptPresetSettings` combine handwritten preset controls with registry items. See
   [Model settings pages](llm-requests.md#settings-pages) and [aux selectors](media-aux.md#settings).
 - `ModelSettings` shows `saveSignatures` for a `geminiThinking` model regardless of streaming. See
@@ -117,6 +122,9 @@ Pages live in `src/lib/Setting/Pages/`.
   the write.
 - `ImageGenerationSettings` (provider controls, `NAIApiKey`, WaveSpeed LoRA rows) and `VoiceSettings` (TTS, Emotion
   Images): runtime behavior is in [media](media-aux.md).
+
+#### Media, storage, and hotkey pages
+
 - `ImageGenerationSettings.svelte` edits the ComfyUI API workflow as text at
   `settings.memoryTranslateMedia.comfyConfig.workflow`. `importComfyWorkflow` stores the original JSON text after a
   syntax check and keeps the current workflow on cancel or a parse error.
@@ -138,6 +146,9 @@ Pages live in `src/lib/Setting/Pages/`.
 - The [backup guide](backup-sync-hub.md#upstream-database-export) explains the draft exclusion notice beside Take
   snapshot in `Storage/StorageSnapshots.svelte`.
 - `HotkeySettings` (menu 15): see `activeHotkeys` in `src/ts/hotkey.ts` for the list.
+
+#### Input tools, plugins, and other handwritten pages
+
 - `InputHookSettings.svelte` edits `settings.inputHooks` by hook id. The prompt popup uses the hook id as context and
   opens in `literal` mode, like translator step prompts. See [GUI primitives](ui-theming.md#gui-primitives) for popup
   modes.
