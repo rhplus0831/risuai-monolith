@@ -29,7 +29,7 @@ Words the entries use:
 
 ## Contents
 
-- [Backup and sync](#backup-and-sync): 2
+- [Backup and sync](#backup-and-sync): 1
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Server storage and health](#server-storage-and-health): 1
 
@@ -42,14 +42,6 @@ Words the entries use:
 **Why it matters:** concurrent or slow capture transfers hold open WAL read snapshots and multiply memory overhead on large captures.
 
 **Suggested handling:** acquire a bounded transfer slot before opening SQLite and enforce an explicit preflight/stream deadline releasing the slot in the reader finalizer.
-
-### Version-2 backup exports can overlap free-space checks and outlive disconnects
-
-`server/src/routes/backups.ts:338` runs free-space checks on `POST /api/backups/export` without reserving staging capacity or wiring the request abort/shutdown signal into the scrub worker. Concurrent exports can each pass the free-space check and keep scrubbing staged database copies after clients disconnect. Traced in source (`wr3-routes` R9).
-
-**Why it matters:** overlapping exports can contend for disk space and continue worker CPU/disk activity after disconnect on large saves.
-
-**Suggested handling:** reserve export staging capacity before copying, pass request/shutdown abort signals to the scrub worker, and await worker exit before removing staging files.
 
 ## CBS and transforms
 

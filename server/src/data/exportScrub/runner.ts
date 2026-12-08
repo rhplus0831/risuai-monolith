@@ -5,8 +5,12 @@ import type { ExportScrubWorkerMessage } from "./worker.ts";
 export type ExportScrubInput = { source: string; output: string; partial: boolean };
 export type ExportScrubResult = { selectedKeys: string[]; referencedKeys: string[] };
 
-export function runExportScrubWorker(input: ExportScrubInput): Promise<ExportScrubResult> {
+export function runExportScrubWorker(input: ExportScrubInput, signal?: AbortSignal): Promise<ExportScrubResult> {
     return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(signal.reason);
+            return;
+        }
         let worker: Worker;
         try {
             worker = new Worker(new URL("./worker.ts", import.meta.url), { workerData: input });
@@ -16,16 +20,19 @@ export function runExportScrubWorker(input: ExportScrubInput): Promise<ExportScr
             return;
         }
         let settled = false;
-        const settle = (outcome: { result: ExportScrubResult } | { error: Error }) => {
+        const settle = (outcome: { result: ExportScrubResult } | { error: unknown }) => {
             if (settled) {
                 return;
             }
             settled = true;
+            signal?.removeEventListener("abort", onAbort);
             void worker
                 .terminate()
                 .catch(() => {})
                 .then(() => ("result" in outcome ? resolve(outcome.result) : reject(outcome.error)));
         };
+        const onAbort = () => settle({ error: signal?.reason });
+        signal?.addEventListener("abort", onAbort, { once: true });
         const fail = (error: Error) => {
             if (settled) {
                 return;

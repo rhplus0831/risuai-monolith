@@ -1,12 +1,14 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import type { WorkerOptions } from "node:worker_threads";
 import sharp from "sharp";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BackupArchiveManifest } from "../../../shared/resources.ts";
 import { MAX_ARCHIVE_RECORDS } from "../data/archive.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
@@ -33,7 +35,74 @@ import {
     writeAsset,
     writtenRows,
 } from "./backupsHarness.ts";
-import { buildArchive, hex, parseArchive, testRestoreRunner, waitFor } from "./testSupport.ts";
+import { buildArchive, hex, parseArchive, testRestoreRunner, waitFor, type ResourceTestClient } from "./testSupport.ts";
+
+const scrub = vi.hoisted(() => ({
+    start: undefined as ((options: WorkerOptions | undefined) => object) | undefined,
+}));
+vi.mock("node:worker_threads", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("node:worker_threads")>();
+    return {
+        ...actual,
+        Worker: new Proxy(actual.Worker, {
+            construct(Worker, [entry, options]: [string | URL, WorkerOptions?]) {
+                if (scrub.start && String(entry).endsWith("/exportScrub/worker.ts")) return scrub.start(options);
+                return new Worker(entry, options);
+            },
+        }),
+    };
+});
+
+class HeldScrub extends EventEmitter {
+    readonly source: string;
+    readonly output: string;
+    readonly exit = defer();
+    readonly terminate = vi.fn(async () => {
+        await this.exit.promise;
+        return 0;
+    });
+
+    constructor(source: string, output: string) {
+        super();
+        this.source = source;
+        this.output = output;
+    }
+
+    async complete() {
+        await fs.copyFile(this.source, this.output);
+        this.emit("message", { type: "done", result: { selectedKeys: [], referencedKeys: [] } });
+        this.exit.resolve();
+    }
+}
+
+function holdScrubs() {
+    onTestFinished(() => {
+        scrub.start = undefined;
+    });
+    return async (s: ResourceTestClient, signal?: AbortSignal) => {
+        const started = new Promise<HeldScrub>((resolve) => {
+            scrub.start = (options) => {
+                const input: unknown = options?.workerData;
+                if (
+                    !input ||
+                    typeof input !== "object" ||
+                    !("source" in input) ||
+                    typeof input.source !== "string" ||
+                    !("output" in input) ||
+                    typeof input.output !== "string"
+                ) {
+                    throw new Error("Missing scrub file paths");
+                }
+                const worker = new HeldScrub(input.source, input.output);
+                resolve(worker);
+                return worker;
+            };
+        });
+        const pending = s.json("/api/backups/export", {}, { signal });
+        const first = await Promise.race([started, pending]);
+        return first instanceof HeldScrub ? { worker: first, pending } : { response: first };
+    };
+}
 
 const { defaultServer, reader } = createBackupHarness();
 
@@ -125,6 +194,77 @@ describe("POST /api/backups/export", () => {
         ).toEqual([]);
         expect(readdirSync(tmpDir(s))).toEqual([]);
     });
+
+    it("keeps one export's disk reservation through scrubbing and streaming", async () => {
+        let free = Number.MAX_SAFE_INTEGER;
+        const s = await defaultServer({ assetLifecycle: { statfs: async () => diskWithFree(free) } });
+        free = diskNeeded(2 * liveBytes(s.savePath));
+        const start = holdScrubs();
+        const statusOfCompetingExport = async () => {
+            const started = await start(s);
+            if (started.worker) await started.worker.complete();
+            const response = started.response ?? (await started.pending);
+            await response.arrayBuffer();
+            return response.status;
+        };
+
+        const first = await start(s);
+        if (!first.worker) throw new Error(`First export was refused: ${first.response.status}`);
+        let response: Response | undefined;
+        try {
+            expect.soft(await statusOfCompetingExport(), "while the worker is scrubbing").toBe(507);
+            await first.worker.complete();
+            response = await first.pending;
+            expect(response.status).toBe(200);
+            expect.soft(await statusOfCompetingExport(), "while the archive is streaming").toBe(507);
+            expect(parseArchive(new Uint8Array(await response.arrayBuffer())).map(({ name }) => name)).toEqual([
+                "manifest.json",
+                "resources.sqlite",
+            ]);
+        } finally {
+            if (!response) {
+                await first.worker.complete();
+                response = await first.pending;
+            }
+            if (!response.bodyUsed) await response.body?.cancel();
+        }
+        expect(readdirSync(tmpDir(s))).toEqual([]);
+        expect(await statusOfCompetingExport()).toBe(200);
+        expect(readdirSync(tmpDir(s))).toEqual([]);
+    });
+
+    it.each(["disconnect", "shutdown"] as const)(
+        "waits for the scrub worker to exit after %s before removing staging",
+        async (end) => {
+            const s = await defaultServer();
+            const abort = new AbortController();
+            const started = await holdScrubs()(s, abort.signal);
+            if (!started.worker) throw new Error(`Export was refused: ${started.response.status}`);
+            const { worker, pending } = started;
+            const staging = path.dirname(worker.source);
+            const settled = vi.fn();
+            const response = pending.then((value) => {
+                settled();
+                return value;
+            });
+            expect(existsSync(staging)).toBe(true);
+            if (end === "disconnect") abort.abort();
+            else s.context.beginShutdown();
+            try {
+                expect(worker.terminate).toHaveBeenCalledOnce();
+                await nextTurn();
+                expect(settled).not.toHaveBeenCalled();
+                expect(existsSync(staging)).toBe(true);
+            } finally {
+                if (worker.terminate.mock.calls.length) worker.exit.resolve();
+                else await worker.complete();
+                const result = await response;
+                if (result.ok) await result.body?.cancel();
+            }
+            expect((await response).status).toBe(end === "disconnect" ? 400 : 503);
+            expect(existsSync(staging)).toBe(false);
+        },
+    );
 
     it("streams the manifest, a fresh snapshot, and every asset of the assets namespace under its logical key", async () => {
         const s = await defaultServer();

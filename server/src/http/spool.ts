@@ -11,10 +11,15 @@ const SPACE_CHECK_BYTES = 4 * 1024 * 1024;
  */
 
 /** A unique staging folder `<prefix>-<uuid>` under `tmpPath` (`save/.tmp`, which the storage routes empty at startup). */
-export async function makeStaging(tmpPath: string, prefix: string): Promise<string> {
+export async function makeStaging(
+    tmpPath: string,
+    prefix: string,
+    beforeCreate?: (directory: string) => Promise<void>,
+): Promise<string> {
     await retryStagingCleanup();
     if (failedStaging.size >= 1024) throw new Error("Staging cleanup backlog is full");
     const dir = path.join(tmpPath, `${prefix}-${randomUUID()}`);
+    await beforeCreate?.(dir);
     await fs.mkdir(dir, { recursive: true });
     return dir;
 }

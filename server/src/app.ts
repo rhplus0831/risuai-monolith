@@ -1476,6 +1476,7 @@ export function createServerContext(options: {
         thumbnails,
     });
     registerBackupRoutes(app, {
+        stagingBudget,
         statfs: options.assetLifecycle?.statfs,
         exportHolds: upstreamExportStaging,
         savePath,

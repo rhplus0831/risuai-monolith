@@ -37,6 +37,7 @@ import { readJsonBody } from "../http/body.ts";
 import { createImportSlot, type ImportSlot } from "../http/fileImport.ts";
 import { fileRecord, iteratorStream } from "../http/recordStream.ts";
 import { makeStaging, spool } from "../http/spool.ts";
+import { createStagingBudget, type StagingBudget } from "../http/stagingBudget.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
 import { createExportHolds, type ExportHold, type ExportHolds } from "./backupsUpstreamExport.ts";
@@ -101,6 +102,7 @@ export function registerBackupRoutes(
     arg: {
         savePath: string;
         statfs?: DiskStatfs;
+        stagingBudget?: StagingBudget;
         store: ResourceStore;
         snapshots: SnapshotManager;
         auth: AuthStore;
@@ -132,6 +134,7 @@ export function registerBackupRoutes(
     const assetsPath = path.join(savePath, "assets");
     const slot = arg.slot ?? createImportSlot();
     const restoreQueue = createRestoreQueue();
+    const stagingBudget = arg.stagingBudget ?? createStagingBudget(savePath, { statfs: arg.statfs });
 
     app.get("/api/backups", limiter, async (c) => {
         const denied = await auth.checkAuth(c);
@@ -326,7 +329,7 @@ export function registerBackupRoutes(
         // next step), and one finalizer removes the staging folder and releases the lifetime after
         // it has settled: when it failed, when the client is gone (before or during the stream), or
         // when the stream ends or is cancelled.
-        const signal = c.req.raw.signal;
+        const signal = AbortSignal.any([c.req.raw.signal, restoreSignal]);
         let release!: () => void;
         const lifetime = new Promise<void>((resolve) => (release = resolve));
         let staging: string | null = null;
@@ -334,32 +337,44 @@ export function registerBackupRoutes(
         const assets: { key: string; file: string }[] = [];
         const missing: string[] = [];
         let assetHold: ExportHold | undefined;
+        let reservation: ReturnType<StagingBudget["create"]> | undefined;
         const prepare = async () => {
-            await ensureFreeSpace(savePath, 2 * (await liveDatabaseBytes(savePath)), { statfs: arg.statfs });
-            staging = await makeStaging(tmpPath, "export");
-            if (signal.aborted) {
-                return;
-            }
+            signal.throwIfAborted();
+            let reserved = 2 * (await liveDatabaseBytes(savePath));
+            staging = await makeStaging(tmpPath, "export", async (directory) => {
+                reservation = stagingBudget.create(directory);
+                await reservation.reserve(reserved, signal);
+            });
             const copyFile = path.join(staging, "copy.sqlite");
             databaseFile = path.join(staging, "resources.sqlite");
             // Resources first, then assets: a blob is written before the metadata that names it, so
             // every asset the snapshot references already exists when the assets are listed.
-            await snapshots.exclusive(() => {
+            await snapshots.exclusive(async () => {
+                signal.throwIfAborted();
+                const estimate = 2 * (await liveDatabaseBytes(savePath));
+                await reservation!.reserve(Math.max(0, estimate - reserved), signal);
+                reserved = Math.max(reserved, estimate);
                 assetHold = exportHolds.hold();
-                return store.backupTo(copyFile);
+                await store.backupTo(copyFile);
             });
-            if (signal.aborted) {
-                return;
-            }
+            signal.throwIfAborted();
+            const copyBytes = (await fs.stat(copyFile)).size;
+            reservation!.written(copyBytes);
+            await reservation!.reserve(Math.max(0, 2 * copyBytes - reserved), signal);
             // The worker removes llmSecrets and uses VACUUM INTO to write only live rows to the archive
             // database, leaving no deleted credential bytes in its pages. Server snapshots keep the record.
-            const { selectedKeys, referencedKeys } = await runExportScrubWorker({
-                source: copyFile,
-                output: databaseFile,
-                partial: partial === true,
-            });
-            await cleanupStaging(copyFile);
-            if ((await fs.stat(databaseFile)).size > MAX_ARCHIVE_RECORD_BYTES) {
+            const { selectedKeys, referencedKeys } = await runExportScrubWorker(
+                {
+                    source: copyFile,
+                    output: databaseFile,
+                    partial: partial === true,
+                },
+                signal,
+            );
+            signal.throwIfAborted();
+            const outputBytes = (await fs.stat(databaseFile)).size;
+            reservation!.written(outputBytes);
+            if (outputBytes > MAX_ARCHIVE_RECORD_BYTES) {
                 throw new ArchiveRejectedError("The resource database is too large for the archive format");
             }
             const keys =
@@ -376,6 +391,7 @@ export function registerBackupRoutes(
                 throw new ArchiveRejectedError("Too many assets for one archive");
             }
             for (const key of keys) {
+                signal.throwIfAborted();
                 const file = resolveStorageKey(savePath, key);
                 if (file === null) {
                     missing.push(key);
@@ -406,7 +422,10 @@ export function registerBackupRoutes(
         const finalize = () =>
             (finalized ??= (async () => {
                 await prepared.catch(() => {});
-                if (staging) {
+                signal.removeEventListener("abort", onAbort);
+                if (reservation) {
+                    await reservation.cleanup();
+                } else if (staging) {
                     await cleanupStaging(staging);
                 }
                 assetHold?.release();
@@ -417,6 +436,10 @@ export function registerBackupRoutes(
             await prepared;
         } catch (error) {
             await finalize();
+            if (signal.aborted) {
+                if (restoreSignal.aborted) return backupErrorResponse(c, restoreSignal.reason);
+                return c.json({ error: "Request aborted" }, 400);
+            }
             if (error instanceof ArchiveRejectedError) {
                 return c.json({ error: error.message }, 413);
             }
@@ -453,16 +476,13 @@ export function registerBackupRoutes(
         // `finally` finalizes once the step it is in settles, and `finalize` covers one that never
         // started (it has no `finally` to run).
         const iterator = records();
-        signal.addEventListener(
-            "abort",
-            () => {
-                void iterator
-                    .return(undefined)
-                    .catch(() => {})
-                    .finally(finalize);
-            },
-            { once: true },
-        );
+        function onAbort() {
+            void iterator
+                .return(undefined)
+                .catch(() => {})
+                .finally(finalize);
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
 
         c.header("Content-Type", "application/octet-stream");
         c.header("Cache-Control", "no-store");
