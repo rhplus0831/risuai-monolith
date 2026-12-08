@@ -30,6 +30,7 @@ import { itemIds } from "../../../shared/recordPatch.ts";
 import type { ResourceKind, ResourceKindRegistry } from "../data/kinds.ts";
 import type { ResourceStore } from "../data/resourceStore.ts";
 import { claimInlayId } from "../http/assetLeases.ts";
+import { patchesCard, pinnedVersionId } from "../jobs/effectiveCharacter.ts";
 import type { MessageGuard } from "../jobs/generationLock.ts";
 import { createJobCbsHost, jobModuleLorebooks, serverCbsLimits, type ServerCbsTimeLimits } from "../jobs/cbsHost.ts";
 import type { JobChannel } from "../jobs/channel.ts";
@@ -229,7 +230,10 @@ export type LuaBindingServices = {
     setChatVar(key: string, value: string, ctx?: HostContext): boolean;
     getChatVar(key: string): string;
     /** Patches the run's character, optionally one lore entry against the current record on each retry.
-     * False when the character or lore target is gone/changed; a refused write latches `LuaJobFatalError`.
+     * False when the character or lore target is gone/changed, or when the patch would change the card of
+     * the job chat's owner while that chat is pinned to a character version snapshot (the chat reads the
+     * snapshot's card, which nothing writes, and the owner's current card belongs to its other chats);
+     * a refused write latches `LuaJobFatalError`.
      */
     patchCharacter(patch: Record<string, unknown>, ctx: HostContext, lore?: GlobalLoreChange): boolean;
     /** Sets `personaPrompt` of the persona `personaId`; false when it is gone. */
@@ -734,19 +738,31 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         }
     };
 
-    /** Patches the run's character, unless detached; the record is read again on the one retry. */
+    /**
+     * Patches the run's character, unless detached; the record is read again on the one retry. A card
+     * change (a card field or a lore entry) of the job chat's owner is not written while the chat is
+     * pinned to a character version snapshot. The pin is the stored chat's, read in the write's own
+     * synchronous step and again on the retry: another tab can pin the chat while a script awaits, and
+     * the scope's copy does not show that until its next refresh.
+     */
     const patchCharacter = (patch: Record<string, unknown>, ctx: HostContext, lore?: GlobalLoreChange): boolean => {
         fence(ctx);
         const id = deps.runCharacterId;
         if (scope.detached || !id || !store.get(charactersKind, id)) {
             return false;
         }
+        const changesCard = id === scope.characterId && (lore !== undefined || patchesCard(Object.keys(patch)));
         let applied = false;
         try {
             job.write(() => {
                 const row = store.get(charactersKind, id);
                 const target = row?.data as character | groupChat | undefined;
-                const eligible = target?.type === "character";
+                const eligible =
+                    target?.type === "character" &&
+                    !(
+                        changesCard &&
+                        pinnedVersionId(store.chatMeta(scope.characterId, scope.chatId)?.data) !== undefined
+                    );
                 const globalLore = lore && eligible ? applyGlobalLoreChange(target.globalLore ?? [], lore) : undefined;
                 applied = eligible && globalLore !== null;
                 return applied && row

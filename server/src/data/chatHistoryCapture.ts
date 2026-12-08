@@ -18,6 +18,7 @@ import { resolveTranslatorPreset } from "../../../shared/translation/chatSetting
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { isMessageTranslation } from "../../../shared/translation/messageTranslation.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
+import { characterVersionsKind, overlayPinnedVersion } from "../jobs/effectiveCharacter.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
 import { isValidResourceId, RESOURCE_KIND } from "../../../shared/resources.ts";
 import { validHistoryDependencies } from "./chatHistoryStore.ts";
@@ -271,7 +272,14 @@ export async function restoreCapture(
     signal.throwIfAborted();
     if (store.epoch() !== admissionEpoch) throw new CaptureRefusal("epochMismatch");
     const character = captureCharacter(store, capture.characterId, maintenance);
-    chat.fmIndex ??= typeof character.firstMsgIndex === "number" ? character.firstMsgIndex : -1;
+    // The chat is created under the capture's character. Its captured pin stays only while that
+    // character lists the snapshot and the snapshot's record is its own; otherwise the chat follows
+    // the character's current card instead of naming a card that is gone.
+    const effective = overlayPinnedVersion(store, characterVersionsKind(kinds), character, chat);
+    if (effective.versionId === undefined) delete chat.characterVersionId;
+    // A capture without a greeting index starts from the default of the card the chat uses.
+    const card = effective.character ?? character;
+    chat.fmIndex ??= typeof card.firstMsgIndex === "number" ? card.firstMsgIndex : -1;
     chat.localLore ??= [];
     if (chat.folderId != null && !character.chatFolders?.some((folder) => folder.id === chat.folderId))
         delete chat.folderId;

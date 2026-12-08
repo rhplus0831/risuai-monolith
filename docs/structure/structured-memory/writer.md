@@ -119,7 +119,9 @@ Synchronous `commit(baseRevision, changes)` runs in this order.
    [thread provenance](lifecycle.md#retraction-and-edits) to its replacement.
 3. `commitWindow` checks stored chat, `windowStillConfirmed` under the original ceiling, `messagesLocked`,
    [rebuild run](rebuild.md#during-a-run), then adoption hold. Each can refuse `windowChanged`. Locks can precede a
-   continue's changed hash. Metadata or algorithm changes can introduce a hold after admission.
+   continue's changed hash. Metadata or algorithm changes can introduce a hold after admission. The greeting is the
+   chat's [effective character](../server-generation.md#effective-character)'s, so a window recorded on a chat pinned to
+   an older card still commits after the head's greeting changed; a pin whose snapshot is gone refuses the window.
 4. The store checks memory revision (`revisionConflict`). After memory commits, `commitWindow` copies receipts to window
    replies. A receipt conflict preserves the memory and run receipt. A landed receipt's chat revision moves the task
    fence, even if a failed run leaves `done` unchanged.

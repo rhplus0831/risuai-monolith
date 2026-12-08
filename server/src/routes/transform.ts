@@ -15,7 +15,8 @@ import { isValidResourceId, type ResourceStore } from "../data/resourceStore.ts"
 import { readJsonBody } from "../http/body.ts";
 import { compressedJson } from "../http/compressedJson.ts";
 import { GenerationRunnerError } from "../jobs/generationJobs.ts";
-import { ChatBindingError } from "../jobs/jobScope.ts";
+import { characterVersionGoneBody } from "../jobs/effectiveCharacter.ts";
+import { CharacterVersionGoneError, ChatBindingError } from "../jobs/jobScope.ts";
 import {
     TransformRequestError,
     TransformSnapshotError,
@@ -264,7 +265,8 @@ export function parseTransformContinue(body: Record<string, unknown>): Transform
  * add no source bytes to the text limits. A render writes nothing, so it does not hold the maintenance
  * gate: maintenance stops it (503, Retry-After: 5), as do shutdown and service unavailability. A
  * missing chat, preset, or persona is 404; a snapshot that is gone is 409 `SnapshotExpired`; an id
- * that is not the chat's bound one (the display rule) is 409 `chatBindingMismatch`.
+ * that is not the chat's bound one (the display rule) is 409 `chatBindingMismatch`; a chat pinned to
+ * a character version snapshot that is gone is 409 `{ error: "characterVersionGone", versionId }`.
  */
 export function registerTransformRoutes(
     app: Hono<AppEnv>,
@@ -328,6 +330,9 @@ export function registerTransformRoutes(
             }
             if (error instanceof ChatBindingError) {
                 return c.json(error.refusal, 409);
+            }
+            if (error instanceof CharacterVersionGoneError) {
+                return c.json(characterVersionGoneBody(error.versionId), 409);
             }
             if (error instanceof GenerationRunnerError && error.status === 404) {
                 return c.json({ error: error.message }, 404);

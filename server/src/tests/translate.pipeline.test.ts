@@ -34,6 +34,50 @@ describe("createTranslationRunner over a fake request layer", () => {
         patch("translatorPresets", { items: [preset], selectedId: preset.id });
     }
 
+    it("translates with the pinned name and translator note after the head changes", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const { runner, store } = build();
+        const preset = createTranslatorPreset("Card context", {
+            steps: [{ prompt: "{{char}}: {{slot::tnote}}\n{{slot::content}}" }],
+        });
+        patch("translatorPresets", { items: [preset], selectedId: preset.id });
+        store.put(
+            kindOf("characterVersions"),
+            "v1",
+            {
+                id: "v1",
+                characterId: "c",
+                label: "v1",
+                createdAt: 1,
+                card: { name: "Name v1", translatorNote: "Note v1" },
+            },
+            null,
+        );
+        const head = store.get(kindOf("characters"), "c")!;
+        store.put(
+            kindOf("characters"),
+            "c",
+            {
+                ...(head.data as object),
+                name: "Name v2",
+                translatorNote: "Note v2",
+                versions: [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }],
+            },
+            head.revision,
+        );
+        chatBatch([{ op: "meta", set: { characterVersionId: "v1" } }]);
+        expect(await runner.translate(req("m0"))).toMatchObject({ ok: true, outcome: "applied" });
+        expect(calls[0].parseCbs(calls[0].arg.formated[0].content, { chaId: "c", chatId: "k" })).toBe(
+            "Name v1: Note v1\ntext 0",
+        );
+        expect(message("m0").translation?.text).toBe("번역");
+        chatBatch([{ op: "meta", unset: ["characterVersionId"] }]);
+        expect(await runner.translate(req("m1"))).toMatchObject({ ok: true, outcome: "applied" });
+        expect(calls[1].parseCbs(calls[1].arg.formated[0].content, { chaId: "c", chatId: "k" })).toBe(
+            "Name v2: Note v2\ntext 1",
+        );
+    });
+
     it("replaces a held first step after a source edit and runs only the replacement's second step", async () => {
         const { runner } = build();
         useTwoSteps();

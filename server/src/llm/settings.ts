@@ -8,6 +8,7 @@ import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.
 import { FORWARDED_MODEL_PRESET_KEYS, forwardPresetRoots, SECTION_FIELDS } from "../../../shared/sections.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
 import type { ResourceStore } from "../data/resourceStore.ts";
+import { characterVersionsKind, overlayPinnedVersion } from "../jobs/effectiveCharacter.ts";
 import type { TokenCountScope } from "../prompt/tokens.ts";
 import { collectSecrets } from "./redact.ts";
 
@@ -94,8 +95,9 @@ export type LoadedRequestDb = {
 };
 
 /**
- * Thrown by `loadRequestDb` when the request's preset, model preset, or persona (selected or effective) is gone: a
- * request never falls back to another selection.
+ * Thrown by `loadRequestDb` when the request's preset, model preset, or persona (selected or effective) is gone, or
+ * when its chat is pinned to a character version snapshot that is gone: a request never falls back to
+ * another selection or to another card.
  */
 export class RequestTargetGoneError extends Error {
     constructor(what: string) {
@@ -108,12 +110,19 @@ export class RequestTargetGoneError extends Error {
  * Builds the request's `RequestDb` from one synchronous read of the store. The ids are the ones the
  * client resolved (its selection fallback included), so a missing preset, model preset, or persona is an error,
  * never a redirect to another record. A missing character reads as no name.
+ *
+ * `chat` is the chat a request is for. When its owner is the selected character, that character's
+ * name is the chat's effective character's (`effectiveCharacter.ts`): the name on the card the chat
+ * is pinned to, read in the same synchronous step (the chat's summary, then the snapshot). A pin
+ * whose snapshot is gone throws `RequestTargetGoneError`. Without `chat`, or for a chat of another
+ * character, the names are the stored records'.
  */
 export function loadRequestDb(
     store: ResourceStore,
     kinds: ResourceKindRegistry,
     ids: RequestScopeIds,
     names?: Pick<LoadedRequestDb, "selectedCharacterName" | "speakerName">,
+    chat?: { chaId: string; chatId: string } | null,
 ): LoadedRequestDb {
     const kind = (name: string) => {
         const found = kinds.get(name);
@@ -147,6 +156,19 @@ export function loadRequestDb(
         personas,
         ...characters
     ] = read.items.map((item) => item.data as any);
+    const selected = ids.selectedCharacterId ? characters[characterIds.indexOf(ids.selectedCharacterId)] : null;
+    if (selected && chat && chat.chaId === ids.selectedCharacterId) {
+        const effective = overlayPinnedVersion(
+            store,
+            characterVersionsKind(kinds),
+            selected,
+            store.chatSummary(chat.chaId, chat.chatId),
+        );
+        if (effective.missingVersionId !== undefined) {
+            throw new RequestTargetGoneError("character version");
+        }
+        characters[characterIds.indexOf(chat.chaId)] = effective.character;
+    }
     const nameOf = (id: string | null): string | null => {
         if (!id) {
             return null;

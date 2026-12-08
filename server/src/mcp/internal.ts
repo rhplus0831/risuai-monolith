@@ -17,6 +17,12 @@ import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.
 import { itemIds } from "../../../shared/recordPatch.ts";
 import type { ResourceKind, ResourceKindRegistry } from "../data/kinds.ts";
 import { type ResourceBatchOperation, type ResourceStore, ResourceValidationError } from "../data/resourceStore.ts";
+import {
+    characterVersionsKind,
+    overlayPinnedVersion,
+    patchesCard,
+    pinnedVersionId,
+} from "../jobs/effectiveCharacter.ts";
 import { JobWriteConflictError, type RunningJob } from "../jobs/generationJobs.ts";
 import type { JobScope } from "../jobs/jobScope.ts";
 import { messages } from "../llm/messages.ts";
@@ -106,7 +112,10 @@ function entryPatch(entries: readonly (readonly [string, unknown])[]) {
  *   a record changed in between is refused, not rebased), and is sent to the tab as a `resource`
  *   event. An empty id is the job's character; its chat history
  *   is the job's chat. Another character's history is the chat the owner's tab has selected for it
- *   (`selectedChat`), read from the store.
+ *   (`selectedChat`), read from the store. While the job's chat is pinned to a character version
+ *   snapshot, a read that resolves to the job's character answers it under that snapshot's card (the
+ *   chat's effective character), and a write of its card fields is refused; the catalog listing
+ *   (`characters`) is always the stored records.
  * - `internal:graphmem` keeps its graph in the job chat's variable `graphmem_graph` and searches
  *   with the job's embeddings; `setChatVar` in `server/src/lua/bindings.ts` queues a metadata write
  *   to the chat's `scriptstate` under `$graphmem_graph`.
@@ -192,17 +201,47 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
         );
     const storedCharacter = (chaId: string) =>
         (store.get(charactersKind, chaId)?.data ?? undefined) as DeepReadonly<character | groupChat> | undefined;
+    /** The snapshot the job's chat names in the store now; undefined while it follows its owner's card. */
+    const storedPin = () => pinnedVersionId(store.chatMeta(scope.characterId, scope.chatId)?.data);
+    /**
+     * `found` as a tool reads it: the job's character under the card its chat uses now, any other
+     * character as stored. When the chat's snapshot is gone, the job's character is the projection's
+     * owner (without its chats), the card the job runs on, never the stored card the chat does not use.
+     */
+    const asRead = (
+        found: DeepReadonly<character | groupChat> | undefined,
+    ): DeepReadonly<character | groupChat> | undefined => {
+        const versionId = found?.chaId === scope.characterId ? storedPin() : undefined;
+        if (!found || versionId === undefined) {
+            return found;
+        }
+        const effective = overlayPinnedVersion(store, characterVersionsKind(kinds), found, {
+            characterVersionId: versionId,
+        });
+        if (effective.missingVersionId === undefined) {
+            return effective.character;
+        }
+        const projected = scope.db.characters.find((entry) => entry?.chaId === scope.characterId);
+        if (!projected) {
+            return undefined;
+        }
+        const { chats: _chats, chatPage: _chatPage, ...own } = projected;
+        return own as unknown as DeepReadonly<character | groupChat>;
+    };
     const storedMessages = (characterId: string, chatId: string): readonly DeepReadonly<Message>[] | null => {
         const record = store.readRefs([], { chats: [{ characterId, id: chatId }] }).chats[0];
         return record?.data ? ((record.data as Chat).message ?? []) : null;
     };
 
     const risuAccessHost = (ctx: HostContext): RisuAccessHost => ({
+        // The lookup is by the stored id or name; the job's character is then read as its chat uses it.
         getCharacter: (id) =>
-            id
-                ? allCharacters().find((entry) => entry?.chaId === id || entry?.name === id)
-                : storedCharacter(scope.characterId),
-        findCharacter: storedCharacter,
+            asRead(
+                id
+                    ? allCharacters().find((entry) => entry?.chaId === id || entry?.name === id)
+                    : storedCharacter(scope.characterId),
+            ),
+        findCharacter: (chaId) => asRead(storedCharacter(chaId)),
         characters: allCharacters,
         currentMessages: async (char) => {
             if (char.chaId === scope.characterId) {
@@ -243,6 +282,18 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
             const row = store.get(charactersKind, chaId);
             if (!row) {
                 return { ok: false, notFound: true };
+            }
+            // The stored chat's pin, in the same synchronous step as the write below: a tool's consent
+            // prompt can stay open while another tab pins the chat.
+            if (
+                chaId === scope.characterId &&
+                patchesCard(prepared.entries.map(([field]) => field)) &&
+                storedPin() !== undefined
+            ) {
+                return {
+                    ok: false,
+                    error: "This chat uses a saved version of the character, so the character's card cannot be changed from it; nothing was changed",
+                };
             }
             const ops: ResourceBatchOperation[] =
                 prepared.entries.length === 0

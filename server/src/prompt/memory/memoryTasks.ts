@@ -39,8 +39,10 @@ import {
 } from "../../data/resourceStore.ts";
 import { MaintenanceError, type MaintenanceGate } from "../../data/snapshots.ts";
 import { checkChatBinding, readChatBindingState } from "../../jobs/chatBinding.ts";
+import { type CharacterKinds, overlayPinnedVersion, readEffectiveCharacter } from "../../jobs/effectiveCharacter.ts";
 import { GenerationRunnerError } from "../../jobs/generationJobs.ts";
 import {
+    CharacterVersionGoneError,
     ChatBindingError,
     type JobScope,
     loadJobScope,
@@ -327,7 +329,8 @@ const statusKind = (input: Pick<AnyMemoryTaskInput, "kind">) =>
  *   reason): the chat exists (`chatGone`); the epoch and source generation are the input's
  *   (`staleInput`); the admitted binding is still the chat's (`bindingInvalid`); a fresh `loadJobScope`
  *   with the input's effective presets, the admitted persona, and the speaker (`chain` binding when a
- *   `presetChain` picked the prompt preset) loads (`bindingInvalid`); the chat's memory is on
+ *   `presetChain` picked the prompt preset) loads (`bindingInvalid`, also when the chat is pinned to a
+ *   character version snapshot that is gone); the chat's memory is on
  *   (`memoryOff`); the input's method matches the chat's resolved algorithm: HypaV3 (`notHypaV3`) or Structured Memory
  *   (`notStructuredMemory`), which holds no task for a chat with a rebuild's run but the run's own
  *   (`memoryRebuilding`); the chat's resolved memory model and, for Structured Memory, its patch and compaction
@@ -418,6 +421,11 @@ export function createMemoryTasks(deps: {
     if (!charactersKind) {
         throw new Error(`Unknown resource kind ${RESOURCE_KIND.characters}`);
     }
+    // A chat's greeting is its effective character's: the card it is pinned to, or its owner's current one.
+    const characterKinds: CharacterKinds = {
+        characters: charactersKind,
+        versions: kinds.get(RESOURCE_KIND.characterVersions),
+    };
 
     const storedAlgorithm = storedMemoryAlgorithm(store, kinds);
 
@@ -790,8 +798,11 @@ export function createMemoryTasks(deps: {
                 scope: loadJobScope(store, kinds, context, { binding: input.effective.fromChain ? "chain" : "send" }),
             };
         } catch (error) {
+            // A chat pinned to a character version snapshot that is gone loads no scope either: the
+            // task writes nothing instead of reading the owner's current card.
             if (
                 error instanceof ChatBindingError ||
+                error instanceof CharacterVersionGoneError ||
                 error instanceof RequestTargetGoneError ||
                 (error instanceof GenerationRunnerError && error.status === 404)
             ) {
@@ -908,7 +919,11 @@ export function createMemoryTasks(deps: {
         },
     });
 
-    /** The chat as stored now with its owner's stored greeting (a window's source validation). */
+    /**
+     * The chat as stored now with the greeting of its effective character (a window's source
+     * validation). Null, as for a chat or owner that is gone, when the chat is pinned to a character
+     * version snapshot that is gone: nothing is validated against another card's greeting.
+     */
     const readCurrent = (input: MemoryTaskInput): HypaV3CurrentSource | null => {
         const { chaId, chatId } = input.chatRef;
         const read = store.readRefs([{ kind: charactersKind, id: chaId }], {
@@ -918,8 +933,12 @@ export function createMemoryTasks(deps: {
         if (!chat) {
             return null;
         }
-        const stored = read.items[0]?.data as character | groupChat | null | undefined;
-        if (!stored || stored.type === "group") {
+        const head = read.items[0]?.data as character | groupChat | null | undefined;
+        if (!head || head.type === "group") {
+            return null;
+        }
+        const stored = overlayPinnedVersion(store, characterKinds.versions, head, chat).character;
+        if (!stored) {
             return null;
         }
         return {
@@ -1139,6 +1158,7 @@ export function createMemoryTasks(deps: {
             }
             return commitWindow(store, {
                 charactersKind,
+                characterVersionsKind: characterKinds.versions,
                 input,
                 window,
                 ceiling,
@@ -1350,6 +1370,7 @@ export function createMemoryTasks(deps: {
             }
             return commitWindow(stagedStore, {
                 charactersKind,
+                characterVersionsKind: characterKinds.versions,
                 input,
                 window,
                 ceiling,
@@ -1410,6 +1431,13 @@ export function createMemoryTasks(deps: {
         }
         let folds: MemoryEvent[] = [];
         const chat = store.readChatSource(chaId, chatId).data as Chat | null;
+        // Whether the chat has a greeting decides which events the swap keeps: with the chat's snapshot
+        // gone that is unknown, so the run stays stopped and the live records as they are.
+        const owner = readEffectiveCharacter(store, characterKinds, chaId, chat);
+        if (owner?.missingVersionId !== undefined) {
+            endRunning(task, "skipped", { reason: "windowChanged" });
+            return;
+        }
         if (mode === "backfill") {
             if (chat) {
                 const { screening, omitUserMessages } = store.memory.readWriterSettings(chat.memoryPresetId);
@@ -1428,8 +1456,7 @@ export function createMemoryTasks(deps: {
             stored,
             staged,
             folds,
-            memoryChatGreeting(store.get(charactersKind, chaId)?.data as character | groupChat | undefined, chat) !==
-                null,
+            memoryChatGreeting(owner?.character, chat) !== null,
             chatSeeds(scope, chaId),
         );
         if (!changes) {
@@ -1496,10 +1523,13 @@ export function createMemoryTasks(deps: {
             }
             const { screening, omitUserMessages } = writerCadence(scope.db);
             const chat = scopeChat(scope);
-            const greeting = writerGreeting(
-                store.get(charactersKind!, chaId)?.data as character | groupChat | undefined,
-                chat,
-            );
+            const owner = readEffectiveCharacter(store, characterKinds, chaId, chat);
+            if (owner?.missingVersionId !== undefined) {
+                // The window's greeting is the pinned card's, and that snapshot is gone.
+                endRunning(task, "skipped", { reason: "windowChanged" });
+                return;
+            }
+            const greeting = writerGreeting(owner?.character, chat);
             const window = rebuildWindow(chat?.message ?? [], plan[done], screening, omitUserMessages, greeting);
             if (window === "windowChanged") {
                 endRunning(task, "skipped", { reason: "windowChanged" });

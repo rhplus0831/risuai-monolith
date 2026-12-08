@@ -73,6 +73,7 @@ import { type DiagnosticsRecorder, logEvent, recordSafely } from "../diagnostics
 import type { DiagnosticEventInput } from "../../../shared/diagnostics.ts";
 import type { RequestHistory } from "../data/requestHistory.ts";
 import { checkChatBinding, readChatBindingState } from "./chatBinding.ts";
+import { characterVersionGoneBody, characterVersionsKind, overlayPinnedVersion } from "./effectiveCharacter.ts";
 import { createJobTiming, type JobTiming } from "./jobTiming.ts";
 import { readOrphanedOverrideEntries } from "./loreOverrides.ts";
 import {
@@ -2441,8 +2442,10 @@ export function createGenerationJobs(options: {
     /**
      * Epoch first, then synchronize identity maps/receipts and look up requestId before shutdown,
      * maintenance/gate, hooks, chat existence, chatTrashed, groupArchived, occupied slot, rebuild lock,
-     * revision, binding and orphaned overrides. Matching identity replays the original job/status
-     * even if those later gates would now refuse; another fingerprint is requestIdReused, a
+     * revision, binding, characterVersionGone (the chat names a character version snapshot that is
+     * gone) and orphaned overrides, which are checked against the chat's effective character: the
+     * card the chat is pinned to, or the owner's current one. Matching identity replays the original
+     * job/status even if those later gates would now refuse; another fingerprint is requestIdReused, a
      * tombstone requestCancelled.
      * No requestId admits normally without deduplication; its epoch still precedes the gates.
      * Lookup through slot and request-index installation is synchronous, with the runner deferred
@@ -2512,7 +2515,17 @@ export function createGenerationJobs(options: {
         if (refusal) {
             return { ok: false, status: 409, body: refusal };
         }
-        const entries = readOrphanedOverrideEntries(store, { characterId, chatId }, owner);
+        const meta = store.chatMeta(characterId, chatId)?.data;
+        const effective = owner ? overlayPinnedVersion(store, characterVersionsKind(kinds), owner, meta) : null;
+        if (effective?.missingVersionId !== undefined) {
+            return { ok: false, status: 409, body: characterVersionGoneBody(effective.missingVersionId) };
+        }
+        const entries = readOrphanedOverrideEntries(
+            store,
+            { characterId, chatId },
+            effective?.character ?? null,
+            meta ?? null,
+        );
         if (entries.length > 0) {
             return { ok: false, status: 409, body: { error: "chatLoreOverrideOrphaned", entries } };
         }

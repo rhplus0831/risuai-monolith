@@ -1,4 +1,4 @@
-import type { Chat, Message, character, groupChat } from "../../../../../shared/database.ts";
+import type { Chat, Message } from "../../../../../shared/database.ts";
 import type { GenerationCommand, MemoryChatRef, StructuredMemoryTaskInput } from "../../../../../shared/jobs.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import {
@@ -34,7 +34,7 @@ import type {
 import type { ResourceKind } from "../../../data/kinds.ts";
 import type { ResourceStore } from "../../../data/resourceStore.ts";
 import { GenerationRunnerError, type RunningJob } from "../../../jobs/generationJobs.ts";
-import { scopeChat } from "../../../jobs/jobScope.ts";
+import { requireEffectiveCharacter, scopeChat } from "../../../jobs/jobScope.ts";
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import { MEMORY_TASK_LIMITS } from "../memoryTasks.ts";
@@ -955,13 +955,17 @@ function windowsCost(
  * It reads the transcript once, counting windows with a greeting or message the writer reads, and their
  * stored UTF-8 bytes; the greeting is not counted as a message. No message hashing or writer window
  * building. A backfill with `omitUserMessages` also counts possible folds by stored status;
- * reconciliation at the swap can reject them.
+ * reconciliation at the swap can reject them. The greeting is the one of the chat's effective
+ * character: the card the chat is pinned to (`versionsKind` reads its snapshot), or its owner's
+ * current one. A chat pinned to a snapshot that is gone throws `CharacterVersionGoneError`, so no
+ * caller decides on a count made without the chat's greeting.
  */
 export function rebuildCost(
     store: Pick<ResourceStore, "memory" | "readChatSource" | "get">,
     { chaId, chatId }: MemoryChatRef,
     { mode, turns }: { mode: StructuredMemoryRebuildMode; turns: 1 | 2 },
     charactersKind: ResourceKind,
+    versionsKind?: ResourceKind,
 ): StructuredMemoryCostAnswer | null {
     const chat = store.readChatSource(chaId, chatId).data as Chat | null;
     if (!chat) {
@@ -971,7 +975,10 @@ export function rebuildCost(
     const settings = store.memory.readWriterSettings(chat.memoryPresetId);
     const { screening, omitUserMessages } = settings;
     const olderGrouping = rebuildOlderGrouping(settings);
-    const greeting = writerGreeting(store.get(charactersKind, chaId)?.data as character | groupChat | undefined, chat);
+    const greeting = writerGreeting(
+        requireEffectiveCharacter(store, { characters: charactersKind, versions: versionsKind }, chaId, chat),
+        chat,
+    );
     const listed = store.memory.readContents(chaId, chatId)?.events ?? [];
     const events = listed.flatMap(({ id }) => store.memory.readRecord(chaId, chatId, "events", id)?.data ?? []);
     const anchored = anchoredMessages(chat.message);
@@ -1030,15 +1037,18 @@ export function rebuildCost(
  * Record now's windows are the writer's own, in windows of `turns` turns, because a route has no job scope
  * to read the cadence from, up to `maxWriterWindows`, marked events first. It plans with the current
  * greeting and the manual greeting-only ceiling. Greeting-only windows add a call without adding a message.
+ * The greeting is the chat's effective character's, as in `rebuildCost`, and a chat pinned to a
+ * snapshot that is gone throws `CharacterVersionGoneError`.
  */
 export async function memoryWorkCost(
     store: Pick<ResourceStore, "memory" | "readChatSource" | "get">,
     { chaId, chatId }: MemoryChatRef,
     { mode, turns, through }: { mode: StructuredMemoryCostMode; turns: 1 | 2; through?: string },
     charactersKind: ResourceKind,
+    versionsKind?: ResourceKind,
 ): Promise<StructuredMemoryCostAnswer | null> {
     if (mode !== "record") {
-        return rebuildCost(store, { chaId, chatId }, { mode, turns }, charactersKind);
+        return rebuildCost(store, { chaId, chatId }, { mode, turns }, charactersKind, versionsKind);
     }
     const chat = store.readChatSource(chaId, chatId).data as Chat | null;
     if (!chat) {
@@ -1046,7 +1056,10 @@ export async function memoryWorkCost(
     }
     // A route has no job scope, so what the preset screens or omits is read from the store.
     const { screening, omitUserMessages } = store.memory.readWriterSettings(chat.memoryPresetId);
-    const greeting = writerGreeting(store.get(charactersKind, chaId)?.data as character | groupChat | undefined, chat);
+    const greeting = writerGreeting(
+        requireEffectiveCharacter(store, { characters: charactersKind, versions: versionsKind }, chaId, chat),
+        chat,
+    );
     const rerecord = readRerecordEvents(store, chaId, chatId);
     const confirmedBefore =
         through ?? writerCeiling(chat.message) ?? greetingRerecordCeiling(chat.message, rerecord, greeting);

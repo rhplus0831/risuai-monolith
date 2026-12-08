@@ -2,6 +2,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { type GenerationTerminalEvent, NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import type { Chat } from "../../../shared/database.ts";
+import { extractCardSnapshot } from "../../../shared/characterVersions.ts";
 import type { EventFeedFrame } from "../../../shared/events.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { storedTranslation } from "../../../shared/translation/messageTranslation.ts";
@@ -52,6 +53,98 @@ import {
 // A send as a server job end to end (`server/src/prompt/runner.ts`): trigger stage chat copies,
 // stored trigger command jobs, input trigger grants, automatic translation of a send's messages,
 // chat activity without character writes, buffered output hooks, and OOC previews.
+
+it("assembles the pinned v1 prompt, lore, triggers and greeting after a v2 head update, and uses v2 when unpinned", async () => {
+    await prepareLoreBudgetJob();
+    const preset = (await single("presets")).data.find((p: any) => p.id === presetId);
+    onTestFinished(() => patchPreset("presets", presetId, preset));
+    await patchPreset("presets", presetId, {
+        promptTemplate: [
+            { type: "description" },
+            { type: "lorebook" },
+            { type: "chat", rangeStart: 0, rangeEnd: "end" },
+        ],
+    });
+    const card = (version: string) => ({
+        name: `Name ${version}`,
+        desc: `Description ${version}`,
+        firstMessage: `Greeting ${version} from {{char}}`,
+        globalLore: [
+            { id: `lore-${version}`, key: "", content: `Lore ${version}`, alwaysActive: true, insertorder: 100 },
+        ],
+        triggerscript: [trig("start", [ef("v2Impersonate", { role: "user", ...v(`Trigger ${version}`) })])],
+    });
+    const chaId = await seedCharacter({ name: "Initial", extra: card("v1") });
+    const head = (await api(`/api/resources/characters/${chaId}`)).body;
+    const versionId = `${chaId}-v1`;
+    const saved = await batch({
+        ops: [
+            {
+                kind: "characterVersions",
+                id: versionId,
+                baseRevision: null,
+                data: {
+                    id: versionId,
+                    characterId: chaId,
+                    label: "v1",
+                    createdAt: 1,
+                    card: extractCardSnapshot(head.data),
+                },
+            },
+            {
+                kind: "characters",
+                id: chaId,
+                baseRevision: head.revision,
+                data: {
+                    ...head.data,
+                    ...card("v2"),
+                    versions: [{ id: versionId, label: "v1", characterVersion: "1", createdAt: 1 }],
+                },
+            },
+        ],
+        chats: [
+            {
+                characterId: chaId,
+                chatId: "k",
+                baseRevision: (await readChat(chaId)).revision,
+                ops: [{ op: "meta", set: { characterVersionId: versionId } }],
+            },
+        ],
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const pinned = await job("send", chaId);
+    expect(pinned.terminal?.type, JSON.stringify(pinned.terminal)).toBe("done");
+    const pinnedPrompt = JSON.stringify(bodies.at(-1).messages);
+    for (const text of ["Description v1", "Lore v1", "Greeting v1 from Name v1", "Trigger v1"]) {
+        expect(pinnedPrompt).toContain(text);
+    }
+    expect(pinnedPrompt).not.toContain("v2");
+
+    // Start the same chat empty again so the previous turn cannot supply any v1 text.
+    const chat = await readChat(chaId);
+    const { characterVersionId: _pin, ...unpinned } = chat.data;
+    expect(
+        (
+            await batch({
+                chats: [
+                    {
+                        characterId: chaId,
+                        chatId: "k",
+                        baseRevision: chat.revision,
+                        ops: [{ op: "replace", chat: { ...unpinned, message: [] } }],
+                    },
+                ],
+            })
+        ).status,
+    ).toBe(200);
+    const headJob = await job("send", chaId);
+    expect(headJob.terminal?.type, JSON.stringify(headJob.terminal)).toBe("done");
+    const headPrompt = JSON.stringify(bodies.at(-1).messages);
+    for (const text of ["Description v2", "Lore v2", "Greeting v2 from Name v2", "Trigger v2"]) {
+        expect(headPrompt).toContain(text);
+    }
+    expect(headPrompt).not.toContain("v1");
+});
 
 describe("editprocess reuse across sends", () => {
     const injectScripts = [

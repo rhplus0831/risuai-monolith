@@ -3,10 +3,11 @@ import type { Hono, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import { isOocId } from "../../../shared/ooc.ts";
-import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
+import { RESOURCE_EPOCH_HEADER, RESOURCE_KIND } from "../../../shared/resources.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import type { Chat } from "../../../shared/database.ts";
 import type { ToolCallRecord } from "../../../shared/llm/request.ts";
+import { DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { isValidResourceId, type ResourceStore } from "../data/resourceStore.ts";
 import type { MaintenanceGate } from "../data/snapshots.ts";
 import { readJsonBody } from "../http/body.ts";
@@ -16,7 +17,8 @@ import {
     JOB_MAX_DURATION_MS,
     type GenerationRunner,
 } from "../jobs/generationJobs.ts";
-import { ChatBindingError } from "../jobs/jobScope.ts";
+import { characterVersionGoneBody, overlayPinnedVersion } from "../jobs/effectiveCharacter.ts";
+import { CharacterVersionGoneError, ChatBindingError } from "../jobs/jobScope.ts";
 import { readOrphanedOverrideEntries } from "../jobs/loreOverrides.ts";
 import type { LlmRequests } from "../llm/requests.ts";
 import type { AppEnv } from "../types.ts";
@@ -95,6 +97,12 @@ export function registerOocRoutes(
 ) {
     const { auth, limiter, store, maintenance, shutdown, runner, requests, chatHeld } = options;
     const answering = new Set<string>();
+    // The route is registered without the app's kind registry, which the app builds from these default kinds.
+    const versionsKind = DEFAULT_RESOURCE_KINDS.find((kind) => kind.name === RESOURCE_KIND.characterVersions);
+    const versionGone = (versionId: string) => ({
+        ...characterVersionGoneBody(versionId),
+        code: "characterVersionGone",
+    });
     app.post(OOC_ANSWER_PATH, limiter, async (c) => {
         const denied = await auth.checkAuth(c);
         if (denied) return denied;
@@ -142,7 +150,16 @@ export function registerOocRoutes(
         }
         const owner = store.readCharacter(characterId);
         if (owner?.type === "group") return c.json({ error: "groupArchived", code: "groupArchived" }, 409);
-        const entries = readOrphanedOverrideEntries(store, { characterId, chatId }, owner);
+        // The chat's effective character: its lore overrides are checked against the card it uses.
+        const meta = store.chatMeta(characterId, chatId)?.data;
+        const effective = owner ? overlayPinnedVersion(store, versionsKind, owner, meta) : null;
+        if (effective?.missingVersionId !== undefined) return c.json(versionGone(effective.missingVersionId), 409);
+        const entries = readOrphanedOverrideEntries(
+            store,
+            { characterId, chatId },
+            effective?.character ?? null,
+            meta ?? null,
+        );
         if (entries.length)
             return c.json({ error: "chatLoreOverrideOrphaned", code: "chatLoreOverrideOrphaned", entries }, 409);
 
@@ -252,6 +269,9 @@ export function registerOocRoutes(
             if (signal.aborted) return c.json({ error: "The client went away" }, 400);
             if (error instanceof ChatBindingError) {
                 return c.json({ ...error.refusal, code: error.refusal.error }, 409);
+            }
+            if (error instanceof CharacterVersionGoneError) {
+                return c.json(versionGone(error.versionId), 409);
             }
             if (error instanceof GenerationRunnerError) {
                 const status =

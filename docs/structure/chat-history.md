@@ -172,6 +172,9 @@
   before preparation and again inside the transaction. It assigns a UUID, appends a non-empty date label to the captured
   name (lineage name fallback), removes pin and unknown folder, keeps valid memos, and applies imported binding,
   translator, toggle, and memory preset/profile checks against live settings.
+- A restored chat keeps a captured `characterVersionId` only while the capture's character lists that snapshot and its
+  record is the character's ([effective character](server-generation.md#effective-character)); a missing `fmIndex`
+  defaults from the card the chat then uses.
 - Restore reads `store.epoch()` at admission, before the body. An epoch that moved by the body read, by the end of
   preparation, or inside the write (`assertEpoch`, `applyChanges`'s `epoch`) answers 409 `epochMismatch`, so a capture
   never lands in a store restored meanwhile.

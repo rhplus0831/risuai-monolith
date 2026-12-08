@@ -361,7 +361,8 @@ export function registerGenerationRoutes(
      * 400 for a malformed body or `kind: "group"`; 404 for a missing chat; 412 for another epoch;
      * 503 with Retry-After: 5 during shutdown or maintenance. 409: requestIdReused, requestCancelled,
      * chatTrashed, groupArchived, chatBusy { jobId }, stale, chatBindingIncomplete { problems },
-     * chatBindingMismatch, memoryRebuilding, or chatLoreOverrideOrphaned { entries: [{ id, name }] }.
+     * chatBindingMismatch, memoryRebuilding, characterVersionGone { versionId } (the chat is pinned to a
+     * character version snapshot that is gone), or chatLoreOverrideOrphaned { entries: [{ id, name }] }.
      * `context.stopOverLoreBudget: true` is kept for any kind and refuses nothing here: a job that
      * honors it is admitted and ends as an `error` terminal coded `loreOverBudget`.
      * `context.completionHoldMs` is kept for any kind: a finite number above zero, floored and

@@ -4,8 +4,9 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { serve } from "@hono/node-server";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Chat } from "../../../shared/database.ts";
+import { extractCardSnapshot } from "../../../shared/characterVersions.ts";
 import type { GenerationTerminalEvent } from "../../../shared/jobs.ts";
 import * as localModels from "../prompt/transformers.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json } from "./testSupport.ts";
@@ -373,6 +374,103 @@ describe("the route", () => {
 });
 
 describe("a manual trigger job", () => {
+    it.each(["Lua", "native trigger"])(
+        "refuses %s card writes on a pinned chat while preserving chat-local writes",
+        async (writer) => {
+            vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+            onTestFinished(() => {
+                vi.useRealTimers();
+            });
+            const effect =
+                writer === "Lua"
+                    ? [
+                          {
+                              type: "triggerlua",
+                              code: `
+            function guarded(id)
+                setName(id, "forbidden name")
+                setDescription(id, "forbidden description")
+                setCharacterFirstMessage(id, "forbidden greeting")
+                setChatVar(id, "allowed", "yes")
+                upsertLocalLoreBook(id, "Local", "Allowed lore", {})
+            end
+        `,
+                          },
+                      ]
+                    : [
+                          ef("v2SetCharacterDesc", v("forbidden description")),
+                          ef("v2CreateLorebook", {
+                              name: "Forbidden",
+                              nameType: "value",
+                              key: "",
+                              keyType: "value",
+                              content: "forbidden lore",
+                              contentType: "value",
+                              insertOrder: "100",
+                              insertOrderType: "value",
+                          }),
+                          setVar("allowed", "=", "yes"),
+                          ef("v2SetAuthorNote", v("Allowed note")),
+                      ];
+            const chaId = await seedCharacter({ triggers: [trig("guarded", effect)] });
+            const head = await readCharacter(chaId);
+            const versionId = `${chaId}-v1`;
+            const saved = await api("/api/resources/batch", {
+                method: "POST",
+                body: JSON.stringify({
+                    ops: [
+                        {
+                            kind: "characterVersions",
+                            id: versionId,
+                            baseRevision: null,
+                            data: {
+                                id: versionId,
+                                characterId: chaId,
+                                label: "v1",
+                                createdAt: 1,
+                                card: extractCardSnapshot(head.data),
+                            },
+                        },
+                        {
+                            kind: "characters",
+                            id: chaId,
+                            baseRevision: head.revision,
+                            data: {
+                                ...head.data,
+                                name: "Head name",
+                                desc: "Head description",
+                                firstMessage: "Head greeting",
+                                versions: [{ id: versionId, label: "v1", characterVersion: "1", createdAt: 1 }],
+                            },
+                        },
+                    ],
+                    chats: [
+                        {
+                            characterId: chaId,
+                            chatId: "k",
+                            baseRevision: (await readChat(chaId)).revision,
+                            ops: [{ op: "meta", set: { characterVersionId: versionId } }],
+                        },
+                    ],
+                }),
+            });
+            expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+            const before = await readCharacter(chaId);
+            const snapshot = (await api(`/api/resources/characterVersions/${versionId}`)).body;
+            const { terminal } = await runManual(chaId, "guarded");
+            expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+            expect(extractCardSnapshot((await readCharacter(chaId)).data)).toEqual(extractCardSnapshot(before.data));
+            expect((await api(`/api/resources/characterVersions/${versionId}`)).body).toEqual(snapshot);
+            const chat = (await readChat(chaId)).data;
+            expect(chat.scriptstate.$allowed).toBe("yes");
+            if (writer === "Lua")
+                expect(chat.localLore).toEqual([
+                    expect.objectContaining({ comment: "Local", content: "Allowed lore" }),
+                ]);
+            else expect(chat.note).toBe("Allowed note");
+        },
+    );
+
     it(
         "runs variables, control flow, and chat edits on a copy, writes the variables and note as it goes (CBS reads them), applies the copy, and notifies once",
         async () => {

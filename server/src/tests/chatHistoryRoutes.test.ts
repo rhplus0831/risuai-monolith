@@ -121,6 +121,67 @@ async function seed(client: ResourceTestClient) {
     return chat.revision!;
 }
 
+it.each(["valid", "unlisted", "missing record"])(
+    "restores a captured character pin only when valid: %s",
+    async (state) => {
+        const client = await start();
+        const revision = await seed(client);
+        const versionId = "captured-v1";
+        const snapshot = {
+            id: versionId,
+            characterId: active.characterId,
+            label: "v1",
+            createdAt: 1,
+            card: { name: "Old guide", firstMessage: "Old greeting" },
+        };
+        const versionRevision = await client.create("characterVersions", versionId, snapshot);
+        const head = (await (await client.get("characters", active.characterId)).json()) as {
+            revision: string;
+            data: object;
+        };
+        await answer(
+            await client.put("characters", active.characterId, {
+                baseRevision: head.revision,
+                data: { ...head.data, versions: [{ id: versionId, label: "v1", characterVersion: "1", createdAt: 1 }] },
+            }),
+        );
+        await answer(
+            await client.json("/api/resources/batch", {
+                chats: [
+                    {
+                        ...active,
+                        baseRevision: revision,
+                        ops: [{ op: "meta", set: { characterVersionId: versionId } }],
+                    },
+                ],
+            }),
+        );
+        await answer(await run(client));
+        const [capture] = (await captures(client)).captures;
+        if (state === "unlisted") {
+            const current = (await (await client.get("characters", active.characterId)).json()) as {
+                revision: string;
+                data: object;
+            };
+            await answer(
+                await client.put("characters", active.characterId, {
+                    baseRevision: current.revision,
+                    data: { ...current.data, versions: [] },
+                }),
+            );
+        } else if (state === "missing record") {
+            await answer(await client.remove("characterVersions", versionId, `?baseRevision=${versionRevision}`));
+        }
+        const restored = await answer<ChatHistoryRestoreAnswer>(
+            await client.json(history("restore"), { id: capture.id }, {}, null),
+        );
+        expect(restored.characterId).toBe(active.characterId);
+        const chat = await restoredChat(client, restored.chatId);
+        if (state === "valid") expect(chat.characterVersionId).toBe(versionId);
+        else expect(chat).not.toHaveProperty("characterVersionId");
+    },
+);
+
 async function appendReply(client: ResourceTestClient, baseRevision: string) {
     await answer(
         await client.json("/api/resources/batch", {

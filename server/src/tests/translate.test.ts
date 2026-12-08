@@ -129,6 +129,16 @@ describe("POST /api/translate/message with the Echo model", () => {
         return { status: res.status, body: parsed, headers: res.headers };
     };
     const runner = () => client.context.translationRunner;
+
+    it("returns characterVersionGone without translating a chat whose snapshot is missing", async () => {
+        await seed();
+        await chatBatch("k", [{ op: "meta", set: { characterVersionId: "gone" } }]);
+        const before = await readChat();
+        const result = await translate(req("r"));
+        expect(result.status).toBe(409);
+        expect(result.body).toEqual({ error: "characterVersionGone", versionId: "gone" });
+        expect(await readChat()).toEqual(before);
+    });
     /** The chat's stored revision number: one more per applied write. */
     const revisionOf = async (chatId = "k") => Number((await readChat(chatId)).revision.split(":")[2]);
 

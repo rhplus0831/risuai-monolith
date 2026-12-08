@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
 import type { ChatGroup, ChatOp } from "../../../../../shared/chats.ts";
-import type { Chat, Message, character, groupChat } from "../../../../../shared/database.ts";
+import type { Chat, Message } from "../../../../../shared/database.ts";
 import { selectedHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
 import type { MemoryChatRef, MemoryTokenPolicy } from "../../../../../shared/jobs.ts";
 import { LLMFormat } from "../../../../../shared/llm.ts";
@@ -46,6 +46,7 @@ import {
 import { ResourceBatchConflictError, ResourceConflictError, type ResourceStore } from "../../../data/resourceStore.ts";
 import type { ResourceKind } from "../../../data/kinds.ts";
 import { jobModuleLorebooks } from "../../../jobs/cbsHost.ts";
+import { readEffectiveCharacter } from "../../../jobs/effectiveCharacter.ts";
 import { JobWriteConflictError } from "../../../jobs/generationJobs.ts";
 import { type JobScope, resolveScopeMemoryModel, scopeChat } from "../../../jobs/jobScope.ts";
 import { HypaProcesser } from "../../embeddings.ts";
@@ -674,7 +675,9 @@ function failedRun(run: MemoryRun, reason: string, error: string): MemoryRun & {
  * The source generation moves only on a whole-chat replace, a trash, a delete, or the owner's delete,
  * so an edit, a removal, a disabled flag, or a continue since the window was read shows only in the
  * chat as stored now, which is checked here under the ceiling the window was computed with. A greeting
- * is checked against the owner read synchronously from storage too. A continue takes its message's lock
+ * is checked against the chat's effective character read synchronously from storage too: the owner
+ * under the card the stored chat is pinned to, or its current card (a pin whose snapshot is gone has no
+ * greeting to confirm and refuses the window). A continue takes its message's lock
  * before it changes the text, so a window holding a message a generation job owns is refused too: its
  * hash still matches, and its receipt could not land. A chat that waits for its adoption choice is
  * refused here as well: `openRun` looked before it awaited, and a metadata write can land after that. So
@@ -702,6 +705,8 @@ export function commitWindow(
     },
     arg: {
         charactersKind: ResourceKind;
+        /** The `characterVersions` kind; without it a pinned chat's greeting cannot be confirmed. */
+        characterVersionsKind?: ResourceKind;
         input: WriterArg["input"];
         window: WriterWindow;
         ceiling: WriterCeiling;
@@ -714,14 +719,21 @@ export function commitWindow(
     const { chaId, chatId } = input.chatRef;
     const chat = store.readChatSource(chaId, chatId);
     const stored = chat.data as Chat | null;
-    const greeting =
+    const owner =
         window.greeting && stored
-            ? writerGreeting(store.get(arg.charactersKind, chaId)?.data as character | groupChat | undefined, stored)
+            ? readEffectiveCharacter(
+                  store,
+                  { characters: arg.charactersKind, versions: arg.characterVersionsKind },
+                  chaId,
+                  stored,
+              )
             : null;
+    const greeting = owner?.character && stored ? writerGreeting(owner.character, stored) : null;
     const sources = window.sources.map(({ messageId }) => messageId);
     if (
         !stored ||
         chat.revision === null ||
+        owner?.missingVersionId !== undefined ||
         !windowStillConfirmed(window, stored.message, ceiling.id, {
             inclusive: ceiling.inclusive,
             greeting: greeting?.source ?? null,

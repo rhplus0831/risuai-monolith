@@ -263,7 +263,8 @@ export type GenerationErrorStage = (typeof GENERATION_ERROR_STAGES)[number];
  * or a send that asked to stop when the lore budget left an entry out (`loreOverBudget`), whose
  * terminal carries the budget pass's result as `lore`. An OOC preview can also fail because its
  * exchange or anchor is gone, or its memory cursor is outside the anchored history.
- * A character archived after admission ends the send with `groupArchived`.
+ * A character archived after admission ends the send with `groupArchived`. A job whose chat names a
+ * character version snapshot (`Chat.characterVersionId`) that is gone ends with `characterVersionGone`.
  */
 export const GENERATION_ERROR_CODES = [
     "memoryRequiredOverCap",
@@ -273,6 +274,7 @@ export const GENERATION_ERROR_CODES = [
     "oocAnchorGone",
     "oocMemoryAhead",
     "groupArchived",
+    "characterVersionGone",
 ] as const;
 
 /** A machine-readable generation failure code with specialized client handling. */

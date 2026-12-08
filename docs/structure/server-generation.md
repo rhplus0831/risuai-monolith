@@ -30,6 +30,8 @@ translation and memory services.
 - `server/src/jobs/{jobScope,chatBinding,loreOverrides,generationLock,cbsHost,chatResult}.ts`: scoped reads
   (`loadJobScope`), the binding check (`checkChatBinding`), orphaned overrides (`readOrphanedOverrideEntries`), reply
   locks (`createGenerationLock`), the CBS host (`createJobCbsHost`), trigger chat results (`applyTriggerChat`).
+- `server/src/jobs/effectiveCharacter.ts` `resolveEffectiveCharacter`, `overlayPinnedVersion`: a chat's
+  [effective character](#effective-character).
 - `server/src/prompt/runner.ts` `runPromptJob`, `runPromptSend`, `createJobMemoryHost`;
   `server/src/prompt/outputMeter.ts` `createOutputMeter` (a streamed reply's token count);
   `server/src/prompt/assemble.ts` `assemblePrompt`, `AssemblyHost`;
@@ -114,6 +116,33 @@ memory step recovered from or outlived replaces no later error.
   another create under the same id if the caller brought prior uncertainty.
 - Other refusals keep an unanswered attempt uncertain, including `chatBusy`, `chatTrashed`, `groupArchived` and
   pre-lookup auth, limiter and body-reader errors. The server installs no identity for an ordinary refusal.
+- After the binding check, `create` resolves the chat's [effective character](#effective-character). A pin whose
+  snapshot is gone answers 409 `characterVersionGone { versionId }`; the orphaned-override check then reads the
+  effective character's `globalLore`, so a chat pinned to an older card keeps the overrides of that card. The OOC answer
+  route checks the same way ([OOC question](ooc-session.md#ooc-question)).
+
+### Effective character
+
+- A chat whose `Chat.characterVersionId` names a `characterVersions` snapshot uses its owner under that snapshot's card
+  (`overlayCharacterVersion` in `shared/characterVersions.ts`): card fields from the snapshot, head-local fields (TTS,
+  Structured Memory settings, the notification text) from the stored record. `overlayPinnedVersion` checks that the
+  owner's `versions` lists the id, the record exists, and its `characterId` is the owner; otherwise it reports the id as
+  missing, and no reader falls back to the head. An unpinned chat and a group owner read the stored record alone.
+- `loadJobScope` and the display loader project the owner as its effective character before the request settings take
+  its name; a missing snapshot fails the load with `CharacterVersionGoneError` (409, code `characterVersionGone`).
+  `JobScope.characterVersion` holds the snapshot and its revision. Other characters of the projection are their stored
+  records.
+- `refreshCharacter` reads the owner again when its revision, the scope chat's pin, or the snapshot's revision changed,
+  using revision lookups only. A pin change reaches a running job at that refresh, as an owner edit does: objects the
+  runner kept (the send owner, a round's character, request names) stay as loaded. A snapshot found gone mid-job leaves
+  the projection as it was.
+- Readers without a scope (Structured Memory routes and cost previews, the memory tasks' greeting checks,
+  `commitWindow`, the runner's `readSource`, Chat History restore) resolve the same way. With the snapshot gone,
+  Structured Memory routes answer 409 `characterVersionGone` before any memory write, detached tasks skip, and a restore
+  drops the pin. `loadRequestDb` names a chat's selected character from its effective character. The transform,
+  translate, OOC and Structured Memory routes map `CharacterVersionGoneError` to the same 409 body.
+- On a pinned chat no job writes the owner's card: [scripts and triggers](scripts-triggers.md#invariants) and
+  [internal MCP](mcp.md#invariants) refuse card fields, with the stored chat's pin read in the write's own step.
 
 ### Prompt job execution
 

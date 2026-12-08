@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { writerGreeting } from "../prompt/memory/structured/window.ts";
 import { resolveChatBinding } from "../../../shared/chatBinding.ts";
 import type { Context, Hono, MiddlewareHandler } from "hono";
-import type { Chat, Message, character, groupChat } from "../../../shared/database.ts";
+import type { Chat, Message } from "../../../shared/database.ts";
 import { isModelDescriptor } from "../../../shared/llm/validate.ts";
 import { eligibleHistory } from "../../../shared/eligibleHistory.ts";
 import { selectedHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
@@ -93,7 +93,13 @@ import type { MaintenanceGate } from "../data/snapshots.ts";
 import { readJsonBody } from "../http/body.ts";
 import { compressedJson } from "../http/compressedJson.ts";
 import { readChatBindingLookup } from "../jobs/chatBinding.ts";
-import { admitProviderModels, loadJobScope, scopeChat } from "../jobs/jobScope.ts";
+import {
+    admitProviderModels,
+    CharacterVersionGoneError,
+    loadJobScope,
+    requireEffectiveCharacter,
+    scopeChat,
+} from "../jobs/jobScope.ts";
 import { jobChatTokenCounter, jobMemoryBlockingReason } from "../prompt/runner.ts";
 import type { TokenCounter } from "../prompt/tokens.ts";
 import { cardTextTokens } from "../prompt/memory/structured/card.ts";
@@ -142,6 +148,7 @@ import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
 import { limitedBody } from "./limitedBody.ts";
 import { storeErrorResponse } from "./resources.ts";
+import { characterVersionGoneBody, type CharacterKinds } from "../jobs/effectiveCharacter.ts";
 
 export { STRUCTURED_MEMORY_PATH };
 
@@ -1107,6 +1114,20 @@ export function registerStructuredMemoryRoutes(
         chatHeld,
         cancelTask,
     } = arg;
+    // A chat's greeting is its effective character's: the card it is pinned to, or its owner's current one.
+    const characterKinds: CharacterKinds = {
+        characters: kinds.get(RESOURCE_KIND.characters)!,
+        versions: kinds.get(RESOURCE_KIND.characterVersions),
+    };
+    /**
+     * A route's failure as its answer. A chat pinned to a character version snapshot that is gone is
+     * 409 `{ error: "characterVersionGone", versionId }`, thrown before the route's memory write: a
+     * route never treats such a chat as one without a greeting. Everything else is the store's answer.
+     */
+    const failureResponse = (c: Parameters<typeof storeErrorResponse>[0], error: unknown): Response =>
+        error instanceof CharacterVersionGoneError
+            ? c.json(characterVersionGoneBody(error.versionId), 409)
+            : storeErrorResponse(c, error);
     const limitBody = limitedBody(MAX_EDIT_BODY_BYTES);
     const limitRevisionsBody = limitedBody(MAX_REVISIONS_BODY_BYTES);
     const limitRestoreBody = limitedBody(restoreBodyBytes);
@@ -1167,7 +1188,7 @@ export function registerStructuredMemoryRoutes(
                 writerBlockingReason: writerBlockingReason(store, kinds, characterId, chatId),
             } satisfies StructuredMemoryContentsAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -1213,7 +1234,7 @@ export function registerStructuredMemoryRoutes(
             }
             return compressedJson(c, record satisfies StructuredMemoryRecordAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -1287,7 +1308,7 @@ export function registerStructuredMemoryRoutes(
             const value = answer({ characterId, chatId, revision: currentRevision, logGeneration, cursor, read });
             return value instanceof Response ? value : compressedJson(c, value);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     };
 
@@ -1721,7 +1742,7 @@ export function registerStructuredMemoryRoutes(
                 revisions: store.memory.readProjectionRevisions(refs),
             } satisfies StructuredMemoryRevisionsAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -1745,7 +1766,7 @@ export function registerStructuredMemoryRoutes(
                 health: store.memory.readHealth(refs, MEMORY_HEALTH_ROUND_BYTES),
             } satisfies StructuredMemoryHealthAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -1771,7 +1792,7 @@ export function registerStructuredMemoryRoutes(
                 hypaV3Data: projection.data,
             } satisfies StructuredMemoryProjectionAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -1789,7 +1810,7 @@ export function registerStructuredMemoryRoutes(
             if (listed === "tooLarge") return c.json({ error: REFUSAL_TEXT.chaptersTooLarge, reason: "tooLarge" }, 413);
             return compressedJson(c, listed satisfies StructuredMemoryChaptersAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -1806,7 +1827,7 @@ export function registerStructuredMemoryRoutes(
             if (units === null) return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
             return compressedJson(c, { units: units.length } satisfies StructuredMemoryChapterCostAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -1840,7 +1861,7 @@ export function registerStructuredMemoryRoutes(
                 if (removed === null) return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
                 return compressedJson(c, { removed } satisfies StructuredMemoryChapterRemoveAnswer);
             } catch (error) {
-                return storeErrorResponse(c, error);
+                return failureResponse(c, error);
             }
         },
     );
@@ -1897,7 +1918,7 @@ export function registerStructuredMemoryRoutes(
                 if (result === null) return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
                 return compressedJson(c, result satisfies StructuredMemoryTrashPruneAnswer);
             } catch (error) {
-                return storeErrorResponse(c, error);
+                return failureResponse(c, error);
             }
         },
     );
@@ -2032,8 +2053,7 @@ export function registerStructuredMemoryRoutes(
                         return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
                     }
                     messages = chat.message;
-                    const owner = store.get(kinds.get(RESOURCE_KIND.characters)!, characterId)?.data as
-                        character | groupChat | undefined;
+                    const owner = requireEffectiveCharacter(store, characterKinds, characterId, chat);
                     currentGreeting = writerGreeting(owner, chat)?.source ?? null;
                 }
                 const edited = applyEventRepair(
@@ -2124,7 +2144,7 @@ export function registerStructuredMemoryRoutes(
                 }
                 return error.reason === "sectionGone" ? gone() : c.json({ error: error.message }, 400);
             }
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -2173,8 +2193,8 @@ export function registerStructuredMemoryRoutes(
                     if (!chat) {
                         return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
                     }
-                    const owner = store.get(kinds.get(RESOURCE_KIND.characters)!, characterId)?.data as
-                        character | groupChat | undefined;
+                    // Whether the chat has a greeting decides which events are orphans.
+                    const owner = requireEffectiveCharacter(store, characterKinds, characterId, chat);
                     citations = {
                         messageIds: new Set(
                             chat.message.flatMap(({ chatId }) => (chatId === undefined ? [] : [chatId])),
@@ -2203,7 +2223,7 @@ export function registerStructuredMemoryRoutes(
                 if (error instanceof MemoryEditRefusal) {
                     return c.json({ error: error.message }, 400);
                 }
-                return storeErrorResponse(c, error);
+                return failureResponse(c, error);
             }
         },
     );
@@ -2273,7 +2293,7 @@ export function registerStructuredMemoryRoutes(
                 }
                 return error.reason === "gone" ? gone() : c.json({ error: error.message }, 400);
             }
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -2351,7 +2371,7 @@ export function registerStructuredMemoryRoutes(
                 inherited: [changes.pages, changes.events, changes.threads, changes.facts].some((list) => list?.length),
             } satisfies StructuredMemoryInheritAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -2398,7 +2418,7 @@ export function registerStructuredMemoryRoutes(
                     restored: true,
                 } satisfies StructuredMemoryRestoreAnswer);
             } catch (error) {
-                return storeErrorResponse(c, error);
+                return failureResponse(c, error);
             }
         },
     );
@@ -2486,7 +2506,7 @@ export function registerStructuredMemoryRoutes(
                 if (error instanceof MemoryPageToolRefusal) {
                     return error.reason === "gone" ? gone() : c.json({ error: error.message }, 400);
                 }
-                return storeErrorResponse(c, error);
+                return failureResponse(c, error);
             }
         },
     );
@@ -2571,7 +2591,7 @@ export function registerStructuredMemoryRoutes(
                 ...(page ? { page } : {}),
             } satisfies StructuredMemoryHeldAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -2638,7 +2658,7 @@ export function registerStructuredMemoryRoutes(
                     refusals,
                 } satisfies StructuredMemoryImportAnswer);
             } catch (error) {
-                return storeErrorResponse(c, error);
+                return failureResponse(c, error);
             }
         },
     );
@@ -2675,8 +2695,7 @@ export function registerStructuredMemoryRoutes(
             if (!chat) {
                 return gone();
             }
-            const owner = store.get(kinds.get(RESOURCE_KIND.characters)!, characterId)?.data as
-                character | groupChat | undefined;
+            const owner = requireEffectiveCharacter(store, characterKinds, characterId, chat);
             const events = adoptedEvents({
                 data: chat.hypaV3Data,
                 messages: chat.message,
@@ -2693,7 +2712,7 @@ export function registerStructuredMemoryRoutes(
                 stale: events.filter(({ status }) => status === "stale").length,
             } satisfies StructuredMemoryAdoptAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -2726,7 +2745,7 @@ export function registerStructuredMemoryRoutes(
                 declined: true,
             } satisfies StructuredMemoryDeclineAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -2776,7 +2795,7 @@ export function registerStructuredMemoryRoutes(
                     reset: true,
                 } satisfies StructuredMemoryResetAnswer);
             } catch (error) {
-                return storeErrorResponse(c, error);
+                return failureResponse(c, error);
             }
         },
     );
@@ -2804,14 +2823,15 @@ export function registerStructuredMemoryRoutes(
                 store,
                 { chaId: characterId, chatId },
                 { mode, turns: turns === "1" ? 1 : 2, ...(through !== undefined ? { through } : {}) },
-                kinds.get(RESOURCE_KIND.characters)!,
+                characterKinds.characters,
+                characterKinds.versions,
             );
             if (!cost) {
                 return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
             }
             return compressedJson(c, cost satisfies StructuredMemoryCostAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -2844,7 +2864,8 @@ export function registerStructuredMemoryRoutes(
                     store,
                     { chaId: characterId, chatId },
                     { mode: "fresh", turns: 1 },
-                    kinds.get(RESOURCE_KIND.characters)!,
+                    characterKinds.characters,
+                    characterKinds.versions,
                 );
             if (!contents || !cost) {
                 return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
@@ -2882,7 +2903,7 @@ export function registerStructuredMemoryRoutes(
                 cleared,
             } satisfies StructuredMemoryClearAnswer);
         } catch (error) {
-            return storeErrorResponse(c, error);
+            return failureResponse(c, error);
         }
     });
 
@@ -2920,7 +2941,7 @@ export function registerStructuredMemoryRoutes(
                     abandoned: store.memory.rebuild.abandon(characterId, chatId, epoch),
                 } satisfies StructuredMemoryAbandonAnswer);
             } catch (error) {
-                return storeErrorResponse(c, error);
+                return failureResponse(c, error);
             }
         },
     );

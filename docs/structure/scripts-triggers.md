@@ -192,6 +192,11 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   advances its revision only across the job's own write, never an external edit.
 - A trigger effect or Lua function that changes a character writes one field of the run's character; never the selected
   index or the whole working copy.
+- While the job's chat is pinned to a character version snapshot, `patchCharacter` in `server/src/lua/bindings.ts`
+  writes no card field (`CARD_SNAPSHOT_FIELDS`) and no lore entry of the chat's owner. It reads the stored chat's pin
+  inside the write and its retry, because another tab can pin the chat while a script awaits. A Lua setter then writes
+  nothing, and a trigger effect warns and skips. Chat-local writes (`localLore`, `scriptstate`, chat variables) stay
+  allowed. Getters read the pinned card ([effective character](server-generation.md#effective-character)).
 - A lore effect writes one `globalLore` entry through `applyGlobalLoreChange` inside each revision-checked write, so
   another writer's edit to a different entry survives the run. An entry with an `id` takes each set field only while it
   holds its read value or the new one, and a removal needs the whole entry unchanged. A legacy entry without one needs

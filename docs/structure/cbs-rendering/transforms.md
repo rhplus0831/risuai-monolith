@@ -143,6 +143,11 @@ or a load's targets share (`readDigests`).
   - `createDisplayScopeLoader` (`cachedKeyInputs`) digests the `ui` settings and only the modules, preset, model preset,
     model profiles and persona the chat uses, plus whether each bound and sent id exists, so editing a record the chat
     does not use keeps the key.
+  - A chat pinned to a character version snapshot renders with its
+    [effective character](../server-generation.md#effective-character). The loader reads only that snapshot, by id, and
+    never adds it to the scope's `revisions` (unknown kinds stay in `baseKey`, which the probe's revisions would never
+    match). Instead `ownerIdentity` folds the snapshot id and its record revision into the owner's display identity, in
+    the load and in `cachedResults` before the memo comparison, so head and snapshot renders never share an entry.
   - A message target's `chatIndex` is its absolute transcript index (the held window's `startIndex` plus the local
     offset), so loading an older page or the full hydration before a send keeps every row's key. The key hashes the
     source after the browser pre-pass, which answers index and seeded-pick macros from the same absolute coordinates

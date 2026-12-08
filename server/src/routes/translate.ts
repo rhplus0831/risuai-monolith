@@ -45,7 +45,9 @@ function parseTranslateMessage(body: Record<string, unknown>): TranslateMessageR
  * capped at 16 KiB (413; malformed bodies are 400), the resource epoch checked (412 `EpochMismatch`).
  * The run does not end when the tab goes away. 404 for a chat, message, preset, model preset, or
  * persona that is gone; 409 `chatTrashed`, `generating` (a generation owns the message),
- * `chatBindingMismatch` (an id that is not the chat's bound one), or a chat replaced meanwhile;
+ * `chatBindingMismatch` (an id that is not the chat's bound one), `characterVersionGone` with
+ * `versionId` (the chat is pinned to a character version snapshot that is gone), or a chat replaced
+ * meanwhile;
  * 429 past the running cap; 502 when the translation
  * request failed; 503 during maintenance and shutdown (Retry-After: 5); 504 past the deadline.
  */
@@ -87,7 +89,11 @@ export function registerTranslateRoutes(
             c.header("Retry-After", "5");
         }
         return c.json(
-            { error: result.error, ...(result.problems ? { problems: result.problems } : {}) },
+            {
+                error: result.error,
+                ...(result.problems ? { problems: result.problems } : {}),
+                ...(result.versionId !== undefined ? { versionId: result.versionId } : {}),
+            },
             result.status,
         );
     });

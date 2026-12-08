@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { loreBook } from "../../../shared/database.ts";
+import { type CharacterCardSnapshot, extractCardSnapshot } from "../../../shared/characterVersions.ts";
 import type { CallbackName, CallbackResult, GenerationQuestion } from "../../../shared/jobs.ts";
 import { NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import type { RPCToolCallContent } from "../../../shared/llm/request.ts";
@@ -382,6 +383,47 @@ it("disables configured tools for a null detached tool set and allows them for a
     });
     expect(s.log.requests.at(-1)!.arg.allowConfiguredTools).toBe(true);
     expect(s.log.requests.at(-1)!.tools.descriptors).toEqual([]);
+});
+
+it("refuses MCP writes to a pinned owner's card but permits chat-local graph memory", async () => {
+    const s = setup();
+    s.put("characterVersions", "v1", {
+        id: "v1",
+        characterId: "c",
+        label: "v1",
+        createdAt: 1,
+        card: { name: "Old owner", desc: "Old description", globalLore: [lore("A", "old lore")] },
+    });
+    s.put("characters", "c", {
+        ...s.stored("c"),
+        versions: [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }],
+    });
+    // The job was loaded before another tab pinned the chat: guards must read the stored pin.
+    s.store.applyChanges({
+        chats: [
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: s.store.chatRevision("c", "k"),
+                ops: [{ op: "meta", set: { characterVersionId: "v1" } }],
+            },
+        ],
+    });
+    const storedCard = () => extractCardSnapshot(s.stored("c") as CharacterCardSnapshot);
+    const head = storedCard();
+    const snapshot = s.store.get(kind("characterVersions"), "v1");
+    for (const [name, args] of [
+        ["risu-set-character-info", { id: "", data: { description: "forbidden" } }],
+        ["risu-set-character-lorebook", { id: "c", name: "A", content: "forbidden" }],
+    ] as const) {
+        const result = s.text(await s.tool(name, args));
+        expect(result).not.toContain("Successfully");
+        expect(storedCard()).toEqual(head);
+        expect(s.store.get(kind("characterVersions"), "v1")).toEqual(snapshot);
+    }
+    await s.tool("writeMemory", { name: "clue", summary: "The key is brass." });
+    const graph = s.store.chatMeta("c", "k")!.data.scriptstate?.$graphmem_graph;
+    expect(JSON.parse(String(graph))).toEqual([{ name: "clue", summary: "The key is brass.", connections: [] }]);
 });
 
 it("reuses a prepared tool set, including an empty set, and lists only when none was supplied", async () => {

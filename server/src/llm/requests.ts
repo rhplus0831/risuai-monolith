@@ -1467,15 +1467,22 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             emit({ type: "accepted", id });
             let loaded;
             try {
-                loaded = loadRequestDb(options.store, options.kinds, {
-                    presetId: body.context.presetId,
-                    modelPresetId: body.context.modelPresetId,
-                    personaId: body.context.personaId,
-                    // A chat's request has one persona, the chat's: no separate selected persona.
-                    selectedPersonaId: body.arg.chatRef ? body.context.personaId : body.context.selectedPersonaId,
-                    selectedCharacterId: body.context.selectedCharacterId,
-                    speakerId: body.context.speakerId,
-                });
+                loaded = loadRequestDb(
+                    options.store,
+                    options.kinds,
+                    {
+                        presetId: body.context.presetId,
+                        modelPresetId: body.context.modelPresetId,
+                        personaId: body.context.personaId,
+                        // A chat's request has one persona, the chat's: no separate selected persona.
+                        selectedPersonaId: body.arg.chatRef ? body.context.personaId : body.context.selectedPersonaId,
+                        selectedCharacterId: body.context.selectedCharacterId,
+                        speakerId: body.context.speakerId,
+                    },
+                    undefined,
+                    // The selected character's name is the one on the card this chat uses.
+                    body.arg.chatRef,
+                );
             } catch (error) {
                 if (error instanceof RequestTargetGoneError) {
                     tracker.settle("error", error.message);

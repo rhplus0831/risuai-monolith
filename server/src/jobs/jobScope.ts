@@ -50,6 +50,13 @@ import {
     type ChatBindingMode,
     type ChatBindingRefusal,
 } from "./chatBinding.ts";
+import {
+    type CharacterKinds,
+    characterVersionsKind,
+    overlayPinnedVersion,
+    pinnedVersionId,
+    readEffectiveCharacter,
+} from "./effectiveCharacter.ts";
 import { GenerationRunnerError, type RunningJob } from "./generationJobs.ts";
 
 /**
@@ -66,6 +73,11 @@ import { GenerationRunnerError, type RunningJob } from "./generationJobs.ts";
  *   job's own write of its chat, `refreshChatAfterWrite` lays the write's stored change onto the chat
  *   instead, and reads the chat whole only when that change cannot be adopted. A detached scope
  *   keeps its own chat copy throughout the job; chat edits stay local and character/persona setters refuse.
+ *
+ * The chat's owner in `db.characters` is its effective character (`effectiveCharacter.ts`): for a chat
+ * pinned to a character version snapshot, the stored record under that snapshot's card. Every reader
+ * of the projection (prompt assembly, scripts, the CBS host, memory) therefore reads the pinned card.
+ * Every other character of the projection is its stored record.
  *
  * Prompt readers can derive a history view without a reroll's carrier; write readers always keep it.
  * Both stay on the main thread: neither the projection nor `request` is ever sent to Lua or a tab.
@@ -105,9 +117,17 @@ export type JobScope = {
     request: LoadedRequestDb;
     /**
      * The revision of every record the load read, by `<kind>/<id>` (the chat's is `chatRevision`),
-     * from the same synchronous read as the data: the script transform's cache key.
+     * from the same synchronous read as the data: the script transform's cache key. A pinned chat's
+     * snapshot record is not listed here: its revision is `characterVersion.revision`.
      */
     revisions?: ReadonlyMap<string, string>;
+    /**
+     * The character version snapshot whose card the owner in `db.characters` carries (`current`), with
+     * the revision of the snapshot record read; null while the owner is the stored record alone. One
+     * holder object per load: the scopes derived from it (`scopeWithPreset`) share the projection's
+     * characters, so they share what a refresh through any of them recorded here.
+     */
+    characterVersion?: { current: { id: string; revision: string } | null };
     /** Live character revisions, separate from the load's transform cache key; null means gone. */
     characterRevisions?: Map<string, string | null>;
     /**
@@ -135,7 +155,43 @@ export class ChatBindingError extends GenerationRunnerError {
     }
 }
 
-/** The resource kinds `loadJobScope` reads: every record of them has its revision in `JobScope.revisions`. */
+/**
+ * The job's chat names a character version snapshot that is gone (unlisted by the owner, without a
+ * record, or another character's): 409 with the code `characterVersionGone`. The job does not fall
+ * back to the owner's current card.
+ */
+export class CharacterVersionGoneError extends GenerationRunnerError {
+    readonly versionId: string;
+    constructor(versionId: string) {
+        super(409, "The chat's character version no longer exists", { code: "characterVersionGone" });
+        this.name = "CharacterVersionGoneError";
+        this.versionId = versionId;
+    }
+}
+
+/**
+ * The effective character of `chat` as stored now, for a reader that holds no job scope (a route, a
+ * cost preview): `readEffectiveCharacter`, with a pin whose snapshot is gone thrown as
+ * `CharacterVersionGoneError` so the reader cannot go on as if the chat had no card. Undefined when
+ * the owner has no record.
+ */
+export function requireEffectiveCharacter(
+    store: Pick<ResourceStore, "get">,
+    kinds: CharacterKinds,
+    characterId: string,
+    chat: Pick<Chat, "characterVersionId"> | null | undefined,
+): character | groupChat | undefined {
+    const effective = readEffectiveCharacter(store, kinds, characterId, chat);
+    if (effective?.missingVersionId !== undefined) {
+        throw new CharacterVersionGoneError(effective.missingVersionId);
+    }
+    return effective?.character;
+}
+
+/**
+ * The resource kinds `loadJobScope` reads whole: every record of them has its revision in
+ * `JobScope.revisions`. `characterVersions` is not one: a load reads only the snapshot its chat names.
+ */
 export function jobScopeKinds(kinds: ResourceKindRegistry): ResourceKind[] {
     const kind = (name: string) => kindOf(kinds, name);
     return [
@@ -224,7 +280,9 @@ export function readCharacters(
  *
  * Of the characters, only the chat's owner and those `chatCharacters` names are read, plus the ids
  * `characters` returns for the chat and the owner's record (a transform's target sources); a
- * character read later (`refreshCharacter`) joins the projection then.
+ * character read later (`refreshCharacter`) joins the projection then. The owner is projected as the
+ * chat's effective character; a chat pinned to a snapshot that is gone fails the load
+ * (`CharacterVersionGoneError` 409) after the checks above.
  * `metadataOnly` reads `chatMeta` with an empty message list, for read-only checks of bound settings
  * and modules that need no history. It keeps the chat's module selections and persona intact.
  */
@@ -344,10 +402,26 @@ export function loadJobScope(
 
     const characters = (read.kinds[RESOURCE_KIND.characters] ?? []).map((record) => characterShell(record.data));
     db.characters = characters;
-    const owner = characters.find((entry) => entry.chaId === context.characterId);
-    if (!owner) {
+    const ownerIndex = characters.findIndex((entry) => entry.chaId === context.characterId);
+    if (ownerIndex < 0) {
         throw new GenerationRunnerError(404, "The job's chat no longer exists");
     }
+    // Before the request settings below, which take the owner's name.
+    const effective = overlayPinnedVersion(
+        store,
+        characterVersionsKind(kinds),
+        characters[ownerIndex],
+        chatRecord.data as Chat,
+    );
+    if (effective.missingVersionId !== undefined) {
+        throw new CharacterVersionGoneError(effective.missingVersionId);
+    }
+    const owner = effective.character;
+    characters[ownerIndex] = owner;
+    const characterVersion = {
+        current:
+            effective.versionId === undefined ? null : { id: effective.versionId, revision: effective.versionRevision },
+    };
     setChats(owner, [chatRecord.data as Chat]);
 
     const speaker = characters.find((entry) => entry.chaId === context.speakerChaId);
@@ -388,6 +462,7 @@ export function loadJobScope(
         chatRevision: chatRecord.revision,
         chatSourceGeneration: chatRecord.sourceGeneration,
         revisions,
+        characterVersion,
         characterRevisions,
         charactersKind,
         promptPreset: preset,
@@ -1014,7 +1089,16 @@ function addSpeakers(
     }
 }
 
-/** Reads one character record again into the projection (its chats kept); false when it is gone. */
+/**
+ * Reads one character record again into the projection (its chats kept); false when it is gone.
+ *
+ * The chat's owner is projected as the effective character of the scope's current chat copy, so it is
+ * read again when its stored revision, the chat's pin, or the pinned snapshot's revision differs from
+ * what the projection holds; a pin change therefore reaches a job here, as an edit of the owner does.
+ * When the chat's pin names a snapshot that is gone, the projection is left as it was: the job ends
+ * on the card it had, and the next admission refuses. An unchanged character costs revision lookups
+ * only, no record read. Any other character is its stored record.
+ */
 export function refreshCharacter(
     store: ResourceStore,
     kinds: ResourceKindRegistry,
@@ -1025,27 +1109,48 @@ export function refreshCharacter(
     const revisions = (scope.characterRevisions ??= new Map());
     const index = scope.db.characters.findIndex((entry) => entry?.chaId === characterId);
     const revision = store.revisionOf(kind, characterId);
+    const chat = characterId === scope.characterId ? scopeChat(scope) : undefined;
+    const pin = pinnedVersionId(chat);
+    const versionsKind = pin === undefined ? undefined : characterVersionsKind(kinds);
+    const version = characterId === scope.characterId ? (scope.characterVersion ??= { current: null }) : undefined;
+    const held = version?.current;
+    const pinCurrent =
+        pin === held?.id &&
+        (pin === undefined || (versionsKind ? store.revisionOf(versionsKind, pin) : null) === held?.revision);
     if (
         revisions.has(characterId) &&
         revisions.get(characterId) === revision &&
-        (revision === null ? index < 0 : index >= 0)
+        (revision === null ? index < 0 : index >= 0) &&
+        pinCurrent
     ) {
         return revision !== null;
     }
     const row = store.get(kind, characterId);
-    revisions.set(characterId, row?.revision ?? null);
     if (!row) {
+        revisions.set(characterId, null);
         if (index >= 0) {
             scope.db.characters.splice(index, 1);
+        }
+        if (version) {
+            version.current = null;
         }
         return false;
     }
     const chats = index >= 0 ? scope.db.characters[index].chats : [];
-    const next = characterShell(row.data, chats);
+    const effective = overlayPinnedVersion(store, versionsKind, characterShell(row.data, chats), chat);
+    if (effective.missingVersionId !== undefined) {
+        // The stored revision is not recorded, so a later refresh looks again.
+        return index >= 0;
+    }
+    revisions.set(characterId, row.revision);
+    if (version) {
+        version.current =
+            effective.versionId === undefined ? null : { id: effective.versionId, revision: effective.versionRevision };
+    }
     if (index >= 0) {
-        scope.db.characters[index] = next;
+        scope.db.characters[index] = effective.character;
     } else {
-        scope.db.characters.push(next);
+        scope.db.characters.push(effective.character);
     }
     return true;
 }

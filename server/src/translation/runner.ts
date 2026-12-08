@@ -27,7 +27,14 @@ import type { JobChannel } from "../jobs/channel.ts";
 import { checkChatBinding, readChatBindingState } from "../jobs/chatBinding.ts";
 import { GenerationRunnerError } from "../jobs/generationJobs.ts";
 import type { MessageGuard } from "../jobs/generationLock.ts";
-import { ChatBindingError, type JobScope, loadJobScope, scopeChat } from "../jobs/jobScope.ts";
+import { characterVersionGoneBody } from "../jobs/effectiveCharacter.ts";
+import {
+    CharacterVersionGoneError,
+    ChatBindingError,
+    type JobScope,
+    loadJobScope,
+    scopeChat,
+} from "../jobs/jobScope.ts";
 import { requestChatDataOuter } from "../llm/outer.ts";
 import { collectSecrets, createRedactor } from "../llm/redact.ts";
 import type { requestDataResponse } from "../llm/request.ts";
@@ -83,7 +90,14 @@ export type TranslateFailureStatus = 404 | 409 | 429 | 500 | 502 | 503 | 504;
  */
 export type TranslateMessageResult =
     | { ok: true; outcome: "applied" | "ignored" | "fresh"; translation: MessageTranslation | null }
-    | { ok: false; status: TranslateFailureStatus; error: string; problems?: ChatBindingProblem[] };
+    | {
+          ok: false;
+          status: TranslateFailureStatus;
+          error: string;
+          problems?: ChatBindingProblem[];
+          /** With `characterVersionGone`: the snapshot the chat names. */
+          versionId?: string;
+      };
 
 /** How a run ends early: the abort reason of its controller, and a failure thrown inside it. */
 class TranslationEnd extends Error {
@@ -561,6 +575,14 @@ export function createTranslationRunner(deps: {
                     status: 409,
                     error: error.refusal.error,
                     ...(error.refusal.error === "chatBindingIncomplete" ? { problems: error.refusal.problems } : {}),
+                });
+            }
+            // The chat is pinned to a character version snapshot that is gone: no translation with another card.
+            if (error instanceof CharacterVersionGoneError) {
+                return Promise.resolve({
+                    ok: false,
+                    status: 409,
+                    ...characterVersionGoneBody(error.versionId),
                 });
             }
             if (error instanceof GenerationRunnerError && error.status === 404) {

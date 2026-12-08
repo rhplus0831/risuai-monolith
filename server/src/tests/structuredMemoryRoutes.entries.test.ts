@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
 import type { MemoryPage, MemoryThread } from "../../../shared/structuredMemory.ts";
+import { greetingSourceHash } from "../data/memoryStore.ts";
 import {
     answer,
     base,
@@ -10,9 +11,40 @@ import {
     page,
     server,
     setupStructuredMemoryRoutes,
+    memorySnapshot,
 } from "./structuredMemoryRoutesHarness.ts";
 
 setupStructuredMemoryRoutes();
+
+it("refuses an orphan event sweep when the pinned snapshot is gone and preserves stored memory", async () => {
+    const s = await server();
+    const retracted = {
+        ...event("greeting-event"),
+        status: "retracted" as const,
+        greeting: { fmIndex: -1, hash: greetingSourceHash("Pinned greeting") },
+    };
+    const revision = s.write({ events: [retracted] });
+    s.store.applyChanges({
+        chats: [
+            {
+                characterId,
+                chatId,
+                baseRevision: s.store.chatRevision(characterId, chatId),
+                ops: [{ op: "meta", set: { characterVersionId: "gone" } }],
+            },
+        ],
+    });
+    const before = memorySnapshot(s, chatId);
+    // The head has no greeting. Falling back to it would wrongly sweep this greeting citation.
+    const response = await s.json(`${base}/events/remove`, {
+        revision,
+        ids: [retracted.id],
+        orphans: true,
+    });
+    expect.soft(response.status).toBe(409);
+    expect.soft(await response.json()).toMatchObject({ error: "characterVersionGone", versionId: "gone" });
+    expect(memorySnapshot(s, chatId)).toEqual(before);
+});
 
 const charPage = (id: string, title: string, extra: Partial<MemoryPage> = {}): MemoryPage => ({
     ...page(id, `${title} bio`),

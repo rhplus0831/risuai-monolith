@@ -1186,6 +1186,16 @@ describe("the two-call protocol", () => {
 });
 
 describe("the transform's admission", () => {
+    it("returns characterVersionGone instead of rendering the head for a missing snapshot", async () => {
+        await batch({
+            ops: [character("gone-pin-owner")],
+            chats: [chatCreate("gone-pin-owner", "k", { characterVersionId: "gone" })],
+        });
+        const result = await render("gone-pin-owner", "k", [target("row", "gone-pin-owner", "{{char}}")]);
+        expect(result.status).toBe(409);
+        expect(result.body).toEqual({ error: "characterVersionGone", versionId: "gone" });
+    });
+
     it.each([
         ["neither source nor digest", { sourceDigest: undefined }],
         ["both source and digest", { source: "row" }],

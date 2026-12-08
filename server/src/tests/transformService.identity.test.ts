@@ -70,6 +70,8 @@ function openDisplayService(globalLore: unknown[] = []) {
         scriptWorkers: { createBudget: () => createLuaBudget() },
     } as unknown as GenerationRunnerDeps);
     return {
+        store,
+        kinds,
         service,
         context,
         patch,
@@ -85,6 +87,78 @@ beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout"
 afterEach(() => vi.useRealTimers());
 
 describe("display result identities", () => {
+    it("separates pinned and head renders on loads and on zero-load cache probes", async () => {
+        const h = openDisplayService();
+        const versions = h.kinds.get("characterVersions")!;
+        const characters = h.kinds.get("characters")!;
+        h.store.put(
+            versions,
+            "v1",
+            { id: "v1", characterId: "a", label: "v1", createdAt: 1, card: { name: "Name v1" } },
+            null,
+        );
+        const owner = h.store.get(characters, "a")!;
+        h.store.put(
+            characters,
+            "a",
+            {
+                ...(owner.data as object),
+                name: "Name v2",
+                versions: [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }],
+            },
+            owner.revision,
+        );
+        const request: TransformRequest = {
+            clientId: "tab",
+            mode: "editdisplay",
+            context: h.context,
+            targets: [{ id: "row", kind: "text", sourceId: "a", chatIndex: -1, source: "{{char}}" }],
+        };
+        const run = () => h.service.transform(request, new AbortController().signal);
+        const loads = vi.spyOn(h.store, "readRefs");
+        try {
+            const keys: string[] = [];
+            for (const pin of [undefined, "v1", undefined]) {
+                h.patch(
+                    pin
+                        ? { op: "meta", set: { characterVersionId: pin } }
+                        : { op: "meta", unset: ["characterVersionId"] },
+                );
+                // A no-cache companion forces the ordinary loaded path while this target can hit its cache.
+                request.targets.push({
+                    id: "force-load",
+                    kind: "text",
+                    sourceId: "a",
+                    chatIndex: -1,
+                    source: "fresh",
+                    noCache: true,
+                });
+                const loaded = await run();
+                const result = loaded.results.find(({ id }) => id === "row")!;
+                expect(result).toMatchObject({ ok: true, text: pin ? "Name v1" : "Name v2" });
+                if (!result.ok) throw new Error(result.error);
+                keys.push(result.key);
+                request.targets.pop();
+                request.targets[0].knownKey = result.key;
+                loads.mockClear();
+                expect(await run()).toEqual({ results: [], same: [{ id: "row", key: result.key }] });
+                expect(loads).not.toHaveBeenCalled();
+                delete request.targets[0].knownKey;
+            }
+            expect(keys[0]).not.toBe(keys[1]);
+            expect(keys[2]).toBe(keys[0]);
+            // Keep the head's known key while changing only the pin. The cache-only probe must not confirm it.
+            request.targets[0].knownKey = keys[0];
+            h.patch({ op: "meta", set: { characterVersionId: "v1" } });
+            const switched = await run();
+            expect(switched.same).toBeUndefined();
+            expect(switched.results).toMatchObject([{ ok: true, text: "Name v1", key: keys[1] }]);
+        } finally {
+            loads.mockRestore();
+            await h.close();
+        }
+    });
+
     it.each(["localLore", "loreOverrides"] as const)(
         "returns reordered %s in full instead of confirming the previous lorebook text",
         async (field) => {

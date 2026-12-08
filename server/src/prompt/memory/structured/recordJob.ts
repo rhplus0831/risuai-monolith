@@ -211,6 +211,7 @@ async function runWindows(
             }
             return commitWindow(store, {
                 charactersKind: deps.kinds.get(RESOURCE_KIND.characters)!,
+                characterVersionsKind: deps.kinds.get(RESOURCE_KIND.characterVersions),
                 input,
                 window,
                 ceiling,

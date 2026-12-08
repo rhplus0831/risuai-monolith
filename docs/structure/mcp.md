@@ -149,6 +149,10 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   `Error:` for a refused value and leave the record untouched.
 - On both hosts, `risu-list-characters` filters [archived groups](characters-modules.md#archived-groups) before
   pagination. Character and chat tools refuse a lookup that resolves to a group, including by id.
+- While the job's chat is pinned to a character version snapshot, `internal:risuai` answers a lookup that resolves (by
+  id or name) to the job's character with its [effective character](server-generation.md#effective-character). The
+  catalog listing stays the stored records. `updateCharacter` refuses card fields of that character, reading the stored
+  chat's pin right before the write.
 - Preserve the chat target through `callMCPTool` for graph memory, the implicit character's history, and nested LLM
   requests. AI access gets the captured prompt and model preset ids when the context names that same chat. For `null`
   and omitted targets see `MCPClientLike` and the entrypoint comments in `mcp.ts`.

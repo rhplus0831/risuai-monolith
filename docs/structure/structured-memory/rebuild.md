@@ -89,7 +89,9 @@ details, so its localized message names all three modes.
 `rebuildPlan` supplies message ids and optional greeting citations for `begin` to persist. `rebuildWork` rereads the
 chat and the owner before handing each entry to `rebuildWindow`. The writer's `commitWindow` checks the sources again,
 including the greeting. `rebuildPlan` and `rebuildWindow` own mode exclusions, grouping, and the window ceiling. The
-cost preview shares planning through `rebuildEntryPlan`.
+cost preview shares planning through `rebuildEntryPlan`. The owner here is the chat's
+[effective character](../server-generation.md#effective-character): with its pinned snapshot gone, the cost preview and
+the routes answer 409 `characterVersionGone`, and the window loop and the swap stop as `windowChanged` without writing.
 
 `rebuildOlderGrouping` enables larger older windows only when `rebuildCompactOlder` is explicitly true. Normalized
 settings enable it by default, keeping the latest 30 confirmed turns at the requested one- or two-turn cadence and

@@ -239,7 +239,10 @@ function partitionKnownResults(
  * inputs, and non-character revisions kept by `displayKinds.ts` except `globalChatVariables`.
  * It includes display identities of the owner and valid stored message
  * speakers: stored JSON before runtime chats are attached, without legacy `lastInteraction`,
- * preserving property order; absence is `missing`. The canonical metadata digest keeps `note`,
+ * preserving property order; absence is `missing`. For a chat pinned to a character version snapshot
+ * the owner's identity is a digest of that stored identity, the snapshot's id and the snapshot
+ * record's revision (`ownerIdentity` in `displayScope.ts`), so the head and each snapshot render
+ * under their own keys. The canonical metadata digest keeps `note`,
  * `localLore`, `loreOverrides`, `name`, `modules`, `bindedPersona`, `promptPresetId`, `modelPresetId`
  * and `fmIndex`, with the defaults in `baseKey`; the lore fields keep stored property order because
  * CBS serializes them. Each target adds its kind, message id for a message (null otherwise), absolute
@@ -271,7 +274,8 @@ function partitionKnownResults(
  * `chatMeta`'s revision, `scriptstate` and `GLGlobalVariables`, and the global-variable value memo
  * keyed by its record revision (reading that record only on a memo miss). The `chatCharacters`
  * memo uses owner id, chat id and chat revision, remembers member and speaker ids including missing
- * ones, and checks the owner's display identity. A missing memo or changed owner requires a load;
+ * ones, and checks the owner's display identity (a pinned chat's covers its snapshot: the probe
+ * reads the snapshot record's revision, not its data). A missing memo or changed owner requires a load;
  * other character records are read only on identity-memo misses. The probe reads no message rows.
  * If every cache miss is digest-only, the probe answers hits plus `needSource` without a load.
  * Any source-bearing miss or failed admission memo check still requires the ordinary load.
@@ -613,7 +617,10 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
      * Changed scoped revisions miss the memo and load; unrelated edits then hit the load's result
      * cache probe under the same content key. A cold chat memo misses before resolving any
      * identity, so its load reads the owner just once. A changed owner identity also misses (group
-     * membership may have changed). The load reports any missing record or binding refusal.
+     * membership may have changed). The owner's identity is the one of the card the chat uses: for a
+     * chat pinned to a character version snapshot it covers the snapshot's id and current revision, so
+     * a pin change or a snapshot that is gone misses too. The load reports any missing record, binding
+     * refusal, or pinned snapshot that is gone.
      */
     const cachedResults = (request: TransformRequest, epoch: string): TransformResponse | null => {
         if (request.targets.length === 0 || request.targets.some((target) => target.noCache)) {
@@ -635,7 +642,11 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
         if (!memo) {
             return null;
         }
-        const ownerIdentity = displayScopes.resolveIdentities([characterId], revisions).get(characterId)!;
+        // The owner as this chat uses it: a pinned chat's identity covers its snapshot, as a load's does.
+        const ownerIdentity = displayScopes.ownerIdentity(
+            displayScopes.resolveIdentities([characterId], revisions).get(characterId)!,
+            chatRecord.data,
+        );
         if (ownerIdentity !== memo.ownerIdentity) {
             return null;
         }

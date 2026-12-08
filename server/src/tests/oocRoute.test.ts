@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { expect, it, onTestFinished, vi } from "vitest";
-import type { Chat, Database } from "../../../shared/database.ts";
+import type { Chat, Database, character } from "../../../shared/database.ts";
+import { extractCardSnapshot } from "../../../shared/characterVersions.ts";
 import type { LlmRequestEvent } from "../../../shared/llm/request.ts";
 import { NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import type { GenerationRunner } from "../jobs/generationJobs.ts";
@@ -130,6 +131,75 @@ async function setup(
 
 const log = (anchorMessageId = "anchor"): Chat["oocLog"] => ({
     exchange: { id: "exchange", segment: "segment", anchorMessageId, question, time: 1 },
+});
+
+it("answers OOC with the pinned greeting and refuses a missing snapshot", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    onTestFinished(() => {
+        vi.useRealTimers();
+    });
+    const realFetch = globalThis.fetch;
+    const prompts: unknown[] = [];
+    const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        if (String(input) !== providerUrl) return realFetch(input, init);
+        const body = typeof init?.body === "string" ? init.body : new TextDecoder().decode(init?.body as Uint8Array);
+        prompts.push(JSON.parse(body).messages);
+        return Response.json({ choices: [{ message: { content: "The door protects the archive." } }] });
+    });
+    onTestFinished(() => upstream.mockRestore());
+    const { client, post } = await setup(log(), undefined, { useStreaming: false });
+    const head = (await (await client.get("characters", "owner")).json()) as { data: character; revision: string };
+    const readChat = async () =>
+        (
+            (await (
+                await client.json("/api/resources/read", { chats: [{ characterId: "owner", id: "chat" }] })
+            ).json()) as any
+        ).chats[0];
+    const versionRevision = await client.create("characterVersions", "v1", {
+        id: "v1",
+        characterId: "owner",
+        label: "v1",
+        createdAt: 1,
+        card: { ...extractCardSnapshot(head.data), name: "Name v1", firstMessage: "Greeting v1 from {{char}}" },
+    });
+    expect(
+        (
+            await client.put("characters", "owner", {
+                baseRevision: head.revision,
+                data: {
+                    ...head.data,
+                    name: "Name v2",
+                    firstMessage: "Greeting v2",
+                    versions: [{ id: "v1", label: "v1", characterVersion: "1", createdAt: 1 }],
+                },
+            })
+        ).status,
+    ).toBe(200);
+    expect(
+        (
+            await client.json("/api/resources/batch", {
+                chats: [
+                    {
+                        characterId: "owner",
+                        chatId: "chat",
+                        baseRevision: (await readChat()).revision,
+                        ops: [{ op: "meta", set: { characterVersionId: "v1", fmIndex: -1 } }],
+                    },
+                ],
+            })
+        ).status,
+    ).toBe(200);
+    const response = await post();
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.text()).toContain("The door protects the archive.");
+    expect(prompts).toHaveLength(1);
+    expect(JSON.stringify(prompts[0])).toContain("Greeting v1 from Name v1");
+    expect(JSON.stringify(prompts[0])).not.toContain("v2");
+    expect((await client.remove("characterVersions", "v1", `?baseRevision=${versionRevision}`)).status).toBe(200);
+    const missing = await post();
+    expect(missing.status).toBe(409);
+    expect(await missing.json()).toMatchObject({ error: "characterVersionGone", versionId: "v1" });
+    expect(prompts).toHaveLength(1);
 });
 
 it("assembles the stored exchange on the server and streams only the answer to the tab", async () => {

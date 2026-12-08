@@ -85,6 +85,7 @@ import {
     scopeChat,
     scopeHistoryChat,
 } from "../jobs/jobScope.ts";
+import { resolveEffectiveCharacter } from "../jobs/effectiveCharacter.ts";
 import {
     createJobRunState,
     createDetachedRunSetup,
@@ -1573,11 +1574,10 @@ async function runSpeaker(arg: {
                 if (!chat) {
                     return null;
                 }
-                // The owner's greeting as stored now (a projection may be older).
-                const charactersKind = kinds.get(RESOURCE_KIND.characters);
-                const stored = charactersKind
-                    ? (store.get(charactersKind, characterId)?.data as character | groupChat | undefined)
-                    : undefined;
+                // The greeting of the chat's effective character as stored now (a projection may be
+                // older): the card the chat is pinned to, or its owner's current one. A pin whose
+                // snapshot is gone has no greeting to read, like an owner that is gone.
+                const stored = resolveEffectiveCharacter(store, kinds, characterId, chat)?.character;
                 if (!stored || stored.type === "group") {
                     return null;
                 }

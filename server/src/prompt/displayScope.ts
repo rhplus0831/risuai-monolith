@@ -23,8 +23,15 @@ import type { ResourceKind, ResourceKindRegistry } from "../data/kinds.ts";
 import { isValidResourceId, type ResourceStore } from "../data/resourceStore.ts";
 import { bindingLookup, checkChatBinding, type SentBindingIds } from "../jobs/chatBinding.ts";
 import { jobModules } from "../jobs/cbsHost.ts";
+import {
+    characterVersionsKind,
+    overlayPinnedVersion,
+    pinnedOwnerIdentity,
+    pinnedVersionId,
+} from "../jobs/effectiveCharacter.ts";
 import { GenerationRunnerError } from "../jobs/generationJobs.ts";
 import {
+    CharacterVersionGoneError,
     ChatBindingError,
     jobScopeKinds,
     readCharacters,
@@ -196,6 +203,12 @@ function createEntryCache<T>(bounds: CacheBounds) {
  * callers must only mutate their target overlays, never these raw entries or their containers.
  * Completed scoped key inputs are memoized by all selection dependencies. Unrelated collection
  * edits require a load but can retain the result key; unchanged state keeps the zero-load path.
+ *
+ * The chat's owner is projected as the chat's effective character (`effectiveCharacter.ts`): a chat
+ * pinned to a character version snapshot renders with that snapshot's card, read by id (the
+ * `characterVersions` kind is never read whole and has no entry in the scope's `revisions`). The
+ * owner's identity then covers the snapshot too (`ownerIdentity`), so the memos and result keys of
+ * a pinned render never answer another snapshot's render or the head's.
  */
 export function createDisplayScopeLoader(
     store: ResourceStore,
@@ -355,6 +368,21 @@ export function createDisplayScopeLoader(
     };
 
     /**
+     * The display identity of a chat's owner: the stored record's identity (`head`) for a chat that
+     * follows its owner's card, and for a pinned chat a digest of that identity, the snapshot's id,
+     * and the snapshot record's current revision, read without its data. A load and a result-cache
+     * probe both call this, so they agree on the identity of one stored state.
+     */
+    const ownerIdentity = (head: string, chat: Pick<Chat, "characterVersionId"> | null | undefined): string => {
+        const versionId = pinnedVersionId(chat);
+        if (versionId === undefined) {
+            return head;
+        }
+        const versionsKind = characterVersionsKind(kinds);
+        return pinnedOwnerIdentity(head, versionId, versionsKind ? store.revisionOf(versionsKind, versionId) : null);
+    };
+
+    /**
      * Current identities for a result-cache probe. An absent revision means `missing`; an evicted
      * digest means unknown and must read the record. A stamp costs one read and digest, then hits
      * the memo even when the display identity is unchanged.
@@ -486,10 +514,27 @@ export function createDisplayScopeLoader(
 
         const characters = characterRecords.map((record) => characterShell(record.data));
         db.characters = characters;
-        const owner = characters.find((entry) => entry.chaId === context.characterId);
-        if (!owner) {
+        const ownerIndex = characters.findIndex((entry) => entry.chaId === context.characterId);
+        if (ownerIndex < 0) {
             throw new GenerationRunnerError(404, "The job's chat no longer exists");
         }
+        // The snapshot's record alone, by id, in the same synchronous step as the reads above.
+        const effective = overlayPinnedVersion(
+            store,
+            characterVersionsKind(kinds),
+            characters[ownerIndex],
+            chatRecord.data as Chat,
+        );
+        if (effective.missingVersionId !== undefined) {
+            throw new CharacterVersionGoneError(effective.missingVersionId);
+        }
+        const owner = effective.character;
+        characters[ownerIndex] = owner;
+        // A group owner takes no snapshot, so its identity follows the chat's pin as a probe computes it.
+        identities.set(
+            context.characterId,
+            ownerIdentity(identities.get(context.characterId)!, chatRecord.data as Chat),
+        );
         (owner as unknown as { chats: Chat[] }).chats = [chatRecord.data as Chat];
 
         const speaker = characters.find((entry) => entry.chaId === context.speakerChaId);
@@ -541,6 +586,12 @@ export function createDisplayScopeLoader(
             chatRevision: chatRecord.revision,
             chatSourceGeneration: chatRecord.sourceGeneration,
             revisions,
+            characterVersion: {
+                current:
+                    effective.versionId === undefined
+                        ? null
+                        : { id: effective.versionId, revision: effective.versionRevision },
+            },
             characterRevisions,
             charactersKind,
             promptPreset: preset,
@@ -565,6 +616,7 @@ export function createDisplayScopeLoader(
     return {
         load,
         resolveIdentities,
+        ownerIdentity,
         cachedKeyInputs,
         globalVariables,
         clear() {
