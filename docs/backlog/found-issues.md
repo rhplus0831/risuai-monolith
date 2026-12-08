@@ -33,7 +33,7 @@ Words the entries use:
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 2
-- [Structured Memory](#structured-memory): 2
+- [Structured Memory](#structured-memory): 1
 
 ## Backup and sync
 
@@ -100,11 +100,3 @@ Words the entries use:
 **Why it matters:** a chat with many retained non-recorded writer runs or large selected story/thread records can exceed the intended per-round read budget.
 
 **Suggested handling:** charge writer runs and by-ID reads against the round byte budget and return continuations for overflow records.
-
-### Rebuild Abandon confirmation identifies only the chat, not the rebuild run ID
-
-`src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte:608` cancels the chat's active rebuild without naming a specific run ID, so if one rebuild finishes and another tab starts a replacement while the Abandon confirmation dialog is open, confirming the stale dialog cancels the replacement run and discards its staged data. Traced in source (`wr3-inv-awaits` W4).
-
-**Why it matters:** a multi-tab user confirming an outdated Abandon prompt can discard a newly started rebuild's staged progress.
-
-**Suggested handling:** include a stable rebuild run ID in status responses and require it to match on abandon.

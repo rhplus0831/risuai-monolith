@@ -125,6 +125,33 @@ function serveRebuildContents() {
     return state;
 }
 
+it("sends the rebuild identity captured before confirmation and refreshes after a conflict", async () => {
+    const state = serveRebuildContents();
+    state.rebuild = { runId: "first", mode: "rebuild", done: 1, total: 3, resumable: true };
+    const fetch = io.authFetch.getMockImplementation()!;
+    const abandon = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ reason: "changed" }, { status: 409 }));
+    io.authFetch.mockImplementation((url, init, options) =>
+        url.endsWith("/rebuild/abandon") ? abandon(url, init, options) : fetch(url, init, options),
+    );
+
+    await open();
+    const progress = () => query("[data-memory-rebuild-progress]")?.textContent;
+    expect(progress()).toBe(language.structuredMemory.rebuild.progress(1, 3));
+    const confirmation = deferred<boolean>();
+    vi.mocked(alertConfirm).mockReturnValueOnce(confirmation.promise);
+    press("[data-memory-rebuild-abandon]");
+    expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.structuredMemory.rebuild.abandonConfirm.rebuild);
+    expect(abandon).not.toHaveBeenCalled();
+
+    state.rebuild = { runId: "replacement", mode: "rebuild", done: 2, total: 3, resumable: true };
+    confirmation.resolve(true);
+    await settle();
+
+    expect(abandon.mock.calls.map(([, init]) => init?.body)).toEqual([JSON.stringify({ runId: "first" })]);
+    expect(progress()).toBe(language.structuredMemory.rebuild.progress(2, 3));
+    expect(alertToast).not.toHaveBeenCalled();
+});
+
 it("shows only the first of two status rows until the count is expanded and removes the hidden status on collapse", async () => {
     serveAdoptionContents();
     await open();
@@ -159,7 +186,7 @@ it("shows only the first of two status rows until the count is expanded and remo
 it("keeps a rebuild run directly below a contents failure and counts the read-only row and pending updates as hidden", async () => {
     const contents = serveRebuildContents();
     contents.recordedLanguage = null;
-    contents.rebuild = { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };
+    contents.rebuild = { runId: "run", mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };
     (contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">).pendingPatches = 3;
     settings.hypaV3Presets.items[0].settings.structured!.cadence = "everyTurn";
     await open();
@@ -258,7 +285,7 @@ it("offers the rebuild choices last in Settings, off while read-only, a memory t
     await settle();
     expect(query("[data-memory-rebuild-offer]")).toBeNull();
     contents.adoption.adoptable = 0;
-    contents.rebuild = { mode: "rebuild", done: 1, total: 5, resumable: true };
+    contents.rebuild = { runId: "run", mode: "rebuild", done: 1, total: 5, resumable: true };
     click("[data-memory-panel-refresh]");
     await settle();
     expect(query("[data-memory-rebuild-offer]")).toBeNull();
@@ -778,7 +805,7 @@ it("includes the older-turn grouping note in rebuild confirmations only when cos
 
 it("keeps a rebuild abandoned when an unmounted Pages tab finishes its older read", async () => {
     const state = serveRebuildContents();
-    state.rebuild = { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };
+    state.rebuild = { runId: "run", mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };
     await open();
     const stale = structuredClone(state);
     const pending = deferred<void>();
@@ -874,7 +901,7 @@ it.each(["held", "threads"] as const)(
         await settle();
         expect(held).toBe(true);
         // The settled abandon makes the refresh start a new request while the tab still awaits the old one.
-        expect(await abandonStructuredMemoryRebuild(ref)).toMatchObject({ outcome: "ok" });
+        expect(await abandonStructuredMemoryRebuild(ref, "run")).toMatchObject({ outcome: "ok" });
         click("[data-memory-panel-refresh]");
         await settle();
         expect(refreshed).toBe(true);
@@ -883,7 +910,7 @@ it.each(["held", "threads"] as const)(
         stale.resolve(
             Response.json({
                 ...state,
-                rebuild: { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" },
+                rebuild: { runId: "run", mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" },
             }),
         );
         await settle();
@@ -894,7 +921,7 @@ it.each(["held", "threads"] as const)(
 
 it("retains stopped rebuild controls and the write fence until a refresh confirms the rebuild ended", async () => {
     const state = serveRebuildContents();
-    state.rebuild = { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };
+    state.rebuild = { runId: "run", mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };
     await open();
 
     const fetch = io.authFetch.getMockImplementation()!;
@@ -921,7 +948,7 @@ it("retains stopped rebuild controls and the write fence until a refresh confirm
 
 it("shows run progress and pause or resumable controls and always permits abandon while read-only", async () => {
     const state = serveRebuildContents();
-    state.rebuild = { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };
+    state.rebuild = { runId: "run", mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" };
     io.runServerJob.mockResolvedValue(previewAnswer({}));
     vi.mocked(alertConfirm).mockReset().mockResolvedValue(true);
     await open();
@@ -969,7 +996,7 @@ it("shows run progress and pause or resumable controls and always permits abando
         expect.objectContaining({ method: "DELETE" }),
     ]);
     expect(query("[data-memory-rebuild-abandon]")!.closest("button")!.disabled).toBe(false);
-    state.rebuild = { mode: "backfill", done: 3, total: 5, resumable: false };
+    state.rebuild = { runId: "run", mode: "backfill", done: 3, total: 5, resumable: false };
     noteMemoryTaskFrame({
         type: "memoryTask",
         epoch,

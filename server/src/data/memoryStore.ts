@@ -1006,6 +1006,7 @@ export type MemoryRebuildPlanEntry = readonly string[] | { ids: readonly string[
 
 /** The row of a chat's run but its plan, which only `rebuild.plan` reads. */
 type RebuildRow = {
+    runId: string;
     mode: StructuredMemoryRebuildMode;
     revision: number;
     sourceReplaced: number;
@@ -1417,12 +1418,12 @@ export function createMemoryTables(
             `(SELECT COALESCE(SUM(octet_length(data)), 0) FROM ${MEMORY_TABLES.facts.table} WHERE chatSeq = ?) AS bytes`,
     );
     const selectRun = db.prepare(
-        "SELECT mode, revision, sourceReplaced, cursor, total, reason, error FROM memory_rebuilds WHERE chatSeq = ?",
+        "SELECT runId, mode, revision, sourceReplaced, cursor, total, reason, error FROM memory_rebuilds WHERE chatSeq = ?",
     );
     const selectRunPlan = db.prepare("SELECT plan FROM memory_rebuilds WHERE chatSeq = ?");
     const selectStagedHeld = db.prepare("SELECT heldCandidates FROM memory_rebuilds WHERE chatSeq = ?");
     const insertRun = db.prepare(
-        "INSERT INTO memory_rebuilds (chatSeq, mode, revision, cursor, total, plan) VALUES (?, ?, 0, 0, ?, ?)",
+        "INSERT INTO memory_rebuilds (chatSeq, runId, mode, revision, cursor, total, plan) VALUES (?, ?, ?, 0, 0, ?, ?)",
     );
     const moveRun = db.prepare(
         "UPDATE memory_rebuilds SET revision = ?, cursor = MIN(total, cursor + ?), " +
@@ -2008,7 +2009,7 @@ export function createMemoryTables(
                 if (selectRun.get(chat.seq)) {
                     throw new ResourceValidationError("This chat already holds a rebuild");
                 }
-                insertRun.run(chat.seq, mode, plan.length, JSON.stringify(plan));
+                insertRun.run(chat.seq, randomUUID(), mode, plan.length, JSON.stringify(plan));
                 const kinds = changedKinds(seed);
                 if (!namesNothing(kinds)) {
                     moveRun.run(staged.write(chat.seq, 0, kinds), 0, null, chat.seq);
@@ -2086,6 +2087,7 @@ export function createMemoryTables(
                 const run = runOf(characterId, chatId)?.run;
                 return run
                     ? {
+                          runId: run.runId,
                           mode: run.mode,
                           done: run.cursor,
                           total: run.total,

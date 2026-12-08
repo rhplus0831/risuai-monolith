@@ -273,6 +273,7 @@ const MEMORY_REBUILD_TABLES_SQL = `
     CREATE TABLE IF NOT EXISTS memory_rebuilds (
         chatSeq INTEGER PRIMARY KEY REFERENCES chats (seq) ON DELETE CASCADE,
         mode TEXT NOT NULL,
+        runId TEXT NOT NULL DEFAULT '',
         revision INTEGER NOT NULL,
         sourceReplaced INTEGER NOT NULL DEFAULT 0,
         cursor INTEGER NOT NULL,
@@ -1625,6 +1626,11 @@ export function openChatSchema(db: DatabaseSync): void {
     if (!rebuildColumns.some(({ name }) => name === "heldCandidates")) {
         db.exec(`ALTER TABLE memory_rebuilds ADD COLUMN ${MEMORY_HELD_COLUMN_SQL}`);
     }
+    if (!rebuildColumns.some(({ name }) => name === "runId")) {
+        db.exec("ALTER TABLE memory_rebuilds ADD COLUMN runId TEXT NOT NULL DEFAULT ''");
+    }
+    // Give existing runs a durable identity without changing their plan or staged progress.
+    db.exec("UPDATE memory_rebuilds SET runId = lower(hex(randomblob(16))) WHERE runId = ''");
     const version = String(SUMMARY_PROJECTION_VERSION);
     const stored = db.prepare("SELECT value FROM meta WHERE key = 'summaryProjectionVersion'").get() as
         { value: string } | undefined;

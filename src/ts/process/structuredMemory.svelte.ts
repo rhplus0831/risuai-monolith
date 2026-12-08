@@ -837,6 +837,8 @@ function isAdoption(value: unknown): value is StructuredMemoryAdoption {
 function isRebuild(value: unknown): value is StructuredMemoryRebuild {
     return (
         isPlainObject(value) &&
+        typeof value.runId === "string" &&
+        value.runId.length > 0 &&
         STRUCTURED_MEMORY_REBUILD_MODES.some((mode) => mode === value.mode) &&
         storedCount(value.done) !== undefined &&
         storedCount(value.total) !== undefined &&
@@ -1810,8 +1812,13 @@ export function clearStructuredMemory(
  */
 export function abandonStructuredMemoryRebuild(
     ref: ChatRef,
+    runId: string,
 ): Promise<StructuredMemoryResult<StructuredMemoryAbandonAnswer>> {
-    return readAnswer(`${chatPath(ref)}/rebuild/abandon`, parseAbandonAnswer, editRefusalOf, { method: "POST" });
+    return readAnswer(`${chatPath(ref)}/rebuild/abandon`, parseAbandonAnswer, editRefusalOf, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ runId }),
+    });
 }
 
 /**

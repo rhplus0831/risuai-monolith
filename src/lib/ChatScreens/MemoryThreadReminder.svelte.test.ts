@@ -282,7 +282,7 @@ it("disables reminder writes for a stopped rebuild and can still open the memory
             revision: "read-r1",
             threads: [key],
             next: null,
-            rebuild: { mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" },
+            rebuild: { runId: "run", mode: "rebuild", done: 1, total: 5, resumable: true, reason: "cancelled" },
         }),
     );
     await open();

@@ -904,6 +904,33 @@ it("persists greeting-bearing rebuild entries and reads legacy id arrays unchang
     }
 });
 
+it("backfills a stable run identity for a legacy rebuild without losing staged progress", () => {
+    const { store, db, file } = fileStore();
+    seed(store);
+    beginRebuild(store);
+    const staged = store.memory.rebuild.staged.readContents("c", "k");
+    store.close();
+    stores.splice(stores.indexOf(store), 1);
+
+    // Recreate a pre-identity database while keeping the active run and its staged records.
+    const columns = db.prepare("PRAGMA table_info(memory_rebuilds)").all();
+    if (columns.some(({ name }) => name === "runId")) {
+        editFile(file, "ALTER TABLE memory_rebuilds DROP COLUMN runId");
+    }
+    const migrated = createResourceStore({ file, kinds });
+    stores.push(migrated);
+    const status = migrated.memory.rebuild.status("c", "k");
+    expect(status).toMatchObject({ runId: expect.stringMatching(/\S/), done: 1, total: 2, resumable: true });
+    expect(migrated.memory.rebuild.staged.readContents("c", "k")).toEqual(staged);
+    migrated.close();
+    stores.pop();
+
+    const reopened = createResourceStore({ file, kinds });
+    stores.push(reopened);
+    expect(reopened.memory.rebuild.status("c", "k")).toEqual(status);
+    expect(reopened.memory.rebuild.staged.readContents("c", "k")).toEqual(staged);
+});
+
 it("persists staged progress across reopen and swaps all live records once, rolling back a failed swap", () => {
     const { store, db, file, events } = fileStore();
     seed(store);
@@ -921,6 +948,7 @@ it("persists staged progress across reopen and swaps all live records once, roll
     const reopened = createResourceStore({ file, kinds });
     stores.push(reopened);
     expect(reopened.memory.rebuild.status("c", "k")).toEqual({
+        runId: expect.any(String),
         mode: "rebuild",
         done: 1,
         total: 2,

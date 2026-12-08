@@ -1516,6 +1516,7 @@ export type StructuredMemoryAdoption = { adoptable: number; declined: boolean; r
  * abandoning is left.
  */
 export type StructuredMemoryRebuild = {
+    runId: string;
     mode: StructuredMemoryRebuildMode;
     done: number;
     total: number;

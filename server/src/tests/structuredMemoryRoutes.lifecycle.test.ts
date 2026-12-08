@@ -1230,7 +1230,7 @@ it.each([
     ["reset-summaries", {}],
     ["events/remove", { ids: ["e"] }],
     ["clear", {}],
-    ["rebuild/abandon", {}],
+    ["rebuild/abandon", { runId: "run" }],
 ])("refuses %s during restore maintenance while keeping reads available", async (route, body) => {
     const s = await server();
     s.write({ pages: [page("p")], events: [event("e")] });

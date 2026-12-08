@@ -697,12 +697,17 @@
 
     /** The question and the toast name the run by its mode, as the progress line does. */
     function pressAbandon() {
-        const mode = rebuild?.mode;
-        if (mode === undefined) {
+        const run = rebuild;
+        if (!run) {
             return;
         }
+        const { mode, runId } = run;
         return pressChoice(
-            abandonStructuredMemoryRebuild,
+            async (ref) => {
+                const result = await abandonStructuredMemoryRebuild(ref, runId);
+                if (result.outcome === "refused" && result.reason === "changed") refresh += 1;
+                return result;
+            },
             ({ abandoned }) => {
                 alertToast(abandoned ? rebuildText.abandoned[mode] : rebuildText.abandonNothing);
             },

@@ -1928,12 +1928,19 @@ it("reads cost previews and durable run metadata and abandons through the epoch-
                 events: [],
                 threads: [],
                 runs: [],
-                rebuild: { mode: "backfill", done: 2, total: 5, resumable: false, reason: "sourceReplaced" },
+                rebuild: {
+                    runId: "run",
+                    mode: "backfill",
+                    done: 2,
+                    total: 5,
+                    resumable: false,
+                    reason: "sourceReplaced",
+                },
                 recordedLanguage: "Korean",
             });
         if (url === `${base}/rebuild/abandon`) {
             expect(init?.method).toBe("POST");
-            expect(init?.body).toBeUndefined();
+            expect(JSON.parse(String(init?.body))).toEqual({ runId: "run" });
             return Response.json({ revision: "r1", abandoned: true });
         }
         throw new Error(`Unexpected request: ${url}`);
@@ -1944,9 +1951,12 @@ it("reads cost previews and durable run metadata and abandons through the epoch-
     });
     expect(await readStructuredMemoryContents(ref)).toMatchObject({
         outcome: "ok",
-        value: { recordedLanguage: "Korean", rebuild: { mode: "backfill", done: 2, total: 5, resumable: false } },
+        value: {
+            recordedLanguage: "Korean",
+            rebuild: { runId: "run", mode: "backfill", done: 2, total: 5, resumable: false },
+        },
     });
-    expect(await abandonStructuredMemoryRebuild(ref)).toEqual({
+    expect(await abandonStructuredMemoryRebuild(ref, "run")).toEqual({
         outcome: "ok",
         value: { revision: "r1", abandoned: true },
     });

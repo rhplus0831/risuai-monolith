@@ -1061,11 +1061,11 @@ type RoundRead = {
  *   record answers `cleared: false` and writes nothing. 400 for a body of another shape, 404 `chatGone`,
  *   409 `{ error, reason: "fenced" }` while `fenced` holds, and 409 `{ error, revision }` when `revision`
  *   is not the current token.
- * - `POST /api/memory/structured/:characterId/:chatId/rebuild/abandon`, with no body: ends the chat's
+ * - `POST /api/memory/structured/:characterId/:chatId/rebuild/abandon`, with `{ runId }`: ends the chat's
  *   rebuild with nothing written live, whatever stopped it, a hold and the memory toggle included,
  *   answered `StructuredMemoryAbandonAnswer`: the chat's task is cancelled and the run and what it staged
  *   go, and the memory revision stays. A chat with no run, which is what a repeat finds, answers
- *   `abandoned: false` and cancels nothing. 404 `chatGone`, and 409 `{ error, reason: "fenced" }` while
+ *   `abandoned: false` and cancels nothing. A different run answers 409 `changed` without cancellation. 404 `chatGone`, and 409 `{ error, reason: "fenced" }` while
  *   a job holds the chat (`chatHeld`) or the chat is trashed.
  *
  * All are authenticated, rate-limited, and epoch-checked (412 `EpochMismatch`); 400 for an id that is
@@ -2918,6 +2918,12 @@ export function registerStructuredMemoryRoutes(
             if (!isValidResourceId(characterId) || !isValidResourceId(chatId)) {
                 return c.json({ error: "characterId and chatId must be ids" }, 400);
             }
+            const read = await readJsonBody(c);
+            if (!read.ok) return read.response;
+            const runId = isPlainObject(read.body) ? read.body.runId : undefined;
+            if (typeof runId !== "string" || !runId.length) {
+                return c.json({ error: "runId must be a nonempty string" }, 400);
+            }
             const epoch = c.req.header(RESOURCE_EPOCH_HEADER);
             if (epoch !== store.epoch()) {
                 return c.json({ error: "EpochMismatch", epoch: store.epoch() }, 412);
@@ -2932,8 +2938,12 @@ export function registerStructuredMemoryRoutes(
                     return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
                 }
                 const { revision } = contents;
-                if (!store.memory.rebuild.status(characterId, chatId)) {
+                const run = store.memory.rebuild.status(characterId, chatId);
+                if (!run) {
                     return compressedJson(c, { revision, abandoned: false } satisfies StructuredMemoryAbandonAnswer);
+                }
+                if (run.runId !== runId) {
+                    return c.json({ error: REFUSAL_TEXT.changed, reason: "changed" }, 409);
                 }
                 cancelTask(characterId, chatId);
                 return compressedJson(c, {

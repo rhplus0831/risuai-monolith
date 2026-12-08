@@ -57,6 +57,49 @@ it("reports durable rebuild progress alongside live threads", async () => {
     });
 });
 
+it("rejects a bodyless abandon request and keeps the current rebuild staged", async () => {
+    const s = await server();
+    stageRun(s);
+    const path = `${base}/rebuild/abandon`;
+
+    expect((await s.request(path, { method: "POST" })).status).toBe(400);
+    expect(s.store.memory.rebuild.status(characterId, chatId)).toMatchObject({ done: 1 });
+    expect(s.store.memory.rebuild.staged.readRecord(characterId, chatId, "pages", "staged")?.data).toEqual(
+        page("staged"),
+    );
+});
+
+it("rejects a stale abandon with 409 and leaves the replacement task and staging intact", async ({
+    onTestFinished,
+}) => {
+    const s = await server();
+    const { rebuild } = s.store.memory;
+    const ref = [characterId, chatId] as const;
+    const path = `${base}/rebuild/abandon`;
+    const revision = s.write({ pages: [page("live")] });
+    stageRun(s);
+    const oldRunId = rebuild.status(...ref)?.runId ?? "legacy-run";
+    rebuild.swap(...ref, { epoch: s.epoch, baseRevision: revision }, {});
+    stageRun(s);
+    const replacement = rebuild.status(...ref)!;
+    const staged = rebuild.staged.readContents(...ref);
+    const cancel = vi.spyOn(s.context.memoryTasks!, "cancel");
+    onTestFinished(() => cancel.mockRestore());
+
+    expect(await answer(await s.json(path, { runId: oldRunId }), 409)).toMatchObject({ reason: "changed" });
+    expect(replacement.runId).not.toBe(oldRunId);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(rebuild.status(...ref)).toEqual(replacement);
+    expect(rebuild.staged.readContents(...ref)).toEqual(staged);
+
+    expect(await answer(await s.json(path, { runId: replacement.runId }))).toMatchObject({ abandoned: true });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith({ chaId: characterId, chatId });
+    expect(rebuild.staged.readContents(...ref)).toBeNull();
+    expect(s.store.memory.readRecord(...ref, "pages", "live")?.data).toEqual(page("live"));
+    expect(await answer(await s.json(path, { runId: replacement.runId }))).toMatchObject({ abandoned: false });
+    expect(cancel).toHaveBeenCalledTimes(1);
+});
+
 it("admits both chapter command shapes and rejects malformed commands before dispatch", async () => {
     const admitted: RunningJob["command"][] = [];
     const s = await server({
@@ -206,10 +249,17 @@ it("fences abandoning a paused rebuild while its chat is trashed and allows resu
     const trashed = await answer(
         await s.chatTrash("trash", { characterId, chatId, revision: s.store.chatRevision(characterId, chatId) }),
     );
-    expect(await answer(await s.request(`${base}/rebuild/abandon`, { method: "POST" }), 409)).toMatchObject({
+    expect(
+        await answer(
+            await s.json(`${base}/rebuild/abandon`, {
+                runId: s.store.memory.rebuild.status(characterId, chatId)!.runId,
+            }),
+            409,
+        ),
+    ).toMatchObject({
         reason: "fenced",
     });
-    await answer(await s.request(`${missingChatBase}/rebuild/abandon`, { method: "POST" }), 404);
+    await answer(await s.json(`${missingChatBase}/rebuild/abandon`, { runId: "missing" }), 404);
     const restored = await answer(await s.chatTrash("restore", { characterId, chatId, revision: trashed.revision }));
     expect((await answer(await s.request(base))).rebuild).toMatchObject(paused);
 
@@ -417,7 +467,13 @@ it("fences generation and memory mutations during a stopped run while allowing p
     await answer(await s.json("/api/generations", { kind: "send", context, clientId: "tab" }));
     await s.context.generationJobs.drain();
     expect(admitted).toEqual(["preview", "send"]);
-    expect(await answer(await s.request(`${base}/rebuild/abandon`, { method: "POST" }))).toMatchObject({
+    expect(
+        await answer(
+            await s.json(`${base}/rebuild/abandon`, {
+                runId: s.store.memory.rebuild.status(characterId, chatId)!.runId,
+            }),
+        ),
+    ).toMatchObject({
         abandoned: true,
     });
     expect(memorySnapshot(s, chatId)).toEqual(before);
@@ -617,7 +673,13 @@ it("refuses held rebuild starts and resumes through the same job admission as re
         expect(memorySnapshot(s, chatId)).toEqual(before);
         if (!resume) expect(s.store.memory.rebuild.status(characterId, chatId)).toBeNull();
     }
-    expect(await answer(await s.request(`${base}/rebuild/abandon`, { method: "POST" }))).toMatchObject({
+    expect(
+        await answer(
+            await s.json(`${base}/rebuild/abandon`, {
+                runId: s.store.memory.rebuild.status(characterId, chatId)!.runId,
+            }),
+        ),
+    ).toMatchObject({
         abandoned: true,
     });
     expect(memorySnapshot(s, chatId)).toEqual(before);
