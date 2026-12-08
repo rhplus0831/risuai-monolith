@@ -2,10 +2,12 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { Chat, Database, character } from "../../../shared/database.ts";
 import { extractCardSnapshot } from "../../../shared/characterVersions.ts";
+import { LLMFormat } from "../../../shared/llm.ts";
 import type { LlmRequestEvent } from "../../../shared/llm/request.ts";
 import { NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import type { GenerationRunner } from "../jobs/generationJobs.ts";
 import type { Tokenizers } from "../prompt/tokenizers/index.ts";
+import { readAll, sse as providerSse } from "./llmRequestsHarness.ts";
 import { createResourceTestClient, type ResourceTestClient, type TestServerOptions } from "./testSupport.ts";
 
 vi.mock("../prompt/tokenizers/workerHost.ts", async (importOriginal) => ({
@@ -23,14 +25,16 @@ const route = "/api/ooc/answer";
 const question = "Why was the brass door locked?";
 const atAnchor = "Private story at the anchor.";
 const providerUrl = "https://ooc-provider.example.test/v1/chat/completions";
+const responsesUrl = "https://ooc-provider.example.test/v1/responses";
 
 async function setup(
     oocLog: Chat["oocLog"],
-    options?: TestServerOptions,
+    options?: TestServerOptions & { responses?: boolean },
     providerSettings?: Partial<Pick<Database, "useStreaming" | "requestRetrys" | "minResponseLengthModel">>,
     chatIds = ["chat"],
 ) {
-    const client = await createResourceTestClient(options);
+    const { responses, ...serverOptions } = options ?? {};
+    const client = await createResourceTestClient(serverOptions);
     onTestFinished(() => client.close());
     const read = async <T>(kind: string) =>
         (await (await client.get(kind, "main")).json()) as { data: T; revision: string };
@@ -55,7 +59,8 @@ async function setup(
                         ...profiles.data[0],
                         modelId: "reverse_proxy",
                         customProxyRequestModel: "test",
-                        forceReplaceUrl: providerUrl,
+                        forceReplaceUrl: responses ? responsesUrl : providerUrl,
+                        ...(responses ? { customAPIFormat: LLMFormat.OpenAIResponseAPI, modelTools: ["search"] } : {}),
                     },
                 ],
             },
@@ -242,6 +247,36 @@ it("assembles the stored exchange on the server and streams only the answer to t
     expect(sse.includes(question) || sse.includes(atAnchor), "SSE disclosed the stored prompt").toBe(false);
     expect(events.map(({ type }) => type)).toEqual(["accepted", "streaming", "chunk", "end"]);
     expect(sse).toContain("It was jammed.");
+});
+
+it("streams partial OOC text followed by a Responses error and leaves the exchange unanswered", async () => {
+    const partial = "The lock was";
+    const error = { message: "Provider interrupted the answer" };
+    const realFetch = globalThis.fetch;
+    const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        if (String(input) !== responsesUrl) return realFetch(input, init);
+        const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+        expect(body.stream).toBe(true);
+        expect(body).not.toHaveProperty("tools");
+        return providerSse([
+            JSON.stringify({ type: "response.output_text.delta", delta: partial }),
+            JSON.stringify({ type: "response.failed", response: { error } }),
+        ]);
+    });
+    onTestFinished(() => upstream.mockRestore());
+    const { client, post } = await setup(log(), { responses: true });
+    const response = await post();
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await readAll(response.body!)).toEqual([
+        { type: "accepted", id: expect.any(String) },
+        expect.objectContaining({ type: "streaming" }),
+        { type: "chunk", set: { "0": partial } },
+        { type: "error", message: JSON.stringify(error) },
+    ]);
+    const stored = await client.json("/api/resources/read", { chats: [{ characterId: "owner", id: "chat" }] });
+    const { chats } = (await stored.json()) as { chats: { data: Chat }[] };
+    expect(chats[0].data.oocLog).toEqual(log());
+    expect(upstream.mock.calls.filter(([url]) => String(url) === responsesUrl)).toHaveLength(1);
 });
 
 it.each([

@@ -8,6 +8,7 @@ import { DICE_TOOLS } from "../mcp/dice.ts";
 import * as resourceStores from "../data/resourceStore.ts";
 import type { ChatGroup, ChatOp } from "../../../shared/chats.ts";
 import type { requestDataResponse } from "../llm/request.ts";
+import { sse } from "./llmRequestsHarness.ts";
 import {
     deferred,
     cleanupOnce,
@@ -440,6 +441,39 @@ describe("Half Streaming", () => {
             expect(streamedTexts(events).map((chunk) => chunk.text)).toEqual(["Long enough.", "No."]);
             expect(texts(await readChat(chaId))).toEqual(["char:No."]);
             expect(upstream).toHaveBeenCalledTimes(1);
+        });
+
+        it("fails a reply job at the request stage and stores only text received before the Responses error", async () => {
+            const providerUrl = "https://reply-provider.example.test/v1/responses";
+            const partial = "Here is what happened.";
+            const error = { message: "Provider interrupted the reply" };
+            await patchProviders({ useStreaming: true, inlayErrorResponse: true });
+            await patchPreset("modelProfiles", profileId, {
+                forceReplaceUrl: providerUrl,
+                customAPIFormat: LLMFormat.OpenAIResponseAPI,
+            });
+            const realFetch = globalThis.fetch;
+            const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+                if (String(input) !== providerUrl) return realFetch(input, init);
+                await socketOpen;
+                return sse([
+                    JSON.stringify({ type: "response.output_text.delta", delta: partial }),
+                    JSON.stringify({ type: "response.failed", response: { error } }),
+                ]);
+            });
+            onTestFinished(() => upstream.mockRestore());
+
+            const chaId = await seedCharacter({ name: "Ann" });
+            const { terminal, events } = await job("send", chaId);
+            expect(terminal).toMatchObject({
+                type: "error",
+                stage: "request",
+                requestId: expect.any(String),
+                message: JSON.stringify(error),
+            });
+            expect(streamedTexts(events).map(({ text }) => text)).toEqual([partial]);
+            expect(texts(await readChat(chaId))).toEqual([`char:${partial}`]);
+            expect(upstream.mock.calls.filter(([url]) => String(url) === providerUrl)).toHaveLength(1);
         });
 
         it("restores the selected candidate when a full-stream reroll is too short", async () => {

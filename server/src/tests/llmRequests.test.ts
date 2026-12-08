@@ -429,17 +429,16 @@ describe("a streaming request", () => {
         await registry.dispose();
     });
 
-    it("redacts a provider error the adapter put into the answer text (Responses API), keeping the answer-text representation", async () => {
+    it("redacts a Responses API provider error and ends the stream with a typed failure", async () => {
         const records = makeRecords({ preset: { customAPIFormat: LLMFormat.OpenAIResponseAPI } });
         (records.providers as Record<string, unknown>).useStreaming = true;
         const { registry } = harness(records, () =>
             sse([JSON.stringify({ type: "response.failed", error: { message: `Invalid API key ${SECRET}` } })]),
         );
         const { events, raw } = await run(registry, body({ useStreaming: true }));
-        const set = (events.find((event) => event.type === "chunk") as { set: Record<string, string> }).set;
-        expect(set["0"]).toContain("Invalid API key [redacted]");
+        expect(types(events).filter((type) => type !== "log")).toEqual(["accepted", "streaming", "error"]);
+        expect(events.at(-1)).toEqual({ type: "error", message: '{"message":"Invalid API key [redacted]"}' });
         expect(raw).not.toContain(SECRET);
-        expect(types(events).at(-1)).toBe("end");
         await registry.dispose();
     });
 

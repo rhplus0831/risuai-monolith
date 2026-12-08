@@ -678,7 +678,6 @@ function getResponsesTranStream(
     let buffer = "";
     let text = "";
     let reasoning = "";
-    let error = "";
     const calls: Record<string, ResponseFunctionCallItem> = {};
 
     const retainOutput = (item: any, position?: number) => {
@@ -721,7 +720,7 @@ function getResponsesTranStream(
         if (arg.extractJson && (db.jsonSchemaEnabled || arg.schema)) {
             result = await extractJSON(result, arg.extractJson, arg.ctx);
         }
-        const chunk: Record<string, string> = { "0": error || result };
+        const chunk: Record<string, string> = { "0": result };
         if (Object.keys(calls).length > 0) {
             chunk["__tool_calls"] = JSON.stringify(calls);
         }
@@ -750,11 +749,13 @@ function getResponsesTranStream(
             calls[key].arguments += event.delta ?? "";
         } else if (type === "response.output_item.done") {
             retainOutput(event.item, event.output_index);
+        } else if (type === "response.failed" || type === "response.error" || type === "error") {
+            throw new ProviderResponseError(
+                arg.ctx.redactText(JSON.stringify(event.error ?? event.response?.error ?? event)),
+                providerFailureOptions(event),
+            );
         } else if (type === "response.incomplete" || event.response?.status === "incomplete") {
             throw await incompleteResponseError(event.response, arg, text);
-        } else if (type === "response.failed" || type === "response.error" || type === "error") {
-            // A provider error becomes the answer text (as on the client), without the credentials.
-            error = arg.ctx.redactText(JSON.stringify(event.error ?? event));
         } else if (type === "response.completed") {
             for (const [index, item] of (event.response?.output ?? []).entries()) retainOutput(item, index);
             const finalText = await extractResponsesText(event.response, arg);
@@ -796,7 +797,7 @@ function getResponsesTranStream(
             try {
                 await applyEvent(JSON.parse(data));
             } catch (error) {
-                if (hasNoRetry(error)) throw error;
+                if (error instanceof ProviderResponseError || hasNoRetry(error)) throw error;
             }
             await emit(controller);
             emitted = true;

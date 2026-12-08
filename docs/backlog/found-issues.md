@@ -32,7 +32,6 @@ Words the entries use:
 - [Backup and sync](#backup-and-sync): 2
 - [CBS and transforms](#cbs-and-transforms): 1
 - [Characters and modules](#characters-and-modules): 2
-- [OOC session](#ooc-session): 1
 - [Plugins](#plugins): 1
 - [Server storage and health](#server-storage-and-health): 3
 - [Structured Memory](#structured-memory): 3
@@ -103,22 +102,6 @@ versions); a hit that names another character than the chat it opens reads as a 
 **Suggested handling:** resolve each hit's name from its chat's effective character in `searchMessages` (the chat's pin
 through `overlayPinnedVersion`, read once per chat as `chatNames` is), or keep the head's name and record it as a
 Limitation.
-
-## OOC session
-
-### The OOC Limitations bullet states two facts no decision covers
-
-`docs/structure/ooc-session.md` › Limitations has one bullet: the reload loss cites OOC Session D5, and `tools: []`
-follows from D16 (the answer "is made without tools", `git show 4699d470e:docs/plan/ooc-session.md`). The same bullet
-also says that providers can add tools of their own and that an error a provider appends to the stream as reply text is
-stored as part of the answer; the archived plan records no decision for either. Read against the plan. Needs an owner
-decision.
-
-**Why it matters:** a Limitation without a decision reads as accepted behavior; these two may be defects (a provider's
-error text kept as the answer) that nobody chose.
-
-**Suggested handling:** cite D16 for `tools: []`; the owner either accepts the other two (a decision reference) or they
-move to Gotchas, and the stored error text becomes a defect entry if it is not accepted.
 
 ## Plugins
 

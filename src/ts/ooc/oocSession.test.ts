@@ -898,6 +898,41 @@ describe("server OOC transport", () => {
         expect(io.request).not.toHaveBeenCalled();
     });
 
+    it("keeps a partial OOC draft and leaves the exchange unanswered after an SSE error", async () => {
+        seed({}, "character", 0, false, "gpt-4o");
+        const partial = "The lock was";
+        const message = '{"message":"Provider interrupted the answer"}';
+        let controller!: ReadableStreamDefaultController<Uint8Array>;
+        const stream = new ReadableStream<Uint8Array>({
+            start: (value) => {
+                controller = value;
+            },
+        });
+        const send = (event: object) =>
+            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+        io.authFetch.mockResolvedValueOnce(new Response(stream, { headers: { "content-type": "text/event-stream" } }));
+
+        const run = m.ooc.askOoc(ref, "Why was the door locked?");
+        send({ type: "accepted", id: "request" });
+        send({ type: "streaming" });
+        send({ type: "chunk", set: { "0": partial } });
+        await settle();
+        const id = onlyExchange().id;
+        expect(m.ooc.readOocState(ref).streamingText).toBe(partial);
+        send({ type: "error", message });
+        controller.close();
+
+        expect(await run).toMatchObject({
+            status: "failed",
+            error: { kind: "requestFailed", message, exchangeId: id },
+        });
+        expect(onlyExchange()).not.toHaveProperty("answer");
+        expect(m.ooc.readOocState(ref)).toMatchObject({ busy: false, streamingText: partial });
+        expect(partialDrafts()).toHaveLength(1);
+        expect(JSON.parse(localStorage.getItem(partialDrafts()[0])!)).toMatchObject({ exchangeId: id, text: partial });
+        expect(io.job).not.toHaveBeenCalled();
+    });
+
     it.each(["Plugin", "WebLLM", "a registered client hook", "a route-missing 404"] as const)(
         "uses a preview and the tab request for %s",
         async (reason) => {

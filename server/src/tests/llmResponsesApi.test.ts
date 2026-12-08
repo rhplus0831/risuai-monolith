@@ -4,8 +4,10 @@ import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from "../../../shared/
 import type { RequestContext } from "../llm/context.ts";
 import { __testResponsesAPI, requestOpenAIResponseAPI } from "../llm/openAI/responses.ts";
 import { requestChatDataOuter } from "../llm/outer.ts";
+import { createRedactor } from "../llm/redact.ts";
 import type { RequestDataArgumentExtended } from "../llm/request.ts";
 import type { RequestDb } from "../llm/settings.ts";
+import { ProviderResponseError } from "../llm/shared.ts";
 import { createAdapterRuns, json, prompt, sse } from "./llmProviderAdaptersHarness.ts";
 
 // The OpenAI Responses adapter (`server/src/llm/openAI/responses.ts`) at the helper level, through
@@ -16,9 +18,7 @@ import { createAdapterRuns, json, prompt, sse } from "./llmProviderAdaptersHarne
 // (buffered and streaming) and the SSE parser. These are the cases of the deleted
 // browser test of the Responses helpers (`src/ts/process/request/openAI/`, the former client
 // code's), retargeted at the server port; its browser module mocks are the context's dependencies
-// here (`ctx.transport` for `globalFetch`/`fetchNative`, `ctx.tools.call` for `callTool`). The
-// streaming `response.failed` case lives in `llmRequests.test.ts` ("redacts a provider error the
-// adapter put into the answer text").
+// here (`ctx.transport` for `globalFetch`/`fetchNative`, `ctx.tools.call` for `callTool`).
 
 /** The settings the adapter reads (`ctx.db`): the deleted test's flat database object. */
 const settings = () => ({
@@ -821,6 +821,74 @@ describe("OpenAI Responses API helpers", () => {
                 output: "first\nsecond",
             },
         ]);
+    });
+
+    const secret = "sk-test-private-key";
+    const authenticationError = { message: `Invalid key ${secret}`, code: "invalid_api_key" };
+    const transientError = { message: `Service unavailable for ${secret}`, code: "server_error" };
+
+    it.each([
+        {
+            event: { type: "response.failed", response: { error: authenticationError } },
+            error: authenticationError,
+            noRetry: true,
+        },
+        { event: { type: "response.error", error: transientError }, error: transientError, noRetry: undefined },
+        {
+            event: { type: "error", ...transientError },
+            error: { type: "error", ...transientError },
+            noRetry: undefined,
+        },
+    ])("rejects $event.type after partial text without dispatching queued tools", async ({ event, error, noRetry }) => {
+        const partial = "I can check that.";
+        const call = {
+            type: "function_call",
+            call_id: "lookup-1",
+            name: "lookup",
+            arguments: "{}",
+            status: "completed",
+        };
+        const frame = (payload: object) => `data: ${JSON.stringify(payload)}\n\n`;
+        transport.fetchStream
+            .mockResolvedValueOnce(
+                streamResponse([
+                    frame({ type: "response.output_text.delta", delta: partial }),
+                    frame({ type: "response.output_item.done", item: call }),
+                    frame(event),
+                ]),
+            )
+            .mockImplementation(async () =>
+                streamResponse([frame({ type: "response.output_text.delta", delta: "Tool reply." })]),
+            );
+        tools.call.mockResolvedValue([{ type: "text", text: "Found it." }]);
+        const result = await requestOpenAIResponseAPI(
+            baseArg({
+                ctx: { ...ctx, redactText: createRedactor([secret]).text },
+                useStreaming: true,
+                tools: [{ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } }],
+            }),
+        );
+
+        expect(result.type).toBe("streaming");
+        if (result.type !== "streaming") throw new Error("Expected a Responses stream");
+        const reader = result.result.getReader();
+        expect(await reader.read()).toEqual({ done: false, value: { "0": partial } });
+        const snapshots: string[] = [];
+        const remaining = (async () => {
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) return;
+                snapshots.push(value["0"]);
+            }
+        })();
+        await expect(remaining).rejects.toBeInstanceOf(ProviderResponseError);
+        await expect(remaining).rejects.toMatchObject({
+            message: JSON.stringify(error).replace(secret, "[redacted]"),
+            noRetry,
+        });
+        expect(snapshots.every((snapshot) => snapshot === partial)).toBe(true);
+        expect(tools.call).not.toHaveBeenCalled();
+        expect(transport.fetchStream).toHaveBeenCalledTimes(1);
     });
 
     it("preserves deduplicated ordered reasoning, message, and function_call items across streaming Responses continuations", async () => {
