@@ -29,8 +29,28 @@ Words the entries use:
 
 ## Contents
 
+- [Chat screen](#chat-screen): 1
 - [Client chat store](#client-chat-store): 1
-- [Guides and backlog docs](#guides-and-backlog-docs): 2
+- [Client job channel](#client-job-channel): 1
+- [Guides and backlog docs](#guides-and-backlog-docs): 3
+- [Test tooling](#test-tooling): 1
+
+## Chat screen
+
+### Suggestions stay after a reroll candidate switch or a last-message edit
+
+`switchCandidate` (`src/ts/process/rerollCandidates.ts:43`) selects another candidate of the last reply through
+`selectCandidate` without taking a `localSends` reservation (`beginLocalSend`, `src/ts/process/localSends.ts:43`).
+`src/lib/ChatScreens/Suggestion.svelte` clears or compares the stored `suggestMessages` only around reservations (its
+`localSends` subscription and the input snapshots a reservation owns), and no effect watches the transcript, so the
+strip keeps the replies written for the previous candidate. An edit of the last message does the same. Traced in code,
+not reproduced in a test.
+
+**Why it matters:** the suggestion strip offers replies to a message the chat no longer shows, until the next send or a
+manual reroll of the suggestions.
+
+**Suggested handling:** clear the selected chat's stored suggestions when its prompt inputs (`suggestionInputs` in
+`Suggestion.svelte`) change outside a reservation.
 
 ## Client chat store
 
@@ -47,6 +67,24 @@ asserting the wrong rows.
 
 **Suggested handling:** teach the fixture `tailFromMessageId` and `fromMessageId` as `planWindow`
 (`server/src/data/chatStore.ts`) answers them, when a test first needs it.
+
+## Client job channel
+
+### A callback receipt for an owner-held kind never passes `holds()`
+
+`holds()` (`src/ts/network/jobChannel.ts:671`) decides a non-chat receipt by `heldRecordRevision`
+(`src/ts/storage/resourceSync.svelte.ts:6210`), which reads only the `persisted` mirror. Kinds a remote owner holds
+(`inlays`, `pluginPermissions`, `characterVersions`, registered with `setRemoteResourceOwner` in
+`src/ts/bootstrap.ts:169`) never enter `persisted`, so the receipt of an inlay a job's Lua script wrote
+(`emitRecords` in `server/src/lua/bindings.ts:1058`, `receiptOf` in `server/src/jobs/generationJobs.ts:2207`) stays
+unheld after `applyHydration` forwarded the record to its owner, and callback recovery replays it and checks the barrier
+again (`:712-783`). Traced in code, not reproduced in a test.
+
+**Why it matters:** a callback whose job wrote an inlay can fail with `CallbackFailed("barrier", ...)` although the tab
+has nothing left to apply.
+
+**Suggested handling:** let `holds()` treat an owner kind as held once its record was forwarded, or ask the owner for
+its revision.
 
 ## Guides and backlog docs
 
@@ -78,3 +116,33 @@ script.
 
 **Suggested handling:** ask the owner whether `Rows` is a snapshot of the 2026-11-20 check (then label it so) or a live
 count (then recount it and keep it current on every status change).
+
+### The measurements index misses five reports
+
+`docs/reports/measurements/README.md` indexes each report in its `client`, `server` or `toolchain` table, but
+`client/chat-instances-2026-11-25.md`, `client/warm-chat-switch-profile-2026-12-04.md`,
+`server/preparing-and-card-counting-2026-12-04.md`, `server/transform-cache-memory-2026-12-04.md` and
+`server/transform-miss-profile-2026-12-03.md` have no row. `pnpm check:docs` does not measure that folder, so nothing
+flags a missing row. Checked by listing every report against the README's links.
+
+**Why it matters:** the README is the folder's only index; a reader or agent looking for those figures by scope does
+not find them.
+
+**Suggested handling:** add one row per file to the matching table, written from each report's own header.
+
+## Test tooling
+
+### `--e2e-since` selects no spec for Suggestion and Structured Memory Pages changes
+
+`util/agentE2e.mjs` selects a spec when its text names a changed file. `e2e/perChatSends.spec.ts` turns on
+`useAutoSuggestions` (`:262`) and asserts the per-chat suggestion requests and stored `suggestMessages`, and
+`e2e/structuredMemoryUi.spec.ts` drives the Pages tab, but neither names `src/lib/ChatScreens/Suggestion.svelte`,
+`src/lib/Others/StructuredMemory/PagesTab.svelte`, `src/ts/process/structuredMemory.svelte.ts` or
+`server/src/routes/structuredMemory.ts`, so `pnpm --silent test:agent --e2e --e2e-since=<rev>` answers "no spec is
+selected" for a change to them. Run: `perChatSends.spec.ts`, named by hand, failed on a Suggestion regression that the
+`--e2e-since` selection skipped.
+
+**Why it matters:** a session that runs only `--e2e-since` skips the browser specs that cover its change.
+
+**Suggested handling:** name the covered files where the selector reads them (the specs' text), then check that
+`--e2e-since` selects those specs.
