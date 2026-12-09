@@ -632,7 +632,7 @@ describe("the fetch wrapper", () => {
         expect(original.mock.calls[2][0]).toBe(request);
     });
 
-    it("passes every dispatched fetch to the traffic meter, after the original ran, whatever its target", async () => {
+    it("passes a dispatched fetch to the traffic meter after the original ran, whatever its target", async () => {
         const order: string[] = [];
         const meterFetch = vi.fn(() => void order.push("meter"));
         vi.doMock("./trafficMeter", async () =>
@@ -657,6 +657,54 @@ describe("the fetch wrapper", () => {
         const started = (meterFetch.mock.calls[0] as unknown[])[2] as number;
         expect(started).toBeGreaterThanOrEqual(before);
         expect(started).toBeLessThanOrEqual(performance.now());
+    });
+
+    it("dispatches pre-aborted fetches but meters only fetches that start without an aborted signal", async () => {
+        const meterFetch = vi.fn<typeof import("./trafficMeter").meterFetch>();
+        vi.doMock("./trafficMeter", async () =>
+            (await import("./tests/trafficMeterMock")).createTrafficMeterMock({ meterFetch }),
+        );
+        vi.resetModules();
+        collector = await import("./collector");
+        vi.doUnmock("./trafficMeter");
+
+        const reason = new DOMException("Aborted", "AbortError");
+        const preAborted = new AbortController();
+        preAborted.abort(reason);
+        const inFlight = new AbortController();
+        const original = install(
+            () =>
+                new Promise<Response>((_resolve, reject) => {
+                    inFlight.signal.addEventListener("abort", () => reject(reason), { once: true });
+                }),
+        );
+        original.mockRejectedValueOnce(reason).mockRejectedValueOnce(reason).mockResolvedValueOnce(new Response("ok"));
+
+        const route = "/api/write";
+        const post = { method: "POST", body: "payload" };
+        const request = new Request(`${ORIGIN}${route}`, { ...post, signal: preAborted.signal });
+        const abortedInit = { ...post, signal: preAborted.signal };
+        const inheritSignal = { ...post, signal: undefined };
+        const noSignal = { ...post, signal: null };
+        const inFlightInit = { ...post, signal: inFlight.signal };
+
+        await expect(window.fetch(route, abortedInit)).rejects.toBe(reason);
+        await expect(window.fetch(request, inheritSignal)).rejects.toBe(reason);
+        await window.fetch(request, noSignal);
+        const pending = window.fetch(route, inFlightInit);
+        inFlight.abort(reason);
+        await expect(pending).rejects.toBe(reason);
+
+        expect(original.mock.calls).toEqual([
+            [route, abortedInit],
+            [request, inheritSignal],
+            [request, noSignal],
+            [route, inFlightInit],
+        ]);
+        expect(meterFetch.mock.calls.map(([input, init]) => [input, init])).toEqual([
+            [request, noSignal],
+            [route, inFlightInit],
+        ]);
     });
 
     it("records a same-origin API answer of 400 or more as the method, the route template, the status, and the duration, never the URL", async () => {

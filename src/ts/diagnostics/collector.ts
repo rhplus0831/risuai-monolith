@@ -35,6 +35,8 @@ import { meterFetch } from "./trafficMeter";
  * - The fetch wrapper dispatches the original exactly once before inspecting the target, preserving
  *   its response, rejection reason, and unhandled-rejection behavior. Only same-origin paths that
  *   `shared/diagnostics.ts`'s `isApiPath` admits can produce checked route-template failure events.
+ *   It passes every dispatched fetch to the traffic meter but one whose signal was already aborted,
+ *   which sends nothing.
  * - Nothing here throws into the app: every listener and the fetch wrapper's observation are guarded.
  */
 
@@ -299,14 +301,15 @@ function recordError(origin: "error" | "unhandledrejection", error: unknown) {
     recordClientEvent({ kind: "runtime", origin, name: errorName(error), stack: browserStack(error) });
 }
 
+type FetchRequestParts = { url: string | null; method: unknown; signal: AbortSignal | null | undefined };
 type FetchTarget = { method: string; route: string; signal: AbortSignal | null | undefined };
 
 /**
- * What a fetch was for, when it is a same-origin API fetch: its method, route template, and
- * effective signal (`init.signal` when given, `null` included; else the request's). Read after the
- * fetch was dispatched, each property once, so a getter it runs cannot change the request.
+ * A fetch's URL, method, and effective signal (`init.signal` when given, `null` included; else the
+ * request's). Read after the fetch was dispatched, each property once, so a getter it runs cannot
+ * change the request.
  */
-function describeFetch(input: unknown, init: RequestInit | undefined): FetchTarget | null {
+function readFetchRequest(input: unknown, init: RequestInit | undefined): FetchRequestParts {
     let url: string | null = null;
     let method: unknown;
     let signal: AbortSignal | null | undefined;
@@ -332,6 +335,11 @@ function describeFetch(input: unknown, init: RequestInit | undefined): FetchTarg
             signal = initSignal;
         }
     }
+    return { url, method, signal };
+}
+
+/** What a fetch was for, when it is a same-origin API fetch: its method, route template, and effective signal. */
+function describeFetch({ url, method, signal }: FetchRequestParts): FetchTarget | null {
     if (url === null) {
         return null;
     }
@@ -372,7 +380,9 @@ function observeFetch(target: FetchTarget, durationMs: number, outcome: { respon
  * ends when the fetch settles, not when a streamed body ends. Observation requires this page's
  * completion handler to run; a keepalive request that completes after the page is gone cannot be
  * recorded here. Every dispatched fetch, whatever its target, is also passed to the traffic meter
- * (`meterFetch`), which counts its request body while its switch is on.
+ * (`meterFetch`), which counts its request body while its switch is on, except one whose effective
+ * signal was already aborted (read once, right after the dispatch): it sends nothing on the wire. A
+ * fetch whose metadata cannot be read is passed to the meter and records no event.
  */
 function wrapFetch() {
     const original = window.fetch;
@@ -382,10 +392,20 @@ function wrapFetch() {
     window.fetch = function (this: unknown, ...args: Parameters<typeof fetch>) {
         const started = performance.now();
         const result = original.apply(this === undefined || this === null ? window : this, args);
-        meterFetch(args[0], args[1], started);
+        let parts: FetchRequestParts | null = null;
+        try {
+            parts = readFetchRequest(args[0], args[1]);
+        } catch {}
+        let preAborted = false;
+        try {
+            preAborted = parts?.signal?.aborted === true;
+        } catch {}
+        if (!preAborted) {
+            meterFetch(args[0], args[1], started);
+        }
         let target: FetchTarget | null = null;
         try {
-            target = describeFetch(args[0], args[1]);
+            target = parts && describeFetch(parts);
         } catch {}
         if (!target) {
             return result;

@@ -12,10 +12,13 @@ import { utf8ByteLength } from "../storage/utf8ByteLength";
  *   response as sent, compressed, with its headers), for every same-origin load, `fetch` or not. A load
  *   the service worker answers reports no size to the page, so `public/sw.js` posts its own fetches'
  *   entries (`TRAFFIC_MESSAGE`) and they are counted here. A response taken from the HTTP cache counts
- *   as `cached`, not as bytes.
+ *   as `cached`, not as bytes. The worker answers only element loads of a direct asset (an image, a
+ *   style, ...), so a page `fetch` or XHR of one with no transfer is a cache hit even under a worker.
  * - Uploads over HTTP: the request body of every `fetch` of this window (`meterFetch`, called by the
  *   collector's `window.fetch` wrapper), by its UTF-8 or binary length. Request headers are not counted,
- *   nor is a `FormData`, a stream, or a `Request` object's own body.
+ *   nor is a `FormData`, a stream, or a `Request` object's own body. A fetch whose signal was already
+ *   aborted when it was dispatched sends nothing and is not passed here, and the worker-local
+ *   `/sw/register`, `/sw/check`, and `/sw/init` requests (the worker answers them) count no upload.
  * - The live-update socket and a generation job's socket: each frame's payload plus its WebSocket
  *   header, both ways (`meterSocketFrame`, `meterFeedFrame`). Neither socket compresses. The upgrade
  *   requests are not counted.
@@ -25,15 +28,17 @@ import { utf8ByteLength } from "../storage/utf8ByteLength";
  * Two routes carry both records and chats, so their rows are split by what the request asked for:
  * `/api/resources/read` by its body's entries (the answer is matched to its request by path and start
  * time), and `/api/resources/batch` by the split its sender notes (`noteBatchSplit`). A `change` frame
- * of the feed with both is divided by its parts' JSON lengths.
+ * of the feed with both is divided by the UTF-8 byte lengths of its parts' JSON.
  *
  * - `startTrafficMeter` (in `src/boot.ts`, after the collector) reads the switch from `localStorage`;
  *   on, it also counts what the page loaded before it ran (the buffered entries). The switch set in
  *   another tab reaches this one through the `storage` event.
  * - Counts wait in memory and are added to the day's rows (the device's local date) in one transaction
  *   at most `FLUSH_DELAY_MS` after the first one, and when the page is hidden, left, or frozen, so
- *   several tabs add to the same rows. Rows older than `KEEP_DAYS` are deleted. A request that ends
- *   after the page is gone (a keepalive write) keeps its upload but loses its answer.
+ *   several tabs add to the same rows. A flush first counts the Resource Timing entries the observer
+ *   holds but has not delivered yet, as does turning the meter off before it stops observing. Rows
+ *   older than `KEEP_DAYS` are deleted. A request that ends after the page is gone (a keepalive write)
+ *   keeps its upload but loses its answer.
  * - Nothing here throws into the app. Without IndexedDB the counts are dropped.
  */
 
@@ -71,6 +76,8 @@ const FLUSH_DELAY_MS = 2000;
 const OPEN_WAIT_MS = 3000;
 const READ_ROUTE = "/api/resources/read";
 const BATCH_ROUTE = "/api/resources/batch";
+/** The routes `public/sw.js` answers itself whenever it controls the page: their requests reach no network. */
+const WORKER_LOCAL_ROUTES: ReadonlySet<string> = new Set(["/sw/register/*", "/sw/check/*", "/sw/init"]);
 /** The feed's frame kinds (`EventFeedFrame`) and its one client frame; another kind is counted as `other`. */
 const FEED_KINDS: ReadonlySet<string> = new Set([
     "hello",
@@ -139,6 +146,7 @@ const CHAT_PREFIXES = [
     "/api/transform",
     "/api/llm/",
     "/api/tokens/",
+    "/api/ooc/",
 ];
 const DATA_PREFIXES = [
     "/api/resources",
@@ -150,8 +158,9 @@ const DATA_PREFIXES = [
 
 /**
  * The group a key is shown under: `data` (records and settings), `chat` (chat bodies, generation, chat
- * memory), `resources` (assets, thumbnails, the app's own files), and `other` (proxies, backups,
- * imports, diagnostics, sign-in, cross-origin, and a read that asked for records and chats together).
+ * memory, out-of-character answers), `resources` (assets, thumbnails, the app's own files), and `other`
+ * (proxies, backups, imports, diagnostics, sign-in, cross-origin, and a read that asked for records and
+ * chats together).
  */
 export function trafficGroup(key: string): TrafficGroup {
     const { channel, route, detail } = trafficKeyParts(key);
@@ -244,6 +253,8 @@ function readDetail(body: string): string {
     const chats =
         filled(request?.chats) ||
         filled(request?.chatRows) ||
+        filled(request?.chatWindows) ||
+        filled(request?.chatSummaries) ||
         filled(request?.chatCollections) ||
         filled(request?.chatSummaryCollections);
     return records && chats ? "mixed" : chats ? "chats" : records ? "records" : "";
@@ -270,8 +281,10 @@ export function noteBatchSplit(body: string, recordChars: number): void {
 
 /**
  * Counts one dispatched `fetch` of this window: its request body, by route. `started` is
- * `performance.now()` right before the dispatch, which matches a read to its answer's entry. Called for
- * every fetch by the collector's wrapper; does nothing while the meter is off, and never throws.
+ * `performance.now()` right before the dispatch, which matches a read to its answer's entry. Called by
+ * the collector's wrapper for every fetch but one whose signal was already aborted at its dispatch. A
+ * worker-local route (`WORKER_LOCAL_ROUTES`) counts nothing. Does nothing while the meter is off, and
+ * never throws.
  */
 export function meterFetch(input: RequestInfo | URL, init: RequestInit | undefined, started: number): void {
     if (!metering) {
@@ -286,6 +299,9 @@ export function meterFetch(input: RequestInfo | URL, init: RequestInit | undefin
             return;
         }
         const route = httpRoute(url.pathname);
+        if (WORKER_LOCAL_ROUTES.has(route)) {
+            return;
+        }
         if (route === BATCH_ROUTE && typeof body === "string") {
             const total = utf8ByteLength(body);
             const noted = batchSplits.get(body);
@@ -349,7 +365,13 @@ function takeReadHint(path: string, startTime: number): string {
     return readHints.splice(found, 1)[0].detail;
 }
 
-type TimingEntry = { name?: unknown; startTime?: unknown; transferSize?: unknown; decodedBodySize?: unknown };
+type TimingEntry = {
+    name?: unknown;
+    startTime?: unknown;
+    transferSize?: unknown;
+    decodedBodySize?: unknown;
+    initiatorType?: unknown;
+};
 
 const size = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
 
@@ -357,7 +379,8 @@ const size = (value: unknown): number => (typeof value === "number" && Number.is
  * Counts one Resource Timing (or navigation) entry: its transfer size, or a cache hit when it has a body
  * but no transfer. A page's entry for a load the service worker answered has no transfer size (Chromium
  * still reports the body's, as a cache delivery; Firefox reports none), so it is never a cache hit here:
- * the worker's own entry for that load arrives with `fromWorker`.
+ * the worker's own entry for that load arrives with `fromWorker`. Which loads the worker answers is
+ * `workerAnswers`'s: a page `fetch` or XHR of a direct asset is not one of them.
  */
 function meterEntry(entry: TimingEntry, fromWorker: boolean): void {
     if (typeof entry.name !== "string") {
@@ -379,14 +402,22 @@ function meterEntry(entry: TimingEntry, fromWorker: boolean): void {
     const key = trafficKey("http", route, detail);
     if (transferred > 0) {
         add(key, { down: transferred, requests: 1 });
-    } else if (size(entry.decodedBodySize) > 0 && (fromWorker || !workerAnswers(route))) {
+    } else if (size(entry.decodedBodySize) > 0 && (fromWorker || !workerAnswers(route, entry.initiatorType))) {
         add(key, { cached: 1 });
     }
 }
 
-/** Whether a controlling service worker answers this route's loads itself (`public/sw.js`). */
-function workerAnswers(route: string): boolean {
-    if (route !== "/api/asset/*" && !route.startsWith("/sw/")) {
+/**
+ * Whether a controlling service worker answers this load itself (`public/sw.js`): every `/sw/` load, and
+ * a direct asset's element load. A `fetch` or XHR has an empty destination, which the worker's asset gate
+ * (`ASSET_DESTINATIONS`) lets through to the network, so a direct asset fetched so is the browser's own.
+ */
+function workerAnswers(route: string, initiatorType: unknown): boolean {
+    if (route === "/api/asset/*") {
+        if (initiatorType === "fetch" || initiatorType === "xmlhttprequest") {
+            return false;
+        }
+    } else if (!route.startsWith("/sw/")) {
         return false;
     }
     try {
@@ -419,7 +450,8 @@ export function meterSocketFrame(channel: "feed" | "job", direction: "down" | "u
 
 /**
  * Counts one received frame of the live-update socket. A `change` is counted as `records` or `chats`
- * by what it lists (a chat order is chat work); one with both is divided by its parts' JSON lengths.
+ * by what it lists (a chat order is chat work); one with both is divided by the UTF-8 byte lengths of
+ * its parts' JSON.
  */
 export function meterFeedFrame(frame: unknown, text: string): void {
     if (!metering) {
@@ -436,10 +468,11 @@ export function meterFeedFrame(frame: unknown, text: string): void {
         const chats = filled(changes.chats) || filled(changes.chatOrders);
         const bytes = frameBytes(utf8ByteLength(text), false);
         if (records && chats) {
-            const recordChars = JSON.stringify(changes.resources).length;
-            const chatChars =
-                JSON.stringify(changes.chats ?? []).length + JSON.stringify(changes.chatOrders ?? []).length;
-            const share = Math.round((bytes * recordChars) / (recordChars + chatChars));
+            const recordBytes = utf8ByteLength(JSON.stringify(changes.resources));
+            const chatBytes =
+                utf8ByteLength(JSON.stringify(changes.chats ?? [])) +
+                utf8ByteLength(JSON.stringify(changes.chatOrders ?? []));
+            const share = Math.round((bytes * recordBytes) / (recordBytes + chatBytes));
             add(trafficKey("feed", "change", "records"), { down: share, requests: 1 });
             add(trafficKey("feed", "change", "chats"), { down: bytes - share });
             return;
@@ -532,13 +565,7 @@ function beginMetering(buffered: boolean): void {
     metering = true;
     try {
         if (typeof PerformanceObserver !== "undefined") {
-            const created = new PerformanceObserver((list) => {
-                for (const entry of list.getEntries()) {
-                    try {
-                        meterEntry(entry as unknown as TimingEntry, false);
-                    } catch {}
-                }
-            });
+            const created = new PerformanceObserver((list) => meterPageEntries(list.getEntries()));
             observer = created;
             for (const type of buffered ? ["resource", "navigation"] : ["resource"]) {
                 try {
@@ -588,7 +615,37 @@ function beginMetering(buffered: boolean): void {
     });
 }
 
+/** Counts the page's Resource Timing entries, each on its own. */
+function meterPageEntries(entries: Iterable<unknown>): void {
+    try {
+        for (const entry of entries) {
+            try {
+                meterEntry(entry as TimingEntry, false);
+            } catch {}
+        }
+    } catch {}
+}
+
+/** Counts the entries the observer holds but has not delivered yet, taking them from it. Never throws. */
+function drainObserver(): void {
+    const current = observer;
+    let entries: unknown;
+    try {
+        if (typeof current?.takeRecords !== "function") {
+            return;
+        }
+        entries = current.takeRecords();
+    } catch {
+        return;
+    }
+    if (Array.isArray(entries)) {
+        meterPageEntries(entries);
+    }
+}
+
+/** Stops counting: the observer's undelivered entries are counted first, while their read hints are kept. */
 function endMetering(): void {
+    drainObserver();
     metering = false;
     try {
         observer?.disconnect();
@@ -611,8 +668,12 @@ export function trafficDay(daysAgo = 0): string {
     return dayKey(date);
 }
 
-/** Adds the waiting counts to today's rows now; resolves when they and every earlier write have landed or failed. */
+/**
+ * Adds the waiting counts to today's rows now, the observer's undelivered entries first; resolves when they
+ * and every earlier write have landed or failed.
+ */
 export function flushTraffic(): Promise<void> {
+    drainObserver();
     if (flushTimer !== null) {
         clearTimeout(flushTimer);
         flushTimer = null;

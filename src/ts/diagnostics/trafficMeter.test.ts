@@ -20,6 +20,7 @@ let meter: Meter;
 let observers: {
     callback: (list: { getEntries: () => unknown[] }) => void;
     observed: unknown[];
+    pending: Record<string, unknown>[];
     disconnected: boolean;
 }[];
 let serviceWorker: (EventTarget & { controller: object | null }) | undefined;
@@ -48,13 +49,17 @@ beforeEach(async () => {
         class {
             private readonly record: (typeof observers)[number];
             constructor(callback: (list: { getEntries: () => unknown[] }) => void) {
-                this.record = { callback, observed: [], disconnected: false };
+                this.record = { callback, observed: [], pending: [], disconnected: false };
                 observers.push(this.record);
             }
             observe(options: unknown) {
                 this.record.observed.push(options);
             }
+            takeRecords() {
+                return this.record.pending.splice(0);
+            }
             disconnect() {
+                this.record.pending.length = 0;
                 this.record.disconnected = true;
             }
         },
@@ -213,6 +218,28 @@ describe("downloads", () => {
         expect(await stored()).toEqual({ "http|/api/asset/*|original": counts({ cached: 1 }) });
     });
 
+    it("counts page fetch and XHR asset cache hits under a controlling worker", async () => {
+        serviceWorker!.controller = {};
+        startOn();
+        entries(
+            { name: `${ORIGIN}/api/asset/6162`, initiatorType: "fetch", transferSize: 0, decodedBodySize: 500 },
+            {
+                name: `${ORIGIN}/api/asset/6162?w=256`,
+                initiatorType: "xmlhttprequest",
+                transferSize: 0,
+                decodedBodySize: 200,
+            },
+            { name: `${ORIGIN}/api/asset/6163`, initiatorType: "img", transferSize: 0, decodedBodySize: 100 },
+            { name: `${ORIGIN}/api/asset/6163?w=256`, transferSize: 0, decodedBodySize: 50 },
+            { name: `${ORIGIN}/sw/check/6162`, initiatorType: "fetch", transferSize: 0, decodedBodySize: 20 },
+            { name: `${ORIGIN}/sw/init`, initiatorType: "xmlhttprequest", transferSize: 0, decodedBodySize: 30 },
+        );
+        expect(await stored()).toEqual({
+            "http|/api/asset/*|original": counts({ cached: 1 }),
+            "http|/api/asset/*|thumb": counts({ cached: 1 }),
+        });
+    });
+
     it("ignores a message that is not the worker's traffic report", async () => {
         startOn();
         workerMessage({ type: "risu-open-route", entries: [{ name: `${ORIGIN}/api/read`, transferSize: 900 }] });
@@ -256,6 +283,16 @@ describe("uploads", () => {
         meter.meterFetch("https://api.example/v1/chat?key=secret", { method: "POST", body: "12345" }, 0);
         meter.meterFetch("https://hub.example/cards", undefined, 0);
         expect(await stored()).toEqual({ "http|external|": counts({ up: 5, requests: 2 }) });
+    });
+
+    it("omits uploads to the worker's register, check, and init routes", async () => {
+        serviceWorker!.controller = {};
+        startOn();
+        const post = { method: "POST", body: "payload" };
+        for (const route of ["/sw/register/6162", "/sw/check/6162", "/sw/init", "/api/write"]) {
+            meter.meterFetch(route, post, 0);
+        }
+        expect(await stored()).toEqual({ "http|/api/write|": counts({ up: 7 }) });
     });
 
     it("splits a batch body where its sender noted the record operations end", async () => {
@@ -341,6 +378,27 @@ describe("reads", () => {
         read({ chatSummaryCollections: ["a"] }, 3);
         const rows = await stored();
         expect(Object.keys(rows)).toEqual(["http|/api/resources/read|chats"]);
+    });
+
+    it("attributes window and summary reads and their answers to chats or mixed", async () => {
+        startOn();
+        const refs = [{ kind: "characters", id: "a" }];
+        const windows = { chatWindows: [{ characterId: "a", id: "c", limit: 10 }] };
+        const summaries = { refs, chatSummaries: [{ characterId: "a", id: "c" }] };
+        const records = { refs, chatWindows: [], chatSummaries: [] };
+        read(windows, 100);
+        read(summaries, 110);
+        read(records, 120);
+        entries(
+            { name: `${ORIGIN}/api/resources/read`, startTime: 100, transferSize: 1000 },
+            { name: `${ORIGIN}/api/resources/read`, startTime: 110, transferSize: 2000 },
+            { name: `${ORIGIN}/api/resources/read`, startTime: 120, transferSize: 3000 },
+        );
+        expect(await stored()).toEqual({
+            "http|/api/resources/read|chats": counts({ up: JSON.stringify(windows).length, down: 1000, requests: 1 }),
+            "http|/api/resources/read|mixed": counts({ up: JSON.stringify(summaries).length, down: 2000, requests: 1 }),
+            "http|/api/resources/read|records": counts({ up: JSON.stringify(records).length, down: 3000, requests: 1 }),
+        });
     });
 
     it("matches each answer to one request, and leaves an answer without a request undetailed", async () => {
@@ -431,6 +489,27 @@ describe("socket frames", () => {
         expect(after["feed|change|records"].requests + after["feed|change|chats"].requests).toBe(5);
     });
 
+    it("splits a mixed feed change by the UTF-8 byte lengths of its record and chat JSON", async () => {
+        startOn();
+        const resources = [{ kind: "characters", id: "a", revision: "1" }];
+        const chats = [{ characterId: "a", id: "c", revision: "2", patch: { text: "한글".repeat(20) } }];
+        const chatOrders = [{ characterId: "a", revision: "3" }];
+        const frame = { type: "change", epoch: "e", changes: { resources, chats, chatOrders } };
+        const text = JSON.stringify(frame);
+        const encoder = new TextEncoder();
+        const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
+        // This server frame's payload is between 126 and 65,535 bytes, so its header adds four bytes.
+        const total = encoder.encode(text).byteLength + 4;
+        const recordBytes = bytes(resources);
+        const recordShare = Math.round((total * recordBytes) / (recordBytes + bytes(chats) + bytes(chatOrders)));
+
+        meter.meterFeedFrame(frame, text);
+        expect(await stored()).toMatchObject({
+            "feed|change|records": { down: recordShare },
+            "feed|change|chats": { down: total - recordShare },
+        });
+    });
+
     it("counts the feed's other frames by their kind", async () => {
         startOn();
         meter.meterFeedFrame({ type: "hello", epoch: "e" }, "x".repeat(300));
@@ -445,6 +524,29 @@ describe("socket frames", () => {
 });
 
 describe("store", () => {
+    it("persists undelivered Resource Timing entries on flush, read, and switch-off", async () => {
+        startOn();
+        const { pending } = observers[0];
+        pending.push({ name: `${ORIGIN}/api/resources/boot`, transferSize: 100 });
+        await meter.flushTraffic();
+        // Read through another page so this page's read cannot drain the observer again.
+        const afterFlush = await storedBy(await freshModule());
+        expect.soft(afterFlush["http|/api/resources/boot|"]).toEqual(counts({ down: 100, requests: 1 }));
+
+        pending.push({ name: `${ORIGIN}/api/list`, transferSize: 200 });
+        const afterRead = await stored();
+        expect.soft(afterRead["http|/api/list|"]).toEqual(counts({ down: 200, requests: 1 }));
+
+        const body = JSON.stringify({ chats: [{ characterId: "a", id: "c" }] });
+        meter.meterFetch("/api/resources/read", { method: "POST", body }, 100);
+        pending.push({ name: `${ORIGIN}/api/resources/read`, startTime: 100, transferSize: 300 });
+        meter.setTrafficMeterEnabled(false);
+        const afterSwitchOff = await stored();
+        expect(afterSwitchOff["http|/api/resources/read|chats"]).toEqual(
+            counts({ up: body.length, down: 300, requests: 1 }),
+        );
+    });
+
     it("adds the waiting counts to the day's rows two seconds after the first one, without a read", async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         startOn();
@@ -605,6 +707,7 @@ describe("groups and summaries", () => {
         expect(group("http", "/api/resources/batch", "records")).toBe("data");
         expect(group("http", "/api/resources/batch", "chats")).toBe("chat");
         expect(group("http", "/api/resources/batch")).toBe("data");
+        expect(group("http", "/api/ooc/answer")).toBe("chat");
         expect(
             [
                 "/api/generations",
