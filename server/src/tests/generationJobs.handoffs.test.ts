@@ -1072,7 +1072,76 @@ describe("generation ownership handoffs", () => {
         },
     );
 
-    it("targets takeover whole hydration to the new owner while sharing speaker checkpoints and a legacy viewer's callback barrier", async () => {
+    it("promotes a pending tail owner with its window before delivering queued callbacks", async () => {
+        const h = await live({ preferred: true });
+        h.job.write(() => ({
+            chats: [
+                group(h.revision(), [
+                    {
+                        op: "meta",
+                        set: {
+                            memos: { note: { text: "Private", createdAt: 1, updatedAt: 1 } },
+                            oocLog: { q: { id: "q", segment: "s", anchorMessageId: null, question: "Why?", time: 1 } },
+                        },
+                    },
+                ]),
+            ],
+        }));
+        const creator = await h.follow(h.job.id, "tab", "&hydration=patch");
+        await creator.fence();
+        const pending = h.job.channel.callback("editoutput", { text: "old owner" });
+        await creator.fence();
+        const first = callbacks(creator.events)[0];
+        const queued = h.job.channel.callback("editoutput", { text: "new owner" });
+        const owner = await h.take("worker", "&chatView=tail&tailFromMessageId=r&hydration=patch");
+        await owner.fence();
+        expect(roles(owner.events).at(-1)).toMatchObject({ owner: "other", pending: true });
+        owner.events.length = creator.events.length = 0;
+
+        await answer(creator, first.id);
+        expect(await pending).toMatchObject({ outcome: "answered" });
+        await vi.advanceTimersByTimeAsync(0);
+        await owner.fence();
+        await creator.fence();
+        expect(roles(owner.events).at(-1)).toMatchObject({ owner: "self" });
+        const chatFrames = owner.events.filter(
+            (event) =>
+                event.type === "chatWindow" ||
+                event.type === "chatPatch" ||
+                (event.type === "resource" && event.kind === "chats"),
+        );
+        expect(chatFrames).toEqual([
+            expect.objectContaining({
+                type: "chatWindow",
+                epoch: h.store.epoch(),
+                characterId: "c",
+                id: "k",
+                revision: h.revision(),
+                data: expect.objectContaining({ message: [m("r", "", "char")] }),
+                startIndex: 1,
+                totalMessages: 2,
+                hasOlder: true,
+                hasNewer: false,
+                omittedMeta: ["memos", "oocLog"],
+                memoCount: 1,
+                oocCount: 1,
+                streaming: [],
+            }),
+        ]);
+        expect(chatFrames[0]).not.toHaveProperty("data.memos");
+        expect(chatFrames[0]).not.toHaveProperty("data.oocLog");
+        expect(chats(creator.events)).toEqual([]);
+        const callback = callbacks(owner.events)[0];
+        expect(callback).toMatchObject({
+            payload: { text: "new owner" },
+            revisions: [{ kind: "chats", id: "k", characterId: "c", revision: h.revision() }],
+        });
+        expect(owner.events.indexOf(chatFrames[0])).toBeLessThan(owner.events.indexOf(callback));
+        await answer(owner, callback.id);
+        expect(await queued).toMatchObject({ outcome: "answered" });
+    });
+
+    it("targets takeover whole hydration to the new owner, shares speaker checkpoints, and sends a callback barrier's whole chat only to a legacy viewer", async () => {
         const h = await live({ preferred: true });
         const viewer = await h.follow(h.job.id, "tab", "&hydration=patch");
         await viewer.fence();
@@ -1134,11 +1203,16 @@ describe("generation ownership handoffs", () => {
         const pending = h.job.channel.callback("editoutput", { text: "barrier" });
         await owner.fence();
         await legacy.fence();
-        expect(chats(owner.events)).toHaveLength(1);
-        expect(chats(owner.events)[0]).toMatchObject({ type: "resource", kind: "chats" });
-        expect(chats(legacy.events)).toEqual(chats(owner.events));
+        // The barrier decides per socket: only the legacy viewer, which cannot read the chat itself,
+        // takes it whole; the owner already holds the revision its receipt names.
+        expect(chats(legacy.events)).toEqual([
+            expect.objectContaining({ type: "resource", kind: "chats", revision: h.revision() }),
+        ]);
+        expect(chats(owner.events)).toEqual([]);
         const callback = callbacks(owner.events)[0];
-        expect(owner.events.indexOf(chats(owner.events)[0])).toBeLessThan(owner.events.indexOf(callback));
+        expect(callback).toMatchObject({
+            revisions: [{ kind: "chats", id: "k", characterId: "c", revision: h.revision() }],
+        });
         await answer(owner, callback.id);
         await pending;
     });

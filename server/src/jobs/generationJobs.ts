@@ -14,6 +14,7 @@ import {
     type ReplyResyncRequest,
     type GenerationChunkEvent,
     type GenerationChatPatchEvent,
+    type GenerationChatWindowEvent,
     type GenerationCommand,
     type GenerationContext,
     type GenerationCreateBody,
@@ -40,10 +41,17 @@ import {
     type GenerationStatus,
     type GenerationTerminalEvent,
     HIDDEN_HYDRATION_KINDS,
+    type StreamingMessage,
 } from "../../../shared/jobs.ts";
 import { type LoreBudgetStop, parseLoreBudgetStop } from "../../../shared/contextReport.ts";
 import { isProviderCode, jobTimingTotals, type RequestHistoryJobMeter } from "../../../shared/requestHistory.ts";
-import { type BatchConflict, type ChatPatchBody, parseRevisionToken } from "../../../shared/resources.ts";
+import {
+    type BatchConflict,
+    type ChatPatchBody,
+    type ChatWindowRequest,
+    isValidResourceId,
+    parseRevisionToken,
+} from "../../../shared/resources.ts";
 import { type ChatWriteChange, chatMetaFields, messageOrderAfterChange } from "../data/chatStore.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
 import {
@@ -229,12 +237,13 @@ export type JobWriteResult = AppliedChanges & { written?: WrittenChanges };
 type Distribute<T> = T extends unknown ? Omit<T, "epoch"> : never;
 /**
  * The registry computes chunk deltas and retry counts from runner reports, and adds the epoch.
+ * Only the registry builds a `chatPatch` or a `chatWindow`, from the stored job chat.
  * `retry`, `output`, and `outputReset` are registry-only inputs; output counts go only to live-update progress.
  * `outputReset` drops the count of a reply text the runner discarded (it requests that reply again), which a
  * `retry` alone keeps.
  */
 export type JobEventInput =
-    | Distribute<Exclude<GenerationEvent, { type: "ping" | "chatPatch" | "chunk" | "retry" }>>
+    | Distribute<Exclude<GenerationEvent, { type: "ping" | "chatPatch" | "chatWindow" | "chunk" | "retry" }>>
     | { type: "retry" }
     | { type: "output"; tokens: number; since: number; at: number }
     | { type: "outputReset" }
@@ -267,6 +276,7 @@ export type RunningJob = {
      * Sends an event to the owner. `accepted` is preceded by the job chat's hydration; `done` and
      * `error` end the job (the chat's hydration and the terminal event go out, and later calls other
      * than `output` and `outputReset` throw `GenerationJobEndedError`). A `resource` of a hidden kind throws.
+     * A `resource` of the job chat reaches a `chatView=tail` socket as the stored chat's patch or window instead.
      * A `stage` equal to the job's current one is not sent; the registry keeps the latest and
      * replays it on attach while the job runs. `retry` is a report the registry turns into a count.
      * `output` only updates live-update progress, without flushing pending writes or sending to job
@@ -277,8 +287,9 @@ export type RunningJob = {
     emit(event: JobEventInput): void;
     /**
      * Reads the named records and chats and sends them as `resource` events (missing ones are
-     * skipped; the job chat goes as a `chatPatch` when one can express its change); returns what
-     * was sent, at the revisions sent.
+     * skipped; the job chat goes as a `chatPatch` when one can express its change, and to a
+     * `chatView=tail` socket as a `chatWindow` in place of the whole chat); returns what was sent,
+     * at the revisions sent.
      */
     emitRecords(records: {
         refs?: readonly { kind: string; id: string }[];
@@ -553,7 +564,7 @@ type Job = {
      * Admission, then the last broadcast or sole follower's recovery. A recovery with other
      * followers never advances this baseline; `socketChats` keeps each delivered copy separately.
      * This is delivery evidence, not an acknowledgement: a tab unable to apply a patch asks for
-     * a targeted whole-chat resync. Null once the job ends.
+     * a targeted resync of its snapshot. Null once the job ends.
      */
     sentChat: ChatBaseline | null;
     /** Revisions of tracked records actually taken by each socket, for receipt-only barriers. */
@@ -852,6 +863,159 @@ export function diffChat(
     };
 }
 
+/** The chat metadata fields a `chatWindows` read can leave out, in reporting order. */
+const OMISSIBLE_META = ["memos", "oocLog"] as const;
+type OmissibleMeta = (typeof OMISSIBLE_META)[number];
+
+/**
+ * How a job socket takes the job chat. `legacy` (no `chatView`) and `full` take it whole. `tail`
+ * takes `chatWindow` events and never the whole chat: `tailFromMessageId` is the first row the
+ * follower said it holds (absent: it named none), `omitMeta` the metadata fields its windows leave out.
+ */
+type SocketChatView =
+    { kind: "legacy" | "full" } | { kind: "tail"; tailFromMessageId?: string; omitMeta: readonly OmissibleMeta[] };
+type TailChatView = Extract<SocketChatView, { kind: "tail" }>;
+
+/**
+ * A chat view as a socket's query or a `resync` frame names it, or null when `chatView` is neither
+ * `tail` nor `full`. A `tailFromMessageId` that is not a valid resource id counts as absent.
+ * `omitMeta` is a list (anything else counts as absent): its known fields are kept once each, an
+ * empty list omits nothing, and an absent one omits both fields.
+ */
+function parseChatView(chatView: unknown, tailFromMessageId: unknown, omitMeta: unknown): SocketChatView | null {
+    if (chatView === "full") {
+        return { kind: "full" };
+    }
+    if (chatView !== "tail") {
+        return null;
+    }
+    return {
+        kind: "tail",
+        ...(isValidResourceId(tailFromMessageId) ? { tailFromMessageId } : {}),
+        omitMeta: Array.isArray(omitMeta) ? OMISSIBLE_META.filter((field) => omitMeta.includes(field)) : OMISSIBLE_META,
+    };
+}
+
+/**
+ * What a `chatView=tail` socket holds of the job chat: the rows from `startIndex` on in stored order
+ * (`rowIds`; `firstRowId` is the first, null for none), through the newest row unless `hasNewer`,
+ * and the metadata without `omittedMeta`. Never changed in place.
+ */
+export type SocketWindowCoverage = {
+    startIndex: number;
+    hasNewer: boolean;
+    rowIds: Set<string>;
+    firstRowId: string | null;
+    omittedMeta: ReadonlySet<OmissibleMeta>;
+};
+
+/**
+ * Whether a tab that holds `coverage` can apply the patch `event` to its window. The tab refuses a patch on
+ * a window when a removed row or a row's `after` is not among its rows (`localWindowPatch` in
+ * `src/ts/storage/chatStore.svelte.ts`); this check is never looser. It holds when the window
+ * reaches the newest row, every removed id is held, each row's `after` is held once the removed
+ * ids left and the earlier rows of the patch arrived (null only for a window that starts the chat),
+ * a `streamed` row is already held, and the metadata change neither comes whole while a field is
+ * omitted nor names an omitted field.
+ */
+export function patchFitsCoverage(event: GenerationChatPatchEvent, coverage: SocketWindowCoverage): boolean {
+    if (coverage.hasNewer) {
+        return false;
+    }
+    const removed = event.removed ?? [];
+    if (removed.some((id) => !coverage.rowIds.has(id))) {
+        return false;
+    }
+    // Copied only when the patch changes which rows are held: a checkpoint rewrites held rows.
+    let held: ReadonlySet<string> = coverage.rowIds;
+    const changing = () => {
+        if (held === coverage.rowIds) {
+            held = new Set(coverage.rowIds);
+        }
+        return held as Set<string>;
+    };
+    for (const id of removed) {
+        changing().delete(id);
+    }
+    for (const entry of event.messages ?? []) {
+        if (entry.after === null ? coverage.startIndex !== 0 : !held.has(entry.after)) {
+            return false;
+        }
+        if ("streamed" in entry) {
+            if (!coverage.rowIds.has(entry.id)) {
+                return false;
+            }
+            continue;
+        }
+        const id = (entry.message as { chatId?: unknown } | null)?.chatId;
+        if (typeof id !== "string") {
+            return false;
+        }
+        if (!held.has(id)) {
+            changing().add(id);
+        }
+    }
+    if (coverage.omittedMeta.size > 0) {
+        if (event.meta !== undefined) {
+            return false;
+        }
+        const fields = event.metaFields;
+        const named = fields
+            ? [
+                  ...Object.keys(fields.set),
+                  ...fields.remove,
+                  ...Object.keys(fields.merge ?? {}),
+                  ...Object.keys(fields.mergeUnset ?? {}),
+              ]
+            : [];
+        if (named.some((field) => coverage.omittedMeta.has(field as OmissibleMeta))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * `coverage` once its socket took the fitting patch `event`, whose result is `baseline`: the same
+ * start, and the rows from there on in `baseline`'s order. A patch that neither removed nor added a
+ * row leaves the coverage as it is.
+ */
+function coverageAfterPatch(
+    coverage: SocketWindowCoverage,
+    event: GenerationChatPatchEvent,
+    baseline: ChatBaseline,
+): SocketWindowCoverage {
+    const sameRows =
+        !event.removed?.length &&
+        (event.messages ?? []).every(
+            (entry) => "streamed" in entry || coverage.rowIds.has((entry.message as { chatId: string }).chatId),
+        );
+    if (sameRows) {
+        return coverage;
+    }
+    const ids = baseline.ids.slice(coverage.startIndex);
+    return { ...coverage, rowIds: new Set(ids), firstRowId: ids[0] ?? null };
+}
+
+/**
+ * The coverage of a tail socket that attached holding `baseline`'s revision: the rows from the
+ * view's `tailFromMessageId` on. Null when the view names no row or `baseline` cannot place it.
+ */
+function coverageFromAnchor(baseline: ChatBaseline, view: TailChatView): SocketWindowCoverage | null {
+    const anchor = view.tailFromMessageId;
+    const startIndex = anchor === undefined ? undefined : baseline.positions?.get(anchor);
+    if (anchor === undefined || startIndex === undefined) {
+        return null;
+    }
+    return {
+        startIndex,
+        hasNewer: false,
+        rowIds: new Set(baseline.ids.slice(startIndex)),
+        firstRowId: anchor,
+        omittedMeta: new Set(view.omitMeta),
+    };
+}
+
 const abortMessages: Record<GenerationErrorReason, { status: number; message: string }> = {
     aborted: { status: 499, message: "The generation was aborted" },
     shutdown: { status: 503, message: "The server is shutting down" },
@@ -950,8 +1114,24 @@ export function createGenerationJobs(options: {
     const fieldMetadata = new WeakSet<WebSocket>();
     const recordReceipts = new WeakSet<WebSocket>();
     const replySeeded = new WeakSet<WebSocket>();
-    // Recovery may put one follower ahead of the others. Each next patch starts at its own copy.
-    const socketChats = new WeakMap<WebSocket, { baseline: ChatBaseline; streaming: string }>();
+    /** Each socket's negotiated chat view (`chatView`, or its last `resync` naming one); none means `legacy`. */
+    const socketViews = new WeakMap<WebSocket, SocketChatView>();
+    /**
+     * Recovery may put one follower ahead of the others. Each next patch starts at its own copy.
+     * `baseline` is the whole stored chat at the delivered revision, for a tail socket too (one
+     * source for `diffChat` and the stream reference proofs); `coverage` says which of it that
+     * socket holds. `baseline` is null only for a tail socket served from `chatWindows` after the
+     * job ended, which builds no whole baseline.
+     */
+    const socketChats = new WeakMap<
+        WebSocket,
+        { baseline: ChatBaseline | null; streaming: string; coverage?: SocketWindowCoverage }
+    >();
+    /** The socket's view when it negotiated `chatView=tail`, else null. */
+    const tailViewOf = (ws: WebSocket): TailChatView | null => {
+        const view = socketViews.get(ws);
+        return view?.kind === "tail" ? view : null;
+    };
     /** Optional advertised protocol numbers, recorded and logged without enforcing a floor. */
     const socketFlags = new WeakMap<WebSocket, { proto: number | null }>();
     /** Chat → its running job. */
@@ -1055,7 +1235,8 @@ export function createGenerationJobs(options: {
 
     const allSockets = (job: Job) => [...job.sockets, ...job.viewers];
 
-    function send(job: Job, event: GenerationEvent): boolean {
+    /** `except` names sockets a `resource` skips (they take that record in another form). */
+    function send(job: Job, event: GenerationEvent, except?: (ws: WebSocket) => boolean): boolean {
         const audience =
             event.type === "notice"
                 ? noticeAudience[event.kind]
@@ -1070,7 +1251,9 @@ export function createGenerationJobs(options: {
             let taken = false;
             const text = JSON.stringify(event);
             const bytes = Buffer.byteLength(text);
-            for (const ws of allSockets(job)) taken = sendResource(job, ws, event, text, bytes) || taken;
+            for (const ws of allSockets(job)) {
+                if (!except?.(ws)) taken = sendResource(job, ws, event, text, bytes) || taken;
+            }
             return taken;
         }
         return sendText(job, JSON.stringify(event), audience);
@@ -1110,7 +1293,7 @@ export function createGenerationJobs(options: {
     }
 
     /**
-     * An empty queue can take one oversized snapshot so whole-chat recovery remains possible.
+     * An empty queue can take one oversized snapshot so whole-chat or window recovery remains possible.
      * Otherwise the queue plus the frame's UTF-8 bytes must stay within MAX_BUFFERED_BYTES.
      */
     function sendSocket(job: Job, ws: WebSocket, text: string, bytes = Buffer.byteLength(text)): boolean {
@@ -1396,9 +1579,9 @@ export function createGenerationJobs(options: {
         }
         armOffer(job);
         sendRoles(job);
-        deliverJobChat(job, "whole", undefined, pending.ws);
+        deliverJobChat(job, "whole", undefined, [pending.ws]);
         snapshot?.();
-        // Transfer pumps both lanes only after roles and the new owner's whole-chat recovery are sent.
+        // Transfer pumps both lanes only after roles and the new owner's chat recovery (whole, or its window) are sent.
         job.channelLink.transferOwner(pending.clientId, attachedAudiences(job));
         job.channelLink.ownerChanged();
         return true;
@@ -1612,117 +1795,315 @@ export function createGenerationJobs(options: {
         return owner?.token === job.token && owner.generationId === current.generationId ? current : null;
     }
 
-    /** Recovery is local to its socket; broadcasts diff each distinct delivered baseline once. */
+    /**
+     * The job chat's window for a `chatView=tail` socket, as a `chatWindow` event with the coverage
+     * the socket holds once it takes it; null when the chat is gone (as `readChat`).
+     *
+     * One `chatWindows` read: the rows from the first row the socket holds (`coverage`, else the
+     * row its view named) through the newest, or the chat's last rows when it holds none. The rows
+     * the job is still generating (`streamingIn`) belong in the window: when one that is stored lies
+     * outside it, the window is read once more from the earliest such row on (`fromMessageId`), and
+     * reports `hasNewer` as that read found it. `full`, the whole chat's baseline when the caller
+     * has one, gives those rows' stored order; without it the first read stands. A finished row of
+     * the job outside the window is left out: a socket that does not hold it needs no final state.
+     */
+    function chatWindowEvent(
+        job: Job,
+        view: TailChatView,
+        coverage: SocketWindowCoverage | undefined,
+        full: ChatBaseline | null,
+    ): { event: GenerationChatWindowEvent; coverage: SocketWindowCoverage } | null {
+        const { characterId, chatId } = job.context;
+        const omitMeta = [...view.omitMeta];
+        const read = (range: Pick<ChatWindowRequest, "tailFromMessageId" | "fromMessageId" | "limit">) => {
+            try {
+                if (store.epoch() !== job.epoch) {
+                    return null;
+                }
+                const found = store.readRefs([], { chatWindows: [{ characterId, id: chatId, ...range, omitMeta }] })
+                    .chatWindows?.[0];
+                return found && found.revision !== null ? found : null;
+            } catch {
+                // The store closed during shutdown: nothing more to hydrate.
+                return null;
+            }
+        };
+        const anchor = coverage?.firstRowId ?? view.tailFromMessageId;
+        let found = read(anchor ? { tailFromMessageId: anchor, limit: 2000 } : { limit: 80 });
+        if (!found) {
+            return null;
+        }
+        const streaming = streamingIn(job, characterId, chatId);
+        const positions = full?.positions;
+        if (positions && streaming.length > 0) {
+            const held = new Set(found.data.message.map((message) => message.chatId));
+            const stored = streaming
+                .flatMap(({ messageId }) => {
+                    const at = positions.get(messageId);
+                    return at === undefined ? [] : [{ id: messageId, at }];
+                })
+                .sort((left, right) => left.at - right.at);
+            const missing = stored.filter((entry) => !held.has(entry.id));
+            if (missing.length > 0) {
+                // One read admits at most 2000 rows forward. When the generating rows span more,
+                // the current reply's row starts the window.
+                const current = missing.find((entry) => entry.id === job.current?.messageId);
+                const from = current && stored[stored.length - 1].at - missing[0].at >= 2000 ? current : missing[0];
+                found = read({ fromMessageId: from.id, limit: 2000 }) ?? found;
+            }
+        }
+        const rows = found.data.message.flatMap((message) =>
+            typeof message.chatId === "string" ? [message.chatId] : [],
+        );
+        return {
+            event: {
+                type: "chatWindow",
+                epoch: job.epoch,
+                characterId,
+                id: chatId,
+                revision: found.revision,
+                data: found.data,
+                startIndex: found.startIndex,
+                totalMessages: found.totalMessages,
+                hasOlder: found.hasOlder,
+                hasNewer: found.hasNewer,
+                omittedMeta: found.omittedMeta,
+                memoCount: found.memoCount,
+                oocCount: found.oocCount,
+                streaming,
+            },
+            coverage: {
+                startIndex: found.startIndex,
+                hasNewer: found.hasNewer,
+                rowIds: new Set(rows),
+                firstRowId: rows[0] ?? null,
+                omittedMeta: new Set(found.omittedMeta),
+            },
+        };
+    }
+
+    /**
+     * Sends the job chat to every socket, or to `targets` alone (a recovery, local to its
+     * sockets), and returns one event built for the stored chat, which names the revision for the
+     * callers' receipt; null when the chat is gone.
+     *
+     * `mode` asks for a patch from each socket's delivered copy (`patch`) or for a snapshot
+     * (`whole`); a function answers per socket and may `skip` one. What a socket gets:
+     * - nothing, for a broadcast patch while no generated row is open and it holds the revision
+     *   and streaming list (a targeted recovery already covered it);
+     * - a `chatPatch` from its delivered baseline (`sentChat` before its first copy), with the
+     *   `rows=streamed` and `meta=fields` projections it advertised. A `chatView=tail` socket takes
+     *   it only when it fits the window it holds (`patchFitsCoverage`, checked on the projected patch);
+     * - its snapshot otherwise (asked for, or no patch can express the change): the chat whole, or
+     *   for a tail socket a `chatWindow` (`chatWindowEvent`), never the whole chat.
+     * A broadcast diffs each distinct delivered baseline once and reads each distinct window once.
+     *
+     * A tail socket's recorded baseline stays the whole chat at the delivered revision: the working
+     * baseline while it is current, else one whole read that is sent to no tail socket. The window
+     * is read in the same synchronous step, so both name one revision. After the job ended no whole
+     * read is made for it, and its baseline is null.
+     *
+     * A delivery advances `sentChat` and retires finished generated ids, except a targeted one
+     * while a follower outside `targets` is open: it still needs those rows.
+     */
     function deliverJobChat(
         job: Job,
-        mode: "patch" | "whole",
+        mode: "patch" | "whole" | ((ws: WebSocket) => "patch" | "whole" | "skip"),
         stored?: string,
-        target?: WebSocket,
+        targets?: readonly WebSocket[],
     ): GenerationEvent | null {
         expireSilentOwners(job);
-        const sockets = target ? [target] : allSockets(job);
+        const { characterId, chatId } = job.context;
+        const sockets = targets ?? allSockets(job);
         const builds = new Map<ChatBaseline | null, ReturnType<typeof jobChatEvent>>();
+        const windows = new Map<string, ReturnType<typeof chatWindowEvent>>();
         const projections = new Map<GenerationEvent, GenerationEvent>();
         const fieldProjections = new Map<GenerationEvent, GenerationEvent>();
         const frames = new Map<GenerationEvent, { text: string; bytes: number }>();
-        let delivered: ReturnType<typeof jobChatEvent> = null;
-        let result: GenerationEvent | null = null;
-        // Even with no socket, callers need a receipt of the stored chat.
-        for (const ws of sockets.length ? sockets : [undefined]) {
-            const base = mode === "patch" ? ((ws ? socketChats.get(ws)?.baseline : undefined) ?? job.sentChat) : null;
+        /** A null base builds the whole chat. */
+        const build = (base: ChatBaseline | null) => {
             let built = builds.get(base);
             if (built === undefined) {
-                built = jobChatEvent(job, mode, stored, base);
+                built = jobChatEvent(job, base ? "patch" : "whole", stored, base);
                 builds.set(base, built);
             }
-            if (!built) continue;
-            result = built.event;
-            if (!ws) continue;
-            let event = built.event;
-            const streaming = JSON.stringify("streaming" in event ? event.streaming : []);
-            const sent = socketChats.get(ws);
-            if (
-                !target &&
-                mode === "patch" &&
-                job.generated.size === 0 &&
-                sent?.baseline.revision === built.baseline.revision &&
-                sent.streaming === streaming
-            ) {
-                // A targeted recovery can already cover this broadcast. Forced generated rows
-                // still need delivery because the follower may be displaying streamed text.
-                continue;
+            return built;
+        };
+        let revisionNow = stored;
+        /** The whole stored chat's baseline for a tail socket's record, or null (gone, or the job ended). */
+        const fullBaseline = (): ChatBaseline | null => {
+            revisionNow ??= readChatRevision(job, characterId, chatId) ?? undefined;
+            if (job.workingChat && job.workingChat.revision === revisionNow) {
+                return job.workingChat;
             }
-            if (streamedRows.has(ws) && (job.sockets.has(ws) || replySeeded.has(ws)) && built.streamedEvent) {
-                if (!projections.has(event)) projections.set(event, built.streamedEvent());
-                event = projections.get(event)!;
-            }
-            if (fieldMetadata.has(ws) && event.type === "chatPatch" && event.meta && base) {
-                if (!fieldProjections.has(event)) {
-                    const { meta, ...rest } = event;
-                    const fields = chatMetaFields(JSON.parse(base.meta), meta);
-                    const unrepresentable =
-                        fields &&
-                        [...Object.keys(fields.set), ...fields.remove].some(
-                            (field) => field === "__proto__" || field === "message",
-                        );
-                    fieldProjections.set(
-                        event,
-                        unrepresentable ? event : { ...rest, ...(fields ? { metaFields: fields } : {}) },
-                    );
-                }
-                event = fieldProjections.get(event)!;
-            }
+            return job.ended ? null : (build(null)?.baseline ?? null);
+        };
+        const take = (ws: WebSocket, event: GenerationEvent) => {
             let frame = frames.get(event);
             if (!frame) {
                 const text = JSON.stringify(event);
                 frames.set(event, (frame = { text, bytes: Buffer.byteLength(text) }));
             }
-            if (sendSocket(job, ws, frame.text, frame.bytes)) {
+            return sendSocket(job, ws, frame.text, frame.bytes);
+        };
+        let delivered: { baseline: ChatBaseline | null; streaming: readonly StreamingMessage[] } | null = null;
+        let result: GenerationEvent | null = null;
+        // Even with no socket, callers need a receipt of the stored chat.
+        for (const ws of sockets.length ? sockets : [undefined]) {
+            const wanted = typeof mode !== "function" ? mode : ws ? mode(ws) : "skip";
+            if (wanted === "skip") continue;
+            const sent = ws ? socketChats.get(ws) : undefined;
+            const view = ws ? tailViewOf(ws) : null;
+            // A tail socket patches only from a copy of its own: without one it holds no known window.
+            const base = wanted === "patch" ? (sent?.baseline ?? (view ? null : job.sentChat)) : null;
+            if (!view || base) {
+                const built = build(base);
+                if (!built) continue;
+                result = built.event;
+                if (!ws) continue;
+                let event = built.event;
+                const streaming = "streaming" in event ? (event.streaming ?? []) : [];
+                const streamingText = JSON.stringify(streaming);
+                if (
+                    !targets &&
+                    wanted === "patch" &&
+                    job.generated.size === 0 &&
+                    sent?.baseline?.revision === built.baseline.revision &&
+                    sent.streaming === streamingText
+                ) {
+                    // A targeted recovery can already cover this broadcast. Forced generated rows
+                    // still need delivery because the follower may be displaying streamed text.
+                    continue;
+                }
+                if (streamedRows.has(ws) && (job.sockets.has(ws) || replySeeded.has(ws)) && built.streamedEvent) {
+                    if (!projections.has(event)) projections.set(event, built.streamedEvent());
+                    event = projections.get(event)!;
+                }
+                if (fieldMetadata.has(ws) && event.type === "chatPatch" && event.meta && base) {
+                    if (!fieldProjections.has(event)) {
+                        const { meta, ...rest } = event;
+                        const fields = chatMetaFields(JSON.parse(base.meta), meta);
+                        const unrepresentable =
+                            fields &&
+                            [...Object.keys(fields.set), ...fields.remove].some(
+                                (field) => field === "__proto__" || field === "message",
+                            );
+                        fieldProjections.set(
+                            event,
+                            unrepresentable ? event : { ...rest, ...(fields ? { metaFields: fields } : {}) },
+                        );
+                    }
+                    event = fieldProjections.get(event)!;
+                }
+                const coverage = sent?.coverage;
+                // A tail socket takes only a patch that fits its window; anything else becomes its window below.
+                const record = !view
+                    ? {}
+                    : coverage && event.type === "chatPatch" && patchFitsCoverage(event, coverage)
+                      ? { coverage: coverageAfterPatch(coverage, event, built.baseline) }
+                      : null;
+                if (record) {
+                    if (take(ws, event)) {
+                        socketChats.set(ws, { baseline: built.baseline, streaming: streamingText, ...record });
+                        delivered = { baseline: built.baseline, streaming };
+                    }
+                    continue;
+                }
+            }
+            if (!ws || !view) continue;
+            const full = fullBaseline();
+            const key = JSON.stringify([sent?.coverage?.firstRowId ?? view.tailFromMessageId ?? null, view.omitMeta]);
+            let tailWindow = windows.get(key);
+            if (tailWindow === undefined) {
+                tailWindow = chatWindowEvent(job, view, sent?.coverage, full);
+                windows.set(key, tailWindow);
+            }
+            if (!tailWindow) continue;
+            result = tailWindow.event;
+            if (take(ws, tailWindow.event)) {
                 socketChats.set(ws, {
-                    baseline: built.baseline,
-                    streaming,
+                    baseline: full,
+                    streaming: JSON.stringify(tailWindow.event.streaming),
+                    // A whole baseline of another revision says nothing about this window's rows.
+                    ...(!full || full.revision === tailWindow.event.revision ? { coverage: tailWindow.coverage } : {}),
                 });
-                delivered = built;
+                delivered = { baseline: full, streaming: tailWindow.event.streaming };
             }
         }
         // A targeted recovery cannot retire rows still needed by another follower.
-        if (delivered && (!target || !allSockets(job).some((ws) => ws !== target && ws.readyState === ws.OPEN))) {
-            job.sentChat = delivered.baseline;
-            const streaming = new Set(
-                ("streaming" in delivered.event ? delivered.event.streaming : undefined)?.map(
-                    (entry) => entry.messageId,
-                ),
-            );
+        if (
+            delivered &&
+            (!targets || !allSockets(job).some((ws) => !targets.includes(ws) && ws.readyState === ws.OPEN))
+        ) {
+            // Only a tail socket's window after the job ended has no baseline, and nothing reads `sentChat` then.
+            if (delivered.baseline) job.sentChat = delivered.baseline;
+            const streaming = new Set(delivered.streaming.map((entry) => entry.messageId));
             for (const id of job.generated) if (!streaming.has(id)) job.generated.delete(id);
         }
         return result;
     }
 
+    /**
+     * The attaching socket's chat. `revision` is the copy the tab said it holds (`chatRevision`).
+     * At the stored revision with nothing generated, a socket of a running job gets no frame and
+     * its delivered copy is recorded; a tail socket only when the first row it named is in the
+     * chat, since the rows it holds are those from that row on. Otherwise it gets a patch from
+     * `sentChat` (no revision named, or `sentChat`'s) or its snapshot, through `deliverJobChat`.
+     * After the job ended a matching revision gets no frame and any other the snapshot. A tail
+     * socket's then comes straight from `chatWindows`, with no whole read and no whole baseline: it
+     * gets no frame when the revision matches and the window starts at the row it named.
+     */
     function attachChat(job: Job, ws: WebSocket, revision: string | null) {
         const { characterId, chatId } = job.context;
-        const stored = readChatRevision(job, characterId, chatId);
+        const view = tailViewOf(ws);
         const streaming = streamingIn(job, characterId, chatId);
-        if (revision && revision === stored && (job.ended ? streaming.length === 0 : job.generated.size === 0)) {
-            if (!job.ended) {
-                const baseline =
-                    job.workingChat?.revision === stored ? job.workingChat : jobChatEvent(job, "whole")?.baseline;
-                if (baseline) {
-                    socketChats.set(ws, { baseline, streaming: JSON.stringify(streaming) });
-                    if (
-                        !job.sentChat ||
-                        !allSockets(job).some((other) => other !== ws && other.readyState === other.OPEN)
-                    )
-                        job.sentChat = baseline;
-                }
+        if (job.ended && view) {
+            const tailWindow = chatWindowEvent(job, view, undefined, null);
+            if (!tailWindow) return;
+            if (
+                revision === tailWindow.event.revision &&
+                streaming.length === 0 &&
+                view.tailFromMessageId !== undefined &&
+                tailWindow.coverage.firstRowId === view.tailFromMessageId
+            ) {
+                return;
+            }
+            if (sendSocket(job, ws, JSON.stringify(tailWindow.event))) {
+                socketChats.set(ws, {
+                    baseline: null,
+                    streaming: JSON.stringify(tailWindow.event.streaming),
+                    coverage: tailWindow.coverage,
+                });
             }
             return;
         }
-        // Legacy attaches keep their patch recovery; an explicit mismatched revision goes whole.
+        const stored = readChatRevision(job, characterId, chatId);
+        if (revision && revision === stored && (job.ended ? streaming.length === 0 : job.generated.size === 0)) {
+            if (job.ended) return;
+            const baseline =
+                job.workingChat?.revision === stored ? job.workingChat : jobChatEvent(job, "whole")?.baseline;
+            if (!baseline) return;
+            const coverage = view ? coverageFromAnchor(baseline, view) : null;
+            if (!view || coverage) {
+                socketChats.set(ws, {
+                    baseline,
+                    streaming: JSON.stringify(streaming),
+                    ...(coverage ? { coverage } : {}),
+                });
+                if (!job.sentChat || !allSockets(job).some((other) => other !== ws && other.readyState === other.OPEN))
+                    job.sentChat = baseline;
+                return;
+            }
+            // The rows this tail socket holds are unknown: its window says which.
+            deliverJobChat(job, "whole", stored, [ws]);
+            return;
+        }
+        // Legacy attaches keep their patch recovery; an explicit mismatched revision gets the snapshot.
         deliverJobChat(
             job,
             !job.ended && (revision === null || revision === job.sentChat?.revision) ? "patch" : "whole",
             stored ?? undefined,
-            ws,
+            [ws],
         );
     }
 
@@ -1765,15 +2146,16 @@ export function createGenerationJobs(options: {
             sockets.length &&
             sockets.every((ws) => {
                 const sent = socketChats.get(ws);
-                return sent?.baseline.revision === revision && sent.streaming === streaming;
+                return sent?.baseline?.revision === revision && sent.streaming === streaming;
             })
         )
             return;
         deliverJobChat(job, "patch", revision ?? undefined);
     }
 
+    /** The receipt of a sent record. The job chat's names the same copy as a patch, a window, or whole. */
     function receiptOf(event: GenerationEvent): HydrationReceipt {
-        if (event.type === "chatPatch") {
+        if (event.type === "chatPatch" || event.type === "chatWindow") {
             return { kind: "chats", id: event.id, characterId: event.characterId, revision: event.revision };
         }
         const resource = event as Extract<GenerationEvent, { type: "resource" }>;
@@ -1806,8 +2188,8 @@ export function createGenerationJobs(options: {
     /**
      * The callback barrier: the job chat (`hydrateJobChat`), then tracked records or receipts, after a pending own
      * write is written (its chat event, or this barrier's, carries it). Returns their receipts, the
-     * job chat's first (synchronously: each receipt names the copy sent, or the job chat's last copy
-     * a socket took when nothing was sent).
+     * job chat's first (synchronously: each receipt names the copy sent, or the job chat's stored
+     * revision when nothing was sent).
      * `server/src/jobs/channel.ts` calls it when building callback events, replays included.
      */
     function hydrateAll(job: Job): HydrationReceipt[] {
@@ -1844,35 +2226,59 @@ export function createGenerationJobs(options: {
     }
 
     /**
-     * The job chat's part of the callback barrier, as its receipt; null when the chat is gone.
+     * The job chat's part of the callback barrier, as its receipt of the stored revision; null when
+     * the chat is gone. The revision is read once and reused for every event.
      *
-     * When every attached socket advertised `hydration=patch` and a socket took a copy (`sentChat`), the
-     * chat goes only as it changed since that copy: nothing while the stored revision is still its
-     * revision (the receipt names it), else a `chatPatch` from it, or the chat whole when no patch can
-     * express the change. Such a tab reads the chat itself when it does not hold the receipt. With no
-     * attached socket (owner or viewer), or when any attached socket did not advertise it (an older tab,
-     * which can only apply a remembered whole copy again once its local work settled: a patch cannot be
-     * applied that late), the chat goes whole.
-     * The revision is read once and reused for the patch event. Skipping relies on streaming locks
-     * and watermarks staying fixed at that revision. Checkpoint watermarks move only when applied.
+     * With no open socket nothing is read or sent: a tab that attaches later gets the chat then.
+     * Otherwise each open socket is decided on its own. One that advertised `hydration=patch` reads
+     * the chat itself when it does not hold the receipt, so it gets the chat only as it changed:
+     * nothing while its delivered copy (`socketChats`) is of that revision with the same streaming
+     * list (for a tail socket, a window that holds every row still generating), else a `chatPatch`
+     * from that copy, or its snapshot when no patch can express the change or fit its window. Before
+     * its first copy, a whole-chat socket is compared with `sentChat` instead. A socket that did not
+     * advertise it (an older tab, which can only apply a remembered snapshot again once its local
+     * work settled: a patch cannot be applied that late) gets its snapshot on every barrier: the
+     * chat whole, or a tail socket's `chatWindow`.
+     * Skipping relies on streaming locks and watermarks staying fixed at a revision. Checkpoint
+     * watermarks move only when applied.
      */
     function hydrateJobChat(job: Job): HydrationReceipt | null {
-        const base = job.sentChat;
-        const sockets = allSockets(job);
-        if (!base || sockets.length === 0 || !sockets.every((ws) => patchHydration.has(ws))) {
-            const event = deliverJobChat(job, "whole");
-            return event ? receiptOf(event) : null;
-        }
         const { characterId, chatId } = job.context;
         const revision = readChatRevision(job, characterId, chatId);
         if (revision === null) {
             return null;
         }
-        if (revision === base.revision) {
-            return { kind: "chats", id: chatId, characterId, revision };
+        const receipt: HydrationReceipt = { kind: "chats", id: chatId, characterId, revision };
+        const open = allSockets(job).filter((ws) => ws.readyState === ws.OPEN);
+        if (open.length === 0) {
+            return receipt;
         }
-        const event = deliverJobChat(job, "patch", revision);
-        return event ? receiptOf(event) : null;
+        const streaming = streamingIn(job, characterId, chatId);
+        const streamingText = JSON.stringify(streaming);
+        const select = (ws: WebSocket): "patch" | "whole" | "skip" => {
+            if (!patchHydration.has(ws)) {
+                return "whole";
+            }
+            const sent = socketChats.get(ws);
+            const tail = tailViewOf(ws) !== null;
+            if (!sent) {
+                if (tail || !job.sentChat) return "whole";
+                return job.sentChat.revision === revision ? "skip" : "patch";
+            }
+            const coverage = sent.coverage;
+            if (
+                sent.baseline?.revision === revision &&
+                sent.streaming === streamingText &&
+                (!tail || (coverage !== undefined && streaming.every((entry) => coverage.rowIds.has(entry.messageId))))
+            ) {
+                return "skip";
+            }
+            return sent.baseline ? "patch" : "whole";
+        };
+        if (!open.every((ws) => select(ws) === "skip")) {
+            deliverJobChat(job, select, revision);
+        }
+        return receipt;
     }
 
     function assertLive(job: Job) {
@@ -2340,6 +2746,21 @@ export function createGenerationJobs(options: {
                                 : `${event.kind}\u0000${event.id}`,
                             { kind: event.kind, id: event.id, characterId: event.characterId },
                         );
+                        if (
+                            event.kind === "chats" &&
+                            event.characterId === job.context.characterId &&
+                            event.id === job.context.chatId
+                        ) {
+                            // A tail socket never takes the job chat whole: the supplied copy goes to
+                            // the other sockets, and each tail socket gets the stored chat as a patch
+                            // that fits its window or as its window.
+                            const tails = allSockets(job).filter((ws) => tailViewOf(ws) !== null);
+                            if (tails.length > 0) {
+                                send(job, event, (ws) => tails.includes(ws));
+                                deliverJobChat(job, "patch", undefined, tails);
+                                return;
+                            }
+                        }
                         break;
                 }
                 send(job, event);
@@ -2365,7 +2786,7 @@ export function createGenerationJobs(options: {
                         if (!allSockets(job).some((ws) => ws.readyState === ws.OPEN)) {
                             continue;
                         }
-                        // The job chat: what changed since the last copy a socket took.
+                        // The job chat: what changed since the last copy each socket took.
                         const event = deliverJobChat(job, "patch");
                         if (event) {
                             receipts.push(receiptOf(event));
@@ -2877,7 +3298,10 @@ export function createGenerationJobs(options: {
      * a safe boundary promotes it, including a creator taking back a worker's job.
      * Viewers accept only chat/reply resync; pings reach them but their silence does not affect work.
      * `takesStreamedRows` advertises `rows=streamed`, independently of callback hydration. Record
-     * it and the optional protocol number before building the snapshot; log the number, never enforce it.
+     * it, the chat view (`chatView`) and the optional protocol number before building the snapshot;
+     * log the number, never enforce it. A `resync` frame that names a chat view replaces the
+     * socket's; on a running job it is answered with the socket's snapshot, and with nothing once
+     * the job ended.
      */
     function attach(
         job: Job,
@@ -2892,6 +3316,7 @@ export function createGenerationJobs(options: {
         metaFields: boolean,
         receipts: boolean,
         chatRevision: string | null,
+        chatView: SocketChatView,
     ) {
         const deliveredBeforeExpiry = job.channelLink.hasDeliveredRequests();
         expireSilentOwners(job);
@@ -2917,6 +3342,7 @@ export function createGenerationJobs(options: {
         if (takesStreamedRows) streamedRows.add(ws);
         if (metaFields) fieldMetadata.add(ws);
         if (receipts) recordReceipts.add(ws);
+        socketViews.set(ws, chatView);
         socketFlags.set(ws, { proto });
         console.debug(`[Generation socket] proto=${proto ?? "none"}`);
         const owner = (!!ticket || !viewer) && clientId === job.ownerClientId;
@@ -2986,7 +3412,14 @@ export function createGenerationJobs(options: {
                 return;
             }
             if (isResyncRequest(message)) {
-                if (!job.ended && deliverJobChat(job, "whole", undefined, ws)) {
+                const view = parseChatView(message.chatView, message.tailFromMessageId, message.omitMeta);
+                if (view) {
+                    // The frame says what the follower holds now: the rows recorded for it no longer count.
+                    socketViews.set(ws, view);
+                    const sent = socketChats.get(ws);
+                    if (sent?.coverage) socketChats.set(ws, { baseline: sent.baseline, streaming: sent.streaming });
+                }
+                if (!job.ended && deliverJobChat(job, "whole", undefined, [ws])) {
                     const current = currentReply(job);
                     if (current) sendSocket(job, ws, JSON.stringify(current));
                 }
@@ -3029,6 +3462,11 @@ export function createGenerationJobs(options: {
      * rows=streamed, independently, accepts raw checkpoint rows rebuilt from the stream buffer.
      * Optional `proto` is recorded and logged, never enforced; absent or invalid (not a finite
      * non-negative integer) is recorded as none.
+     * chatView negotiates how the socket takes the job chat (`parseChatView`): `tail` takes
+     * `chatWindow` events and never the whole chat, `full` and any other or absent value take it
+     * whole. With `tail`, tailFromMessageId names the first row the tab holds (an invalid id counts
+     * as absent), and omitMeta is a comma-separated list of the metadata fields its windows leave
+     * out, of `memos` and `oocLog` (unknown names are dropped): absent means both, empty means none.
      */
     function handleUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer): boolean {
         let url: URL;
@@ -3113,6 +3551,11 @@ export function createGenerationJobs(options: {
                         url.searchParams.get("meta") === "fields",
                         url.searchParams.get("records") === "receipt",
                         url.searchParams.get("chatRevision"),
+                        parseChatView(
+                            url.searchParams.get("chatView"),
+                            url.searchParams.get("tailFromMessageId"),
+                            url.searchParams.get("omitMeta")?.split(","),
+                        ) ?? { kind: "legacy" },
                     );
                 });
             } catch {

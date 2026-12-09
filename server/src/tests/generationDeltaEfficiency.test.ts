@@ -1,22 +1,29 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import { NO_GENERATION_HOOKS, type GenerationEvent } from "../../../shared/jobs.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import { ResourceBatchConflictError, ResourceValidationError } from "../data/resourceStore.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
-import { begin, characters, checkpoint, group, setup, withResolvers } from "./generationJobsHarness.ts";
+import { begin, characters, checkpoint, cleanups, group, m, setup, withResolvers } from "./generationJobsHarness.ts";
 
 // Wire-payload efficiency and targeted delivery for generation sockets, revision replay,
 // named summary reads, and targeted lore/text chat operations.
 
 const chats = (events: GenerationEvent[]) =>
-    events.filter((event) => event.type === "chatPatch" || (event.type === "resource" && event.kind === "chats"));
+    events.filter(
+        (event) =>
+            event.type === "chatPatch" ||
+            event.type === "chatWindow" ||
+            (event.type === "resource" && event.kind === "chats"),
+    );
 
-async function liveJob(preferred = false) {
+async function liveJob(preferred = false, seed?: (h: ReturnType<typeof setup>) => void) {
     const h = setup({ feed: true });
+    seed?.(h);
     const started = withResolvers<RunningJob>();
     const finish = withResolvers<void>();
+    cleanups.push(() => finish.resolve());
     h.run(async (job) => {
         started.resolve(job);
         await finish.promise;
@@ -304,6 +311,294 @@ describe("generation socket delta payloads and targeted recovery", () => {
         h.finish.resolve();
         await h.ended(h.jobId);
     });
+});
+
+describe("tail generation socket coverage", () => {
+    const messages = Array.from({ length: 120 }, (_, i) => m(`m${i}`, `Row ${i}`));
+    const memos = { note: { text: "Private memo", createdAt: 1, updatedAt: 1 } };
+    const oocLog = { q: { id: "q", segment: "s", anchorMessageId: "m119", question: "Why?", time: 1 } };
+    async function tailJob() {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+        return liveJob(false, (h) => {
+            h.store.applyChanges({
+                chats: [
+                    group(h.revision(), [
+                        { op: "remove", ids: ["u", "r"] },
+                        { op: "append", messages, anchor: { end: true } },
+                        { op: "meta", set: { memos, oocLog } },
+                    ]),
+                ],
+            });
+        });
+    }
+    function window(
+        h: Awaited<ReturnType<typeof tailJob>>,
+        startIndex: number,
+        rows = messages.slice(startIndex),
+        totalMessages = messages.length,
+        omittedMeta = ["memos", "oocLog"],
+        streaming: unknown[] = [],
+    ) {
+        return expect.objectContaining({
+            type: "chatWindow",
+            epoch: h.store.epoch(),
+            characterId: "c",
+            id: "k",
+            revision: h.revision(),
+            data: expect.objectContaining({ message: rows }),
+            startIndex,
+            totalMessages,
+            hasOlder: startIndex > 0,
+            hasNewer: false,
+            omittedMeta,
+            memoCount: 1,
+            oocCount: 1,
+            streaming,
+        });
+    }
+    function expectWindow(events: GenerationEvent[], expected: unknown, omitted = ["memos", "oocLog"]) {
+        // Count every chat frame, so a leaked whole resource or extra patch cannot hide beside the window.
+        expect(chats(events)).toEqual([expected]);
+        const event = chats(events)[0];
+        if (event.type !== "chatWindow") throw new Error("Expected a chatWindow");
+        for (const field of omitted) expect(event.data).not.toHaveProperty(field);
+    }
+
+    it.each([
+        {
+            name: "mismatched revision",
+            query: "&chatRevision=stale&tailFromMessageId=m30&omitMeta=memos",
+            start: 30,
+            omitted: ["memos"],
+        },
+        { name: "no revision", query: "&tailFromMessageId=%00", start: 40, omitted: ["memos", "oocLog"] },
+    ])("hydrates a tail attach with $name as bounded rows and selected metadata", async ({ query, start, omitted }) => {
+        const h = await tailJob();
+        const socket = await h.follow(h.jobId, "tab", `&chatView=tail${query}`);
+        await socket.fence();
+        expectWindow(socket.events, window(h, start, messages.slice(start), 120, omitted), omitted);
+        if (omitted.length === 1) expect(chats(socket.events)[0]).toMatchObject({ data: { oocLog } });
+
+        // At the same revision the named first held row establishes coverage without another chat frame.
+        const current = await h.follow(
+            h.jobId,
+            "tab",
+            `&chatView=tail&tailFromMessageId=m100&chatRevision=${h.revision()}`,
+        );
+        await current.fence();
+        expect(chats(current.events)).toEqual([]);
+    });
+
+    it("reads only windows for ended tail attaches and skips a matching anchored revision", async () => {
+        const h = await tailJob();
+        h.job.emit({ type: "done", revision: h.revision() });
+        h.finish.resolve();
+        await h.jobs.drain();
+        const read = vi.spyOn(h.store, "readRefs");
+        cleanups.push(() => read.mockRestore());
+        for (const query of ["&chatRevision=stale", `&chatRevision=${h.revision()}&tailFromMessageId=m50`]) {
+            read.mockClear();
+            const socket = await h.follow(h.jobId, "tab", `&chatView=tail${query}`);
+            await socket.fence();
+            if (query.includes("stale")) expectWindow(socket.events, window(h, 40));
+            else expect(chats(socket.events)).toEqual([]);
+            expect(socket.events).toContainEqual(expect.objectContaining({ type: "done" }));
+            expect(read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toEqual([]);
+            expect(read.mock.calls.flatMap(([, options]) => options?.chatWindows ?? [])).toContainEqual(
+                expect.objectContaining({ characterId: "c", id: "k", omitMeta: ["memos", "oocLog"] }),
+            );
+            await socket.close();
+        }
+    });
+
+    it("resyncs a tail window, reanchors it, upgrades to full, and includes an older generating row", async () => {
+        const h = await tailJob();
+        const socket = await h.follow(h.jobId, "tab", "&chatView=tail&tailFromMessageId=m110&omitMeta=");
+        await socket.fence();
+        expectWindow(socket.events, window(h, 110, messages.slice(110), 120, []), []);
+        expect(chats(socket.events)[0]).toMatchObject({ data: { memos, oocLog } });
+        socket.events.length = 0;
+        socket.ws.send(JSON.stringify({ type: "resync" }));
+        await socket.fence();
+        expectWindow(socket.events, window(h, 110, messages.slice(110), 120, []), []);
+
+        socket.events.length = 0;
+        socket.ws.send(JSON.stringify({ type: "resync", chatView: "tail", tailFromMessageId: "m100" }));
+        await socket.fence();
+        expectWindow(socket.events, window(h, 100));
+
+        socket.events.length = 0;
+        socket.ws.send(JSON.stringify({ type: "resync", chatView: "full" }));
+        await socket.fence();
+        expect(chats(socket.events)).toEqual([
+            expect.objectContaining({
+                type: "resource",
+                kind: "chats",
+                characterId: "c",
+                id: "k",
+                revision: h.revision(),
+                data: expect.objectContaining({ message: messages, memos, oocLog }),
+            }),
+        ]);
+
+        h.job.write(() => ({ chats: [group(h.revision(), [begin("m10", "g")])] }));
+        h.job.emit({
+            type: "accepted",
+            jobId: h.jobId,
+            messageId: "m10",
+            generationId: "g",
+            revision: h.revision(),
+            text: "Row 10",
+            seq: 0,
+        });
+        await socket.fence();
+        socket.events.length = 0;
+        socket.ws.send(JSON.stringify({ type: "resync", chatView: "tail", tailFromMessageId: "m110" }));
+        await socket.fence();
+        expectWindow(
+            socket.events,
+            window(
+                h,
+                10,
+                messages.slice(10),
+                120,
+                ["memos", "oocLog"],
+                [{ messageId: "m10", generationId: "g", seq: 0 }],
+            ),
+        );
+    });
+
+    it("patches held tail rows and projects raw checkpoints as streamed references", async () => {
+        const h = await tailJob();
+        const socket = await h.follow(
+            h.jobId,
+            "tab",
+            "&chatView=tail&tailFromMessageId=m118&rows=streamed&hydration=patch",
+        );
+        await socket.fence();
+        socket.events.length = 0;
+        const baseRevision = h.revision();
+        h.job.write(() => ({ chats: [group(h.revision(), [{ op: "setText", id: "m119", text: "Edited" }])] }));
+        const receipts = h.job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
+        await socket.fence();
+        expect(chats(socket.events)).toEqual([
+            expect.objectContaining({
+                type: "chatPatch",
+                baseRevision,
+                revision: h.revision(),
+                messages: [{ after: "m118", message: m("m119", "Edited") }],
+                streaming: [],
+            }),
+        ]);
+        expect(receipts).toEqual([{ kind: "chats", id: "k", characterId: "c", revision: h.revision() }]);
+
+        h.job.write(() => ({ chats: [group(h.revision(), [begin("m119", "g")])] }));
+        h.job.emit({
+            type: "accepted",
+            jobId: h.jobId,
+            messageId: "m119",
+            generationId: "g",
+            revision: h.revision(),
+            text: "Edited",
+            seq: 0,
+        });
+        await socket.fence();
+        socket.events.length = 0;
+        const checkpointBase = h.revision();
+        h.job.emit({ type: "chunk", messageId: "m119", generationId: "g", seq: 1, text: "Streamed reply" });
+        h.job.write(() => ({ chats: [group(h.revision(), [checkpoint("m119", "g", 1, "Streamed reply")])] }), {
+            covers: [{ messageId: "m119", generationId: "g", seq: 1, raw: true }],
+        });
+        h.job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
+        await socket.fence();
+        expect(chats(socket.events)).toEqual([
+            expect.objectContaining({
+                type: "chatPatch",
+                baseRevision: checkpointBase,
+                revision: h.revision(),
+                messages: [{ after: "m118", id: "m119", streamed: { generationId: "g", seq: 1 } }],
+                streaming: [{ messageId: "m119", generationId: "g", seq: 1 }],
+            }),
+        ]);
+    });
+
+    it.each([
+        {
+            name: "an out-of-window predecessor",
+            op: { op: "setText", id: "m118", text: "Changed first held row" },
+            start: 118,
+            rows: [m("m118", "Changed first held row"), messages[119]],
+            total: 120,
+            memoCount: 1,
+            oocCount: 1,
+        },
+        {
+            name: "a removal outside the window",
+            op: { op: "remove", ids: ["m0"] },
+            start: 117,
+            rows: messages.slice(118),
+            total: 119,
+            memoCount: 1,
+            oocCount: 1,
+        },
+        {
+            name: "an omitted memos merge in metaFields",
+            op: { op: "meta", merge: { memos: { extra: { text: "New memo", createdAt: 2, updatedAt: 2 } } } },
+            start: 118,
+            rows: messages.slice(118),
+            total: 120,
+            memoCount: 2,
+            oocCount: 1,
+        },
+        {
+            name: "an omitted oocLog mergeUnset in metaFields",
+            op: { op: "meta", mergeUnset: { oocLog: ["q"] } },
+            start: 118,
+            rows: messages.slice(118),
+            total: 120,
+            memoCount: 1,
+            oocCount: 0,
+        },
+    ] satisfies {
+        name: string;
+        op: ChatOp;
+        start: number;
+        rows: ReturnType<typeof m>[];
+        total: number;
+        memoCount: number;
+        oocCount: number;
+    }[])(
+        "replaces an unsafe tail patch for $name with a window",
+        async ({ op, start, rows, total, memoCount, oocCount }) => {
+            const h = await tailJob();
+            const socket = await h.follow(h.jobId, "tab", "&chatView=tail&tailFromMessageId=m118&meta=fields");
+            await socket.fence();
+            socket.events.length = 0;
+            h.job.write(() => ({ chats: [group(h.revision(), [op])] }));
+            const receipts = h.job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
+            await socket.fence();
+            expectWindow(
+                socket.events,
+                expect.objectContaining({
+                    type: "chatWindow",
+                    epoch: h.store.epoch(),
+                    characterId: "c",
+                    id: "k",
+                    revision: h.revision(),
+                    data: expect.objectContaining({ message: rows }),
+                    startIndex: start,
+                    totalMessages: total,
+                    hasOlder: true,
+                    hasNewer: false,
+                    omittedMeta: ["memos", "oocLog"],
+                    memoCount,
+                    oocCount,
+                    streaming: [],
+                }),
+            );
+            expect(receipts).toEqual([{ kind: "chats", id: "k", characterId: "c", revision: h.revision() }]);
+        },
+    );
 });
 
 describe("revision replay deltas, named chat summaries, and targeted lore/text chat ops", () => {

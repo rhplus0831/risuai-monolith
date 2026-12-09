@@ -16,6 +16,8 @@ import type { StructuredMemoryRebuildMode } from "./structuredMemory.ts";
  * the follower's stream buffer after its initial reply snapshot. `meta=fields` accepts metadata
  * field deltas; `records=receipt` accepts unchanged record receipts at callback barriers;
  * `hydration=patch` accepts incremental chat hydration. `chatRevision` advertises the held chat copy.
+ * `chatView=tail` takes the job chat as `chatWindow` events instead of whole (`tailFromMessageId`
+ * names the first row the follower holds; `omitMeta` lists the metadata fields it does not hold).
  * Optional `proto` is a finite non-negative integer recorded per socket and logged (invalid or
  * absent: none), never enforced and never used to select capabilities.
  */
@@ -381,8 +383,45 @@ export type GenerationChatPatchEvent = Omit<ChatPatchBody, "messages" | "meta"> 
         streaming: StreamingMessage[];
     };
 
-/** A follower asks for the job chat whole (client to server): a `chatPatch` did not apply. */
-export type ChatResyncRequest = { type: "resync" };
+/**
+ * The job chat's rows from `startIndex` on, as stored at `revision`: a window, never a whole chat.
+ * `data.message` holds only those rows and `data` lacks the `omittedMeta` fields, so no reader may
+ * treat `data` as the complete chat. The window fields (`startIndex`, `totalMessages`, `hasOlder`,
+ * `hasNewer`, `omittedMeta`, `memoCount`, `oocCount`) are those of a `chatWindows` read
+ * (`ChatWindowReadResult`). `streaming` is as in the chat `resource` event. Sent only to a socket
+ * that negotiated `chatView=tail`, wherever another socket gets the chat whole, and in place of a
+ * `chatPatch` that does not fit the window the socket holds.
+ */
+export type GenerationChatWindowEvent = {
+    type: "chatWindow";
+    epoch: string;
+    characterId: string;
+    id: string;
+    revision: string;
+    data: Chat;
+    startIndex: number;
+    totalMessages: number;
+    hasOlder: boolean;
+    hasNewer: boolean;
+    omittedMeta: ("memos" | "oocLog")[];
+    memoCount: number;
+    oocCount: number;
+    streaming: StreamingMessage[];
+};
+
+/**
+ * A follower asks for the job chat again (client to server): a `chatPatch` did not apply. The
+ * answer follows the socket's chat view: the chat whole, or a `chatWindow` for `chatView=tail`.
+ * A valid `chatView` replaces the socket's view first (`tailFromMessageId` and `omitMeta` as the
+ * socket's query parameters; `omitMeta` absent on `tail` omits both fields) and says what the
+ * follower holds now. Without `chatView` the socket keeps its view.
+ */
+export type ChatResyncRequest = {
+    type: "resync";
+    chatView?: "tail" | "full";
+    tailFromMessageId?: string;
+    omitMeta?: ("memos" | "oocLog")[];
+};
 
 /**
  * A follower cannot reconstruct a chunk (client to server). Answers only the live job's current
@@ -967,6 +1006,7 @@ export type GenerationEvent =
     | { type: "retry"; epoch: string; retry: number | null }
     | GenerationResourceEvent
     | GenerationChatPatchEvent
+    | GenerationChatWindowEvent
     | { type: "progress"; epoch: string; payload: unknown }
     | GenerationChannelEvent
     | GenerationTerminalEvent

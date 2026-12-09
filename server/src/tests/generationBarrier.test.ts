@@ -99,9 +99,9 @@ async function setup(patches = true, rows = false) {
     cleanups.push(() => new Promise<void>((resolve) => listener.close(() => resolve())));
     const { port } = listener.address() as { port: number };
     let stamp = 0;
-    const attach = async (rows: boolean, proto?: string) => {
+    const attach = async (rows: boolean, proto?: string, query = "", clientId = "tab", patchHydration = patches) => {
         const ws = new WebSocket(
-            `ws://127.0.0.1:${port}/api/generations/${created.jobId}/ws?clientId=tab&attach=${++stamp}&liveness=1${patches ? "&hydration=patch" : ""}${rows ? "&rows=streamed" : ""}${proto === undefined ? "" : `&proto=${proto}`}`,
+            `ws://127.0.0.1:${port}/api/generations/${created.jobId}/ws?clientId=${clientId}&attach=${++stamp}&liveness=1${patchHydration ? "&hydration=patch" : ""}${rows ? "&rows=streamed" : ""}${proto === undefined ? "" : `&proto=${proto}`}${query}`,
         );
         const events: GenerationEvent[] = [];
         const waiters: ((event: GenerationEvent) => void)[] = [];
@@ -131,7 +131,8 @@ async function setup(patches = true, rows = false) {
         // The owner's role comes first on every attach, before the attach chat.
         expect(await next()).toEqual({ type: "handoff", epoch: store.epoch(), owner: "self" });
         const snapshot = await next();
-        expect(snapshot).toMatchObject({ type: "chatPatch", revision: revision() });
+        expect(snapshot).toMatchObject({ revision: revision() });
+        if (!query) expect(snapshot).toMatchObject({ type: "chatPatch" });
         const receiveCallback = async () => {
             const before: GenerationEvent[] = [];
             for (;;) {
@@ -148,13 +149,22 @@ async function setup(patches = true, rows = false) {
             expect(await result).toMatchObject({ outcome: "answered" });
             return received;
         };
-        return { next, snapshot, callback, receiveCallback, answer };
+        const fence = () =>
+            new Promise<void>((resolve) => {
+                ws.once("pong", () => resolve());
+                ws.ping();
+            });
+        const close = async () => {
+            ws.close();
+            await closed;
+        };
+        return { next, snapshot, callback, receiveCallback, answer, events, fence, close };
     };
     const owner = await attach(rows);
     const write = (ops: ChatOp[], options?: Parameters<RunningJob["write"]>[1]) =>
         job.write(() => ({ chats: [group(ops)] }), options);
     const receipt = () => [{ kind: "chats", characterId: "c", id: "k", revision: revision() }];
-    return { job, store, revision, write, ...owner, attach, receipt };
+    return { job, jobs, store, revision, write, ...owner, attach, receipt };
 }
 
 describe("callback chat delivery over the owner socket", () => {
@@ -225,6 +235,114 @@ describe("callback chat delivery over the owner socket", () => {
                 }),
             ]);
             expect(event.revisions).toEqual(h.receipt());
+        }
+    });
+
+    it("does not read the chat for a zero-socket barrier and replays its revision receipt on attach", async () => {
+        const h = await setup();
+        await h.close();
+        // An external metadata write invalidates the job's cached copy, so a whole read is observable.
+        h.store.applyChanges({
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: h.revision(),
+                    ops: [{ op: "meta", set: { note: "Written while detached" } }],
+                },
+            ],
+        });
+        const revision = h.revision();
+        const read = vi.spyOn(h.store, "readRefs");
+        const pending = h.job.channel.callback("editoutput", { text: "detached" });
+        expect(
+            read.mock.calls.flatMap(([, options]) => [...(options?.chats ?? []), ...(options?.chatWindows ?? [])]),
+        ).toEqual([]);
+        const owner = await h.attach(false);
+        const { event } = await owner.receiveCallback();
+        expect(event.revisions).toEqual([{ kind: "chats", id: "k", characterId: "c", revision }]);
+        owner.answer(event.id);
+        expect(await pending).toMatchObject({ outcome: "answered" });
+    });
+
+    it("chooses barrier delivery per socket for a legacy viewer and a tail owner with exact revision receipts", async () => {
+        const h = await setup(false);
+        expect(h.jobs.handoff(h.job.id, { clientId: "tab" }, h.store.epoch())).toMatchObject({ ok: true });
+        const takeover = h.jobs.takeover(h.job.id, { clientId: "worker" }, h.store.epoch());
+        if (!takeover.ok) throw new Error(`Takeover failed: ${takeover.status}`);
+        const query = `&ticket=${encodeURIComponent(takeover.body.ticket)}&chatView=tail&tailFromMessageId=b&meta=fields`;
+        let owner = await h.attach(false, undefined, query, "worker", true);
+        expect(owner.snapshot).toMatchObject({
+            type: "chatWindow",
+            startIndex: 1,
+            data: { message: [{ chatId: "b", role: "char", data: "B" }] },
+        });
+        await h.fence();
+        h.events.length = 0;
+        const expectedMessages = [
+            { chatId: "a", role: "user", data: "A" },
+            { chatId: "b", role: "char", data: "B" },
+        ];
+        for (const change of ["unchanged", "append", "omitted metadata", "tail without patch hydration"] as const) {
+            const baseRevision = h.revision();
+            if (change === "append") {
+                const row = { chatId: "c", role: "user" as const, data: "C" };
+                expectedMessages.push(row);
+                h.write([{ op: "append", messages: [row], anchor: { end: true } }]);
+            } else if (change === "omitted metadata") {
+                h.write([{ op: "meta", merge: { memos: { note: { text: "Private", createdAt: 1, updatedAt: 1 } } } }]);
+            } else if (change === "tail without patch hydration") {
+                owner = await h.attach(false, undefined, "&chatView=tail&tailFromMessageId=b", "worker", false);
+            }
+            const { before, event } = await owner.callback();
+            await h.fence();
+            const revision = h.revision();
+            expect(event.revisions).toEqual([{ kind: "chats", id: "k", characterId: "c", revision }]);
+            expect(h.events).toEqual([
+                expect.objectContaining({
+                    type: "resource",
+                    kind: "chats",
+                    id: "k",
+                    characterId: "c",
+                    revision,
+                    data: expect.objectContaining({ message: expectedMessages }),
+                }),
+            ]);
+            h.events.length = 0;
+            if (change === "unchanged") {
+                expect(before).toEqual([]);
+            } else if (change === "append") {
+                expect(before).toEqual([
+                    expect.objectContaining({
+                        type: "chatPatch",
+                        baseRevision,
+                        revision,
+                        messages: [{ after: "b", message: { chatId: "c", role: "user", data: "C" } }],
+                        streaming: [],
+                    }),
+                ]);
+            } else {
+                expect(before).toEqual([
+                    expect.objectContaining({
+                        type: "chatWindow",
+                        epoch: h.store.epoch(),
+                        characterId: "c",
+                        id: "k",
+                        revision,
+                        data: expect.objectContaining({ message: expectedMessages.slice(1) }),
+                        startIndex: 1,
+                        totalMessages: 3,
+                        hasOlder: true,
+                        hasNewer: false,
+                        omittedMeta: ["memos", "oocLog"],
+                        memoCount: 1,
+                        oocCount: 0,
+                        streaming: [],
+                    }),
+                ]);
+                expect(before[0]).not.toHaveProperty("data.memos");
+                expect(before[0]).not.toHaveProperty("data.oocLog");
+            }
         }
     });
 
