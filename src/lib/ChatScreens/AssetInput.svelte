@@ -115,7 +115,11 @@
                         </div>
                     </div>
                 {:else}
-                    <LazyFileSrc path={additionalAsset[1]} class="w-16 h-16 m-1">
+                    <LazyFileSrc
+                        path={additionalAsset[1]}
+                        class="w-16 h-16 m-1"
+                        thumbnailSize={extension === "mp4" ? undefined : 256}
+                    >
                         {#snippet children(src)}
                             {#if extension === "mp4"}
                                 <!-- svelte-ignore a11y_media_has_caption -->

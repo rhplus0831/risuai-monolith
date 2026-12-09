@@ -456,7 +456,10 @@
                                 }}
                             >
                                 {#if settings.ui.useAdditionalAssetsPreview}
-                                    <LazyFileSrc path={assets[1]}>
+                                    <LazyFileSrc
+                                        path={assets[1]}
+                                        thumbnailSize={extension === "mp4" || extension === "mp3" ? undefined : 256}
+                                    >
                                         {#snippet children(src)}
                                             {#if extension === "mp4"}
                                                 <!-- svelte-ignore a11y_media_has_caption -->

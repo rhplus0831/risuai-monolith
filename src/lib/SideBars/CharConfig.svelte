@@ -455,6 +455,8 @@
     const shownTab = $derived(licensed === "private" ? 0 : $CharConfigSubMenu);
 
     $effect.pre(() => {
+        // The counts are shown only on the main tab, so other tabs send no count requests.
+        if (shownTab !== 0) return;
         if (currentCharacter) {
             descriptionTokens.update(tokenCountInput(currentCharacter.desc));
             firstMessageTokens.update(tokenCountInput(currentCharacter.firstMessage));
@@ -854,7 +856,10 @@
                                             {#if settings.ui.hideAllImages}
                                                 <img src="/none.webp" alt="img" class="w-full" />
                                             {:else}
-                                                <LazyFileSrc path={currentCharacter.emotionImages[index][1]}>
+                                                <LazyFileSrc
+                                                    path={currentCharacter.emotionImages[index][1]}
+                                                    thumbnailSize={256}
+                                                >
                                                     {#snippet children(src)}
                                                         <img {src} alt="img" class="w-full" />
                                                     {/snippet}
@@ -1080,7 +1085,12 @@
                                         }}
                                     >
                                         {#if settings.ui.useAdditionalAssetsPreview && ["mp4", "mp3", "png", "webp", "jpeg", "jpg", "gif"].includes(extension)}
-                                            <LazyFileSrc path={assets[1]}>
+                                            <LazyFileSrc
+                                                path={assets[1]}
+                                                thumbnailSize={extension === "mp4" || extension === "mp3"
+                                                    ? undefined
+                                                    : 256}
+                                            >
                                                 {#snippet children(src)}
                                                     {#if extension === "mp4"}
                                                         <!-- svelte-ignore a11y_media_has_caption -->

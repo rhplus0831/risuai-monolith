@@ -55,7 +55,7 @@ aux-model selector, and playground tools.
 | `PlaygroundImageTrans`    | multimodal image-text translation                               |
 | `PlaygroundTranslation`   | translation tool                                                |
 | `PlaygroundDocs`          | live CBS docs from `registerCBS`                                |
-| `PlaygroundInlayExplorer` | browse and delete inlays                                        |
+| `PlaygroundInlayExplorer` | browse and delete inlays; audio and video load on Preview       |
 | `ToolConversion`          | SillyTavern prompt JSON → presets (`promptConvertion`)          |
 
 ### Settings

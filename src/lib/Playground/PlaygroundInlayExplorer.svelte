@@ -11,8 +11,9 @@
 
     /**
      * Browses and deletes inlays through `src/ts/process/files/inlays.ts`.
-     * `listInlayAssets` reads server metadata without media bytes; previews load on
-     * request. Sizes use metadata `size`, falling back to text length and then zero.
+     * `listInlayAssets` reads server metadata without media bytes; image previews load
+     * when their card is shown, audio and video only when the card's Preview is clicked.
+     * Sizes use metadata `size`, falling back to text length and then zero.
      * Deletion and destruction revoke cached preview URLs; pending loads create no
      * URL after destruction or once deletion starts.
      * Mounted by `src/lib/Playground/PlaygroundMenu.svelte` for `PlaygroundStore` id 14.
@@ -29,6 +30,8 @@
     let destroyed = false;
     const removedIds = new Set<string>();
     let selection = $state<Set<string>>(new SvelteSet());
+    // Audio and video cards whose Preview was clicked; their blobs are read only then.
+    const loadedMediaIds = new SvelteSet<string>();
 
     const displayedAssets = $derived(allAssets.slice(0, displayCount));
     const hasMore = $derived(displayCount < allAssets.length);
@@ -73,6 +76,7 @@
             URL.revokeObjectURL(previewURLs.get(id)!);
             previewURLs.delete(id);
         }
+        loadedMediaIds.delete(id);
         selection.delete(id);
         allAssets = allAssets.filter(([assetId]) => assetId !== id);
     };
@@ -93,6 +97,7 @@
                 URL.revokeObjectURL(previewURLs.get(id)!);
                 previewURLs.delete(id);
             }
+            loadedMediaIds.delete(id);
         }
         allAssets = allAssets.filter(([assetId]) => !selection.has(assetId));
         selection.clear();
@@ -192,30 +197,27 @@
 {:else}
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {#each displayedAssets as [id, asset] (id)}
-            {#key selection.has(id)}
-                <div class="border border-darkborderc rounded-lg p-4 bg-darkbg">
-                    <div class="flex items-center gap-2 mb-3">
-                        <CheckInput
-                            check={selection.has(id)}
-                            hiddenName
-                            margin={false}
-                            onChange={() => toggleSelect(id)}
-                        />
-                        <span class="px-2 py-1 text-xs rounded bg-darkbutton text-textcolor2">
-                            {asset.type}
-                        </span>
-                    </div>
-                    <div class="mb-3">
-                        {#if asset.type === "image"}
-                            {#await getPreviewURL(id) then url}
-                                {#if url}
-                                    <img
-                                        alt={asset.name}
-                                        class="w-full h-40 object-contain rounded bg-black/20"
-                                        src={url}
-                                    />
-                                {/if}
-                            {/await}
+            <div class="border border-darkborderc rounded-lg p-4 bg-darkbg">
+                <div class="flex items-center gap-2 mb-3">
+                    <CheckInput check={selection.has(id)} hiddenName margin={false} onChange={() => toggleSelect(id)} />
+                    <span class="px-2 py-1 text-xs rounded bg-darkbutton text-textcolor2">
+                        {asset.type}
+                    </span>
+                </div>
+                <div class="mb-3">
+                    {#if asset.type === "image"}
+                        {#await getPreviewURL(id) then url}
+                            {#if url}
+                                <img
+                                    alt={asset.name}
+                                    class="w-full h-40 object-contain rounded bg-black/20"
+                                    src={url}
+                                />
+                            {/if}
+                        {/await}
+                    {:else if asset.type === "video" || asset.type === "audio"}
+                        {#if !loadedMediaIds.has(id)}
+                            <Button onclick={() => loadedMediaIds.add(id)} size="sm">{language.preview}</Button>
                         {:else if asset.type === "video"}
                             {#await getPreviewURL(id) then url}
                                 {#if url}
@@ -224,7 +226,7 @@
                                     </video>
                                 {/if}
                             {/await}
-                        {:else if asset.type === "audio"}
+                        {:else}
                             {#await getPreviewURL(id) then url}
                                 {#if url}
                                     <audio class="w-full" controls src={url}>
@@ -233,34 +235,34 @@
                                 {/if}
                             {/await}
                         {/if}
-                    </div>
-
-                    <div class="flex justify-between items-start mb-2">
-                        <div class="flex-1 min-w-0">
-                            <p class="text-textcolor font-medium truncate" title={asset.name}>{asset.name}</p>
-                            {#if asset.name !== id}
-                                <p class="text-textcolor2 text-xs truncate" title={id}>{id}</p>
-                            {/if}
-                        </div>
-                    </div>
-
-                    <div class="text-textcolor2 text-sm mb-3">
-                        {#if asset.width && asset.height}
-                            <span>{asset.width}x{asset.height} • </span>
-                        {/if}
-                        <span>{getAssetSize(asset)}</span>
-                        <div>
-                            {typeof asset.created === "number" && Number.isFinite(asset.created)
-                                ? new Date(asset.created).toLocaleString()
-                                : language.playground.inlayUnknownDate}
-                        </div>
-                    </div>
-
-                    <Button onclick={() => deleteAsset(id, asset.name)} styled="danger" size="sm"
-                        >{language.playground.inlayDelete}</Button
-                    >
+                    {/if}
                 </div>
-            {/key}
+
+                <div class="flex justify-between items-start mb-2">
+                    <div class="flex-1 min-w-0">
+                        <p class="text-textcolor font-medium truncate" title={asset.name}>{asset.name}</p>
+                        {#if asset.name !== id}
+                            <p class="text-textcolor2 text-xs truncate" title={id}>{id}</p>
+                        {/if}
+                    </div>
+                </div>
+
+                <div class="text-textcolor2 text-sm mb-3">
+                    {#if asset.width && asset.height}
+                        <span>{asset.width}x{asset.height} • </span>
+                    {/if}
+                    <span>{getAssetSize(asset)}</span>
+                    <div>
+                        {typeof asset.created === "number" && Number.isFinite(asset.created)
+                            ? new Date(asset.created).toLocaleString()
+                            : language.playground.inlayUnknownDate}
+                    </div>
+                </div>
+
+                <Button onclick={() => deleteAsset(id, asset.name)} styled="danger" size="sm"
+                    >{language.playground.inlayDelete}</Button
+                >
+            </div>
         {/each}
     </div>
 

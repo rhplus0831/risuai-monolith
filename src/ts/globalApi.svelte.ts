@@ -290,13 +290,21 @@ export async function recoverDirectAssetElement(element: EventTarget | null): Pr
 }
 
 /**
- * Preview source and release handle; direct URLs need no release. In the fallback, the last release
- * revokes and drops a `blob:` URL outside the plain-read cache after `FILE_SOURCE_RELEASE_GRACE_MS`.
- * A new hold or plain read restarts that grace period. Worker URLs need no revocation.
+ * Preview source and release handle; direct URLs need no release. With direct capability, a
+ * `thumbnailSize` resolves the server's `?w=` variant URL (as `getThumbSrc` builds it) instead of the
+ * original. Without it, `thumbnailSize` is ignored and the original is held: the workerless variant
+ * blobs in `thumbnailSources` can be revoked on eviction while a preview still shows them.
+ * In the fallback, the last release revokes and drops a `blob:` URL outside the plain-read cache after
+ * `FILE_SOURCE_RELEASE_GRACE_MS`. A new hold or plain read restarts that grace period. Worker URLs need
+ * no revocation.
  */
-export function holdFileSrc(loc: string): { src: Promise<string>; release(): void } {
+export function holdFileSrc(
+    loc: string,
+    options: { thumbnailSize?: 256 | 512 } = {},
+): { src: Promise<string>; release(): void } {
     if (canUseDirectAssets()) {
-        return { src: Promise.resolve(directAssetSrc(loc)), release() {} };
+        const src = options.thumbnailSize ? directThumbnailSrc(loc, options.thumbnailSize) : directAssetSrc(loc);
+        return { src: Promise.resolve(src), release() {} };
     }
     const source = getFileSource(loc);
     source.holders++;
@@ -316,7 +324,7 @@ export function holdFileSrc(loc: string): { src: Promise<string>; release(): voi
 /** Uses a signed thumbnail fetch when there is no worker to authenticate the element's URL. */
 export function getThumbSrc(loc: string, size: 256 | 512): Promise<string> {
     if (!loc) return Promise.resolve("");
-    const url = `${directAssetSrc(loc)}?w=${size}&v=${THUMBNAIL_VERSION}`;
+    const url = directThumbnailSrc(loc, size);
     if (canUseDirectAssets()) return Promise.resolve(url);
     if (!loc.startsWith("assets/") || navigator.serviceWorker?.controller) return getFileSrc(loc);
 
@@ -380,6 +388,11 @@ function canUseDirectAssets(): boolean {
 
 function directAssetSrc(loc: string): string {
     return loc ? "/api/asset/" + Buffer.from(loc, "utf-8").toString("hex") : "";
+}
+
+/** The server's thumbnail variant URL for an asset key (`""` for an empty key). */
+function directThumbnailSrc(loc: string, size: 256 | 512): string {
+    return loc ? `${directAssetSrc(loc)}?w=${size}&v=${THUMBNAIL_VERSION}` : "";
 }
 
 function directAssetFetchUrl(input: RequestInfo | URL): string | null {

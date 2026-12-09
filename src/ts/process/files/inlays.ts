@@ -67,9 +67,10 @@ type WriteMeta = { check?: () => void; signal?: AbortSignal };
 
 /**
  * Metadata cache. Metadata is mutable (a same-id rewrite, a deletion), so the cache is only as fresh
- * as this tab's own writes plus `invalidateInlayCaches`, which the save adapter's remote-change
- * listener calls when a conflict brought another tab's records into the mirror; `listInlayAssets`
- * replaces the whole view. Media bytes are content-addressed and have their own cache.
+ * as this tab's own writes, live inlay updates (`noteRemoteInlay`) and the reconnect listing
+ * (`reconcileInlays`); `listInlayAssets` replaces the whole view. A remote record or chat change
+ * clears only the missing markers (`clearMissingInlayCache`). Media bytes are content-addressed and
+ * have their own cache.
  */
 const metaCache = new Map<string, Meta>();
 /** Ids known not to exist (→ when to ask again), so a stale marker does not cost a request per render. */
@@ -388,6 +389,15 @@ export function reconcileInlays(listed: ReadonlyMap<string, string>) {
     }
     void renewClaims(claimCounts.keys());
     scheduleClaims();
+}
+
+/**
+ * Forgets which ids are known missing, so the next read of one asks the server again: a remote record
+ * or chat may name an inlay this tab remembered as missing. Metadata, media URLs and reads in flight
+ * are kept; inlay records themselves arrive through `noteRemoteInlay` and `reconcileInlays`.
+ */
+export function clearMissingInlayCache() {
+    missingIds.clear();
 }
 
 /**

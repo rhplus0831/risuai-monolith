@@ -659,7 +659,7 @@
                         <span class="text-sm">Upload<br />Image</span>
                     </div>
                 {:else}
-                    {#await getCharImage(settings.memoryTranslateMedia.NAIImgConfig.character_image, "plain")}
+                    {#await getCharImage(settings.memoryTranslateMedia.NAIImgConfig.character_image, "plain", 256)}
                         <div
                             class="rounded-md h-20 w-20 shadow-lg bg-textcolor2 cursor-pointer hover:text-green-500 flex items-center justify-center"
                         >
@@ -739,7 +739,7 @@
                         <span class="text-sm">Upload<br />Image</span>
                     </div>
                 {:else}
-                    {#await getCharImage(settings.memoryTranslateMedia.NAIImgConfig.image, "plain")}
+                    {#await getCharImage(settings.memoryTranslateMedia.NAIImgConfig.image, "plain", 256)}
                         <div
                             class="rounded-md h-20 w-20 shadow-lg bg-textcolor2 cursor-pointer hover:text-green-500 flex items-center justify-center"
                         >
@@ -1138,7 +1138,7 @@
                             <span class="text-sm">Upload<br />Image</span>
                         </div>
                     {:else}
-                        {#await getCharImage(settings.secrets.wavespeedImage.reference_image, "plain")}
+                        {#await getCharImage(settings.secrets.wavespeedImage.reference_image, "plain", 256)}
                             <div
                                 class="rounded-md h-20 w-20 shadow-lg bg-textcolor2 cursor-pointer hover:text-green-500 flex items-center justify-center"
                             >

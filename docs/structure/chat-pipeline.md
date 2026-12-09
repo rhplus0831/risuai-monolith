@@ -130,7 +130,8 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
     UTF-16 units. `writeInlayImage` redraws it as a PNG of at most 1024² pixels. `check` runs before each asset and
     metadata dispatch (`beforeDispatch`); `signal` aborts the asset requests.
   - `src/ts/bootstrap.ts`: `loadData` seeds metadata (`seedInlays`) and routes remote inlay records to `noteRemoteInlay`
-    and `reconcileInlays`. `watchRemoteRecords` and `setRemoteChatListener` call `invalidateInlayCaches`.
+    and `reconcileInlays`. On a remote record or chat change, `watchRemoteRecords` clears only the missing markers
+    (`clearMissingInlayCache`); cached metadata and media URLs stay.
   - Rendering and MIME types: [CBS rendering](cbs-rendering/display.md#inlays) `parseInlayAssets`.
   - Attachment leases follow the [inlay claim ownership rule](assets.md#inlay-claims).
 

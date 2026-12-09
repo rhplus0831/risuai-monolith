@@ -313,6 +313,37 @@ describe("thumbnail sources", () => {
     });
 });
 
+describe("thumbnail holds", () => {
+    it("holds a direct thumbnail URL without a fetch or an object URL", async () => {
+        const loc = path();
+        const held = api.holdFileSrc(loc, { thumbnailSize: 256 });
+        expect(await held.src).toBe(variantUrl(loc, 256));
+        expect(await held.src).toBe(await api.getThumbSrc(loc, 256));
+        held.release();
+
+        expect(authFetch).not.toHaveBeenCalled();
+        expect(assets.readAsset).not.toHaveBeenCalled();
+        expect(create).not.toHaveBeenCalled();
+        expect(revoke).not.toHaveBeenCalled();
+    });
+
+    it("holds the original without a signed thumbnail request on a workerless page", async () => {
+        worker.controller = null;
+        authFetch.mockImplementation(async () => new Response(new Blob(["webp"], { type: "image/webp" })));
+        const loc = path();
+        const held = api.holdFileSrc(loc, { thumbnailSize: 256 });
+
+        try {
+            expect(await held.src).toMatch(/^blob:thumbnail-/);
+            expect(authFetch).not.toHaveBeenCalled();
+            expect(assets.readAsset).toHaveBeenCalledExactlyOnceWith(loc);
+            expect(await api.getFileSrc(loc)).toBe(await held.src);
+        } finally {
+            held.release();
+        }
+    });
+});
+
 describe("character image thumbnails", () => {
     const types = ["plain", "css", "contain", "lgcss"] as const;
 

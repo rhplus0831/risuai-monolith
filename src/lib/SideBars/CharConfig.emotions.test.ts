@@ -8,10 +8,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // index, replacing the frozen list whole; a pending input never writes another row or character.
 // Unrelated panels, dialogs and file loading are doubled.
 
-const holdFileSrc = vi.fn((path: string) => ({ src: Promise.resolve(`/file/${path}`), release: () => {} }));
+const holdFileSrc = vi.hoisted(() =>
+    vi.fn<typeof import("src/ts/globalApi.svelte").holdFileSrc>((path) => ({
+        src: Promise.resolve(`/file/${path}`),
+        release: () => {},
+    })),
+);
 vi.mock("src/ts/globalApi.svelte", async () =>
     (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
-        holdFileSrc: (path: string) => holdFileSrc(path),
+        holdFileSrc,
         getFileSrc: vi.fn(async () => ""),
     }),
 );
@@ -159,6 +164,7 @@ beforeEach(() => {
     setRecordWriteListener(() => {});
     setCharacterWriteListener({ character: () => {}, membership: () => {} });
     settings.ui.hideAllImages = false;
+    settings.ui.useAdditionalAssetsPreview = false;
     target = document.createElement("div");
     document.body.append(target);
 });
@@ -252,6 +258,102 @@ describe("CharConfig description token count", () => {
         await vi.advanceTimersByTimeAsync(400);
 
         expect(countTokens).not.toHaveBeenCalled();
+    });
+});
+
+describe("CharConfig tab token counts", () => {
+    const desc = "Character description";
+    const firstMessage = "First message";
+    const note = "Local chat note";
+
+    function mountOnAppearanceTab(license?: "private") {
+        installFlatDatabaseWithChats({
+            characters: [
+                {
+                    chaId: "c1",
+                    type: "character",
+                    name: "C1",
+                    license,
+                    desc,
+                    firstMessage,
+                    chats: [{ id: "k1", name: "K", note, localLore: [], message: [] }],
+                },
+            ],
+        });
+        selectCharacter("c1");
+        CharConfigSubMenu.set(1);
+        instance = mount(CharConfig, { target });
+        flushSync();
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        vi.mocked(countTokens).mockClear();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it("counts all main-tab fields on entry and reuses the counts when the text is unchanged", async () => {
+        mountOnAppearanceTab();
+        await vi.runAllTimersAsync();
+        expect(countTokens).not.toHaveBeenCalled();
+
+        CharConfigSubMenu.set(0);
+        flushSync();
+        await settle();
+        expect(
+            vi
+                .mocked(countTokens)
+                .mock.calls.map(([text]) => text)
+                .sort(),
+        ).toEqual([desc, firstMessage, note].sort());
+
+        CharConfigSubMenu.set(1);
+        flushSync();
+        CharConfigSubMenu.set(0);
+        flushSync();
+        await vi.runAllTimersAsync();
+        expect(countTokens).toHaveBeenCalledTimes(3);
+    });
+
+    it("counts the local note on the forced main tab for a private character", async () => {
+        mountOnAppearanceTab("private");
+        await settle();
+
+        expect(target.textContent).toContain(language.authorNote);
+        expect(countTokens).toHaveBeenCalledWith(note, undefined, expect.any(AbortSignal));
+    });
+});
+
+it("requests a thumbnail for the additional-asset image and holds the original audio and video", async () => {
+    installCharacters(
+        [],
+        [],
+        [
+            ["Image", "assets/image.png", "png"],
+            ["Video", "assets/video.mp4", "mp4"],
+            ["Audio", "assets/audio.mp3", "mp3"],
+        ],
+    );
+    settings.ui.useAdditionalAssetsPreview = true;
+    selectCharacter("c1");
+    CharConfigSubMenu.set(1);
+    instance = mount(CharConfig, { target });
+    flushSync();
+    button(language.additionalAssets)!.click();
+    flushSync();
+
+    intersect(3);
+    await settle();
+
+    expect(
+        Object.fromEntries(holdFileSrc.mock.calls.map(([path, options]) => [path, options?.thumbnailSize])),
+    ).toStrictEqual({
+        "assets/image.png": 256,
+        "assets/video.mp4": undefined,
+        "assets/audio.mp3": undefined,
     });
 });
 
@@ -380,7 +482,7 @@ describe("CharConfig emotion images", () => {
         expect(button(language.loadMore)).toBeDefined();
     });
 
-    it("reads a preview only once its row is seen, and shows the placeholder when images are hidden", async () => {
+    it("requests 256-pixel thumbnails when emotion rows are seen, and shows the placeholder when images are hidden", async () => {
         installCharacters(emotions("joy", 2 * ASSET_LIST_PAGE), []);
         selectCharacter("c1");
         render();
@@ -390,7 +492,11 @@ describe("CharConfig emotion images", () => {
 
         intersect(3);
         await settle();
-        expect(holdFileSrc.mock.calls.map((call) => call[0])).toEqual(["joy/0.png", "joy/1.png", "joy/2.png"]);
+        expect(holdFileSrc.mock.calls).toEqual([
+            ["joy/0.png", { thumbnailSize: 256 }],
+            ["joy/1.png", { thumbnailSize: 256 }],
+            ["joy/2.png", { thumbnailSize: 256 }],
+        ]);
         expect(
             rows()
                 .map((row) => row.src)

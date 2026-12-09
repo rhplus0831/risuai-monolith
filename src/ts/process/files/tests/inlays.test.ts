@@ -579,6 +579,32 @@ describe("fallback inlay URLs", () => {
     const save = (id: string, sound = id) =>
         I.setInlayAsset(id, { data: blobOf(sound), ext: "mp3", type: "audio", name: id });
 
+    test("retries a remembered missing id while keeping cached metadata and its media URL", async () => {
+        const audio: InlayResource = { name: "sound", ext: "mp3", type: "audio", asset: "assets/sound.mp3" };
+        fake.set("inlays", "cached", audio);
+        assets.set("assets/sound.mp3", new TextEncoder().encode("sound"));
+        expect(await I.getInlayMetadata("cached")).toMatchObject(audio);
+        const url = await I.getInlayObjectUrl("cached");
+        expect(url).toBe("blob:inlay-1");
+
+        expect(await I.getInlayMetadata("late")).toBeNull();
+        fake.set("inlays", "late", { name: "New inlay", ext: "json", type: "signature", text: "created" });
+        fake.requests.length = 0;
+        expect(await I.getInlayMetadata("late")).toBeNull();
+        expect(fake.requests).toHaveLength(0);
+
+        I.clearMissingInlayCache();
+
+        expect(await I.getInlayMetadata("cached")).toMatchObject(audio);
+        expect(await I.getInlayObjectUrl("cached")).toBe(url);
+        expect(revoke).not.toHaveBeenCalled();
+        expect(fake.requests).toHaveLength(0);
+        expect(await I.getInlayMetadata("late")).toMatchObject({ text: "created" });
+        expect(fake.requests.map(({ method, path }) => [method, path])).toEqual([
+            ["GET", "/api/resources/inlays/late"],
+        ]);
+    });
+
     test.each([
         { count: 64, bytes: 1 },
         { count: 2, bytes: 32 * 1024 * 1024 },

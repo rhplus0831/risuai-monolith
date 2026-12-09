@@ -18,6 +18,8 @@ storage and its media object URLs belong to [chat pipeline](chat-pipeline.md#inl
 - `src/ts/globalApi.svelte.ts` exposes `getFileSrc` for display, `holdFileSrc` for releasable previews, `getThumbSrc`
   for thumbnail variants and `getDirectAssetSrc` for inlay media. `getFileSrc` and `loadFileSrc` document direct and
   fallback errors, chat render retries (`rejectFailedReads`), worker timeouts and source lifetime.
+- `holdFileSrc` with `thumbnailSize` (`LazyFileSrc` image previews) returns the direct `?w=` URL only in direct mode.
+  The fallback holds the original, since `thumbnailSources` can revoke a variant a preview still shows.
 - `getThumbSrc` asks for `?w=<size>&v=` plus `THUMBNAIL_VERSION` (`shared/assetThumbnails.ts`). Direct mode returns that
   URL. Otherwise, a page with no controlling worker signs its own fetch for an `assets/` key (`authFetch`), keeps the
   blob in `thumbnailSources` ([State](#state)), and falls back to `getFileSrc` on failure or an empty response. Other

@@ -143,7 +143,7 @@ Look for component contracts in their `<script>` headers and module contracts in
   context only on an owner or row change, so remote replacement drops the write-back and the changed text stays an
   unsaved [editor draft](#editor-drafts). `LoreEntryFields` uses `onPopupUnsaved` to show unsaved text for copying
   through `alertNormal`.
-- `src/lib/UI/GUI/LazyFileSrc.svelte` (object-URL ownership is in [assets](assets.md)) and
+- `src/lib/UI/GUI/LazyFileSrc.svelte` (object-URL ownership and `thumbnailSize` are in [assets](assets.md)) and
   `src/lib/UI/GUI/LazyCharImage.svelte` (256/512 server thumbnails, `thumb`) defer reads until near the viewport.
 - `src/ts/gui/tooltip.ts` (`tooltip`, `tooltipRight`) and `src/ts/gui/longtouch.ts` (`longpress`): Svelte actions for
   hover labels and hold gestures.
@@ -152,7 +152,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 - Use `createTokenCountField` (`src/ts/tokenCountField.ts`) for editor counts. Its header and
   [tab token counting](tokenizers.md#tab-token-counting) define the lifecycle. See `ContextMeter` for a scoped draft
-  estimate and `src/lib/SideBars/ChatNoteEditor.svelte` for a field count.
+  estimate and `src/lib/SideBars/ChatNoteEditor.svelte` for a field count. `CharConfig` updates its fields only while
+  its main tab shows them, so other tabs send no count.
 - A Request Rule opens `PopupEditor.svelte` in `literal` mode. `startPopupEditorSession` selects `plaintext`, and the
   popup counts the literal text while editing, with Preview hidden. A default Markdown session counts CBS-expanded text
   in Preview.

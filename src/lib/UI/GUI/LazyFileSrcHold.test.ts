@@ -3,7 +3,7 @@ import { createRawSnippet, flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reactiveProps } from "../tests/reactiveProps.svelte";
 
-const holds = vi.hoisted(() => vi.fn());
+const holds = vi.hoisted(() => vi.fn<typeof import("src/ts/globalApi.svelte").holdFileSrc>());
 vi.mock("src/ts/globalApi.svelte", async () =>
     (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({ holdFileSrc: holds }),
 );
@@ -39,8 +39,8 @@ const settle = async () => {
     flushSync();
 };
 const shown = () => target.querySelector("img")?.getAttribute("src") ?? null;
-function render(path: string) {
-    const props = reactiveProps({ path, children: preview });
+function render(path: string, thumbnailSize?: 256 | 512) {
+    const props = reactiveProps({ path, children: preview, thumbnailSize });
     instance = mount(LazyFileSrc, { target, props });
     flushSync();
     return props;
@@ -81,11 +81,11 @@ describe("LazyFileSrc hold ownership", () => {
         await settle();
         expect(releaseA).toHaveBeenCalledTimes(1);
         expect(shown()).toBeNull();
-        expect(holds.mock.calls).toEqual([["assets/a.png"]]);
+        expect(holds.mock.calls.map(([path]) => path)).toEqual(["assets/a.png"]);
         Observer.see();
         await settle();
         expect(shown()).toBe("blob:b");
-        expect(holds.mock.calls).toEqual([["assets/a.png"], ["assets/b.png"]]);
+        expect(holds.mock.calls.map(([path]) => path)).toEqual(["assets/a.png", "assets/b.png"]);
         await remove();
         expect(releaseA).toHaveBeenCalledTimes(1);
         expect(releaseB).toHaveBeenCalledTimes(1);
@@ -126,5 +126,18 @@ describe("LazyFileSrc hold ownership", () => {
         expect(shown()).toBeNull();
         expect(releaseA).toHaveBeenCalledTimes(1);
         expect(releaseB).toHaveBeenCalledTimes(1);
+    });
+
+    it("passes the requested thumbnail size to the visible preview hold", async () => {
+        const path = "assets/preview.png";
+        const src = `/api/asset/${Buffer.from(path).toString("hex")}?w=256&v=2`;
+        holds.mockReturnValueOnce({ src: Promise.resolve(src), release: vi.fn() });
+        render(path, 256);
+
+        Observer.see();
+        await settle();
+
+        expect(holds).toHaveBeenCalledExactlyOnceWith(path, { thumbnailSize: 256 });
+        expect(shown()).toBe(src);
     });
 });

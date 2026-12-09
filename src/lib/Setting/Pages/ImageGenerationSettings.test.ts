@@ -448,6 +448,8 @@ describe("reference image uploads", () => {
 
     beforeEach(() => {
         vi.spyOn(globalApi, "getFileSrc").mockImplementation(async (path) => "/" + path);
+        // The reference tiles read a thumbnail variant; these cases follow which upload it shows, not its size.
+        vi.spyOn(globalApi, "getThumbSrc").mockImplementation(async (path) => "/" + path);
     });
 
     it("keeps WaveSpeed preview and bytes from the latest upload when an older save finishes last", async () => {
@@ -547,6 +549,48 @@ describe("reference image uploads", () => {
         expect(settings.memoryTranslateMedia.NAIImgConfig[image]).toBeUndefined();
         expect(settings.memoryTranslateMedia.NAIImgConfig[bytes]).toBeUndefined();
         expect(preview(target)).toBeNull();
+    });
+});
+
+describe("reference image preview thumbnails", () => {
+    const shown = (target: HTMLElement) =>
+        [...target.querySelectorAll('img[alt="Base Preview"]')].map((image) => image.getAttribute("src"));
+
+    beforeEach(() => {
+        vi.spyOn(globalApi, "getFileSrc").mockImplementation(async (path) => `/${path}`);
+        vi.spyOn(globalApi, "getThumbSrc").mockImplementation(async (path, size) => `/${path}?w=${size}`);
+    });
+
+    it("uses 256-pixel thumbnails for the NovelAI character reference and image-to-image tiles", async () => {
+        installFlatDatabase({
+            characters: [],
+            sdProvider: "novelai",
+            NAIImgModel: "nai-diffusion-4-5-full",
+            NAII2I: true,
+            NAIImgConfig: {
+                reference_mode: "character",
+                character_image: "assets/character.png",
+                image: "assets/input.png",
+            },
+        });
+        const target = mountPage();
+        await tick();
+
+        expect(shown(target)).toEqual(["/assets/character.png?w=256", "/assets/input.png?w=256"]);
+        expect(globalApi.getFileSrc).not.toHaveBeenCalled();
+    });
+
+    it("uses a 256-pixel thumbnail for the WaveSpeed reference tile", async () => {
+        Object.assign(settings.secrets.wavespeedImage, {
+            model: "reference",
+            reference_mode: "image",
+            reference_image: "assets/reference.png",
+        });
+        const { target } = await render();
+        await tick();
+
+        expect(shown(target)).toEqual(["/assets/reference.png?w=256"]);
+        expect(globalApi.getFileSrc).not.toHaveBeenCalled();
     });
 });
 

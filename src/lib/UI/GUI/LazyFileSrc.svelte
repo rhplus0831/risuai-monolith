@@ -15,9 +15,14 @@
         children: Snippet<[string]>;
         /** The wrapper's class: give it the preview's size, so an unloaded preview takes its place. */
         class?: string;
+        /**
+         * Ask for the server's thumbnail variant of this width when the page can use direct asset URLs; the
+         * original is held otherwise. Leave it unset for audio, video and full-size views.
+         */
+        thumbnailSize?: 256 | 512;
     }
 
-    const { path, children, class: className = "" }: Props = $props();
+    const { path, children, class: className = "", thumbnailSize }: Props = $props();
 
     let anchor: HTMLElement | undefined = $state();
     // The path the wrapper was seen near the viewport with: a row reused for another file (a removal
@@ -48,11 +53,12 @@
 
     $effect(() => {
         const wanted = path;
+        const size = thumbnailSize;
         if (seenPath !== wanted) {
             return;
         }
         let current = true;
-        const source = holdFileSrc(wanted);
+        const source = holdFileSrc(wanted, { thumbnailSize: size });
         source.src.then((src) => {
             if (current) {
                 loaded = { path: wanted, src };

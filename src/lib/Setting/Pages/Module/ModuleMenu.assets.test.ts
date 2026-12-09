@@ -16,6 +16,7 @@ const io = vi.hoisted(() => ({
     selectMultipleFile: vi.fn<typeof import("src/ts/util").selectMultipleFile>(),
     selectMultipleFileHandles: vi.fn<typeof import("src/ts/util").selectMultipleFileHandles>(),
     savePickedFiles: vi.fn<typeof import("src/ts/storage/assetQueue").savePickedFiles>(),
+    holdFileSrc: vi.fn<typeof import("src/ts/globalApi.svelte").holdFileSrc>(),
 }));
 vi.mock("src/ts/util", async (importOriginal) => ({
     ...(await importOriginal<typeof import("src/ts/util")>()),
@@ -40,7 +41,7 @@ vi.mock("src/ts/storage/settingsViews.svelte", () => ({
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("src/ts/globalApi.svelte", async () =>
     (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
-        holdFileSrc: (path: string) => ({ src: Promise.resolve(path), release: () => {} }),
+        holdFileSrc: io.holdFileSrc,
     }),
 );
 
@@ -49,6 +50,7 @@ import AssetInput from "src/lib/ChatScreens/AssetInput.svelte";
 import { language } from "src/lang";
 import type { RisuModule } from "src/ts/process/modules";
 import type { ClientCharacter } from "src/ts/storage/characterStore.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import {
     applyRaw,
     initializeRecords,
@@ -68,6 +70,8 @@ let instance: ReturnType<typeof mount>;
 
 beforeEach(() => {
     for (const mock of Object.values(io)) mock.mockReset();
+    io.holdFileSrc.mockImplementation((path) => ({ src: Promise.resolve(path), release: () => {} }));
+    settings.ui.useAdditionalAssetsPreview = false;
     resetRecords();
     setRecordWriteListener(() => {});
     setCharacterWriteListener({ character: () => {}, membership: () => {} });
@@ -129,6 +133,38 @@ function render(kind: ListKind, assets: Asset[], otherAssets: Asset[] = assets) 
         },
     };
 }
+
+describe("additional-asset preview sources", () => {
+    const media: Asset[] = [
+        ["Image", "assets/image.png", "png"],
+        ["Video", "assets/video.mp4", "mp4"],
+        ["Audio", "assets/audio.mp3", "mp3"],
+    ];
+
+    it.each(["module", "sticker"] as const)(
+        "requests 256-pixel images and original media sources in the %s list",
+        async (kind) => {
+            settings.ui.useAdditionalAssetsPreview = true;
+            const observer = globalThis.IntersectionObserver;
+            try {
+                globalThis.IntersectionObserver = undefined as unknown as typeof IntersectionObserver;
+                render(kind, media);
+                await tick();
+
+                const widths = Object.fromEntries(
+                    io.holdFileSrc.mock.calls.map(([path, options]) => [path, options?.thumbnailSize]),
+                );
+                expect(widths).toStrictEqual({
+                    "assets/image.png": 256,
+                    "assets/video.mp4": undefined,
+                    ...(kind === "module" ? { "assets/audio.mp3": undefined } : {}),
+                });
+            } finally {
+                globalThis.IntersectionObserver = observer;
+            }
+        },
+    );
+});
 
 describe("paged asset lists", () => {
     it("module names keep focus and the caret on local renames, and blur on outside row replacement", () => {

@@ -40,7 +40,7 @@ import {
 import { checkCharOrderAtBoot, queueRemoteCharOrderRepair } from "./storage/characterOrder";
 import { importBrowserLocalData } from "./storage/browserLocalImport";
 import { assembleChats, initializeChats, seedChats, setRemoteChatListener } from "./storage/chatStore.svelte";
-import { invalidateInlayCaches, noteRemoteInlay, reconcileInlays, seedInlays } from "./process/files/inlays";
+import { clearMissingInlayCache, noteRemoteInlay, reconcileInlays, seedInlays } from "./process/files/inlays";
 import { noteRemoteCharacterVersion, reconcileCharacterVersions } from "./storage/characterVersions.svelte";
 import { refreshPluginPermissions, seedPluginPermissions } from "./plugins/apiV3/permissionStore";
 import { startEventFeed } from "./network/eventFeed";
@@ -336,14 +336,15 @@ function refreshPermissionsWithRetry(revision: string | null, attempt = 0) {
 }
 
 /**
- * Records another tab wrote may reference inlays this tab has not seen: a remote reload drops the
- * inlay caches. A remote `characterOrder` may lack a character this tab created: it is appended
+ * Records or chats another tab wrote may name an inlay this tab remembered as missing: a remote reload
+ * clears the inlay missing markers (inlay records themselves arrive through `noteRemoteInlay` and
+ * `reconcileInlays`). A remote `characterOrder` may lack a character this tab created: it is appended
  * (`queueRemoteCharOrderRepair`). A remote `ui` record re-applies the language and display settings to the page.
  * Exported for tests.
  */
 export function watchRemoteRecords() {
     onRemoteRecordApplied((kind) => {
-        invalidateInlayCaches();
+        clearMissingInlayCache();
         if (kind === RESOURCE_KIND.characterOrder) {
             queueRemoteCharOrderRepair((chaId) => heldRecordRevision(RESOURCE_KIND.characters, chaId));
         }
@@ -352,7 +353,7 @@ export function watchRemoteRecords() {
             applyDisplaySettings();
         }
     });
-    setRemoteChatListener(() => invalidateInlayCaches());
+    setRemoteChatListener(() => clearMissingInlayCache());
 }
 
 const SW_INIT_RELOAD_KEY = "risu.serviceWorker.initReload";
