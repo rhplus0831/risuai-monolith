@@ -114,6 +114,51 @@ afterEach(() => {
 });
 
 describe("background resource refreshes", () => {
+    it("refreshes only the chat summary collection and keeps a pending reorder; hydration still reads the character", async () => {
+        const { fake, chat, sync, character } = await boot();
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "remote",
+                baseRevision: null,
+                ops: [{ op: "create", chat: { id: "remote", name: "Remote", note: "", localLore: [], message: [] } }],
+            },
+        ]);
+        const held = holdRead(fake);
+        chat.createChat("c", { id: "local", name: "Local", note: "", localLore: [], message: [] });
+        await sync.flushResources();
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(held.started).toBe(true);
+        expect(reads(fake).map(({ body }) => ({ refs: body.refs, lists: body.chatSummaryCollections }))).toEqual([
+            { refs: [], lists: ["c"] },
+        ]);
+        chat.reorderChats("c", ["local", "j", "k"]);
+        held.release();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(chat.chatSummaryList("c").map((entry) => entry.id)).toEqual(["local", "j", "k", "remote"]);
+        expect(fake.order("c")!.ids).toEqual(["local", "j", "k", "remote"]);
+        expect(character("c").name).toBe("C");
+        expect(alerts.reload).not.toHaveBeenCalled();
+
+        // A later reorder conflicts: the recovery's hydrate read still includes the parent record.
+        fake.requests.length = 0;
+        fake.store.applyChanges({
+            chatOrders: [
+                {
+                    characterId: "c",
+                    baseRevision: fake.order("c")!.revision,
+                    ids: ["remote", "local", "j", "k"],
+                },
+            ],
+        });
+        chat.reorderChats("c", ["k", "j", "local", "remote"]);
+        expect(await sync.flushResources()).toEqual({ discarded: ["chats/c"], refused: [] });
+        const hydration = reads(fake).filter(({ body }) => body.chatSummaryCollections?.includes("c"));
+        expect(hydration.map(({ body }) => body.refs)).toEqual([[{ kind: "characters", id: "c" }]]);
+        expect(chat.chatSummaryList("c").map((entry) => entry.id)).toEqual(["remote", "local", "j", "k"]);
+    });
+
     it("saves a name-only whole-row edit of a candidate reply without a whole-chat read", async () => {
         const { fake, chat, sync } = await boot();
         fake.chatBatch([

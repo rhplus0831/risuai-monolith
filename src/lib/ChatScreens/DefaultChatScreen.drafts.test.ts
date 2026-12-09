@@ -1436,7 +1436,7 @@ async function detachedDraftComposer() {
             : window(true),
     );
     const fullLoad = vi.spyOn(chat, "ensureFullChatLoaded");
-    return { ui, chat, ref, read, fullLoad };
+    return { ui, chat, ref, read, fullLoad, revision };
 }
 
 it("runs the ordinary Draft hook from a detached window without moving the reader or completing history", async () => {
@@ -1460,7 +1460,7 @@ it("runs the ordinary Draft hook from a detached window without moving the reade
 it.each([false, true])(
     "sends a detached draft on a bounded tail and keeps newer edits: %s",
     async (editWhileWaiting) => {
-        const { ui, chat, ref, read, fullLoad } = await detachedDraftComposer();
+        const { ui, chat, ref, read, fullLoad, revision } = await detachedDraftComposer();
         let release!: () => void;
         const gate = new Promise<void>((resolve) => {
             release = resolve;
@@ -1484,7 +1484,7 @@ it.each([false, true])(
         expect(fullLoad).not.toHaveBeenCalled();
         expect(read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toEqual([]);
         expect(read.mock.calls.flatMap(([, options]) => options?.chatWindows ?? [])).toEqual([
-            { characterId: "c", id: "a", limit: 80, omitMeta: [] },
+            { characterId: "c", id: "a", limit: 80, omitMeta: [], metaIfNotRevision: revision },
         ]);
         expect(chat.chatWindow(ref)).toMatchObject({ startIndex: 99, hasOlder: true, hasNewer: false });
         expect(transcript.readProps!().windowEnd).toBeNull();

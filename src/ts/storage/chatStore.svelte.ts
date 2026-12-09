@@ -9358,7 +9358,7 @@ export async function readDetachedChatRows(
         const read = await deadlineChatRead(
             (readSignal) =>
                 readRefs([], {
-                    chatWindows: [{ characterId: ref.chaId, id: ref.chatId, ...options, omitHeavyMeta: true }],
+                    chatWindows: [{ characterId: ref.chaId, id: ref.chatId, ...options, omitAllMeta: true }],
                     signal: readSignal,
                 }),
             signal,
@@ -9799,7 +9799,12 @@ function windowReadRows(
     });
 }
 
-/** Read a neighboring page or a detached target window without loading intervening history. */
+/**
+ * Read a neighboring page or a detached target window without loading intervening history. The
+ * metadata and the join with the held rows follow the held body revision, not the trash state's: an
+ * answer at the held body revision keeps the held metadata (the server leaves it out), any other
+ * replaces it. The trash state the answer carries is installed, also when its body is refused.
+ */
 export async function loadChatWindow(
     ref: ChatRef,
     options: Pick<ChatWindowRequest, "startIndex" | "beforeIndex" | "messageId" | "limit"> = {},
@@ -9809,7 +9814,10 @@ export async function loadChatWindow(
     const release = pinChat(ref);
     const owner = lifetimeOf(ref.chaId);
     const key = keyOf(ref.chaId, ref.chatId);
+    // Fences concurrent notices and older answers; it also moves with the trash state alone.
     const issued = chatReadRevision(ref);
+    // The revision the held rows and metadata belong to.
+    const issuedBody = chatRevisions.get(key) ?? null;
     const seq = workSeq(key);
     const held = heldChat(ref);
     const token = {};
@@ -9817,7 +9825,16 @@ export async function loadChatWindow(
     try {
         const read = await deadlineChatRead((signal) =>
             readRefs([], {
-                chatWindows: [{ characterId: ref.chaId, id: ref.chatId, limit: 80, ...options, omitHeavyMeta: true }],
+                chatWindows: [
+                    {
+                        characterId: ref.chaId,
+                        id: ref.chatId,
+                        limit: 80,
+                        ...options,
+                        omitHeavyMeta: true,
+                        ...(issuedBody !== null ? { metaIfNotRevision: issuedBody } : {}),
+                    },
+                ],
                 chatSummaries: [{ characterId: ref.chaId, id: ref.chatId }],
                 signal,
             }),
@@ -9844,15 +9861,21 @@ export async function loadChatWindow(
             (issued && (compareRevision(answer.revision, issued) ?? -1) < 0)
         )
             return false;
+        // Taken here, after the fence on `issued` it would trip, and before the body can be refused:
+        // once the body is held at this revision, an older trash notice is dropped as older.
+        installChatTrashState(ref, answer.revision, answer.trashedAt);
+        const sameBody = answer.revision === issuedBody;
+        // An answer without metadata never replaces the held metadata.
+        if (!sameBody && answer.metaOmitted) return false;
         // A newer snapshot may only replace an idle mirror; equal-revision neighbors can join.
-        if (answer.revision !== issued && !canRefreshChat(ref)) return false;
+        if (!sameBody && !canRefreshChat(ref)) return false;
         const state = chatWindow(ref);
         const previousStart = state?.startIndex ?? 0;
         let startIndex = answer.startIndex;
         let messages = answer.data.message;
         if (
             merge &&
-            answer.revision === issued &&
+            sameBody &&
             startIndex <= previousStart + chat.message.length &&
             startIndex + messages.length >= previousStart
         ) {
@@ -9875,7 +9898,7 @@ export async function loadChatWindow(
         const lastMessageAt =
             summary && "lastMessageAt" in summary
                 ? summary.lastMessageAt
-                : read.chatSummaries === undefined && answer.revision === issued
+                : read.chatSummaries === undefined && sameBody
                   ? state?.hasNewer
                       ? state.lastMessageAt
                       : lastMessageTime(chat, state)
@@ -9883,12 +9906,12 @@ export async function loadChatWindow(
         const preview =
             summary && "lastMessagePreview" in summary
                 ? summary.lastMessagePreview
-                : read.chatSummaries === undefined && answer.revision === issued
+                : read.chatSummaries === undefined && sameBody
                   ? lastMessagePreview(chat, state)
                   : undefined;
         // Keep the chat identity so open panels and jump ownership survive page changes.
         chat.message = windowReadRows(ref, chat, messages, answer);
-        if (answer.revision !== issued) {
+        if (!sameBody) {
             for (const field of Object.keys(chat))
                 if (field !== "message" && !answer.omittedMeta.includes(field as "memos" | "oocLog"))
                     delete (chat as unknown as Record<string, unknown>)[field];
@@ -9905,7 +9928,7 @@ export async function loadChatWindow(
             hasNewer,
             lastMessageAt,
             lastMessagePreview: preview,
-            omittedMeta: answer.revision === issued ? [...(state?.omittedMeta ?? [])] : answer.omittedMeta,
+            omittedMeta: sameBody ? [...(state?.omittedMeta ?? [])] : answer.omittedMeta,
             memoCount: answer.memoCount,
             oocCount: answer.oocCount,
         });
@@ -9923,9 +9946,11 @@ export async function loadChatWindow(
  * newest one (a complete chat stays complete), loads an unloaded chat as a selection does, and puts
  * a bounded tail window in place of a detached older window, keeping the chat object, the metadata
  * hydrated so far, and live stream text. The caller saves local work first: a chat with local work,
- * or one streamed here, is not replaced. A read that a later revision, acknowledgement, or metadata
- * hydration overtook is read again, at most `MAX_LOAD_READS` times; a navigation that started
- * meanwhile keeps its slice. Rejects when the tail could not be installed.
+ * or one streamed here, is not replaced. The server leaves the metadata out of an answer at the held
+ * body revision. A read that a later revision, acknowledgement, or metadata hydration overtook, or
+ * one whose answer left the metadata out for a revision no longer held, is read again, at most
+ * `MAX_LOAD_READS` times; a navigation that started meanwhile keeps its slice. Rejects when the tail
+ * could not be installed.
  */
 export async function ensureChatTailLoaded(ref: ChatRef): Promise<DeepReadonly<Chat>> {
     const release = pinChat(ref);
@@ -9952,6 +9977,7 @@ export async function ensureChatTailLoaded(ref: ChatRef): Promise<DeepReadonly<C
             }
             assertIdle();
             const seq = workSeq(key);
+            const issuedBody = chatRevisions.get(key) ?? null;
             const token = {};
             windowReadTokens.set(key, token);
             try {
@@ -9963,6 +9989,7 @@ export async function ensureChatTailLoaded(ref: ChatRef): Promise<DeepReadonly<C
                                 id: ref.chatId,
                                 limit: Math.min(2000, Math.max(80, getInitialChatLoadPages(settings.ui))),
                                 omitMeta: [...state.omittedMeta],
+                                ...(issuedBody !== null ? { metaIfNotRevision: issuedBody } : {}),
                             },
                         ],
                         signal,
@@ -9992,6 +10019,8 @@ export async function ensureChatTailLoaded(ref: ChatRef): Promise<DeepReadonly<C
                     continue;
                 const sameRevision = answer.revision === body;
                 if (!sameRevision) {
+                    // The metadata was left out for a revision that is no longer the held one.
+                    if (answer.metaOmitted) continue;
                     // A newer copy replaces the metadata too, so it must cover every field hydrated here.
                     if (!canRefreshChat(ref)) throw new Error(language.error);
                     if (answer.omittedMeta.some((field) => !latest.omittedMeta.includes(field))) continue;

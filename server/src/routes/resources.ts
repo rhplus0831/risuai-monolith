@@ -303,7 +303,12 @@ export function registerResourceRoutes(
                 (ref.omitHeavyMeta !== undefined && typeof ref.omitHeavyMeta !== "boolean") ||
                 (ref.omitMeta !== undefined &&
                     (!Array.isArray(ref.omitMeta) ||
-                        !ref.omitMeta.every((field) => field === "memos" || field === "oocLog")))
+                        !ref.omitMeta.every((field) => field === "memos" || field === "oocLog"))) ||
+                (ref.omitAllMeta !== undefined && typeof ref.omitAllMeta !== "boolean") ||
+                (ref.metaIfNotRevision !== undefined &&
+                    (typeof ref.metaIfNotRevision !== "string" ||
+                        ref.metaIfNotRevision.length < 1 ||
+                        ref.metaIfNotRevision.length > 256))
             ) {
                 return c.json({ error: `chatWindows[${index}] must name a valid chat and window` }, 400);
             }

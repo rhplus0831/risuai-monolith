@@ -4889,7 +4889,8 @@ function refreshCharacter(id: string): Promise<boolean> {
  * Lists read beside writes may apply only while `listReadGenerations`, `characterWriteSerials`,
  * `writingCharacters` and `chatOwnerToken` still permit the issued snapshot. Dispatch and settlement
  * both fence it, even after an unanswered write. A stale answer leaves the character queued;
- * `holdOrders` prevents a reorder using the old revision without stopping its chat groups.
+ * `holdOrders` prevents a reorder using the old revision without stopping its chat groups. Only a
+ * `hydrate` reads the character record beside the list; a `listRefresh` applies the list alone.
  */
 async function readCharacter(id: string, purpose: "hydrate" | "listRefresh"): Promise<boolean> {
     const ids = [id];
@@ -4904,10 +4905,10 @@ async function readCharacter(id: string, purpose: "hydrate" | "listRefresh"): Pr
     );
     const issuedOwners = new Map(ids.map((id) => [id, chatOwnerToken(id)]));
     const read = await deadlineRead((signal) =>
-        readRefs(
-            ids.map((id) => ({ kind: RESOURCE_KIND.characters, id })),
-            { chatSummaryCollections: ids, signal },
-        ),
+        readRefs(purpose === "hydrate" ? ids.map((id) => ({ kind: RESOURCE_KIND.characters, id })) : [], {
+            chatSummaryCollections: ids,
+            signal,
+        }),
     );
     if (halted) {
         return false;
@@ -6233,7 +6234,9 @@ export type HydrationRecord = {
  * delete the server refused for a generating message (`isRecordJobBlocked`), nor `inDoubt`. A
  * generating character's record is applied at once. A record refused for a local change is kept
  * (the newest) and checked again after the next save cycle. A record this client does not hold,
- * a deletion and the hidden credential kinds are not hydrated. A chat goes to `hydrateChat`.
+ * a deletion and the hidden credential kinds are not hydrated. A chat goes to `hydrateChat`. A
+ * kind with a registered remote owner (`setRemoteResourceOwner`) is passed to that owner as a live
+ * update is (notification only; the owner reads what it needs) and counts as applied.
  * Returns whether it applied.
  */
 export function applyHydration(record: HydrationRecord): boolean {
@@ -6242,6 +6245,10 @@ export function applyHydration(record: HydrationRecord): boolean {
     }
     if (parseRevisionToken(record.revision)?.epoch !== getResourceEpoch()) {
         return false;
+    }
+    if (remoteOwners.has(record.kind)) {
+        runOwner(record.kind, (owner) => owner.apply(record.id, record.revision));
+        return true;
     }
     if (record.kind === "chats") {
         return typeof record.characterId === "string"

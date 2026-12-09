@@ -52,6 +52,23 @@ const earlierIncarnation = (token: string) => {
 };
 
 describe("resource hydration", () => {
+    it("notifies a registered remote owner of a job hydration and reports it applied", async () => {
+        const { fake, sync } = await boot();
+        const apply = vi.fn();
+        sync.setRemoteResourceOwner("inlays", { apply });
+        const revision = `${fake.store.epoch()}:42:3`;
+        try {
+            expect(
+                sync.applyHydration({ kind: "inlays", id: "job-image", revision, data: { asset: "image.png" } }),
+            ).toBe(true);
+            expect(apply.mock.calls).toEqual([["job-image", revision]]);
+            await sync.flushResources();
+            expect(fake.batchCount()).toBe(0);
+        } finally {
+            sync.setRemoteResourceOwner("inlays", null);
+        }
+    });
+
     it("applies a newer record without echoing it back, and later local edits save on the hydrated revision", async () => {
         const { fake, sync, character, fire } = await boot();
         fake.set("characters", "c", { chaId: "c", name: "C by the job" });

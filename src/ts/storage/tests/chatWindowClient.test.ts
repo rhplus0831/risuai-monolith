@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Chat } from "../../../../shared/database";
 import { StoreBackedServer } from "./storeBackedServer";
 import { boot, setupChatStoreTests, clone, ids } from "./chatStoreHarness";
 
@@ -145,7 +146,7 @@ describe("recovery of held chat windows", () => {
         serverHolder.current = null;
     });
 
-    async function windowed(start = 100, end = 300) {
+    async function windowed(start = 100, end = 300, meta: Partial<Omit<Chat, "message">> = {}) {
         const server = await StoreBackedServer.create();
         const rows = Array.from({ length: 300 }, (_, i) => ({
             chatId: `m${i}`,
@@ -159,7 +160,9 @@ describe("recovery of held chat windows", () => {
                     characterId: "c",
                     chatId: "k",
                     baseRevision: null,
-                    ops: [{ op: "create", chat: { id: "k", name: "K", note: "", localLore: [], message: rows } }],
+                    ops: [
+                        { op: "create", chat: { id: "k", name: "K", note: "", localLore: [], ...meta, message: rows } },
+                    ],
                 },
             ],
         });
@@ -167,6 +170,172 @@ describe("recovery of held chat windows", () => {
         expect(await h.chat.loadChatWindow(h.ref, { startIndex: start, limit: end - start })).toBe(true);
         return { ...h, rows };
     }
+
+    it("pages and loads the tail using the held body revision, keeping all held metadata", async () => {
+        const meta = {
+            name: "Held name",
+            note: "Held note",
+            supaMemoryData: "Held memory",
+            memos: { memo: { text: "Hydrated memo", createdAt: 1, updatedAt: 1 } },
+        };
+        const { chat, ref, server, rows } = await windowed(100, 180, meta);
+        const revision = chat.heldChatRevision(ref);
+        const install = chat.chatInstallVersion(ref);
+        server.requests.length = 0;
+
+        expect(await chat.loadChatWindow(ref, { beforeIndex: 100, limit: 20 }, true)).toBe(true);
+        expect(chat.findChat(ref)).toMatchObject(meta);
+        expect(chat.findChat(ref)?.message).toEqual(rows.slice(80, 180));
+        expect(chat.chatWindow(ref)).toMatchObject({ startIndex: 80, omittedMeta: [], memoCount: 1 });
+        await chat.ensureChatTailLoaded(ref);
+        expect(chat.findChat(ref)).toMatchObject(meta);
+        expect(chat.findChat(ref)?.message).toEqual(rows.slice(220));
+        expect(chat.chatWindow(ref)).toMatchObject({ startIndex: 220, hasNewer: false, omittedMeta: [], memoCount: 1 });
+        expect(chat.heldChatRevision(ref)).toBe(revision);
+        expect(chat.chatInstallVersion(ref)).toBe(install);
+        const reads = server.requests.filter(({ path }) => path === "/api/resources/read");
+        expect(reads.map(({ body }) => body.chatWindows)).toEqual([
+            [expect.objectContaining({ beforeIndex: 100, limit: 20, metaIfNotRevision: revision })],
+            [expect.objectContaining({ limit: 80, metaIfNotRevision: revision })],
+        ]);
+        expect(reads.flatMap(({ body }) => body.chats ?? [])).toEqual([]);
+    });
+
+    it("installs a new body after only the trash revision advanced, without joining older rows", async () => {
+        const { chat, ref, server, rows } = await windowed(100, 180);
+        const bodyRevision = chat.heldChatRevision(ref);
+        const install = chat.chatInstallVersion(ref);
+        server.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: bodyRevision,
+                ops: [{ op: "meta", set: { name: "New body name", note: "New body note" } }],
+            },
+        ]);
+        const revision = server.chat("c", "k")!.revision;
+        expect(chat.noteRemoteChat(ref, revision, undefined, { trashedAt: null })).toBe("noticed");
+        expect(chat.chatReadRevision(ref)).toBe(revision);
+        expect(chat.heldChatRevision(ref)).toBe(bodyRevision);
+        server.requests.length = 0;
+
+        expect(await chat.loadChatWindow(ref, { beforeIndex: 100, limit: 20 }, true)).toBe(true);
+        expect(chat.findChat(ref)).toMatchObject({ name: "New body name", note: "New body note" });
+        expect(chat.findChat(ref)?.message).toEqual(rows.slice(80, 100));
+        expect(chat.chatWindow(ref)).toMatchObject({ startIndex: 80, hasNewer: true });
+        expect(chat.heldChatRevision(ref)).toBe(revision);
+        expect(chat.chatInstallVersion(ref)).toBe(install + 1);
+        expect(server.requests[0].body.chatWindows[0].metaIfNotRevision).toBe(bodyRevision);
+    });
+
+    it("installs the window answer's trash state", async () => {
+        const { chat, ref, server, rows } = await windowed(100, 180);
+        const bodyRevision = chat.heldChatRevision(ref);
+        server.chatBatch([
+            {
+                characterId: "c",
+                chatId: "other",
+                baseRevision: null,
+                ops: [{ op: "create", chat: { id: "other", name: "Other", note: "", localLore: [], message: [] } }],
+            },
+        ]);
+        vi.setSystemTime(new Date("2026-01-02T00:00:00Z"));
+        const trash = server.store.changeChatTrash(
+            "trash",
+            {
+                characterId: "c",
+                chatId: "k",
+                revision: bodyRevision!,
+            },
+            server.store.epoch(),
+            () => false,
+        );
+        expect(trash).not.toHaveProperty("error");
+        if ("error" in trash) throw new Error(trash.error);
+
+        expect(await chat.loadChatWindow(ref, { startIndex: 220, limit: 80 })).toBe(true);
+        expect(chat.isActiveChat(ref)).toBe(false);
+        expect(chat.chatTrashRevision(ref)).toBe(trash.revision);
+        expect(chat.trashedChatList("c")).toEqual([expect.objectContaining({ id: "k", trashedAt: Date.now() })]);
+        expect(chat.heldChatRevision(ref)).toBe(trash.revision);
+        expect(chat.findChat(ref)?.message).toEqual(rows.slice(220));
+    });
+
+    it.each(["loadChatWindow", "ensureChatTailLoaded"] as const)(
+        "%s refuses metadata omitted for a different body revision",
+        async (operation) => {
+            const { chat, ref, server, rows } = await windowed(100, 180);
+            const bodyRevision = chat.heldChatRevision(ref);
+            server.chatBatch([
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: bodyRevision,
+                    ops: [{ op: "meta", set: { name: "New metadata" } }],
+                },
+            ]);
+            const revision = server.chat("c", "k")!.revision;
+            const fetch = server.fetch;
+            let reads = 0;
+            // Deliver a valid rows-only window at a revision whose metadata the tab does not hold.
+            // The next response is the ordinary server answer, with the missing metadata.
+            vi.spyOn(server, "fetch").mockImplementation(async (path, init) => {
+                const response = await fetch(path, init);
+                if (path !== "/api/resources/read" || ++reads !== 1) return response;
+                const answer = await response.json();
+                answer.chatWindows = server.store.readRefs([], {
+                    chatWindows: [{ characterId: "c", id: "k", limit: 80, metaIfNotRevision: revision }],
+                }).chatWindows;
+                expect(answer.chatWindows[0].metaOmitted).toBe(true);
+                return Response.json(answer);
+            });
+            server.requests.length = 0;
+
+            if (operation === "loadChatWindow") {
+                expect(await chat.loadChatWindow(ref, { limit: 80 })).toBe(false);
+                expect(chat.findChat(ref)).toMatchObject({ name: "K", message: rows.slice(100, 180) });
+                expect(chat.heldChatRevision(ref)).toBe(bodyRevision);
+                expect(chat.chatWindow(ref)).toMatchObject({ startIndex: 100, hasNewer: true });
+                expect(reads).toBe(1);
+            } else {
+                expect(await chat.ensureChatTailLoaded(ref)).toMatchObject({
+                    name: "New metadata",
+                    message: rows.slice(220),
+                });
+                expect(reads).toBe(2);
+                expect(chat.heldChatRevision(ref)).toBe(revision);
+                expect(chat.chatWindow(ref)).toMatchObject({ startIndex: 220, hasNewer: false });
+            }
+            expect(server.requests.map(({ body }) => body.chatWindows[0].metaIfNotRevision)).toEqual(
+                Array(reads).fill(bodyRevision),
+            );
+        },
+    );
+
+    it("reads detached rows with omitAllMeta without changing the held chat", async () => {
+        const { chat, ref, server, rows } = await windowed(100, 180);
+        const before = clone({
+            body: chat.findChat(ref),
+            window: chat.chatWindow(ref),
+            revision: chat.heldChatRevision(ref),
+        });
+        server.requests.length = 0;
+        expect(await chat.readDetachedChatRows(ref, { limit: 10 })).toEqual({
+            status: "ok",
+            revision: before.revision,
+            startIndex: 290,
+            totalMessages: 300,
+            messages: rows.slice(290),
+        });
+        expect(server.requests.map(({ body }) => body.chatWindows)).toEqual([
+            [{ characterId: "c", id: "k", limit: 10, omitAllMeta: true }],
+        ]);
+        expect({
+            body: chat.findChat(ref),
+            window: chat.chatWindow(ref),
+            revision: chat.heldChatRevision(ref),
+        }).toEqual(before);
+    });
 
     it.each(["windowed", "local work", "complete", "chat pin", "character pin", "unpinned"] as const)(
         "admits a job window according to the %s mirror and preserves live stream text",
@@ -235,12 +404,13 @@ describe("recovery of held chat windows", () => {
         const { chat, ref } = await windowed(100, 180);
         const client = await import("../resourceClient");
         const read = vi.spyOn(client, "readRefs");
+        const revision = chat.heldChatRevision(ref);
         await chat.ensureChatTailLoaded(ref);
         expect(ids(chat.findChat(ref))).toEqual(Array.from({ length: 80 }, (_, i) => `m${220 + i}`));
         expect(chat.chatWindow(ref)).toMatchObject({ startIndex: 220, hasOlder: true, hasNewer: false });
         expect(read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toEqual([]);
         expect(read.mock.calls.flatMap(([, options]) => options?.chatWindows ?? [])).toEqual([
-            { characterId: "c", id: "k", limit: 80, omitMeta: [] },
+            { characterId: "c", id: "k", limit: 80, omitMeta: [], metaIfNotRevision: revision },
         ]);
         await chat.ensureFullChatLoaded(ref);
         read.mockClear();

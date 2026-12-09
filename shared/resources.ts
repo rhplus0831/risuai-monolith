@@ -269,6 +269,10 @@ export type ChatWindowRequest = {
     omitHeavyMeta?: boolean;
     /** Omits exactly the named fields; when present, it replaces `omitHeavyMeta` (`[]` omits nothing). */
     omitMeta?: ("memos" | "oocLog")[];
+    /** Leaves out all metadata: the answer's `data` holds only `message`. */
+    omitAllMeta?: boolean;
+    /** Leaves out all metadata when the chat's current revision is this token (the reader holds it). */
+    metaIfNotRevision?: string;
 };
 export type ChatWindowReadResult =
     | (ChatReadRecord & {
@@ -279,6 +283,8 @@ export type ChatWindowReadResult =
           omittedMeta: ("memos" | "oocLog")[];
           memoCount: number;
           oocCount: number;
+          /** True when the answer carries no metadata (its `data` holds only `message`). */
+          metaOmitted?: boolean;
       })
     | { characterId: string; id: string; revision: null; data: null };
 

@@ -1573,7 +1573,7 @@ it.each(["cancel", "confirm", "failed peek", "refused"] as const)(
 );
 
 it("sends captured text from a detached window on a bounded tail and retains newer typing", async () => {
-    const { ui, chat, read, assertBounded } = await detachedSendComposer();
+    const { ui, chat, read, assertBounded, revision } = await detachedSendComposer();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
         release = resolve;
@@ -1595,8 +1595,9 @@ it("sends captured text from a detached window on a bounded tail and retains new
     expect(ui.input().value).toBe("Typed while the tail loads");
     expect(chat.chatWindow(navRef)).toMatchObject({ startIndex: 4, hasNewer: false });
     expect(transcript.readProps!().windowEnd).toBeNull();
+    // The tail read names the held body revision, so an unchanged chat answers without its metadata.
     expect(read.mock.calls.flatMap(([, options]) => options?.chatWindows ?? [])).toEqual([
-        { characterId: "c", id: "a", limit: 80, omitMeta: [] },
+        { characterId: "c", id: "a", limit: 80, omitMeta: [], metaIfNotRevision: revision },
     ]);
     ui.hide();
     expect(await drive(ui.journal.readComposer(a))).toMatchObject({ input: "Typed while the tail loads" });
@@ -1695,7 +1696,7 @@ it.each(["Continue", "Send"] as const)(
         expect(fullLoad).not.toHaveBeenCalled();
         expect(read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toEqual([]);
         expect(read.mock.calls.flatMap(([, options]) => options?.chatWindows ?? [])).toEqual([
-            { characterId: "c", id: "a", limit: 80, omitMeta: [] },
+            { characterId: "c", id: "a", limit: 80, omitMeta: [], metaIfNotRevision: revision },
         ]);
         expect(chat.chatWindow(navRef)?.hasNewer).toBe(false);
         expect(transcript.readProps!().windowEnd).toBeNull();

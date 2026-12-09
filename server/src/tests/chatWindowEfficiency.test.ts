@@ -1,12 +1,16 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { Hono } from "hono";
 import type { ChatWindowRequest } from "../../../shared/resources.ts";
 import { createChangeFeed } from "../data/changeFeed.ts";
+import { registerResourceRoutes } from "../routes/resources.ts";
+import type { AppEnv } from "../types.ts";
 import {
     chat,
     createCharacter,
     fileStore,
     group,
+    kinds,
     m,
     memoryStore,
     registerChatStoreHooks,
@@ -18,6 +22,118 @@ registerChatStoreHooks();
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
 describe("windowed chat reads and byte budget", () => {
+    it.each(["matching revision", "omitAllMeta"] as const)(
+        "omits every metadata field at zero byte cost with %s, while ordinary and mismatched reads retain it",
+        (mode) => {
+            const store = memoryStore();
+            const meta = {
+                id: "k",
+                name: "Memory",
+                note: "keep",
+                localLore: [],
+                fmIndex: -1,
+                supaMemoryData: "S".repeat(1024 * 1024),
+                hypaV3Data: { summaries: [{ text: "H".repeat(1024 * 1024), chatMemos: ["a"], isImportant: false }] },
+                memos: { memo: { text: "Memo", createdAt: 1, updatedAt: 1 } },
+                oocLog: { q: { id: "q", segment: "s", anchorMessageId: null, question: "Q", answer: "A", time: 1 } },
+            };
+            const messages = [m("a", "界"), m("b", "文"), m("c", "語")];
+            const created = store.applyChanges({
+                ops: [createCharacter("c")],
+                chats: [group("k", null, [{ op: "create", chat: { ...meta, message: messages } }])],
+            });
+            const revision = created.chats[0].revision!;
+            const read = (flags: Partial<ChatWindowRequest>, budget: number) =>
+                store.readRefsWithinBudget(
+                    [],
+                    { chatWindows: [{ characterId: "c", id: "k", startIndex: 0, limit: 3, ...flags }] },
+                    budget,
+                ).chatWindows![0];
+            const twoRows = jsonBytes(messages[0]) + jsonBytes(messages[1]);
+            const flags: Partial<ChatWindowRequest> =
+                mode === "matching revision"
+                    ? { metaIfNotRevision: revision, omitHeavyMeta: true }
+                    : { omitAllMeta: true, metaIfNotRevision: "different-revision", omitMeta: ["memos"] };
+            const omitted = read(flags, twoRows);
+            expect(omitted).toMatchObject({
+                revision,
+                trashedAt: null,
+                metaOmitted: true,
+                omittedMeta: [],
+                memoCount: 1,
+                oocCount: 1,
+                totalMessages: 3,
+                startIndex: 0,
+                hasOlder: false,
+                hasNewer: true,
+            });
+            expect(omitted.data).toEqual({ message: messages.slice(0, 2) });
+            expect(read(flags, twoRows - 1).data).toEqual({ message: [messages[0]] });
+
+            for (const ordinary of [{}, { omitAllMeta: false }, { metaIfNotRevision: "different-revision" }]) {
+                const answer = read(ordinary, jsonBytes(meta) + twoRows);
+                expect(answer).not.toHaveProperty("metaOmitted");
+                expect(answer.data).toEqual({ ...meta, message: messages.slice(0, 2) });
+                // The same row-only allowance cannot pay for metadata and a second row.
+                expect(read(ordinary, twoRows).data?.message).toEqual([messages[0]]);
+            }
+        },
+    );
+
+    it("validates all-metadata omission flags on the resource read route", async () => {
+        const store = memoryStore();
+        store.applyChanges({
+            ops: [createCharacter("c")],
+            chats: [
+                group("k", null, [
+                    { op: "create", chat: { id: "k", name: "K", note: "", localLore: [], message: [m("a")] } },
+                ]),
+            ],
+        });
+        const app = new Hono<AppEnv>();
+        registerResourceRoutes(app, {
+            store,
+            kinds,
+            auth: { checkAuth: async () => null } as unknown as Parameters<typeof registerResourceRoutes>[1]["auth"],
+            limiter: async (_c, next) => {
+                await next();
+            },
+            maintenance: { active: false, assertOpen() {}, enter: () => () => {} },
+        });
+        const read = (flags: object) =>
+            app.request("/api/resources/read", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ refs: [], chatWindows: [{ characterId: "c", id: "k", ...flags }] }),
+            });
+        for (const flags of [
+            { omitAllMeta: "true" },
+            { omitAllMeta: 0 },
+            { omitAllMeta: null },
+            { metaIfNotRevision: true },
+            { metaIfNotRevision: null },
+            { metaIfNotRevision: "" },
+            { metaIfNotRevision: "r".repeat(257) },
+        ])
+            expect((await read(flags)).status, JSON.stringify(flags)).toBe(400);
+        for (const flags of [{ omitAllMeta: false }, { omitAllMeta: true }, { metaIfNotRevision: "r".repeat(256) }]) {
+            const response = await read(flags);
+            expect(response.status).toBe(200);
+            const answer = (
+                (await response.json()) as {
+                    chatWindows: { metaOmitted?: boolean; data: { name?: string; message: unknown[] } }[];
+                }
+            ).chatWindows[0];
+            if ("omitAllMeta" in flags && flags.omitAllMeta) {
+                expect(answer.metaOmitted).toBe(true);
+                expect(answer.data).toEqual({ message: [m("a")] });
+            } else {
+                expect(answer).not.toHaveProperty("metaOmitted");
+                expect(answer.data.name).toBe("K");
+            }
+        }
+    });
+
     it("starts at fromMessageId and falls back to a clamped index or the last 80 rows after deletion", () => {
         const store = memoryStore();
         const messages = Array.from({ length: 90 }, (_, i) => m(`m-${i}`));

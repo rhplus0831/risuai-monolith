@@ -2044,10 +2044,17 @@ export function createChatTables(
         ["memos", "'$.memos'"],
         ["oocLog", "'$.oocLog'"],
     ] as const;
+    /** The entry counts of the omissible fields, read in SQL so an omitted field is never loaded. */
+    const WINDOW_META_COUNTS = `CASE WHEN json_type(chats.meta, '$.memos') = 'object'
+                                THEN (SELECT COUNT(*) FROM json_each(chats.meta, '$.memos')) ELSE 0 END AS memoCount,
+                            CASE WHEN json_type(chats.meta, '$.oocLog') = 'object'
+                                THEN (SELECT COUNT(*) FROM json_each(chats.meta, '$.oocLog')) ELSE 0 END AS oocCount`;
 
     /**
      * Plan using indexed byte sizes; message bodies are read only after budget admission. The anchors
-     * take precedence in the order `tailFromMessageId`, `fromMessageId`, `messageId`.
+     * take precedence in the order `tailFromMessageId`, `fromMessageId`, `messageId`. With
+     * `omitAllMeta`, or `metaIfNotRevision` naming the chat's current revision, the metadata is
+     * neither charged nor read: the answer's `data` holds only `message` and says `metaOmitted`.
      */
     function planWindow(
         request: ChatWindowRequest,
@@ -2057,6 +2064,10 @@ export function createChatTables(
         const row = selectChatRevision.get(characterId, id) as
             Pick<ChatRow, "seq" | "revision" | "trashedAt"> | undefined;
         if (!row) return { bytes: 0, read: () => ({ characterId, id, revision: null, data: null }) };
+        const revision = tokens.token(row.seq, row.revision);
+        const skipAllMeta =
+            request.omitAllMeta === true ||
+            (request.metaIfNotRevision !== undefined && request.metaIfNotRevision === revision);
         const totalMessages = messageCount(row.seq);
         const limit = Math.max(1, Math.min(2000, request.limit ?? 80));
         /** The 0-based index of a stored message, or undefined when the chat does not hold it. */
@@ -2120,11 +2131,13 @@ export function createChatTables(
         const metaExpression = omitted.length
             ? `json_remove(meta, ${omitted.map(([, path]) => path).join(", ")})`
             : "meta";
-        const metaBytes = (
-            db.prepare(`SELECT octet_length(${metaExpression}) AS bytes FROM chats WHERE seq = ?`).get(row.seq) as {
-                bytes: number;
-            }
-        ).bytes;
+        const metaBytes = skipAllMeta
+            ? 0
+            : (
+                  db
+                      .prepare(`SELECT octet_length(${metaExpression}) AS bytes FROM chats WHERE seq = ?`)
+                      .get(row.seq) as { bytes: number }
+              ).bytes;
         let bytes = metaBytes;
         const center = Math.max(0, Math.min(sizes.length - 1, first));
         let lo = center,
@@ -2142,14 +2155,11 @@ export function createChatTables(
             read: () => {
                 const meta = db
                     .prepare(
-                        `SELECT ${metaExpression} AS meta, trashedAt,
-                            CASE WHEN json_type(chats.meta, '$.memos') = 'object'
-                                THEN (SELECT COUNT(*) FROM json_each(chats.meta, '$.memos')) ELSE 0 END AS memoCount,
-                            CASE WHEN json_type(chats.meta, '$.oocLog') = 'object'
-                                THEN (SELECT COUNT(*) FROM json_each(chats.meta, '$.oocLog')) ELSE 0 END AS oocCount
+                        `SELECT ${skipAllMeta ? "" : `${metaExpression} AS meta, `}trashedAt,
+                            ${WINDOW_META_COUNTS}
                          FROM chats WHERE seq = ?`,
                     )
-                    .get(row.seq) as { meta: string; trashedAt: number | null; memoCount: number; oocCount: number };
+                    .get(row.seq) as { meta?: string; trashedAt: number | null; memoCount: number; oocCount: number };
                 const messages = sizes.length
                     ? (
                           db
@@ -2160,12 +2170,29 @@ export function createChatTables(
                       ).map(({ data }) => readMessage(data))
                     : [];
                 const startIndex = sizes.length ? start + lo : start;
-                return {
-                    ...chatRecord(characterId, { ...row, id, meta: meta.meta, trashedAt: meta.trashedAt }, messages),
+                const coordinates = {
                     totalMessages,
                     startIndex,
                     hasOlder: startIndex > 0,
                     hasNewer: startIndex + messages.length < totalMessages,
+                };
+                if (skipAllMeta || meta.meta === undefined) {
+                    return {
+                        characterId,
+                        id,
+                        revision,
+                        trashedAt: meta.trashedAt,
+                        data: { message: messages } as Chat,
+                        ...coordinates,
+                        omittedMeta: [],
+                        memoCount: meta.memoCount,
+                        oocCount: meta.oocCount,
+                        metaOmitted: true,
+                    };
+                }
+                return {
+                    ...chatRecord(characterId, { ...row, id, meta: meta.meta, trashedAt: meta.trashedAt }, messages),
+                    ...coordinates,
                     omittedMeta: omitted.map(([field]) => field),
                     memoCount: meta.memoCount,
                     oocCount: meta.oocCount,
