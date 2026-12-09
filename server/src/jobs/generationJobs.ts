@@ -1121,12 +1121,18 @@ export function createGenerationJobs(options: {
      * `baseline` is the whole stored chat at the delivered revision, for a tail socket too (one
      * source for `diffChat` and the stream reference proofs); `coverage` says which of it that
      * socket holds. `baseline` is null only for a tail socket served from `chatWindows` after the
-     * job ended, which builds no whole baseline.
+     * job ended, which builds no whole baseline. `streaming` is the JSON text of the streaming list
+     * the socket holds with that copy, or `STREAMING_UNKNOWN`; it is only compared for equality.
      */
     const socketChats = new WeakMap<
         WebSocket,
         { baseline: ChatBaseline | null; streaming: string; coverage?: SocketWindowCoverage }
     >();
+    /**
+     * The `streaming` of a copy the tab said it holds while its streaming list is not known to
+     * match the job's: the empty string equals no list's JSON text, so no delivery is skipped on it.
+     */
+    const STREAMING_UNKNOWN = "";
     /** The socket's view when it negotiated `chatView=tail`, else null. */
     const tailViewOf = (ws: WebSocket): TailChatView | null => {
         const view = socketViews.get(ws);
@@ -1892,8 +1898,10 @@ export function createGenerationJobs(options: {
      * - nothing, for a broadcast patch while no generated row is open and it holds the revision
      *   and streaming list (a targeted recovery already covered it);
      * - a `chatPatch` from its delivered baseline (`sentChat` before its first copy), with the
-     *   `rows=streamed` and `meta=fields` projections it advertised. A `chatView=tail` socket takes
-     *   it only when it fits the window it holds (`patchFitsCoverage`, checked on the projected patch);
+     *   `rows=streamed` and `meta=fields` projections it advertised. A `chatView=tail` socket
+     *   patches only from a copy of its own, which `attachChat` records as `sentChat` for a socket
+     *   that named its revision and a row in it, and takes the patch only when it fits the window
+     *   it holds (`patchFitsCoverage`, checked on the projected patch);
      * - its snapshot otherwise (asked for, or no patch can express the change): the chat whole, or
      *   for a tail socket a `chatWindow` (`chatWindowEvent`), never the whole chat.
      * A broadcast diffs each distinct delivered baseline once and reads each distinct window once.
@@ -2049,6 +2057,8 @@ export function createGenerationJobs(options: {
      * its delivered copy is recorded; a tail socket only when the first row it named is in the
      * chat, since the rows it holds are those from that row on. Otherwise it gets a patch from
      * `sentChat` (no revision named, or `sentChat`'s) or its snapshot, through `deliverJobChat`.
+     * A tail socket gets that patch only when it named `sentChat`'s revision, the first row it
+     * named is in `sentChat`, and the patch fits the rows from that row on; otherwise its window.
      * After the job ended a matching revision gets no frame and any other the snapshot. A tail
      * socket's then comes straight from `chatWindows`, with no whole read and no whole baseline: it
      * gets no frame when the revision matches and the window starts at the row it named.
@@ -2099,12 +2109,14 @@ export function createGenerationJobs(options: {
             return;
         }
         // Legacy attaches keep their patch recovery; an explicit mismatched revision gets the snapshot.
-        deliverJobChat(
-            job,
-            !job.ended && (revision === null || revision === job.sentChat?.revision) ? "patch" : "whole",
-            stored ?? undefined,
-            [ws],
-        );
+        const patch = !job.ended && (revision === null || revision === job.sentChat?.revision);
+        if (patch && view && revision !== null && job.sentChat) {
+            // The tab holds `sentChat` from the row it named on: that is the copy its patch starts
+            // from. Which rows it shows as streaming is unknown until it takes a frame.
+            const coverage = coverageFromAnchor(job.sentChat, view);
+            if (coverage) socketChats.set(ws, { baseline: job.sentChat, streaming: STREAMING_UNKNOWN, coverage });
+        }
+        deliverJobChat(job, patch ? "patch" : "whole", stored ?? undefined, [ws]);
     }
 
     function recordEvent(job: Job, kindName: string, id: string): GenerationEvent | null {

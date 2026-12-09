@@ -389,6 +389,33 @@ describe("tail generation socket coverage", () => {
         expect(chats(current.events)).toEqual([]);
     });
 
+    it("patches a tail attach from the admission revision after the job appends a user row", async () => {
+        const h = await tailJob();
+        const admissionRevision = h.revision();
+        const appended = m("next-user", "Next user message");
+        h.job.write(() => ({
+            chats: [group(admissionRevision, [{ op: "append", messages: [appended], anchor: { end: true } }])],
+        }));
+        expect(h.revision()).not.toBe(admissionRevision);
+
+        const socket = await h.follow(
+            h.jobId,
+            "tab",
+            `&chatView=tail&tailFromMessageId=m100&chatRevision=${encodeURIComponent(admissionRevision)}`,
+        );
+        await socket.fence();
+        const frames = chats(socket.events);
+        expect(frames.map((event) => event.type)).toEqual(["chatPatch"]);
+        expect(frames[0]).toMatchObject({
+            baseRevision: admissionRevision,
+            revision: h.revision(),
+            count: messages.length + 1,
+            messages: [{ after: "m119", message: appended }],
+            streaming: [],
+        });
+        expect(frames[0]).not.toHaveProperty("data");
+    });
+
     it("reads only windows for ended tail attaches and skips a matching anchored revision", async () => {
         const h = await tailJob();
         h.job.emit({ type: "done", revision: h.revision() });
