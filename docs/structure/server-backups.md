@@ -264,6 +264,10 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
   `claimAssetKey`'s lock, so a custom-key write (`server/src/routes/storage.ts`) during the export can pair the
   archive's database copy with later bytes; content-hash keys cannot change. Decision: Found Issues Clearance Q5 (owner,
   2026-11-09): custom keys are mutable by contract, and holding the lock across a stream would block the writer.
+- `POST /api/backups/export` streams its archive uncompressed; only the chat history download negotiates compression. At
+  zstd level 1 a transcript-heavy native archive would shrink by about 80%, a media-heavy one by about 6%
+  ([transport audit](../reports/audits/codebase/transport-traffic-audit-2026-12-09.md)). Decision: owner, 2026-12-09,
+  transport-traffic audit.
 
 ### Gotchas
 

@@ -29,25 +29,10 @@ Words the entries use:
 
 ## Contents
 
-- [Client chat store](#client-chat-store): 2
+- [Client chat store](#client-chat-store): 1
 - [Guides and backlog docs](#guides-and-backlog-docs): 2
 
 ## Client chat store
-
-### `loadChatWindow` fences metadata on a revision that includes the trash state
-
-`loadChatWindow` (`src/ts/storage/chatStore.svelte.ts:9812`, metadata replacement at `:9891`) captures
-`chatReadRevision` (`:1281`), which is the newer of the held body revision and the trash-state revision
-(`latestChatRevision`). A feed notice can advance the trash-state revision while the body stays at R1; a window read
-answered at R2 then equals `issued`, so the held metadata (name, bindings, memos) is not replaced, yet the chat is held
-as R2 and `recordChatInstall` is skipped. Checked by running the extracted function body with stubbed dependencies; not
-reproduced in a repository test.
-
-**Why it matters:** the mirror can hold stale metadata under a newer saved base, so a later write or refresh treats it
-as current until another revision moves.
-
-**Suggested handling:** fence the metadata replacement on the held body revision (`heldChatRevision`) instead of
-`chatReadRevision`, with a test that advances only the trash state before the read answers.
 
 ### `chatWindowFixture` answers anchored window requests with the wrong rows
 

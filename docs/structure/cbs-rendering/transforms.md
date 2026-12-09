@@ -309,3 +309,7 @@ See [message rendering](display.md#tests) for the tab parser command and media c
   cached hits still answer. Decision: Display Evaluation S3, [archive](../../archived-plan/README.md).
 - A script whose output size varies (`{{random}}`, a clock) can fail the head limit once and fit on the next run; it is
   still marked permanent. Decision: owner, 2026-11-10 (known-issues review).
+- A tab of a newer build left open while the server is downgraded sends digest-only `background` targets, which the
+  older server refuses with 400 as a permanent failure: the render keeps its text from before the server transform,
+  shows the failure toast and drops the cached result; a later render may succeed with the full source, and a reload
+  loads the matching client. Decision: Transport Traffic Remediation (Limitations), 2026-12-09.

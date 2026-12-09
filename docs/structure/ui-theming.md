@@ -236,7 +236,7 @@ Look for component contracts in their `<script>` headers and module contracts in
   It reports a combined failure list. Both confirmations warn that earlier history captures can remain. Folder deletion
   clears `folderId` only on active chats still in that folder (`setChatMeta`'s `expectFolderId`).
 - `ChatCheckpointsDialog.svelte` closes with a notice when its chat is trashed. Its Save, Load, Rename and Delete
-  actions recheck the captured chat after their prompt (`stillHere`).
+  actions recheck the captured chat after their prompt (`stillHere`); one that stops there reads no list (`act`).
 
 ### Display settings
 

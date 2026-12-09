@@ -216,9 +216,10 @@ a circular import.
 - A conflicted reorder keeps its sent vector until the `hydrate` list read. A failed or deferred read settles nothing.
   See [By-id ops](chat-store.md#by-id-ops) for how a matching older attempt preserves a newer reorder and when that read
   also holds membership writes. Discard reports use `chats/<chaId>` with the reload notice.
-- See `readCharacter` for list adoption fences. A list reports work of missing chats as `chats/<chaId>/<chatId>`; idle
-  ones go silently. If the parent disappeared, `hydrate` checks its held revision and `chatOwnerToken` before removal.
-  `hydrateCharacters` leaves an absent local character's `listRefresh` waiting for re-add or confirmed deletion.
+- See `readCharacter` for list adoption fences; only a `hydrate` reads the character record beside its list. A list
+  reports work of missing chats as `chats/<chaId>/<chatId>`; idle ones go silently. If the parent disappeared, `hydrate`
+  checks its held revision and `chatOwnerToken` before removal. `hydrateCharacters` leaves an absent local character's
+  `listRefresh` waiting for re-add or confirmed deletion.
 - A chat streamed into by this tab defers reload until its locks release (`isChatDeferred`); the deferred reload follows
   chat-store's discard rules. It reads a held tail window as a window
   ([summaries and refresh](chat-store.md#summaries-and-refresh)).
@@ -232,9 +233,9 @@ a circular import.
 
 ### Record hydration
 
-Server job records enter the adapter's `applyHydration`; read its comment for admission and deferred adoption. Chats
-enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patches use `applyPatchHydration` /
-`hydrateChatPatch`.
+Server job records enter the adapter's `applyHydration`; read its comment for admission and deferred adoption. A record
+of a kind `setRemoteResourceOwner` routes goes to that owner's `apply` instead. Chats enter the chat module's
+[`hydrateChat`](chat-store.md#job-hydration); job patches use `applyPatchHydration` / `hydrateChatPatch`.
 
 ### Chat Trash sync
 
@@ -374,8 +375,9 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
 
 - The chain is the records and the chat module → `resourceSync.svelte.ts` → `resourceClient.ts` → `authFetch`
   (`serverAuth.ts`) → `/api/resources`.
-- `bootstrap.ts` registers `watchRemoteRecords` on `onRemoteRecordApplied`; it invalidates inlay caches, queues
-  [character order repair](persistence.md#character-order-repair) and reapplies remote UI settings.
+- `bootstrap.ts` registers `watchRemoteRecords` on `onRemoteRecordApplied`; it clears the inlay missing marks
+  (`clearMissingInlayCache`), queues [character order repair](persistence.md#character-order-repair) and reapplies
+  remote UI settings.
 - File export, Storage's Take snapshot action and the data health repair (`StorageHealth.svelte`) call `flushResources`
   before their server request. Snapshot restore replaces the live epoch. See [backup and sync](backup-sync-hub.md) and
   [restore halt](live-updates.md#restore-halt).
@@ -461,8 +463,9 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
   waits for normal saving or the journal's next boot. Decision: Durable Drafts D7, archive.
 - Some saves still travel whole: `loreBook` and `globalscript` are collections without item ids, so an edit of one entry
   saves the whole list, and a create carries its whole record. Measure before changing (the asset-scale slice 3c numbers
-  are the baseline). Decision: Audit Findings and Performance Leftovers, archive; Found Issues Clearance (owner,
-  2026-11-09).
+  are the baseline). A one-byte edit of a large text field uploads the field whole, and other tabs read the record
+  again. Decision: Audit Findings and Performance Leftovers, archive; Found Issues Clearance (owner, 2026-11-09);
+  transport-traffic audit (owner, 2026-12-09: text-splice patches, item ids and compressed uploads deferred).
 - A page restored from the back-forward cache may leave chat work in flight indefinitely if its keepalive answer never
   arrives. `flushResources` waits at most 20 s for it. Requeuing in the tab would let the original arrive after newer
   work. (Bounded Resource Writes D8, 2026-11-24)
@@ -481,6 +484,9 @@ enter the chat module's [`hydrateChat`](chat-store.md#job-hydration); job patche
   shorten the debounce while typing. The [measurement](../reports/measurements/client/projection-bindings-2026-10-04.md)
   at `2f658598` shows the debounce cadence. Decision: owner, 2026-11-10 (known-issues review): coalescing waits for a
   measurement that shows them.
+- A boot request claims at most `MAX_BOOT_CLAIMS` (5,000) cached records, hashes and chat collections (`bootCache.ts`);
+  in a larger library the rest, a large module among them, download whole on every boot. Decision: owner, 2026-12-09,
+  transport-traffic audit (claim priority deferred).
 
 ### Gotchas
 

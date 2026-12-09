@@ -292,6 +292,12 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
 - Daily event appends are unsynced, so a power loss can lose recent events. See `publishState` and `writeAtomic` in
   `server/src/diagnostics/journal.ts` for staged-file durability. Decision: owner, 2026-11-10 (known-issues review):
   events are diagnostics, not user data.
+- The traffic meter counts what Resource Timing and its taps see: a revalidated or cached load counts its header
+  transfer or `cached`, not its body; a `Request` object's own body is not counted (no app path sends one; native
+  `fetch` locks it first); `public/sw.js` posts its entries to one window, whose tab adds them to the rows the browser's
+  tabs share
+  ([measured](../reports/measurements/client/transport-traffic-remediation-2026-12-10.md#traffic-meter-against-cdp-slice-8)).
+  Decision: owner, 2026-12-09, transport-traffic audit; Transport Traffic Remediation (Not In This Plan).
 
 ### Gotchas
 

@@ -60,10 +60,11 @@ strictly checks the server and `shared/`.
   `createRateLimiter`, `rateLimitKey`. `server/src/http/clientIp.ts` client IPs: `parseTrustProxyEnv`, `compileTrust`,
   `getClientIp`.
 - `server/src/http/compressedJson.ts` `compressedJson`, `COMPRESS_MIN_BYTES`: zstd or gzip for large JSON answers. Route
-  modules opt in per answer. `compressedStream` compresses the
-  [chat history download](chat-history.md#routes-and-client) after `pickEncoding`; other streams, sockets and proxies
-  never use it. `server/src/http/staticCache.ts` the client and `dist/` caching: `createStaticCache`,
-  `serveCachedIndex`, `STATIC_COMPRESSIBLE_EXTENSIONS`.
+  modules opt in per answer
+  ([measured](../reports/measurements/client/transport-traffic-remediation-2026-12-10.md#http-route-compression-slice-1)).
+  `compressedStream` compresses the [chat history download](chat-history.md#routes-and-client) after `pickEncoding`;
+  other streams, sockets and proxies never use it. `server/src/http/staticCache.ts` the client and `dist/` caching:
+  `createStaticCache`, `serveCachedIndex`, `STATIC_COMPRESSIBLE_EXTENSIONS`.
 - `server/src/http/diskSpace.ts` `freeBytes`.
 - `server/src/data/sqliteMaintenance.ts` the [storage maintenance](#storage-maintenance) helpers for SQLite stores:
   `initializeAutoVacuum`, `incrementalVacuum`, `checkpointWal`, `storageMetrics`.
@@ -130,9 +131,10 @@ keeps bursts of asset reads and writes from starving resource sync. WebSocket up
 ### Proxy routes
 
 `server/src/routes/proxy.ts` `registerProxyRoutes` serves `GET`/`POST /proxy` and `/proxy2`, and `GET /hub-proxy/*`. Its
-header owns target, auth, and response policy. `hubHeaders` and `assetHeaders` share `UNTRUSTED_CONTENT_CSP` from
-`server/src/http/securityHeaders.ts`. Stored-credential operations use `server/src/llm/auxOps.ts`
-([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
+header owns target, auth, and response policy; `/hub-proxy/*` passes the browser's validators to the hub on its first
+request, so a hub `304` reaches the browser without a body. `hubHeaders` and `assetHeaders` share
+`UNTRUSTED_CONTENT_CSP` from `server/src/http/securityHeaders.ts`. Stored-credential operations use
+`server/src/llm/auxOps.ts` ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
 
 ### Push routes
 

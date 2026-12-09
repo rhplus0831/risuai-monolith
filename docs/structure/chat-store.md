@@ -128,9 +128,9 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 ### Selection
 
 - Interactive selection uses `ensureChatWindowLoaded`: `chatWindows` on the resource read route returns a byte-bounded
-  tail, total count, absolute start, and older/newer flags. SQL sizes rows before loading their bodies; one oversized
-  row remains readable. `loadChatWindow` pages adjacent slices or replaces the slice around a message id. The route also
-  serves whole `chats`, collections, summaries and revision-guarded `chatRows`.
+  tail, total count, absolute start, and older/newer flags. `loadChatWindow` pages adjacent slices or replaces the slice
+  around a message id. It and `ensureChatTailLoaded` send the held body revision (`metaIfNotRevision`): an answer at it
+  omits and keeps the held metadata; one omitting it at another revision is refused (the tail reads again).
 - `chatWindow` describes the held slice: `message` then holds only the rows from `startIndex`. `chatCoordinates` gives
   the optimistic transcript's coordinates (its comment). `ensureFullChatLoaded` (also the legacy `ensureChatLoaded`) and
   `loadChats` give plugins, exports and whole-chat writers the complete history. A whole-chat write or
@@ -142,9 +142,10 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   later, since `canRefreshChat` refuses a copy while `isChatStreamedHere`.
 - A send from a detached older window installs the bounded live tail through `ensureChatTailLoaded`
   ([chat screen](chat-screen.md#composer-controls)).
-- `readDetachedChatRows` reads a `chatWindows` slice without installing rows, metadata, revision or locks. Suggestions
-  (last 10 rows) and input hooks (`collectTranslatorHistory`'s rule) use held rows when the held tail suffices, else
-  page it from the server tail at one revision, restarting when it moves, and fall back to `ensureFullChatLoaded`.
+- `readDetachedChatRows` reads a `chatWindows` slice without metadata (`omitAllMeta`) and installs no rows, revision or
+  locks. Suggestions (last 10 rows) and input hooks (`collectTranslatorHistory`'s rule) use held rows when the held tail
+  suffices, else page it from the server tail at one revision, restarting when it moves, and fall back to
+  `ensureFullChatLoaded`.
 - A partial window takes a patch only when every removed row is held and each anchor is held or inserted earlier in the
   patch (`localWindowPatch`); otherwise the patch misses and recovery runs.
 - Quarantine blocks the read that would complete a window, so a refused windowed chat never builds a whole-chat

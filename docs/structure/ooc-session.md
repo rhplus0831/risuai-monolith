@@ -182,6 +182,9 @@ text.
   [configured web search](llm-requests.md#provider-responses-and-tools) (OOC Session D16, archive). OpenAI Responses
   protocol error events fail the stream with a redacted typed error, leaving the exchange unanswered (shared with main
   chat).
+- A question loads the whole chat first (`ensureChatLoaded` in `oocSession.svelte.ts`) for the local anchor check and
+  the job path, also when the direct route then answers. Decision: owner, 2026-12-09, transport-traffic audit
+  (server-side anchor checks deferred).
 
 ### Gotchas
 

@@ -341,6 +341,13 @@ current name, then the saved one, with a localized label for missing custom mode
 - Above `MEMORY_HEALTH_ROUND_BYTES` in live pages alone, contents set `unsupportedPagesUnavailable` and the panel offers
   Pages without the flagged-page list, keep or one-press revert. Page history still offers revert. Decision: owner,
   2026-11-10, narrowed by Structured Memory Quality and Latency D2.
+- Opening the panel or the HypaV3 modal loads the whole chat (`memoryTranscriptGate`) for citation reconciliation,
+  coverage, positions and writer fences. Decision: owner, 2026-12-09, transport-traffic audit.
+- Coverage uploads its gap and leaving rows' text to `/api/tokens/count`. Decision: owner, 2026-12-09, transport-traffic
+  audit (a count by message reference is deferred).
+- A tab switch reads `/contents` again; only a read in flight is shared. Memory writes from another device move no chat
+  revision or feed entry, so a kept answer would hide them until a refresh. Decision: Transport Traffic Remediation plan
+  audit (A2), 2026-12-09.
 
 ### Gotchas
 

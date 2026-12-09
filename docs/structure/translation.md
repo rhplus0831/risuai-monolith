@@ -339,3 +339,6 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
   deadline. A producer can hold its permit across multiple chunks. A rendered LLM translation uses no permit and has no
   `translateHTML` deadline. Leaving the chat aborts the row's wait. Decision: Bounded Client Waits D8,
   [archive](../archived-plan/README.md).
+- A stored translation reaches the requesting tab twice: in the `POST /api/translate/message` answer, which
+  `heldCatchesUp` reads and `compressedJson` compresses when large, and in the feed's row delta. Decision: owner,
+  2026-12-09, transport-traffic audit (no digest-only answer).

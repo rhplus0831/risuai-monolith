@@ -406,3 +406,9 @@ The `writeModelRoot` comment owns the no-op, refusal and partial-application rul
 - NanoGPT profiles on different accounts share `providers.nanogptSubscriptionState` and
   `nanogptUseSubscriptionEndpoint`. A model-profile follow-up
   ([deferred work](../backlog/deferred-work.md#model-profiles)). Decision: owner, 2026-11-10 (known-issues review).
+- A tab request (`POST /api/llm/request`) streams its `log` events whatever the durable capture setting, so the This tab
+  Request Logs and plugins can read the request and response bodies; they made up most of a standalone answer's bytes in
+  the transport audit. Decision: owner, 2026-12-09, transport-traffic audit.
+- Gemini thought signatures stay whole in their inlay records: boot, inlay reads and a `PUT` answer carry the signature
+  text (about 262 KB in the audit's cold boot). Decision: owner, 2026-12-09, transport-traffic audit (metadata
+  projection deferred).

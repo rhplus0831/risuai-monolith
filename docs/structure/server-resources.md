@@ -126,10 +126,11 @@ groups left. It sizes rows with `octet_length` before reading their bodies and a
 from the tail, `startIndex` or `messageId`, forward from `fromMessageId`, or backward from the newest row to
 `tailFromMessageId` (up to 2000 rows); the request type's comments give each anchor's fallback when its message is gone.
 `omitHeavyMeta` leaves out `memos` and `oocLog`, `omitMeta` exactly the fields it names, and the answer reports the
-omitted fields and their counts. The route refuses an entry with more than one anchor, or `tailFromMessageId` with
-`startIndex` or `beforeIndex` (400), and compares `omitMeta` as a set between windows of one chat. A server that
-predates an anchor ignores it, so the client relies on a matching server. The
-[client selection](chat-store.md#selection) pages and hydrates the rest, and its
+omitted fields and their counts. `omitAllMeta`, or `metaIfNotRevision` naming the chat's current revision, leaves all
+metadata out, neither read nor charged: the answer holds only `message` and says `metaOmitted`. The route refuses an
+entry with more than one anchor, or `tailFromMessageId` with `startIndex` or `beforeIndex` (400), and compares
+`omitMeta` as a set between windows of one chat. A server that predates an anchor ignores it, so the client relies on a
+matching server. The [client selection](chat-store.md#selection) pages and hydrates the rest, and its
 [refreshes](chat-store.md#summaries-and-refresh) and the [job socket](server-generation.md#job-chat-and-barriers) read
 the anchored windows.
 
@@ -243,11 +244,12 @@ timer and disposal drains the purge before store close. Each run scans `expiredT
   restore accept an older token of that incarnation; `delete` needs the exact revision. A 409 reports `stale`,
   `notTrashed` for deleting an active character, or `generating` when `characterHeld` or a chat lock blocks trash or
   delete. Restore ignores job holds; an already satisfied trash or restore answers the current record.
-- Trash stamps `trashTime` with the server clock and restore removes it; a 200 carries the revision, mark, and data. A
-  delete cascades through `chatStore.ts` `deleteCharacter`, so `beforeChatLoss` runs per chat, and deletes every
-  `characterVersions` record whose `characterId` is the character, with a tombstone each (`deleteCharacterVersions`, as
-  `delete` and a batch delete do). A batch that deletes a character and also changes a snapshot it owns or would own is
-  refused with 400, like one that also names its chats.
+- Trash stamps `trashTime` with the server clock and restore removes it; a 200 carries the revision, mark, and whole
+  data, compressed if large (Decision: owner, 2026-12-09, transport-traffic audit). A delete cascades through
+  `chatStore.ts` `deleteCharacter`, so `beforeChatLoss` runs per chat, and deletes every `characterVersions` record
+  whose `characterId` is the character, with a tombstone each (`deleteCharacterVersions`, as `delete` and a batch delete
+  do). A batch that deletes a character and also changes a snapshot it owns or would own is refused with 400, like one
+  that also names its chats.
 - Ordinary writes and record patches keep the stored `trashTime` (`ownCharacterTrashTime`, `preparePatch`); a created
   character that carries a valid mark is stamped with the server clock. A generic delete of a trashed character
   conflicts with `useCharacterTrash`.

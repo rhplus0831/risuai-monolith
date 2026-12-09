@@ -190,3 +190,5 @@ rewrote, trashed ones included, a ref with summary and trash mark and no body; a
 - A socket's `proto` is kept per socket (`protocols` in `server/src/routes/events.ts`) and logged as one `console.debug`
   line, printed only at `RISU_LOG_LEVEL=debug`, not recorded in Diagnostics ([diagnostics](diagnostics.md#limitations)).
   Decision: Found Issues Clearance Q8 (owner, 2026-11-09).
+- A streaming checkpoint's `change` frame carries the row to every subscriber, the owner tab included, whose job socket
+  already streams it. Decision: owner, 2026-12-09, transport-traffic audit (owner suppression deferred).

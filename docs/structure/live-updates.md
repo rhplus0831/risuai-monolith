@@ -37,7 +37,8 @@ Identifiers the flows below name are not repeated here.
   digest/replay fallback, read overlays, handoffs, registration, and reconnect timing.
 - The first connect starts from the boot revisions and cursor ([boot load](resource-sync.md#boot-load)), captured by
   `seedResources` and consumed once through `takeBootEventFeedSeed` in `startEventFeed` before the socket opens, so a
-  matching digest needs no listing read. A change to the boot listing belongs in `seedResources`.
+  matching digest needs no listing read. A change to the boot listing belongs in `seedResources`. On a digest mismatch,
+  a held cursor equal to the hello's skips the replay, which would select nothing, and reads the full listing.
 - A same-epoch `hello` first passes its optional `build` to `noteServerBuild` for the
   [server upgrade notice](network-jobs.md#server-upgrade-notice); a different-epoch hello halts before it. `build` is
   the served client's build id, absent when the server does not know it

@@ -87,12 +87,15 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
 - Before an upload skips an existing canonical asset, a verified `missingAssets` answer renews its one-hour sweep lease
   under the server's key lock. `saveAssets` checks the canonical keys again before the caller hands off the references.
   Keep item loaders replayable through that check and any later import hand-off.
-- The Storage controller polls `readStorageStatus` and reads the report when the scan ends or the version changes.
+- The Storage controller polls `readStorageStatus` and reads the report when the scan ends or the version changes. Its
+  Scan, holding a report, starts with `startStorageScanCompact` (`compact=1`, only `{ running, version }`) and reads the
+  report only when the version moved or the scan is not running.
 - A failed backup or card import can leave published files. The [asset mark](#asset-mark) finds them through the normal
   inventory scan and uses the usual references, leases, file age and sweep grace. The asset ledger ignores any legacy
   `failedImports` table.
 - At the `loadAssetPreview` deadline, the next queued preview can start. `StorageAssetPreview.svelte` shows the fallback
-  icon and can retry the same key on a newer report.
+  icon and can retry the same key on a newer report. The preview route refuses an image with no WebP thumbnail over 256
+  KiB (413), so that icon shows instead of the original.
 - Fallback render reads use `AssetReadError.status` to decide whether to retry.
 - `readAsset` sends canonical content-named keys (`assetContentHash`) through authenticated
   `GET /api/asset/<hex of UTF-8 key>` with `cache: "no-cache"`. The browser revalidates with the server's ETag and

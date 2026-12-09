@@ -187,9 +187,9 @@ memory step recovered from or outlived replaces no later error.
 
 ### Streamed and buffered replies
 
-- `readReply` hands each raw first value to `createOutputMeter` before punctuation trimming or a continue's prefix. See
-  `createOutputMeter` for count scheduling and failure handling. The registry publishes the estimate on the feed
-  ([generation channels](#generation-channels)).
+- `readReply` hands each raw first value to `createOutputMeter` before punctuation trimming or a continue's prefix; an
+  unchanged trimmed text sends no `chunk`. See `createOutputMeter` for count scheduling and failure handling. The
+  registry publishes the estimate on the feed ([generation channels](#generation-channels)).
 - In `runSpeaker`, the reply alone can request Half Streaming through `forceStreaming`. See `runPromptJob` and
   `readReply` for checkpoints and `openDeferredRow` for when a quiet reply gets a row. A quiet new reply sends no
   `accepted` for that row, so it keeps the progress estimate. A continue or in-place reroll reuses its locked row.
@@ -301,7 +301,7 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
   generating) gets nothing, else a patch or its snapshot. A socket without the capability gets its snapshot, whole or a
   window, on every barrier. `receiptOf` names a `chatWindow` like a patch.
 - Another tracked record goes as a receipt only when every open socket advertised `records=receipt` and took that
-  revision (`sentRecords`); otherwise `hydrateAll` sends it fresh.
+  revision (`sentRecords`); otherwise `hydrateAll` sends it fresh. `emitRecords` skips sockets holding it.
 - The tab flushes local work and retries remembered hydration. If the tab still lacks the job chat's receipt revision,
   the [callback barrier](chat-store.md#callback-hydration) permits one fenced read even while it streams (a bounded
   window unless the mirror is complete), with the job's held `streaming` list. The hook waits until the tab holds every
@@ -474,8 +474,9 @@ Other subsystems' runtime limits live with their owners: [chat-pipeline](chat-pi
 - Job setup parses the whole configuration scope (`jobScopeKinds`). `emitRecords` sends records and other chats whole,
   to tail sockets too. A job socket without `meta=fields` gets changed chat metadata whole (`ChatPatchBody.meta`). A
   `ChannelChunk` keeps its recovery snapshot, and cumulative text for a tab without the `chunks: "append"` offer, beside
-  the sequenced appends. Neither socket is compressed (HTTP JSON reads are). Decision: Audit Findings and Performance
-  Leftovers, archive; Found Issues Clearance (owner, 2026-11-09); Windowed Chat Completion (Limitations).
+  the sequenced appends. Neither socket is compressed. Decision: Audit Findings and Performance Leftovers, archive;
+  Found Issues Clearance (owner, 2026-11-09); Windowed Chat Completion (Limitations); owner, 2026-12-09,
+  transport-traffic audit.
 - Server CBS evaluation runs on the main thread under cooperative limits, with no hard deadline or heap bound. Other
   prompt work (Jinja rendering, non-worker lore matching) also runs there; local tokenizers run in a worker
   ([tokenizers](tokenizers.md#flows)), so a read and a short count are answered while a long count runs
