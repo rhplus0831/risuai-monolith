@@ -357,3 +357,7 @@ Left by the run: the items of the plan's Not In This Plan that are still open wo
 
 - `registerOocRoutes` (`server/src/routes/ooc.ts:101`) finds the `characterVersions` kind in `DEFAULT_RESOURCE_KINDS`, not in the kinds `app.ts` builds the app with, so a test app built with other kinds answers a pinned chat's OOC request with 500. `app.ts` (`:1315`) could pass its `resourceKinds`.
 - The tab does not refuse a send from a chat pinned to a snapshot its owner's `versions` does not list (only a hand-made request or a race makes one); the server refuses the send with the same message after the user's message was appended.
+
+## Windowed Chat Completion and Warm Switch Budget
+
+- A detached older window reads its window again (`chatWindows` from its first row, 80 rows) on every remote change to the chat, inside the window or outside it, where a complete mirror applies the feed frame without a read (`chatRefreshWindow` in `src/ts/storage/chatStore.svelte.ts`; 8,367 W / 287,296 D per change on the 150-message fixture of [the close-out](../reports/measurements/client/windowed-chat-completion-2026-12-09.md#wire-bytes)). Applying a feed patch that fits the held rows in place, as `localWindowPatch` does for a job's patch, would avoid most of those reads.
