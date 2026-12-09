@@ -7,7 +7,7 @@ windowed chat snapshots across the generation job WebSocket and callback barrier
 ([report](../reports/audits/plan-runner/windowed-chat-completion-2026-12-09.md); `narrowed`: A3 ordinary successful Draft
 hooks stay detached while `readInputHistory`'s error/busy/exhausted-retry fallback to `ensureFullChatLoaded` remains
 governed by `inputHooks.ts`; `narrowed`: A10 the disabled Continue menu button while `hasNewer` is true stays disabled,
-keeping `2-2` focused on detached Send, `sendDraftMessage`, and lore-stop Continue repeats). Landed: 1 (`80e0df4ba`).
+keeping `2-2` focused on detached Send, `sendDraftMessage`, and lore-stop Continue repeats). Landed: 1 (`80e0df4ba`), 2 (`4e0136f2e`).
 
 Sources: `shared/resources.ts` (`ChatWindowRequest`, `ChatWindowReadResult`, `ResourceReadRefsResult`), `shared/jobs.ts`
 (`GenerationEvent`, `ChatResyncRequest`, `HydrationReceipt`), `server/src/routes/resources.ts`
