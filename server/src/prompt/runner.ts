@@ -2699,10 +2699,13 @@ async function runSpeaker(arg: {
  * to `onRaw` before trimming or adding the continue's prefix. With `removeIncompleteResponse` it is
  * trimmed by `trimUntilPunctuation`, then combined with `prefix` and trimmed. Unless `quiet`, the text
  * is sent as a `chunk` and text not yet stored is checkpointed `CHECKPOINT_INTERVAL_MS` after the last
- * checkpoint (a timer, so a provider that stalls after a chunk does not hold it back). A quiet read
- * calls neither publication callback, starts no checkpoint timer, and keeps sequence 0; `onRaw` and
- * the returned text are unchanged. Returns the text, the newest published chunk's sequence, the last
- * chunk, and the read failure (an abort, or a checkpoint that failed, is one).
+ * checkpoint (a timer, so a provider that stalls after a chunk does not hold it back). A provider
+ * chunk that leaves the text equal to the last one sent (a punctuation trim that drops everything
+ * new, or only whitespace at the end) sends nothing and takes no sequence, so it is not checkpointed
+ * again either; the read's first chunk is always sent, and a text that shrinks is a change. A quiet
+ * read calls neither publication callback, starts no checkpoint timer, and keeps sequence 0; `onRaw`
+ * and the returned text are unchanged. Returns the text, the newest published chunk's sequence, the
+ * last chunk, and the read failure (an abort, or a checkpoint that failed, is one).
  */
 async function readReply(
     job: RunningJob,
@@ -2729,6 +2732,8 @@ async function readReply(
     /** The client's `result`: the newest chunk's first value (trimmed to punctuation), without the prefix. */
     let chunkResult = "";
     let seq = 0;
+    /** The text of the newest chunk sent; undefined until the first one, which is sent whatever its text. */
+    let sentText: string | undefined;
     let lastChunk: StreamResponseChunk = {};
     let lastCheckpoint = Date.now();
     let checkpointed = 0;
@@ -2771,8 +2776,9 @@ async function readReply(
                 }
                 chunkResult = result;
                 text = (options.prefix + result).trim();
-                if (!options.quiet) {
+                if (!options.quiet && text !== sentText) {
                     seq += 1;
+                    sentText = text;
                     options.emitChunk(text, seq);
                 }
             }

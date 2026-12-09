@@ -37,6 +37,7 @@ import {
     type GenerationErrorStage,
     type GenerationEvent,
     type GenerationKind,
+    type GenerationResourceEvent,
     type GenerationStage,
     type GenerationStatus,
     type GenerationTerminalEvent,
@@ -127,6 +128,23 @@ const JOB_HEARTBEAT_MS = 15_000;
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 /** Most records a job remembers for re-sending on attach. */
 const MAX_TRACKED_REFS = 256;
+
+/** The copy of a record a socket took: its revision, and a chat's `streaming` list as sent (JSON). */
+type SentRecord = { revision: string; streaming?: string };
+
+/** A record's key in `Job.refs` and `Job.sentRecords`: `kind\0id`, or `chats\0characterId\0id`. */
+function recordKey(event: GenerationResourceEvent): string {
+    return `${event.kind}\0${event.characterId ? `${event.characterId}\0` : ""}${event.id}`;
+}
+
+function sentRecordOf(event: GenerationResourceEvent): SentRecord {
+    return event.kind === "chats"
+        ? {
+              revision: event.revision,
+              streaming: JSON.stringify(("streaming" in event ? event.streaming : undefined) ?? null),
+          }
+        : { revision: event.revision };
+}
 
 const socketPath = /^\/api\/generations\/([^/]+)\/ws$/;
 
@@ -288,8 +306,10 @@ export type RunningJob = {
     /**
      * Reads the named records and chats and sends them as `resource` events (missing ones are
      * skipped; the job chat goes as a `chatPatch` when one can express its change, and to a
-     * `chatView=tail` socket as a `chatWindow` in place of the whole chat); returns what was sent,
-     * at the revisions sent.
+     * `chatView=tail` socket as a `chatWindow` in place of the whole chat); returns the receipt of
+     * each record read, at its revision (the job chat's: of the copy delivered). A socket that
+     * already took a record at that revision (another chat: with the same `streaming` list too) is
+     * not sent it again and the receipt is returned all the same; a reconnected socket holds none.
      */
     emitRecords(records: {
         refs?: readonly { kind: string; id: string }[];
@@ -567,8 +587,13 @@ type Job = {
      * a targeted resync of its snapshot. Null once the job ends.
      */
     sentChat: ChatBaseline | null;
-    /** Revisions of tracked records actually taken by each socket, for receipt-only barriers. */
-    sentRecords: WeakMap<WebSocket, Map<string, string>>;
+    /**
+     * The copy of each tracked record a socket actually took (`recordKey`), written only when the
+     * socket admitted the frame: its revision, and for a chat the `streaming` list sent with it
+     * (which can change while the revision stays). Receipt-only barriers compare the revision;
+     * `emitRecords` skips a socket that holds the same copy. A reconnect is a new socket with none.
+     */
+    sentRecords: WeakMap<WebSocket, Map<string, SentRecord>>;
     /**
      * The job chat as stored at its `revision`: the chat's last read (at admission, or by a job chat
      * event that read it, `jobChatEvent`), advanced by each own write whose stored change starts at
@@ -1276,11 +1301,21 @@ export function createGenerationJobs(options: {
         if (taken && event.type === "resource") {
             let records = job.sentRecords.get(ws);
             if (!records) job.sentRecords.set(ws, (records = new Map()));
-            const key = `${event.kind}\0${event.characterId ? `${event.characterId}\0` : ""}${event.id}`;
-            records.set(key, event.revision);
+            records.set(recordKey(event), sentRecordOf(event));
             if (records.size > MAX_TRACKED_REFS) records.delete(records.keys().next().value!);
         }
         return taken;
+    }
+
+    /**
+     * Whether the socket took this very copy of the record (the revision, and a chat's `streaming`
+     * list), so the event would bring it nothing new.
+     */
+    function holdsRecord(job: Job, ws: WebSocket, event: GenerationEvent): boolean {
+        if (event.type !== "resource") return false;
+        const sent = job.sentRecords.get(ws)?.get(recordKey(event));
+        const copy = sentRecordOf(event);
+        return sent !== undefined && sent.revision === copy.revision && sent.streaming === copy.streaming;
     }
 
     /**
@@ -2222,7 +2257,9 @@ export function createGenerationJobs(options: {
             if (!revision) continue;
             if (
                 sockets.length &&
-                sockets.every((ws) => recordReceipts.has(ws) && job.sentRecords.get(ws)?.get(key) === revision)
+                sockets.every(
+                    (ws) => recordReceipts.has(ws) && job.sentRecords.get(ws)?.get(key)?.revision === revision,
+                )
             ) {
                 receipts.push({ ...ref, revision });
                 continue;
@@ -2785,7 +2822,8 @@ export function createGenerationJobs(options: {
                     const event = recordEvent(job, ref.kind, ref.id);
                     track(job, `${ref.kind}\u0000${ref.id}`, ref);
                     if (event) {
-                        send(job, event);
+                        // A socket holding this revision would only replace the record with itself.
+                        send(job, event, (ws) => holdsRecord(job, ws, event));
                         receipts.push(receiptOf(event));
                     }
                 }
@@ -2807,7 +2845,9 @@ export function createGenerationJobs(options: {
                     }
                     const event = chatEvent(job, ref.characterId, ref.id);
                     if (event) {
-                        send(job, event);
+                        // Another chat's `streaming` list can change at one revision, so a socket is
+                        // skipped only when it holds both as sent here.
+                        send(job, event, (ws) => holdsRecord(job, ws, event));
                         receipts.push(receiptOf(event));
                     }
                 }

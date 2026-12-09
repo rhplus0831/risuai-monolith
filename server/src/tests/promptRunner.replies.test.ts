@@ -271,6 +271,101 @@ describe("Half Streaming", () => {
         expect((await readChat(chaId)).data.message.at(-1).data).toBe("A whole sentence.");
     });
 
+    it.each([
+        {
+            scenario: "punctuation-trimmed updates",
+            removeIncompleteResponse: true,
+            snapshots: [
+                "Unfinished",
+                "Unfinished tail",
+                "First.",
+                "First. unfinished",
+                "First. Second.",
+                "First. Second. unfinished tail",
+            ],
+        },
+        {
+            scenario: "identical and whitespace-only updates",
+            removeIncompleteResponse: false,
+            snapshots: ["", "", "First.", "First.", "First. \n", "First. Second.", "First. Second.  "],
+        },
+    ])(
+        "skips $scenario without spending a chunk sequence or losing the completed reply",
+        async ({ removeIncompleteResponse, snapshots }) => {
+            await patchProviders({
+                useStreaming: true,
+                removeIncompleteResponse,
+                // The punctuation-trimmed display is shorter than this minimum; response checks use raw text.
+                minResponseLengthModel: removeIncompleteResponse ? 20 : 0,
+            });
+            const chaId = await seedCharacter({ name: "Ann" });
+            const h = await heldStream(chaId, "send", {}, {}, true);
+            // A deterministic tokenizer boundary makes the raw output estimate observable while the stream is held.
+            const count = vi.spyOn(runnerTokens, "countLocal").mockImplementation(async (text) => text.length);
+            onTestFinished(() => count.mockRestore());
+            for (const [index, primary] of snapshots.entries()) {
+                h.controller.enqueue({
+                    primary,
+                    alternative: index === snapshots.length - 1 ? "Last alternative." : "Earlier alternative.",
+                });
+                await vi.advanceTimersByTimeAsync(500);
+            }
+            expect(
+                server.context.generationJobs.generationSnapshot().find((entry) => entry.jobId === h.jobId)?.output
+                    ?.tokens,
+            ).toBe(snapshots.at(-1)!.length);
+            h.close();
+            const result = await h.pending;
+            expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+            expect(streamedTexts(result.events).map(({ seq, text }) => ({ seq, text }))).toEqual([
+                { seq: 1, text: "" },
+                { seq: 2, text: "First." },
+                { seq: 3, text: "First. Second." },
+            ]);
+            const reply = (await readChat(chaId)).data.message.at(-1);
+            expect(reply.data).toBe("First. Second.");
+            // The final provider update is suppressed on the wire, but still supplies the alternative sample.
+            expect(reply.candidates.map((candidate: { data: string }) => candidate.data)).toEqual([
+                "First. Second.",
+                "Last alternative.",
+            ]);
+            const coverage = result.events
+                .filter((event) => event.type === "chatPatch")
+                .flatMap((event) => event.streaming);
+            expect(coverage.at(-1)).toEqual({
+                messageId: h.acceptance!.messageId,
+                generationId: h.acceptance!.generationId,
+                seq: 3,
+            });
+        },
+    );
+
+    it("sends shrinking display text, including an empty replacement, with contiguous chunk bases", async () => {
+        await patchProviders({ useStreaming: true, removeIncompleteResponse: true });
+        const chaId = await seedCharacter({ name: "Ann" });
+        const h = await heldStream(chaId, "send", {}, {}, true);
+        for (const primary of [
+            "First. Second.",
+            "First. Second.",
+            "First. unfinished",
+            "Unfinished",
+            "Unfinished tail",
+            "Done.",
+        ]) {
+            h.controller.enqueue({ primary });
+        }
+        h.close();
+        const result = await h.pending;
+        expect(result.terminal?.type).toBe("done");
+        expect(streamedTexts(result.events).map(({ seq, text }) => ({ seq, text }))).toEqual([
+            { seq: 1, text: "First. Second." },
+            { seq: 2, text: "First." },
+            { seq: 3, text: "" },
+            { seq: 4, text: "Done." },
+        ]);
+        expect((await readChat(chaId)).data.message.at(-1).data).toBe("Done.");
+    });
+
     describe("reply stream response checks", () => {
         beforeEach(async () => {
             await patchProviders({ minResponseLengthModel: 6, banCharacterset: ["Cyrl"], requestRetrys: 1 });

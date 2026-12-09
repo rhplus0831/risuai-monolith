@@ -26,8 +26,8 @@ import {
 } from "./generationJobsHarness.ts";
 
 // The generation job registry (`server/src/jobs/generationJobs.ts`) in process, with a fake runner:
-// job chat checkpoints, generation progress on the live-update feed, the presentation stage, and
-// the locks a job's writes and end publish.
+// job chat checkpoints, record delivery to job sockets, generation progress on the live-update
+// feed, the presentation stage, and the locks a job's writes and end publish.
 
 describe("job chat checkpoints", () => {
     const query = "&hydration=patch&rows=streamed&proto=1";
@@ -161,6 +161,132 @@ describe("job chat checkpoints", () => {
                 streaming: [{ messageId: "second", generationId: "g2", seq: 0 }],
             }),
         ]);
+    });
+});
+
+describe("record delivery to job sockets", () => {
+    async function live() {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+        const s = setup();
+        const started = withResolvers<RunningJob>();
+        s.run(async (job) => {
+            started.resolve(job);
+            await aborted(job);
+        });
+        s.create();
+        return { ...s, job: await started.promise };
+    }
+
+    const records = { refs: [{ kind: "characters", id: "c" }], chats: [{ characterId: "c", id: "j" }] };
+    const resources = (events: GenerationEvent[]) =>
+        events.filter((event) => event.type === "resource" && (event.kind === "characters" || event.id === "j"));
+
+    async function takeOver(h: Awaited<ReturnType<typeof live>>) {
+        expect(h.jobs.handoff(h.job.id, { clientId: "tab", target: "worker" }, h.store.epoch()).ok).toBe(true);
+        const takeover = h.jobs.takeover(h.job.id, { clientId: "worker" }, h.store.epoch());
+        if (!takeover.ok) throw new Error(JSON.stringify(takeover));
+        return h.follow(h.job.id, "worker", `&ticket=${takeover.body.ticket}`);
+    }
+
+    it("skips held refs and secondary chats per socket, preserves receipts, and replays them on reconnect", async () => {
+        const h = await live();
+        const creator = await h.follow(h.job.id);
+        await creator.fence();
+        creator.events.length = 0;
+        const receipts = () => [
+            { kind: "characters", id: "c", revision: h.store.get(kinds.get("characters")!, "c")!.revision },
+            { kind: "chats", characterId: "c", id: "j", revision: h.store.chatRevision("c", "j")! },
+        ];
+        const initial = receipts();
+        expect(h.job.emitRecords(records)).toEqual(initial);
+        await creator.fence();
+        expect(resources(creator.events)).toEqual([
+            expect.objectContaining({ ...initial[0], data: expect.objectContaining({ name: "C" }) }),
+            expect.objectContaining({ ...initial[1], data: expect.objectContaining({ name: "J" }), streaming: [] }),
+        ]);
+
+        creator.events.length = 0;
+        expect(h.job.emitRecords(records)).toEqual(initial);
+        await creator.fence();
+        expect(resources(creator.events)).toEqual([]);
+
+        const character = h.store.get(kinds.get("characters")!, "c")!;
+        h.job.write(() => ({
+            ops: [
+                {
+                    kind: kinds.get("characters")!,
+                    id: "c",
+                    baseRevision: character.revision,
+                    data: { ...(character.data as object), name: "Changed C" },
+                },
+            ],
+            chats: [group(h.store.chatRevision("c", "j"), [{ op: "meta", set: { name: "Changed J" } }], "j")],
+        }));
+        const changed = receipts();
+        expect(changed[0].revision).not.toBe(initial[0].revision);
+        expect(changed[1].revision).not.toBe(initial[1].revision);
+        // Takeover reads the new records; the creator's socket still holds the old revisions.
+        const worker = await takeOver(h);
+        await worker.fence();
+        const updated = [
+            expect.objectContaining({ ...changed[0], data: expect.objectContaining({ name: "Changed C" }) }),
+            expect.objectContaining({
+                ...changed[1],
+                data: expect.objectContaining({ name: "Changed J" }),
+                streaming: [],
+            }),
+        ];
+        expect(resources(worker.events)).toEqual(updated);
+        worker.events.length = 0;
+        expect(h.job.emitRecords(records)).toEqual(changed);
+        await Promise.all([creator.fence(), worker.fence()]);
+        expect(resources(creator.events)).toEqual(updated);
+        expect(resources(worker.events)).toEqual([]);
+
+        await creator.close();
+        const reconnected = await h.follow(h.job.id);
+        await reconnected.fence();
+        expect(resources(reconnected.events)).toEqual(updated);
+        reconnected.events.length = 0;
+        expect(h.job.emitRecords(records)).toEqual(changed);
+        await Promise.all([reconnected.fence(), worker.fence()]);
+        expect(resources(reconnected.events)).toEqual([]);
+        expect(resources(worker.events)).toEqual([]);
+        await Promise.all([reconnected.close(), worker.close()]);
+        expect(h.job.emitRecords(records)).toEqual(changed);
+    });
+
+    it("resends a secondary chat at the same revision only to sockets holding a different streaming list", async () => {
+        const h = await live();
+        // Persist an unfinished generation, as after a prior job ended without a final write.
+        // Replaying its begin through the runner takes its lock without changing the stored chat.
+        h.store.applyChanges({ chats: [group(h.store.chatRevision("c", "j"), [begin("x", "gJ")], "j")] });
+        const receipt = { kind: "chats", characterId: "c", id: "j", revision: h.store.chatRevision("c", "j")! };
+        const chats = { chats: records.chats };
+        const creator = await h.follow(h.job.id);
+        await creator.fence();
+        expect(h.job.emitRecords(chats)).toEqual([receipt]);
+        await creator.fence();
+        expect(resources(creator.events)).toEqual([expect.objectContaining({ ...receipt, streaming: [] })]);
+        creator.events.length = 0;
+
+        h.job.write(() => ({ chats: [group(receipt.revision, [begin("x", "gJ")], "j")] }));
+        expect(h.store.chatRevision("c", "j")).toBe(receipt.revision);
+        const streaming = [{ messageId: "x", generationId: "gJ", seq: 0 }];
+        const worker = await takeOver(h);
+        await worker.fence();
+        expect(resources(worker.events)).toEqual([expect.objectContaining({ ...receipt, streaming })]);
+        worker.events.length = 0;
+
+        expect(h.job.emitRecords(chats)).toEqual([receipt]);
+        await Promise.all([creator.fence(), worker.fence()]);
+        expect(resources(creator.events)).toEqual([expect.objectContaining({ ...receipt, streaming })]);
+        expect(resources(worker.events)).toEqual([]);
+        creator.events.length = 0;
+        expect(h.job.emitRecords(chats)).toEqual([receipt]);
+        await Promise.all([creator.fence(), worker.fence()]);
+        expect(resources(creator.events)).toEqual([]);
+        expect(resources(worker.events)).toEqual([]);
     });
 });
 
