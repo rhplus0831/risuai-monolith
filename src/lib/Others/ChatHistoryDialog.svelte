@@ -22,8 +22,10 @@
     /**
      * The capture dialog of one lineage (`chatHistoryDialog`, `src/ts/checkpoints/chatHistory.svelte.ts`): its
      * captures newest first, grouped by local day, one page at a time with "Load more" following the page's
-     * `next`. Actions run one at a time. Refreshes are bounded to the initial two pages; longer lists
-     * use the returned capture or deletion to keep the current window. "New chat" requires an existing, non-archived
+     * `next`. Actions run one at a time. A saved file, a cancelled delete, and a pin or delete the server
+     * accepted read no list: the returned capture replaces its row and a deleted row is removed in place.
+     * "New chat", an answer that is not `ok`, and a thrown error refresh the list, bounded to the initial two
+     * pages; longer lists keep their current window. "New chat" requires an existing, non-archived
      * character, and the client checks again after its read. Preview, "Save as file", pin and delete are
      * available even for archived groups or deleted characters. A capture whose read answers `corrupt`
      * stays listed, marked damaged.
@@ -149,20 +151,25 @@
         selectedId = null;
     }
 
-    /** The first window can be refreshed while keeping longer lists and their cursors intact. */
+    /**
+     * Runs one action on the row. The action answers `"keep"` when the rows shown already match its outcome
+     * (nothing changed, or it updated them from the server's answer) and `"reload"` otherwise; a thrown error
+     * reloads too. The first window can be refreshed while keeping longer lists and their cursors intact.
+     */
     function act(
         row: ChatHistoryCaptureSummary | undefined,
-        action: (row: ChatHistoryCaptureSummary) => Promise<void>,
+        action: (row: ChatHistoryCaptureSummary) => Promise<"keep" | "reload">,
     ) {
         if (disabled || !row) return;
         pending = true;
         void runChatHistoryAction(async () => {
+            let after: "keep" | "reload" = "reload";
             try {
-                await action(row);
+                after = await action(row);
             } catch (error) {
                 alertError(error instanceof Error ? error : String(error));
             }
-            if (active && pagesLoaded <= RELOAD_PAGES) await reload();
+            if (after === "reload" && active && pagesLoaded <= RELOAD_PAGES) await reload();
         }).finally(() => (pending = false));
     }
 
@@ -179,45 +186,56 @@
             switch (result.outcome) {
                 case "ok":
                     alertNormal(strings.created(result.name));
-                    return;
+                    break;
                 case "characterGone":
                     alertError(strings.errors.characterGone);
-                    return;
+                    break;
                 case "groupArchived":
                     alertError(strings.errors.groupArchived);
-                    return;
+                    break;
                 default:
                     failed(row, result);
             }
+            return "reload";
         });
     }
 
     function saveFile() {
         act(selected, async (row) => {
             const result = await saveCaptureFile(target, row);
-            if (result.outcome !== "ok") failed(row, result);
+            if (result.outcome === "ok") return "keep";
+            failed(row, result);
+            return "reload";
         });
     }
 
     function togglePin() {
         act(selected, async (row) => {
             const result = await pinChatHistoryCapture(row.id, !row.pinned);
-            if (result.outcome !== "ok") failed(row, result);
-            else if (active) captures = captures.map((capture) => (capture.id === row.id ? result.value : capture));
+            if (result.outcome !== "ok") {
+                failed(row, result);
+                return "reload";
+            }
+            if (active) captures = captures.map((capture) => (capture.id === row.id ? result.value : capture));
+            return "keep";
         });
     }
 
     function remove() {
         act(selected, async (row) => {
-            if (!(await alertConfirm(strings.deleteConfirm(new Date(row.createdAt).toLocaleString())))) return;
+            if (!(await alertConfirm(strings.deleteConfirm(new Date(row.createdAt).toLocaleString())))) return "keep";
             const result = await deleteChatHistory({ scope: "captures", ids: [row.id] });
-            if (result.outcome !== "ok") failed(row, result);
-            else if (active) {
+            if (result.outcome !== "ok") {
+                failed(row, result);
+                return "reload";
+            }
+            if (active) {
                 captures = captures.filter(({ id }) => id !== row.id);
                 if (rowOffset > 0 && rowOffset >= captures.length) rowOffset -= ROWS_PER_WINDOW;
                 selectedId = null;
                 damaged = damaged.filter((id) => id !== row.id);
             }
+            return "keep";
         });
     }
 </script>

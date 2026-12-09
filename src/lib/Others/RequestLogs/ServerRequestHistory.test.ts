@@ -23,7 +23,7 @@ import {
 
 const deps = vi.hoisted(() => ({
     listRequestHistory: vi.fn<() => Promise<RequestHistoryPage>>(),
-    readRequestHistory: vi.fn<(id: string) => Promise<RequestHistoryRecord | null>>(),
+    readRequestHistory: vi.fn<typeof import("src/ts/network/requestHistory").readRequestHistory>(),
     shareRequestHistory: vi.fn<(body: RequestHistoryShareBody) => Promise<RequestHistoryShareResult>>(),
     listRequestHistoryShares: vi.fn<() => Promise<RequestHistoryShareList>>(),
     readRequestHistoryJob: vi.fn<(id: string) => Promise<RequestHistoryJob | null>>(),
@@ -43,7 +43,7 @@ vi.mock("src/ts/network/requestHistory", () => ({
         }
     },
     listRequestHistory: () => deps.listRequestHistory(),
-    readRequestHistory: (id: string) => deps.readRequestHistory(id),
+    readRequestHistory: (id: string, options?: { signal?: AbortSignal }) => deps.readRequestHistory(id, options),
     readRequestHistoryJob: (id: string) => deps.readRequestHistoryJob(id),
     deleteRequestHistory: () => deps.deleteRequestHistory(),
     shareRequestHistory: (body: RequestHistoryShareBody) => deps.shareRequestHistory(body),
@@ -424,6 +424,99 @@ describe("ServerRequestHistory: the filtered job's timeline", () => {
     });
 });
 
+describe("ServerRequestHistory: abandoned reads and filter reuse", () => {
+    it("aborts collapsed reads and ignores their late answers and abort rejections when the row is reopened", async () => {
+        const view = await open();
+        for (const finish of ["answer", "abort"] as const) {
+            const abandoned = deferred<RequestHistoryRecord | null>();
+            const current = deferred<RequestHistoryRecord | null>();
+            deps.readRequestHistory
+                .mockClear()
+                .mockReturnValueOnce(abandoned.promise)
+                .mockReturnValueOnce(current.promise);
+            await view.expand(REQ(1));
+            const signal = deps.readRequestHistory.mock.calls[0][1]?.signal;
+            expect(signal).toBeInstanceOf(AbortSignal);
+            expect(signal?.aborted).toBe(false);
+            await view.expand(REQ(1));
+            expect(signal?.aborted).toBe(true);
+            await view.expand(REQ(1));
+            expect(deps.readRequestHistory).toHaveBeenCalledTimes(2);
+            if (finish === "answer") abandoned.resolve({ ...record(ROWS[2]), prompt: "Abandoned prompt" });
+            else abandoned.reject(new DOMException("Abandoned read", "AbortError"));
+            await settle();
+            expect(view.text()).not.toContain("Abandoned prompt");
+            expect(view.text()).not.toContain("Abandoned read");
+            expect(view.text()).not.toContain(REQ(1));
+            // Collapse the newer read before resolving it too: neither abandoned answer may populate the cache.
+            await view.expand(REQ(1));
+            current.resolve({ ...record(ROWS[2]), prompt: "Second abandoned prompt" });
+            await settle();
+            deps.readRequestHistory.mockResolvedValueOnce(null);
+            await view.expand(REQ(1));
+            expect(deps.readRequestHistory).toHaveBeenCalledTimes(3);
+            expect(view.text()).not.toContain("Abandoned prompt");
+            expect(view.text()).not.toContain("Second abandoned prompt");
+            await view.expand(REQ(1));
+        }
+    });
+
+    it("aborts every outstanding detail read on unmount", async () => {
+        const first = deferred<RequestHistoryRecord | null>();
+        const second = deferred<RequestHistoryRecord | null>();
+        deps.readRequestHistory.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+        const view = await open();
+        await view.expand(REQ(1));
+        await view.expand(REQ(2));
+        const signals = deps.readRequestHistory.mock.calls.map(([, options]) => options?.signal);
+        expect(signals).toHaveLength(2);
+        for (const signal of signals) expect(signal?.aborted).toBe(false);
+        await unmount(mounted.pop()!);
+        for (const signal of signals) expect(signal?.aborted).toBe(true);
+        first.resolve({ ...record(ROWS[2]), prompt: "Unmounted prompt" });
+        second.reject(new DOMException("Unmounted read", "AbortError"));
+        await settle();
+        expect(target.textContent).toBe("");
+        await open();
+        await view.expand(REQ(1));
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(3);
+        expect(view.text()).not.toContain("Unmounted prompt");
+    });
+
+    it("collapses rows on chat and job filters while reusing completed details and the global shares list until Delete all", async () => {
+        const { currentChatRef } = await import("src/ts/storage/chatStore.svelte");
+        vi.mocked(currentChatRef).mockReturnValueOnce({ chaId: "c", chatId: "k" });
+        const view = await open();
+        await view.expand(REQ(1));
+        expect(view.text()).toContain(REQ(1));
+        expect(deps.listRequestHistoryShares).toHaveBeenCalledTimes(1);
+        for (const filter of ["chat", "job", "clear job"] as const) {
+            deps.listRequestHistory.mockClear();
+            deps.readRequestHistory.mockClear();
+            if (filter === "chat") target.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+            else if (filter === "job") view.button(language.requestHistoryShowJob, view.rowBox(REQ(1)))!.click();
+            else
+                target
+                    .querySelector<HTMLButtonElement>(`button[title="${language.requestHistoryLabels.clearFilter}"]`)!
+                    .click();
+            await settle();
+            expect(deps.listRequestHistory).toHaveBeenCalledTimes(1);
+            expect(view.text()).not.toContain(REQ(1));
+            await view.expand(REQ(1));
+            expect(view.text()).toContain(REQ(1));
+            expect(deps.readRequestHistory).not.toHaveBeenCalled();
+            expect(deps.listRequestHistoryShares).toHaveBeenCalledTimes(1);
+        }
+        await view.expand(REQ(1));
+        deps.alertConfirm.mockResolvedValueOnce(true);
+        view.button(language.requestHistoryDeleteAll)!.click();
+        await settle();
+        expect(deps.deleteRequestHistory).toHaveBeenCalledTimes(1);
+        await view.expand(REQ(1));
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe("ServerRequestHistory: terminal detail LRU cache", () => {
     function openCustom(rows: RequestHistorySummary[]) {
         deps.listRequestHistory.mockResolvedValue({ items: rows, next: null });
@@ -537,7 +630,7 @@ describe("ServerRequestHistory: terminal detail LRU cache", () => {
         expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
     });
 
-    it("evicts affected IDs on share change and clears cache on filter reset, deleteAll, and unmount", async () => {
+    it("evicts affected IDs on share change and clears cache on deleteAll and unmount", async () => {
         deps.shareRequestHistory.mockResolvedValue({
             jobId: JOB,
             requestId: null,
@@ -558,16 +651,9 @@ describe("ServerRequestHistory: terminal detail LRU cache", () => {
         await settle();
         await view.expand(REQ(1)); // collapse
         await view.expand(REQ(1)); // reopen -> must refetch
-        expect(deps.readRequestHistory.mock.calls).toEqual([[REQ(1)]]);
+        expect(deps.readRequestHistory.mock.calls.map(([id]) => id)).toEqual([REQ(1)]);
         await view.expand(REQ(3)); // unaffected -> cached hit
-        expect(deps.readRequestHistory.mock.calls).toEqual([[REQ(1)]]);
-
-        // Filter change resets and clears cache.
-        view.button(language.requestHistoryShowJob, view.rowBox(REQ(1)))!.click();
-        await settle();
-        deps.readRequestHistory.mockClear();
-        await view.expand(REQ(1));
-        expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
+        expect(deps.readRequestHistory.mock.calls.map(([id]) => id)).toEqual([REQ(1)]);
 
         // Successful deleteAll clears cache.
         await view.expand(REQ(1)); // collapse

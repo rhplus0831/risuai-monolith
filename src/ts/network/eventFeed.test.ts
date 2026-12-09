@@ -1288,6 +1288,16 @@ describe("bounded reconnect replay", () => {
     }
     beforeEach(() => vi.spyOn(Math, "random").mockReturnValue(1 - Number.EPSILON));
 
+    it("reads revisions directly when a mismatched hello has the held cursor", async () => {
+        const ws = await reconnect(await seed(10));
+        mocks.listRevisions.mockResolvedValueOnce(away);
+        hello(ws, away, 10);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.listChanges).not.toHaveBeenCalled();
+        expect(mocks.listRevisions).toHaveBeenCalledExactlyOnceWith({ signal: expect.any(AbortSignal) });
+        expect(mocks.reconcileRemote).toHaveBeenCalledExactlyOnceWith(away);
+    });
+
     it("reconciles a frozen hello-time replay while later frames survive in the advertised map and advance the next cursor", async () => {
         let ws = await seed(10);
         // A connected frame advances the replay start even though hello last advertised 10.

@@ -1,6 +1,6 @@
 <script lang="ts">
     import { ChevronDownIcon, ChevronUpIcon, XIcon } from "@lucide/svelte";
-    import { onDestroy, untrack } from "svelte";
+    import { onDestroy, onMount, untrack } from "svelte";
     import { language } from "src/lang";
     import { alertConfirm, alertError, alertRequestLogs } from "src/ts/alert";
     import {
@@ -65,16 +65,23 @@
     let { jobId = $bindable(null), closePopup = () => {} }: { jobId?: string | null; closePopup?: () => void } =
         $props();
     let expanded: Set<string> = $state(new Set());
-    /** Details for expanded rows. Collapsing a row drops its displayed detail. */
+    /** Details for expanded rows. Collapsing a row drops its displayed detail and aborts its read. */
     let details: Record<string, Detail> = $state({});
-    /** Terminal details eligible for reuse on expansion, ordered from least to most recently used. */
+    /**
+     * Terminal details eligible for reuse on expansion, ordered from least to most recently used. They
+     * outlive a filter change, where a row that lists again with the same summary reuses its detail;
+     * "Delete all" and unmount drop them all.
+     */
     const detailCache = new Map<string, CachedDetail>();
     let detailCacheBytes = 0;
     /** Drops the answer of a load a newer one replaced. */
     let loadToken = 0;
-    /** The latest detail read of each row; an older or abandoned read's answer is dropped. */
+    /**
+     * The in-flight detail read of each row. A read leaves the map when it is abandoned (aborted) or
+     * replaced, so its late answer or abort rejection finds another token, or none, and is dropped.
+     */
     let detailToken = 0;
-    const detailReads = new Map<string, { token: number; cacheable: boolean }>();
+    const detailReads = new Map<string, { token: number; cacheable: boolean; abort: AbortController }>();
 
     const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -125,14 +132,28 @@
         }
     }
 
+    /** Aborts a row's in-flight read and forgets it first, so it cannot refill the row or the cache. */
+    function abandonDetailRead(id: string) {
+        const read = detailReads.get(id);
+        if (read) {
+            detailReads.delete(id);
+            read.abort.abort();
+        }
+    }
+
+    function abandonDetailReads() {
+        for (const id of [...detailReads.keys()]) abandonDetailRead(id);
+    }
+
     function clearDetailCache() {
-        // Abandoned reads must not refill the cache or the expanded rows after a reset.
-        detailReads.clear();
         detailCache.clear();
         detailCacheBytes = 0;
     }
 
-    onDestroy(clearDetailCache);
+    onDestroy(() => {
+        abandonDetailReads();
+        clearDetailCache();
+    });
 
     let sharesToken = 0;
     async function loadShares() {
@@ -207,9 +228,10 @@
             next = null;
             expanded = new Set();
             details = {};
-            clearDetailCache();
+            // The collapsed rows' reads stop here; completed details stay for rows that list again unchanged.
+            abandonDetailReads();
+            // An override must not outlive the list read that follows: it would hide another tab's withdrawal.
             sharedRows = {};
-            void loadShares();
         }
         try {
             const page = await listRequestHistory({
@@ -233,6 +255,9 @@
             }
         }
     }
+
+    // The folder's shares do not depend on the list's filters: they load once here, then after each share.
+    onMount(() => void loadShares());
 
     // The first page, and again whenever a filter changes.
     $effect(() => {
@@ -274,19 +299,20 @@
             if (cached.expiresAt > Date.now() && cached.fingerprint === fingerprint) {
                 detailCache.delete(id);
                 detailCache.set(id, cached);
-                detailReads.delete(id);
+                abandonDetailRead(id);
                 details[id] = { state: "ok", record: cached.record };
                 return;
             }
             evictDetail(id);
         }
 
-        const read = { token: ++detailToken, cacheable: true };
+        abandonDetailRead(id);
+        const read = { token: ++detailToken, cacheable: true, abort: new AbortController() };
         detailReads.set(id, read);
         details[id] = { state: "loading" };
         let detail: Detail;
         try {
-            detail = { state: "ok", record: await readRequestHistory(id) };
+            detail = { state: "ok", record: await readRequestHistory(id, { signal: read.abort.signal }) };
         } catch (error) {
             detail = { state: "error", error: errorText(error) };
         }
@@ -310,7 +336,7 @@
         const nextSet = new Set(expanded);
         if (nextSet.has(id)) {
             nextSet.delete(id);
-            detailReads.delete(id);
+            abandonDetailRead(id);
             delete details[id];
         } else {
             nextSet.add(id);
@@ -326,6 +352,8 @@
         if (await alertConfirm(language.requestHistoryDeleteConfirm)) {
             try {
                 await deleteRequestHistory();
+                // A read under way could otherwise store a deleted request's detail after the cache is cleared.
+                abandonDetailReads();
                 clearDetailCache();
             } catch (error) {
                 alertError(errorText(error));

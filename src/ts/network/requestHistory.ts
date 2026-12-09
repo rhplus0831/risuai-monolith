@@ -104,9 +104,18 @@ export async function readRequestHistoryJob(id: string): Promise<RequestHistoryJ
     return (await response.json()) as RequestHistoryJob;
 }
 
-/** One request with its content, or null when the history no longer has it. */
-export async function readRequestHistory(id: string): Promise<RequestHistoryRecord | null> {
-    const response = await authFetch(`${REQUEST_HISTORY_PATH}/${encodeURIComponent(id)}`, { cache: "no-store" });
+/**
+ * One request with its content, or null when the history no longer has it. Aborting `signal` stops the
+ * read and rejects it.
+ */
+export async function readRequestHistory(
+    id: string,
+    options: { signal?: AbortSignal } = {},
+): Promise<RequestHistoryRecord | null> {
+    const response = await authFetch(`${REQUEST_HISTORY_PATH}/${encodeURIComponent(id)}`, {
+        cache: "no-store",
+        signal: options.signal,
+    });
     if (response.status === 404) {
         return null;
     }

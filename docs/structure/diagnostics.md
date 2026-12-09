@@ -155,8 +155,8 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
   `reconcileShares` in `server/src/diagnostics/journal.ts` keeps only a target's newest copy at creation and after a
   share.
 - `ServerRequestHistory.svelte` keeps up to 8 ended request details, 4 MiB in all, for 60 s after each is read
-  (`detailCache`). A changed summary, Delete all, a list reload, or unmount drops them; a share drops the shared rows'
-  details.
+  (`detailCache`). A changed summary, Delete all, or unmount drops them; a share drops the shared rows' details. A
+  filter change keeps them and does not reread the shares. Collapsing a row or unmount aborts its detail read in flight.
 - Browser storage contracts are in `src/ts/diagnostics/collector.ts` and `src/ts/diagnostics/workerRecords.ts`;
   `public/sw.js` writes the push records that reports read. The browser log keeps its switch in `localStorage` and its
   entries in its own IndexedDB database (`browserLog.ts`); reports never read it. The debug output switch is a

@@ -36,8 +36,9 @@
      * The checkpoint dialog of one chat (`chatCheckpointsDialog`, `src/ts/checkpoints/chatCheckpoints.svelte.ts`).
      * An action captures the chat ref and the selected row, with its revision, before its prompt and checks
      * afterward that the chat is still listed; one action runs at a time and the list and policy are read again
-     * after each. The dialog closes itself once the chat's entry is gone, but not while a load holds
-     * `checkpointLoadBusy` (from before its flush until its refresh ends).
+     * after each one that answered or threw. A cancelled prompt, or a chat gone by the end of its prompt, sent
+     * nothing and reads nothing. The dialog closes itself once the chat's entry is gone, but not while a load
+     * holds `checkpointLoadBusy` (from before its flush until its refresh ends).
      */
 
     interface Props {
@@ -107,7 +108,7 @@
         if (!(error instanceof ResourceEpochMismatchError)) alertError(language.chatCheckpoints.errors.request);
     }
 
-    /** Re-read after every action, including a stale row's rename or delete. */
+    /** Re-read after every action that answered or threw, including a stale row's rename or delete. */
     async function refresh() {
         const results = await Promise.allSettled([listCheckpoints(chatRef), readCheckpointPolicy(chatRef)]);
         if (!active) return;
@@ -137,16 +138,23 @@
         }
     }
 
-    async function act(action: () => Promise<CheckpointResult | CheckpointLoadResult | void>) {
+    /**
+     * Runs one action and reads the list and policy again after any result or exception. An action that
+     * resolves to `null` gave up before sending (its prompt was cancelled or the chat left meanwhile), so
+     * the server holds nothing new to read.
+     */
+    async function act(action: () => Promise<CheckpointResult | CheckpointLoadResult | null>) {
         if (disabled || !entry) return;
         pending = true;
+        let abandoned = false;
         try {
             const result = await action();
-            if (active && result) report(result);
+            if (result === null) abandoned = true;
+            else if (active) report(result);
         } catch (error) {
             reportException(error);
         } finally {
-            if (active) await refresh();
+            if (active && !abandoned) await refresh();
             pending = false;
         }
     }
@@ -165,7 +173,7 @@
         );
         void act(async () => {
             const name = (await alertInput(language.chatCheckpoints.namePrompt, [], defaultName)).trim();
-            if (!name || !stillHere(ref)) return;
+            if (!name || !stillHere(ref)) return null;
             return await saveCheckpoint(ref, truncateCheckpointText(name, MAX_CHECKPOINT_NAME));
         });
     }
@@ -177,11 +185,11 @@
         if (!row) return;
         void act(async () => {
             const revisionBefore = heldChatRevision(ref);
-            if (!(await alertConfirm(language.chatCheckpoints.loadConfirm(row.name))) || !stillHere(ref)) return;
+            if (!(await alertConfirm(language.chatCheckpoints.loadConfirm(row.name))) || !stillHere(ref)) return null;
             const revisionAfter = heldChatRevision(ref);
             if (revisionBefore !== null && revisionAfter !== revisionBefore) {
                 if (!(await alertConfirm(language.chatCheckpoints.loadChangedConfirm(row.name))) || !stillHere(ref))
-                    return;
+                    return null;
             }
             return await loadCheckpoint(ref, row.id);
         });
@@ -193,7 +201,7 @@
         if (!row) return;
         void act(async () => {
             const name = (await alertInput(language.chatCheckpoints.namePrompt, [], row.name)).trim();
-            if (!name || !stillHere(ref)) return;
+            if (!name || !stillHere(ref)) return null;
             return await renameCheckpoint(ref, row, truncateCheckpointText(name, MAX_CHECKPOINT_NAME));
         });
     }
@@ -203,7 +211,7 @@
         const row = selected;
         if (!row) return;
         void act(async () => {
-            if (!(await alertConfirm(language.chatCheckpoints.deleteConfirm(row.name))) || !stillHere(ref)) return;
+            if (!(await alertConfirm(language.chatCheckpoints.deleteConfirm(row.name))) || !stillHere(ref)) return null;
             return await deleteCheckpoint(ref, row);
         });
     }

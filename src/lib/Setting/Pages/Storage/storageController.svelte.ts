@@ -5,6 +5,7 @@ import {
     readStorageReport,
     readStorageStatus,
     startStorageScan,
+    startStorageScanCompact,
     sweepAssets,
 } from "src/ts/storage/assetLifecycleClient";
 import {
@@ -16,13 +17,16 @@ import {
     ResourceEpochMismatchError,
 } from "src/ts/storage/resourceClient";
 import type { AssetLifecycleReport, AssetSweepResult } from "../../../../../shared/assetLifecycle.ts";
+import type { BackupSnapshotInfo } from "../../../../../shared/resources.ts";
 
 /**
  * The Storage settings page reads the retention report and live snapshots on mount without
  * writing settings or resource records. Scans and sweeps poll status every second, reading the full
- * report when its version changes or the run ends; cleanup sends
- * explicit, confirmed asset or inlay selections and requires a complete run. Snapshot controls
- * refresh the live list, while held bytes come from the last report. Snapshot actions wait until
+ * report when its version changes or the run ends; starting a scan follows the same rule once a report
+ * is held, and asks for the full report only when none is. Cleanup sends
+ * explicit, confirmed asset or inlay selections and requires a complete run. Taking, deleting and
+ * restoring a snapshot refresh the live list; a pin or label change replaces its row with the one the
+ * server returns. Held bytes come from the last report. Snapshot actions wait until
  * scans and sweeps finish. Button requests are serialized, server errors are shown unchanged,
  * and restores reload the app after a success or epoch-conflict notice. Unmount stops polling.
  */
@@ -121,6 +125,14 @@ export class StorageController {
         if (!this.disposed) this.snapshots = items;
     };
 
+    /** Shows a changed snapshot as the server returned it; a row this list no longer has asks for the list. */
+    private applySnapshot = async (snapshot: BackupSnapshotInfo) => {
+        if (this.disposed) return;
+        const index = this.snapshots.findIndex((item) => item.id === snapshot.id);
+        if (index === -1) await this.refreshSnapshots();
+        else this.snapshots[index] = snapshot;
+    };
+
     private schedulePoll = () => {
         clearTimeout(this.pollTimer);
         if (!this.disposed && this.report?.running) this.pollTimer = setTimeout(this.poll, 1000);
@@ -179,7 +191,17 @@ export class StorageController {
     scan = () => {
         if (this.running) return;
         return this.runAction(async () => {
-            this.applyReport(await startStorageScan());
+            if (this.report) {
+                // The held report stays current until the server's version moves or the run has ended.
+                const status = await startStorageScanCompact();
+                if (this.disposed) return;
+                this.report.running = status.running;
+                if (status.running && status.version === this.report.version) return;
+                this.applyReport(await readStorageReport());
+            } else {
+                // Without a report there is no version to compare, and polling needs one to start.
+                this.applyReport(await startStorageScan());
+            }
             if (!this.disposed && !this.report.running) await this.refreshSnapshots();
         });
     };
@@ -236,17 +258,16 @@ export class StorageController {
     pin = (id: string, pinned: boolean) => {
         if (this.running) return;
         return this.runAction(async () => {
-            await updateSnapshot(id, { pinned: !pinned });
-            await this.refreshSnapshots();
+            await this.applySnapshot(await updateSnapshot(id, { pinned: !pinned }));
         });
     };
 
     saveLabel = (id: string) => {
         if (this.running) return;
         return this.runAction(async () => {
-            await updateSnapshot(id, { label: this.labelText });
+            const snapshot = await updateSnapshot(id, { label: this.labelText });
             if (!this.disposed) this.editingLabel = null;
-            await this.refreshSnapshots();
+            await this.applySnapshot(snapshot);
         });
     };
 

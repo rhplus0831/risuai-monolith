@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
 import type { Writable } from "svelte/store";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CheckpointKind, CheckpointSummary } from "../../../shared/chatCheckpoints.ts";
 
 type Checkpoints = typeof import("src/ts/checkpoints/chatCheckpoints.svelte");
@@ -142,6 +142,118 @@ afterEach(async () => {
     if (mounted) await unmount(mounted);
     target.remove();
     mocks.stores.busy!.set(false);
+});
+
+describe("checkpoint action refreshes", () => {
+    it("reads neither list nor policy after cancelled prompts or a chat removed during a prompt", async () => {
+        await render();
+        for (const gone of [false, true]) {
+            for (const label of [labels.saveAs, labels.load, labels.rename, labels.delete]) {
+                installFlatDatabaseWithChats({
+                    characters: [
+                        {
+                            chaId: "c",
+                            name: "Character",
+                            chats: [{ id: "k", name: "Story", message: [], note: "", localLore: [] }],
+                        },
+                    ],
+                });
+                await settle();
+                select(rows[1]);
+                const input = deferred<string>();
+                const confirm = deferred<boolean>();
+                mocks.input.mockReturnValueOnce(input.promise);
+                mocks.confirm.mockReturnValueOnce(confirm.promise);
+                mocks.list.mockClear();
+                mocks.readPolicy.mockClear();
+                button(label).click();
+                await settle();
+                expect(
+                    label === labels.saveAs || label === labels.rename ? mocks.input : mocks.confirm,
+                ).toHaveBeenCalledTimes(1);
+                if (gone) installFlatDatabaseWithChats({ characters: [] });
+                input.resolve(gone ? "Accepted name" : "");
+                confirm.resolve(gone);
+                await settle();
+                expect(mocks.list, label).not.toHaveBeenCalled();
+                expect(mocks.readPolicy, label).not.toHaveBeenCalled();
+                expect(mocks.save).not.toHaveBeenCalled();
+                expect(mocks.load).not.toHaveBeenCalled();
+                expect(mocks.rename).not.toHaveBeenCalled();
+                expect(mocks.remove).not.toHaveBeenCalled();
+                mocks.input.mockReset();
+                mocks.confirm.mockReset();
+            }
+        }
+    });
+
+    it("reads neither list nor policy when the changed-chat confirmation is cancelled", async () => {
+        const { acceptRemoteChat, assembleChats, seedChats } = await import("src/ts/storage/chatStore.svelte");
+        onTestFinished(() => seedChats([], []));
+        const revision = "00000000-0000-4000-8000-000000000000:1:1";
+        const data = { id: "k", name: "Story", message: [], note: "", localLore: [] };
+        assembleChats(
+            [{ chaId: "c" }],
+            [{ characterId: "c", id: "k", revision, trashedAt: null, data }],
+            [{ characterId: "c", revision, ids: ["k"] }],
+        );
+        seedChats([{ characterId: "c", id: "k", revision }], [{ characterId: "c", revision, ids: ["k"] }]);
+        const first = deferred<boolean>();
+        mocks.confirm.mockReturnValueOnce(first.promise).mockResolvedValueOnce(false);
+        await render();
+        select(rows[1]);
+        mocks.list.mockClear();
+        mocks.readPolicy.mockClear();
+        button(labels.load).click();
+        await settle();
+        acceptRemoteChat({
+            characterId: "c",
+            id: "k",
+            revision: "00000000-0000-4000-8000-000000000000:1:2",
+            trashedAt: null,
+            data,
+        });
+        first.resolve(true);
+        await settle();
+        expect(mocks.confirm).toHaveBeenNthCalledWith(2, labels.loadChangedConfirm(rows[1].name));
+        expect(mocks.load).not.toHaveBeenCalled();
+        expect(mocks.list).not.toHaveBeenCalled();
+        expect(mocks.readPolicy).not.toHaveBeenCalled();
+    });
+
+    it("refreshes the displayed checkpoints and policy after every result and thrown action", async () => {
+        await render();
+        mocks.input.mockResolvedValue("Saved name");
+        mocks.save.mockResolvedValue({ status: "ok", checkpoint: rows[1] });
+        const answers: (Awaited<ReturnType<Checkpoints["loadCheckpoint"]>> | Error)[] = [
+            { status: "not-sent", reason: "busy" },
+            { status: "error", reason: "request" },
+            { status: "unknown" },
+            { status: "refresh-pending", chatRevision: null, safety: null },
+            { status: "loaded", chatRevision: "loaded", safety: null },
+            new Error("Connection lost"),
+        ];
+        for (const answer of [null, ...answers]) {
+            const refreshed = {
+                ...rows[1],
+                name: `Server row ${(answer instanceof Error ? "throw" : answer?.status) ?? "ok"}`,
+            };
+            mocks.list.mockClear().mockResolvedValue({ status: "ok", checkpoints: [refreshed] });
+            mocks.readPolicy
+                .mockClear()
+                .mockResolvedValue({ status: "available", policy: { autoEvery: 7, autoKeep: 9 } });
+            if (answer instanceof Error) mocks.load.mockRejectedValueOnce(answer);
+            else if (answer) mocks.load.mockResolvedValueOnce(answer);
+            if (answer) select(rows[1]);
+            button(answer ? labels.load : labels.saveAs).click();
+            await settle();
+            expect(mocks.list).toHaveBeenCalledExactlyOnceWith(ref);
+            expect(mocks.readPolicy).toHaveBeenCalledExactlyOnceWith(ref);
+            expect(target.textContent).toContain(refreshed.name);
+            expect(target.querySelector<HTMLInputElement>("#checkpoint-auto-every")?.value).toBe("7");
+            rows[1] = refreshed;
+        }
+    });
 });
 
 describe("checkpoint dialog", () => {

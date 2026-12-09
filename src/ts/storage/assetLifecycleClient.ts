@@ -1,6 +1,7 @@
 /**
- * Authenticated, no-store JSON calls to GET /api/assets/{report,status}, POST /api/assets/scan, and
- * POST /api/assets/sweep. Requests never retry; HTTP failures preserve the server message in ResourceRequestError,
+ * Authenticated, no-store JSON calls to GET /api/assets/{report,status}, POST /api/assets/scan (answering the
+ * full report, or only run state and version with `?compact=1`), and POST /api/assets/sweep. Requests never
+ * retry; HTTP failures preserve the server message in ResourceRequestError,
  * and fetch/auth failures use status 0. Sweeps always send explicit key and inlay selections.
  * GET /api/assets/preview/<hex> loads lease-free image blobs with no-store, at most four at once.
  * Releasing a preview cancels queued/in-flight work or revokes its loaded blob URL.
@@ -46,9 +47,14 @@ export function readStorageStatus(): Promise<AssetLifecycleStatus> {
     return request(ASSET_STATUS_PATH, { method: "GET" });
 }
 
-/** Starts a scan and returns its initial report. */
+/** Starts a scan and returns its initial report, for a caller that holds none. */
 export function startStorageScan(): Promise<AssetLifecycleReport> {
     return request(ASSET_SCAN_PATH, { method: "POST" });
+}
+
+/** Starts a scan and returns only its run state and report version, for a caller that already holds a report. */
+export function startStorageScanCompact(): Promise<AssetLifecycleStatus> {
+    return request(`${ASSET_SCAN_PATH}?compact=1`, { method: "POST" });
 }
 
 /** Deletes only the selected past-grace assets and orphan inlay records. */

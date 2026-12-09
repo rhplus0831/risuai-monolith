@@ -11,6 +11,7 @@ import type { AssetLifecycleReport } from "../../../../../shared/assetLifecycle.
 const deps = vi.hoisted(() => ({
     readStorageReport: vi.fn<(typeof import("src/ts/storage/assetLifecycleClient"))["readStorageReport"]>(),
     readStorageStatus: vi.fn<(typeof import("src/ts/storage/assetLifecycleClient"))["readStorageStatus"]>(),
+    startStorageScanCompact: vi.fn<(typeof import("src/ts/storage/assetLifecycleClient"))["startStorageScanCompact"]>(),
     startStorageScan: vi.fn<(typeof import("src/ts/storage/assetLifecycleClient"))["startStorageScan"]>(),
     sweepAssets: vi.fn<(typeof import("src/ts/storage/assetLifecycleClient"))["sweepAssets"]>(),
     loadAssetPreview: vi.fn<(typeof import("src/ts/storage/assetLifecycleClient"))["loadAssetPreview"]>(),
@@ -52,6 +53,7 @@ vi.mock(
             readStorageReport: deps.readStorageReport,
             readStorageStatus: deps.readStorageStatus,
             startStorageScan: deps.startStorageScan,
+            startStorageScanCompact: deps.startStorageScanCompact,
             sweepAssets: deps.sweepAssets,
             loadAssetPreview: deps.loadAssetPreview,
         }) satisfies typeof import("src/ts/storage/assetLifecycleClient"),
@@ -111,6 +113,97 @@ afterEach(() => {
     vi.useRealTimers();
     io.server?.close();
     io.server = null;
+});
+
+describe("StorageController scan and snapshot requests", () => {
+    it("starts a held report with a compact scan and keeps it until the version changes or the scan stops", async () => {
+        deps.readStorageReport.mockResolvedValueOnce({ ...runningReport(7), running: false });
+        await controller.load();
+        const held = controller.report;
+        deps.readStorageReport.mockClear();
+        deps.startStorageScanCompact.mockResolvedValueOnce({ running: true, version: 7 });
+        deps.readStorageStatus.mockResolvedValue({ running: true, version: 7 });
+        await controller.scan();
+        expect(deps.startStorageScanCompact).toHaveBeenCalledExactlyOnceWith();
+        expect(deps.startStorageScan).not.toHaveBeenCalled();
+        expect(deps.readStorageReport).not.toHaveBeenCalled();
+        expect(controller.report).toBe(held);
+        expect(controller.report?.running).toBe(true);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(deps.readStorageStatus).toHaveBeenCalledExactlyOnceWith();
+        expect(deps.readStorageReport).not.toHaveBeenCalled();
+
+        for (const status of [
+            { running: true, version: 8 },
+            { running: false, version: 8 },
+        ]) {
+            controller.report!.running = false;
+            deps.startStorageScanCompact.mockResolvedValueOnce(status);
+            deps.readStorageReport.mockClear().mockResolvedValueOnce({
+                ...runningReport(status.version),
+                running: status.running,
+                generatedAt: 1_800_000_000_000,
+            });
+            await controller.scan();
+            expect(deps.readStorageReport).toHaveBeenCalledExactlyOnceWith();
+            expect(controller.report).toMatchObject({ ...status, generatedAt: 1_800_000_000_000 });
+        }
+        expect(deps.startStorageScanCompact).toHaveBeenCalledTimes(3);
+        expect(deps.startStorageScan).not.toHaveBeenCalled();
+    });
+
+    it("starts a full scan and polls when the initial report could not be loaded", async () => {
+        deps.readStorageReport.mockRejectedValueOnce(new Error("Initial read failed"));
+        await controller.load();
+        expect(controller.report).toBeNull();
+        deps.readStorageReport.mockClear();
+        deps.startStorageScan.mockResolvedValueOnce(runningReport(4));
+        deps.readStorageStatus.mockResolvedValueOnce({ running: true, version: 4 });
+        await controller.scan();
+        expect(deps.startStorageScan).toHaveBeenCalledExactlyOnceWith();
+        expect(deps.startStorageScanCompact).not.toHaveBeenCalled();
+        expect(controller.report?.version).toBe(4);
+        expect(controller.running).toBe(true);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(deps.readStorageStatus).toHaveBeenCalledExactlyOnceWith();
+        expect(deps.readStorageReport).not.toHaveBeenCalled();
+    });
+
+    it("replaces pinned and relabeled snapshots from the answer and lists backups only for a missing row", async () => {
+        const client = await import("src/ts/storage/resourceClient");
+        const update = vi.spyOn(client, "updateSnapshot");
+        const first = { id: "first", createdAt: "2026-01-01T00:00:00Z", size: 10, pinned: false, label: null };
+        const other = { ...first, id: "other" };
+        controller.snapshots = [first, other];
+        controller.busy = false;
+        try {
+            const pinned = { ...first, pinned: true, label: "Server label", size: 20 };
+            update.mockResolvedValueOnce(pinned);
+            await controller.pin(first.id, false);
+            expect(update).toHaveBeenLastCalledWith(first.id, { pinned: true });
+            expect(controller.snapshots).toEqual([pinned, other]);
+            expect(deps.listBackups).not.toHaveBeenCalled();
+            controller.editingLabel = first.id;
+            controller.labelText = "  New label  ";
+            const labeled = { ...pinned, label: "New label", size: 30 };
+            update.mockResolvedValueOnce(labeled);
+            await controller.saveLabel(first.id);
+            expect(update).toHaveBeenLastCalledWith(first.id, { label: "  New label  " });
+            expect(controller.snapshots).toEqual([labeled, other]);
+            expect(controller.editingLabel).toBeNull();
+            expect(deps.listBackups).not.toHaveBeenCalled();
+            for (const action of [() => controller.pin(first.id, true), () => controller.saveLabel(first.id)]) {
+                controller.snapshots = [other];
+                update.mockResolvedValueOnce(labeled);
+                deps.listBackups.mockClear().mockResolvedValueOnce([labeled, other]);
+                await action();
+                expect(deps.listBackups).toHaveBeenCalledExactlyOnceWith();
+                expect(controller.snapshots).toEqual([labeled, other]);
+            }
+        } finally {
+            update.mockRestore();
+        }
+    });
 });
 
 describe("StorageController", () => {

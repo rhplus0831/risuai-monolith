@@ -72,7 +72,7 @@ async function server(thumbnailOptions: ThumbnailOptions = {}) {
         context,
         savePath,
         clock,
-        preview: (key: string) => request(previewUrl(key)),
+        preview: (key: string, init?: RequestInit) => request(previewUrl(key), init),
         sweep: (key: string) => request(ASSET_SWEEP_PATH, json({ dryRun: false, keys: [key], inlays: [] })),
         cache: (key: string) =>
             path.join(savePath, "cache", "thumbnails", createHash("sha256").update(key).digest("hex")),
@@ -167,6 +167,32 @@ it("serves WebP for mature candidates and orphan-inlay images, and exact bytes f
             expect(await sharp(body).metadata()).toMatchObject({ format: "webp", width: 256, height: 384 });
         }
     }
+});
+
+it("refuses originals over 256 KiB while serving the boundary original and large images with WebP previews", async () => {
+    const s = await server();
+    const limit = 256 * 1024;
+    const atLimit = Buffer.concat([small, Buffer.alloc(limit - small.length)]);
+    const overLimit = Buffer.concat([atLimit, Buffer.from([0])]);
+    const withThumbnail = Buffer.concat([large, Buffer.alloc(limit + 1 - large.length)]);
+    await s.seed("assets/boundary.png", atLimit);
+    await s.seed("assets/oversized.png", overLimit);
+    await s.seed("assets/thumbnail.png", withThumbnail);
+    await s.mature();
+
+    const rejected = await s.preview("assets/oversized.png");
+    const errorBody = await previewBody(rejected, 413, "oversized original");
+    expect(rejected.headers.get("content-type")).toContain("application/json");
+    expect(JSON.parse(errorBody.toString())).toEqual({ error: expect.any(String) });
+    const head = await s.preview("assets/oversized.png", { method: "HEAD" });
+    expect(await previewBody(head, 413, "oversized HEAD")).toHaveLength(0);
+    const boundary = await s.preview("assets/boundary.png");
+    expect(await previewBody(boundary, 200, "256 KiB original")).toEqual(atLimit);
+    expect(boundary.headers.get("content-type")).toBe("image/png");
+    const thumbnail = await s.preview("assets/thumbnail.png");
+    const webp = await previewBody(thumbnail, 200, "large image with thumbnail");
+    expect(thumbnail.headers.get("content-type")).toBe("image/webp");
+    expect(await sharp(webp).metadata()).toMatchObject({ format: "webp", width: 256, height: 384 });
 });
 
 it("returns 404 without redirecting when thumbnails are unavailable or fail", async () => {

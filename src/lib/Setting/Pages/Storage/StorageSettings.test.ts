@@ -8,6 +8,7 @@ const deps = vi.hoisted(() => ({
     readStorageReport: vi.fn<(typeof import("src/ts/storage/assetLifecycleClient"))["readStorageReport"]>(),
     readStorageStatus: vi.fn<(typeof import("src/ts/storage/assetLifecycleClient"))["readStorageStatus"]>(),
     startStorageScan: vi.fn<(typeof import("src/ts/storage/assetLifecycleClient"))["startStorageScan"]>(),
+    startStorageScanCompact: vi.fn<(typeof import("src/ts/storage/assetLifecycleClient"))["startStorageScanCompact"]>(),
     sweepAssets: vi.fn<(typeof import("src/ts/storage/assetLifecycleClient"))["sweepAssets"]>(),
     loadAssetPreview: vi.fn<(typeof import("src/ts/storage/assetLifecycleClient"))["loadAssetPreview"]>(),
     listBackups: vi.fn<(typeof import("src/ts/storage/resourceClient"))["listBackups"]>(),
@@ -25,6 +26,7 @@ vi.mock(
             readStorageReport: deps.readStorageReport,
             readStorageStatus: deps.readStorageStatus,
             startStorageScan: deps.startStorageScan,
+            startStorageScanCompact: deps.startStorageScanCompact,
             sweepAssets: deps.sweepAssets,
             loadAssetPreview: deps.loadAssetPreview,
         }) satisfies typeof import("src/ts/storage/assetLifecycleClient"),
@@ -377,7 +379,8 @@ describe("StorageSettings", () => {
             expect(cleanupList(kind).textContent).toContain(language.storagePage.cleanup.selected(0, bytes(0)));
         }
         for (const value of ["assets/first.png", "assets/second.png", "inlay-first", "inlay-second"]) select(value);
-        const scanned = report({ running: true });
+        // The scan start answers a newer version than the held report's, so the page reads the full report.
+        const scanned = report({ running: true, version: 2 });
         scanned.unreferenced.candidates = [
             { key: "assets/new.png", bytes: 99, since: SCANNED_AT },
             ...scanned.unreferenced.candidates.filter((item) => item.key !== "assets/second.png"),
@@ -386,27 +389,31 @@ describe("StorageSettings", () => {
             { id: "new-inlay", asset: null, bytes: 98, since: null },
             ...scanned.orphanInlays.records.filter((item) => item.id !== "inlay-second"),
         ];
-        deps.startStorageScan.mockResolvedValue(scanned);
+        deps.startStorageScanCompact.mockResolvedValue({ running: true, version: 2 });
+        deps.readStorageReport.mockResolvedValue(scanned);
         await click(language.storage.scan);
+        expect(deps.startStorageScanCompact).toHaveBeenCalledExactlyOnceWith();
+        expect(deps.startStorageScan).not.toHaveBeenCalled();
+        expect(deps.readStorageReport).toHaveBeenCalledTimes(2);
         expect(cleanupValues(cleanupSection(), true)).toEqual(["assets/first.png", "inlay-first"]);
         expect(cleanupList("assets").textContent).toContain(language.storagePage.cleanup.selected(1, bytes(10)));
         expect(cleanupList("inlays").textContent).toContain(language.storagePage.cleanup.selected(1, bytes(11)));
 
         // Removed selections stay cleared even if a later report lists those rows again.
-        deps.readStorageStatus.mockResolvedValue({ running: false, version: 2 });
-        deps.readStorageReport.mockResolvedValue(report({ version: 2 }));
+        deps.readStorageStatus.mockResolvedValue({ running: false, version: 3 });
+        deps.readStorageReport.mockResolvedValue(report({ version: 3 }));
         await vi.advanceTimersByTimeAsync(1000);
         flushSync();
-        expect(deps.readStorageReport).toHaveBeenCalledTimes(2);
+        expect(deps.readStorageReport).toHaveBeenCalledTimes(3);
         expect(cleanupValues(cleanupSection(), true)).toEqual(["assets/first.png", "inlay-first"]);
 
-        const swept = report({ version: 3 });
+        const swept = report({ version: 4 });
         swept.unreferenced.candidates = swept.unreferenced.candidates.filter((item) => item.key !== "assets/first.png");
         deps.readStorageReport.mockResolvedValue(swept);
         await click(language.storage.deleteAssets);
         expect(deps.sweepAssets).toHaveBeenLastCalledWith({ keys: ["assets/first.png"], inlays: [] });
         expect(cleanupValues(cleanupSection(), true)).toEqual(["inlay-first"]);
-        const afterInlays = report({ ...swept, version: 4 });
+        const afterInlays = report({ ...swept, version: 5 });
         afterInlays.orphanInlays = {
             ...swept.orphanInlays,
             records: swept.orphanInlays.records.filter((item) => item.id !== "inlay-first"),
@@ -655,6 +662,7 @@ describe("StorageSettings", () => {
         expect(deps.listBackups).toHaveBeenCalledExactlyOnceWith();
         for (const write of [
             deps.startStorageScan,
+            deps.startStorageScanCompact,
             deps.sweepAssets,
             deps.takeSnapshot,
             deps.updateSnapshot,
@@ -667,7 +675,8 @@ describe("StorageSettings", () => {
     });
 
     it("starts a scan, polls status until it finishes, reads the full report once at the end, and disables action controls while keeping accordions usable", async () => {
-        deps.startStorageScan.mockResolvedValue(report({ running: true }));
+        // The scan start keeps the held report's version, so the page reads no report until the run ends.
+        deps.startStorageScanCompact.mockResolvedValue({ running: true, version: 1 });
         deps.readStorageStatus
             .mockResolvedValueOnce({ running: true, version: 1 })
             .mockResolvedValueOnce({ running: true, version: 1 })
@@ -677,7 +686,9 @@ describe("StorageSettings", () => {
         deps.readStorageReport.mockResolvedValue(report());
         await clickSnapshotAction(language.storagePage.snapshots.editLabel, "Live A");
         await click(language.storage.scan);
-        expect(deps.startStorageScan).toHaveBeenCalledExactlyOnceWith();
+        expect(deps.startStorageScanCompact).toHaveBeenCalledExactlyOnceWith();
+        expect(deps.startStorageScan).not.toHaveBeenCalled();
+        expect(deps.readStorageReport).toHaveBeenCalledTimes(1);
         expect(target.textContent).toContain(language.storage.scanning);
         const enabledWhileRunning = [
             ...target.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button:not([aria-expanded]), input"),
@@ -837,15 +848,32 @@ describe("StorageSettings", () => {
         await click(language.storage.takeSnapshot);
         expect(deps.takeSnapshot).toHaveBeenLastCalledWith(null);
         expect(deps.takeSnapshot).toHaveBeenCalledTimes(2);
-        deps.listBackups.mockResolvedValue([snapshot("snap-a", "Live A", true), snapshot("snap-b", "Live B", true)]);
+        // A pin or label change shows the snapshot the server returns in its row without reading the list again.
+        expect(deps.listBackups).toHaveBeenCalledTimes(3);
+        deps.updateSnapshot
+            .mockResolvedValueOnce(snapshot("snap-a", "Live A", true))
+            .mockResolvedValueOnce(snapshot("snap-b", "Live B", false))
+            .mockResolvedValueOnce(snapshot("snap-b", "Keep this snapshot", false));
         await click(language.storage.pin, snapshotRow("Live A"));
         expect(deps.updateSnapshot).toHaveBeenLastCalledWith("snap-a", { pinned: true });
+        expect(button(language.storage.unpin, snapshotRow("Live A")).getAttribute("aria-pressed")).toBe("true");
+        expect(deps.listBackups).toHaveBeenCalledTimes(3);
+        expect(target.querySelector('[role="alert"]')).toBeNull();
         await click(language.storage.unpin, snapshotRow("Live B"));
         expect(deps.updateSnapshot).toHaveBeenLastCalledWith("snap-b", { pinned: false });
+        expect(button(language.storage.pin, snapshotRow("Live B")).getAttribute("aria-pressed")).toBe("false");
+        expect(deps.listBackups).toHaveBeenCalledTimes(3);
+        expect(target.querySelector('[role="alert"]')).toBeNull();
         await clickSnapshotAction(language.storagePage.snapshots.editLabel, "Live B");
         input(language.storage.snapshotLabel, "Keep this snapshot", snapshotRow("Live B"));
         await click(language.storage.save, snapshotRow("Live B"));
         expect(deps.updateSnapshot).toHaveBeenLastCalledWith("snap-b", { label: "Keep this snapshot" });
+        expect(button(language.storage.pin, snapshotRow("Keep this snapshot")).getAttribute("aria-pressed")).toBe(
+            "false",
+        );
+        expect(target.textContent).not.toContain("Live B");
+        expect(deps.listBackups).toHaveBeenCalledTimes(3);
+        expect(target.querySelector('[role="alert"]')).toBeNull();
         deps.alertConfirm.mockResolvedValueOnce(false);
         await clickSnapshotAction(language.storage.deleteSnapshot, "Live A");
         expect(deps.deleteSnapshot).not.toHaveBeenCalled();
@@ -906,10 +934,11 @@ describe("StorageSettings", () => {
     });
 
     it("stops scheduled status polling when the page unmounts during a scan", async () => {
-        deps.startStorageScan.mockResolvedValue(report({ running: true }));
+        deps.startStorageScanCompact.mockResolvedValue({ running: true, version: 1 });
         deps.readStorageStatus.mockResolvedValue({ running: true, version: 1 });
         await open();
         await click(language.storage.scan);
+        expect(deps.startStorageScanCompact).toHaveBeenCalledExactlyOnceWith();
         await vi.advanceTimersByTimeAsync(1000);
         expect(deps.readStorageStatus).toHaveBeenCalledExactlyOnceWith();
         await unmount(mounted!);
@@ -922,10 +951,11 @@ describe("StorageSettings", () => {
 
     it("ignores an in-flight status response after unmount without reading a report or rescheduling", async () => {
         const status = deferred<Awaited<ReturnType<typeof deps.readStorageStatus>>>();
-        deps.startStorageScan.mockResolvedValue(report({ running: true }));
+        deps.startStorageScanCompact.mockResolvedValue({ running: true, version: 1 });
         deps.readStorageStatus.mockReturnValue(status.promise);
         await open();
         await click(language.storage.scan);
+        expect(deps.startStorageScanCompact).toHaveBeenCalledExactlyOnceWith();
         await vi.advanceTimersByTimeAsync(1000);
         expect(deps.readStorageStatus).toHaveBeenCalledExactlyOnceWith();
         await unmount(mounted!);
@@ -1063,10 +1093,14 @@ describe("StorageSettings usage summary", () => {
 
     it("keeps loading, no-scan, scan-error, and scanning states in the page header", async () => {
         const pendingReport = deferred<AssetLifecycleReport>();
-        deps.readStorageReport.mockReturnValueOnce(pendingReport.promise);
-        deps.startStorageScan
+        // A report without a scan time is still a held report, so both scan starts ask for run state only;
+        // the started run answers a newer version, so the page reads the report carrying its scan time.
+        deps.readStorageReport
+            .mockReturnValueOnce(pendingReport.promise)
+            .mockResolvedValueOnce(report({ running: true, version: 2 }));
+        deps.startStorageScanCompact
             .mockRejectedValueOnce(new ResourceRequestError(503, "Scan unavailable"))
-            .mockResolvedValueOnce(report({ running: true }));
+            .mockResolvedValueOnce({ running: true, version: 2 });
         await open();
         const scan = button(language.storage.scan);
         const header = pageHeader();
@@ -1085,7 +1119,11 @@ describe("StorageSettings usage summary", () => {
         await click(language.storage.scan);
         expect(header.querySelector('[role="alert"]')?.textContent).toBe("Scan unavailable");
         expect(scan.disabled).toBe(false);
+        expect(deps.readStorageReport).toHaveBeenCalledTimes(1);
         await click(language.storage.scan);
+        expect(deps.startStorageScanCompact).toHaveBeenCalledTimes(2);
+        expect(deps.startStorageScan).not.toHaveBeenCalled();
+        expect(deps.readStorageReport).toHaveBeenCalledTimes(2);
         expect(header.querySelector('[role="status"]')?.textContent).toBe(language.storage.scanning);
         expect(header.textContent).toContain(new Date(SCANNED_AT).toLocaleString());
         expect(header.textContent).not.toContain(language.storage.noScanYet);
@@ -1136,8 +1174,12 @@ describe("StorageSettings usage summary", () => {
         await click(language.storagePage.owners.showFewer, ownerSection);
         expectOwners(topTen);
 
-        deps.startStorageScan.mockResolvedValue(report({ owners: owners.filter((owner) => owner.bytes >= 30) }));
+        deps.startStorageScanCompact.mockResolvedValue({ running: false, version: 2 });
+        deps.readStorageReport.mockResolvedValue(
+            report({ version: 2, owners: owners.filter((owner) => owner.bytes >= 30) }),
+        );
         await click(language.storage.scan);
+        expect(deps.readStorageReport).toHaveBeenCalledTimes(2);
         expectOwners(topTen);
         expect(ownerSection.querySelector('[role="table"]')?.parentElement?.querySelector("button")).toBeNull();
     });

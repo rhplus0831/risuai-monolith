@@ -27,17 +27,24 @@ import { decodeKeyHeader, resolveStorageKey } from "./storage.ts";
  * Preview admission is rechecked under the asset key lock through file opening and thumbnail
  * generation. Unlike direct `/api/asset/<hex>` display, previews neither renew leases nor verify content
  * names; only current image candidates may be shown. The app supplies assetHeaders before admission.
+ * A preview is a small picture in a list: an image with no WebP thumbnail is sent as stored only up to
+ * PREVIEW_ORIGINAL_MAX_BYTES, and refused above it.
  */
+
+/** The largest stored image a preview sends when the thumbnail service made no WebP of it. */
+const PREVIEW_ORIGINAL_MAX_BYTES = 256n * 1024n;
 
 /**
  * GET /api/assets/report answers 200 with the latest versioned report. GET /api/assets/status answers
  * 200 with only { running, version }. POST /api/assets/scan answers 202 with
- * the running report, or 409 while a scan or sweep is running. POST /api/assets/sweep validates
+ * the running report, or with only { running, version } when the query has `compact=1` (for a caller
+ * that already holds the report), or 409 while a scan or sweep is running. POST /api/assets/sweep validates
  * { dryRun, keys?, inlays? }, waits for completion, and answers 200 with deleted/skipped entries, or
  * 409 when its process-local scan/epoch/uptime gates fail. All require auth, use the storage rate-limit
  * bucket before authentication, answer 503 once closed, and set no-store on every answer, including 429.
  * GET /api/assets/preview/<hex> admits current past-grace candidates or orphan candidates' assets,
- * images only (no active extensions), serving a 256 WebP or inline original bytes. It never leases,
+ * images only (no active extensions), serving a 256 WebP or inline original bytes. An image without a
+ * WebP whose file is over 256 KiB answers 413 with { error } instead of its original bytes. It never leases,
  * claims, or verifies. Admission is rechecked under the key lock, held through file opens and thumbnail
  * generation. Ineligible/missing files and thumbnail failures answer 404; auth failures answer 401.
  * The app applies assetHeaders before shutdown admission, covering every preview answer exactly once.
@@ -94,6 +101,9 @@ export function registerAssetLifecycleRoutes(
                     if (!stat.isFile()) return c.json({ error: "Not found" }, 404);
                     const thumbnail = await arg.thumbnails.get({ key, size: 256, source: { handle, stat } });
                     if (thumbnail.kind === "missing") return c.json({ error: "Not found" }, 404);
+                    if (thumbnail.kind === "original" && stat.size > PREVIEW_ORIGINAL_MAX_BYTES) {
+                        return c.json({ error: "The image is too large to preview" }, 413);
+                    }
                     if (thumbnail.kind === "webp") {
                         await handle.close();
                         handle = undefined;
@@ -163,6 +173,9 @@ export function registerAssetLifecycleRoutes(
             return c.json({ error: "A scan or sweep is already running" }, 409);
         }
         void arg.lifecycle.scan().catch((error: unknown) => console.error("[Server] Asset scan failed:", error));
+        if (c.req.query("compact") === "1") {
+            return c.json({ running: arg.lifecycle.running, version: arg.lifecycle.version }, 202);
+        }
         return compressedJson(c, arg.lifecycle.report(), 202);
     });
     app.post(ASSET_SWEEP_PATH, noStore, arg.limiter, async (c) => {

@@ -8,6 +8,7 @@ vi.mock("../storage/serverAuth", async () =>
 
 import {
     listRequestHistoryJobs,
+    readRequestHistory,
     readRequestHistoryJob,
     RequestHistoryError,
     shareRequestHistory,
@@ -36,6 +37,24 @@ describe("shareRequestHistory failures", () => {
         await expect(result).rejects.toBeInstanceOf(RequestHistoryError);
         await expect(result).rejects.toMatchObject({ message: body.error, status: 500, code });
     });
+});
+
+it("forwards the detail read signal to the authenticated request", async () => {
+    const controller = new AbortController();
+    deps.authFetch.mockImplementation(
+        (_url, init) =>
+            new Promise((_resolve, reject) => {
+                init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+            }),
+    );
+    const reading = readRequestHistory("a/b", { signal: controller.signal });
+    const rejected = expect(reading).rejects.toMatchObject({ name: "AbortError" });
+    expect(deps.authFetch).toHaveBeenCalledExactlyOnceWith("/api/request-history/a%2Fb", {
+        cache: "no-store",
+        signal: controller.signal,
+    });
+    controller.abort();
+    await rejected;
 });
 
 describe("the job reads", () => {

@@ -1675,6 +1675,41 @@ it("fails closed when a post-mark live row cannot be decoded", async () => {
     expect(readFileSync(file, "utf8")).toBe("A");
 });
 
+it("answers compact scan with only running and version while full scan and running conflicts keep their shapes", async () => {
+    const release = defer();
+    const clock = sweepClock();
+    const s = await createResourceTestClient({
+        assetLifecycle: {
+            ...clock.options,
+            statfs: async () => {
+                await release.promise;
+                return { bavail: 3, bsize: 1024, blocks: 8 };
+            },
+        },
+    });
+    cleanups.push(() => s.close());
+    const before = s.context.assetLifecycle.report();
+    const scan = vi.spyOn(s.context.assetLifecycle, "scan");
+    try {
+        const compact = await s.request("/api/assets/scan?compact=1", { method: "POST" });
+        expect(compact.status).toBe(202);
+        expect(await compact.json()).toEqual({ running: true, version: before.version });
+        for (const suffix of ["", "?compact=1"]) {
+            const conflict = await s.request(`/api/assets/scan${suffix}`, { method: "POST" });
+            expect(conflict.status).toBe(409);
+            expect(await conflict.json()).toEqual({ error: "A scan or sweep is already running" });
+        }
+    } finally {
+        release.resolve();
+        await scan.mock.results[0].value;
+    }
+    const report = s.context.assetLifecycle.report();
+    scan.mockResolvedValue(report);
+    const full = await s.request("/api/assets/scan", { method: "POST" });
+    expect(full.status).toBe(202);
+    expect(await full.json()).toEqual(report);
+});
+
 it("negotiates compression on large asset report, scan (202), and sweep (200) responses while preserving no-store and errors", async () => {
     const clock = sweepClock();
     const s = await createResourceTestClient({ assetLifecycle: clock.options });

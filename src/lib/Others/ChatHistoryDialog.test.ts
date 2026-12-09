@@ -136,6 +136,79 @@ afterEach(async () => {
     target.remove();
 });
 
+describe("capture action refreshes", () => {
+    it("keeps both pages without listing after saving a file or cancelling a delete", async () => {
+        await render();
+        button(labels.loadMore).click();
+        await settle();
+        const selected = rows[50];
+        select(selected);
+        mocks.list.mockClear();
+        button(labels.saveFile).click();
+        await settle();
+        expect(mocks.save).toHaveBeenCalledExactlyOnceWith(lineage, selected);
+        expect(mocks.list).not.toHaveBeenCalled();
+        mocks.confirm.mockResolvedValueOnce(false);
+        button(labels.delete).click();
+        await settle();
+        expect(mocks.remove).not.toHaveBeenCalled();
+        expect(mocks.list).not.toHaveBeenCalled();
+        expect(listedTimes()).toHaveLength(51);
+    });
+
+    it("reloads at most two pages after New chat, refused answers, and thrown actions", async () => {
+        await render();
+        button(labels.loadMore).click();
+        await settle();
+        const actions = [
+            {
+                label: labels.newChat,
+                prepare: () =>
+                    mocks.create.mockResolvedValueOnce({
+                        outcome: "ok",
+                        name: "Created",
+                        chatId: "new",
+                        memoryOutcome: "none",
+                    }),
+            },
+            {
+                label: labels.saveFile,
+                prepare: () => mocks.save.mockResolvedValueOnce({ outcome: "refused", reason: "corrupt" }),
+            },
+            {
+                label: labels.pin,
+                prepare: () => mocks.pin.mockResolvedValueOnce({ outcome: "refused", reason: "missing" }),
+            },
+            {
+                label: labels.delete,
+                prepare: () => mocks.remove.mockResolvedValueOnce({ outcome: "refused", reason: "missing" }),
+            },
+            { label: labels.saveFile, prepare: () => mocks.save.mockRejectedValueOnce(new Error("offline")) },
+        ];
+        for (const { label, prepare } of actions) {
+            select(rows[0]);
+            prepare();
+            rows[0] = { ...rows[0], messageCount: rows[0].messageCount + 1 };
+            // A third page is now offered, but an action refresh must stop at two.
+            mocks.list.mockImplementation(async (_target, cursor) => ({
+                outcome: "ok",
+                value: {
+                    captures: cursor === undefined ? rows.slice(0, 50) : rows.slice(50),
+                    next: cursor === undefined ? 17 : 99,
+                },
+            }));
+            mocks.list.mockClear();
+            button(label).click();
+            await settle();
+            expect(listRequests(), label).toEqual([
+                { target: lineage, cursor: undefined, limit: 50 },
+                { target: lineage, cursor: 17, limit: 50 },
+            ]);
+            expect(target.querySelector("li")?.textContent).toContain(labels.messageCount(rows[0].messageCount));
+        }
+    });
+});
+
 describe("chat history dialog", () => {
     it("lists captures newest first in local day groups and appends the next 50-item page", async () => {
         await render();
@@ -157,7 +230,7 @@ describe("chat history dialog", () => {
         expect(findButton(labels.loadMore)).toBeUndefined();
     });
 
-    it("pins, unpins and deletes the selected capture and refreshes every displayed page", async () => {
+    it("pins, unpins and deletes the selected capture in place without listing the captures again", async () => {
         await render();
         button(labels.loadMore).click();
         await settle();
@@ -175,10 +248,7 @@ describe("chat history dialog", () => {
             button(label).click();
             await settle();
             expect(mocks.pin).toHaveBeenLastCalledWith(selected.id, pinned);
-            expect(listRequests()).toEqual([
-                { target: lineage, cursor: undefined, limit: 50 },
-                { target: lineage, cursor: 17, limit: 50 },
-            ]);
+            expect(listRequests()).toEqual([]);
             expect(button(pinned ? labels.unpin : labels.pin).disabled).toBe(false);
             expect(target.querySelectorAll(`span[title="${labels.pinned}"]`)).toHaveLength(pinned ? 1 : 0);
         }
@@ -193,7 +263,7 @@ describe("chat history dialog", () => {
             labels.deleteConfirm(new Date(selected.createdAt).toLocaleString()),
         );
         expect(mocks.remove).toHaveBeenCalledExactlyOnceWith({ scope: "captures", ids: [selected.id] });
-        expect(listRequests()).toEqual([{ target: lineage, cursor: undefined, limit: 50 }]);
+        expect(listRequests()).toEqual([]);
         expect(listedTimes()).toEqual(rows.map((capture) => new Date(capture.createdAt).toISOString()));
         expect(button(labels.delete).disabled).toBe(true);
     });

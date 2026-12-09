@@ -368,9 +368,16 @@ async function reconcile(
         if (!listing || typeof digest !== "string" || revisionDigest(listing) !== digest) {
             // Freeze before the first await: live frames keep changing advertised and the overlay,
             // but cannot enter the map whose digest must describe the hello's committed state.
+            // A replay from the hello's own cursor selects no change, and would rebuild the advertised
+            // map whose digest just failed: only the full listing can settle that.
             const since = heldCursor;
             const frozen =
-                listing && advertised && since !== null && isCursor(helloCursor) && typeof digest === "string"
+                listing &&
+                advertised &&
+                since !== null &&
+                isCursor(helloCursor) &&
+                since !== helloCursor &&
+                typeof digest === "string"
                     ? {
                           resources: new Map(advertised.rows.resources),
                           chats: new Map(advertised.rows.chats),

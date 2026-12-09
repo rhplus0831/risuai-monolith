@@ -12,6 +12,7 @@ import {
     loadAssetPreview,
     readStorageReport,
     readStorageStatus,
+    startStorageScanCompact,
     startStorageScan,
     sweepAssets,
 } from "../assetLifecycleClient";
@@ -28,6 +29,18 @@ const operations = [
     startStorageScan,
     () => sweepAssets({ keys: [], inlays: [] }),
 ];
+
+it("starts a compact scan through the authenticated no-store POST", async () => {
+    authFetch.mockResolvedValueOnce(Response.json({ running: true, version: 12 }, { status: 202 }));
+    await expect(startStorageScanCompact()).resolves.toEqual({ running: true, version: 12 });
+    expect(authFetch).toHaveBeenCalledExactlyOnceWith(
+        "/api/assets/scan?compact=1",
+        expect.objectContaining({
+            method: "POST",
+            cache: "no-store",
+        }),
+    );
+});
 
 describe("asset lifecycle client", () => {
     it("uses authenticated no-store routes and sends explicit asset and inlay selections with dryRun false", async () => {
