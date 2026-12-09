@@ -3,22 +3,27 @@
 Status: drafted 2026-12-09 at `a65c9f177` from the owner's scope choices of 2026-12-09 (full set 2-1 through 2-4:
 progressive warm-switch row mounting and per-row slimming, bounded tail reads on older-window Send/Continue,
 start-anchored and tail-anchored `chatWindows` refreshes with selective heavy-metadata omission, and negotiated
-windowed chat snapshots across the generation job WebSocket and callback barrier). Slices 1–6 pending.
+windowed chat snapshots across the generation job WebSocket and callback barrier). Audited before its run on 2026-12-09
+([report](../reports/audits/plan-runner/windowed-chat-completion-2026-12-09.md); `narrowed`: A3 ordinary successful Draft
+hooks stay detached while `readInputHistory`'s error/busy/exhausted-retry fallback to `ensureFullChatLoaded` remains
+governed by `inputHooks.ts`; `narrowed`: A10 the disabled Continue menu button while `hasNewer` is true stays disabled,
+keeping `2-2` focused on detached Send, `sendDraftMessage`, and lore-stop Continue repeats). Slices 1–6 pending.
 
 Sources: `shared/resources.ts` (`ChatWindowRequest`, `ChatWindowReadResult`, `ResourceReadRefsResult`), `shared/jobs.ts`
 (`GenerationEvent`, `ChatResyncRequest`, `HydrationReceipt`), `server/src/routes/resources.ts`
 (`registerResourceRoutes`), `server/src/data/chatStore.ts` (`planWindow`), `server/src/data/resourceStore.ts`
-(`readRefs`, `readRefsWithinBudget`), `server/src/jobs/generationJobs.ts` (`createGenerationJobs`, `socketChats`,
-`deliverJobChat`, `chatPatchEvent`, `attachChat`, `hydrateAll`, `hydrateJobChat`, `handleUpgrade`, `switchOwner`),
-`server/src/jobs/channel.ts` (`hasHook`, `createChannelHub`), `src/lib/ChatScreens/Chats.svelte` (`mountBatch`,
-`settleFirstStageRow`, `armDeferredRows`, `heldRows`, `startReveal`, `finishReveal`, `whenRendered`, `updateChatBody`),
+(`readRefs`, `readRefsWithinBudget`), `server/src/jobs/generationJobs.ts` (`createGenerationJobs`, `socketChats`, `deliverJobChat`, `chatPatchEvent`,
+`attachChat`, `hydrateAll`, `hydrateJobChat`, `receiptOf`, `handleUpgrade`, `switchOwner`), `server/src/jobs/channel.ts`
+(`hasHook`, `createChannelHub`), `src/lib/ChatScreens/Chats.svelte` (`mountBatch`, `settleFirstStageRow`,
+`armDeferredRows`, `heldRows`, `startReveal`, `finishReveal`, `whenRendered`, `updateChatBody`),
 `src/lib/ChatScreens/Chat.svelte` (`StreamingPrePass`, `@lucide/svelte` action icons, `displayPrePass`),
 `src/lib/ChatScreens/ChatBody.svelte` (`finishedRows`), `src/lib/ChatScreens/DefaultChatScreen.svelte`
-(`observedTranscript`, `windowEnd`, `resolveSendTail`, `sendMain`, `sendDraft`, `sendChatMain`),
-`src/ts/storage/chatStore.svelte.ts` (`projectChatTail`, `applyChatHydration`, `applyChatPatch`, `localWindowPatch`,
-`applyRemoteChat`, `chatRefreshWindow`, `windowRefreshCopy`, `finishIdleChatWindowRefresh`,
-`finishDeferredChatWindowReload`, `readDetachedChatRows`, `ensureChatWindowLoaded`, `ensureFullChatLoaded`,
-`loadChatWindow`), `src/ts/storage/resourceSync.svelte.ts` (`readChatRefreshes`, `readDeferredChat`, `readIdleChats`),
+(`observedTranscript`, `windowEnd`, `resolveSendTail`, `sendMain`, `sendDraftMessage`, `sendChatMain`),
+`src/ts/storage/chatStore.svelte.ts` (`findChat`, `isChatPinned`, `projectChatTail`, `applyChatHydration`,
+`applyChatPatch`, `localWindowPatch`, `applyRemoteChat`, `chatRefreshWindow`, `windowRefreshCopy`,
+`finishIdleChatWindowRefresh`, `finishDeferredChatWindowReload`, `readDetachedChatRows`, `ensureChatWindowLoaded`,
+`ensureFullChatLoaded`, `loadChatWindow`), `src/ts/storage/resourceSync.svelte.ts` (`readChatRefreshes`,
+`readDeferredChat`, `readIdleChats`, `applyHydration`, `applyPatchHydration`),
 `src/ts/network/generationJobs.ts` (`followGenerationJob`, `requestResync`, `resyncAfterLocalWork`,
 `applyGenerationEvent`), `src/ts/network/jobChannel.ts` (`barrier`, `readChatForReceipt`, `rememberHydration`,
 `rememberJobStreaming`), and `src/ts/process/serverCommands.ts` (`prepareServerJob`, `loadJobTarget`), read at
@@ -39,10 +44,11 @@ the bounded chat-window architecture left open after `Runtime Seam & Cache Remed
    main-thread Long Task on warm `A → B → A` switches over 101 cached rows by replacing one-shot deferred-row arming in
    `Chats.svelte` with frame-yielded progressive chunk mounting, cancelling unmounted rows on rapid switch/teardown, and
    slimming eager per-row icon component and non-streaming prepass allocations in `Chat.svelte`.
-2. **Keep older-window Send and Continue bounded (`2-2`):** inspect the authoritative tail non-destructively before
-   pre-send dialogs and Draft hooks, preserving the reader's historical view if a send is cancelled or diverted to a
-   Draft hook, and transition to a bounded live-tail window (instead of `ensureFullChatLoaded`) only when a send
-   proceeds and no local plugin consumer requires full history.
+2. **Keep older-window Send and re-entry Continue bounded (`2-2`):** inspect the authoritative tail non-destructively
+   before pre-send dialogs, preserving the reader's historical view if a send is cancelled or diverted to a Draft hook,
+   and transition to a bounded live-tail window (instead of `ensureFullChatLoaded`) only when a send proceeds and no
+   local plugin consumer requires full history (keeping the ordinary Continue menu item disabled while `hasNewer` is
+   true, while bounding `sendDraftMessage` and detached lore-stop Continue repeats).
 3. **Keep detached-window and burst-append refreshes bounded (`2-3`):** add start-anchored (`fromMessageId`),
    tail-anchored (`tailFromMessageId`), and selective metadata-omission (`omitMeta`) support to `chatWindows` so
    detached older windows refresh in place without whole-chat fallback, >80-row remote append bursts keep the reader's
@@ -64,15 +70,17 @@ the bounded chat-window architecture left open after `Runtime Seam & Cache Remed
   and 2.08 ms Blink style/layout), mounting ~93 `Chat.svelte` instances at once creates one ~247 ms median (`274.95 ms`
   p95) Long Task (`142.8 ms` incl. in `Chat.svelte`, `45.3 ms` incl. in `@lucide/svelte` icon components, `25.6 ms` in
   CBS display prepass). In addition, `if (!sameRows) armDeferredRows()` in `updateChatBody` and `armDeferredRows()` in
-  `onDestroy` arm unmounted deferred rows right before replacement openings or teardown immediately destroy them, and
-  every `Chat.svelte` row eagerly allocates `new StreamingPrePass()` and mounts `@lucide/svelte` child components for
-  its inline action buttons (`HamburgerIcon` and `MenuIcon` are also imported unused).
+  `onDestroy` set `row.armed = true` right before replacement openings or teardown synchronously dispose the row effect
+  (`row.dispose`, which does not mount `Chat`), and every `Chat.svelte` row eagerly allocates `new StreamingPrePass()` and
+  mounts `@lucide/svelte` child components for its inline action buttons (`HamburgerIcon` and `MenuIcon` are also
+  imported unused).
 - **Detached older-window Send and Continue (`DefaultChatScreen.svelte`):** Live-tail sends stay windowed, but when
   `chatWindow(ref)?.hasNewer` is true, `sendMain` and `sendChatMain` call `resolveSendTail`, which invokes
-  `ensureFullChatLoaded(ref)` (`src/lib/ChatScreens/DefaultChatScreen.svelte`). `sendDraft` skips `resolveSendTail` and
-  passes `serverInput` directly into `sendChatMain`, leaving the client holding a detached `hasNewer` window when a
-  Draft send starts. Meanwhile `loadJobTarget` (`src/ts/process/serverCommands.ts`) already upgrades to
-  `ensureChatLoaded` whenever local v3 plugins, `pluginHooks`, or job chat instances require full history.
+  `ensureFullChatLoaded(ref)` (`src/lib/ChatScreens/DefaultChatScreen.svelte`). `sendDraftMessage` skips
+  `resolveSendTail` and passes `serverInput` directly into `sendChatMain`, leaving the client holding a detached
+  `hasNewer` window when a Draft send starts, while the ordinary Continue menu button stays disabled while `hasNewer` is
+  true. Meanwhile `loadJobTarget` (`src/ts/process/serverCommands.ts`) already upgrades to `ensureChatLoaded` whenever
+  local v3 plugins, `pluginHooks`, or job chat instances require full history.
 - **Server `chatWindows` and client refreshes (`chatStore.ts`, `chatStore.svelte.ts`, `resourceSync.svelte.ts`):**
   `ChatWindowRequest` (`shared/resources.ts`) supports `startIndex`, `beforeIndex`, centered `messageId` (`target -
 Math.floor(limit / 2)` with symmetric byte expansion in `server/src/data/chatStore.ts` `planWindow`), `limit`
@@ -121,10 +129,10 @@ Math.floor(limit / 2)` with symmetric byte expansion in `server/src/data/chatSto
        scroll-ready rows: `whenRendered` (`targetIndex` omitted or provided), scroller user input (`wheel`,
        `touchmove`, `pointerdown`), `capture` or `suspendTrim` turning on, and same-chat non-`sameRows` diffs where
        existing keys survive (`!opening && !sameRows`, arming only rows still in `shownKeys` before reconciliation).
-    3. `cancelDeferredRows()`: cancels `mountTimer` and `deferredFrame` and clears `mountBatch` **without** arming
-       unmounted rows. Used when a replacement `opening` (`inputs.every(({ key }) => !rows.has(key))`) is about to
-       remove every prior row and inside `onDestroy`, eliminating wasted mount-then-immediate-unmount work across rapid
-       `A → B → C` chat switches and component teardown.
+    3. `cancelDeferredRows()`: cancels `mountTimer` and `deferredFrame` and clears `mountBatch` **without** setting
+       `row.armed = true` on unmounted rows. Used when a replacement `opening` (`inputs.every(({ key }) => !rows.has(key))`)
+       is about to remove every prior row and inside `onDestroy`, eliminating unnecessary `armed` reactive writes and
+       cancelling any scheduled `requestAnimationFrame` chunk pump across rapid `A → B → C` chat switches and teardown.
   - On a `sameRows` update that reorders keys while `mountBatch` is active, re-order `mountBatch.deferred` to match the
     current `shown` order so chunking stays nearest-to-viewport first; `removeRow` deletes the removed row from
     `mountBatch.deferred` as well as `mountBatch.pending`, cancelling `mountBatch` cleanly if no pending or deferred
@@ -132,10 +140,10 @@ Math.floor(limit / 2)` with symmetric byte expansion in `server/src/data/chatSto
 - **Per-row slimming (`Chat.svelte`):**
   - Remove unused `HamburgerIcon` and `MenuIcon` imports. Replace the per-row `@lucide/svelte` child component mounts
     in `Chat.svelte` with a local static SVG renderer/snippet inside `Chat.svelte` (built from static SVG icon paths/
-    attributes with the exact `lucide lucide-<kebab-name>` classes, `width`/`height` `size`, `viewBox="0 0 24 24"`,
-    stroke attributes, and `aria-hidden="true"`), preserving DOM structure and every `svg.lucide-*` selector used by
-    unit and Playwright tests (`e2e/recordsCharacters.spec.ts`, `e2e/auxiliarySecrets.spec.ts`) while avoiding ~7–10
-    Svelte child component/props/effect instances per mounted row.
+    attributes preserving the exact `lucide lucide-<kebab-name>` classes, default `24` and explicit `18`/`20`/`22`
+    `size` `width`/`height`, `viewBox="0 0 24 24"`, stroke attributes, and `aria-hidden="true"`), preserving DOM structure
+    and every `svg.lucide-*` selector used by unit and Playwright tests (`e2e/recordsCharacters.spec.ts`,
+    `e2e/auxiliarySecrets.spec.ts`) while avoiding ~7–10 Svelte child component/props/effect instances per mounted row.
   - Allocate `StreamingPrePass` lazily per row (`let streamingPrePass: StreamingPrePass | undefined`) only when
     `streaming` is active instead of `new StreamingPrePass()` on every cold/warm historical row mount.
 
@@ -186,14 +194,22 @@ tailFromMessageId: first, limit: 2000 } : { limit: Math.min(2000, chat.message.l
 chat.message.length)), omitMeta: [...state.omittedMeta] }`. `windowRefreshCopy` skips `projectChatTail`-style
     offset trimming when `state.hasNewer` was true and passes the refreshed detached window directly to
     `finishIdleChatRefresh` / `finishDeferredReload`.
-  - Older-server compatibility: `readChatRefreshes` (`src/ts/storage/resourceSync.svelte.ts`) already catches HTTP `400`
-    from servers lacking the new `ChatWindowRequest` fields and falls back to whole `chats` reads.
-- **No downgrade of an in-flight completed mirror:**
+  - Server compatibility note: `readChatRefreshes` (`src/ts/storage/resourceSync.svelte.ts`) keeps its existing HTTP
+    `400` fallback only for older servers that do not recognize `chatWindows` at all; current window-capable servers ignore
+    unknown properties (`server/src/routes/resources.ts`), so client and server deploy Slice 2 + Slice 3 together
+    rather than relying on `400` to detect `fromMessageId`, `tailFromMessageId`, or `omitMeta`.
+- **No downgrade of an in-flight completed mirror or hydrated heavy metadata:**
   - In `finishIdleChatWindowRefresh` and `finishDeferredChatWindowReload` (`src/ts/storage/chatStore.svelte.ts`), if
     `isLoaded(ref) && !chatWindow(ref)` at installation time while the incoming `ChatWindowReadResult` is incomplete
     (`answer.hasOlder || answer.hasNewer || answer.omittedMeta.length > 0`), refuse to overwrite the newly completed
     mirror with a partial window; mark the chat stale (`staleChats.add(key)`) so the next idle pass refreshes it as a
     complete `chats` read if its revision is still behind.
+  - Likewise, if `state` is still windowed when a refresh answer arrives and `answer.omittedMeta` omits a field
+    (`"memos"` or `"oocLog"`) that `state.omittedMeta` **no longer** omits (because `ensureChatMetaLoaded` hydrated that
+    field while the refresh was in flight): if `answer.revision === chatReadRevision(ref)`, restore the already-hydrated
+    field from the held chat onto `windowRefreshCopy`'s copy and remove it from `omittedMeta`; if `answer.revision !==
+chatReadRevision(ref)`, mark `staleChats.add(key)` and refuse the regressed installation (`false` / `null`) so the
+    next refresh pass re-reads the new revision with the updated `omitMeta` policy instead of dropping hydrated metadata.
 - **Preserving `windowEnd` across detached-window refreshes (`DefaultChatScreen.svelte`):**
   - Update `observedTranscript` (`src/lib/ChatScreens/DefaultChatScreen.svelte`) so that when `previous.hasNewer` was
     true and the refreshed window STILL has `state?.hasNewer` (or transitions to `!state?.hasNewer` because newer rows
@@ -212,24 +228,28 @@ Math.min(2000, Math.max(80, getInitialChatLoadPages(settings.ui)))`, `omitMeta: 
 ["memos", "oocLog"]`) with up to `MAX_LOAD_READS` revision-race retries. Never downgrades an already-complete chat
     (`!chatWindow(ref)`).
 - **Two-phase pre-send check vs commit-time tail install (`DefaultChatScreen.svelte`):**
+  - Keep the ordinary Continue menu item disabled while `hasNewer` is true (`DefaultChatScreen.svelte`); `2-2` covers
+    detached-window Send, `sendDraftMessage`, and detached lore-stop / programmatic Continue re-entry.
   - Replace `resolveSendTail(ref)`'s eager `ensureFullChatLoaded(ref)` in `sendMain`:
-    1. **Non-destructive tail peek before dialogs and Draft hooks:** While `chatWindow(ref)?.hasNewer` is true, after
+    1. **Non-destructive tail peek before dialogs and confirmations:** While `chatWindow(ref)?.hasNewer` is true, after
        override-owner loading, binding check (`chatBindingDialog`), orphaned lore-override check
-       (`refuseOrphanedOverrides`), and Draft input hook (`runDraftHook`, which already pages via
-       `readDetachedChatRows` and returns without consuming), inspect the authoritative last message only when needed
-       (`input === ""` for `saysNothing` role check or `unanchoredEmptyContinue` empty-chat check) by flushing any
-       queued save (`flushResources`) and calling `readDetachedChatRows(ref, { limit: 1 })` (falling back to
-       `ensureChatTailLoaded(ref)` only if detached row reading returns `"unavailable"` on an older/mock transport).
-       Cancelling `chatBindingDialog`, hitting `refuseOrphanedOverrides` or `composerSendRefusal`, running a Draft
-       hook, or cancelling `sayNothingConfirm` therefore leaves the reader's detached older window intact and loads no
-       whole chat.
+       (`refuseOrphanedOverrides`), and Draft input hook (`runDraftHook`—where ordinary successful Draft hooks read
+       detached pages via `readDetachedChatRows` and return without consuming, while `readInputHistory`'s existing
+       error/busy/exhausted-retry fallback to `ensureFullChatLoaded` in `src/ts/process/inputHooks.ts` keeps its tested
+       behavior), inspect the authoritative last message **only when `input === ""`** (needed for `saysNothing` role
+       check or `unanchoredEmptyContinue` empty-chat check) by flushing queued local writes (`flushResources`) and
+       calling `readDetachedChatRows(ref, { limit: 1 })`. Never call `ensureChatTailLoaded(ref)` before confirmation:
+       if `readDetachedChatRows` returns `"gone"`, `"cancelled"`, or `"unavailable"` (which also covers local work,
+       streaming, or transient request errors), alert/abort cleanly without altering the held window. Cancelling
+       `chatBindingDialog`, hitting `refuseOrphanedOverrides` or `composerSendRefusal`, running an ordinary Draft hook,
+       or cancelling `sayNothingConfirm` therefore always leaves the reader's detached older window intact.
     2. **Bounded live-tail install at send commitment:** Right before consuming the composer / appending `*says
-nothing*` in `sendMain`, in `sendDraft` when `chatWindow(ref)?.hasNewer` is true, and in `sendChatMain` when
-       `chatWindow(target)?.hasNewer` is true (including `!serverInput` lore-stop repeats), call
+nothing*` in `sendMain`, in `sendDraftMessage` when `chatWindow(ref)?.hasNewer` is true, and in `sendChatMain`
+       when `chatWindow(target)?.hasNewer` is true (including `!serverInput` lore-stop repeats), call
        `ensureChatTailLoaded(ref)` under `pinChat`, recheck owner/display/busy state, re-verify the `input === ""`
-       tail-role / `unanchoredEmptyContinue` predicate against the installed live tail (re-asking or aborting cleanly
-       if a concurrent tab write changed the tail role while `sayNothingConfirm` was open), and clear `windowEnd =
-null` and `navAnchor = null` so the transcript follows the newly sent turn at the live tail.
+       tail-role / `unanchoredEmptyContinue` predicate against the installed live tail (aborting or re-asking if a
+       concurrent write changed the tail role while `sayNothingConfirm` was open), and clear `windowEnd = null` and
+       `navAnchor = null` so the transcript follows the newly sent turn at the live tail.
     3. **Plugin parity:** `prepareServerJob` → `loadJobTarget` (`src/ts/process/serverCommands.ts`) remains unchanged:
        when local plugins, hooks, or job chat instances require full history, `loadJobTarget` still upgrades the target
        chat via `ensureChatLoaded`; otherwise the send runs end-to-end on the bounded tail window.
@@ -297,7 +317,9 @@ false`; if `tailFromMessageId` is omitted or not found in `baseline`, do **not**
          `rowIds`, and if the entry is `{ id, streamed }`, `id` is already in `sent.coverage.rowIds`; each upsert adds
          its ID to the working `rowIds`.
       4. `event.meta === undefined` whenever `sent.coverage.omittedMeta.size > 0`, and no key in
-         `event.metaFields?.set` or `event.metaFields?.remove` is in `sent.coverage.omittedMeta`.
+         `event.metaFields?.set`, `event.metaFields?.remove`, `event.metaFields?.merge`, or
+         `event.metaFields?.mergeUnset` is in `sent.coverage.omittedMeta` (because `ChatMetaFields` emits map additions,
+         updates, and deletions via `merge` and `mergeUnset`, which the client rejects against an omitted map).
     - When `patchFitsCoverage` holds, send the `chatPatch` frame and advance `socketChats` with the updated `rowIds`
       and `firstRowId` (only after `sendSocket` returns `true`!).
     - When `patchFitsCoverage` fails—or whenever `mode === "whole"` (mismatched attach, `resync`, `switchOwner`
@@ -308,7 +330,7 @@ limit: 2000 } : { limit: 80 }), omitMeta: [...view.omitMeta] }] })` (where `anch
       lies outside the returned tail slice, re-read with `fromMessageId` at the earliest missing generated `messageId`
       (`limit: 2000`, `omitMeta`) so the active reply row is present in the delivered window with truthful `hasNewer`.
       Record the delivered window's `SocketWindowCoverage` in `socketChats` only after `sendSocket` returns `true`.
-  - **Per-socket `hydrateJobChat` (`hydrateAll` callback barrier):**
+  - **Per-socket `hydrateJobChat` and `receiptOf` (`hydrateAll` callback barrier):**
     - Flush `job.pendingFlush?.()`, then read `revision = readChatRevision(job, characterId, chatId)` (returning `null`
       if the chat is gone).
     - With zero open sockets, return `{ kind: "chats", id: chatId, characterId, revision }` immediately without a
@@ -318,40 +340,50 @@ limit: 2000 } : { limit: 80 }), omitMeta: [...view.omitMeta] }] })` (where `anch
       matches `revision` (and `job.generated.size === 0`) get no frame; sockets with `patchHydration` that can take a
       patch get `chatPatch`; any socket lacking `patchHydration` or a fitting baseline/coverage gets its negotiated
       snapshot (`chatWindow` for `chatView=tail`, whole `resource` for `full`/`legacy`).
-- **Client job follow, hydration, and callback barrier (`chatStore.svelte.ts`, `generationJobs.ts`, `jobChannel.ts`,
-  `serverCommands.ts`):**
-  - **Store installer `hydrateChatWindow` (`src/ts/storage/chatStore.svelte.ts`):**
-    - Mirrors `applyChatHydration`'s epoch, membership, revision-ordering, retired-incarnation, and local-work (`busy`)
-      fences, plus live `serverGenerations` buffer preservation for rows matching `job?.streaming` and `hypaV3Data`
-      projection retention.
-    - Never downgrades a complete loaded mirror: if `isLoaded(ref) && !chatWindow(ref)` and the incoming `chatWindow`
-      is incomplete (`hasOlder || hasNewer || omittedMeta.length > 0`), marks `staleChats.add(key)` and returns
-      `"mismatch"` so the follower immediately sends `{ type: "resync", chatView: "full" }`.
-    - When `isLoaded(ref)` holds a window, or `!isLoaded(ref) && isPinned(ref)` (a cold pinned job follower), installs
-      the window rows and `noteWindow` state atomically; when `!isLoaded(ref) && !isPinned(ref)`, updates only the
-      summary metadata.
+    - Update `receiptOf(event)` (`server/src/jobs/generationJobs.ts`) to normalize `event.type === "chatWindow"` (as
+      well as `"chatPatch"`) to `{ kind: "chats", id: event.id, characterId: event.characterId, revision: event.revision
+}` so both `hydrateJobChat` and target-chat `emitRecords` return a valid `HydrationReceipt` regardless of which
+      wire form a mixed or tail-only socket received.
+- **Client job follow, hydration, and callback barrier (`chatStore.svelte.ts`, `resourceSync.svelte.ts`,
+  `generationJobs.ts`, `jobChannel.ts`, `serverCommands.ts`):**
+  - **Store installer `hydrateChatWindow` & resource-sync adapter `applyWindowHydration` (`src/ts/storage/chatStore.svelte.ts`, `src/ts/storage/resourceSync.svelte.ts`):**
+    - `hydrateChatWindow` takes a window snapshot payload typed with existing resource/streaming shapes (no dependency on
+      Slice 4's `shared/jobs.ts` event union) and mirrors `applyChatHydration`'s membership, revision-ordering,
+      retired-incarnation, and local-work (`busy`) fences, plus live `serverGenerations` buffer preservation for rows
+      matching `job?.streaming` and `hypaV3Data` projection retention.
+    - Export `applyWindowHydration` in `src/ts/storage/resourceSync.svelte.ts` (next to `applyPatchHydration`) to enforce
+      `if (halted || parseRevisionToken(window.revision)?.epoch !== getResourceEpoch()) return "old"` before calling
+      `hydrateChatWindow`, so both live `chatWindow` events and remembered barrier replays obey restore halts and loaded
+      epoch boundaries.
+    - Never downgrades a complete loaded mirror: if `findChat(ref)` is loaded and `!chatWindow(ref)` while the incoming
+      `chatWindow` is incomplete (`hasOlder || hasNewer || omittedMeta.length > 0`), marks `staleChats.add(key)` and
+      returns `"mismatch"` so the follower immediately sends `{ type: "resync", chatView: "full" }`.
+    - Add an explicit chat-level pin predicate `hasChatPin(ref)` in `chatStore.svelte.ts` (checking `pins.get(key)` or
+      `pins.get(ref.chaId)`). When `findChat(ref)` holds a window, or when unloaded and `hasChatPin(ref)` is true (a
+      cold pinned job follower), `hydrateChatWindow` installs the window rows and `noteWindow` state atomically; when
+      unloaded and `!hasChatPin(ref)`, updates only the summary metadata.
   - **Socket view selection (`src/ts/network/generationJobs.ts`, `src/ts/process/serverCommands.ts`):**
-    - Compute the current job-chat view from `(ref, fullRequired)`: `chatView: "full"` when `(isLoaded(ref) &&
-!chatWindow(ref)) || fullRequired` (where `fullRequired` uses `serverCommands.ts`'s existing plugin/hook/instance
-      rule), else `chatView: "tail"` with `tailFromMessageId` set to `heldChat(ref)?.message[0]?.chatId` when
-      `isLoaded(ref) && !chatWindow(ref)?.hasNewer`, and `omitMeta` from `chatWindow(ref)?.omittedMeta ?? ["memos",
-"oocLog"]`.
-    - When `chatView === "tail"`, pass `chatRevision` on the WebSocket URL only when `isLoaded(ref) &&
+    - Compute the current job-chat view from public `chatStore.svelte.ts` APIs `(findChat(ref), chatWindow(ref),
+fullRequired)`: `chatView: "full"` when `(findChat(ref) && !chatWindow(ref)) || fullRequired` (where
+      `fullRequired` uses `serverCommands.ts`'s existing plugin/hook/instance rule), else `chatView: "tail"` with
+      `tailFromMessageId` set to `held?.message[0]?.chatId` when `held && !windowState?.hasNewer`, and `omitMeta` from
+      `windowState?.omittedMeta ?? ["memos", "oocLog"]`.
+    - When `chatView === "tail"`, pass `chatRevision` on the WebSocket URL only when `findChat(ref) &&
 !chatWindow(ref)?.hasNewer` (so a summary-only or `hasNewer` mirror never triggers an empty-skip attach at a
       matching revision without tail rows). Recompute and attach `{ chatView, tailFromMessageId, omitMeta }` on every
       `requestResync`.
-    - Handle `case "chatWindow":` in `applyGenerationEvent`: clear `resyncing`, remember the window snapshot and
-      `jobStreaming` on `jobChannel` for post-flush barrier replay, trigger `requestResync` on `"mismatch"` (complete
-      mirror upgrade race), and trigger `resyncAfterLocalWork` on `"busy"`.
+    - Handle `case "chatWindow":` in `applyGenerationEvent` via `applyWindowHydration`: clear `resyncing`, remember the
+      window snapshot and `jobStreaming` on `jobChannel` for post-flush barrier replay, trigger `requestResync` on
+      `"mismatch"` (complete mirror upgrade race), and trigger `resyncAfterLocalWork` on `"busy"`.
   - **Windowed callback receipt recovery (`src/ts/network/jobChannel.ts`):**
-    - Extend `rememberHydration` / `barrier` retry to replay remembered `chatWindow` job snapshots as well as whole
-      `resource` snapshots.
-    - In `readChatForReceipt`, when `ref` is the job's target chat and `!(isLoaded(ref) && !chatWindow(ref))` (i.e.
+    - Extend `rememberHydration` / `barrier` retry to replay remembered `chatWindow` job snapshots through
+      `applyWindowHydration` as well as whole `resource` snapshots through `applyHydration`.
+    - In `readChatForReceipt`, when `ref` is the job's target chat and `!(findChat(ref) && !chatWindow(ref))` (i.e.
       `loadJobTarget` kept the tab windowed because only built-in hooks such as `selectedChat`, `generateImage`,
       `inlayImage`, `imggen`, or `internal:*` MCP tools are active), read `readRefs([], { chatWindows: [...] })`
-      (using `tailFromMessageId` when `!state?.hasNewer`, `omitMeta: state?.omittedMeta ?? ["memos", "oocLog"]`)
-      instead of whole `chats`, and install via `hydrateChatWindow` **with the job's remembered `streaming` list** (not
-      the HTTP route's chat-wide `streaming` field) under all existing callback, epoch, incarnation, floor, and
+      (using `tailFromMessageId` when `held && !state?.hasNewer`, `omitMeta: state?.omittedMeta ?? ["memos", "oocLog"]`)
+      instead of whole `chats`, and install via `applyWindowHydration` **with the job's remembered `streaming` list**
+      (not the HTTP route's chat-wide `streaming` field) under all existing callback, epoch, incarnation, floor, and
       `unchanged()` fences. Secondary non-target chat receipts and complete mirrors keep `chats`.
 
 ### D6. Close-Out Measurements, Backlog Retirement, and Guide Sync
@@ -374,14 +406,14 @@ Wave layout (pairwise disjoint file sets within every parallel wave):
 - **Wave 3:** Slice `5`
 - **Wave 4:** Slice `6`
 
-| Slice | Size     | Depends on    | Touches                                                                                                                                                                                                                                                                 |
-| ----- | -------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `1`   | _medium_ | —             | `src/lib/ChatScreens/{Chats,Chat}.svelte`, `src/lib/ChatScreens/{Chats.rows.opening.svelte,Chat.controls}.test.ts`                                                                                                                                                      |
-| `2`   | _medium_ | —             | `shared/resources.ts`, `server/src/routes/resources.ts`, `server/src/data/chatStore.ts`, `server/src/tests/{chatWindowEfficiency,resources}.test.ts`                                                                                                                    |
-| `3`   | _hard_   | `2`           | `src/ts/storage/{chatStore,resourceSync}.svelte.ts`, `src/lib/ChatScreens/DefaultChatScreen.svelte`, `src/ts/storage/tests/{chatWindowClient,resourceSyncLive}.test.ts`, `src/lib/ChatScreens/DefaultChatScreen.{controls,drafts}.test.ts`                              |
-| `4`   | _hard_   | `2`           | `shared/jobs.ts`, `server/src/jobs/generationJobs.ts`, `server/src/tests/{generationDeltaEfficiency,generationJobs.handoffs,generationBarrier}.test.ts`                                                                                                                 |
-| `5`   | _hard_   | `3`, `4`      | `src/ts/network/{generationJobs,jobChannel}.ts`, `src/ts/process/serverCommands.ts`, `src/ts/network/{generationJobs.transport,generationJobs,jobChannelBarrier}.test.ts`, `src/ts/process/serverCommands.recovery.test.ts`, `e2e/transformAndWindowedSeam.spec.ts`     |
-| `6`   | _small_  | `1`, `3`, `5` | `docs/reports/measurements/{README.md,client/windowed-chat-completion-2026-12-09.md}`, `docs/backlog/{known-issues,deferred-work,fork-feature-ledger}.md`, `docs/structure/{chat-transcript,chat-screen,chat-store,server-resources,server-generation,network-jobs}.md` |
+| Slice | Size     | Depends on    | Touches                                                                                                                                                                                                                                                                                                                                             |
+| ----- | -------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `1`   | _medium_ | —             | `src/lib/ChatScreens/{Chats,Chat}.svelte`, `src/lib/ChatScreens/{Chats.rows.opening.svelte,Chat.controls}.test.ts`                                                                                                                                                                                                                                  |
+| `2`   | _medium_ | —             | `shared/resources.ts`, `server/src/routes/resources.ts`, `server/src/data/chatStore.ts`, `server/src/tests/{chatWindowEfficiency,resources}.test.ts`                                                                                                                                                                                                |
+| `3`   | _hard_   | `2`           | `src/ts/storage/{chatStore,resourceSync}.svelte.ts`, `src/lib/ChatScreens/DefaultChatScreen.svelte`, `src/ts/tests/bootMocks.ts`, `src/ts/storage/tests/{chatStoreMock.ts,chatWindowClient.test.ts,resourceSyncLive.test.ts}`, `src/lib/ChatScreens/DefaultChatScreen.{controls,drafts}.test.ts`                                                    |
+| `4`   | _hard_   | `2`           | `shared/jobs.ts`, `server/src/jobs/generationJobs.ts`, `server/src/tests/{generationDeltaEfficiency,generationJobs.handoffs,generationBarrier}.test.ts`                                                                                                                                                                                             |
+| `5`   | _hard_   | `3`, `4`      | `src/ts/network/{generationJobs,jobChannel}.ts`, `src/ts/process/serverCommands.ts`, `src/ts/network/tests/{generationJobsTransportMocks,generationJobsHarness}.ts`, `src/ts/network/{generationJobs.transport,generationJobs,jobChannelBarrier}.test.ts`, `src/ts/process/serverCommands.recovery.test.ts`, `e2e/transformAndWindowedSeam.spec.ts` |
+| `6`   | _small_  | `1`, `3`, `5` | `docs/reports/measurements/{README.md,client/windowed-chat-completion-2026-12-09.md}`, `docs/backlog/{known-issues,deferred-work,fork-feature-ledger}.md`, `docs/structure/{chat-transcript,chat-screen,chat-store,server-resources,server-generation,network-jobs}.md`                                                                             |
 
 ### 1. Progressive deferred row mounting and per-row transcript slimming (_medium_)
 
@@ -400,8 +432,9 @@ Depends on none.
     row removal, empty batch after `removeRow`, and `onDestroy`). Re-sync `mountBatch.deferred` order on `sameRows`
     reorders and prune removed rows in `removeRow`.
   - In `Chat.svelte`, drop unused `HamburgerIcon` and `MenuIcon` imports, replace per-row `@lucide/svelte` child
-    component mounts with a local static `<svg class="lucide lucide-...">` snippet/table preserving exact `size`,
-    classes, and attributes, and allocate `StreamingPrePass` lazily only when `streaming` is active.
+    component mounts with a local static `<svg class="lucide lucide-...">` snippet/table preserving exact sizes (`24`
+    default and explicit `18`/`20`/`22`), classes, and attributes, and allocate `StreamingPrePass` lazily only when
+    `streaming` is active.
 - Tests & checks:
   - Update and extend `src/lib/ChatScreens/Chats.rows.opening.svelte.test.ts`: verify first-stage settlement arms
     deferred rows in 12-row animation-frame chunks rather than all in one microtask; verify `wheel`/`touchmove`/
@@ -450,41 +483,53 @@ Depends on 2.
   - `src/ts/storage/chatStore.svelte.ts`
   - `src/ts/storage/resourceSync.svelte.ts`
   - `src/lib/ChatScreens/DefaultChatScreen.svelte`
+  - `src/ts/tests/bootMocks.ts`
+  - `src/ts/storage/tests/chatStoreMock.ts`
   - `src/ts/storage/tests/chatWindowClient.test.ts`
   - `src/ts/storage/tests/resourceSyncLive.test.ts`
   - `src/lib/ChatScreens/DefaultChatScreen.controls.test.ts`
   - `src/lib/ChatScreens/DefaultChatScreen.drafts.test.ts`
-- Implement D3, D4, and the store installer of D5:
+- Implement D3, D4, and the store/sync installer of D5:
   - In `src/ts/storage/chatStore.svelte.ts`:
     - Update `chatRefreshWindow` and `windowRefreshCopy` to use `tailFromMessageId` (`limit: 2000`) on live-tail
       windows, `fromMessageId` + `startIndex` fallback on detached `hasNewer` windows, and `omitMeta:
 [...state.omittedMeta]` on both.
     - Guard `finishIdleChatWindowRefresh` and `finishDeferredChatWindowReload` against downgrading an in-flight
-      completed mirror (`isLoaded(ref) && !chatWindow(ref)`).
-    - Add and export `ensureChatTailLoaded(ref)` (for D4) and `hydrateChatWindow` / `applyChatWindowHydration` (for D5,
-      returning `"applied" | "busy" | "mismatch" | "old"`, refusing complete-mirror downgrades with `"mismatch"` +
-      `staleChats`, preserving live `serverGenerations` streamed row text and `hypaV3Data`, and installing into cold
-      pinned job followers).
-  - In `src/ts/storage/resourceSync.svelte.ts`, update `readChatRefreshes` comments/wiring while keeping its HTTP `400`
-    whole-`chats` fallback for older servers.
+      completed mirror (`isLoaded(ref) && !chatWindow(ref)`) and against regressing a metadata field hydrated while the
+      refresh was in flight (retaining the field on equal revision or refusing with `staleChats.add(key)` on a newer
+      revision).
+    - Add and export `ensureChatTailLoaded(ref)` (for D4), `hasChatPin(ref)`, and `hydrateChatWindow` (for D5, typed
+      with existing resource/streaming shapes and returning `"applied" | "busy" | "mismatch" | "old"`, refusing
+      complete-mirror downgrades with `"mismatch"` + `staleChats`, preserving live `serverGenerations` streamed row text
+      and `hypaV3Data`, and installing into cold pinned job followers).
+  - In `src/ts/storage/resourceSync.svelte.ts`, keep `readChatRefreshes`'s `400` whole-`chats` fallback only for older
+    servers lacking `chatWindows` (update comments so they do not assume `400` detects D2's new fields), and export
+    `applyWindowHydration` enforcing `halted` and `getResourceEpoch()` before delegating to `hydrateChatWindow`.
+  - Update exhaustive test doubles `src/ts/storage/tests/chatStoreMock.ts` (`satisfies ChatStoreModule`) and
+    `src/ts/tests/bootMocks.ts` (`satisfies BootModules`) for the new `chatStore` and `resourceSync` exports.
   - In `src/lib/ChatScreens/DefaultChatScreen.svelte`:
     - Update `observedTranscript` to remap `windowEnd` by `previous.endId` when a detached `hasNewer` window refreshes
       into another `hasNewer` window.
     - Replace `resolveSendTail`'s `ensureFullChatLoaded` with D4's non-destructive `readDetachedChatRows(ref, { limit:
-1 })` pre-check (for `input === ""` checks) and commit-time `ensureChatTailLoaded` across `sendMain`, `sendDraft`,
-      and `sendChatMain`, resetting `windowEnd = null` and `navAnchor = null` once the send commits to the tail.
+1 })` pre-check (for `input === ""` checks, aborting cleanly without mutating the window if `"unavailable"`) and
+      commit-time `ensureChatTailLoaded` across `sendMain`, `sendDraftMessage`, and `sendChatMain`, resetting
+      `windowEnd = null` and `navAnchor = null` once the send commits to the tail.
 - Tests & checks:
   - Extend `src/ts/storage/tests/chatWindowClient.test.ts` and `src/ts/storage/tests/resourceSyncLive.test.ts`:
     detached `hasNewer` feed/idle/deferred refresh uses `chatWindows` (`fromMessageId`) with zero whole-`chats` reads;
-    > 80-row remote append burst on a tail window preserves held rows via `tailFromMessageId`; hydrated `memos` survives
-    > window refresh while `oocLog` stays omitted; in-flight `ensureFullChatLoaded` is never downgraded by an older
-    > window refresh; `hydrateChatWindow` covers windowed apply, cold pinned follower install, `busy` local hold,
-    > complete-mirror `"mismatch"`, and streamed buffer preservation.
+    more-than-80-row remote append bursts on a tail window preserve held rows via `tailFromMessageId`; hydrated `memos`
+    survives window refresh while `oocLog` stays omitted; gated metadata hydration during an in-flight refresh never
+    regresses `memos` / `oocLog` (equal revision retains, newer revision retries); in-flight `ensureFullChatLoaded` is
+    never downgraded by an older window refresh; `applyWindowHydration` / `hydrateChatWindow` covers windowed apply,
+    post-`haltForRestore` / wrong-epoch rejection, cold pinned follower install, `busy` local hold, complete-mirror
+    `"mismatch"`, and streamed buffer preservation.
   - Update and extend `src/lib/ChatScreens/DefaultChatScreen.controls.test.ts` and
-    `src/lib/ChatScreens/DefaultChatScreen.drafts.test.ts`: Send, `useSayNothing` confirm + cancel, Draft input hook,
-    `sendDraft`, and Continue lore-stop repeat from a detached `hasNewer` window issue zero `ensureFullChatLoaded` /
-    whole-`chats` reads when no plugin requires full history, preserve the detached older window when cancelled or
-    diverted to a Draft hook, and install the live-tail window (`windowEnd === null`) when committed.
+    `src/lib/ChatScreens/DefaultChatScreen.drafts.test.ts`: Send, `useSayNothing` confirm + cancel (including a failed
+    detached tail peek aborting without confirmation or window mutation, and a successful peek followed by a cancelled
+    confirmation leaving the detached window intact), ordinary Draft hook, `sendDraftMessage`, and Continue lore-stop
+    repeat from a detached `hasNewer` window issue zero `ensureFullChatLoaded` / whole-`chats` reads when no plugin
+    requires full history, preserve the detached older window when cancelled or diverted to a Draft hook, and install the
+    live-tail window (`windowEnd === null`) when committed.
   - Focused run: `pnpm check` and `pnpm --silent test:agent src/ts/storage/tests/chatWindowClient.test.ts src/ts/storage/tests/resourceSyncLive.test.ts src/ts/storage/tests/resourceSyncHydration.test.ts src/lib/ChatScreens/DefaultChatScreen.controls.test.ts src/lib/ChatScreens/DefaultChatScreen.drafts.test.ts`.
 
 ### 4. Server generation job WebSocket `chatWindow` delivery and per-socket callback barrier (_hard_)
@@ -503,20 +548,24 @@ Depends on 2.
   - Parse `chatView`, `tailFromMessageId`, and `omitMeta` in `handleUpgrade` and on `resync` frames in
     `server/src/jobs/generationJobs.ts`.
   - Track `socketViews` and `SocketWindowCoverage` in `socketChats`; implement `patchFitsCoverage` (after
-    `streamedEvent` and `metaFields` projection) and `chatWindowEvent` (using `tailFromMessageId` / active-generated
-    `fromMessageId` fallback, updating `socketChats` only after `sendSocket` returns `true`, and serving ended-grace
-    `chatView=tail` attaches directly from `chatWindows` without building a full `ChatBaseline`).
+    `streamedEvent` and `metaFields` projection, checking `set`, `remove`, `merge`, and `mergeUnset` against
+    `omittedMeta`) and `chatWindowEvent` (using `tailFromMessageId` / active-generated `fromMessageId` fallback,
+    updating `socketChats` only after `sendSocket` returns `true`, and serving ended-grace `chatView=tail` attaches
+    directly from `chatWindows` without building a full `ChatBaseline`).
   - Route mismatched `attachChat`, ended-grace attach, `resync`, `switchOwner` promotion, `deliverJobChat` diff/coverage
     fallbacks, and per-socket `hydrateJobChat` (including zero-socket revision-only receipts and mixed legacy + tail
-    viewer/owner sets) through the negotiated view.
+    viewer/owner sets) through the negotiated view, and normalize `receiptOf` (`server/src/jobs/generationJobs.ts`) so
+    `chatWindow` deliveries return `{ kind: "chats", id, characterId, revision }` receipts for both `hydrateJobChat`
+    and target-chat `emitRecords`.
 - Tests & checks:
   - Extend `server/src/tests/generationDeltaEfficiency.test.ts`,
     `server/src/tests/generationJobs.handoffs.test.ts`, and `server/src/tests/generationBarrier.test.ts`:
     `chatView=tail` mismatched attach, omitted-revision cold attach, ended-grace attach, `resync` (including dynamic
     `chatView: "full"` upgrade and updated `tailFromMessageId`), `switchOwner` takeover promotion, fitting subsequent
-    `chatPatch` + `streamed` frames vs out-of-window predecessor/removal/omitted-meta fallback to `chatWindow`,
-    zero-socket `hydrateAll` issuing no whole-chat read, and mixed legacy-viewer + `chatView=tail`-owner `hydrateAll`
-    sending whole `resource` only to the legacy viewer and patch/`chatWindow` to the tail owner.
+    `chatPatch` + `streamed` frames vs out-of-window predecessor/removal/omitted-meta (`set`, `remove`, `merge`, and
+    `mergeUnset` on `memos`/`oocLog`) fallback to `chatWindow`, zero-socket `hydrateAll` issuing no whole-chat read,
+    and mixed legacy-viewer + `chatView=tail`-owner `hydrateAll` sending whole `resource` only to the legacy viewer and
+    patch/`chatWindow` (with exact `{ kind: "chats", id, characterId, revision }` receipts) to the tail owner.
   - Focused run: `pnpm check` and `pnpm --silent test:agent server/src/tests/generationDeltaEfficiency.test.ts server/src/tests/generationChatBaseline.test.ts server/src/tests/generationJobs.handoffs.test.ts server/src/tests/generationBarrier.test.ts server/src/tests/generationJobs.test.ts`.
 
 ### 5. Client generation job WebSocket `chatView` negotiation and windowed callback barrier (_hard_)
@@ -527,6 +576,8 @@ Depends on 3, 4.
   - `src/ts/network/generationJobs.ts`
   - `src/ts/network/jobChannel.ts`
   - `src/ts/process/serverCommands.ts`
+  - `src/ts/network/tests/generationJobsTransportMocks.ts`
+  - `src/ts/network/tests/generationJobsHarness.ts`
   - `src/ts/network/generationJobs.transport.test.ts`
   - `src/ts/network/generationJobs.test.ts`
   - `src/ts/network/jobChannelBarrier.test.ts`
@@ -535,13 +586,14 @@ Depends on 3, 4.
 - Implement the client half of D5:
   - In `src/ts/process/serverCommands.ts` and `src/ts/network/generationJobs.ts`, pass the negotiated view policy
     (`chatView=tail|full`, `tailFromMessageId`, `omitMeta`, and tail-gated `chatRevision`) on WebSocket attach and
-    recompute it on `requestResync`; handle `GenerationChatWindowEvent` in `applyGenerationEvent` (`hydrateChatWindow`,
+    recompute it on `requestResync`; handle `GenerationChatWindowEvent` in `applyGenerationEvent` (`applyWindowHydration`,
     remembered window hydration on `jobChannel`, `"mismatch"` immediate full-upgrade `requestResync`, and `"busy"`
-    `resyncAfterLocalWork`).
-  - In `src/ts/network/jobChannel.ts`, extend remembered hydration replay to `chatWindow` snapshots and update
-    `readChatForReceipt` to request `chatWindows` (installing via `hydrateChatWindow` with the job's remembered
-    `streaming` list) when the job's target chat is not a complete mirror, keeping whole `chats` for complete mirrors
-    and secondary chat refs.
+    `resyncAfterLocalWork`), updating `generationJobsTransportMocks.ts` / `generationJobsHarness.ts` if new stubs are
+    needed.
+  - In `src/ts/network/jobChannel.ts`, extend remembered hydration replay to `chatWindow` snapshots through
+    `applyWindowHydration` and update `readChatForReceipt` to request `chatWindows` (installing via
+    `applyWindowHydration` with the job's remembered `streaming` list) when the job's target chat is not a complete
+    mirror, keeping whole `chats` for complete mirrors and secondary chat refs.
   - Extend `e2e/transformAndWindowedSeam.spec.ts` with a browser check covering detached older-window Send, mismatched
     job attach / resync over a 150-message chat with zero whole-chat HTTP or WebSocket `resource` frames, and warm
     `A → B → A` return.
@@ -612,10 +664,13 @@ Depends on 1, 3, 5.
   capture and recovery (`src/ts/storage/resourceSync.svelte.ts` `recoverChatConflicts`) continues to read the conflicted
   chat whole so quarantined whole-chat ops and recovery drafts preserve complete state; bounded partial-window quarantine
   when no read can run remains governed by `chat-store.md`.
-- **Whole-chat `reroll` / `unReroll` and slash commands:** `reroll()`, `unReroll()`, and recognized `/` commands in
-  `processMultiCommand` remain whole-chat writers (`ensureFullChatLoaded` / `ensureChatLoaded`), and client-side
-  synchronous editor token estimates (`expandTokenCountText`), `edittrans` with `cbs`, GUI HTML, and `BackgroundDom`
-  keep reading held rows (`docs/backlog/deferred-work.md`).
+- **Whole-chat `reroll` / `unReroll`, slash commands, and Draft-hook fallback:** `reroll()`, `unReroll()`, and
+  recognized `/` commands in `processMultiCommand` remain whole-chat writers (`ensureFullChatLoaded` /
+  `ensureChatLoaded`), `readInputHistory` (`src/ts/process/inputHooks.ts`) retains its existing tested fallback to
+  `ensureFullChatLoaded` when detached reads are unavailable or blocked by local work, the ordinary Continue menu item
+  remains disabled while `hasNewer` is true, and client-side synchronous editor token estimates
+  (`expandTokenCountText`), `edittrans` with `cbs`, GUI HTML, and `BackgroundDom` keep reading held rows
+  (`docs/backlog/deferred-work.md`).
 - **Tail append bursts beyond `2,000` rows or `MAX_READ_RESPONSE_BYTES`:** `tailFromMessageId` preserves previously held
   tail rows across remote append bursts up to the `2,000`-row `chatWindows` cap and `MAX_READ_RESPONSE_BYTES`; larger
   bursts cleanly install the byte-bounded newest tail (`hasNewer: false`, `hasOlder: true`) so the reader can page older
