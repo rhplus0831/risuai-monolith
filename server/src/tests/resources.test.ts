@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { ChatWindowRequest, ResourceReadRefsResult } from "../../../shared/resources.ts";
 import { createKindRegistry, type ResourceKind } from "../data/kinds.ts";
 import { createResourceStore, ResourceValidationError } from "../data/resourceStore.ts";
 import { registerResourceRoutes } from "../routes/resources.ts";
@@ -488,6 +489,137 @@ describe("resource routes", () => {
             expect(await res.json(), url).toEqual({ error: "No auth header" });
         }
         expect(await (await s.get("docs", "r")).json()).toMatchObject({ data: 1 });
+    });
+});
+
+describe("chat window read routes", () => {
+    it("round-trips chat window anchors and selective metadata, comparing omitMeta as a set", async () => {
+        const s = await defaultServer();
+        const meta = { id: "k", name: "K", note: "keep", localLore: [], fmIndex: -1 };
+        const memos = { a: { text: "memo", createdAt: 1, updatedAt: 1 } };
+        const oocLog = { q: { id: "q", segment: "s", anchorMessageId: null, question: "Q", answer: "A", time: 1 } };
+        const messages = ["a", "b", "c", "d"].map((id) => ({ role: "user", data: id, chatId: id }));
+        const created = await s.json("/api/resources/batch", {
+            ops: [{ kind: "characters", id: "c", baseRevision: null, data: { chaId: "c" } }],
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: null,
+                    ops: [{ op: "create", chat: { ...meta, memos, oocLog, message: messages } }],
+                },
+            ],
+        });
+        expect(created.status).toBe(200);
+        const cases: {
+            request: Partial<ChatWindowRequest>;
+            start: number;
+            end: number;
+            omitted: string[];
+            retained: object;
+        }[] = [
+            {
+                request: {
+                    fromMessageId: "b",
+                    startIndex: 0,
+                    beforeIndex: 3,
+                    limit: 3,
+                    omitMeta: ["oocLog"],
+                    omitHeavyMeta: true,
+                },
+                start: 1,
+                end: 3,
+                omitted: ["oocLog"],
+                retained: { memos },
+            },
+            {
+                request: { tailFromMessageId: "b", omitMeta: ["memos"], omitHeavyMeta: true },
+                start: 1,
+                end: 4,
+                omitted: ["memos"],
+                retained: { oocLog },
+            },
+            {
+                request: { fromMessageId: "a", limit: 1, omitMeta: [], omitHeavyMeta: true },
+                start: 0,
+                end: 1,
+                omitted: [],
+                retained: { memos, oocLog },
+            },
+            {
+                request: { fromMessageId: "missing", startIndex: 2, beforeIndex: 3, omitHeavyMeta: true },
+                start: 2,
+                end: 3,
+                omitted: ["memos", "oocLog"],
+                retained: {},
+            },
+        ];
+        for (const { request, start, end, omitted, retained } of cases) {
+            const label = JSON.stringify(request);
+            const response = await s.json("/api/resources/read", {
+                chatWindows: [{ characterId: "c", id: "k", ...request }],
+            });
+            expect(response.status, label).toBe(200);
+            const body = (await response.json()) as ResourceReadRefsResult;
+            expect(body.chatWindows, label).toHaveLength(1);
+            expect(body.chatWindows?.[0], label).toMatchObject({
+                characterId: "c",
+                id: "k",
+                totalMessages: 4,
+                startIndex: start,
+                hasOlder: start > 0,
+                hasNewer: end < 4,
+                omittedMeta: omitted,
+                memoCount: 1,
+                oocCount: 1,
+            });
+            expect(body.chatWindows?.[0].data, label).toEqual({
+                ...meta,
+                ...retained,
+                message: messages.slice(start, end),
+            });
+        }
+
+        const ref = { characterId: "c", id: "k" };
+        for (const omissions of [
+            [
+                ["oocLog", "memos"],
+                ["memos", "oocLog"],
+            ],
+            [["memos"], ["memos", "memos"]],
+        ]) {
+            const response = await s.json("/api/resources/read", {
+                chatWindows: omissions.map((omitMeta) => ({ ...ref, omitMeta })),
+            });
+            expect(response.status, JSON.stringify(omissions)).toBe(200);
+            const body = (await response.json()) as ResourceReadRefsResult;
+            expect(body.chatWindows).toHaveLength(1);
+            expect(body.chatWindows?.[0].data?.message).toEqual(messages);
+        }
+        const conflict = await s.json("/api/resources/read", { chatWindows: [ref, { ...ref, omitMeta: [] }] });
+        expect(conflict.status).toBe(400);
+        expect(await conflict.json()).toEqual({ error: "Conflicting chat windows" });
+    });
+
+    it("refuses invalid anchor ids, invalid omitMeta values, and conflicting window selectors with 400", async () => {
+        const s = await defaultServer();
+        const invalid: Record<string, unknown>[] = [
+            ...["fromMessageId", "tailFromMessageId"].flatMap((field) =>
+                ["", "bad\u0000id", 7].map((value) => ({ [field]: value })),
+            ),
+            ...[null, "memos", {}, ["note"], ["memos", 7]].map((omitMeta) => ({ omitMeta })),
+            { messageId: "a", fromMessageId: "b" },
+            { messageId: "a", tailFromMessageId: "b" },
+            { fromMessageId: "a", tailFromMessageId: "b" },
+            { tailFromMessageId: "a", startIndex: 0 },
+            { tailFromMessageId: "a", beforeIndex: 2 },
+        ];
+        for (const request of invalid) {
+            const response = await s.json("/api/resources/read", {
+                chatWindows: [{ characterId: "c", id: "k", ...request }],
+            });
+            expect.soft(response.status, JSON.stringify(request)).toBe(400);
+        }
     });
 });
 

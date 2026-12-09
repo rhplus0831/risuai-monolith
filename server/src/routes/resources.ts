@@ -212,7 +212,10 @@ export function registerResourceRoutes(
      * chatSummaryCollections?, unanswered? }.
      * A missing record/chat has null data and revision. Row reads at another revision answer moved,
      * including a missing chat; identical row requests coalesce, conflicting requests for one chat
-     * refuse. Summary collections omit messages, memory, bookmarks and toolCalls (`shared/chats.ts`). Reads with
+     * refuse. A chat window names at most one of `messageId`, `fromMessageId` and `tailFromMessageId`,
+     * and `tailFromMessageId` excludes `startIndex` and `beforeIndex` (else 400); `omitMeta` lists
+     * `"memos"` and `"oocLog"` only and compares as a set between windows of one chat.
+     * Summary collections omit messages, memory, bookmarks and toolCalls (`shared/chats.ts`). Reads with
      * `continue: true` or at least one chat window use the soft stored-byte budget in `readRefsWithinBudget`.
      * Malformed entries, unknown kinds, an empty request or more than 5000 entries are 400.
      */
@@ -295,11 +298,44 @@ export function registerResourceRoutes(
                 (ref.startIndex !== undefined &&
                     (!Number.isSafeInteger(ref.startIndex) || Number(ref.startIndex) < 0)) ||
                 (ref.messageId !== undefined && !isValidResourceId(ref.messageId)) ||
-                (ref.omitHeavyMeta !== undefined && typeof ref.omitHeavyMeta !== "boolean")
+                (ref.fromMessageId !== undefined && !isValidResourceId(ref.fromMessageId)) ||
+                (ref.tailFromMessageId !== undefined && !isValidResourceId(ref.tailFromMessageId)) ||
+                (ref.omitHeavyMeta !== undefined && typeof ref.omitHeavyMeta !== "boolean") ||
+                (ref.omitMeta !== undefined &&
+                    (!Array.isArray(ref.omitMeta) ||
+                        !ref.omitMeta.every((field) => field === "memos" || field === "oocLog")))
             ) {
                 return c.json({ error: `chatWindows[${index}] must name a valid chat and window` }, 400);
             }
-            const entry = ref as NonNullable<ResourceReadEntries["chatWindows"]>[number];
+            const anchors = [ref.messageId, ref.fromMessageId, ref.tailFromMessageId].filter(
+                (anchor) => anchor !== undefined,
+            ).length;
+            if (anchors > 1) {
+                return c.json(
+                    {
+                        error: `chatWindows[${index}] must name at most one of messageId, fromMessageId and tailFromMessageId`,
+                    },
+                    400,
+                );
+            }
+            if (
+                ref.tailFromMessageId !== undefined &&
+                (ref.startIndex !== undefined || ref.beforeIndex !== undefined)
+            ) {
+                return c.json(
+                    {
+                        error: `chatWindows[${index}] must not combine tailFromMessageId with startIndex or beforeIndex`,
+                    },
+                    400,
+                );
+            }
+            // Equal omissions compare equal below whatever their order or repetition; absent stays absent.
+            const omitMeta = ref.omitMeta as unknown[] | undefined;
+            const entry = (
+                omitMeta === undefined
+                    ? ref
+                    : { ...ref, omitMeta: (["memos", "oocLog"] as const).filter((field) => omitMeta.includes(field)) }
+            ) as NonNullable<ResourceReadEntries["chatWindows"]>[number];
             const key = `${entry.characterId}\0${entry.id}`;
             if (windowRefs.has(key) && JSON.stringify(windowRefs.get(key)) !== JSON.stringify(entry))
                 return c.json({ error: "Conflicting chat windows" }, 400);

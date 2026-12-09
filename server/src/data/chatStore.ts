@@ -2039,7 +2039,16 @@ export function createChatTables(
         return fields;
     }
 
-    /** Plan using indexed byte sizes; message bodies are read only after budget admission. */
+    /** The metadata fields a window read can omit, in reporting order, with their literal JSON paths. */
+    const OMISSIBLE_WINDOW_META = [
+        ["memos", "'$.memos'"],
+        ["oocLog", "'$.oocLog'"],
+    ] as const;
+
+    /**
+     * Plan using indexed byte sizes; message bodies are read only after budget admission. The anchors
+     * take precedence in the order `tailFromMessageId`, `fromMessageId`, `messageId`.
+     */
     function planWindow(
         request: ChatWindowRequest,
         budget = MAX_READ_RESPONSE_BYTES,
@@ -2050,50 +2059,74 @@ export function createChatTables(
         if (!row) return { bytes: 0, read: () => ({ characterId, id, revision: null, data: null }) };
         const totalMessages = messageCount(row.seq);
         const limit = Math.max(1, Math.min(2000, request.limit ?? 80));
-        let target: number | undefined;
-        if (request.messageId !== undefined) {
+        /** The 0-based index of a stored message, or undefined when the chat does not hold it. */
+        const indexOfMessage = (messageId: string): number | undefined => {
             const position = db
                 .prepare("SELECT position FROM messages WHERE chatSeq = ? AND id = ?")
-                .get(row.seq, request.messageId) as { position: number } | undefined;
-            if (position)
-                target = (
-                    db
-                        .prepare("SELECT COUNT(*) AS count FROM messages WHERE chatSeq = ? AND position < ?")
-                        .get(row.seq, position.position) as { count: number }
-                ).count;
-        }
-        const start = Math.max(
-            0,
-            Math.min(
-                totalMessages,
+                .get(row.seq, messageId) as { position: number } | undefined;
+            return position
+                ? (
+                      db
+                          .prepare("SELECT COUNT(*) AS count FROM messages WHERE chatSeq = ? AND position < ?")
+                          .get(row.seq, position.position) as { count: number }
+                  ).count
+                : undefined;
+        };
+        const clampIndex = (index: number) => Math.max(0, Math.min(totalMessages, index));
+        // Candidate rows are `start .. start + count - 1`. `first` is the offset of the candidate that
+        // is always admitted; admission grows outward from it.
+        let start: number;
+        let count: number;
+        let first: number;
+        if (request.tailFromMessageId !== undefined) {
+            const maxRows = Math.max(1, Math.min(2000, request.limit ?? 2000));
+            const target = indexOfMessage(request.tailFromMessageId);
+            // Never before the anchor; later than it when the suffix exceeds `maxRows`.
+            start =
+                target === undefined
+                    ? Math.max(0, totalMessages - Math.min(maxRows, limit))
+                    : Math.max(0, totalMessages - maxRows, Math.min(target, totalMessages - 1));
+            count = totalMessages - start;
+            first = count - 1;
+        } else if (request.fromMessageId !== undefined) {
+            start = indexOfMessage(request.fromMessageId) ?? clampIndex(request.startIndex ?? totalMessages - limit);
+            // A negative SQLite LIMIT is unlimited, so the count is clamped at zero.
+            count = Math.min(limit, Math.max(0, (request.beforeIndex ?? totalMessages) - start));
+            first = 0;
+        } else {
+            const target = request.messageId === undefined ? undefined : indexOfMessage(request.messageId);
+            start = clampIndex(
                 request.startIndex ??
                     (target === undefined
                         ? Math.min(totalMessages, request.beforeIndex ?? totalMessages) - limit
                         : target - Math.floor(limit / 2)),
-            ),
-        );
+            );
+            count = Math.min(limit, Math.max(0, (request.beforeIndex ?? totalMessages) - start));
+            first = target === undefined ? (request.startIndex === undefined ? count - 1 : 0) : target - start;
+        }
         const sizes = db
             .prepare(
                 "SELECT position, octet_length(data) AS bytes FROM messages WHERE chatSeq = ? ORDER BY position LIMIT ? OFFSET ?",
             )
-            .all(row.seq, Math.min(limit, Math.max(0, (request.beforeIndex ?? totalMessages) - start)), start) as {
+            .all(row.seq, count, start) as {
             position: number;
             bytes: number;
         }[];
-        const metaExpression = request.omitHeavyMeta ? "json_remove(meta, '$.memos', '$.oocLog')" : "meta";
+        const requestedMeta = request.omitMeta;
+        const omitted = OMISSIBLE_WINDOW_META.filter(([field]) =>
+            requestedMeta !== undefined ? requestedMeta.includes(field) : request.omitHeavyMeta,
+        );
+        // Built from the literal paths above only; no request text reaches the SQL.
+        const metaExpression = omitted.length
+            ? `json_remove(meta, ${omitted.map(([, path]) => path).join(", ")})`
+            : "meta";
         const metaBytes = (
             db.prepare(`SELECT octet_length(${metaExpression}) AS bytes FROM chats WHERE seq = ?`).get(row.seq) as {
                 bytes: number;
             }
         ).bytes;
         let bytes = metaBytes;
-        const center = Math.max(
-            0,
-            Math.min(
-                sizes.length - 1,
-                target === undefined ? (request.startIndex === undefined ? sizes.length - 1 : 0) : target - start,
-            ),
-        );
+        const center = Math.max(0, Math.min(sizes.length - 1, first));
         let lo = center,
             hi = center;
         if (sizes.length) bytes += sizes[center].bytes; // One oversize row must remain readable.
@@ -2133,7 +2166,7 @@ export function createChatTables(
                     startIndex,
                     hasOlder: startIndex > 0,
                     hasNewer: startIndex + messages.length < totalMessages,
-                    omittedMeta: request.omitHeavyMeta ? ["memos", "oocLog"] : [],
+                    omittedMeta: omitted.map(([field]) => field),
                     memoCount: meta.memoCount,
                     oocCount: meta.oocCount,
                 };

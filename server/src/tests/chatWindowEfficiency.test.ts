@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import type { ChatWindowRequest } from "../../../shared/resources.ts";
 import { createChangeFeed } from "../data/changeFeed.ts";
 import {
     chat,
@@ -14,7 +15,255 @@ import {
 
 registerChatStoreHooks();
 
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
 describe("windowed chat reads and byte budget", () => {
+    it("starts at fromMessageId and falls back to a clamped index or the last 80 rows after deletion", () => {
+        const store = memoryStore();
+        const messages = Array.from({ length: 90 }, (_, i) => m(`m-${i}`));
+        const created = store.applyChanges({
+            ops: [createCharacter("c")],
+            chats: [group("k", null, [{ op: "create", chat: { message: messages } as never }])],
+        });
+        const read = (request: Partial<ChatWindowRequest>) =>
+            store.readRefs([], { chatWindows: [{ characterId: "c", id: "k", fromMessageId: "m-5", ...request }] })
+                .chatWindows?.[0];
+
+        expect(read({})).toMatchObject({
+            startIndex: 5,
+            totalMessages: 90,
+            hasOlder: true,
+            hasNewer: true,
+            data: { message: messages.slice(5, 85) },
+        });
+        // A surviving anchor wins over startIndex; beforeIndex remains an exclusive end.
+        expect(read({ startIndex: 1, beforeIndex: 8, limit: 10 })).toMatchObject({
+            startIndex: 5,
+            hasNewer: true,
+            data: { message: messages.slice(5, 8) },
+        });
+        expect(read({ beforeIndex: 8, limit: 2 })).toMatchObject({
+            startIndex: 5,
+            data: { message: messages.slice(5, 7) },
+        });
+
+        store.applyChanges({ chats: [group("k", created.chats[0].revision!, [{ op: "remove", ids: ["m-5"] }])] });
+        expect(read({ startIndex: 4, beforeIndex: 7, limit: 10 })).toMatchObject({
+            startIndex: 4,
+            totalMessages: 89,
+            hasOlder: true,
+            hasNewer: true,
+            data: { message: [messages[4], messages[6], messages[7]] },
+        });
+        expect(read({})).toMatchObject({
+            startIndex: 9,
+            totalMessages: 89,
+            hasOlder: true,
+            hasNewer: false,
+            data: { message: messages.slice(10) },
+        });
+        expect(read({ startIndex: -1, limit: 2 })).toMatchObject({
+            startIndex: 0,
+            hasOlder: false,
+            hasNewer: true,
+            data: { message: messages.slice(0, 2) },
+        });
+        expect(read({ startIndex: 100 })).toMatchObject({
+            startIndex: 89,
+            hasOlder: true,
+            hasNewer: false,
+            data: { message: [] },
+        });
+    });
+
+    it("admits fromMessageId rows forward to the byte boundary and keeps an oversized first row", () => {
+        const store = memoryStore();
+        const meta = { id: "k", name: "Forward", note: "", localLore: [], fmIndex: -1 };
+        const messages = Array.from({ length: 5 }, (_, i) => m(`m-${i}`, "界"));
+        store.applyChanges({
+            ops: [createCharacter("c")],
+            chats: [group("k", null, [{ op: "create", chat: { ...meta, message: messages } }])],
+        });
+        const read = (budget: number) =>
+            store.readRefsWithinBudget(
+                [],
+                { chatWindows: [{ characterId: "c", id: "k", fromMessageId: "m-1", limit: 4 }] },
+                budget,
+            ).chatWindows?.[0];
+        const twoRows = jsonBytes(meta) + jsonBytes(messages[1]) + jsonBytes(messages[2]);
+
+        expect(read(twoRows)).toMatchObject({
+            startIndex: 1,
+            totalMessages: 5,
+            hasOlder: true,
+            hasNewer: true,
+            data: { message: messages.slice(1, 3) },
+        });
+        for (const budget of [twoRows - 1, 1]) {
+            expect(read(budget), `budget ${budget}`).toMatchObject({
+                startIndex: 1,
+                hasOlder: true,
+                hasNewer: true,
+                data: { message: [messages[1]] },
+            });
+        }
+    });
+
+    it("keeps tailFromMessageId through a burst over 80 rows and uses the bounded tail after deletion", () => {
+        const store = memoryStore();
+        const messages = Array.from({ length: 86 }, (_, i) => m(`m-${i}`));
+        const created = store.applyChanges({
+            ops: [createCharacter("c")],
+            chats: [group("k", null, [{ op: "create", chat: { message: messages.slice(0, 3) } as never }])],
+        });
+        const appended = store.applyChanges({
+            chats: [
+                group("k", created.chats[0].revision!, [
+                    { op: "append", anchor: { end: true }, messages: messages.slice(3) },
+                ]),
+            ],
+        });
+        const read = (limit?: number) =>
+            store.readRefsWithinBudget(
+                [],
+                { chatWindows: [{ characterId: "c", id: "k", tailFromMessageId: "m-1", limit }] },
+                100_000,
+            ).chatWindows?.[0];
+
+        expect(read()).toMatchObject({
+            startIndex: 1,
+            totalMessages: 86,
+            hasOlder: true,
+            hasNewer: false,
+            data: { message: messages.slice(1) },
+        });
+        expect(read(3)).toMatchObject({
+            startIndex: 83,
+            hasOlder: true,
+            hasNewer: false,
+            data: { message: messages.slice(83) },
+        });
+        store.applyChanges({ chats: [group("k", appended.chats[0].revision!, [{ op: "remove", ids: ["m-1"] }])] });
+        expect(read()).toMatchObject({
+            startIndex: 5,
+            totalMessages: 85,
+            hasOlder: true,
+            hasNewer: false,
+            data: { message: messages.slice(6) },
+        });
+        expect(read(3)).toMatchObject({
+            startIndex: 82,
+            hasOlder: true,
+            hasNewer: false,
+            data: { message: messages.slice(83) },
+        });
+    });
+
+    it("caps tailFromMessageId at the newest 2,000 rows when the anchor is farther back", () => {
+        const store = memoryStore();
+        const messages = Array.from({ length: 2002 }, (_, i) => m(`m-${i}`));
+        store.applyChanges({
+            ops: [createCharacter("c")],
+            chats: [group("k", null, [{ op: "create", chat: { message: messages } as never }])],
+        });
+        const read = store.readRefs([], { chatWindows: [{ characterId: "c", id: "k", tailFromMessageId: "m-1" }] });
+        expect(read.chatWindows?.[0]).toMatchObject({
+            startIndex: 2,
+            totalMessages: 2002,
+            hasOlder: true,
+            hasNewer: false,
+            data: { message: messages.slice(2) },
+        });
+    });
+
+    it("admits tailFromMessageId rows backward to the byte boundary and keeps an oversized newest row", () => {
+        const store = memoryStore();
+        const meta = { id: "k", name: "Tail", note: "", localLore: [], fmIndex: -1 };
+        const messages = Array.from({ length: 5 }, (_, i) => m(`m-${i}`, "界"));
+        store.applyChanges({
+            ops: [createCharacter("c")],
+            chats: [group("k", null, [{ op: "create", chat: { ...meta, message: messages } }])],
+        });
+        const read = (budget: number) =>
+            store.readRefsWithinBudget(
+                [],
+                { chatWindows: [{ characterId: "c", id: "k", tailFromMessageId: "m-1" }] },
+                budget,
+            ).chatWindows?.[0];
+        const twoRows = jsonBytes(meta) + jsonBytes(messages[3]) + jsonBytes(messages[4]);
+
+        expect(read(twoRows)).toMatchObject({
+            startIndex: 3,
+            totalMessages: 5,
+            hasOlder: true,
+            hasNewer: false,
+            data: { message: messages.slice(3) },
+        });
+        for (const budget of [twoRows - 1, 1]) {
+            expect(read(budget), `budget ${budget}`).toMatchObject({
+                startIndex: 4,
+                hasOlder: true,
+                hasNewer: false,
+                data: { message: [messages[4]] },
+            });
+        }
+    });
+
+    it("omits exactly the selected metadata and charges only returned metadata and admitted rows", () => {
+        const store = memoryStore();
+        const base = { id: "k", name: "Meta", note: "keep 界", localLore: [], fmIndex: -1 };
+        const memos = {
+            a: { text: "메모", createdAt: 1, updatedAt: 1 },
+            b: { text: "second", createdAt: 2, updatedAt: 2 },
+        };
+        const oocLog = { q: { id: "q", segment: "s", anchorMessageId: null, question: "Q", answer: "A", time: 1 } };
+        const messages = [m("a", "界"), m("b", "문"), m("c", "界".repeat(100))];
+        const nextMeta = { ...base, id: "next" };
+        store.applyChanges({
+            ops: [createCharacter("c")],
+            chats: [
+                group("k", null, [{ op: "create", chat: { ...base, memos, oocLog, message: messages } }]),
+                group("next", null, [{ op: "create", chat: { ...nextMeta, message: [] } }]),
+            ],
+        });
+        const cases: { request: Partial<ChatWindowRequest>; omitted: string[]; meta: object }[] = [
+            { request: { omitMeta: ["oocLog"], omitHeavyMeta: true }, omitted: ["oocLog"], meta: { ...base, memos } },
+            { request: { omitMeta: ["memos"], omitHeavyMeta: true }, omitted: ["memos"], meta: { ...base, oocLog } },
+            { request: { omitMeta: [], omitHeavyMeta: true }, omitted: [], meta: { ...base, memos, oocLog } },
+            { request: { omitHeavyMeta: true }, omitted: ["memos", "oocLog"], meta: base },
+            { request: {}, omitted: [], meta: { ...base, memos, oocLog } },
+            { request: { omitMeta: ["oocLog", "memos", "oocLog"] }, omitted: ["memos", "oocLog"], meta: base },
+        ];
+        for (const { request, omitted, meta } of cases) {
+            const label = JSON.stringify(request);
+            const chatWindows = [
+                { characterId: "c", id: "k", fromMessageId: "a", limit: 3, ...request },
+                { characterId: "c", id: "next" },
+            ];
+            // Exactly two rows plus the next chat fit. The third candidate is larger than nextMeta.
+            const budget = jsonBytes(meta) + jsonBytes(messages[0]) + jsonBytes(messages[1]) + jsonBytes(nextMeta);
+            for (const spare of [0, -1]) {
+                const read = store.readRefsWithinBudget([], { chatWindows }, budget + spare);
+                expect(read.chatWindows?.[0], label).toMatchObject({
+                    startIndex: 0,
+                    totalMessages: 3,
+                    hasOlder: false,
+                    hasNewer: true,
+                    omittedMeta: omitted,
+                    memoCount: 2,
+                    oocCount: 1,
+                });
+                expect(read.chatWindows?.[0].data, label).toEqual({ ...meta, message: messages.slice(0, 2) });
+                expect(
+                    read.chatWindows?.map((window) => window.id),
+                    label,
+                ).toEqual(spare === 0 ? ["k", "next"] : ["k"]);
+                if (spare === 0) expect(read.unanswered, label).toBeUndefined();
+                else expect(read.unanswered?.chatWindows, label).toEqual([chatWindows[1]]);
+            }
+        }
+    });
+
     it("bounds oversized chat open to the response byte budget, pages older/newer, centers on target, and keeps oversized single rows readable", () => {
         const store = memoryStore();
         const messages = Array.from({ length: 40 }, (_, i) => m(`m-${i}`, `${i}:` + "x".repeat(400)));

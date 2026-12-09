@@ -254,7 +254,21 @@ export type ChatWindowRequest = {
     /** Exclusive end for paging immediately before an already loaded window. */
     beforeIndex?: number;
     messageId?: string;
+    /**
+     * Starts the slice at this message and grows it forward within the byte budget. A message that no
+     * longer exists falls back to `startIndex`, else to the last `limit` rows.
+     */
+    fromMessageId?: string;
+    /**
+     * Reads the live suffix from this message through the newest row (`hasNewer: false`), up to
+     * `limit` rows (default and maximum 2000). Rows are admitted backward from the newest, so a
+     * suffix over the row or byte bound starts after the message. A message that no longer exists
+     * reads the last `limit` rows (default 80). `startIndex` and `beforeIndex` do not apply.
+     */
+    tailFromMessageId?: string;
     omitHeavyMeta?: boolean;
+    /** Omits exactly the named fields; when present, it replaces `omitHeavyMeta` (`[]` omits nothing). */
+    omitMeta?: ("memos" | "oocLog")[];
 };
 export type ChatWindowReadResult =
     | (ChatReadRecord & {
