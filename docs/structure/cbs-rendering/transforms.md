@@ -62,10 +62,11 @@ JWT + epoch, authenticated limiter; each route's contract is its registration's 
 - `ChatBody` opts into provisional text on stored and plain display paths. `serverProcessScript` requires an exact
   cached `editdisplay` message result and a current capture with no unacknowledged work at capture time. Translation
   inputs and auto-translate probes wait for the answer.
-- A message target that sends `knownKey` sends `sourceDigest` in place of its source. A `needSource` answer resends that
-  target, while its capture is still current, with its source in a new first call under the original capture and
-  deadline (the `transformClient.ts` header; the server side is under [confirmations](#transform-confirmations)); a
-  capture no longer current settles `cancelled`.
+- A message or background target that sends `knownKey` sends `sourceDigest` in place of its source, under its own kind.
+  A `needSource` answer resends that target, while its capture is still current, with its source in a new first call
+  under the original capture and deadline (the `transformClient.ts` header; the server side is under
+  [confirmations](#transform-confirmations)); a capture no longer current settles `cancelled`. A `text` or `translation`
+  target always sends its source.
 - `Chat.svelte` holds a nonempty locked row until release if `isMessageStreamed` is false. `Chats.svelte` sends
   text-only changes and release to the same mounted `Chat`, so a continue keeps its existing body. See
   `ChatBody.svelte`'s `held` contract for abort, loading and `whenRendered` behavior.
@@ -168,10 +169,11 @@ or a load's targets share (`readDigests`).
     `Chats.svelte` captures both per row (`absoluteChatIndex`) and hands them through `Chat.svelte` and
     `ChatBody.svelte` to `captureTransform`; other callers derive the index from `chatWindow` when they capture.
   - Viewport and browser language stay out of the identity but in the batch key and the request, so after a resize the
-    entry still matches and sends its `knownKey` when it is eligible (a simple character, or emotions already applied),
-    and the server's read guard decides. Provisional text shows only in the tab environment its entry version was last
-    confirmed in (`entryEnvironments`, memory only); a hydrated entry adopts the environment of its first observation,
-    and a handed-off correction (`provisionalOutcome`) applies only in its request's environment.
+    entry still matches and sends its `knownKey` when it is eligible (a simple character, or a key whose emotions the
+    tab applied or confirmed empty), and the server's read guard decides. Provisional text shows only in the tab
+    environment its entry version was last confirmed in (`entryEnvironments`, memory only); a hydrated entry adopts the
+    environment of its first observation, and a handed-off correction (`provisionalOutcome`) applies only in its
+    request's environment.
   - `resourceClient.ts` clears the entries on a changed epoch (`setResourceEpoch`) and at once on `epochMismatch`;
     [Script transform client](#script-transform-client) has the other resets (`rerenderMessage`,
     `resetTransformEffects`).
@@ -225,9 +227,11 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
   `pnpm --silent test:agent server/src/tests/{transform,transformService*,transformBudget,dynamicAssets}.test.ts`.
 - Tab client:
   `pnpm --silent test:agent src/ts/parser/tests/{transformClient*,transformResults,displayTransformRecovery.svelte}.test.ts`.
-- `src/ts/parser/tests/transformClient.test.ts` fakes requests and time. It controls binding retry by changing the
-  chat's unacknowledged-work state and render locking through `transformReactive.svelte.ts`.
-  `transformClient.handlerFence.test.ts` changes plugin arguments between the two calls.
+- `src/ts/parser/tests/transformClient.test.ts` fakes requests and time with the mocks and setup of
+  `transformClientHarness.ts`, which `transformClient.reload.test.ts` (owned handler identities and the IndexedDB round
+  trip across reloads) shares. It controls binding retry by changing the chat's unacknowledged-work state and render
+  locking through `transformReactive.svelte.ts`. `transformClient.handlerFence.test.ts` changes plugin arguments between
+  the two calls.
 - `src/ts/parser/tests/transformResults.test.ts` runs the IndexedDB mirror on `fake-indexeddb`.
 - `src/lib/ChatScreens/Chat.settledRender.svelte.test.ts` holds transform replies to drive cache confirmation, chat
   acknowledgement and whole-reply lock transitions.

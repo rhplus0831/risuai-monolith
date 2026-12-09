@@ -103,11 +103,13 @@ import {
  * A bounded tab LRU keeps confirmed text, keyed by the message id and absolute transcript index rather
  * than its held-array offset. Viewport and browser language stay out of this candidate identity but
  * remain in the batch key and request so the server can validate its read guard.
- * A matching target sends `knownKey` when it does not need emotions; `same` confirms the retained text
- * without downloading it. A cacheable message carrying knownKey sends a memoized SHA-256 digest of
- * its prepared source's UTF-8 bytes instead of source. Each first-call target answers in results,
- * same, pending or needSource; only a digest-only miss in needSource uploads source through another
- * `/api/transform` request, never a continuation. It leaves the original chunk immediately and starts
+ * A matching target sends `knownKey` when it does not need emotions (a `simple` character, or a key
+ * whose emotions this tab applied or whose full result it confirmed without any); `same` confirms the
+ * retained text without downloading it. A cacheable message or background target carrying knownKey
+ * sends a memoized SHA-256 digest of its prepared source's UTF-8 bytes instead of source, under its
+ * own kind. Each first-call target answers in results, same, pending or needSource; only a
+ * digest-only miss in needSource uploads source through another `/api/transform` request, never a
+ * continuation. It leaves the original chunk immediately and starts
  * its own batch without waiting for sibling handlers, retaining the original capture and deadline.
  * The retry checks subscribers and both generations before dispatch; its source is never elided again.
  * Its promise is awaited after the original chunk releases its snapshot and permit.
@@ -347,15 +349,21 @@ export function rerenderMessage(chatRef: ChatRef, messageId: string): void {
     dropMessageTransformResults(key);
 }
 
-/** The keys whose emotions this tab applied (cleared with the process cache, on `ReloadGUIPointer`). */
-const appliedEmotions = new Set<string>();
+/**
+ * The keys whose emotions this tab applied (`true`) or whose full result it confirmed without emotions
+ * (`false`); cleared with the process cache, on `ReloadGUIPointer`. Either makes the key eligible for
+ * `knownKey`. Only `true` stops a later full result of the key from applying its emotions: a key
+ * identifies inputs, so a result run again after the server evicted it can carry emotions the earlier
+ * one did not.
+ */
+const appliedEmotions = new Map<string, boolean>();
 const MAX_APPLIED = 4096;
 
 /**
- * On the `ReloadGUIPointer` bump (`src/ts/stores.svelte.ts`): forgets which results' emotions were applied and
- * advances the tab cache's generation, keeping its entries, across chat switches too. A capture taken before it
- * can no longer change or confirm the cache, apply emotions, report to recovery, or schedule a provisional
- * correction.
+ * On the `ReloadGUIPointer` bump (`src/ts/stores.svelte.ts`): forgets which results' emotions were applied or
+ * absent and advances the tab cache's generation, keeping its entries, across chat switches too. A capture taken
+ * before it can no longer change or confirm the cache, apply emotions, report to recovery, or schedule a
+ * provisional correction.
  */
 export function resetTransformEffects(): void {
     appliedEmotions.clear();
@@ -790,7 +798,7 @@ async function runHandlers(
 
 function elidesSource(operation: Operation): boolean {
     return (
-        operation.target.kind === "message" &&
+        (operation.target.kind === "message" || operation.target.kind === "background") &&
         !!operation.target.knownKey &&
         !operation.target.noCache &&
         !operation.fullSourceRetry
@@ -801,7 +809,6 @@ function wireTarget(operation: Operation): TransformTarget {
     if (!elidesSource(operation)) return operation.target;
     return {
         ...operation.target,
-        kind: "message",
         knownKey: operation.target.knownKey!,
         noCache: undefined,
         source: undefined,
@@ -1413,23 +1420,24 @@ export async function serverProcessScript(
                         entryEnvironments.set(retained, environment);
                     }
                 }
-                if (
-                    char.type !== "simple" &&
-                    current &&
-                    answered.emotions.length > 0 &&
-                    !appliedEmotions.has(answered.key)
-                ) {
-                    if (appliedEmotions.size >= MAX_APPLIED) appliedEmotions.clear();
-                    appliedEmotions.add(answered.key);
-                    const charemotions = get(CharEmotion);
-                    for (const emotion of answered.emotions) {
-                        const list = charemotions[char.chaId] ?? [];
-                        if (list.length > 4) list.splice(0, 1);
-                        list.push([emotion.name, emotion.image, Date.now()]);
-                        charemotions[char.chaId] = list;
+                if (char.type !== "simple" && current) {
+                    if (answered.emotions.length > 0 && appliedEmotions.get(answered.key) !== true) {
+                        if (appliedEmotions.size >= MAX_APPLIED) appliedEmotions.clear();
+                        appliedEmotions.set(answered.key, true);
+                        const charemotions = get(CharEmotion);
+                        for (const emotion of answered.emotions) {
+                            const list = charemotions[char.chaId] ?? [];
+                            if (list.length > 4) list.splice(0, 1);
+                            list.push([emotion.name, emotion.image, Date.now()]);
+                            charemotions[char.chaId] = list;
+                        }
+                        CharEmotion.set(charemotions);
+                        emoChanged = true;
+                    } else if (answered.emotions.length === 0 && !appliedEmotions.has(answered.key)) {
+                        // A result without emotions has none to apply, so its key can be confirmed by `same`.
+                        if (appliedEmotions.size >= MAX_APPLIED) appliedEmotions.clear();
+                        appliedEmotions.set(answered.key, false);
                     }
-                    CharEmotion.set(charemotions);
-                    emoChanged = true;
                 }
             }
             if (!failed && current && mode === "editdisplay" && captured.messageId) {

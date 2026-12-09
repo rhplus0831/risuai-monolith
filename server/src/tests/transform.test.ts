@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -1196,6 +1197,32 @@ describe("the transform's admission", () => {
         expect(result.body).toEqual({ error: "characterVersionGone", versionId: "gone" });
     });
 
+    it("accepts a digest-only background and preserves its kind when confirming the source-bearing entry", async () => {
+        const id = "background-digest";
+        await batch({ ops: [character(id)], chats: [chatCreate(id, "k")] });
+        const source = "<div>배경 🙂</div>";
+        const background = target("background", id, source, {
+            kind: "background",
+            chatIndex: -1,
+            messageId: undefined,
+        });
+        const first = await render(id, "k", [background]);
+        expect(first.status).toBe(200);
+        expect(first.body.results).toMatchObject([{ id: "background", ok: true, text: source, cached: false }]);
+        const knownKey = first.body.results[0].key;
+        const probe = await render(id, "k", [
+            {
+                ...background,
+                source: undefined,
+                sourceDigest: createHash("sha256").update(source, "utf8").digest("hex"),
+                knownKey,
+            },
+        ]);
+        expect(probe.status).toBe(200);
+        // Kind participates in the cache key: coercing this to a message cannot confirm the background.
+        expect(probe.body).toEqual({ results: [], same: [{ id: "background", key: knownKey }] });
+    });
+
     it.each([
         ["neither source nor digest", { sourceDigest: undefined }],
         ["both source and digest", { source: "row" }],
@@ -1203,7 +1230,8 @@ describe("the transform's admission", () => {
         ["uppercase digest", { sourceDigest: "A".repeat(64) }],
         ["non-hex digest", { sourceDigest: "g".repeat(64) }],
         ["non-string digest", { sourceDigest: null }],
-        ["non-message digest", { kind: "text", messageId: undefined }],
+        ["text digest", { kind: "text", messageId: undefined }],
+        ["translation digest", { kind: "translation", messageId: undefined }],
         ["digest without knownKey", { knownKey: undefined }],
         ["digest with noCache", { noCache: true }],
     ])("refuses %s with 400", async (label, invalid) => {

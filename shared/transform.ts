@@ -13,8 +13,9 @@ import type { GenerationClientEnv } from "./jobs.ts";
  * runs `pluginHooks[mode]` on each and sends `POST /api/transform/continue` with a
  * `TransformContinueRequest`, which answers the rest. Both answer `TransformResponse`.
  * A target's `knownKey` confirms an exact cache hit in `same`, without downloading its text again.
- * A cacheable message with a `knownKey` can send `sourceDigest` instead of `source`: a cache miss
- * answers `needSource`, and the tab resends only those targets with source through `/api/transform`.
+ * A cacheable message or background target with a `knownKey` can send `sourceDigest` instead of
+ * `source`: a cache miss answers `needSource`, and the tab resends only those targets with source
+ * through `/api/transform`.
  */
 
 /** Display runs the display hooks before CBS/regex/assets; process runs plugin handlers before CBS/regex. */
@@ -45,7 +46,8 @@ export type TransformContext = {
 
 /**
  * One isolated transform, correlated by id; its overlays never persist. Exactly one of `source`
- * and `sourceDigest` is supplied. Digest-only messages probe the cache and never run without source.
+ * and `sourceDigest` is supplied. Digest-only targets (a message or a background) probe the cache and
+ * never run without source.
  */
 export type TransformTarget = {
     /** The request's correlation id (unique in the request; never a cache identity). */
@@ -60,7 +62,7 @@ export type TransformTarget = {
     source?: string;
     /**
      * SHA-256 of the prepared source's UTF-8 bytes, as 64 lowercase hex characters. Only allowed
-     * instead of source on a message target with knownKey and without noCache.
+     * instead of source on a message or background target with knownKey and without noCache.
      */
     sourceDigest?: string;
     cbsConditions?: CbsConditions;

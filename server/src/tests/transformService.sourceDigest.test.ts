@@ -40,6 +40,22 @@ vi.mock("node:zlib", async (importOriginal) => {
 
 let current: Harness | null = null;
 const open = () => (current = harness());
+function openBackground() {
+    const h = open();
+    h.setHold(false);
+    const kind = h.kinds.get("characters")!;
+    const stored = h.store.get(kind, "a")!;
+    h.store.put(
+        kind,
+        "a",
+        {
+            ...(stored.data as object),
+            customscript: [{ comment: "", in: "X", out: "Y", type: "editdisplay", flag: "g" }],
+        },
+        stored.revision,
+    );
+    return h;
+}
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
 });
@@ -113,7 +129,73 @@ async function boundedAnswer(response: Response): Promise<TransformResponse> {
     return JSON.parse(wire) as TransformResponse;
 }
 
-describe("message source digest cache probes", () => {
+describe("source digest cache probes", () => {
+    it("confirms a background digest with the source-bearing entry's key without running Lua or regex again", async () => {
+        const h = openBackground();
+        const service = createTransformService(h.deps);
+        const source = "<div>배경 🙂</div>";
+        const background = { id: "background", kind: "background", sourceId: "a", chatIndex: -1 } as const;
+        const request = h.request("unused", { mode: "editdisplay", targets: [{ ...background, source }] });
+        try {
+            const first = await service.transform(request, signal());
+            expect(okText(first)).toEqual(["background=<div>배경 🙂</div>!"]);
+            expect(h.counts.lua).toBeGreaterThan(0);
+            expect(h.counts.regex).toBeGreaterThan(0);
+            const stages = { ...h.counts };
+            const knownKey = keyOf(first);
+            expect(
+                await service.transform(
+                    {
+                        ...request,
+                        targets: [
+                            {
+                                ...background,
+                                sourceDigest: createHash("sha256").update(source, "utf8").digest("hex"),
+                                knownKey,
+                            },
+                        ],
+                    },
+                    signal(),
+                ),
+            ).toEqual({ results: [], same: [{ id: "background", key: knownKey }] });
+            expect(h.counts).toEqual(stages);
+            expect(service.stats()).toMatchObject({ cached: 1, snapshots: 0 });
+        } finally {
+            await service.close();
+        }
+    });
+
+    it("requests a cold background digest's source without running Lua or regex or caching a result", async () => {
+        const h = openBackground();
+        const service = createTransformService(h.deps);
+        const request = h.request("unused", {
+            mode: "editdisplay",
+            targets: [
+                {
+                    id: "background",
+                    kind: "background",
+                    sourceId: "a",
+                    chatIndex: -1,
+                    sourceDigest: createHash("sha256").update("<div>배경 🙂</div>", "utf8").digest("hex"),
+                    knownKey: "a".repeat(64),
+                },
+            ],
+        });
+        try {
+            // Cover a cold scope load and the subsequent memoized probe, neither of which has source.
+            for (let attempt = 0; attempt < 2; attempt++) {
+                expect(await service.transform(request, signal())).toEqual({
+                    results: [],
+                    needSource: [{ id: "background" }],
+                });
+                expect(h.counts).toEqual({ lua: 0, regex: 0 });
+                expect(service.stats()).toMatchObject({ cached: 0, snapshots: 0 });
+            }
+        } finally {
+            await service.close();
+        }
+    });
+
     it("answers message source digests with the source's same key or a full cached variant", async () => {
         const h = open();
         h.setHold(false);

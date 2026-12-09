@@ -164,25 +164,24 @@ export function parseTransformRequest(body: Record<string, unknown>): TransformR
         }
         if (
             value.sourceDigest !== undefined &&
-            (value.kind !== "message" || value.knownKey === undefined || value.noCache)
+            ((value.kind !== "message" && value.kind !== "background") || value.knownKey === undefined || value.noCache)
         ) {
-            return `targets[${index}].sourceDigest requires a message target with knownKey and without noCache`;
+            return `targets[${index}].sourceDigest requires a message or background target with knownKey and without noCache`;
         }
         targets.push({
             id: value.id,
             sourceId: value.sourceId,
             chatIndex: value.chatIndex,
             ...(value.kind === "message" ? { messageId: value.messageId as string } : {}),
+            kind: value.kind as TransformTarget["kind"],
             ...(cbsConditions ? { cbsConditions } : {}),
             ...(typeof value.source === "string"
                 ? {
-                      kind: value.kind as TransformTarget["kind"],
                       source: value.source,
                       ...(value.noCache ? { noCache: true } : {}),
                       ...(value.knownKey !== undefined ? { knownKey: value.knownKey as string } : {}),
                   }
                 : {
-                      kind: "message" as const,
                       sourceDigest: value.sourceDigest as string,
                       knownKey: value.knownKey as string,
                   }),
@@ -253,10 +252,11 @@ export function parseTransformContinue(body: Record<string, unknown>): Transform
  * The script transform: `POST /api/transform` (a `TransformRequest`) and
  * `POST /api/transform/continue` (the second call after the tab's plugin handlers), both answering
  * a `TransformResponse` as JSON: each first-call target is answered once in results, same, pending
- * or needSource, with snapshotId when targets await the tab's handlers. A cacheable message with
- * knownKey can send sourceDigest instead of source; a miss answers needSource and is resent with
- * source to `/api/transform`. Continuations never answer needSource and return full { results } for
- * non-cancelled targets; cancelling all pending targets releases the snapshot without a run slot.
+ * or needSource, with snapshotId when targets await the tab's handlers. A cacheable message or
+ * background target with knownKey can send sourceDigest instead of source; a miss answers needSource
+ * and is resent with source to `/api/transform`. Continuations never answer needSource and return
+ * full { results } for non-cancelled targets; cancelling all pending targets releases the snapshot
+ * without a run slot.
  * `same` belongs only to the first call (`server/src/prompt/transform.ts` partitionKnownResults).
  * Both routes send 200 answers through `compressedJson` and mark every answer `Cache-Control: no-store`.
  * Authenticated before the 8 MiB body cap (`MAX_TRANSFORM_BODY_BYTES`, 413), rate-limited, the

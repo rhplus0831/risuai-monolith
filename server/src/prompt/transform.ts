@@ -285,12 +285,12 @@ function boundResponse(response: TransformResponse): TransformResponse {
  * transcript index, source id and display identity, `cbsConditions` (empty
  * when absent), and source text digest. Other targets' sources, correlation ids, `knownKey` and
  * `noCache` stay out, so batching does not change the stable key.
- * Cacheable messages with a `knownKey` may supply `sourceDigest` (SHA-256 of the prepared source's
- * UTF-8 bytes) instead of source. The stable key uses that digest unchanged: hits answer `same`
- * or full cached `results`, and misses answer `needSource`, without preparing a run or charging a
- * target's snapshot budget. The tab uploads those sources through a new `/api/transform` request;
- * plugin continuations remain separate and never answer `needSource`. Each first-call target is
- * answered exactly once in `results`, `same`, `pending` or `needSource`.
+ * Cacheable message and background targets with a `knownKey` may supply `sourceDigest` (SHA-256 of
+ * the prepared source's UTF-8 bytes) instead of source. The stable key uses that digest unchanged:
+ * hits answer `same` or full cached `results`, and misses answer `needSource`, without preparing a
+ * run or charging a target's snapshot budget. The tab uploads those sources through a new
+ * `/api/transform` request; plugin continuations remain separate and never answer `needSource`.
+ * Each first-call target is answered exactly once in `results`, `same`, `pending` or `needSource`.
  *
  * Each target's `DisplayReadTracker` accumulates reads across both calls: CBS accessors and views,
  * Lua bindings, native triggers and repeat-back record transcript, variable and client reads;
