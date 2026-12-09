@@ -156,19 +156,57 @@
     type MountBatch = { pending: Map<Row, Row["instance"]>; deferred: Row[] };
     let mountBatch: MountBatch | undefined;
     let mountTimer: ReturnType<typeof setTimeout>;
+    let deferredFrame: number | undefined;
+    /** The most deferred rows one animation frame arms, so the browser paints between chunks of a long opening. */
+    const DEFERRED_MOUNT_CHUNK = 12;
 
     /**
-     * Mounts an opening's deferred older rows. An opening mounts its newest rows first; the rest are armed once
-     * those have rendered (`settleFirstStageRow`), at the reader's first wheel, touch, or press on the scroller,
-     * after 3 s, or at a diff that changes the shown rows (one that shows the same rows keeps the staging).
+     * Mounts an opening's deferred older rows. An opening mounts its newest rows first (`firstStage`); once those
+     * have rendered (`settleFirstStageRow`) or after 3 s, the rest are armed `DEFERRED_MOUNT_CHUNK` per animation
+     * frame, nearest the view first (`deferred` keeps the shown order, newest first), so a warm switch over many
+     * cached rows does not mount them all in one task. Calling it while a frame is scheduled changes nothing.
      */
-    function armDeferredRows() {
+    function startDeferredArming() {
         clearTimeout(mountTimer);
+        if (!mountBatch || deferredFrame !== undefined) return;
+        deferredFrame = requestAnimationFrame(armDeferredChunk);
+    }
+
+    function armDeferredChunk() {
+        deferredFrame = undefined;
         const batch = mountBatch;
-        mountBatch = undefined;
-        for (const row of batch?.deferred ?? []) {
-            if (rowElements.has(row.element)) row.armed = true;
+        if (!batch) return;
+        let armed = 0;
+        while (armed < DEFERRED_MOUNT_CHUNK && batch.deferred.length) {
+            const row = batch.deferred.shift();
+            if (!rowElements.has(row.element)) continue;
+            row.armed = true;
+            armed++;
         }
+        if (batch.deferred.length) deferredFrame = requestAnimationFrame(armDeferredChunk);
+        else mountBatch = undefined;
+    }
+
+    /**
+     * Arms every remaining deferred row at once, for callers that need the rows laid out now: a render wait
+     * (`whenRendered`), the reader's first wheel, touch, or press on the scroller, a capture or suspension, and a
+     * diff that changes the shown rows (one that shows the same rows keeps the staging). `keep` limits the arming to
+     * the rows that diff still shows.
+     */
+    function armDeferredRowsNow(keep?: ReadonlySet<Row>) {
+        const batch = mountBatch;
+        cancelDeferredRows();
+        for (const row of batch?.deferred ?? []) {
+            if (rowElements.has(row.element) && (!keep || keep.has(row))) row.armed = true;
+        }
+    }
+
+    /** Drops the staging without arming anything: a replacement opening and teardown remove these rows anyway. */
+    function cancelDeferredRows() {
+        clearTimeout(mountTimer);
+        cancelAnimationFrame(deferredFrame);
+        deferredFrame = undefined;
+        mountBatch = undefined;
     }
 
     async function settleFirstStageRow(batch: MountBatch, row: Row) {
@@ -183,16 +221,17 @@
         }
         if (mountBatch !== batch || batch.pending.get(row) !== instance) return;
         batch.pending.delete(row);
-        if (batch.pending.size === 0) armDeferredRows();
+        if (batch.pending.size === 0) startDeferredArming();
     }
 
     $effect(() => {
         const scroller = chatBody?.parentElement;
         if (!scroller) return;
         const events = ["wheel", "touchmove", "pointerdown"] as const;
-        for (const event of events) scroller.addEventListener(event, armDeferredRows, { passive: true });
+        const armNow = () => armDeferredRowsNow();
+        for (const event of events) scroller.addEventListener(event, armNow, { passive: true });
         return () => {
-            for (const event of events) scroller.removeEventListener(event, armDeferredRows);
+            for (const event of events) scroller.removeEventListener(event, armNow);
         };
     });
 
@@ -751,7 +790,7 @@
     $effect(() => {
         if (capturing || suspendTrim) {
             updateAnchor(null);
-            armDeferredRows();
+            armDeferredRowsNow();
             finishReveal(false);
             releaseHeldRows();
         }
@@ -1236,7 +1275,13 @@
         observer?.unobserve(row.element);
         rowElements.delete(row.element);
         row.element.remove();
-        if (mountBatch?.pending.delete(row) && mountBatch.pending.size === 0) armDeferredRows();
+        if (mountBatch) {
+            const wasPending = mountBatch.pending.delete(row);
+            const deferredIndex = mountBatch.deferred.indexOf(row);
+            if (deferredIndex !== -1) mountBatch.deferred.splice(deferredIndex, 1);
+            if (mountBatch.pending.size === 0 && mountBatch.deferred.length === 0) cancelDeferredRows();
+            else if (wasPending && mountBatch.pending.size === 0) startDeferredArming();
+        }
         if (heldRows.delete(row)) holding = heldRows.size > 0;
         if (protectedOpeningRow === row) clearOpeningProtection();
         const pending = revealBatch?.rows.find((entry) => entry.row === row);
@@ -1309,7 +1354,16 @@
         // A diff that shows the same rows (a reload, as a module change makes right after a switch,
         // or a context or mode change) keeps an opening's staging; any other diff arms its rows.
         const sameRows = inputs.length === rows.size && inputs.every(({ key }) => rows.has(key));
-        if (!sameRows) armDeferredRows();
+        // A replacement opening removes the old rows, so their deferred rows are dropped rather than mounted.
+        if (opening) cancelDeferredRows();
+        else if (!sameRows && mountBatch) {
+            const kept = new Set<Row>();
+            for (const { key } of inputs) {
+                const row = rows.get(key);
+                if (row) kept.add(row);
+            }
+            armDeferredRowsNow(kept);
+        }
         if (opening || !inputs.length) finishReveal(false);
         let firstStage = inputs.length;
         // Rows older than every row already shown come in above the view: an opening's older
@@ -1357,6 +1411,11 @@
             previous = row.element;
         }
         if (shown[0] !== protectedOpeningRow) clearOpeningProtection();
+        // Arming continues nearest the view first after a same-rows diff that reorders them.
+        if (!opening && mountBatch) {
+            const deferred = new Set(mountBatch.deferred);
+            mountBatch.deferred = shown.filter((row) => deferred.has(row));
+        }
         // Only a wholly new window (opening/switching chats) gets a reveal batch.
         if (opening) {
             if (firstStage < shown.length) {
@@ -1364,7 +1423,7 @@
                     pending: new Map(shown.slice(0, firstStage).map((row) => [row, undefined])),
                     deferred: shown.slice(firstStage),
                 };
-                mountTimer = setTimeout(armDeferredRows, 3000);
+                mountTimer = setTimeout(startDeferredArming, 3000);
             }
             startReveal(shown);
         }
@@ -1407,7 +1466,7 @@
     onDestroy(() => {
         unlockRows();
         updateAnchor(null);
-        armDeferredRows();
+        cancelDeferredRows();
         finishReveal(false);
         cancelAnimationFrame(releaseFrame);
         setScrollGate(false);
@@ -1429,7 +1488,7 @@
      */
     export async function whenRendered(targetIndex?: number) {
         do {
-            armDeferredRows();
+            armDeferredRowsNow();
             finishReveal(false);
             releaseHeldRows();
             await tick();

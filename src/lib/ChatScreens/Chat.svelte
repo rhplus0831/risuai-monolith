@@ -24,7 +24,35 @@
 <script lang="ts">
     import { StreamingPrePass } from "src/ts/parser/streamingRender";
     import { isCbsPlainText } from "../../../shared/cbs/evaluator.ts";
-    const streamingPrePass = new StreamingPrePass();
+    // Only a streaming row keeps the append-only pre-pass state; a finished row parses its text directly.
+    let streamingPrePass: StreamingPrePass | undefined;
+    type LucideIconName =
+        | "arrow-left"
+        | "arrow-left-right"
+        | "arrow-right"
+        | "bookmark"
+        | "bot"
+        | "copy"
+        | "eye"
+        | "eye-off"
+        | "git-branch"
+        | "languages"
+        | "pencil"
+        | "power-off"
+        | "refresh-ccw"
+        | "rotate-cw"
+        | "scissors"
+        | "split"
+        | "sticky-note"
+        | "trash"
+        | "user"
+        | "volume-2"
+        | "x";
+    /** The class tokens `@lucide/svelte` gives an icon, in its order (`lucide-trash-2` is `trash`'s alias). */
+    function lucideIconClass(name: LucideIconName, extraClass?: string) {
+        const alias = name === "trash" ? " lucide-trash-2" : "";
+        return `lucide lucide-${name}${alias} lucide-icon${extraClass ? ` ${extraClass}` : ""}`;
+    }
     import { readScreenshotSelection } from "./screenshotSelection";
     const screenshotSelection = readScreenshotSelection();
     import type { TextEditExpectation } from "../../../shared/chats.ts";
@@ -41,31 +69,6 @@
     import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { tick } from "svelte";
-    import {
-        ArrowLeft,
-        ArrowLeftRightIcon,
-        ArrowRight,
-        BookmarkIcon,
-        BotIcon,
-        CopyIcon,
-        Eye,
-        EyeOff,
-        PowerOff,
-        GitBranch,
-        HamburgerIcon,
-        LanguagesIcon,
-        MenuIcon,
-        PencilIcon,
-        RefreshCcwIcon,
-        RotateCwIcon,
-        SplitIcon,
-        StickyNoteIcon,
-        TrashIcon,
-        UserIcon,
-        Volume2Icon,
-        Scissors,
-        XIcon,
-    } from "@lucide/svelte";
     import { type CapturedTransform, rerenderMessage } from "src/ts/parser/transformClient";
     import { escapeHtml } from "src/ts/parser/safeHtml";
     import {
@@ -1395,20 +1398,28 @@
             const latest = displayParseArg(!plain);
             // A page replacement can remove this row while full hydration is waiting.
             if (afterLoad && ref && id && idx >= 0 && latest.chatID === -1) return undefined;
-            const parsed = streamingPrePass.render(
-                text,
-                (part) => risuChatParserForDisplay(part, latest),
-                streaming,
-                JSON.stringify([
-                    id,
-                    latest.chatID,
-                    latest.absoluteChatIndex,
-                    latest.totalMessages,
-                    plain ? undefined : chatCoordinates(ref)?.partial,
-                    latest.chara,
-                    source,
-                ]),
-            );
+            const parse = (part: string) => risuChatParserForDisplay(part, latest);
+            let parsed: string;
+            if (streaming) {
+                parsed = (streamingPrePass ??= new StreamingPrePass()).render(
+                    text,
+                    parse,
+                    streaming,
+                    JSON.stringify([
+                        id,
+                        latest.chatID,
+                        latest.absoluteChatIndex,
+                        latest.totalMessages,
+                        plain ? undefined : chatCoordinates(ref)?.partial,
+                        latest.chara,
+                        source,
+                    ]),
+                );
+            } else {
+                // What the pre-pass returns when disabled; a later stream starts from fresh state.
+                streamingPrePass = undefined;
+                parsed = parse(text);
+            }
             return { text: parsed, ready: !!historyFree || !ref || !chatCoordinates(ref)?.partial, current };
         };
         if (historyFree || !ref || !chatCoordinates(ref)?.partial) return evaluate();
@@ -1832,6 +1843,103 @@
     }
 </script>
 
+<!--
+    The row's action icons, copied from @lucide/svelte 1.65.0 as static markup with the same attributes and classes
+    its icon components render: every mounted row shows several, and a component instance per icon is the larger
+    part of a row's mount cost.
+-->
+{#snippet lucideIcon(name: LucideIconName, size: number | string = 24, extraClass?: string)}
+    <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class={lucideIconClass(name, extraClass)}
+        aria-hidden="true"
+    >
+        {#if name === "arrow-left"}
+            <path d="m12 19-7-7 7-7" /><path d="M19 12H5" />
+        {:else if name === "arrow-left-right"}
+            <path d="M8 3 4 7l4 4" /><path d="M4 7h16" /><path d="m16 21 4-4-4-4" /><path d="M20 17H4" />
+        {:else if name === "arrow-right"}
+            <path d="M5 12h14" /><path d="m12 5 7 7-7 7" />
+        {:else if name === "bookmark"}
+            <path
+                d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"
+            />
+        {:else if name === "bot"}
+            <path d="M12 8V4H8" /><rect width="16" height="12" x="4" y="8" rx="2" /><path d="M2 14h2" /><path
+                d="M20 14h2"
+            /><path d="M15 13v2" /><path d="M9 13v2" />
+        {:else if name === "copy"}
+            <rect width="14" height="14" x="8" y="8" rx="2" ry="2" /><path
+                d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+            />
+        {:else if name === "eye"}
+            <path
+                d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"
+            /><circle cx="12" cy="12" r="3" />
+        {:else if name === "eye-off"}
+            <path
+                d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"
+            /><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" /><path
+                d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"
+            /><path d="m2 2 20 20" />
+        {:else if name === "git-branch"}
+            <path d="M15 6a9 9 0 0 0-9 9V3" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" />
+        {:else if name === "languages"}
+            <path d="m5 8 6 6" /><path d="m4 14 6-6 2-3" /><path d="M2 5h12" /><path d="M7 2h1" /><path
+                d="m22 22-5-10-5 10"
+            /><path d="M14 18h6" />
+        {:else if name === "pencil"}
+            <path
+                d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"
+            /><path d="m15 5 4 4" />
+        {:else if name === "power-off"}
+            <path d="M18.36 6.64A9 9 0 0 1 20.77 15" /><path d="M6.16 6.16a9 9 0 1 0 12.68 12.68" /><path
+                d="M12 2v4"
+            /><path d="m2 2 20 20" />
+        {:else if name === "refresh-ccw"}
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path
+                d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"
+            /><path d="M16 16h5v5" />
+        {:else if name === "rotate-cw"}
+            <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" />
+        {:else if name === "scissors"}
+            <circle cx="6" cy="6" r="3" /><path d="M8.12 8.12 12 12" /><path d="M20 4 8.12 15.88" /><circle
+                cx="6"
+                cy="18"
+                r="3"
+            /><path d="M14.8 14.8 20 20" />
+        {:else if name === "split"}
+            <path d="M16 3h5v5" /><path d="M8 3H3v5" /><path d="M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3" /><path
+                d="m15 9 6-6"
+            />
+        {:else if name === "sticky-note"}
+            <path
+                d="M21 9a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2z"
+            /><path d="M15 3v5a1 1 0 0 0 1 1h5" />
+        {:else if name === "trash"}
+            <path d="M10 11v6" /><path d="M14 11v6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path
+                d="M3 6h18"
+            /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+        {:else if name === "user"}
+            <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" />
+        {:else if name === "volume-2"}
+            <path
+                d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"
+            /><path d="M16 9a5 5 0 0 1 0 6" /><path d="M19.364 18.364a9 9 0 0 0 0-12.728" />
+        {:else if name === "x"}
+            <path d="M18 6 6 18" /><path d="m6 6 12 12" />
+        {/if}
+    </svg>
+{/snippet}
+
 {#snippet memoryReceipt()}
     {@const owner = displayedChat ? findCharacter(displayedChat.chaId) : undefined}
     {#if chatMemoryAlgorithm(chatMemorySettings(), displayedChat ? chatEntry(displayedChat) : undefined) === STRUCTURED_MEMORY_ALGORITHM && role === "char" && idx >= 0 && messageId !== undefined && displayedChat && !disabled && owner && chatMemoryEnabled(chatEntry(displayedChat), owner, chatMemorySettings())}
@@ -1858,7 +1966,7 @@
                     });
                 }}
             >
-                <BotIcon size={20} />
+                {@render lucideIcon("bot", 20)}
                 <span class="ml-1">
                     {capitalize(getModelInfo(messageGenerationInfo.model).shortName)}
                 </span>
@@ -1872,7 +1980,7 @@
                     class="text-sm p-1 text-textcolor2 border-darkborderc float-end mr-2 my-1 rounded-md transition-all flex justify-center items-center hover:ring-darkbutton hover:ring-3 hover:text-textcolor"
                     onclick={cancelTranslationEdit}
                 >
-                    <XIcon size={20} />
+                    {@render lucideIcon("x", 20)}
                     <span class="ml-1">
                         {language.cancel}
                     </span>
@@ -1887,7 +1995,7 @@
                     disabled={retranslationDisabled}
                     onclick={requestRetranslation}
                 >
-                    <RefreshCcwIcon size={20} />
+                    {@render lucideIcon("refresh-ccw", 20)}
                     <span class="ml-1">
                         {language.retranslate}
                     </span>
@@ -1909,7 +2017,7 @@
                     }
                 }}
             >
-                <PencilIcon size={20} />
+                {@render lucideIcon("pencil", 20)}
                 <span class="ml-1">
                     {editTranslationMode ? language.editTranslationSave : language.editTranslation}
                 </span>
@@ -1967,7 +2075,7 @@
                             foldChatToMessage(parts[4]);
                         }}
                     >
-                        <GitBranch size={20} class="inline-block mr-1" />
+                        {@render lucideIcon("git-branch", 20, "inline-block mr-1")}
                         {language.branchedText.replace("{}", parts[3] ?? "")}
                     </button>
                 {/if}
@@ -2069,7 +2177,7 @@
                     await rm(e, true);
                 }}
             >
-                <TrashIcon size={20} />
+                {@render lucideIcon("trash", 20)}
             </button>
         {:else}
             <span class="text-xs">{statusMessage}</span>
@@ -2398,7 +2506,7 @@
                 });
             }}
         >
-            <CopyIcon size={20} />
+            {@render lucideIcon("copy", 20)}
             {#if showNames}
                 <span class="ml-1">{language.copy}</span>
             {/if}
@@ -2412,7 +2520,7 @@
                     return sayTTS(null, isOptimizedStreamingMessage ? rawStreamingText : message);
                 }}
             >
-                <Volume2Icon size={20} />
+                {@render lucideIcon("volume-2", 20)}
                 {#if showNames}
                     <span class="ml-1">TTS</span>
                 {/if}
@@ -2425,7 +2533,7 @@
             onclick={(e) => rm(e, false)}
             use:longpress={(e) => rm(e, true)}
         >
-            <TrashIcon size={20} />
+            {@render lucideIcon("trash", 20)}
 
             {#if showNames}
                 <span class="ml-1">{language.remove}</span>
@@ -2444,7 +2552,7 @@
             disabled={translationToggleDisabled}
             onclick={toggleTranslation}
         >
-            <LanguagesIcon />
+            {@render lucideIcon("languages")}
             {#if showNames}
                 <span class="ml-1">{language.translate}</span>
             {/if}
@@ -2461,7 +2569,7 @@
             disabled={originalEditControlDisabled}
             onclick={toggleOriginalEdit}
         >
-            <PencilIcon size={20} />
+            {@render lucideIcon("pencil", 20)}
 
             {#if showNames}
                 <span class="ml-1">{language.edit}</span>
@@ -2490,7 +2598,7 @@
                 disabled={rerollsDisabled}
                 onclick={unReroll}
             >
-                <ArrowLeft size={22} />
+                {@render lucideIcon("arrow-left", 22)}
             </button>
             {#if candidateCarrier && candidateCount >= 2}
                 {@render candidateCounter()}
@@ -2503,7 +2611,7 @@
                 disabled={rerollsDisabled}
                 onclick={onReroll}
             >
-                <ArrowRight size={22} />
+                {@render lucideIcon("arrow-right", 22)}
             </button>
         {:else}
             <button
@@ -2512,7 +2620,7 @@
                 disabled={rerollsDisabled}
                 onclick={onReroll}
             >
-                <RefreshCcwIcon size={20} />
+                {@render lucideIcon("refresh-ccw", 20)}
             </button>
         {/if}
     {/if}
@@ -2534,7 +2642,7 @@
                 );
             }}
         >
-            <StickyNoteIcon size={20} />
+            {@render lucideIcon("sticky-note", 20)}
             {#if showNames}
                 <span class="ml-1">{language.chatMemos.addFromMessage}</span>
             {/if}
@@ -2555,7 +2663,7 @@
                 });
             }}
         >
-            <RotateCwIcon size={20} />
+            {@render lucideIcon("rotate-cw", 20)}
             {#if showNames}
                 <span class="ml-1">{language.rerender}</span>
             {/if}
@@ -2571,7 +2679,7 @@
                 toggleBookmark();
             }}
         >
-            <BookmarkIcon size={20} />
+            {@render lucideIcon("bookmark", 20)}
             {#if showNames}
                 <span class="ml-1">{language.bookmark}</span>
             {/if}
@@ -2650,7 +2758,7 @@
             });
         }}
     >
-        <SplitIcon size={20} />
+        {@render lucideIcon("split", 20)}
         {#if showNames}
             <span class="ml-1">{language.branch}</span>
         {/if}
@@ -2671,7 +2779,7 @@
             }
         }}
     >
-        <PowerOff size={20} />
+        {@render lucideIcon("power-off", 20)}
         {#if showNames}
             <span class="ml-1">{language.disableMessage}</span>
         {/if}
@@ -2694,7 +2802,7 @@
             }
         }}
     >
-        <Scissors size={20} />
+        {@render lucideIcon("scissors", 20)}
         {#if showNames}
             <span class="ml-1">{language.disableAbove}</span>
         {/if}
@@ -2712,9 +2820,9 @@
                 class:rounded-full={options?.rounded}
             >
                 {#if name === "assistant"}
-                    <BotIcon />
+                    {@render lucideIcon("bot")}
                 {:else}
-                    <UserIcon />
+                    {@render lucideIcon("user")}
                 {/if}
             </div>
         {:else}
@@ -3003,7 +3111,7 @@
                                         v[reloadChatKey(messageId, idx)] = (v[reloadChatKey(messageId, idx)] ?? 0) + 1;
                                         return v;
                                     });
-                                }}><ArrowLeftRightIcon size="18" /></button
+                                }}>{@render lucideIcon("arrow-left-right", "18")}</button
                             >
                         </span>
                     {:else if !blankMessage && !$HideIconStore}
@@ -3039,7 +3147,7 @@
                 disabled={rerollsDisabled || screenBusy}
                 onclick={onToggleFirstMessageDisabled}
             >
-                {#if firstMessageDisabled}<EyeOff size={18} />{:else}<Eye size={18} />{/if}
+                {#if firstMessageDisabled}{@render lucideIcon("eye-off", 18)}{:else}{@render lucideIcon("eye", 18)}{/if}
             </button>
         </div>
     {/if}

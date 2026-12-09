@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
-import { flushSync, mount, unmount, type ComponentProps } from "svelte";
+import { flushSync, mount, unmount, type Component, type ComponentProps } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ArrowLeft, ArrowRight, Copy, Eye, GitBranch, Languages, Pencil, TrashIcon } from "@lucide/svelte";
 import MarkdownIt from "markdown-it";
 import type { StreamingDisplayOptimizationMode } from "../../../shared/database.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
@@ -611,4 +612,125 @@ it("reuses finished display HTML only after a history-dependent pre-pass becomes
     await remount();
     expect(body()).toBe("Finished history readiness Older user.");
     expect(formatted("Finished history readiness Older user.")).toBe(false);
+});
+
+function svgAttributes(element: Element) {
+    return Object.fromEntries(Array.from(element.attributes, ({ name, value }) => [name, value]));
+}
+
+async function expectActionIcon(
+    selector: string,
+    Icon: Component<{ size?: number; class?: string }>,
+    iconClasses: string,
+    size?: number,
+    buttonIconClass?: string,
+) {
+    const button = target.querySelector<HTMLButtonElement>(selector)!;
+    expect(button, selector).not.toBeNull();
+    const svg = button.querySelector(`svg.${iconClasses.split(" ")[0]}`)!;
+    expect(svg, `${selector} ${iconClasses}`).not.toBeNull();
+    expect(svgAttributes(svg)).toMatchObject({
+        class: ["lucide", iconClasses, "lucide-icon", buttonIconClass].filter(Boolean).join(" "),
+        width: String(size ?? 24),
+        height: String(size ?? 24),
+        viewBox: "0 0 24 24",
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": "2",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+        "aria-hidden": "true",
+    });
+
+    const reference = document.createElement("div");
+    const icon = mount(Icon, { target: reference, props: { size, class: buttonIconClass } });
+    try {
+        flushSync();
+        const expected = reference.querySelector("svg")!;
+        const shapes = (element: Element) =>
+            Array.from(element.children, (child) => [child.localName, svgAttributes(child)]);
+        expect(svgAttributes(svg)).toEqual(svgAttributes(expected));
+        expect(shapes(svg)).toEqual(shapes(expected));
+    } finally {
+        await unmount(icon);
+    }
+    return button;
+}
+
+it("keeps the row action icons' Lucide markup and the buttons' click behavior", async () => {
+    const onReroll = vi.fn();
+    const unReroll = vi.fn();
+    const onToggleFirstMessageDisabled = vi.fn();
+    await render("off", {
+        firstMessage: true,
+        onToggleFirstMessageDisabled,
+        candidateCarrier: true,
+        candidateCount: 2,
+        onReroll,
+        unReroll,
+    });
+
+    const copy = await expectActionIcon(".button-icon-copy", Copy, "lucide-copy", 20);
+    await expectActionIcon(".button-icon-remove", TrashIcon, "lucide-trash lucide-trash-2", 20);
+    await expectActionIcon(".button-icon-edit", Pencil, "lucide-pencil", 20);
+    await expectActionIcon(".button-icon-translate", Languages, "lucide-languages");
+    const previous = await expectActionIcon(".button-icon-unreroll", ArrowLeft, "lucide-arrow-left", 22);
+    const next = await expectActionIcon(".button-icon-reroll", ArrowRight, "lucide-arrow-right", 22);
+    const toggle = await expectActionIcon("[data-toggle-first-message]", Eye, "lucide-eye", 18);
+
+    const write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
+    copy.click();
+    previous.click();
+    next.click();
+    toggle.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).toHaveBeenCalledOnce();
+    const [item] = write.mock.calls[0][0];
+    expect(await (await item.getType("text/plain")).text()).toBe(message);
+    expect(unReroll).toHaveBeenCalledOnce();
+    expect(onReroll).toHaveBeenCalledOnce();
+    expect(onToggleFirstMessageDisabled).toHaveBeenCalledOnce();
+});
+
+it("keeps the branch link's Lucide icon and its inline classes in order", async () => {
+    await render("off", { isComment: true, message: "{{specialcomment::branchedfrom::chat::Source::message::}}" });
+    const branch = await expectActionIcon(
+        "button:has(svg.lucide-git-branch)",
+        GitBranch,
+        "lucide-git-branch",
+        20,
+        "inline-block mr-1",
+    );
+    expect(branch.textContent?.trim()).toBe(language.branchedText.replace("{}", "Source"));
+});
+
+it("renders parsed HTML before, during, and after streaming and reparses the prefix on a later stream", async () => {
+    let speaker = "Before";
+    vi.spyOn(parser, "risuChatParserForDisplay").mockImplementation((text) =>
+        text.replaceAll("Speaker", `**${speaker}**`),
+    );
+    const source = "Speaker\n\n*A reply*";
+    const body = () => Array.from(target.querySelectorAll(".chattext p"), (paragraph) => paragraph.innerHTML);
+
+    await render("balanced", { message: source });
+    expect(body()).toEqual(["<strong>Before</strong>", "<em>A reply</em>"]);
+
+    speaker = "Streaming";
+    setStreamingState(ref, { messageId: "message", mode: "balanced" });
+    instance.updateRow({ message: source, rawStreamingText: source, isOptimizedStreamingMessage: true });
+    await finishDisplay();
+    expect(body()).toEqual(["<strong>Streaming</strong>", "<em>A reply</em>"]);
+
+    speaker = "Finished";
+    setStreamingState(ref, null);
+    instance.updateRow({ isOptimizedStreamingMessage: false });
+    await finishDisplay();
+    expect(body()).toEqual(["<strong>Finished</strong>", "<em>A reply</em>"]);
+
+    speaker = "Continuing";
+    const continuation = `${source} continues.`;
+    setStreamingState(ref, { messageId: "message", mode: "balanced" });
+    instance.updateRow({ message: continuation, rawStreamingText: continuation, isOptimizedStreamingMessage: true });
+    await finishDisplay();
+    expect(body()).toEqual(["<strong>Continuing</strong>", "<em>A reply</em> continues."]);
 });
