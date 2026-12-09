@@ -29,7 +29,8 @@
 - `src/lib/ChatScreens/Chat.svelte`: one message row, its theme branches, controls, and display and streaming props.
   Start at `updateRow` for in-place row changes and `minorIconButtonsBody` for the memo action. On a windowed chat,
   `displayPrePass` can load the whole chat before it evaluates display CBS
-  ([CBS display](cbs-rendering/display.md#display)).
+  ([CBS display](cbs-rendering/display.md#display)). To keep a row's mount cheap, its action icons are static markup
+  (the `lucideIcon` snippet) and it holds a `StreamingPrePass` only while it streams.
 - The greeting row (`firstMessage`) shows the toggle that `DefaultChatScreen` wires through
   `onToggleFirstMessageDisabled`. It dims the body while `firstMessageDisabled` holds and disables the toggle while the
   row's rerolls are disabled or `screenBusy` holds. The write is under [chat screen flows](chat-screen.md#flows).
@@ -60,6 +61,13 @@
   are under [chat screen flows](chat-screen.md#flows).
 - `Chats` mounts the `loadPages` rows that end at `windowEnd`, or at the newest row when it is null.
   [UI chat screen](chat-screen.md#chat-screen) sets both for paging and message jumps.
+- An opening mounts its newest rows first (`firstStage`) and stages the older ones (`mountBatch`). Once those have
+  rendered, or after 3 s, `startDeferredArming` arms `DEFERRED_MOUNT_CHUNK` rows per animation frame, nearest the view
+  first, so a warm switch over many cached rows paints between chunks. A render wait, the reader's first wheel, touch or
+  press, a capture, and a diff that changes the shown rows (those it keeps) arm the rest at once (`armDeferredRowsNow`).
+  A replacement opening and teardown drop them unmounted (`cancelDeferredRows`).
+- With per-frame chunks a warm switch over 101 cached rows runs no task near 250 ms, though one frame's chunk can still
+  pass 50 ms ([measured](../reports/measurements/client/windowed-chat-completion-2026-12-09.md#warm-chat-switch)).
 - `Chats.whenRendered` ends the staged mount and reveal and lays out held rows before awaiting the bodies' render.
   Screenshot capture awaits every mounted row. A message jump passes its index and awaits only that row's body. See
   [screenshot export](chat-screen.md#screenshot-export) for the screen's window and capture flags.
@@ -149,7 +157,8 @@
   stores. `Chats.wholeReplyHold.test.ts` drives the generation lock and release with the job-event fixtures.
 - `ChatBody.svelte.test.ts` settles mocked `ParseMarkdown` promises by text. Use `Chat.draft.test.ts` and `Chat.test.ts`
   for remount retention and outside writes, and `messageSelection.test.ts` for selection capture and consumption.
-  `Chat.controls.test.ts` covers the windowed display pre-pass and `finishedRows` admission.
+  `Chat.controls.test.ts` covers the windowed display pre-pass, `finishedRows` admission, and icon markup parity with
+  the `@lucide/svelte` components. `Chats.rows.opening.svelte.test.ts` covers the per-frame arming of deferred rows.
 - `util/playwright/measureChats.mjs` measures production row counts, memory, and streaming cost.
 - `docs/reports/surveys/fork-chat-scroll/probeChatScroll.mjs` prints positions through openings, writes and streams.
   `probeEditorOpen.mjs` and `probePopupSave.mjs` in that directory assert position through inline and automatic popup
@@ -190,3 +199,5 @@
   `{{raw::...}}` or `checkImg`'s `.root-loaded-image` has no reserved height.
 - A transcript scroll-animation jump reproduces with real wheel input. CDP-dispatched wheel events lack the native
   animation.
+- `Chat.svelte`'s row icons are copies of `@lucide/svelte` 1.65.0 markup, so a package upgrade does not change them. An
+  upgrade that changes Lucide's markup fails the parity test in `Chat.controls.test.ts` until the snippet follows.

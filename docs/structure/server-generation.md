@@ -245,8 +245,8 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
   publishes immediately with the latest count. A late count cannot reopen an ended job. For the tab's progress store see
   [live updates](live-updates.md#files).
 
-- `sendSocket` documents the queue limit and whole-chat exception. Termination at that limit follows the usual socket
-  drop path.
+- `sendSocket` documents the queue limit and its exception for one whole-chat or window snapshot. Termination at that
+  limit follows the usual socket drop path.
 - `provider` callbacks offer `chunks: "append"`: `handleMessage` joins appends for `onChunk`, asks `chunkResync` on gaps
   and holds success for the final `seq`.
 - Owner absence bounds only questions and callbacks. Background memory tasks, queued `memoryRecord`, rebuild and the
@@ -272,28 +272,40 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
 
 - Admission seeds `sentChat` and `workingChat` from the checked revision. The store's `committed` hook advances
   `workingChat`; `jobChatEvent` falls back to a stored read when that baseline cannot answer.
-- `deliverJobChat` keeps each socket's delivered copy in `socketChats` and diffs a broadcast once per distinct baseline.
-  With no generated row open, a broadcast skips a socket that holds the revision. Attach, takeover and `resync` copies
-  go only to the requesting socket. A delivery advances `sentChat` and retires finished generated ids, except a targeted
-  one while another follower is open.
-- An attach whose `chatRevision` matches the stored revision, with no generated rows, gets no chat frame. An ended job,
-  or a `chatRevision` other than `sentChat`'s, gets the chat whole. Otherwise `attachChat` sends a patch from
-  `sentChat`.
+- A socket negotiates its chat view at upgrade, and a `resync` naming one replaces it (`parseChatView`, `socketViews`):
+  `chatView=full` or none takes the job chat whole, `chatView=tail` only as `chatWindow` events. An unknown view at
+  upgrade is legacy and in a `resync` keeps the view; an invalid `tailFromMessageId` or unknown `omitMeta` field is
+  dropped, not refused.
+- `deliverJobChat` keeps each socket's delivered copy in `socketChats` and decides per socket (skip, patch, snapshot).
+  It diffs a broadcast once per distinct baseline and reads each distinct window once. With no generated row open, a
+  broadcast skips a socket that holds the revision. Attach, takeover and `resync` copies go only to the requesting
+  socket. A delivery advances `sentChat` and retires finished generated ids, except a targeted one while another
+  follower is open.
+- A tail socket's baseline stays the whole stored chat at the delivered revision, and `SocketWindowCoverage` records
+  which rows and fields it holds. It takes a `chatPatch` only when `patchFitsCoverage` holds, else its window
+  (`chatWindowEvent`): from its first held row, or the last rows, through the newest, read again from any row the job
+  still streams outside it. A runner `resource` of the job chat reaches it the same way.
+- An attach whose `chatRevision` matches the stored revision, with no generated rows, gets no chat frame (a tail socket
+  only when the row it named is in the chat). An ended job, or a `chatRevision` other than `sentChat`'s, gets its
+  snapshot: whole, or a window read with no whole read once the job ended. Otherwise `attachChat` sends a patch from
+  `sentChat`; a tail socket only when it named that revision and a row in it and the patch fits, else its window
+  ([measured](../reports/measurements/client/windowed-chat-completion-2026-12-09.md#wire-bytes)).
 - A `rows=streamed` socket gets a generated row as `streamed: { generationId, seq }` when `chatPatchEvent` proves its
   raw watermark matches `streaming`, its text matches that checkpoint, and other fields match the base. Owners qualify
   at once, viewers after their attach snapshot (`replySeeded`). Other sockets get whole rows from the same diff.
 - A `meta=fields` socket gets changed metadata as a `metaFields` delta instead of `meta`, unless a key cannot be
   represented.
-- `hydrateAll` flushes pending job writes before building a callback's receipts, including on replay. `hydrateJobChat`
-  can send a receipt without a chat event when every attached socket advertised `hydration=patch` and the revision
-  matches `sentChat`. A changed chat can go as a patch or a whole copy. With no attached sockets, or any owner or viewer
-  without the capability, hydration sends a whole copy.
+- `hydrateAll` flushes pending job writes before building a callback's receipts, including on replay. With no open
+  socket, `hydrateJobChat` returns the receipt without reading the chat. Otherwise it decides per socket: a
+  `hydration=patch` socket whose copy is of that revision and streaming list (for a tail socket, holding every row still
+  generating) gets nothing, else a patch or its snapshot. A socket without the capability gets its snapshot, whole or a
+  window, on every barrier. `receiptOf` names a `chatWindow` like a patch.
 - Another tracked record goes as a receipt only when every open socket advertised `records=receipt` and took that
   revision (`sentRecords`); otherwise `hydrateAll` sends it fresh.
 - The tab flushes local work and retries remembered hydration. If the tab still lacks the job chat's receipt revision,
-  the [callback barrier](chat-store.md#callback-hydration) permits one fenced whole read even while it streams (a held
-  tail window stays if its first row survives), with the job's held `streaming` list. The hook waits until the tab holds
-  every receipt or a newer revision.
+  the [callback barrier](chat-store.md#callback-hydration) permits one fenced read even while it streams (a bounded
+  window unless the mirror is complete), with the job's held `streaming` list. The hook waits until the tab holds every
+  receipt or a newer revision.
 
 ### Job handoff
 
@@ -303,8 +315,8 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
 - A job keeps its creator (`clientId`: receipts, `owned`, device notices) and gains a current owner (`ownerClientId`:
   callbacks, lanes). Only owner sockets answer and count for `ownerAttached` (MCP included).
 - Offers go on the live-update feed (`HandoffOffer`). See `armOffer` for absence and targeted offer deadlines. A
-  ticketed attach waits for outstanding deliveries before changing owners. `switchOwner` sends roles and a whole chat to
-  the new owner before `transferOwner` pumps either lane.
+  ticketed attach waits for outstanding deliveries before changing owners. `switchOwner` sends roles and the chat
+  snapshot (whole, or its window) to the new owner before `transferOwner` pumps either lane.
 - `skipped` reaches only the late-replay recipient; `done.missed` lists delivered `chatOutput` callbacks that settled
   `disconnected`.
 - `switchOwner` latches `everHandedOff` when the owner changes; it is never cleared (a creator that took the job back
@@ -355,7 +367,8 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
 
 ## Coupling
 
-- [Server resources](server-resources.md) owns the job's store and whole-chat reads with `streaming`, plus
+- [Server resources](server-resources.md) owns the job's store and its whole-chat and
+  [window](server-resources.md#read-budget) reads with `streaming`, plus
   [chat summaries](server-resources.md#chat-summaries) and [chat activity](server-resources.md#chat-activity).
   [Server backups](server-backups.md#maintenance) owns the maintenance gate.
 - [Self-host server](self-host-server.md): [Routes](self-host-server.md#routes),
@@ -432,12 +445,13 @@ Other subsystems' runtime limits live with their owners: [chat-pipeline](chat-pi
   ([archive boundary](../../STRUCTURE.md#data-and-persistence)).
 - A socket without `liveness=1` never expires for silence. A frozen tab still counts as attached. Pending channel
   requests use their own deadlines and the job watchdog still applies. Decision: Job Protocol D6, archive.
-- Without `hydration=patch`, each callback sends the whole job chat. Older tabs can reapply it only after local work
-  settles, so traffic scales with callbacks × chat size
+- Without `hydration=patch`, each callback sends the job chat snapshot (whole, or a tail socket's window). Older tabs
+  can reapply it only after local work settles, so traffic scales with callbacks × chat size
   ([measured](../reports/measurements/server/server-measurements-2026-11-01.md)). Decision: Per-Event Server Work D4,
   archive.
-- A follower behind a `streamed` row's `seq` requests a whole chat with `resync`, once until the next whole copy. See
-  `handleUpgrade` for the logging-only `proto` flag. Decision: Incremental Chat Transport D3, D4, archive.
+- A follower behind a `streamed` row's `seq` asks for its chat again with `resync`, once until the next copy (whole, or
+  a window for a tail view). See `handleUpgrade` for the logging-only `proto` flag. Decision: Incremental Chat Transport
+  D3, D4, archive.
 - Restart ends a running job as `shutdown`; reply text since its last checkpoint (3 s target, `CHECKPOINT_INTERVAL_MS`)
   is lost, and its message fence stays open until an ordinary write. An in-place reroll gets its original reply back
   instead ([reroll in place](#reroll-in-place)). Decision: Job Protocol D1, D8, and Q3, archive.
@@ -457,11 +471,11 @@ Other subsystems' runtime limits live with their owners: [chat-pipeline](chat-pi
   another job's expired root can end sooner. See `createChannelHub`. Decision: Job Handoff D3.
 - Lua stuck in native code cannot reach its abort hook; worker termination waits for abort grace, and queued work waits
   for a replacement. Decision: Server-Owned Data script worker spike, archive; `server/src/lua/runtime.ts`.
-- Job setup parses the whole configuration scope (`jobScopeKinds`). `emitRecords` sends records and other chats whole. A
-  job socket without `meta=fields` gets changed chat metadata whole (`ChatPatchBody.meta`). A `ChannelChunk` keeps its
-  recovery snapshot, and cumulative text for a tab without the `chunks: "append"` offer, beside the sequenced appends.
-  Neither socket is compressed (HTTP JSON reads are). Decision: Audit Findings and Performance Leftovers, archive; Found
-  Issues Clearance (owner, 2026-11-09).
+- Job setup parses the whole configuration scope (`jobScopeKinds`). `emitRecords` sends records and other chats whole,
+  to tail sockets too. A job socket without `meta=fields` gets changed chat metadata whole (`ChatPatchBody.meta`). A
+  `ChannelChunk` keeps its recovery snapshot, and cumulative text for a tab without the `chunks: "append"` offer, beside
+  the sequenced appends. Neither socket is compressed (HTTP JSON reads are). Decision: Audit Findings and Performance
+  Leftovers, archive; Found Issues Clearance (owner, 2026-11-09); Windowed Chat Completion (Limitations).
 - Server CBS evaluation runs on the main thread under cooperative limits, with no hard deadline or heap bound. Other
   prompt work (Jinja rendering, non-worker lore matching) also runs there; local tokenizers run in a worker
   ([tokenizers](tokenizers.md#flows)), so a read and a short count are answered while a long count runs

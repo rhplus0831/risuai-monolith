@@ -333,12 +333,8 @@ Not planned (the plan's Outside this plan list).
 
 ## Runtime Seam & Cache Remediation — Phase 2
 
-Left by the run: the plan's Limitations; the owner kept the job socket and recovery items on 2026-12-04.
+Left by the run: one of the plan's Limitations.
 
-- A Send or Continue from a detached older window (`hasNewer`, after jumping back to an earlier message) still loads the whole chat once through `resolveSendTail` (`src/lib/ChatScreens/DefaultChatScreen.svelte`); sends from the live tail stay windowed. Bounding it means a tail window read through `loadChatWindow` in place of the full read.
-- Job attach, resync, and the callback barrier still send the whole chat over the job WebSocket; the tab installs only a tail window from the first held row. Per-socket window delivery needs per-socket baselines, streaming rows, ownership handoff, and compatibility with older tabs.
-- Feed recovery for a detached older window still reads the whole chat (`chatRefreshWindow` in `src/ts/storage/chatStore.svelte.ts` gives it no window), because a `messageId` window centers on its message instead of starting there.
-- A tail refresh reads the held rows plus 80 (`chatRefreshWindow`), so when another tab appends more than 80 rows at once the oldest held rows leave the window until the reader scrolls back.
 - Client CBS outside the `Chat.svelte` display pre-pass and async `ParseMarkdown` still reads only the held rows: synchronous editor token estimates (`expandTokenCountText` in `src/ts/tokenizer.ts`, for `CharConfig` and `PromptPresetSettings`), `edittrans` with its `cbs` flag (`src/ts/translator/translator.ts`), GUI HTML, and `BackgroundDom`.
 
 ## Per-Device Plugin Off

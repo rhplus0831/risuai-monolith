@@ -41,10 +41,11 @@ send asks another browser to start the send and provide those callbacks.
   `ChatBindingRefusedError`, `ChatLoreOverrideOrphanedError`, `readGenerationJob`, `abortGenerationJob`,
   `readChatGeneration`, `stopChatGeneration`, `takeoverGenerationJob`, `requestGenerationHandoff`,
   `releaseCompletionHold`.
-- Socket/events: `GenerationFollow`, `followGenerationJob`, `applyGenerationEvent`, `releaseGenerationJob`,
-  `detachGenerationJob`, `resyncAfterLocalWork`, `requestResync`, `dispatcher`.
+- Socket/events: `GenerationFollow`, `followGenerationJob`, `JobChatView`, `applyGenerationEvent`,
+  `releaseGenerationJob`, `detachGenerationJob`, `resyncAfterLocalWork`, `requestResync`, `dispatcher`.
 - `src/ts/process/serverCommands.ts`: `prepareServerJob` is the shared local-job and remote-send preflight.
-  `followJobToEnd` and `resumeServerJobs` own follow and recovery lifetimes.
+  `followJobToEnd` and `resumeServerJobs` own follow and recovery lifetimes. `jobChatView` and `attachChatRevision` name
+  the job chat's view.
 - `src/ts/network/handoff.ts`: local preferences, offers, acceptance, presence and manual requests; module contract,
   `replaceHandoffOffers`, `receiveHandoffOffer`, `setHandoffWork`, `connectedClients`, `handoffTargets`, `handOffJob`.
   `src/lib/Others/HandoffStatus.svelte` renders worker progress.
@@ -138,11 +139,15 @@ send asks another browser to start the send and provide those callbacks.
 - Boot resumes saved jobs through `resumeServerJobs` / `followJobToEnd` (`src/ts/process/serverCommands.ts`). Their
   contracts cover recovery, roles, warnings and late listeners. Control-response 412s reach the resource client's
   `epochMismatch` and resource sync's restore halt.
-- `followOnce` advertises `heldChatRevision` as the job socket's `chatRevision`. The server skips the attach's chat
-  frame when that revision equals the stored one and the job has no generated rows beyond it (`attachChat`); otherwise
-  it sends a patch or the whole chat. The `shared/jobs.ts` header lists the socket's capability flags. The follow loads
-  the chat as a window unless a tab plugin could run during the job (`loadJobTarget`); a whole copy installed over a
-  tail window keeps the window when its first held row survives ([job hydration](chat-store.md#job-hydration)).
+- The follow loads the chat as a window unless a tab plugin could run during the job (`loadJobTarget`). `followOnce`
+  passes the tab's view (`jobChatView`) with the held revision sampled in the same tick (`attachChatRevision`):
+  `chatView=full` for a complete mirror or a plugin-capable tab, else `chatView=tail` with the omitted metadata and, for
+  a window reaching the newest row, its first row and revision. `shared/jobs.ts` lists the socket flags.
+- The server skips the attach's chat frame when that revision equals the stored one and the job has no generated rows
+  beyond it (`attachChat`); otherwise it sends a patch or its snapshot, whole or a `chatWindow`
+  ([job chat](server-generation.md#job-chat-and-barriers)). Every `resync` carries the view recomputed then. A
+  `chatWindow` that installs as `"mismatch"` asks again, and `"busy"` waits for local work
+  ([job hydration](chat-store.md#job-hydration)).
 - See `resyncAfterLocalWork` in `generationJobs.ts` for recovery after local work blocks job hydration.
 - `readChatGeneration` treats a 200 `null` or a legacy 404 as an idle slot. Handoff uses the current slot's `owned` bit
   if an offer beats the create acknowledgement. Stop of another tab's generation uses `stopChatGeneration` to fence
@@ -247,7 +252,7 @@ send asks another browser to start the send and provide those callbacks.
   when the hook throws. Both waits use `waitForResourceFlush` with the callback's abort signal. A timeout fails the
   barrier and leaves the write running. The socket asks for `records=receipt`, so `barrier` reads any listed record
   other than the job chat that it does not hold in one `readRefs` batch bounded by `BARRIER_READ_DEADLINE_MS`; an epoch
-  change fails it. See [callback hydration](chat-store.md#callback-hydration) for receipt recovery.
+  change fails it. See [callback hydration](chat-store.md#callback-hydration) for the windowed receipt recovery.
 - `followLifecycle` calls `replaySkippedListeners` only once it holds the terminal revision, reading the chat first when
   necessary. The late-replay recipient sees the skipped text-hook warning. Only the creator sees a warning for a
   delivered listener whose outcome was missed. See [generation channels](server-generation.md#generation-channels).
@@ -349,7 +354,8 @@ send asks another browser to start the send and provide those callbacks.
   dispatch and cancellation, and `jobChannel.callbackHandlers.test.ts` covers reply-tail, selected-chat and provider
   handlers. The split suites share the doubles in `src/ts/network/tests/jobChannelHarness.ts` and
   `src/ts/network/tests/jobChannelMocks.ts`. `jobChannelBarrier.test.ts` runs the barrier over the real stores and an
-  in-memory server resource store.
+  in-memory server resource store, windowed receipts included. `e2e/transformAndWindowedSeam.spec.ts` checks windowed
+  job sockets in a browser.
 - Tab request-log retention: run `src/ts/globalApiRetention.test.ts`, included in the
   [assets test command](assets.md#tests).
 - `generationJobsPluginWork.test.ts` uses `FakeSocket` to deliver job events and fake timers to advance retries.
@@ -392,6 +398,8 @@ send asks another browser to start the send and provide those callbacks.
   flag after its tab reloads with one withheld or turns one off here; its callbacks follow the missing-hook rules. A
   server that predates the field drops it and refuses none of the job's requests. Decision: Per-Device Plugin Off plan
   (Limitations), owner 2026-12-06.
+- A plugin-capable tab (`jobNeedsFullHistory`) loads the job chat whole with `chatView=full`, and chats other than the
+  job's target stay whole on the socket and in barrier reads. Decision: Windowed Chat Completion (Limitations).
 - A tab duplicated between `pagehide` and the next page's claim can share the released job owner id. A killed tab
   without `pagehide` or `wasDiscarded` mints a new id on return and loses saved job recovery. Decision: U1,
   [audit](../reports/audits/finished-plans/job-protocol-2026-10-29.md).

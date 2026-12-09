@@ -122,9 +122,16 @@ or any `chatWindows` entry. The soft default is `MAX_READ_RESPONSE_BYTES` in `sh
 absent entries as deletions gets the whole answer by omitting both. Continuation rounds share no store snapshot.
 
 A `chatWindows` entry (`ChatWindowRequest`) is planned by `chatStore.ts` `planWindow` against the budget the earlier
-groups left. It sizes rows with `octet_length` before reading their bodies, grows outward from the tail, `startIndex`,
-or `messageId`, and always keeps one row. `omitHeavyMeta` leaves out `memos` and `oocLog` and reports their counts. The
-[client selection](chat-store.md#selection) pages and hydrates the rest.
+groups left. It sizes rows with `octet_length` before reading their bodies and always keeps one row. It grows outward
+from the tail, `startIndex` or `messageId`, forward from `fromMessageId`, or backward from the newest row to
+`tailFromMessageId` (up to 2000 rows); the request type's comments give each anchor's fallback when its message is gone.
+`omitHeavyMeta` leaves out `memos` and `oocLog`, `omitMeta` exactly the fields it names, and the answer reports the
+omitted fields and their counts. The route refuses an entry with more than one anchor, or `tailFromMessageId` with
+`startIndex` or `beforeIndex` (400), and compares `omitMeta` as a set between windows of one chat. A server that
+predates an anchor ignores it, so the client relies on a matching server. The
+[client selection](chat-store.md#selection) pages and hydrates the rest, and its
+[refreshes](chat-store.md#summaries-and-refresh) and the [job socket](server-generation.md#job-chat-and-barriers) read
+the anchored windows.
 
 `readRefsWithinBudget` defines grouping, order and charges, including stored `memory_events` for eligible
 [projections](structured-memory/projection.md#the-hypav3-projection). A served `chatRows` entry returns stored rows and

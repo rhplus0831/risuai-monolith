@@ -19,9 +19,10 @@
 Module headers and export comments hold the contracts; these lists give lookup identifiers.
 
 - `src/ts/storage/chatStore.svelte.ts` owns membership, summaries, loaded chats, queued writes, refusals, and generation
-  locks. Start with `chatEntry` for summary metadata, `findChat` for a loaded chat, `ensureChatWindowLoaded` to open it
-  or `ensureFullChatLoaded` for its whole history ([selection](#selection)), and `chatMemberPage` for a page of active
-  ids. See the module header and the reader comments.
+  locks. Start with `chatEntry` for summary metadata, `findChat` for a loaded chat, `ensureChatWindowLoaded` to open it,
+  `ensureChatTailLoaded` for a send's live tail or `ensureFullChatLoaded` for its whole history
+  ([selection](#selection)), and `chatMemberPage` for a page of active ids. See the module header and the reader
+  comments.
 - Write through the by-id or metadata operations below. For a bulk edit start at `captureChatBaseline` and
   `applyChatResult`. For synchronization start at `takeChatWork`, `ackChatWork`, `requeueChatWork` and
   `recoverChatConflicts`. The module header groups the other readers, writers and job boundaries.
@@ -139,6 +140,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   `parseInLoadedChat`), and the send preflight and job follow (`loadJobTarget` in `serverCommands.ts`). The last two
   hydrate in full when a tab plugin could run during the job: a plugin getter or `chatOutput` cannot complete a window
   later, since `canRefreshChat` refuses a copy while `isChatStreamedHere`.
+- A send from a detached older window installs the bounded live tail through `ensureChatTailLoaded`
+  ([chat screen](chat-screen.md#composer-controls)).
 - `readDetachedChatRows` reads a `chatWindows` slice without installing rows, metadata, revision or locks. Suggestions
   (last 10 rows) and input hooks (`collectTranslatorHistory`'s rule) use held rows when the held tail suffices, else
   page it from the server tail at one revision, restarting when it moves, and fall back to `ensureFullChatLoaded`.
@@ -170,12 +173,13 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   tracks only that field, for the readers of a chat's [effective character](persistence.md#character-versions).
 - A live update reaches `noteRemoteChat` ([chat live updates](live-updates.md#chat-live-updates)); its comment gives
   what a loaded chat, an unloaded member and a new chat take. The idle refresh does not load an unloaded member.
-- The idle and deferred refreshes in `resourceSync.svelte.ts` read a tail window (`chatRefreshWindow`: held rows plus
-  80, at most 2000) and install it through `finishIdleChatWindowRefresh` or `finishDeferredChatWindowReload`: from the
-  first held row on when the answer holds that row (`windowRefreshCopy`), else as returned. Chats without a window and
-  detached older windows are read whole. Whole copies the feed, deferred or conflict paths install over a tail window
-  keep it from a surviving first held row (`projectChatTail`); `loadChat` installs whole, so `ensureFullChatLoaded`
-  completes.
+- The idle and deferred refreshes (`readChatRefreshes` in `resourceSync.svelte.ts`) read each held window as a window
+  with its omitted metadata (`chatRefreshWindow`, [server reads](server-resources.md#read-budget)): a live tail from its
+  first held row through the newest, a detached older window in place with its named summary beside it. Complete chats
+  are read whole, and so is every chat when a server without `chatWindows` answers 400. `windowRefreshCopy` decides what
+  `finishIdleChatWindowRefresh` and `finishDeferredChatWindowReload` install.
+- Whole copies the feed, deferred, job or conflict paths install over a tail window keep it from a surviving first held
+  row (`projectChatTail`); `loadChat` installs whole, so `ensureFullChatLoaded` completes.
 - The refresh queue in `resourceSync.svelte.ts` reads summary lists for live list updates, for characters a recovery
   inserted or refreshed (`hydrate`: what the server's list has no room for is discarded with the notice), for characters
   an acknowledgement showed another writer's chats of (`listRefresh`, keeping a queued reorder), and for idle stale or
@@ -230,20 +234,25 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 
 ### Job hydration
 
-- A job chat's whole `resource` event reaches `hydrateChat` via `applyHydration`; a `chatPatch` reaches
-  `hydrateChatPatch` (`network/generationJobs.ts`); its comment and `resolveJobChatPatch` give the `streamed` and
-  `mismatch` rules; a `mismatch` keeps revision and watermark. Then `requestResync` in `generationJobs.ts` may ask for
-  the whole chat when it is stale and the local hold is clear. The next whole `resource` for the job chat clears the
+- A windowed or unloaded job chat is sent as `chatWindow` events ([job recovery](network-jobs.md#job-recovery)).
+- A job chat's whole `resource` event reaches `hydrateChat` via `applyHydration`, a `chatWindow` reaches
+  `hydrateChatWindow` via `applyWindowHydration`, and a `chatPatch` reaches `hydrateChatPatch`
+  (`network/generationJobs.ts`). Their comments and `resolveJobChatPatch` give the `streamed` and `mismatch` rules; a
+  `mismatch` keeps revision and watermark. Then `requestResync` in `generationJobs.ts` may ask again, with the view the
+  mirror holds then, when the chat is stale and the local hold is clear. The next copy for the job chat clears the
   request.
-- A whole job copy over a tail window installs from the first held row on when that row survives (`projectChatTail`),
-  keeping the held window's omitted metadata. The wire copy and the job's remembered hydration stay whole.
+- A `chatWindow` installs into a loaded chat or a pinned unloaded one (`hasChatPin`, a follower that never loaded it)
+  and never replaces a complete chat. A whole job copy over a tail window installs from the first held row on when that
+  row survives (`projectChatTail`), keeping the held window's omitted metadata. The job's remembered hydration is the
+  copy as sent.
 - On `busy` or a whole copy refused for local work, the job socket's `resyncAfterLocalWork` coordinates a resync with
   `flushResources` and `chatHydrationHold`. See that function's contract and `MAX_RESYNC_WAIT_MS` for retry bounds.
 
 ### Callback hydration
 
-- See `jobChannel.ts`'s module header and `readChatForReceipt` for the socket receipt's flush and fenced read through
-  `prepareChatHydrationRefresh` and `applyHydration`.
+- See `jobChannel.ts`'s module header and `readChatForReceipt` for the socket receipt's flush, remembered replay and
+  fenced read through `prepareChatHydrationRefresh`: whole for a complete mirror, else a bounded window, and whole as
+  the last fallback.
 
 ### Server memory writes
 
@@ -362,7 +371,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - Slow: `pnpm --silent test:agent --tags-filter=slow src/ts/storage/tests/chatStore*.test.ts resourceSyncHydration`. See
   the [slow-test table](test-harness.md#slow-test-table).
 - `e2e`: `e2e/lazyChats.spec.ts`, lazy loading; `e2e/multiClient.spec.ts`, two clients;
-  `e2e/multiClientGeneration.spec.ts`, lock readers.
+  `e2e/multiClientGeneration.spec.ts`, lock readers; `e2e/transformAndWindowedSeam.spec.ts`, windowed sends and job
+  sockets.
 
 ## Known Hazards
 
@@ -399,6 +409,9 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   next boot: no deletion acknowledgement or `forgetCharacter` comes for it. The leak is bounded to that session's
   resend-bearing chats, whose payloads can be whole chat snapshots. Decision: Found Issues Decisions (owner,
   2026-11-08).
+- Reroll, unReroll, screenshots, slash commands, the input-hook fallback, 409 recovery (`recoverChatConflicts`) and
+  plugin-capable job follows read the chat whole, and it stays complete until evicted. A live-tail refresh past 2000
+  rows or the read budget installs the newest bounded tail. Decision: Windowed Chat Completion (Limitations).
 - The own-save echo of an unloaded chat's list field can ask for a summary-list read. Decision: Found Issues Decisions
   (owner, 2026-11-08).
 - A followed job's generation that never got a `serverGenerations` entry keeps its feed lock past the job's terminal

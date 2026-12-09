@@ -93,6 +93,13 @@ Look for component contracts in their `<script>` headers and module contracts in
   [Unload](resource-sync.md#unload).
 - While only a window of the chat is held, `reroll`, `unReroll`, and `screenShot` first call `ensureFullChatLoaded` and
   recheck the selected chat after it.
+- A send from a detached older window (`chatWindow(...).hasNewer`) goes through `sendTail` after a checked flush. Its
+  `peek` reads only the last stored row for an empty Send or Continue, so a refusal, a declined _says nothing_ or a
+  Draft hook leaves the reader's window. Its `install` puts the bounded live tail in place (`ensureChatTailLoaded`,
+  [selection](chat-store.md#selection)) just before a send consumes its input, and the transcript follows it
+  (`followSendTail`). `sendMain`, `sendDraftMessage` and `sendChatMain` give the order and the rechecks on that tail.
+- When a refresh or job copy replaces a detached window's rows, `observedTranscript` keeps the reader's end on its
+  message by id.
 - The HypaV2 menu can open the alert while `memoryEditorWriteFence` is active. It initializes missing `hypaV2Data` only
   if the sidebar's memory write fence allows it.
 - `bindingIncomplete` makes the main, Draft, and translation composers read-only while preserving their focus and text.
@@ -161,6 +168,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   The context meter's memory switch and the HypaV2 fence are shared with the [sidebar](ui-theming.md#sidebar).
 - Shared UI rules (theme tokens, chat writes through the chat module, locked messages, HTML boundaries) are in
   [UI invariants](ui-theming.md#invariants).
+- The held window and its refreshes, which replace a detached window's rows in place, are in
+  [chat store](chat-store.md#summaries-and-refresh).
 
 ## Invariants
 
@@ -187,8 +196,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   suites, installs fake timers, and stubs the chip's rectangle (happy-dom has no layout). Each suite mocks `authFetch`
   for the count route: each count is one request the test answers when it chooses, so fake timers and deferred answers
   drive the debounce and the races.
-- `DefaultChatScreen.controls.test.ts` and `DefaultChatScreen.foreignProgress.test.ts` mock the screen's children.
-  `tests/ChatsStub.svelte` supplies the transcript's follow, reveal, and hold interfaces.
+- `DefaultChatScreen.controls.test.ts` and `DefaultChatScreen.foreignProgress.test.ts` mock the screen's children. The
+  controls and `DefaultChatScreen.drafts.test.ts` suites cover sends from a detached window. `tests/ChatsStub.svelte`
+  supplies the transcript's follow, reveal, and hold interfaces.
 - `screenshotExport.test.ts` fakes canvases (happy-dom has no 2D context), counting sizes, draws, and releases.
 - `DefaultChatScreen.screenshot.test.ts` uses `tests/ChatsStub.svelte` to supply newest-first `.risu-chat` rows and
   mocks the export plan and capture.
@@ -208,6 +218,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   SVG, and decoded-image garbage that the browser reclaims lazily. Per-page releases do not bound this peak; reducing
   copied custom properties needs pixel comparisons. Decision: measured miss recorded 2026-11-09
   ([audit](../reports/measurements/client/screenshot-memory-2026-11-09.md)).
+- From a detached older window the side menu's Continue stays disabled (`canContinue`), and reroll, unReroll,
+  screenshots and slash commands load the whole chat. Decision: Windowed Chat Completion (Limitations).
 
 ### Gotchas
 
