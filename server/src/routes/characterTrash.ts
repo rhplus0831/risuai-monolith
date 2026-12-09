@@ -3,6 +3,7 @@ import { isValidResourceId, RESOURCE_EPOCH_HEADER } from "../../../shared/resour
 import type { ResourceStore } from "../data/resourceStore.ts";
 import type { MaintenanceGate } from "../data/snapshots.ts";
 import { readJsonBody } from "../http/body.ts";
+import { compressedJson } from "../http/compressedJson.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
 import { limitedBody } from "./limitedBody.ts";
@@ -53,7 +54,7 @@ export function registerCharacterTrashRoutes(
                     c.req.header(RESOURCE_EPOCH_HEADER),
                     characterHeld,
                 );
-                return "error" in result ? c.json(result, 409) : c.json(result, 200);
+                return "error" in result ? c.json(result, 409) : await compressedJson(c, result);
             } catch (error) {
                 return storeErrorResponse(c, error);
             }

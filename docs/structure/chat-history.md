@@ -166,6 +166,9 @@
   cannot change its pages. It emits `application/json; charset=utf-8` as a `ReadableStream<Uint8Array>`, reading one
   page at a time with backpressure. Neither a whole chat envelope nor its full JSON string is assembled. Cancellation
   and shutdown close the snapshot and release the tracked operation.
+- When `Accept-Encoding` takes zstd or gzip, the download is compressed at level 1 while it streams
+  (`compressedStream`). It closes the snapshot once its pages are read, but keeps its transfer slot and stream deadline
+  until its output is read, cancelled or cut off.
 - Both actions follow `exportChatMemory`: sealed `hypaV3Data` goes, candidates are normalized, and message and candidate
   `generationInfo.memory` receipts go only when `memoryRows` is true. Structured memory appears in files only when at
   least one page, event, or thread exists.

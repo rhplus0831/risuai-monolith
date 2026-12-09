@@ -4,6 +4,7 @@ import { TRANSLATE_MESSAGE_PATH } from "../../../shared/translation/route.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { isValidResourceId, type ResourceStore } from "../data/resourceStore.ts";
 import { readJsonBody } from "../http/body.ts";
+import { compressedJson } from "../http/compressedJson.ts";
 import type { TranslateMessageRequest, TranslationRunner } from "../translation/runner.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
@@ -83,7 +84,7 @@ export function registerTranslateRoutes(
         const result = await runner.translate(body);
         c.header("Cache-Control", "no-store");
         if (result.ok) {
-            return c.json({ outcome: result.outcome, translation: result.translation });
+            return compressedJson(c, { outcome: result.outcome, translation: result.translation });
         }
         if (result.status === 503) {
             c.header("Retry-After", "5");

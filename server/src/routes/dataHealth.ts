@@ -2,6 +2,7 @@ import type { Hono, MiddlewareHandler } from "hono";
 import { DATA_HEALTH_REPAIR_PATH, DATA_HEALTH_SCAN_PATH } from "../../../shared/dataHealth.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { createDataHealth, DataHealthConflictError } from "../data/dataHealth.ts";
+import { compressedJson } from "../http/compressedJson.ts";
 import { InsufficientStorageError } from "../http/diskSpace.ts";
 import { readJsonBody } from "../http/body.ts";
 import type { AppEnv } from "../types.ts";
@@ -25,7 +26,7 @@ export function registerDataHealthRoutes(
     app.post(DATA_HEALTH_SCAN_PATH, noStore, options.limiter, authenticated, limitedBody(16 * 1024), async (c) => {
         try {
             if (c.req.raw.body) await c.req.arrayBuffer();
-            return c.json(await health.scan(c.req.header(RESOURCE_EPOCH_HEADER), c.req.raw.signal));
+            return await compressedJson(c, await health.scan(c.req.header(RESOURCE_EPOCH_HEADER), c.req.raw.signal));
         } catch (error) {
             if (c.req.raw.signal.aborted) return c.json({ error: "DataHealthScanAborted" }, 400);
             if (error instanceof DataHealthConflictError) return c.json({ error: error.message }, 409);

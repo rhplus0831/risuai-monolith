@@ -33,9 +33,8 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
 - `server/src/routes/requestHistory.ts` `registerRequestHistoryRoutes`: list, read, delete, share, and shares list. Its
   comment owns query shapes, status codes, and write order. Client entrypoints in `src/ts/network/requestHistory.ts`:
   `listRequestHistory`, `readRequestHistory`, `deleteRequestHistory`, `shareRequestHistory`, `listRequestHistoryShares`,
-  `RequestHistoryError`, `listRequestHistoryJobs`, `readRequestHistoryJob`. The row read and jobs page answer through
-  `compressedJson` in `server/src/http/compressedJson.ts`, so large details and job lists can arrive zstd or gzip
-  encoded.
+  `RequestHistoryError`, `listRequestHistoryJobs`, `readRequestHistoryJob`. The row read and the summary, job and share
+  lists answer through `compressedJson` (`server/src/http/compressedJson.ts`), zstd or gzip when large.
 - Job timings: `server/src/jobs/jobTiming.ts` `createJobTiming` and `meteredDeps`. See `timings` in
   `server/src/jobs/generationJobs.ts` for registry integration and `shared/requestHistory.ts` for `RequestHistoryJob`,
   `RequestHistoryJobTiming`, `parseJobTiming`, and `REQUEST_HISTORY_JOB_METERS`.

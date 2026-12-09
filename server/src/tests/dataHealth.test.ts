@@ -163,7 +163,11 @@ function holdAssetCheck(asset: string) {
 it("reports no findings for a clean store", async ({ onTestFinished }) => {
     const server = await createResourceTestClient();
     onTestFinished(server.close);
-    expect(await scan(server)).toMatchObject({
+    const response = await server.request(scanPath, { method: "POST" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("vary")).toContain("Accept-Encoding");
+    expect(await response.json()).toMatchObject({
         epoch: server.epoch,
         integrity: "ok",
         totalFindings: 0,

@@ -18,6 +18,7 @@ import { isOocId } from "../../../shared/ooc.ts";
 import { STRUCTURED_MEMORY_LIMITS, STRUCTURED_MEMORY_REBUILD_MODES } from "../../../shared/structuredMemory.ts";
 import { isValidResourceId } from "../data/resourceStore.ts";
 import { readJsonBody } from "../http/body.ts";
+import { compressedJson } from "../http/compressedJson.ts";
 import { parseGenerationHooks } from "../jobs/channel.ts";
 import type { GenerationJobs } from "../jobs/generationJobs.ts";
 import type { CompletionHolds } from "../push/completionHolds.ts";
@@ -561,7 +562,7 @@ export function registerGenerationRoutes(
             return denied;
         }
         const status = jobs.status(c.req.param("id"), c.req.query("clientId"));
-        return status ? c.json(status) : c.json({ error: "Generation not found" }, 404);
+        return status ? compressedJson(c, status) : c.json({ error: "Generation not found" }, 404);
     });
 
     /** DELETE ?clientId= aborts a participant's job: { aborted }; 404 for an unknown or another client's job. */

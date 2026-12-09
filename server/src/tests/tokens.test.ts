@@ -13,6 +13,8 @@ import {
     type TokenizerFamily,
     type Tokenizers,
 } from "../prompt/tokenizers/index.ts";
+import * as tokenizerWorkers from "../prompt/tokenizers/workerHost.ts";
+import { createResourceTestClient } from "./testSupport.ts";
 import { SMOKE_TEXTS } from "../prompt/tokenizers/loadAll.ts";
 import { readTokenizerPayload, resolveTokenizerPayload } from "../prompt/tokenizers/payloads.ts";
 import {
@@ -1154,4 +1156,21 @@ describe("ChatTokenCounter (the shared token arithmetic)", () => {
             3 + 1 + (85 + 170) + (85 + 4 * 170) + (2 + 1 + 1 + 1),
         );
     });
+});
+
+it("varies token encode responses on Accept-Encoding and preserves no-store", async () => {
+    const worker = vi.spyOn(tokenizerWorkers, "createWorkerTokenizers").mockReturnValue({
+        load: async () => {},
+        encode: async () => Uint32Array.of(7, 11, 13),
+        count: async () => 3,
+        dispose: async () => {},
+    } satisfies Tokenizers);
+    onTestFinished(() => worker.mockRestore());
+    const client = await createResourceTestClient();
+    onTestFinished(client.close);
+    const response = await client.json("/api/tokens/encode", { tokenizer: "tik", text: "hello" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("vary")).toContain("Accept-Encoding");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ ids: [7, 11, 13] });
 });

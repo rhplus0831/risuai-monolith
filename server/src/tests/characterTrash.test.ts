@@ -93,7 +93,9 @@ describe("character trash routes", () => {
 
     it("stamps only the first trash transition and restores while generation holds the character", async () => {
         const { client, revision, change } = await setup();
-        const marked = await body<CharacterTrashAnswer>(await change("trash"));
+        const trashed = await change("trash");
+        expect(trashed.headers.get("vary")).toContain("Accept-Encoding");
+        const marked = await body<CharacterTrashAnswer>(trashed);
         expect(marked).toMatchObject({ characterId: "c", trashTime: NOW, data: { chaId: "c", trashTime: NOW } });
         expect(marked.revision).not.toBe(revision);
         vi.setSystemTime(NOW + 1000);
@@ -113,7 +115,9 @@ describe("character trash routes", () => {
             revision: marked.revision,
             trashTime: NOW,
         });
-        const restored = await body<CharacterTrashAnswer>(await change("restore"));
+        const response = await change("restore");
+        expect(response.headers.get("vary")).toContain("Accept-Encoding");
+        const restored = await body<CharacterTrashAnswer>(response);
         expect(restored.trashTime).toBeNull();
         expect("data" in restored && restored.data).not.toHaveProperty("trashTime");
         expect(await body(await change("restore"))).toEqual(restored);
@@ -139,7 +143,9 @@ describe("character trash routes", () => {
     it("cascades permanent deletion and refuses every action from a previous incarnation or future revision", async () => {
         const { client, change, read } = await setup();
         const marked = await body<CharacterTrashAnswer>(await change("trash"));
-        expect(await body(await change("delete", marked.revision))).toEqual({
+        const deleted = await change("delete", marked.revision);
+        expect(deleted.headers.get("vary")).toContain("Accept-Encoding");
+        expect(await body(deleted)).toEqual({
             characterId: "c",
             revision: marked.revision,
             trashTime: NOW,
@@ -148,7 +154,9 @@ describe("character trash routes", () => {
         const gone = await read();
         expect(gone.items[0]).toMatchObject({ revision: null, data: null });
         expect(gone.chatCollections).toEqual([{ characterId: "c", order: null, chats: [] }]);
-        expect(await body(await change("delete", marked.revision), 409)).toEqual({ error: "stale", revision: null });
+        const stale = await change("delete", marked.revision);
+        expect(stale.headers.get("vary")).toBeNull();
+        expect(await body(stale, 409)).toEqual({ error: "stale", revision: null });
         const current = await client.create("characters", "c", { chaId: "c", name: "Replacement" });
         const parsed = parseRevisionToken(current)!;
         for (const action of ["trash", "restore", "delete"] as const) {

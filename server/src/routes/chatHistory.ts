@@ -49,6 +49,7 @@ import type { ResourceKindRegistry } from "../data/kinds.ts";
 import type { MaintenanceGate } from "../data/snapshots.ts";
 import { MaintenanceError } from "../data/snapshots.ts";
 import { readJsonBody } from "../http/body.ts";
+import { compressedJson, compressedStream, pickEncoding } from "../http/compressedJson.ts";
 import { type DiskStatfs, ensureFreeSpace, InsufficientStorageError, liveDatabaseBytes } from "../http/diskSpace.ts";
 import { makeStaging, spool } from "../http/spool.ts";
 import type { AppEnv } from "../types.ts";
@@ -134,7 +135,10 @@ function parseDeleteScope(body: Record<string, unknown>): ChatHistoryDeleteScope
  *   creation order with their state, optionally of one character and only those not connected.
  * - `GET /captures?characterId&chatId&cursor&limit`: `ChatHistoryCapturePage`, one lineage's
  *   captures newest first; 404 `missing` when the store has no lineage of that chat.
- * - `POST /download` `{ id, includeMemos? }`: a streamed chat JSON file after page validation.
+ * - `POST /download` `{ id, includeMemos? }`: a streamed chat JSON file after page validation, sent
+ *   zstd or gzip (level 1, `pickEncoding`) when the request's `Accept-Encoding` takes one, with
+ *   `Vary: Accept-Encoding` either way. The stream deadline and the transfer slot hold until the
+ *   answer's bytes, compressed or not, are read to their end, cancelled, or cut off.
  * - `POST /restore` `{ id, createdAtLabel? }`: a fresh live chat and atomic memory restore.
  * - `POST /pin` `{ id, pinned }`: `ChatHistoryPinAnswer`; 404 `missing`, 409 `pinLimit`.
  * - `POST /delete` with a `ChatHistoryDeleteScope`: `ChatHistoryDeleteAnswer`; pinned captures go
@@ -413,7 +417,10 @@ export function registerChatHistoryRoutes(
         const result = history.listCaptures(characterId, chatId, { cursor: page.cursor, limit: page.limit });
         switch (result.outcome) {
             case "ok":
-                return c.json({ captures: result.captures, next: result.next } satisfies ChatHistoryCapturePage);
+                return compressedJson(c, {
+                    captures: result.captures,
+                    next: result.next,
+                } satisfies ChatHistoryCapturePage);
             case "missing":
                 return refuse(c, 404, "missing");
             default:
@@ -505,15 +512,29 @@ export function registerChatHistoryRoutes(
                             clearTimeout(timer);
                             timer = setTimeout(expire, streamMs);
                             timer.unref?.();
+                            const pages = capture.json(body.includeMemos === true, hasMemory, signal);
+                            const encoding = pickEncoding(c.req.header("accept-encoding"));
+                            c.header("Vary", "Accept-Encoding", { append: true });
+                            if (encoding === null) {
+                                return c.body(captureStream(pages, signal, finish), 200, {
+                                    "Content-Type": "application/json; charset=utf-8",
+                                });
+                            }
+                            // The pages end while compressed output is still unread, so their end only
+                            // closes the snapshot. The compressed stream ends the transfer: the deadline
+                            // and the transfer slot hold until its output is read, cancelled, or cut.
+                            const snapshot = capture;
                             return c.body(
-                                captureStream(
-                                    capture.json(body.includeMemos === true, hasMemory, signal),
+                                compressedStream(
+                                    captureStream(pages, signal, () => snapshot.close()),
+                                    encoding,
                                     signal,
                                     finish,
                                 ),
                                 200,
                                 {
                                     "Content-Type": "application/json; charset=utf-8",
+                                    "Content-Encoding": encoding,
                                 },
                             );
                         })();

@@ -29,17 +29,33 @@ import type { AuthStore } from "./auth.ts";
  * Reverse-proxy responses drop CSP, Clear-Site-Data, cache policy, and obsolete encoding/framing.
  *
  * GET /hub-proxy/* uses no auth and only the configured hub (default https://sv.risuai.xyz), forwarding
- * its suffix/query with the hub Origin and allowlisted content and x-risuai-info headers. It follows at most one same-origin
- * redirect, passing external redirects back to the browser. Its responses strip obsolete
- * encoding/framing headers, Clear-Site-Data and all Set-Cookie fields, replace the hub's CSP with the asset sandbox
- * policy, and set nosniff. The sandbox and nosniff also cover the limiter's 429 and request failures'
- * 502; stream failures close the body. Content-Type is passed through only when the hub sends it.
+ * its suffix/query with the hub Origin and allowlisted content and x-risuai-info headers. The browser's
+ * conditional validators (If-None-Match, If-Modified-Since) go to the hub on that first request, so the hub's
+ * 304 reaches the browser with no body. It follows at most one same-origin redirect, passing external
+ * redirects back to the browser; the followed request carries no validator, because they name the copy
+ * cached under the first URL and a match on the new target would answer 304 for another resource. Its
+ * responses strip obsolete encoding/framing headers, Clear-Site-Data and all Set-Cookie fields, replace the
+ * hub's CSP with the asset sandbox policy, and set nosniff. The sandbox and nosniff also cover the limiter's
+ * 429 and request failures' 502; stream failures close the body. Content-Type is passed through only when
+ * the hub sends it.
  */
 
 const DEFAULT_HUB_URL = "https://sv.risuai.xyz";
 const AUX_INSPECTION_LIMIT_BYTES = 16 * 1024 * 1024;
 const MEDIA_SIGNATURE_BYTES = 12;
-const hubRequestHeaders = ["accept", "accept-language", "content-type", "range", "user-agent", "x-risuai-info"];
+const hubRequestHeaders = [
+    "accept",
+    "accept-language",
+    "content-type",
+    "if-modified-since",
+    "if-none-match",
+    "range",
+    "user-agent",
+    "x-risuai-info",
+];
+// The browser's validators name the copy it cached under the proxy URL, so a followed redirect is
+// requested without them.
+const hubValidatorHeaders = ["if-modified-since", "if-none-match"];
 
 // fetch() already decoded the body, so the upstream length/encoding/framing no longer apply.
 const strippedProxyResponseHeaders = [
@@ -609,16 +625,16 @@ export function registerProxyRoutes(
             }
             headersToSend.set("origin", new URL(hubURL).origin);
 
-            const request = (target: string) =>
+            const request = (target: string, headers: Headers) =>
                 fetch(target, {
                     method: c.req.method,
-                    headers: headersToSend,
+                    headers,
                     redirect: "manual",
                     // A client abort cancels the upstream request, including before headers arrive.
                     signal: c.req.raw.signal,
                 });
 
-            let response = await request(externalURL);
+            let response = await request(externalURL, headersToSend);
             const location = response.headers.get("location");
             if (response.status >= 300 && response.status < 400 && location) {
                 // Follow exactly one redirect, and only within the hub's origin; relative locations
@@ -626,7 +642,11 @@ export function registerProxyRoutes(
                 const next = new URL(location, externalURL);
                 if (next.origin === new URL(hubURL).origin) {
                     await response.body?.cancel().catch(() => {});
-                    response = await request(next.toString());
+                    const followedHeaders = new Headers(headersToSend);
+                    for (const name of hubValidatorHeaders) {
+                        followedHeaders.delete(name);
+                    }
+                    response = await request(next.toString(), followedHeaders);
                 }
             }
 

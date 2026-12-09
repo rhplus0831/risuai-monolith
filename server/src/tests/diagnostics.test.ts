@@ -17,6 +17,7 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiagnosticEventInput } from "../../../shared/diagnostics.ts";
 import { canonicalDiagnosticReport } from "../../../shared/diagnosticsReport.ts";
+import { createResourceTestClient } from "./testSupport.ts";
 import { createOrderedWriter } from "../data/orderedWriter.ts";
 import { createDiagnosticsJournal, type JournalFs } from "../diagnostics/journal.ts";
 import {
@@ -1209,4 +1210,14 @@ describe("queued journal writes", () => {
             }
         }
     });
+});
+
+it("varies the diagnostics response on Accept-Encoding and preserves no-store", async ({ onTestFinished }) => {
+    const client = await createResourceTestClient();
+    onTestFinished(client.close);
+    const response = await client.request("/api/diagnostics");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("vary")).toContain("Accept-Encoding");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toMatchObject({ events: expect.any(Array), state: expect.any(Object) });
 });

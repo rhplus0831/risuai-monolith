@@ -28,6 +28,7 @@ import {
 } from "../http/assetThumbnails.ts";
 import { bumpAssetLease, withAssetLocks } from "../http/assetLeases.ts";
 import { readJsonBody } from "../http/body.ts";
+import { compressedJson } from "../http/compressedJson.ts";
 import { isMissingFileError, iteratorStream, STORAGE_READ_FLAGS, storedFileRecord } from "../http/recordStream.ts";
 import { UNTRUSTED_CONTENT_CSP } from "../http/securityHeaders.ts";
 import type { AppEnv } from "../types.ts";
@@ -1168,7 +1169,7 @@ export function registerStorageRoutes(
                 c.req.raw.signal,
             );
             c.header("Cache-Control", "no-store");
-            return c.json({
+            return compressedJson(c, {
                 missing: [...asked].filter(([, file]) => file === null || !present.has(file)).map(([name]) => name),
             });
         },

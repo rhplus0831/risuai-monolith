@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import zlib from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { contentPageHash } from "../data/contentPages.ts";
 import fs from "node:fs/promises";
@@ -377,7 +378,13 @@ it("pages a single lineage's captures newest first with previews from each captu
     await writeChats(client, [newChat(trashed, "Bridge")]);
     await answer(await run(client));
 
-    const first = await captures(client, active, { limit: "1" });
+    const response = await client.request(
+        history(`captures?${new URLSearchParams({ ...active, limit: "1" })}`),
+        {},
+        null,
+    );
+    expect(response.headers.get("vary")).toContain("Accept-Encoding");
+    const first = await answer<ChatHistoryCapturePage>(response);
     expect(first.next).not.toBeNull();
     expect(first.captures).toMatchObject([
         {
@@ -1618,6 +1625,188 @@ it("downloads memos only on opt-in and keeps a consistent snapshot through captu
     const file = await answer<ChatHistoryEnvelope>(response);
     expect(file.data.memos).toEqual(memos);
     expect(file.data.message).toEqual([firstMessage]);
+});
+
+it.each(["zstd", "gzip"] as const)("downloads %s with the same decoded bytes as identity", async (encoding) => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const [{ id }] = (await captures(client)).captures;
+    capturedFields(client, id, { memos: { note: { text: "Private 한글", createdAt: 1, updatedAt: 2 } } });
+    const body = { id, includeMemos: true };
+    const identity = await client.json(history("download"), body, { headers: { "accept-encoding": "identity" } }, null);
+    expect(identity.status).toBe(200);
+    expect(identity.headers.get("content-encoding")).toBeNull();
+    expect(identity.headers.get("vary")).toContain("Accept-Encoding");
+    const expected = Buffer.from(await identity.arrayBuffer());
+    const response = await client.json(history("download"), body, { headers: { "accept-encoding": encoding } }, null);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-encoding")).toBe(encoding);
+    expect(response.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    expect(response.headers.get("vary")).toContain("Accept-Encoding");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const bytes = Buffer.from(await response.arrayBuffer());
+    expect(encoding === "zstd" ? zlib.zstdDecompressSync(bytes) : zlib.gunzipSync(bytes)).toEqual(expected);
+});
+
+/** Observe the real SQLite readers reaching EOF without consuming the HTTP output. */
+function captureSourceEnds(count: number) {
+    const open = captureStore.openCapture;
+    const opening = vi.spyOn(captureStore, "openCapture");
+    return Array.from({ length: count }, () => {
+        const ended = deferred();
+        opening.mockImplementationOnce((...args) => {
+            const capture = open(...args);
+            return {
+                ...capture,
+                async *json(...args) {
+                    yield* capture.json(...args);
+                    ended.resolve();
+                },
+            };
+        });
+        return ended.promise;
+    });
+}
+
+it.each([
+    ["zstd", "read"],
+    ["gzip", "cancel"],
+] as const)("holds a %s download slot past source EOF until %s", async (encoding, end) => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const [{ id }] = (await captures(client)).captures;
+    const sourceEnds = captureSourceEnds(4);
+    const responses: Response[] = [];
+    const download = () => client.json(history("download"), { id }, { headers: { "accept-encoding": encoding } }, null);
+    try {
+        for (let i = 0; i < 4; i++) {
+            const response = await download();
+            responses.push(response);
+            expect(response.status).toBe(200);
+            expect(response.headers.get("content-encoding")).toBe(encoding);
+        }
+        await Promise.all(sourceEnds);
+        const blocked = await download();
+        if (blocked.status === 200) responses.push(blocked);
+        expect(blocked.status).toBe(409);
+        expect(blocked.headers.get("retry-after")).toBe("5");
+        expect(await blocked.json()).toEqual({ error: "running" });
+        if (end === "read") {
+            const bytes = Buffer.from(await responses[0].arrayBuffer());
+            const decoded = encoding === "zstd" ? zlib.zstdDecompressSync(bytes) : zlib.gunzipSync(bytes);
+            expect(JSON.parse(decoded.toString()).data.message).toEqual([firstMessage]);
+        } else await responses[0].body!.cancel();
+        const next = await download();
+        responses.push(next);
+        expect(next.status).toBe(200);
+        const full = await download();
+        if (full.status === 200) responses.push(full);
+        expect(full.status).toBe(409);
+        expect(await full.json()).toEqual({ error: "running" });
+    } finally {
+        await Promise.allSettled(
+            responses.filter((response) => !response.bodyUsed).map((response) => response.body!.cancel()),
+        );
+    }
+});
+
+it.each(["zstd"] as const)("errors a stalled %s download at the deadline after source EOF", async (encoding) => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const [{ id }] = (await captures(client)).captures;
+    const sourceEnds = captureSourceEnds(4);
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now });
+    const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+    try {
+        for (let i = 0; i < 4; i++) {
+            const response = await client.json(
+                history("download"),
+                { id },
+                { headers: { "accept-encoding": encoding } },
+                null,
+            );
+            expect(response.status).toBe(200);
+            expect(response.headers.get("content-encoding")).toBe(encoding);
+            readers.push(response.body!.getReader());
+        }
+        await Promise.all(sourceEnds);
+        await vi.advanceTimersByTimeAsync(300_000);
+        for (const reader of readers)
+            await expect.soft(reader.read()).rejects.toThrow("The capture transfer took too long");
+        const file = await answer<ChatHistoryEnvelope>(await client.json(history("download"), { id }, {}, null));
+        expect(file.data.message).toEqual([firstMessage]);
+    } finally {
+        await Promise.allSettled(readers.map((reader) => reader.cancel()));
+    }
+});
+
+it.each([
+    ["zstd", "abort"],
+    ["gzip", "shutdown"],
+] as const)("releases a %s capture snapshot and transfer on %s", async (encoding, end) => {
+    const client = await start();
+    await seed(client);
+    await answer(await run(client));
+    const [{ id }] = (await captures(client)).captures;
+    const entered = deferred();
+    const release = deferred();
+    const closed = vi.fn();
+    const open = captureStore.openCapture;
+    vi.spyOn(captureStore, "openCapture").mockImplementationOnce((...args) => {
+        const capture = open(...args);
+        return {
+            ...capture,
+            async *json(...args) {
+                entered.resolve();
+                await release.promise;
+                yield* capture.json(...args);
+            },
+            close() {
+                capture.close();
+                closed();
+            },
+        };
+    });
+    const abort = new AbortController();
+    const response = await client.json(
+        history("download"),
+        { id },
+        { signal: abort.signal, headers: { "accept-encoding": encoding } },
+        null,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-encoding")).toBe(encoding);
+    const reader = response.body!.getReader();
+    const others: Response[] = [];
+    try {
+        await entered.promise;
+        expect(closed).not.toHaveBeenCalled();
+        for (let i = 0; i < 3; i++) {
+            const other = await client.json(history("download"), { id }, {}, null);
+            others.push(other);
+            expect(other.status).toBe(200);
+        }
+        expect(await answer(await client.json(history("download"), { id }, {}, null), 409)).toEqual({
+            error: "running",
+        });
+        if (end === "abort") abort.abort(new Error("client gone"));
+        else client.context.beginShutdown();
+        await expect(reader.read()).rejects.toBeDefined();
+        expect(closed).toHaveBeenCalled();
+        if (end === "abort") {
+            const next = await client.json(history("download"), { id }, {}, null);
+            others.push(next);
+            expect(next.status).toBe(200);
+        }
+    } finally {
+        release.resolve();
+        await Promise.allSettled([reader.cancel(), ...others.map((other) => other.body!.cancel())]);
+    }
+    await client.context.dispose();
 });
 
 it.each(["download", "restore"])("validates %s requests and missing captures", async (action) => {

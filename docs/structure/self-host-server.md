@@ -60,8 +60,10 @@ strictly checks the server and `shared/`.
   `createRateLimiter`, `rateLimitKey`. `server/src/http/clientIp.ts` client IPs: `parseTrustProxyEnv`, `compileTrust`,
   `getClientIp`.
 - `server/src/http/compressedJson.ts` `compressedJson`, `COMPRESS_MIN_BYTES`: zstd or gzip for large JSON answers. Route
-  modules opt in per answer; streams, sockets and proxies never use it. `server/src/http/staticCache.ts` the client and
-  `dist/` caching: `createStaticCache`, `serveCachedIndex`, `STATIC_COMPRESSIBLE_EXTENSIONS`.
+  modules opt in per answer. `compressedStream` compresses the
+  [chat history download](chat-history.md#routes-and-client) after `pickEncoding`; other streams, sockets and proxies
+  never use it. `server/src/http/staticCache.ts` the client and `dist/` caching: `createStaticCache`,
+  `serveCachedIndex`, `STATIC_COMPRESSIBLE_EXTENSIONS`.
 - `server/src/http/diskSpace.ts` `freeBytes`.
 - `server/src/data/sqliteMaintenance.ts` the [storage maintenance](#storage-maintenance) helpers for SQLite stores:
   `initializeAutoVacuum`, `incrementalVacuum`, `checkpointWal`, `storageMetrics`.

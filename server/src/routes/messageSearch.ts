@@ -18,6 +18,7 @@ import {
 } from "../data/resourceStore.ts";
 import type { MaintenanceGate } from "../data/snapshots.ts";
 import { readJsonBody } from "../http/body.ts";
+import { compressedJson } from "../http/compressedJson.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
 import { limitedBody } from "./limitedBody.ts";
@@ -245,7 +246,8 @@ export function registerMessageSearchRoutes(
                 next: outcome.next ? encodeCursor(outcome.next) : null,
                 scannedBytes: outcome.scannedBytes,
             };
-            return c.json(page);
+            // Awaited so the search keeps its slot, and the catch sees a failure, until the answer is built.
+            return await compressedJson(c, page);
         } catch (error) {
             if (error instanceof MessageSearchEpochError) {
                 const body: MessageSearchEpochConflict = { error: error.message, reason: "epoch" };

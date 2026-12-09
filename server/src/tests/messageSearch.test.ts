@@ -929,6 +929,7 @@ describe("POST /api/chats/search refusals", () => {
         const ok = await s.search({ query: "hit" });
         expect(ok.status).toBe(200);
         expect(ok.headers.get("cache-control")).toBe("no-store");
+        expect(ok.headers.get("vary")).toContain("Accept-Encoding");
         const slash = await s.json(`${MESSAGE_SEARCH_PATH}/`, { query: "hit" });
         expect(slash.status).toBe(200);
         expect(slash.headers.get("cache-control")).toBe("no-store");

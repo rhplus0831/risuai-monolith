@@ -963,7 +963,10 @@ describe("generation jobs over HTTP and WebSocket", () => {
             job.emit({ type: "progress", payload: { stage: "x" } });
         });
         await until(owner, 8);
-        const status = await (await request(`/api/generations/${jobId}?clientId=tab`)).json();
+        const statusResponse = await request(`/api/generations/${jobId}?clientId=tab`);
+        expect(statusResponse.status).toBe(200);
+        expect(statusResponse.headers.get("vary")).toContain("Accept-Encoding");
+        const status = await statusResponse.json();
         expect(status).toEqual({
             jobId,
             kind: "send",
@@ -974,7 +977,9 @@ describe("generation jobs over HTTP and WebSocket", () => {
             messageId: "r",
             generationId: "g1",
         });
-        expect((await request(`/api/generations/${jobId}?clientId=other`)).status).toBe(404);
+        const hidden = await request(`/api/generations/${jobId}?clientId=other`);
+        expect(hidden.status).toBe(404);
+        expect(hidden.headers.get("vary")).toBeNull();
         step((job) => {
             const applied = job.write(
                 () => ({ chats: [group(job.context.chatRevision, [checkpoint(1, "one two", true)])] }),

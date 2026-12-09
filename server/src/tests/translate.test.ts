@@ -226,6 +226,7 @@ describe("POST /api/translate/message with the Echo model", () => {
         const applied = await translate(req("r"));
         expect(applied.status, JSON.stringify(applied.body)).toBe(200);
         expect(applied.headers.get("cache-control")).toBe("no-store");
+        expect(applied.headers.get("vary")).toContain("Accept-Encoding");
         const selected = (await single("translatorPresets")).data as { selectedId: string };
         expect(applied.body).toEqual({
             outcome: "applied",

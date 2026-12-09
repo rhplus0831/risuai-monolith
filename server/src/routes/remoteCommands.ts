@@ -10,6 +10,7 @@ import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { isValidResourceId } from "../data/resourceStore.ts";
 import { readJsonBody } from "../http/body.ts";
+import { compressedJson } from "../http/compressedJson.ts";
 import type { RemoteCommands } from "../remoteCommands.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
@@ -178,7 +179,7 @@ export function registerRemoteCommandRoutes(
             return c.json({ error: "Invalid contractVersion" }, 400);
         }
         const result = commands.read(id, clientId, version);
-        return result.ok ? c.json(result.body) : c.json(result.body, result.status);
+        return result.ok ? compressedJson(c, result.body) : c.json(result.body, result.status);
     });
 
     app.post(`${REMOTE_COMMANDS_PATH}/:id/state`, noStore, limiter, authenticated, limitBody, async (c) => {
@@ -213,6 +214,6 @@ export function registerRemoteCommandRoutes(
         if (!commandId(id) || !isValidResourceId(clientId))
             return c.json({ error: "Invalid command or client id" }, 400);
         const result = commands.status(id, clientId);
-        return result.ok ? c.json(result.body) : c.json(result.body, result.status);
+        return result.ok ? compressedJson(c, result.body) : c.json(result.body, result.status);
     });
 }

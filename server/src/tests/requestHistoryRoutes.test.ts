@@ -227,6 +227,7 @@ describe("GET /api/request-history", () => {
 
         const first = await list(s, "?limit=3");
         expect(first.res.status).toBe(200);
+        expect(first.res.headers.get("vary")).toContain("Accept-Encoding");
         // The shared limiter is on the route.
         expect(first.res.headers.get("ratelimit-limit")).toBe("2000");
         expect(first.page!.items.map((item) => item.id)).toEqual(["r7", "r6", "r5"]);
@@ -643,4 +644,19 @@ describe("GET /api/request-history/:id compression", () => {
         expect(missing.headers.get("vary")).toBeNull();
         expect(missing.headers.get("cache-control")).toBe("no-store");
     });
+});
+
+it("varies the shares list on Accept-Encoding and leaves listing failures uncompressed", async () => {
+    const s = await server();
+    const response = await s.request(`${REQUEST_HISTORY_PATH}/shares`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("vary")).toContain("Accept-Encoding");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ items: [] });
+    writeFileSync(path.join(s.savePath, "diagnostics", "shared"), "not a directory");
+    const failed = await s.request(`${REQUEST_HISTORY_PATH}/shares`);
+    expect(failed.status).toBe(500);
+    expect(failed.headers.get("vary")).toBeNull();
+    expect(failed.headers.get("cache-control")).toBe("no-store");
+    expect(await failed.json()).toEqual({ error: "The shared copies could not be read" });
 });

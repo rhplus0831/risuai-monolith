@@ -124,6 +124,8 @@ describe("remote commands over HTTP", () => {
             queued,
         );
         const read = await client.request(`${path}/speaker?clientId=desk&contractVersion=2`);
+        expect(read.status).toBe(200);
+        expect(read.headers.get("vary")).toContain("Accept-Encoding");
         expect(((await read.json()) as { command: unknown }).command).toEqual(first);
         const plain = post("plain");
         await answer(await client.json(path, plain), 200, queued);
@@ -461,7 +463,9 @@ describe("remote commands over HTTP", () => {
             stopRequested: false,
             attempt: 1,
         });
-        await answer(await client.request(`${path}/send-1/status?clientId=phone`), 200, {
+        const status = await client.request(`${path}/send-1/status?clientId=phone`);
+        expect(status.headers.get("vary")).toContain("Accept-Encoding");
+        await answer(status, 200, {
             state: "done",
             attempted: true,
             stopRequested: false,
@@ -470,6 +474,7 @@ describe("remote commands over HTTP", () => {
         });
         const closed = await client.request(`${path}/send-1?clientId=desk`);
         expect(closed.status).toBe(410);
+        expect(closed.headers.get("vary")).toBeNull();
         expect(await closed.text()).not.toContain(post().command.input);
     });
 

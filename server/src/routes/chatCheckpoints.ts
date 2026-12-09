@@ -3,6 +3,7 @@ import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import type { CheckpointService } from "../data/checkpointService.ts";
 import type { MaintenanceGate } from "../data/snapshots.ts";
 import { readJsonBody } from "../http/body.ts";
+import { compressedJson } from "../http/compressedJson.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
 import { limitedBody } from "./limitedBody.ts";
@@ -46,7 +47,7 @@ export function registerChatCheckpointRoutes(
     /** GET ?characterId=&chatId= → { epoch, checkpoints }, newest first; 400 invalid ids, 404 missing chat. */
     app.get(CHAT_CHECKPOINTS_PATH, limiter, authenticated, (c) => {
         const result = service.list({ body: c.req.query() });
-        return c.json(result.body, result.status);
+        return result.status === 200 ? compressedJson(c, result.body) : c.json(result.body, result.status);
     });
     /** GET ?characterId=&chatId= → { epoch, policy: { autoEvery, autoKeep } | null }; 400/404. */
     app.get(`${CHAT_CHECKPOINTS_PATH}/policy`, limiter, authenticated, (c) => {

@@ -18,6 +18,7 @@ import {
     type ResourceStore,
     ResourceValidationError,
 } from "../data/resourceStore.ts";
+import { createResourceTestClient } from "./testSupport.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { memoryKinds, memoryRecords, writeMemory } from "./memoryFixtures.ts";
 
@@ -1158,4 +1159,29 @@ it("restores a captured version pin by owner-list membership, including a listed
     edit(store, [{ op: "meta", set: { characterVersionId: "another-version" } }]);
     expect(loadCheckpoint(store, pinned.id).status).toBe(200);
     expect(read()).not.toHaveProperty("characterVersionId");
+});
+
+it("varies the checkpoint list on Accept-Encoding while preserving missing-chat errors", async ({ onTestFinished }) => {
+    const client = await createResourceTestClient();
+    onTestFinished(client.close);
+    await client.create("characters", "c", { chaId: "c", name: "Guide" });
+    const created = await client.json("/api/resources/batch", {
+        chats: [
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: null,
+                ops: [{ op: "create", chat: { name: "Harbor", message: [] } }],
+            },
+        ],
+    });
+    expect(created.status).toBe(200);
+    const response = await client.request("/api/chat-checkpoints?characterId=c&chatId=k");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("vary")).toContain("Accept-Encoding");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ epoch: client.epoch, checkpoints: [] });
+    const missing = await client.request("/api/chat-checkpoints?characterId=c&chatId=missing");
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("vary")).toBeNull();
 });

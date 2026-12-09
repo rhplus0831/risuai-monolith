@@ -77,8 +77,8 @@ describe("pickEncoding", () => {
         ["identity", null],
         ["zstd;q=0, gzip", "gzip"],
         ["gzip;q=1, zstd;q=0.5", "gzip"],
-        ["zstd;q=0.5, gzip;q=0.5", "zstd"],
-        ["gzip ; q = 0.8", "gzip"],
+        ["zstd;q=0.5, gzip;q=0.5", null],
+        ["gzip ; q = 0.8, identity ; q = 0.5", "gzip"],
         ["gzip;q=0, zstd;q=0, identity;q=0", null],
         ["gzip;q=0, gzip", null],
         ["*", "zstd"],
@@ -86,6 +86,13 @@ describe("pickEncoding", () => {
         ["identity;q=0, *;q=1", "zstd"],
         ["*;q=0", null],
         ["gzip;q=abc", null],
+        ["identity;q=1, gzip;q=0.1", null],
+        ["gzip;q", null],
+        ["gzip;q=", null],
+        ["gzip;q=2", null],
+        ["gzip;q=-0.5, identity;q=0", null],
+        ["identity;q=0.1, gzip;q=0.5", "gzip"],
+        ["*;q=0.5", "zstd"],
     ])("%j picks %j", (header, expected) => {
         expect(pickEncoding(header)).toBe(expected);
     });
@@ -307,4 +314,24 @@ describe("compressedJson threshold", () => {
             });
         }
     });
+});
+
+it("POST /api/assets/missing compresses a large missing list and preserves no-store", async () => {
+    const s = await createResourceTestClient();
+    servers.push(s);
+    const names = Array.from({ length: 512 }, (_, i) => `assets/${i.toString(16).padStart(64, "0")}.png`);
+    const expected = { missing: names };
+    expect(Buffer.byteLength(JSON.stringify(expected))).toBeGreaterThan(COMPRESS_MIN_BYTES);
+    for (const [accept, encoding] of [
+        ["identity", null],
+        ["gzip, zstd", "zstd"],
+        ["gzip", "gzip"],
+    ] as const) {
+        const response = await s.json("/api/assets/missing", { names }, { headers: acceptHeaders(accept) });
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-encoding")).toBe(encoding);
+        expect(response.headers.get("vary")).toContain("Accept-Encoding");
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(decode(encoding, Buffer.from(await response.arrayBuffer()))).toEqual(expected);
+    }
 });

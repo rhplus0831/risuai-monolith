@@ -162,7 +162,8 @@ export function registerRequestHistoryRoutes(
         if (!history.available()) {
             return unavailable(c);
         }
-        return c.json(
+        return compressedJson(
+            c,
             history.list({
                 ...filters.query,
                 jobId,
@@ -198,7 +199,7 @@ export function registerRequestHistoryRoutes(
     // Before `/:id`, which would take `shares` as an id.
     app.get(REQUEST_HISTORY_SHARES_PATH, limiter, authenticated, (c) => {
         const items = shares.list();
-        return items ? c.json({ items }) : c.json({ error: "The shared copies could not be read" }, 500);
+        return items ? compressedJson(c, { items }) : c.json({ error: "The shared copies could not be read" }, 500);
     });
 
     app.put(REQUEST_HISTORY_SHARE_PATH, limiter, authenticated, limitShareBody, async (c) => {

@@ -3,6 +3,7 @@ import { isTabTokenScope, playgroundFamily } from "../../../shared/tokenizerChoi
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { MaintenanceError, type MaintenanceGate } from "../data/snapshots.ts";
 import { readJsonBody, type JsonBodyResult } from "../http/body.ts";
+import { compressedJson } from "../http/compressedJson.ts";
 import type { Tokenizers } from "../prompt/tokenizers/index.ts";
 import { isTokenizerTextRefusal, tokenScopeFromTab, type TokenCounter } from "../prompt/tokens.ts";
 import type { AppEnv } from "../types.ts";
@@ -164,7 +165,7 @@ export function registerTokenRoutes(
             signal.throwIfAborted();
             const ids = await tokenizers.encode(playgroundFamily(tokenizer), text, signal);
             signal.throwIfAborted();
-            return c.json({ ids: Array.from(ids) });
+            return await compressedJson(c, { ids: Array.from(ids) });
         } catch (error) {
             if (shuttingDown()) {
                 throw new MaintenanceError("The server is shutting down");

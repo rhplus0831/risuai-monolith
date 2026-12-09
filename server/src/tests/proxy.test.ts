@@ -268,6 +268,20 @@ describe("/proxy2", () => {
 });
 
 describe("/hub-proxy", () => {
+    it("returns a hub 304 with a null body and its ETag", async () => {
+        const etag = '"hub-version"';
+        const fetching = vi
+            .spyOn(globalThis, "fetch")
+            .mockResolvedValue(new Response(null, { status: 304, headers: { ETag: etag } }));
+        onTestFinished(() => fetching.mockRestore());
+        server = createTestServer({ password: "pw", realm: { hubURL: "https://hub.invalid" } });
+        const response = await server.app.request("/hub-proxy/card", { headers: { "If-None-Match": etag } });
+        expect(response.status).toBe(304);
+        expect(response.body).toBeNull();
+        expect(response.headers.get("etag")).toBe(etag);
+        expect(await response.text()).toBe("");
+    });
+
     async function expectSandboxHeaders(response: Response) {
         const asset = await server.app.request("/api/asset/" + Buffer.from("assets/policy.txt").toString("hex"));
         const policy = asset.headers.get("content-security-policy");
@@ -390,6 +404,8 @@ describe("/hub-proxy", () => {
             RANGE: "bytes=0-99",
             "User-Agent": "hub-browser",
             "X-RisuAI-Info": "client-version",
+            "If-None-Match": '"hub-version"',
+            "If-Modified-Since": "Wed, 21 Oct 2015 07:28:00 GMT",
         };
         const blocked = {
             Authorization: "Bearer private",
@@ -415,6 +431,10 @@ describe("/hub-proxy", () => {
         expect(await redirect.text()).toBe("final body");
         expect(upstream.requests.map((request) => request.url)).toEqual(["/echo", "/redirect", "/final?from=redirect"]);
         for (const request of upstream.requests) {
+            expect(request.headers.range).toBe("bytes=0-99");
+            const followed = request.url === "/final?from=redirect";
+            expect(request.headers["if-none-match"]).toBe(followed ? undefined : allowed["If-None-Match"]);
+            expect(request.headers["if-modified-since"]).toBe(followed ? undefined : allowed["If-Modified-Since"]);
             expect(request.headers["x-risuai-info"]).toBe("client-version");
             expect(request.headers.authorization).toBeUndefined();
         }
