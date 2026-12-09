@@ -1,12 +1,134 @@
-<script lang="ts">
+<script module lang="ts">
     import { getModelInfoForMode } from "src/ts/model/modellist";
+    import { chatBinding, chatContextIds } from "src/ts/storage/chatBinding.svelte";
+    import {
+        type ChatRef,
+        chatEntry,
+        chatHasUnackedWork,
+        chatOwnerToken,
+        chatWindow,
+        findChat,
+        isChatBehind,
+        setChatMeta,
+    } from "src/ts/storage/chatStore.svelte";
+    import {
+        resolvedEffectiveCharacterNow,
+        resolveEffectiveCharacterSoon,
+    } from "src/ts/storage/characterVersions.svelte";
+    import { settings, activePreset, readPresetFieldOf, resolveModelSlot } from "src/ts/storage/settingsViews.svelte";
+    import { getUserName, replacePlaceholders } from "../../ts/util";
+
+    /**
+     * What a chat's suggestion prompt is built from, taken when one of the chat's reservations
+     * (`localSends`) began. `entry` is the registry's entry object of that reservation, which is also
+     * the chat's ref: each reservation stores a new object, so its identity names the reservation.
+     * `owner` is the character's `chatOwnerToken` at that time.
+     */
+    type InputSnapshot = { entry: ChatRef; owner: string; inputs: string };
+
+    /**
+     * The snapshots by chat key, at most one a chat. A reservation that owns one proves at its end
+     * whether the prompt's inputs changed, so its start clears nothing. Module state, not an
+     * instance's: the chat screen destroys this component while the selected chat loads and mounts
+     * it again, and the new instance sees every running reservation as new. Without the snapshot it
+     * would clear the suggestions of a reservation that changes nothing, and a reservation that
+     * ended in between would never be compared. Not reactive, and the entries stay unproxied.
+     */
+    const inputSnapshots = new Map<string, InputSnapshot>();
+
+    /**
+     * The chats (by key) whose stored suggestions `settleInputSnapshot` cleared and whose write may
+     * still be queued. The save's acknowledgement moves the chat's held revision, which a request
+     * fences its answer on, so the answer of a request started before it would be dropped. A request
+     * that follows such a clear waits for the acknowledgement (`awaitsClearSave`). Module state: the
+     * instance that wrote the clear may be destroyed before it is saved.
+     */
+    const unsavedClears = new Set<string>();
+
+    const chatKeyOf = (ref: ChatRef) => `${ref.chaId}\u0000${ref.chatId}`;
+
+    /**
+     * Whether a clear of `ref`'s stored suggestions still waits for its save, with the chat's other
+     * queued work. Read in an effect, it runs the effect again when the work is acknowledged.
+     */
+    function awaitsClearSave(ref: ChatRef): boolean {
+        const key = chatKeyOf(ref);
+        if (!unsavedClears.has(key)) return false;
+        if (chatHasUnackedWork(ref)) return true;
+        unsavedClears.delete(key);
+        return false;
+    }
+
+    /**
+     * The inputs of `ref`'s suggestion prompt as one string, or null when they cannot be read without
+     * a request: the chat is not loaded, its held rows are not the transcript's last ten, its card
+     * or its binding does not resolve, or a preset is gone. Everything is resolved for `ref`, never
+     * for the selected chat. It holds the last ten held rows (id, role, text), the effective
+     * character's name, the persona's name, the bound ids, the bound prompt preset's suggestion
+     * prompt, and the model a `submodel` request of the bound model preset runs on (the slot's
+     * resolution with its whole profile, which carries the provider's request model, and the
+     * descriptor's id). Read untracked by its callers.
+     */
+    function suggestionInputs(ref: ChatRef): string | null {
+        try {
+            const chat = findChat(ref);
+            if (!chat) return null;
+            const window = chatWindow(ref);
+            if (window && (window.hasNewer || (chat.message.length < 10 && window.startIndex > 0))) return null;
+            const character = resolvedEffectiveCharacterNow(ref).character;
+            if (!character) return null;
+            const binding = chatBinding(ref);
+            if (!binding?.ok) return null;
+            const ids = chatContextIds(binding.ids);
+            const prompt = readPresetFieldOf(ids, "autoSuggestPrompt");
+            if (typeof prompt !== "string") return null;
+            return JSON.stringify({
+                messages: chat.message.slice(-10).map(({ chatId, role, data }) => ({ chatId, role, data })),
+                character: character.name,
+                user: getUserName(ref),
+                ids,
+                prompt,
+                slot: resolveModelSlot("submodel", ids),
+                model: getModelInfoForMode("submodel", ids).id,
+            });
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * Compares a snapshot whose reservation ended with the chat as it is now and drops it; returns
+     * true while it must wait instead, because the chat is not loaded. Unchanged inputs write
+     * nothing. Changed or unreadable inputs, or a chat known to be behind the server, clear the
+     * stored suggestions when there are any, and note the clear in `unsavedClears`. A chat that is
+     * gone or belongs to another owner lifetime is left alone.
+     */
+    function settleInputSnapshot(key: string, snapshot: InputSnapshot): boolean {
+        const ref = snapshot.entry;
+        const drop = () => {
+            if (inputSnapshots.get(key) === snapshot) inputSnapshots.delete(key);
+        };
+        if (!chatEntry(ref) || chatOwnerToken(ref.chaId) !== snapshot.owner) {
+            drop();
+            return false;
+        }
+        const chat = findChat(ref);
+        if (!chat) return true;
+        drop();
+        if ((isChatBehind(ref) || suggestionInputs(ref) !== snapshot.inputs) && chat.suggestMessages?.length) {
+            setChatMeta(ref, { suggestMessages: [] });
+            unsavedClears.add(key);
+        }
+        return false;
+    }
+</script>
+
+<script lang="ts">
     import {
         selectedCharacter,
         type AnyClientCharacter,
         type ClientCharacter,
     } from "src/ts/storage/characterStore.svelte";
-    import { resolveEffectiveCharacterSoon } from "src/ts/storage/characterVersions.svelte";
-    import { settings, activePreset } from "src/ts/storage/settingsViews.svelte";
     import { requestChatData } from "src/ts/process/request/request";
     import { type OpenAIChat } from "../../ts/process/index.svelte";
     import { isLocalSend, localSends } from "src/ts/process/localSends";
@@ -15,25 +137,17 @@
     import { CopyIcon, LanguagesIcon, RefreshCcwIcon } from "@lucide/svelte";
     import { alertConfirm } from "src/ts/alert";
     import { language } from "src/lang";
-    import { getUserName, replacePlaceholders } from "../../ts/util";
     import { onDestroy, untrack } from "svelte";
     import { SvelteSet } from "svelte/reactivity";
     import {
-        type ChatRef,
-        chatEntry,
-        chatOwnerToken,
         heldChatRevision,
-        chatWindow,
-        chatHasUnackedWork,
         isChatStreamedHere,
         readDetachedChatRows,
         ensureFullChatLoaded,
         pinChat,
         currentChatRef,
-        findChat,
         selectedChat,
         selectedChatId,
-        setChatMeta,
     } from "src/ts/storage/chatStore.svelte";
     import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
     import { ParseMarkdown } from "src/ts/parser/parser.svelte";
@@ -62,7 +176,7 @@
     let chatId: string | null = $state(null);
     /** This tab's sends (`localSends`), as the subscription below last saw them. */
     let sends: ReadonlyMap<string, ChatRef | null> = $state.raw(new Map());
-    const chatKeyOf = (ref: ChatRef) => `${ref.chaId}\u0000${ref.chatId}`;
+    /** The chats whose request waits: for the chat's selection, or for the save of a clear (`awaitsClearSave`). */
     const pendingChatKeys = new SvelteSet<string>();
     /** The chat whose last suggestion request was refused for a withheld plugin, or null. */
     let refusedChatRef: ChatRef | null = $state.raw(null);
@@ -277,12 +391,43 @@
         }
     };
 
-    /** A send started in `ref`'s chat: its suggestions are cleared and nothing is requested for it. */
-    const sendStarted = (ref: ChatRef) => {
+    /** Shows `ref`'s stored suggestions, assigning only when their texts differ from the shown ones. */
+    const showStoredSuggestions = (ref: ChatRef) => {
+        const storedList = findChat(ref)?.suggestMessages;
+        const shown = suggestMessages ?? [];
+        if (shown.length !== (storedList?.length ?? 0) || shown.some((text, i) => text !== storedList?.[i])) {
+            suggestMessages = storedList;
+        }
+    };
+
+    /**
+     * Whether the reservation `entry` of the chat `key` owns an input snapshot, taking one when it
+     * can: for a reservation this instance sees begin (not one already running when it subscribed,
+     * whose start it has no inputs from) in a chat whose inputs are readable. An older snapshot of
+     * the chat that still waits for the chat to load keeps its place, and `entry` owns none.
+     */
+    const ownsInputSnapshot = (key: string, entry: ChatRef) => {
+        const held = inputSnapshots.get(key);
+        if (held?.entry === entry) return true;
+        if (!initialized || (held && settleInputSnapshot(key, held))) return false;
+        const inputs = suggestionInputs(entry);
+        if (inputs === null) return false;
+        inputSnapshots.set(key, { entry, owner: chatOwnerToken(entry.chaId), inputs });
+        return true;
+    };
+
+    /**
+     * A reservation started in `ref`'s chat: nothing is requested for it while it runs. One that owns
+     * an input snapshot (`owned`) leaves the suggestions stored, hidden while the chat is reserved,
+     * until its end compares the inputs: an OOC question, a prompt preview or a memory preview then
+     * costs no chat write and no request. Without that proof the suggestions are cleared here.
+     */
+    const sendStarted = (ref: ChatRef, owned: boolean) => {
         pendingChatKeys.delete(chatKeyOf(ref));
         if (progressChatRef?.chaId === ref.chaId && progressChatRef?.chatId === ref.chatId) {
             cancelSuggestionRequest();
         }
+        if (owned) return;
         if (findChat(ref)) {
             setChatMeta(ref, { suggestMessages: [] });
         }
@@ -292,12 +437,34 @@
     };
 
     /**
-     * A send ended (`ref` null: one without a chat): requests suggestions if its chat is selected,
-     * else queues the chat's key for when it is.
+     * Requests suggestions for the selected chat. While a clear of its stored suggestions waits for
+     * its save, the chat is queued instead, and the selection effect requests once the save is
+     * acknowledged: the answer of a request started before would be dropped (`unsavedClears`).
      */
-    const sendEnded = (ref: ChatRef | null) => {
-        if (ref === null || isSelectedChat(ref)) {
+    const requestForSelectedChat = () => {
+        const ref = currentChatRef();
+        if (ref && awaitsClearSave(ref)) {
+            pendingChatKeys.add(chatKeyOf(ref));
+        } else {
             requestSuggestions();
+        }
+    };
+
+    /**
+     * A reservation ended (`ref` null: one without a chat). Its input snapshot is compared first
+     * (`settleInputSnapshot`), which clears the stored suggestions when the inputs changed, and the
+     * selected chat shows what is stored. Then suggestions are requested if its chat is selected
+     * (`requestForSelectedChat`), which asks only when none are shown, else the chat's key is queued
+     * for when it is.
+     */
+    const sendEnded = (key: string, ref: ChatRef | null) => {
+        if (ref !== null) {
+            const snapshot = inputSnapshots.get(key);
+            if (snapshot?.entry === ref) settleInputSnapshot(key, snapshot);
+            if (isSelectedChat(ref)) showStoredSuggestions(ref);
+        }
+        if (ref === null || isSelectedChat(ref)) {
+            requestForSelectedChat();
         } else if (chatEntry(ref)) {
             pendingChatKeys.add(chatKeyOf(ref));
         }
@@ -307,23 +474,34 @@
     const unsub = localSends.subscribe((next) => {
         const previous = sends;
         sends = next;
-        for (const [key, ref] of next) {
-            if (ref !== null && !previous.has(key)) {
-                sendStarted(ref);
+        // The caller that takes or releases a reservation may run inside an effect.
+        untrack(() => {
+            if (!initialized) {
+                // A snapshot whose reservation ended while no instance was mounted is compared now.
+                for (const [key, snapshot] of inputSnapshots) {
+                    if (next.get(key) === snapshot.entry) continue;
+                    settleInputSnapshot(key, snapshot);
+                    if (isSelectedChat(snapshot.entry)) showStoredSuggestions(snapshot.entry);
+                }
             }
-        }
-        for (const [key, ref] of previous) {
-            if (!next.has(key)) {
-                sendEnded(ref);
+            for (const [key, ref] of next) {
+                if (ref !== null && !previous.has(key)) {
+                    sendStarted(ref, ownsInputSnapshot(key, ref));
+                }
             }
-        }
-        // Opened while no send runs: request for the selected chat.
-        if (!initialized) {
-            initialized = true;
-            if (next.size === 0) {
-                requestSuggestions();
+            for (const [key, ref] of previous) {
+                if (!next.has(key)) {
+                    sendEnded(key, ref);
+                }
             }
-        }
+            // Opened while no send runs: request for the selected chat.
+            if (!initialized) {
+                initialized = true;
+                if (next.size === 0) {
+                    requestForSelectedChat();
+                }
+            }
+        });
     });
 
     let translationRun = 0;
@@ -356,11 +534,25 @@
     });
 
     $effect.pre(() => {
-        // A background send can take its entry before the job has loaded that chat.
-        for (const ref of sends.values()) {
-            if (ref && findChat(ref)?.suggestMessages?.length) {
+        // A reserved chat whose running reservation owns no input snapshot has nothing to prove its
+        // suggestions still fit: they are cleared, also when the chat loads after the reservation
+        // began (a background send can take its entry before the job has loaded that chat). A
+        // reservation that owns a snapshot keeps them until its end, whichever chat is selected.
+        for (const [key, ref] of sends) {
+            if (ref === null || inputSnapshots.get(key)?.entry === ref) continue;
+            if (findChat(ref)?.suggestMessages?.length) {
                 untrack(() => setChatMeta(ref, { suggestMessages: [] }));
             }
+        }
+    });
+    $effect.pre(() => {
+        // A snapshot whose reservation ended while its chat was not loaded is compared when the chat
+        // loads, and dropped when the chat is gone. Before the selection effect, which then shows
+        // what is stored.
+        for (const [key, snapshot] of inputSnapshots) {
+            if (sends.get(key) === snapshot.entry) continue;
+            if (chatEntry(snapshot.entry) && !findChat(snapshot.entry)) continue;
+            untrack(() => settleInputSnapshot(key, snapshot));
         }
     });
     $effect.pre(() => {
@@ -384,8 +576,9 @@
                 refusedChatRef = null;
         });
         updateSuggestions();
-        // Wait for the selected chat to load before consuming its deferred request.
-        if (ref && selectedChat() && pendingChatKeys.has(chatKeyOf(ref))) {
+        // Wait for the selected chat to load, and for the save of a clear of its stored suggestions,
+        // before consuming its deferred request.
+        if (ref && selectedChat() && pendingChatKeys.has(chatKeyOf(ref)) && !awaitsClearSave(ref)) {
             pendingChatKeys.delete(chatKeyOf(ref));
             untrack(requestSuggestions);
         }

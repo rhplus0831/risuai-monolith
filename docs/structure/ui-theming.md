@@ -178,6 +178,10 @@ Look for component contracts in their `<script>` headers and module contracts in
   `Settings.svelte`, and the playground menu mount rarely used screens through it.
 - `src/lib/Others/SavePopupIcon.svelte`: the save status, including the
   [unconfirmed-save warning](resource-sync.md#state).
+- `src/lib/ChatScreens/Suggestion.svelte`: suggestions per chat around its `localSends` reservations. A reservation it
+  sees begin records the prompt's inputs for that chat (last ten rows, character and persona names, bound prompt and
+  submodel) in module state that outlives a remount. At the end, unchanged inputs keep the stored list with no write or
+  request; changed ones clear it and request. A reservation without that record clears at its start.
 
 ### Character catalog and recent chats
 

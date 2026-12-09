@@ -118,8 +118,9 @@ default, else contents order), by name, or as added. `shownRows` counts open gro
 renders through the selected row.
 
 Pages handles Read, Manage and history targets. For the saved scene's required-lane charge, Manage requests
-`sceneBudget=1`. The server counts with the bound model and uses the tab's matching descriptor for Plugin. Counting
-failure still returns the record.
+`sceneBudget=only` (`readStructuredMemorySceneBudget`), which answers the charge and revision without the page. The
+server counts with the bound model and uses the tab's matching descriptor for Plugin. Counting failure answers a null
+charge, shown as unavailable.
 
 - Pages and Timeline Read call `findStructuredMemory` through `memoryTextSearch`, which checks chat, refresh and trimmed
   draft before installing results. Hits open Pages or open or reveal an event in Timeline. See

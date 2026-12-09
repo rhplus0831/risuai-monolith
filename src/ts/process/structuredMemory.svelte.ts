@@ -1475,19 +1475,63 @@ export function readStructuredMemoryRecord<K extends StructuredMemoryRecordKind>
     ref: ChatRef,
     kind: K,
     id: string,
-    options?: { sceneBudget?: true; pluginModel?: LLMModel; signal?: AbortSignal },
+    options?: { signal?: AbortSignal },
 ): Promise<StructuredMemoryResult<StructuredMemoryRecordAnswer<K>>> {
-    const query = new URLSearchParams();
-    if (options?.sceneBudget) query.set("sceneBudget", "1");
-    if (options?.pluginModel) query.set("pluginModel", JSON.stringify(options.pluginModel));
     return readAnswer(
-        `${chatPath(ref)}/records/${encodeURIComponent(kind)}/${encodeURIComponent(id)}${query.size ? "?" + query : ""}`,
+        `${chatPath(ref)}/records/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,
         (body) =>
             typeof body.revision === "string" && isPlainObject(body.data)
                 ? (body as StructuredMemoryRecordAnswer<K>)
                 : null,
         refusalOf,
         { deadlineMs: kind === "events" ? CHAT_MEMORY_WRITE_DEADLINE_MS : undefined, signal: options?.signal },
+    );
+}
+
+/** The saved scene page's required-lane charges with the record's revision, or a null budget when none can be counted. */
+export type StructuredMemorySceneBudgetAnswer = {
+    revision: string;
+    sceneBudget: NonNullable<StructuredMemoryRecordAnswer["sceneBudget"]> | null;
+};
+
+/**
+ * The token charges of the saved scene page `id` (`sceneBudget=only`): the answer carries the page's
+ * revision and no page body, for a caller that already holds the record. `sceneBudget` is null when the
+ * server cannot count (and for a page that is not the scene). `pluginModel` is the tab's descriptor of a
+ * bound Plugin model, which the server cannot look up itself.
+ */
+export function readStructuredMemorySceneBudget(
+    ref: ChatRef,
+    id: string,
+    options?: { pluginModel?: LLMModel; signal?: AbortSignal },
+): Promise<StructuredMemoryResult<StructuredMemorySceneBudgetAnswer>> {
+    const query = new URLSearchParams({ sceneBudget: "only" });
+    if (options?.pluginModel) query.set("pluginModel", JSON.stringify(options.pluginModel));
+    const isCount = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+    return readAnswer(
+        `${chatPath(ref)}/records/pages/${encodeURIComponent(id)}?${query}`,
+        (body): StructuredMemorySceneBudgetAnswer | null => {
+            if (typeof body.revision !== "string") return null;
+            const budget = body.sceneBudget;
+            if (budget === null) return { revision: body.revision, sceneBudget: null };
+            if (
+                !isPlainObject(budget) ||
+                !isCount(budget.tokens) ||
+                !isCount(budget.requiredTokens) ||
+                !isCount(budget.limit)
+            )
+                return null;
+            return {
+                revision: body.revision,
+                sceneBudget: {
+                    tokens: budget.tokens as number,
+                    requiredTokens: budget.requiredTokens as number,
+                    limit: budget.limit as number,
+                },
+            };
+        },
+        refusalOf,
+        { signal: options?.signal },
     );
 }
 

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { readFileSync } from "node:fs";
 import type { Message } from "../../../shared/database.ts";
+import { LLMFormat, LLMProvider, LLMTokenizer, type LLMModel } from "../../../shared/llm.ts";
 import { strFromU8, strToU8, zipSync, unzipSync } from "fflate";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { memoryEntityResolver, memoryTimestampText, storyTimeText } from "src/lib/Others/StructuredMemory/memoryText";
@@ -64,6 +65,7 @@ import {
     readStructuredMemoryContents,
     readStructuredMemoryHealth,
     readStructuredMemoryRecord,
+    readStructuredMemorySceneBudget,
     renderMemoryPage,
     renderMemoryTimeline,
     renderMemoryThreads,
@@ -929,6 +931,54 @@ it("reads with encoded ids and the epoch header and zips every round into Markdo
         outcome: "refused",
         reason: "chatGone",
     });
+});
+
+it("reads only a page's scene budget through authenticated fetch with an optional plugin model", async () => {
+    const revision = "epoch:1:2";
+    const sceneBudget = { tokens: 0, requiredTokens: 24, limit: 1500 };
+    const pluginModel: LLMModel = {
+        id: "pluginmodel:::Budget counter",
+        name: "Budget counter",
+        provider: LLMProvider.AsIs,
+        format: LLMFormat.Plugin,
+        tokenizer: LLMTokenizer.tiktokenCl100kBase,
+        flags: [],
+        parameters: [],
+    };
+    for (const model of [undefined, pluginModel]) {
+        authFetch.mockResolvedValueOnce(Response.json({ revision, sceneBudget }));
+        expect(await readStructuredMemorySceneBudget(ref, "scene/문", { pluginModel: model })).toEqual({
+            outcome: "ok",
+            value: { revision, sceneBudget },
+        });
+        const [url, init] = authFetch.mock.lastCall!;
+        const expectedQuery = new URLSearchParams({ sceneBudget: "only" });
+        if (model) expectedQuery.set("pluginModel", JSON.stringify(model));
+        expect(url).toBe(`${base}/records/pages/scene%2F%EB%AC%B8?${expectedQuery}`);
+        expect(new Headers(init?.headers).get(RESOURCE_EPOCH_HEADER)).toBe("epoch");
+    }
+    expect(authFetch).toHaveBeenCalledTimes(2);
+});
+
+it("accepts a null scene budget as a successful read without a page body", async () => {
+    authFetch.mockResolvedValueOnce(Response.json({ revision: "epoch:1:3", sceneBudget: null }));
+    expect(await readStructuredMemorySceneBudget(ref, "scene")).toEqual({
+        outcome: "ok",
+        value: { revision: "epoch:1:3", sceneBudget: null },
+    });
+});
+
+it("fails scene budget reads with a malformed budget or a non-string revision", async () => {
+    // 1e400 is valid JSON but parses as Infinity: counts must be finite as well as nonnegative.
+    for (const body of [
+        '{"revision":"r","sceneBudget":{"tokens":-1,"requiredTokens":24,"limit":1500}}',
+        '{"revision":"r","sceneBudget":{"tokens":1,"requiredTokens":"24","limit":1500}}',
+        '{"revision":"r","sceneBudget":{"tokens":1,"requiredTokens":24,"limit":1e400}}',
+        '{"revision":1,"sceneBudget":null}',
+    ]) {
+        authFetch.mockResolvedValueOnce(new Response(body, { headers: { "Content-Type": "application/json" } }));
+        expect(await readStructuredMemorySceneBudget(ref, "scene"), body).toMatchObject({ outcome: "failed" });
+    }
 });
 
 it("exports a timeline event whose stored row has no sources or summary", async () => {

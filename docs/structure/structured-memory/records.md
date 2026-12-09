@@ -37,7 +37,8 @@ ties rounds together.
   share an in-flight `readStructuredMemoryContents` until a non-GET request settles. Each caller's signal leaves on its
   own; the last one to leave, or `CHAT_MEMORY_WRITE_DEADLINE_MS`, aborts the shared request.
 - A scene read with `sceneBudget=1` adds the saved scene and total required-page charges against `requiredCap`.
-  `savedSceneBudget` passes request cancellation to the tokenizer.
+  `sceneBudget=only` answers just `revision` and that charge, without the record: `null` for a page that is not a scene
+  or when no count can be made. `savedSceneBudget` passes request cancellation to the tokenizer.
   [Pages in the panel](panel.md#pages-timeline-and-threads)
 - `/coverage` reads no chat: the tab reconciles its normalized citations against the transcript it holds. The route
   header and `firstSourceIndex` own the fields and ordering. [The memory panel](panel.md#the-memory-panel)

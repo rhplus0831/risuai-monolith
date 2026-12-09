@@ -52,6 +52,7 @@
         readStructuredMemoryContents,
         readStructuredMemoryFacts,
         readStructuredMemoryRecord,
+        readStructuredMemorySceneBudget,
         revertStructuredMemoryChange,
         structuredMemoryPageTool,
         type MemoryDiffPart,
@@ -1245,15 +1246,11 @@
             model.id.startsWith("pluginmodel:::") && pluginHooks.providers.has(model.id.slice("pluginmodel:::".length))
                 ? model
                 : undefined;
-        void readStructuredMemoryRecord(ref, "pages", page.data.id, { sceneBudget: true, pluginModel, signal }).then(
-            (result) => {
-                if (signal.aborted) return;
-                sceneBudget =
-                    result.outcome === "ok" && result.value.revision === page.revision
-                        ? (result.value.sceneBudget ?? null)
-                        : null;
-            },
-        );
+        void readStructuredMemorySceneBudget(ref, page.data.id, { pluginModel, signal }).then((result) => {
+            if (signal.aborted) return;
+            sceneBudget =
+                result.outcome === "ok" && result.value.revision === page.revision ? result.value.sceneBudget : null;
+        });
     });
 
     /** Reads what the tab shows. While an edit is out the copy waits for its answer, which is newer. */

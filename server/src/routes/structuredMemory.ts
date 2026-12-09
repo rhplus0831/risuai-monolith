@@ -820,7 +820,10 @@ type RoundRead = {
  * - `GET /api/memory/structured/:characterId/:chatId/records/:kind/:id`: one record as stored, answered
  *   `StructuredMemoryRecordAnswer`; 400 for an unknown kind, 404 `chatGone` or `recordGone`. With
  *   `sceneBudget=1` a scene page also carries `sceneBudget`, its required-lane line counted by the chat's
- *   bound tokenizer (`savedSceneBudget`), and is answered without it when no count can be made.
+ *   bound tokenizer (`savedSceneBudget`), and is answered without it when no count can be made. With
+ *   `sceneBudget=only` the answer is `{ revision, sceneBudget }` without `data`, after the same refusals:
+ *   the record's revision and that count, `sceneBudget: null` when no count can be made or the record is
+ *   not a scene page.
  * - `GET /api/memory/structured/:characterId/:chatId/package?cursor=N&revision=R`: one round of the
  *   list of the chat's pages followed by its events, in contents order from position `cursor` (default
  *   0), answered `StructuredMemoryPackageRound`. Records are sent whole. Each is charged its stored
@@ -1214,26 +1217,35 @@ export function registerStructuredMemoryRoutes(
                 const reason = store.chatRevision(characterId, chatId) === null ? "chatGone" : "recordGone";
                 return c.json({ error: REFUSAL_TEXT[reason], reason }, 404);
             }
-            if (
+            const budgetMode = c.req.query("sceneBudget");
+            // The saved page stays readable even when its token charge cannot be computed.
+            const sceneBudget =
                 kind === "pages" &&
                 "type" in record.data &&
                 record.data.type === "scene" &&
-                c.req.query("sceneBudget") === "1"
-            ) {
-                // The saved page stays readable even when its token charge cannot be computed.
-                const sceneBudget = await savedSceneBudget(
-                    store,
-                    kinds,
-                    arg.tokens,
-                    characterId,
-                    chatId,
-                    record.data,
-                    c.req.query("pluginModel"),
-                    c.req.raw.signal,
-                ).catch(() => undefined);
-                if (sceneBudget)
-                    return compressedJson(c, { ...record, sceneBudget } satisfies StructuredMemoryRecordAnswer);
+                (budgetMode === "1" || budgetMode === "only")
+                    ? await savedSceneBudget(
+                          store,
+                          kinds,
+                          arg.tokens,
+                          characterId,
+                          chatId,
+                          record.data,
+                          c.req.query("pluginModel"),
+                          c.req.raw.signal,
+                      ).catch(() => undefined)
+                    : undefined;
+            if (budgetMode === "only") {
+                // The caller holds the record: only its revision and the count travel.
+                return c.json({
+                    revision: record.revision,
+                    sceneBudget: sceneBudget ?? null,
+                } satisfies Pick<StructuredMemoryRecordAnswer, "revision"> & {
+                    sceneBudget: NonNullable<StructuredMemoryRecordAnswer["sceneBudget"]> | null;
+                });
             }
+            if (sceneBudget)
+                return compressedJson(c, { ...record, sceneBudget } satisfies StructuredMemoryRecordAnswer);
             return compressedJson(c, record satisfies StructuredMemoryRecordAnswer);
         } catch (error) {
             return failureResponse(c, error);

@@ -4,11 +4,14 @@ import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // `Suggestion.svelte` over the real chat module, selection, and local send registry
-// (`chat-pipeline.md`, "Not in `sendChat`"): opened while no send runs, it requests suggestions for
-// the selected chat; a send's start cancels and clears only its own chat's suggestions; a send's end
-// requests for its chat when that chat is selected, else queues the chat for its next selection; a
-// send without a chat requests for the selected chat when it ends. The request (`requestChatData`)
-// is a stand-in that records the chat it was for and answers when the test says.
+// (`ui-theming.md`, "Other UI"): opened while no send runs, it requests suggestions for the selected
+// chat when it has none stored. A reservation it sees begin in a loaded chat with a complete binding
+// keeps the stored suggestions, hidden while it runs; at its end, unchanged prompt inputs cost no
+// write and no request, also across selection changes and remounts, and changed inputs clear once
+// and request after that clear is saved. A reservation without that record clears at its start, or
+// when its chat loads. Requests follow their own chat's selection; a send without a chat requests
+// for the selected chat when it ends. `requestChatData` records the prompt and answers when the
+// test says.
 
 const mocks = vi.hoisted(() => ({
     requests: [] as { chat: string; prompt: string; signal: AbortSignal | null; answer: (result: string) => void }[],
@@ -55,6 +58,7 @@ vi.mock("src/ts/process/modules", () => ({
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
 import { language } from "src/lang";
+import { normalizeModelPreset, normalizeModelProfile, normalizePreset } from "../../../shared/presets.ts";
 import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
 import { allowCssImportHost, resetCssImportTrustState } from "src/ts/parser/cssImportTrust.svelte";
 import { ParseMarkdown } from "src/ts/parser/parser.svelte";
@@ -63,9 +67,10 @@ import { pluginFixture } from "src/ts/plugins/tests/pluginsMock";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { requestChatData } from "src/ts/process/request/request";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
+import { chatBinding } from "src/ts/storage/chatBinding.svelte";
 import { findChat, selectChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
-import { settings } from "src/ts/storage/settingsViews.svelte";
+import { activePreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { translate } from "src/ts/translator/translator";
 import Suggestion from "./Suggestion.svelte";
@@ -248,10 +253,11 @@ describe("suggestion translation ownership", () => {
 });
 
 afterEach(async () => {
-    await Promise.all(mounted.splice(0).map((instance) => unmount(instance)));
     for (const release of releases.splice(0)) {
         release();
     }
+    flushSync();
+    await Promise.all(mounted.splice(0).map((instance) => unmount(instance)));
     settings.ui.allowedCssImportHosts = [];
     resetCssImportTrustState();
     vi.restoreAllMocks();
@@ -504,6 +510,235 @@ describe("Suggestion's requests follow the local sends per chat", () => {
         expect(buttons()).toBe(5);
         end();
         expect(requested()).toEqual(["k"]);
+    });
+});
+
+describe("suggestions across reservations with complete chat bindings", () => {
+    const revision = (n: number) => `00000000-0000-4000-8000-000000000001:1:${n}`;
+    const binding = (id: string) => ({ modelPresetId: `m-${id}`, promptPresetId: `p-${id}`, bindedPersona: `u-${id}` });
+    const oldSuggestions = ["Keep exploring", "Ask about the bridge"];
+
+    function ack(work: ReturnType<typeof chatStore.takeChatWork>, n: number) {
+        chatStore.ackChatWork(
+            work,
+            work.groups.map(({ characterId, chatId }) => ({ characterId, id: chatId, revision: revision(n) })),
+            [],
+        );
+        flushSync();
+    }
+
+    async function settle() {
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+        flushSync();
+    }
+
+    beforeEach(() => {
+        installFlatDatabaseWithChats({
+            characters: [
+                {
+                    chaId: "c",
+                    type: "character",
+                    name: "C",
+                    chats: ["k", "n"].map((id) => ({
+                        id,
+                        name: id.toUpperCase(),
+                        note: "",
+                        localLore: [],
+                        message: [message(`${id}1`, "user", `hello from ${id}`)],
+                        ...binding(id),
+                        suggestMessages: id === "k" ? [...oldSuggestions] : ["N's suggestion"],
+                    })),
+                },
+            ],
+            botPresets: ["k", "n"].map((id) =>
+                normalizePreset({
+                    id: `p-${id}`,
+                    name: `Prompt ${id}`,
+                    autoSuggestPrompt: `Suggest a reply for ${id}.`,
+                }),
+            ),
+            modelPresets: ["k", "n"].map((id) =>
+                normalizeModelPreset(
+                    {
+                        name: `Model ${id}`,
+                        mainSlot: { profileId: `f-${id}` },
+                        subSlot: { profileId: `f-${id}` },
+                    },
+                    { id: `m-${id}` },
+                ),
+            ),
+            modelProfiles: ["k", "n"].map((id) =>
+                normalizeModelProfile({
+                    id: `f-${id}`,
+                    name: `Profile ${id}`,
+                    modelId: "gpt4o",
+                }),
+            ),
+            personas: ["k", "n"].map((id) => ({ id: `u-${id}`, name: `User ${id}`, icon: "", personaPrompt: "" })),
+        });
+        select(chatK);
+        settings.memoryTranslateMedia.translator = "";
+        chatStore.seedChats(
+            [chatK, chatN].map(({ chaId, chatId }) => ({ characterId: chaId, id: chatId, revision: revision(1) })),
+            [{ characterId: "c", ids: ["k", "n"], revision: revision(1) }],
+        );
+        ack(chatStore.takeChatWork(new Set()), 1);
+        for (const ref of [chatK, chatN]) {
+            expect(chatBinding(ref)?.ok).toBe(true);
+            expect(chatStore.chatHasUnackedWork(ref)).toBe(false);
+        }
+    });
+
+    const observeSuggestionWrites = () => {
+        const writes = vi.spyOn(chatStore, "setChatMeta");
+        return () => writes.mock.calls.filter(([, patch]) => Object.hasOwn(patch, "suggestMessages"));
+    };
+
+    it.each(["stays selected", "switches chats", "remounts while reserved", "ends while unmounted"] as const)(
+        "keeps suggestions without writes or requests when an unchanged reservation %s",
+        async (lifecycle) => {
+            const writes = observeSuggestionWrites();
+            open();
+            const end = send(chatK);
+            flushSync();
+            expect(stored(chatK)).toEqual(oldSuggestions);
+            expect(buttons()).toBe(0);
+
+            setChatMeta(chatK, {
+                oocLog: {
+                    question: {
+                        id: "question",
+                        segment: "segment",
+                        anchorMessageId: "k1",
+                        question: "What does the bridge look like?",
+                        answer: "Stone.",
+                        time: 1,
+                    },
+                },
+            });
+            ack(chatStore.takeChatWork(new Set()), 2);
+            expect(stored(chatK)).toEqual(oldSuggestions);
+
+            if (lifecycle === "switches chats") {
+                select(chatN);
+                await settle();
+                expect(target.textContent).toContain("N's suggestion");
+                select(chatK);
+                expect(buttons()).toBe(0);
+                // Also settle while another binding is selected: compare K's inputs, not N's.
+                select(chatN);
+            } else if (lifecycle === "remounts while reserved" || lifecycle === "ends while unmounted") {
+                await unmount(mounted.pop()!);
+                if (lifecycle === "remounts while reserved") {
+                    open();
+                    expect(stored(chatK)).toEqual(oldSuggestions);
+                    expect(buttons()).toBe(0);
+                }
+            }
+
+            end();
+            if (lifecycle === "ends while unmounted") open();
+            if (lifecycle === "switches chats") select(chatK);
+            await settle();
+            expect(stored(chatK)).toEqual(oldSuggestions);
+            expect(stored(chatN)).toEqual(["N's suggestion"]);
+            expect(target.textContent).toContain("Keep exploring");
+            expect(target.textContent).toContain("Ask about the bridge");
+            expect(requested()).toEqual([]);
+            expect(writes()).toEqual([]);
+        },
+    );
+
+    it.each(["an appended message", "a changed suggestion prompt"] as const)(
+        "clears once after %s during a reservation and stores fresh suggestions after the clear is saved",
+        async (change) => {
+            const writes = observeSuggestionWrites();
+            open();
+            const end = send(chatK);
+            flushSync();
+            expect(stored(chatK)).toEqual(oldSuggestions);
+            expect(writes()).toEqual([]);
+            if (change === "an appended message") {
+                chatStore.appendMessage(chatK, message("k2", "char", "The bridge opens."));
+            } else {
+                activePreset.autoSuggestPrompt = "Suggest a cautious reply.";
+            }
+            flushSync();
+            expect(requested()).toEqual([]);
+            end();
+            expect(stored(chatK)).toEqual([]);
+            expect(writes()).toEqual([[chatK, { suggestMessages: [] }]]);
+            expect(requested()).toEqual([]);
+
+            const clear = chatStore.takeChatWork(new Set());
+            await settle();
+            // Sending the save is not its acknowledgement; a request here would fence the old revision.
+            expect(requested()).toEqual([]);
+            ack(clear, 2);
+            expect(requested()).toEqual(["k"]);
+            if (change === "an appended message") expect(mocks.requests[0].prompt).toContain("C:The bridge opens.");
+            else
+                expect(vi.mocked(requestChatData).mock.lastCall?.[0].formated[0].content).toBe(
+                    "Suggest a cautious reply.",
+                );
+            await answer(0, "- Cross the bridge\n- Wait here");
+            expect(stored(chatK)).toEqual(["Cross the bridge", "Wait here"]);
+            expect(target.textContent).toContain("Cross the bridge");
+            expect(target.textContent).toContain("Wait here");
+            expect(writes()).toEqual([
+                [chatK, { suggestMessages: [] }],
+                [chatK, { suggestMessages: ["Cross the bridge", "Wait here"] }],
+            ]);
+            expect(requested()).toEqual(["k"]);
+        },
+    );
+
+    it("clears a background chat on load when its reservation began before it was loaded", async () => {
+        const background = JSON.parse(JSON.stringify(findChat(chatN)!));
+        chatStore.assembleChats(
+            [{ chaId: "c" }],
+            [
+                {
+                    characterId: "c",
+                    id: "k",
+                    revision: revision(1),
+                    data: JSON.parse(JSON.stringify(findChat(chatK)!)),
+                    trashedAt: null,
+                },
+                {
+                    characterId: "c",
+                    id: "n",
+                    revision: revision(1),
+                    name: "N",
+                    fmIndex: 0,
+                    ...binding("n"),
+                },
+            ],
+            [{ characterId: "c", ids: ["k", "n"], revision: revision(1) }],
+        );
+        select(chatK);
+        expect(findChat(chatN)).toBeUndefined();
+        expect(chatBinding(chatN)?.ok).toBe(true);
+        const writes = observeSuggestionWrites();
+        open();
+        const end = send(chatN);
+        flushSync();
+        expect(writes()).toEqual([]);
+        const client = await import("src/ts/storage/resourceClient");
+        vi.spyOn(client, "readRefs").mockResolvedValueOnce({
+            epoch: "00000000-0000-4000-8000-000000000001",
+            items: [],
+            chats: [{ characterId: "c", id: "n", revision: revision(1), data: background, trashedAt: null }],
+        });
+        const releasePin = chatStore.pinChat(chatN);
+        releases.push(releasePin);
+        expect(await chatStore.ensureFullChatLoaded(chatN)).toBeDefined();
+        flushSync();
+        expect(stored(chatN)).toEqual([]);
+        expect(stored(chatK)).toEqual(oldSuggestions);
+        expect(writes()).toEqual([[chatN, { suggestMessages: [] }]]);
+        expect(requested()).toEqual([]);
+        end();
     });
 });
 

@@ -4,6 +4,8 @@ import { STRUCTURED_MEMORY_LIMITS } from "../../../shared/structuredMemory.ts";
 import { expect, it, vi } from "vitest";
 import type { MemoryEvent, MemoryPage } from "../../../shared/structuredMemory.ts";
 import { changeSection, type PageChanges } from "../prompt/memory/structured/pages.ts";
+import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import * as tokenCounters from "../prompt/tokens.ts";
 import {
     characterId,
     chatId,
@@ -20,9 +22,57 @@ import {
     stageRun,
     importPageFile,
     setupStructuredMemoryRoutes,
+    bindChat,
 } from "./structuredMemoryRoutesHarness.ts";
 
 setupStructuredMemoryRoutes();
+
+it("returns only the saved scene revision and budget without page content bytes", async () => {
+    // Keep tokenization at its I/O boundary deterministic; the route still resolves the bound model
+    // and counts each required page.
+    const create = tokenCounters.createTokenCounter;
+    const created = vi.spyOn(tokenCounters, "createTokenCounter").mockImplementationOnce((options) => ({
+        ...create(options),
+        count: async () => 7,
+    }));
+    const s = await server().finally(() => created.mockRestore());
+    bindChat(s);
+    const profiles = createKindRegistry(DEFAULT_RESOURCE_KINDS).get("modelProfiles")!;
+    const current = s.store.get(profiles, "main")!;
+    s.store.put(
+        profiles,
+        "main",
+        (current.data as object[]).map((profile) => ({ ...profile, modelId: "reverse_proxy" })),
+        current.revision,
+    );
+    const scene = { ...page("scene", "SCENE BODY MUST NOT TRAVEL"), type: "scene" as const };
+    const required = { ...page("required", "OTHER PAGE BODY"), type: "note" as const, contextMode: "always" as const };
+    const revision = s.write({ pages: [scene, required] });
+    const route = `${base}/records/pages/scene`;
+    // The existing opt-in full record read keeps its body and carries the same count.
+    const full = await answer(await s.request(`${route}?sceneBudget=1`));
+    expect(full).toMatchObject({ revision, data: scene, sceneBudget: expect.any(Object) });
+    const response = await s.request(`${route}?sceneBudget=only`);
+    const body = await response.clone().text();
+    expect(body).not.toContain(scene.sections[0].body);
+    expect(body).not.toContain(required.sections[0].body);
+    expect(await answer(response)).toEqual({ revision, sceneBudget: full.sceneBudget });
+});
+
+it("returns a null budget without a record when counting is unavailable or the page is not a scene", async () => {
+    const s = await server();
+    // An unbound chat can read saved pages, but cannot choose a model to count them.
+    const revision = s.write({ pages: [{ ...page("scene"), type: "scene" }, page("location")] });
+    expect(await answer(await s.request(`${base}/records/pages/scene?sceneBudget=only`))).toEqual({
+        revision,
+        sceneBudget: null,
+    });
+    bindChat(s);
+    expect(await answer(await s.request(`${base}/records/pages/location?sceneBudget=only`))).toEqual({
+        revision,
+        sceneBudget: null,
+    });
+});
 
 it("restores a writer change's text, evidence and marks once and counts only later unretracted events", async () => {
     const s = await server();

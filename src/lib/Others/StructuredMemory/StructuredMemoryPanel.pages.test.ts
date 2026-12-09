@@ -1350,12 +1350,12 @@ it("shows the saved scene charge and warns only above the required-page limit", 
     let data = scene;
     io.authFetch.mockImplementation(async (url, init, options) => {
         if (url === route) return Response.json({ revision: state.revision, data });
-        if (url === `${route}?sceneBudget=1`) {
+        // The budget-only read answers the count and revision without the page.
+        if (url === `${route}?sceneBudget=only`) {
             const tokens = charges.get(data.sections[0].body);
             return Response.json({
                 revision: state.revision,
-                data,
-                ...(tokens === undefined ? {} : { sceneBudget: { tokens, requiredTokens: tokens, limit } }),
+                sceneBudget: tokens === undefined ? null : { tokens, requiredTokens: tokens, limit },
             });
         }
         if (url.endsWith("/edits")) {
