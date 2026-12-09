@@ -5,6 +5,8 @@ import { compareRevision, parseRevisionToken } from "../../../shared/resources.t
 import { bootMutations, m, plain, refK, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
 import type { StoreBackedServer } from "../storage/tests/storeBackedServer";
 import type { ChannelTransport } from "./jobChannel";
+import type { ChatWindowHydration } from "../storage/chatStore.svelte";
+import type { ResourceReadRequest } from "../../../shared/resources.ts";
 
 // The callback barrier of the job channel over the real stores: the save adapter, the chat module,
 // the transport (`generationJobs.ts`, whose chain loads the dispatcher lazily and remembers every
@@ -895,4 +897,331 @@ describe("stream references through the job transport and real chat store", () =
             expect(b.chat.heldChatRevision(refK)).toBe(baseRevision);
         },
     );
+});
+
+/** A large target with an unheld job receipt; all HTTP answers still come from the real resource store. */
+async function windowBarrier(
+    view: "tail" | "detached" | "unloaded" | "complete" = "tail",
+    generating = "m149",
+    hydrateMemos = false,
+) {
+    const b = await boot();
+    b.settings.ui.chatLoadInitialPages = 30;
+    const original = b.fake.chat("c", "k")!;
+    b.fake.chatBatch([
+        {
+            ...serverRef,
+            baseRevision: original.revision,
+            ops: [
+                {
+                    op: "replace",
+                    chat: {
+                        ...original.data,
+                        message: Array.from({ length: 150 }, (_, index) => m(`m${index}`, `row ${index}`, "char")),
+                        memos: { memo: { text: "kept memo", createdAt: 1, updatedAt: 1 } },
+                        oocLog: {
+                            ooc: {
+                                id: "ooc",
+                                segment: "s",
+                                anchorMessageId: null,
+                                question: "Q",
+                                answer: "A",
+                                time: 1,
+                            },
+                        },
+                    },
+                },
+            ],
+        },
+    ]);
+    const snapshot = b.fake.store.readKinds([], { chatSummaries: true });
+    b.chat.seedChats(snapshot.chatSummaries!, snapshot.chatOrders!);
+    b.chat.assembleChats([{ chaId: "c" }], snapshot.chatSummaries!, snapshot.chatOrders!);
+    const release = b.chat.pinChat(refK);
+    if (view === "complete") await b.chat.ensureChatLoaded(refK);
+    else if (view !== "unloaded") {
+        await b.chat.ensureChatWindowLoaded(refK);
+        if (view === "detached") expect(await b.chat.loadChatWindow(refK, { startIndex: 10, limit: 20 })).toBe(true);
+    }
+    if (hydrateMemos) await b.chat.ensureChatMetaLoaded(refK, ["memos"]);
+    const held = b.chat.heldChatRevision(refK)!;
+    b.fake.chatBatch([
+        { ...serverRef, baseRevision: held, ops: [{ op: "setText", id: generating, text: "job checkpoint" }] },
+    ]);
+    const revision = b.fake.chat("c", "k")!.revision;
+    const streaming = [{ messageId: generating, generationId: "g-window", seq: 1 }];
+    const channel = await import("./jobChannel");
+    channel.rememberJobStreaming("J", { characterId: "c", id: "k", revision, streaming });
+    const reads: ResourceReadRequest[] = [];
+    server.current = {
+        fetch: async (path, init) => {
+            if (path === "/api/resources/read") reads.push(JSON.parse(String(init?.body)));
+            return b.fake.fetch(path, init);
+        },
+        close: () => b.fake.close(),
+    };
+    return { ...b, channel, release, held, revision, streaming, reads };
+}
+
+describe("windowed callback receipts", () => {
+    it("replays a remembered chat window as a window with its stream and no whole read", async () => {
+        const b = await windowBarrier();
+        const answer = b.fake.store.readRefs([], {
+            chatWindows: [{ characterId: "c", id: "k", limit: 30, omitMeta: ["memos", "oocLog"] }],
+        }).chatWindows![0] as ChatWindowHydration;
+        b.channel.rememberHydration("J", {
+            kind: "chats",
+            characterId: "c",
+            id: "k",
+            revision: b.revision,
+            window: answer,
+            job: { jobId: "J", streaming: b.streaming },
+        });
+        const seen: unknown[] = [];
+        b.hooks.editoutput.add((text) => {
+            seen.push({
+                ids: b.mirrorIds(),
+                window: b.chat.chatWindow(refK),
+                locked: b.chat.isMessageLocked(refK, "m149"),
+            });
+            return text;
+        });
+        b.apply(b.callbackEvent("window-replay"));
+        expect(await b.answerReceived).toMatchObject({ outcome: "answered", value: "t" });
+        expect(seen).toEqual([
+            {
+                ids: Array.from({ length: 30 }, (_, i) => `m${120 + i}`),
+                window: expect.objectContaining({
+                    startIndex: 120,
+                    totalMessages: 150,
+                    omittedMeta: ["memos", "oocLog"],
+                }),
+                locked: true,
+            },
+        ]);
+        expect(b.chat.findChat(refK)!.message.at(-1)!.data).toBe("job checkpoint");
+        expect(b.reads).toEqual([]);
+        b.release();
+    });
+
+    it.each(["tail", "detached", "unloaded"] as const)(
+        "recovers a %s job target with one bounded read and the remembered stream",
+        async (view) => {
+            const b = await windowBarrier(view, "m149", view === "tail");
+            const omittedMeta = view === "tail" ? ["oocLog"] : ["memos", "oocLog"];
+            b.hooks.editoutput.add((text) => `${text}:${b.chat.findChat(refK)!.message.at(-1)!.data}`);
+            b.apply(b.callbackEvent("window-read"));
+            expect(await b.answerReceived).toMatchObject({ outcome: "answered", value: "t:job checkpoint" });
+            expect(b.reads).toHaveLength(1);
+            expect(b.reads[0]).not.toHaveProperty("chats");
+            expect(b.reads[0].chatWindows).toHaveLength(1);
+            const request = b.reads[0].chatWindows![0];
+            expect(request).toMatchObject({ characterId: "c", id: "k", omitMeta: omittedMeta });
+            expect(request.limit).toBeGreaterThan(0);
+            if (view === "tail") expect(request.tailFromMessageId).toBe("m120");
+            else expect(request).not.toHaveProperty("tailFromMessageId");
+            const window = b.chat.chatWindow(refK)!;
+            expect(window).toMatchObject({
+                totalMessages: 150,
+                hasOlder: true,
+                hasNewer: false,
+                omittedMeta,
+            });
+            expect(b.mirrorIds()).toEqual(
+                Array.from({ length: 150 - window.startIndex }, (_, i) => `m${window.startIndex + i}`),
+            );
+            if (view === "tail") expect(b.chat.findChat(refK)!.memos?.memo.text).toBe("kept memo");
+            else expect(b.chat.findChat(refK)).not.toHaveProperty("memos");
+            expect(b.chat.findChat(refK)).not.toHaveProperty("oocLog");
+            expect(b.chat.isMessageLocked(refK, "m149")).toBe(true);
+            b.apply({
+                type: "accepted",
+                epoch: b.epoch,
+                jobId: "J",
+                messageId: "m149",
+                generationId: "g-window",
+                revision: b.revision,
+                text: "job checkpoint",
+                seq: 1,
+            });
+            b.apply({
+                type: "chunk",
+                epoch: b.epoch,
+                messageId: "m149",
+                generationId: "g-window",
+                base: 1,
+                keep: 14,
+                text: " + live",
+                seq: 2,
+            });
+            await vi.advanceTimersByTimeAsync(16);
+            expect(b.chat.findChat(refK)!.message.at(-1)!.data).toBe("job checkpoint + live");
+            expect(b.chat.heldChatRevision(refK)).toBe(b.revision);
+            b.release();
+        },
+    );
+
+    it("recovers a missing generating row with one forward window and no whole read", async () => {
+        const b = await windowBarrier("tail", "m20");
+        expect(b.mirrorIds()).toEqual(Array.from({ length: 30 }, (_, index) => `m${120 + index}`));
+        b.hooks.editoutput.add((text) => text);
+        b.apply(b.callbackEvent("forward-window"));
+        expect(await b.answerReceived).toMatchObject({ outcome: "answered", value: "t" });
+        expect(b.reads).toHaveLength(2);
+        expect(b.reads[0]).toMatchObject({
+            chatWindows: [{ characterId: "c", id: "k", tailFromMessageId: "m120", omitMeta: ["memos", "oocLog"] }],
+        });
+        expect(b.reads[1].chatWindows).toEqual([
+            { characterId: "c", id: "k", fromMessageId: "m20", limit: 2000, omitMeta: ["memos", "oocLog"] },
+        ]);
+        for (const read of b.reads) expect(read).not.toHaveProperty("chats");
+        expect(b.chat.chatWindow(refK)).toMatchObject({
+            startIndex: 20,
+            totalMessages: 150,
+            hasOlder: true,
+            hasNewer: false,
+            omittedMeta: ["memos", "oocLog"],
+        });
+        expect(b.chat.findChat(refK)!.message.find((row) => row.chatId === "m20")?.data).toBe("job checkpoint");
+        expect(b.chat.isMessageLocked(refK, "m20")).toBe(true);
+        expect(b.chat.heldChatRevision(refK)).toBe(b.revision);
+        b.release();
+    });
+
+    it("falls back to a whole receipt read when the forward window still lacks a gone generating row", async () => {
+        const b = await windowBarrier("tail", "m20");
+        // The channel's last streaming list still names a row removed since that checkpoint.
+        b.fake.chatBatch([{ ...serverRef, baseRevision: b.revision, ops: [{ op: "remove", ids: ["m20"] }] }]);
+        const revision = b.fake.chat("c", "k")!.revision;
+        b.hooks.editoutput.add((text) => text);
+        b.apply(b.callbackEvent("gone-generating-row", revision));
+        expect(await b.answerReceived).toMatchObject({ outcome: "answered", value: "t" });
+        expect(b.reads).toHaveLength(3);
+        expect(b.reads[0]).toMatchObject({
+            chatWindows: [{ characterId: "c", id: "k", tailFromMessageId: "m120", omitMeta: ["memos", "oocLog"] }],
+        });
+        expect(b.reads[1].chatWindows).toEqual([
+            { characterId: "c", id: "k", fromMessageId: "m20", limit: 2000, omitMeta: ["memos", "oocLog"] },
+        ]);
+        for (const read of b.reads.slice(0, 2)) expect(read).not.toHaveProperty("chats");
+        expect(b.reads[2]).toEqual({ refs: [], chats: [{ characterId: "c", id: "k" }], continue: true });
+        expect(b.mirrorIds()).not.toContain("m20");
+        expect(b.chat.heldChatRevision(refK)).toBe(revision);
+        b.release();
+    });
+
+    it("falls back from a bounded receipt to a whole read only for mismatch", async () => {
+        const b = await windowBarrier();
+        // The installer contract is already tested by the store suite; force its refusal here to
+        // exercise the channel's fallback independently of how the mirror became incompatible.
+        vi.spyOn(b.sync, "applyWindowHydration").mockReturnValueOnce("mismatch");
+        b.hooks.editoutput.add((text) => text);
+        b.apply(b.callbackEvent("window-fallback"));
+        expect(await b.answerReceived).toMatchObject({ outcome: "answered", value: "t" });
+        expect(b.reads).toHaveLength(2);
+        expect(b.reads[0]).toMatchObject({
+            chatWindows: [{ characterId: "c", id: "k", omitMeta: ["memos", "oocLog"] }],
+        });
+        expect(b.reads[0]).not.toHaveProperty("chats");
+        expect(b.reads[1]).toEqual({ refs: [], chats: [{ characterId: "c", id: "k" }], continue: true });
+        expect(b.chat.findChat(refK)!.message.find((row) => row.chatId === b.streaming[0].messageId)?.data).toBe(
+            "job checkpoint",
+        );
+        expect(b.chat.isMessageLocked(refK, b.streaming[0].messageId)).toBe(true);
+        expect(b.chat.heldChatRevision(refK)).toBe(b.revision);
+        b.release();
+    });
+
+    it.each(["cancelled callback", "changed epoch", "new local work"] as const)(
+        "rejects a bounded receipt after %s while its read is in flight",
+        async (fence) => {
+            const b = await windowBarrier();
+            const readStarted = deferred();
+            const releaseRead = deferred();
+            const drained = deferred();
+            server.current = {
+                fetch: async (path, init) => {
+                    if (path === "/api/resources/read") {
+                        b.reads.push(JSON.parse(String(init?.body)));
+                        const response = await b.fake.fetch(path, init);
+                        readStarted.resolve();
+                        await releaseRead.promise;
+                        return response;
+                    }
+                    const response = await b.fake.fetch(path, init);
+                    if (path.startsWith("/api/generations/J/drained?")) drained.resolve();
+                    return response;
+                },
+                close: () => b.fake.close(),
+            };
+            const hook = vi.fn((text: string) => text);
+            b.hooks.editoutput.add(hook);
+            b.apply(b.callbackEvent("fenced-window"));
+            expect(await Promise.race([readStarted.promise.then(() => "reading"), b.answerReceived])).toBe("reading");
+            expect(b.reads[0]).toHaveProperty("chatWindows");
+            if (fence === "cancelled callback") {
+                const cancelled = deferred();
+                const unsubscribe = b.transport.onGenerationPluginWork(() => {
+                    if (b.channel.liveChannelCallTargets({ jobId: "J", callbackId: "fenced-window" }) === null)
+                        cancelled.resolve();
+                });
+                b.apply({ type: "cancel", epoch: b.epoch, id: "fenced-window" });
+                await cancelled.promise;
+                unsubscribe();
+            } else if (fence === "changed epoch") {
+                (await import("../storage/resourceClient")).setResourceEpoch("99999999-2222-4333-8444-555555555555");
+            } else b.chat.setChatMeta(refK, { note: "local work during read" });
+            releaseRead.resolve();
+            if (fence === "cancelled callback") {
+                await drained.promise;
+                expect(b.answers).toEqual([]);
+            } else expect(await b.answerReceived).toMatchObject({ outcome: "failed", failure: "barrier" });
+            expect(hook).not.toHaveBeenCalled();
+            expect(b.chat.heldChatRevision(refK)).toBe(b.held);
+            expect(b.chat.findChat(refK)!.message.at(-1)!.data).toBe("row 149");
+            expect(b.reads).toHaveLength(1);
+            b.release();
+        },
+    );
+
+    it("keeps whole receipt reads for a complete mirror and for another chat the job sent", async () => {
+        const b = await windowBarrier("complete");
+        b.hooks.editoutput.add((text) => text);
+        // Another chat is also in the receipt, but its job snapshot predates the receipt.
+        const other = b.fake.chat("c", "j")!;
+        b.channel.rememberHydration("J", {
+            kind: "chats",
+            characterId: "c",
+            id: "j",
+            revision: other.revision,
+            data: other.data,
+            job: { jobId: "J", otherChat: true, streaming: [] },
+        });
+        b.fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "j",
+                baseRevision: other.revision,
+                ops: [{ op: "append", anchor: { end: true }, messages: [m("other", "other checkpoint")] }],
+            },
+        ]);
+        const callback = b.callbackEvent("whole-receipts");
+        callback.revisions.push({
+            kind: "chats",
+            characterId: "c",
+            id: "j",
+            revision: b.fake.chat("c", "j")!.revision,
+        });
+        b.apply(callback);
+        expect(await b.answerReceived).toMatchObject({ outcome: "answered" });
+        expect(b.reads.flatMap((read) => read.chats ?? [])).toEqual([
+            { characterId: "c", id: "j" },
+            { characterId: "c", id: "k" },
+        ]);
+        expect(b.reads.every((read) => !read.chatWindows)).toBe(true);
+        expect(b.chat.chatWindow(refK)).toBeUndefined();
+        expect(b.chat.heldChatRevision({ chaId: "c", chatId: "j" })).toBe(b.fake.chat("c", "j")!.revision);
+        expect(b.chat.isMessageLocked(refK, "m149")).toBe(true);
+        b.release();
+    });
 });

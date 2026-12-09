@@ -24,6 +24,7 @@ import {
     applyServerGeneration,
     applyServerGenerationChunk,
     type ChatRef,
+    type ChatWindowHydration,
     chatHydrationHold,
     detachServerJob,
     endServerJob,
@@ -31,7 +32,12 @@ import {
 } from "../storage/chatStore.svelte";
 import { authFetch, getNodeServerProxyAuth } from "../storage/serverAuth";
 import { epochMismatch, getResourceEpoch, ResourceRequestError } from "../storage/resourceClient";
-import { applyHydration, applyPatchHydration, flushResources } from "../storage/resourceSync.svelte";
+import {
+    applyHydration,
+    applyPatchHydration,
+    applyWindowHydration,
+    flushResources,
+} from "../storage/resourceSync.svelte";
 import type { ChannelTransport } from "./jobChannel";
 import { watchResume, watchSocket } from "./socketLiveness";
 import { recordClientEvent } from "../diagnostics/collector";
@@ -964,13 +970,47 @@ function attachStamp(): number {
 }
 
 /**
+ * The view of the job chat a follow's tab holds, as the job socket's query and its `resync` frames
+ * name it (`shared/jobs.ts`). `full`: the chat whole. `tail`: `chatWindow` events and never the
+ * whole chat, with `tailFromMessageId` the first row the tab holds (absent: it names none, and the
+ * server answers with its own tail) and `omitMeta` the metadata fields its window leaves out
+ * (absent: both).
+ */
+export type JobChatView = {
+    chatView: "tail" | "full";
+    tailFromMessageId?: string;
+    omitMeta?: ("memos" | "oocLog")[];
+};
+
+/** Each follow's view of its job chat, read again for every `resync` it sends (`requestResync`). */
+const followViews = new WeakMap<ChannelTransport, () => JobChatView>();
+
+/** A view as the socket's query parameters: `omitMeta` is always named for `tail` (empty: omit neither). */
+function chatViewQuery(view: JobChatView): string {
+    if (view.chatView === "full") {
+        return "&chatView=full";
+    }
+    return (
+        "&chatView=tail" +
+        (view.tailFromMessageId ? `&tailFromMessageId=${encodeURIComponent(view.tailFromMessageId)}` : "") +
+        `&omitMeta=${encodeURIComponent((view.omitMeta ?? ["memos", "oocLog"]).join(","))}`
+    );
+}
+
+/**
  * Follows a job with a fresh JWT and optional one-use takeover ticket. Every attach starts with
  * its role; later role events replace it. `initiallyViewing` guards a handed-off boot/reconnect
  * until that event, without forcing a viewer query (the server may have handed it back).
  * On every attach the server sends the job
  * chat and the records it changed (fresh), the chosen preset, the current reply with its text,
- * and the result if the job ended. Pings are answered with pongs before events of another epoch
- * than the loaded one are dropped. The follow gives its socket up, as its own `close()` would
+ * and the result if the job ended. `chatView` says which view of the job chat the tab holds: it is
+ * read once as the follow starts (in the caller's tick, together with the `chatRevision` the caller
+ * sampled, not after authentication) for the socket's query, and again for every chat `resync`
+ * the follow sends, so the server answers with the chat whole (`full`) or with a `chatWindow` that
+ * fits what the tab holds then (`tail`). Without it the socket names no view and takes the chat
+ * whole. `chatRevision` is the held copy's revision: an attach that finds it current may send no
+ * chat frame. Pings are answered with pongs before events of another epoch than the loaded one are
+ * dropped. The follow gives its socket up, as its own `close()` would
  * (the job is not released), when it has not opened within
  * 10 s of the follow's start (authentication included), when it has had no frame (pings included)
  * for 45 s while the page is visible, and when the page comes back
@@ -983,9 +1023,16 @@ function attachStamp(): number {
 export function followGenerationJob(
     jobId: string,
     onEvent: (event: GenerationEvent) => void,
-    options: { ticket?: string; initiallyViewing?: boolean; chatRevision?: string | null } = {},
+    options: {
+        ticket?: string;
+        initiallyViewing?: boolean;
+        chatRevision?: string | null;
+        chatView?: () => JobChatView;
+    } = {},
 ): GenerationFollow {
     liveJobs.add(jobId);
+    // What the tab holds as the follow starts, in the tick the caller sampled `chatRevision`.
+    const attachView = options.chatView?.();
     let ws: WebSocket | null = null;
     let cancelled = false;
     let terminal: GenerationTerminalEvent | null = null;
@@ -1045,11 +1092,14 @@ export function followGenerationJob(
         // chat itself for a receipt it does not hold, so the server may send that chat only as it
         // changed (`jobChannel.ts` `barrier`). `rows=streamed`: it rebuilds raw checkpoint rows from
         // the stream buffer. `proto=1` is recorded and logged by the server, never enforced.
+        // `chatView` (with `tailFromMessageId` and `omitMeta`) names the view of the job chat the tab
+        // holds: a `tail` socket takes that chat as `chatWindow` events, never whole.
         const url =
             `${protocol}//${location.host}/api/generations/${encodeURIComponent(jobId)}/ws` +
             `?risu-auth=${encodeURIComponent(auth)}&clientId=${encodeURIComponent(generationClientId())}` +
             `&attach=${stamp}&liveness=1&hydration=patch&rows=streamed&meta=fields&records=receipt&proto=1` +
             (options.chatRevision ? `&chatRevision=${encodeURIComponent(options.chatRevision)}` : "") +
+            (attachView ? chatViewQuery(attachView) : "") +
             (options.ticket ? `&ticket=${encodeURIComponent(options.ticket)}` : "");
         const socket = new WebSocket(url);
         ws = socket;
@@ -1160,14 +1210,18 @@ export function followGenerationJob(
         closed,
         opened,
     };
+    if (options.chatView) {
+        followViews.set(follow, options.chatView);
+    }
     // A closed or superseded follow asks nothing more of its job.
     void closed.then(() => endFollowRecovery(follow));
     return follow;
 }
 
 /**
- * The follows that asked their job for its chat whole (`resync`) and have not received it yet: one
- * request at a time per follow (a new follow starts without one).
+ * The follows that asked their job for its chat again (`resync`) and have not received the copy
+ * yet (the chat whole, or a `chatWindow` for a `tail` view): one request at a time per follow (a new
+ * follow starts without one).
  */
 const resyncing = new WeakSet<ChannelTransport>();
 
@@ -1184,7 +1238,7 @@ const MAX_RESYNC_WAIT_MS = 15_000;
 /** A follow's recovery of its chat after a copy refused for local work (`resyncAfterLocalWork`). */
 type Recovery = { ref: ChatRef; attempt: number; timer: ReturnType<typeof setTimeout> | null };
 
-/** One recovery per follow, from a refused copy until it asks for the chat whole or gives way. */
+/** One recovery per follow, from a refused copy until it asks for the chat again or gives way. */
 const recoveries = new WeakMap<ChannelTransport, Recovery>();
 
 /** Ends a follow's recovery and its asking: its job ended, or the follow closed. */
@@ -1210,8 +1264,12 @@ function requestReplyResync(transport: ChannelTransport) {
 }
 
 /**
- * Asks the follow's job for its chat whole, once at a time, while the chat is still stale and
- * nothing local would refuse the copy (`chatHydrationHold`).
+ * Asks the follow's job for its chat again, once at a time, while the chat is still stale and
+ * nothing local would refuse the copy (`chatHydrationHold`). The frame carries the view of the chat
+ * the tab holds at this moment (the follow's `chatView`), which replaces the socket's view on the
+ * server: a mirror completed since the attach asks for the chat whole, a window names its first
+ * row and omitted metadata as they are now. A follow without a view sends the bare frame, and the
+ * socket keeps the view it attached with.
  */
 function requestResync(transport: ChannelTransport, ref: ChatRef) {
     if (
@@ -1222,7 +1280,7 @@ function requestResync(transport: ChannelTransport, ref: ChatRef) {
     ) {
         return;
     }
-    const request: ChatResyncRequest = { type: "resync" };
+    const request: ChatResyncRequest = { type: "resync", ...followViews.get(transport)?.() };
     if (transport.send(request)) {
         resyncing.add(transport);
     }
@@ -1230,11 +1288,11 @@ function requestResync(transport: ChannelTransport, ref: ChatRef) {
 
 /**
  * A job chat copy refused for local work (`busy`): once the chat's queued or in-flight work is saved
- * (`flushResources`), the chat still stale asks for its chat whole, since a stalled stream may send
- * no other patch. A failed save, or new local work meanwhile, is tried again with a growing wait,
- * for as long as the follow lasts; one recovery per follow at a time. A chat held by work no save
- * settles (deferred, quarantined, refused for a generating message) asks nothing: the job's end
- * (the idle refresh) or the next send reads it.
+ * (`flushResources`), the chat still stale asks for its chat again (`requestResync`), since a
+ * stalled stream may send no other patch. A failed save, or new local work meanwhile, is tried again
+ * with a growing wait, for as long as the follow lasts; one recovery per follow at a time. A chat
+ * held by work no save settles (deferred, quarantined, refused for a generating message) asks
+ * nothing: the job's end (the idle refresh) or the next send reads it.
  */
 function resyncAfterLocalWork(transport: ChannelTransport, ref: ChatRef) {
     if (recoveries.has(transport) || endedFollows.has(transport) || chatHydrationHold(ref) === "held") {
@@ -1280,10 +1338,14 @@ function runRecovery(transport: ChannelTransport, recovery: Recovery) {
 /**
  * Mirrors one event of a job on `ref`'s chat: its presentation stage (`stage`), the reply's text and
  * lock (`accepted`, `chunk`), the records the job changed (`resource`, through `applyHydration`;
- * the job chat's changes as `chatPatch`, through `applyPatchHydration`), and the end (`done`,
- * `error`: every lock of the job is released and the saved job is forgotten). A patch the mirror
- * cannot take asks the job for its chat whole through `transport` (`resync`); a missing chunk base
- * asks only for the reply (`resyncReply`).
+ * the job chat's changes as `chatPatch`, through `applyPatchHydration`; the job chat's rows for a
+ * `tail` view as `chatWindow`, through `applyWindowHydration`, never as a whole chat), and the end
+ * (`done`, `error`: every lock of the job is released and the saved job is forgotten). A patch or a
+ * window the mirror cannot take asks the job for its chat again through `transport` (`resync`, with
+ * the view the mirror holds then: `requestResync`); a copy refused for local work asks once that
+ * work is saved (`resyncAfterLocalWork`); a missing chunk base asks only for the reply
+ * (`resyncReply`). Whole copies and windows are remembered on the channel for a later callback's
+ * barrier.
  * Creation and the first `accepted` seed `preparing` only without a known stage; `stage` replaces
  * it in `src/ts/process/jobStages.ts` until release. A `preset` event is a job-local `presetChain`
  * pick: neither the tab's selection nor the chat's binding changes.
@@ -1345,6 +1407,55 @@ export function applyGenerationEvent(
                 resyncing.delete(transport);
                 if (!applied && isChatStale(ref)) {
                     // A whole copy refused for local work: asked for again once that work is saved.
+                    resyncAfterLocalWork(transport, ref);
+                }
+            }
+            return;
+        }
+        case "chatWindow": {
+            const jobChat = event.characterId === ref.chaId && event.id === ref.chatId;
+            const window: ChatWindowHydration = {
+                characterId: event.characterId,
+                id: event.id,
+                revision: event.revision,
+                data: event.data,
+                startIndex: event.startIndex,
+                totalMessages: event.totalMessages,
+                hasOlder: event.hasOlder,
+                hasNewer: event.hasNewer,
+                omittedMeta: event.omittedMeta,
+                memoCount: event.memoCount,
+                oocCount: event.oocCount,
+            };
+            const job = { jobId, streaming: event.streaming, ...(jobChat ? {} : { otherChat: true }) };
+            const outcome = applyWindowHydration(window, job);
+            // Kept as a window for a later callback's barrier, which applies it again after local work
+            // settles; the job chat's streaming list also goes with a read the barrier installs.
+            onChannel((channel) => {
+                channel.rememberHydration(jobId, {
+                    kind: "chats",
+                    id: event.id,
+                    characterId: event.characterId,
+                    revision: event.revision,
+                    window,
+                    job,
+                });
+                if (jobChat) {
+                    channel.rememberJobStreaming(jobId, {
+                        characterId: ref.chaId,
+                        id: ref.chatId,
+                        revision: event.revision,
+                        streaming: event.streaming,
+                    });
+                }
+            });
+            if (transport && jobChat) {
+                resyncing.delete(transport);
+                if (outcome === "mismatch") {
+                    // The mirror changed under the socket's view (completed, or a field hydrated): asked
+                    // for again with the view it holds now.
+                    requestResync(transport, ref);
+                } else if (outcome === "busy") {
                     resyncAfterLocalWork(transport, ref);
                 }
             }

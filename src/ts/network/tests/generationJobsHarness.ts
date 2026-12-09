@@ -107,6 +107,7 @@ export function setupGenerationJobsTests(stubs: GenerationJobsTransportStubs) {
         stubs.isChatStale.mockReset().mockReturnValue(false);
         stubs.chatHydrationHold.mockReset().mockReturnValue("none");
         stubs.flushResources.mockReset().mockResolvedValue({ discarded: [], refused: [] });
+        stubs.applyWindowHydration.mockReset().mockReturnValue("applied");
         stubs.applyPatchHydration.mockReset().mockReturnValue("applied");
         stubs.applyHydration.mockReset().mockReturnValue(true);
         stubs.applyServerGenerationChunk.mockReset().mockReturnValue(true);

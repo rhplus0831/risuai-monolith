@@ -34,6 +34,7 @@ import {
     type GenerationCreateResult,
     followGenerationJob,
     type GenerationFollow,
+    type JobChatView,
     GenerationBusyError,
     holdGenerationPluginWork,
     readGenerationJob,
@@ -91,8 +92,10 @@ function holdForReplay(jobId: string, terminal: GenerationTerminalEvent) {
 }
 import {
     type ChatRef,
+    chatWindow,
     ensureChatLoaded,
     ensureChatWindowLoaded,
+    findChat,
     heldChatRevision,
     isChatStale,
     loadChat,
@@ -765,14 +768,56 @@ export function refreshChatAfterPush(ref: ChatRef): void {
     readChatAgain(ref);
 }
 
-/** Plugins may ask for full history while a job holds locks that prevent later full hydration. */
-function loadJobTarget(ref: ChatRef) {
-    const needsHistory =
+/**
+ * Whether a tab plugin could run during a job (a running v3 plugin, an enabled plugin not withheld
+ * here, a registered hook, or wanted job chat instances): it may ask for the chat's full history.
+ */
+function jobNeedsFullHistory(): boolean {
+    return !!(
         hasRunningV3Plugins() ||
         settings.plugins?.some((plugin) => plugin.enabled && !pluginWithheld(plugin)) ||
         Object.values(pluginHooks).some((hooks) => hooks.size > 0) ||
-        jobChatInstancesWanted();
-    return needsHistory ? ensureChatLoaded(ref) : ensureChatWindowLoaded(ref);
+        jobChatInstancesWanted()
+    );
+}
+
+/** Plugins may ask for full history while a job holds locks that prevent later full hydration. */
+function loadJobTarget(ref: ChatRef) {
+    return jobNeedsFullHistory() ? ensureChatLoaded(ref) : ensureChatWindowLoaded(ref);
+}
+
+/**
+ * The view of the job chat this tab holds now, as its job socket names it (`followGenerationJob`).
+ * `full` (the chat whole) for a complete mirror, which never takes a partial copy, and whenever a
+ * tab plugin could ask for the full history (`jobNeedsFullHistory`). Otherwise `tail`: the server
+ * sends windows, from the first held row when the held window reaches the newest row (a detached
+ * window or a chat not loaded names no row, so the server answers with its own tail), without the
+ * metadata fields the held window omits (both for a chat not loaded).
+ */
+function jobChatView(ref: ChatRef): JobChatView {
+    const held = findChat(ref);
+    const state = chatWindow(ref);
+    if ((held && !state) || jobNeedsFullHistory()) {
+        return { chatView: "full" };
+    }
+    const first = held && !state?.hasNewer ? held.message[0]?.chatId : undefined;
+    return {
+        chatView: "tail",
+        ...(first ? { tailFromMessageId: first } : {}),
+        omitMeta: [...(state?.omittedMeta ?? (["memos", "oocLog"] as const))],
+    };
+}
+
+/**
+ * The held revision an attach with `view` advertises as `chatRevision`. The server sends no chat
+ * frame for a matching revision, so a `tail` view names it only when the mirror holds rows through
+ * the newest one: a chat not loaded or a detached window still needs the tail window.
+ */
+function attachChatRevision(ref: ChatRef, view: JobChatView): string | null {
+    if (view.chatView === "tail" && !(findChat(ref) && !chatWindow(ref)?.hasNewer)) {
+        return null;
+    }
+    return heldChatRevision(ref);
 }
 
 /**
@@ -861,7 +906,9 @@ function pageAway(): boolean {
  * one known. A null status for a non-creator viewer/pending worker is `"detached"`; for an owner or
  * unknown role, a bounded `/current` read confirms detach only if it names the same job. A failed
  * current read retries like a failed status read. Known terminals, epoch changes and ticket/replay
- * wake-ups retain precedence across that read.
+ * wake-ups retain precedence across that read. Every attach names the view of the job chat the tab
+ * holds then (`jobChatView`, read again for each resync of the follow) and the held revision that
+ * goes with it (`attachChatRevision`), so a tab that holds the chat as a window takes windows.
  */
 async function followOnce(
     jobId: string,
@@ -912,7 +959,9 @@ async function followOnce(
             {
                 ...(ticket ? { ticket } : {}),
                 initiallyViewing: lifecycle.role === "viewer" || lifecycle.role === "pending",
-                chatRevision: heldChatRevision(ref),
+                // Sampled with the attach's view, which the transport reads as the follow starts.
+                chatRevision: attachChatRevision(ref, jobChatView(ref)),
+                chatView: () => jobChatView(ref),
             },
         );
         lifecycle.active = follow;

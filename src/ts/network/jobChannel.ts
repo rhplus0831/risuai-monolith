@@ -32,7 +32,13 @@ import {
     TAB_MCP_IDENTIFIERS,
 } from "../../../shared/jobs.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
-import { type ChatReadRecord, compareRevision, RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
+import {
+    type ChatReadRecord,
+    type ChatWindowRequest,
+    compareRevision,
+    RESOURCE_EPOCH_HEADER,
+} from "../../../shared/resources.ts";
+import { getInitialChatLoadPages } from "../../../shared/chatLoadPages.ts";
 import {
     alertClear,
     alertConfirm,
@@ -57,8 +63,11 @@ import { capturePluginContext, invokeHook, type PluginCallContext } from "../plu
 import { jobHooks, pluginHooks } from "../plugins/pluginHooks";
 import { pluginsWithheldHere } from "../plugins/devicePlugins";
 import {
+    type ChatHydrationJob,
     type ChatRef,
+    type ChatWindowHydration,
     activeChatList,
+    chatWindow,
     currentChatRef,
     findChat,
     heldChatRevision,
@@ -72,6 +81,7 @@ import {
 import { waitForResourceFlush } from "../storage/resourceFlushWait";
 import {
     applyHydration,
+    applyWindowHydration,
     beginMutationScope,
     flushResources,
     heldRecordRevision,
@@ -107,11 +117,17 @@ import {
  *   job's dialog may wait behind local ones. A `cancel` removes the question's dialog, shown or
  *   still queued, and drops its answer.
  * - A callback runs behind the barrier: pending local work is flushed, the newest hydration of every
- *   record the server listed is applied again. The server sends the job's chat only as it changed
- *   since its socket's last copy (a patch, or nothing), so a job chat receipt still not held then
- *   gets one fenced whole read, installed with the job's newest streaming metadata this tab received
- *   (none received: no read); another chat's copy refused only by the acknowledged floor gets the
- *   same read with its remembered streaming metadata. Each record must be held at least as new as
+ *   record the server listed is applied again (a whole copy through `applyHydration`, a job's
+ *   window of a chat through `applyWindowHydration`, never as a whole chat). The server sends the
+ *   job's chat only as it changed since its socket's last copy (a patch, a window for a `tail`
+ *   view the patch does not fit, or nothing), so a job chat receipt still not held then gets one
+ *   fenced read, installed with the job's newest streaming metadata this tab received (none
+ *   received: no read). A complete mirror reads the chat whole; a mirror that holds the job chat as
+ *   a window, or does not hold its rows, reads a bounded window (`readChatForReceipt`), read once
+ *   more forward from a row still generating that it lacks, and reads the chat whole only when
+ *   that second window lacks such a row too or the mirror refuses the window.
+ *   Another chat's copy refused only by the acknowledged floor gets the whole read with its
+ *   remembered streaming metadata. Each record must be held at least as new as
  *   listed, and a chat must not be refused locally; otherwise the answer is `failed`/`barrier`. The
  *   hook set runs under the job's targets (`invokeHook`), then its changes are flushed in a mutation
  *   scope (also when it threw): a discarded key or a rejected flush is `failed`/`barrier`.
@@ -210,16 +226,33 @@ let showing: {
     cancelled: boolean;
     release: () => void;
 } | null = null;
+/**
+ * A job's window copy of a chat (its `chatWindow` event), kept apart from a whole record: the rows
+ * and coverage stay nested in `window`, so nothing that takes a `HydrationRecord` (whose `data` is
+ * a complete chat) accepts it.
+ */
+export type WindowHydrationRecord = {
+    kind: "chats";
+    id: string;
+    characterId: string;
+    revision: string;
+    window: ChatWindowHydration;
+    job: ChatHydrationJob;
+};
+
+/** A hydration a job sent, as remembered for its barriers: a whole record or a chat window. */
+export type RememberedHydration = HydrationRecord | WindowHydrationRecord;
+
 /** Each live job's newest hydration per record, retained only for its callback barriers. */
-const hydrations = new Map<string, Map<string, HydrationRecord>>();
+const hydrations = new Map<string, Map<string, RememberedHydration>>();
 
 /** A job's `streaming` list for its own chat, as one of its chat events carried it at `revision`. */
 type JobStreaming = { characterId: string; id: string; revision: string; streaming: readonly StreamingMessage[] };
 
 /**
- * Each live job's newest `streaming` list for its own chat (its chat `resource` and `chatPatch`
- * events, applied or not), retained only for its callback barriers: a read of the job chat that a
- * barrier installs goes with it.
+ * Each live job's newest `streaming` list for its own chat (its chat `resource`, `chatWindow` and
+ * `chatPatch` events, applied or not), retained only for its callback barriers: a read of the job
+ * chat that a barrier installs goes with it.
  */
 const jobStreaming = new Map<string, JobStreaming>();
 
@@ -253,8 +286,12 @@ function resendProviderSnapshot(jobId: string, id: string) {
     }
 }
 
-/** Keeps a job's newest hydration per record (by revision) for its later callback barriers. */
-export function rememberHydration(jobId: string, record: HydrationRecord) {
+/**
+ * Keeps a job's newest hydration per record (by revision) for its later callback barriers. A chat's
+ * whole copy and its window share one slot (the newest of either kind stays); the barrier replays
+ * each through its own installer (`replayHydration`).
+ */
+export function rememberHydration(jobId: string, record: RememberedHydration) {
     let records = hydrations.get(jobId);
     if (!records) {
         records = new Map();
@@ -647,6 +684,18 @@ function holds(receipt: HydrationReceipt): boolean {
     return held !== null && (compareRevision(held, receipt.revision) ?? -1) >= 0;
 }
 
+/**
+ * Applies a remembered job copy again: a window through `applyWindowHydration`, since its rows are
+ * only part of the chat, and a whole record through `applyHydration`.
+ */
+function replayHydration(record: RememberedHydration) {
+    if ("window" in record) {
+        applyWindowHydration(record.window, record.job);
+    } else {
+        applyHydration(record);
+    }
+}
+
 async function barrier(entry: Outstanding, event: GenerationCallbackEvent) {
     let discarded: string[];
     try {
@@ -660,7 +709,7 @@ async function barrier(entry: Outstanding, event: GenerationCallbackEvent) {
     const jobChat = entry.targets.chatRef;
     for (const receipt of event.revisions) {
         const record = hydrations.get(entry.jobId)?.get(recordKey(receipt.kind, receipt.id, receipt.characterId));
-        if (record && !entry.cancelled && !holds(receipt)) applyHydration(record);
+        if (record && !entry.cancelled && !holds(receipt)) replayHydration(record);
     }
     const missing = event.revisions.filter(
         (receipt) =>
@@ -700,7 +749,7 @@ async function barrier(entry: Outstanding, event: GenerationCallbackEvent) {
         const key = recordKey(receipt.kind, receipt.id, receipt.characterId);
         const record = hydrations.get(entry.jobId)?.get(key);
         if (record && !entry.cancelled && !holds(receipt)) {
-            applyHydration(record);
+            replayHydration(record);
         }
         if (receipt.kind === "chats" && receipt.characterId === jobChat.chaId && receipt.id === jobChat.chatId) {
             await recoverJobChat(entry, event, receipt, record);
@@ -712,7 +761,7 @@ async function barrier(entry: Outstanding, event: GenerationCallbackEvent) {
             (compareRevision(record.revision, receipt.revision) ?? -1) >= 0 &&
             !holds(receipt)
         ) {
-            // Another chat the job sent whole, whose remembered copy only the acknowledged floor refuses.
+            // Another chat the job sent, whose remembered copy only the acknowledged floor refuses.
             await readChatForReceipt(
                 entry,
                 event,
@@ -737,20 +786,21 @@ async function barrier(entry: Outstanding, event: GenerationCallbackEvent) {
 }
 
 /**
- * The job chat's receipt when the flush and a remembered whole copy did not make it held. The server
- * sends this tab's socket the job chat only as it changed since the copy a socket last took, or not
- * at all, so this tab may hold no copy of the receipt's revision: none was remembered, the remembered
- * one is older (a patch that did not apply, a replacement socket), or it was refused (by local work
- * on arrival, or by the acknowledged floor). One fenced read of the chat then, installed with the
- * job's newest streaming metadata this tab received for the chat (its chat events' `streaming`
- * lists, or a remembered copy's when newer). Without any there is no read: an empty list would
- * retire the job's live generations in the chat.
+ * The job chat's receipt when the flush and a remembered copy (whole or a window) did not make it
+ * held. The server sends this tab's socket the job chat only as it changed since the copy a socket
+ * last took, or not at all, so this tab may hold no copy of the receipt's revision: none was
+ * remembered, the remembered one is older (a patch that did not apply, a replacement socket), or it
+ * was refused (by local work on arrival, by the acknowledged floor, or a window by a mirror that
+ * changed since). One fenced read of the chat then (`readChatForReceipt`: a bounded window unless
+ * the mirror is complete), installed with the job's newest streaming metadata this tab received for
+ * the chat (its chat events' `streaming` lists, or a remembered copy's when newer). Without any
+ * there is no read: an empty list would retire the job's live generations in the chat.
  */
 async function recoverJobChat(
     entry: Outstanding,
     event: GenerationCallbackEvent,
     receipt: HydrationReceipt,
-    record: HydrationRecord | undefined,
+    record: RememberedHydration | undefined,
 ) {
     if (entry.cancelled || holds(receipt)) {
         return;
@@ -787,11 +837,53 @@ async function recoverJobChat(
 }
 
 /**
- * One whole read of `ref`'s chat for a receipt the barrier does not hold, fenced on the callback, the
+ * One read of the barrier for a receipt it does not hold, bounded by `BARRIER_READ_DEADLINE_MS`:
+ * the callback must still run and the resource epoch must be the callback's before and after it.
+ */
+async function fencedReceiptRead(
+    entry: Outstanding,
+    event: GenerationCallbackEvent,
+    entries: Pick<NonNullable<Parameters<typeof readRefs>[1]>, "chats" | "chatWindows">,
+) {
+    const epoch = getResourceEpoch();
+    if (entry.cancelled) {
+        throw cancelledByServer();
+    }
+    if (epoch !== event.epoch) {
+        throw new CallbackFailed("barrier", "The callback's resource epoch changed");
+    }
+    const result = await readWithDeadline(BARRIER_READ_DEADLINE_MS, "The callback's chat read timed out", (signal) =>
+        readRefs([], { ...entries, signal }),
+    );
+    if (entry.cancelled || !outstanding.includes(entry)) {
+        throw cancelledByServer();
+    }
+    if (getResourceEpoch() !== epoch || result.epoch !== epoch) {
+        throw new CallbackFailed("barrier", "The callback's resource epoch changed");
+    }
+    return result;
+}
+
+/**
+ * One read of `ref`'s chat for a receipt the barrier does not hold, fenced on the callback, the
  * epoch, and `prepareChatHydrationRefresh(ref, fence)` (chat owner, incarnation, local work, job
- * metadata). The read goes through `applyHydration` with the job's `streaming` metadata, checking
- * local work and the floor again, when the receipt is still not held, the job's metadata this tab
- * keeps for the chat is `unchanged` since before the read, and the guard still passes.
+ * metadata). The read is installed with the job's `streaming` metadata, checking local work and the
+ * floor again, when the receipt is still not held, the job's metadata this tab keeps for the chat is
+ * `unchanged` since before the read, and the guard still passes.
+ *
+ * A complete mirror, and any chat other than the job's target, reads the chat whole and installs it
+ * through `applyHydration`. The job's target chat held as a window, or without its rows, reads a
+ * bounded window instead (`chatWindows`: from the first held row of a window that reaches the newest
+ * row, else the tail, without the metadata the mirror omits) and installs it through
+ * `applyWindowHydration`, so a windowed tab does not transfer the whole chat for a receipt. The rows
+ * the job is still generating belong in the window (installing one without them would drop the row
+ * and its later chunks): when the answer lacks one, the window is read once more forward from the
+ * first such row in `streaming` (`fromMessageId`, as the server builds its `chatWindow` events),
+ * under the same checks, and that answer is installed when it holds them all. Two cases go on to
+ * the whole read under a fresh guard: a second window that still lacks a generating row (the row
+ * is gone, or two lie further apart than one read admits), and a window the mirror refuses as
+ * `"mismatch"` (it was completed, or a metadata field was hydrated, during the read). A missing
+ * answer, or a window refused as busy or old, installs nothing more.
  */
 async function readChatForReceipt(
     entry: Outstanding,
@@ -802,26 +894,89 @@ async function readChatForReceipt(
     streaming: readonly StreamingMessage[],
     unchanged: () => boolean,
 ) {
-    const canApply = prepareChatHydrationRefresh(ref, fence);
-    if (!canApply) {
+    const guard = prepareChatHydrationRefresh(ref, fence);
+    if (!guard) {
         return;
     }
-    const epoch = getResourceEpoch();
-    if (entry.cancelled) {
-        throw cancelledByServer();
+    let canApply = guard;
+    const target = entry.targets.chatRef;
+    const held = findChat(ref);
+    const state = chatWindow(ref);
+    if (ref.chaId === target.chaId && ref.chatId === target.chatId && !(held && !state)) {
+        /** One window answer that may still be installed, or null (nothing more is installed). */
+        const readWindow = async (request: ChatWindowRequest) => {
+            const result = await fencedReceiptRead(entry, event, { chatWindows: [request] });
+            // A job resync may have satisfied the receipt while this read was in flight.
+            if (holds(receipt)) {
+                return null;
+            }
+            const found = result.chatWindows?.find((chat) => chat.characterId === ref.chaId && chat.id === ref.chatId);
+            return found && "totalMessages" in found && found.data && unchanged() && guard(found) ? found : null;
+        };
+        /** The first row the job is still generating that the answer's rows do not hold. */
+        const lacking = (rows: readonly { chatId?: string }[]) => {
+            const ids = new Set(rows.map((message) => message.chatId));
+            return streaming.find((message) => !ids.has(message.messageId));
+        };
+        const firstRowId = held?.message[0]?.chatId;
+        const omitMeta = [...(state?.omittedMeta ?? (["memos", "oocLog"] as const))];
+        let answer = await readWindow({
+            characterId: ref.chaId,
+            id: ref.chatId,
+            ...(held && !state?.hasNewer && firstRowId
+                ? { tailFromMessageId: firstRowId, limit: 2000 }
+                : { limit: Math.min(2000, Math.max(80, getInitialChatLoadPages(settings.ui))) }),
+            omitMeta,
+        });
+        if (!answer) {
+            return;
+        }
+        let missing = lacking(answer.data.message);
+        if (missing) {
+            answer = await readWindow({
+                characterId: ref.chaId,
+                id: ref.chatId,
+                fromMessageId: missing.messageId,
+                limit: 2000,
+                omitMeta,
+            });
+            if (!answer) {
+                return;
+            }
+            missing = lacking(answer.data.message);
+        }
+        if (!missing) {
+            const outcome = applyWindowHydration(
+                {
+                    characterId: answer.characterId,
+                    id: answer.id,
+                    revision: answer.revision,
+                    data: answer.data,
+                    trashedAt: answer.trashedAt,
+                    startIndex: answer.startIndex,
+                    totalMessages: answer.totalMessages,
+                    hasOlder: answer.hasOlder,
+                    hasNewer: answer.hasNewer,
+                    omittedMeta: answer.omittedMeta,
+                    memoCount: answer.memoCount,
+                    oocCount: answer.oocCount,
+                },
+                { jobId: entry.jobId, streaming },
+            );
+            if (outcome !== "mismatch") {
+                return;
+            }
+        }
+        // A refused window still recorded the job's metadata at its revision (and so ended the first
+        // guard): the whole read is fenced on the newer of the last window's revision and `fence`.
+        const newer = (compareRevision(answer.revision, fence) ?? -1) > 0 ? answer.revision : fence;
+        const again = prepareChatHydrationRefresh(ref, newer);
+        if (!again) {
+            return;
+        }
+        canApply = again;
     }
-    if (epoch !== event.epoch) {
-        throw new CallbackFailed("barrier", "The callback's resource epoch changed");
-    }
-    const result = await readWithDeadline(BARRIER_READ_DEADLINE_MS, "The callback's chat read timed out", (signal) =>
-        readRefs([], { chats: [{ characterId: ref.chaId, id: ref.chatId }], signal }),
-    );
-    if (entry.cancelled || !outstanding.includes(entry)) {
-        throw cancelledByServer();
-    }
-    if (getResourceEpoch() !== epoch || result.epoch !== epoch) {
-        throw new CallbackFailed("barrier", "The callback's resource epoch changed");
-    }
+    const result = await fencedReceiptRead(entry, event, { chats: [{ characterId: ref.chaId, id: ref.chatId }] });
     // A job resync may have satisfied the receipt while this read was in flight.
     if (holds(receipt)) {
         return;

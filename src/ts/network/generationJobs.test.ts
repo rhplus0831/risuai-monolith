@@ -1171,3 +1171,106 @@ describe("the job link's diagnostics", () => {
         expect(links()).toHaveLength(2);
     });
 });
+
+describe("job chat windows", () => {
+    const ref = { chaId: "c", chatId: "k" };
+    const window = {
+        characterId: "c",
+        id: "k",
+        revision: `${EPOCH}:1:8`,
+        data: {
+            id: "k",
+            name: "Window",
+            note: "",
+            localLore: [],
+            message: [{ chatId: "reply", role: "char" as const, data: "checkpoint" }],
+        },
+        startIndex: 149,
+        totalMessages: 150,
+        hasOlder: true,
+        hasNewer: false,
+        omittedMeta: ["memos", "oocLog"] as ("memos" | "oocLog")[],
+        memoCount: 3,
+        oocCount: 2,
+    };
+    const streaming = [{ messageId: "reply", generationId: "g", seq: 4 }];
+    const event = { type: "chatWindow" as const, epoch: EPOCH, ...window, streaming };
+
+    it("installs and remembers a window with its streaming list for callback replay", async () => {
+        transport.applyGenerationEvent("window-job", ref, event);
+        expect(stubs.applyWindowHydration).toHaveBeenCalledExactlyOnceWith(window, { jobId: "window-job", streaming });
+        expect(stubs.applyHydration).not.toHaveBeenCalled();
+        await flush();
+        expect(stubs.rememberHydration).toHaveBeenCalledExactlyOnceWith("window-job", {
+            kind: "chats",
+            id: "k",
+            characterId: "c",
+            revision: window.revision,
+            window,
+            job: { jobId: "window-job", streaming },
+        });
+        expect(stubs.rememberJobStreaming).toHaveBeenCalledExactlyOnceWith("window-job", {
+            characterId: "c",
+            id: "k",
+            revision: window.revision,
+            streaming,
+        });
+    });
+
+    it("resyncs mismatched windows with newly hydrated metadata and then a completed mirror's full view", async () => {
+        let view: import("./generationJobs").JobChatView = {
+            chatView: "tail",
+            tailFromMessageId: "reply",
+            omitMeta: ["memos", "oocLog"],
+        };
+        const follow = startFollow(
+            "window-job",
+            (event) => transport.applyGenerationEvent("window-job", ref, event, follow),
+            { chatView: () => view },
+        );
+        stubs.auth[0].resolve("jwt");
+        await microtasks();
+        const socket = FakeSocket.instances[0];
+        socket.open();
+        stubs.isChatStale.mockReturnValue(true);
+        stubs.applyWindowHydration.mockReturnValue("mismatch");
+        view = { chatView: "tail", tailFromMessageId: "reply", omitMeta: ["oocLog"] };
+        socket.message(event);
+        expect(socket.sent.map((frame) => JSON.parse(frame))).toEqual([
+            { type: "resync", chatView: "tail", tailFromMessageId: "reply", omitMeta: ["oocLog"] },
+        ]);
+        view = { chatView: "full" };
+        socket.message(event);
+        expect(socket.sent.map((frame) => JSON.parse(frame))).toEqual([
+            { type: "resync", chatView: "tail", tailFromMessageId: "reply", omitMeta: ["oocLog"] },
+            { type: "resync", chatView: "full" },
+        ]);
+    });
+
+    it("flushes busy windows before resyncing the still-stale chat with the current view", async () => {
+        let view: import("./generationJobs").JobChatView = { chatView: "tail", omitMeta: ["memos", "oocLog"] };
+        const follow = startFollow(
+            "window-job",
+            (event) => transport.applyGenerationEvent("window-job", ref, event, follow),
+            { chatView: () => view },
+        );
+        stubs.auth[0].resolve("jwt");
+        await microtasks();
+        const socket = FakeSocket.instances[0];
+        socket.open();
+        const save = deferred<Awaited<ReturnType<typeof stubs.flushResources>>>();
+        stubs.flushResources.mockReturnValueOnce(save.promise);
+        stubs.applyWindowHydration.mockReturnValue("busy");
+        stubs.isChatStale.mockReturnValue(true);
+        socket.message(event);
+        expect(stubs.flushResources).toHaveBeenCalledTimes(1);
+        await microtasks();
+        expect(socket.sent).toEqual([]);
+        view = { chatView: "tail", tailFromMessageId: "reply", omitMeta: [] };
+        save.resolve({ discarded: [], refused: [] });
+        await flush();
+        expect(socket.sent.map((frame) => JSON.parse(frame))).toEqual([
+            { type: "resync", chatView: "tail", tailFromMessageId: "reply", omitMeta: [] },
+        ]);
+    });
+});

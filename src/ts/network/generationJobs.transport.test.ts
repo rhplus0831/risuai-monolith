@@ -1003,3 +1003,59 @@ describe("following a job", () => {
         await expect(a.closed).resolves.toEqual({ terminal: null });
     });
 });
+
+describe("job chat view negotiation", () => {
+    it("names full and bounded tail views on attach, including empty omissions, and preserves legacy follows", async () => {
+        const ref = { chaId: "c", chatId: "k" };
+        const cases = [
+            { view: { chatView: "full" as const }, query: { chatView: "full" } },
+            {
+                view: {
+                    chatView: "tail" as const,
+                    tailFromMessageId: "row / + ?",
+                    omitMeta: ["memos", "oocLog"] as ("memos" | "oocLog")[],
+                },
+                query: { chatView: "tail", tailFromMessageId: "row / + ?", omitMeta: "memos,oocLog" },
+            },
+            { view: { chatView: "tail" as const, omitMeta: [] }, query: { chatView: "tail", omitMeta: "" } },
+            { view: undefined, query: {} },
+        ];
+        for (const [index, { view, query }] of cases.entries()) {
+            const follow = startFollow(
+                `view-${index}`,
+                (event) => transport.applyGenerationEvent(`view-${index}`, ref, event, follow),
+                {
+                    chatRevision: `${EPOCH}:1:7`,
+                    ...(view ? { chatView: () => view } : {}),
+                },
+            );
+            stubs.auth[index].resolve("jwt");
+            await microtasks();
+            const socket = FakeSocket.instances[index];
+            const params = new URL(socket.url).searchParams;
+            expect(params.get("chatRevision")).toBe(`${EPOCH}:1:7`);
+            expect(
+                Object.fromEntries(
+                    [...params].filter(([key]) => ["chatView", "tailFromMessageId", "omitMeta"].includes(key)),
+                ),
+            ).toEqual(query);
+            socket.open();
+            stubs.applyPatchHydration.mockReturnValue("mismatch");
+            stubs.isChatStale.mockReturnValue(true);
+            socket.message({
+                type: "chatPatch",
+                epoch: EPOCH,
+                characterId: "c",
+                id: "k",
+                baseRevision: `${EPOCH}:1:6`,
+                revision: `${EPOCH}:1:8`,
+                messages: [],
+                count: 150,
+                streaming: [],
+            });
+            expect(socket.sent.map((frame) => JSON.parse(frame))).toEqual([{ type: "resync", ...view }]);
+            follow.close();
+            await follow.closed;
+        }
+    });
+});

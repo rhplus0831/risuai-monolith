@@ -13,6 +13,9 @@ export function createGenerationJobsTransportMocks(mock: typeof vi) {
         applyServerGenerationChunk: mock.fn<(...args: unknown[]) => boolean>(() => true),
         endServerJob: mock.fn(),
         applyHydration: mock.fn<typeof import("../../storage/resourceSync.svelte").applyHydration>(() => true),
+        applyWindowHydration: mock.fn<typeof import("../../storage/resourceSync.svelte").applyWindowHydration>(
+            () => "applied",
+        ),
         applyPatchHydration: mock.fn<typeof import("../../storage/resourceSync.svelte").applyPatchHydration>(
             () => "applied",
         ),
@@ -59,6 +62,7 @@ export function createGenerationJobsTransportMocks(mock: typeof vi) {
             (await import("../../tests/bootMocks")).createBootMock("resourceSync", {
                 applyHydration: stubs.applyHydration,
                 applyPatchHydration: stubs.applyPatchHydration,
+                applyWindowHydration: stubs.applyWindowHydration,
                 flushResources: stubs.flushResources,
             }),
         jobChannel: () =>

@@ -770,7 +770,7 @@ describe("handoff lifecycles", () => {
         await ready;
         const viewer = follows().at(-1)!;
         expect(viewer).not.toBe(worker);
-        expect(viewer.options).toEqual({ initiallyViewing: true, chatRevision: "e:1:1" });
+        expect(viewer.options).toEqual({ initiallyViewing: true, chatRevision: null, chatView: expect.any(Function) });
         viewer.end(null);
 
         expect(await end).toBe("lost");
@@ -843,7 +843,12 @@ describe("handoff lifecycles", () => {
         await ready;
         const owner = follows().at(-1)!;
         expect(owner).not.toBe(viewer);
-        expect(owner.options).toEqual({ ticket: "take-back-ticket", initiallyViewing: true, chatRevision: "e:1:1" });
+        expect(owner.options).toEqual({
+            ticket: "take-back-ticket",
+            initiallyViewing: true,
+            chatRevision: null,
+            chatView: expect.any(Function),
+        });
         owner.onEvent(role("self"));
         expect([...get(commands.viewingJobs)]).toEqual([]);
         owner.onEvent(role("other"));
@@ -914,13 +919,22 @@ describe("handoff lifecycles", () => {
             await ready;
             const claim = follows().at(-1)!;
             expect(claim).not.toBe(viewer);
-            expect(claim.options).toEqual({ ticket: "expired", initiallyViewing: true, chatRevision: "e:1:1" });
+            expect(claim.options).toEqual({
+                ticket: "expired",
+                initiallyViewing: true,
+                chatRevision: null,
+                chatView: expect.any(Function),
+            });
             if (pending) claim.onEvent(role("other", { pending: true }));
             ready = attached();
             claim.end(null);
             await ready;
             const resumed = follows().at(-1)!;
-            expect(resumed.options).toEqual({ initiallyViewing: true, chatRevision: "e:1:1" });
+            expect(resumed.options).toEqual({
+                initiallyViewing: true,
+                chatRevision: null,
+                chatView: expect.any(Function),
+            });
             resumed.onEvent(other);
             expect(commands.followJobToEnd(jobId, ref)).toBe(end);
             ready = attached();
@@ -994,7 +1008,7 @@ describe("handoff lifecycles", () => {
         const boot = commands.resumeServerJobs();
         await ready;
         const socket = follows()[0];
-        expect(socket.options).toEqual({ initiallyViewing: true, chatRevision: "e:1:1" });
+        expect(socket.options).toEqual({ initiallyViewing: true, chatRevision: null, chatView: expect.any(Function) });
         const { handoffWork } = await import("../network/handoff");
         socket.onEvent(role("other", { pending: true }));
         expect(get(handoffWork).get("j")?.phase).toBe("pending");
@@ -1139,6 +1153,96 @@ describe("job history admission", () => {
         } finally {
             for (const hooks of Object.values(pluginHooks)) hooks.clear();
             setOffHere(null);
+        }
+    });
+});
+
+describe("job chat view admission", () => {
+    it("recomputes the held view and eligible revision on every attach, including an unloaded resume", async () => {
+        const chat = await import("../storage/chatStore.svelte");
+        const window = vi.spyOn(chat, "chatWindow");
+        stubs.stale.mockReturnValue(false);
+        stubs.held.mockReturnValue(`${EPOCH}:1:7`);
+        stubs.saved.mockReturnValue(["j"]);
+        stubs.read.mockResolvedValue(status);
+        const run = commands.resumeServerJobs();
+        await whenAttached(1);
+        expect(follows()[0].options?.chatRevision).toBeNull();
+        expect(follows()[0].options?.chatView?.()).toEqual({ chatView: "tail", omitMeta: ["memos", "oocLog"] });
+        const heldWindow = {
+            startIndex: 120,
+            totalMessages: 150,
+            hasOlder: true,
+            hasNewer: false,
+            omittedMeta: ["memos", "oocLog"] as ("memos" | "oocLog")[],
+            memoCount: 2,
+            oocCount: 1,
+        };
+        const cases = [
+            {
+                state: heldWindow,
+                view: { chatView: "tail", tailFromMessageId: "m120", omitMeta: ["memos", "oocLog"] },
+                revision: `${EPOCH}:1:7`,
+            },
+            {
+                state: { ...heldWindow, omittedMeta: [] },
+                view: { chatView: "tail", tailFromMessageId: "m120", omitMeta: [] },
+                revision: `${EPOCH}:1:7`,
+            },
+            {
+                state: { ...heldWindow, hasNewer: true },
+                view: { chatView: "tail", omitMeta: ["memos", "oocLog"] },
+                revision: null,
+            },
+            { state: undefined, view: { chatView: "full" }, revision: `${EPOCH}:1:7` },
+        ];
+        for (const [index, { state, view, revision }] of cases.entries()) {
+            stubs.chat.mockReturnValue({ id: "k", message: [{ chatId: "m120" }] });
+            window.mockReturnValue(state);
+            // The existing follow supplies a live view for resync, before any new attach.
+            expect(follows().at(-1)!.options?.chatView?.()).toEqual(view);
+            follows().at(-1)!.resume();
+            await whenAttached(index + 2);
+            expect(follows().at(-1)!.options?.chatView?.()).toEqual(view);
+            expect(follows().at(-1)!.options?.chatRevision).toBe(revision);
+        }
+        endWith(follows().at(-1)!, { type: "done", epoch: EPOCH, revision: `${EPOCH}:1:7` });
+        await run;
+    });
+
+    it("asks for the chat whole while a tab plugin could ask for full history", async () => {
+        const chat = await import("../storage/chatStore.svelte");
+        const runtime = await import("../plugins/apiV3/runtime");
+        const { pluginHooks } = await import("../plugins/pluginHooks");
+        const running = vi.spyOn(runtime, "hasRunningV3Plugins");
+        vi.spyOn(chat, "chatWindow").mockReturnValue({
+            startIndex: 10,
+            totalMessages: 150,
+            hasOlder: true,
+            hasNewer: true,
+            omittedMeta: ["memos", "oocLog"],
+            memoCount: 0,
+            oocCount: 0,
+        });
+        stubs.chat.mockReturnValue({ id: "k", message: [{ chatId: "m10" }] });
+        stubs.held.mockReturnValue(`${EPOCH}:1:7`);
+        stubs.stale.mockReturnValue(false);
+        // `loadJobTarget`'s admission tests cover every capability; the view follows the same rule.
+        const cases = ["running v3", "listener"] as const;
+        try {
+            for (const [index, capability] of cases.entries()) {
+                for (const hooks of Object.values(pluginHooks)) hooks.clear();
+                running.mockReturnValue(capability === "running v3");
+                if (capability === "listener") pluginHooks.chatOutput.add(() => {});
+                const run = commands.followJobToEnd(`plugin-${index}`, ref);
+                await whenAttached(index + 1);
+                expect(follows()[index].options?.chatView?.(), capability).toEqual({ chatView: "full" });
+                expect(follows()[index].options?.chatRevision, capability).toBe(`${EPOCH}:1:7`);
+                endWith(follows()[index], { type: "done", epoch: EPOCH, revision: `${EPOCH}:1:7` });
+                await run;
+            }
+        } finally {
+            for (const hooks of Object.values(pluginHooks)) hooks.clear();
         }
     });
 });

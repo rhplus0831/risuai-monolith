@@ -1,10 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
+import http from "node:http";
+import type { WebSocketRoute } from "@playwright/test";
+import type { GenerationEvent } from "../shared/jobs.ts";
 import type { Chat, Message } from "../shared/database.ts";
 import type { ResourceReadRequest, ResourceRecord } from "../shared/resources.ts";
 import type { MemoryEvent } from "../shared/structuredMemory.ts";
 import { memorySourceHashFields, memorySourceHashOf } from "../shared/structuredMemory.ts";
 import type { TransformRequest, TransformResponse, TransformTarget } from "../shared/transform.ts";
-import { chatBindingFixture } from "../util/playwright/modelProfiles.mjs";
+import { chatBindingFixture, modelFixtureOps } from "../util/playwright/modelProfiles.mjs";
 import { openCharacterChat } from "../util/playwright/stack.mjs";
 import { expect, settle, test, type BrowserContext, type Page } from "./fixtures";
 import { cleanupCharacter, serverChat, serverRecord, session, type BatchBody, type Session } from "./multiClient";
@@ -876,4 +879,225 @@ test("an older detached window keeps whole-chat CBS values and labels unloaded O
             expect(after.ids.length).toBeLessThan(160);
         },
     );
+});
+
+test("a detached Send, job socket resync and warm chat return transfer only bounded windows", async ({
+    context,
+    baseURL,
+}) => {
+    let releaseProvider!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        releaseProvider = resolve;
+    });
+    const providerErrors: string[] = [];
+    const provider = http.createServer(async (request, response) => {
+        try {
+            const parts: Buffer[] = [];
+            for await (const chunk of request) parts.push(chunk as Buffer);
+            const body = JSON.parse(Buffer.concat(parts).toString());
+            if (!body.stream) {
+                response.writeHead(200, { "content-type": "application/json" });
+                response.end(
+                    JSON.stringify({
+                        choices: [{ message: { role: "assistant", content: "Window reply complete." } }],
+                    }),
+                );
+                return;
+            }
+            response.writeHead(200, { "content-type": "text/event-stream" });
+            const write = (content: string) =>
+                response.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
+            write("Window reply");
+            await gate;
+            if (response.destroyed) return;
+            write(" complete.");
+            response.end("data: [DONE]\n\n");
+        } catch (error) {
+            providerErrors.push(String(error));
+            response.destroy();
+        }
+    });
+    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    try {
+        await withChat(
+            context,
+            baseURL!,
+            {
+                messages: messages(150),
+                scripts: [],
+                beforeSeed: async ({ s, remember }) => {
+                    const models = await remember("modelPresets");
+                    const profiles = await remember("modelProfiles");
+                    const providers = await remember("providers");
+                    await batch(s, {
+                        ops: [
+                            ...modelFixtureOps(
+                                {
+                                    aiModel: "reverse_proxy",
+                                    forceReplaceUrl: url,
+                                    customProxyRequestModel: "mock",
+                                    customTokenizer: "tik",
+                                },
+                                models,
+                                profiles,
+                            ),
+                            {
+                                kind: "providers",
+                                id: "main",
+                                baseRevision: providers.revision,
+                                data: { ...(providers.data as object), useStreaming: true },
+                            },
+                        ],
+                    });
+                },
+            },
+            async ({ s, page, ref, open }) => {
+                const secondId = randomUUID();
+                const original = await serverChat(s, ref.chaId, ref.chatId);
+                await batch(s, {
+                    chats: [
+                        {
+                            characterId: ref.chaId,
+                            chatId: secondId,
+                            baseRevision: null,
+                            ops: [
+                                {
+                                    op: "create",
+                                    chat: {
+                                        ...original.data!,
+                                        id: secondId,
+                                        name: "Other chat",
+                                        message: [{ role: "char", chatId: "other-row", data: "Other chat is open." }],
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                });
+                const reads: ResourceReadRequest[] = [];
+                const frames: GenerationEvent[] = [];
+                const attaches: URL[] = [];
+                let jobSocket: WebSocketRoute | undefined;
+                page.on("request", (request) => {
+                    if (new URL(request.url()).pathname === "/api/resources/read") reads.push(request.postDataJSON());
+                });
+                // Relay unmodified traffic to the real server. The explicit protocol resync below is
+                // answered by the real job and installed by the tab's normal event dispatcher.
+                await page.routeWebSocket(/\/api\/generations\/[^/]+\/ws(?:\?|$)/, (socket) => {
+                    attaches.push(new URL(socket.url()));
+                    const server = socket.connectToServer();
+                    jobSocket = server;
+                    server.onMessage((message) => {
+                        frames.push(JSON.parse(String(message)));
+                        socket.send(message);
+                    });
+                });
+                const expectBoundedTraffic = () => {
+                    expect(
+                        reads.filter((read) =>
+                            read.chats?.some((chat) => chat.characterId === ref.chaId && chat.id === ref.chatId),
+                        ),
+                    ).toEqual([]);
+                    expect(
+                        frames.filter(
+                            (event) =>
+                                event.type === "resource" &&
+                                event.kind === "chats" &&
+                                event.characterId === ref.chaId &&
+                                event.id === ref.chatId,
+                        ),
+                    ).toEqual([]);
+                };
+                try {
+                    await open();
+                    await expect(row(page, "m149")).toContainText("Archive row 149");
+                    const composer = page.locator("textarea.input-text").first();
+                    await composer.fill("Continue the windowed archive.");
+                    await jump(page, ref, "m20");
+                    expect(await held(page, ref)).toMatchObject({ totalMessages: 150, hasNewer: true });
+                    expect((await held(page, ref)).ids).not.toContain("m149");
+                    // Send without Playwright scrolling the composer into view and paging newer
+                    // neighbors before the detached-tail admission can take its snapshot.
+                    await page.locator("button.button-icon-send").first().dispatchEvent("click");
+                    await expect(
+                        page.locator(".risu-chat .chattext").filter({ hasText: "Window reply" }),
+                    ).toBeVisible();
+                    expectBoundedTraffic();
+                    expect(attaches.length).toBeGreaterThan(0);
+                    expect(attaches.every((attach) => attach.searchParams.get("chatView") === "tail")).toBe(true);
+                    const view = await held(page, ref);
+                    expect(view.hasNewer).toBe(false);
+                    const from = frames.length;
+                    expect(jobSocket).toBeDefined();
+                    jobSocket!.send(
+                        JSON.stringify({
+                            type: "resync",
+                            chatView: "tail",
+                            tailFromMessageId: view.ids[0],
+                            omitMeta: view.omittedMeta,
+                        }),
+                    );
+                    await expect
+                        .poll(() =>
+                            frames.slice(from).some((event) => event.type === "chatWindow" && event.id === ref.chatId),
+                        )
+                        .toBe(true);
+                    const window = frames
+                        .slice(from)
+                        .find((event) => event.type === "chatWindow" && event.id === ref.chatId)!;
+                    expect(window).toMatchObject({
+                        type: "chatWindow",
+                        totalMessages: 152,
+                        hasOlder: true,
+                        hasNewer: false,
+                    });
+                    if (window.type === "chatWindow") expect(window.data.message.length).toBeLessThan(152);
+                    releaseProvider();
+                    await expect(
+                        page.locator(".risu-chat .chattext").filter({ hasText: "Window reply complete." }),
+                    ).toBeVisible();
+                    await expect(page.locator('button[aria-labelledby="cancel"]')).toHaveCount(0);
+                    await expect.poll(() => frames.some((event) => event.type === "done")).toBe(true);
+                    await settle(page);
+                    const completed = await held(page, ref);
+                    expect(completed).toMatchObject({ totalMessages: 152, hasOlder: true, hasNewer: false });
+                    await page.evaluate(
+                        async (id) => (await import("/src/ts/globalApi.svelte.ts")).changeChatTo(id),
+                        secondId,
+                    );
+                    await expect(row(page, "other-row")).toContainText("Other chat is open.");
+                    await page.evaluate(
+                        async (id) => (await import("/src/ts/globalApi.svelte.ts")).changeChatTo(id),
+                        ref.chatId,
+                    );
+                    await expect(
+                        page.locator(".risu-chat .chattext").filter({ hasText: "Window reply complete." }),
+                    ).toBeVisible();
+                    await settle(page);
+                    expect(await held(page, ref)).toMatchObject({
+                        totalMessages: 152,
+                        hasOlder: true,
+                        hasNewer: false,
+                    });
+                    expectBoundedTraffic();
+                    expect(providerErrors).toEqual([]);
+                } finally {
+                    releaseProvider();
+                    // Cleanup waits on the real job, including when an assertion interrupted the send.
+                    await expect
+                        .poll(
+                            async () =>
+                                (await s.api(`/api/generations/current?characterId=${ref.chaId}&chatId=${ref.chatId}`))
+                                    .body,
+                        )
+                        .toBeNull();
+                }
+            },
+        );
+    } finally {
+        releaseProvider();
+        provider.closeAllConnections();
+        await new Promise<void>((resolve) => provider.close(() => resolve()));
+    }
 });
