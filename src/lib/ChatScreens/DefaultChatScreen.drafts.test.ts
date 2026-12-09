@@ -1395,3 +1395,103 @@ it("still refuses an unanchored empty Continue while a plugin is withheld and re
     expect(relay).not.toHaveBeenCalled();
     expect(io.createJob).not.toHaveBeenCalled();
 });
+
+async function detachedDraftComposer() {
+    const ui = await mountHookComposer({ renderTranscript: true, chatLoadInitialPages: 2 });
+    const chat = await import("src/ts/storage/chatStore.svelte");
+    const client = await import("src/ts/storage/resourceClient");
+    const ref = { chaId: "c", chatId: "a" };
+    const full = JSON.parse(JSON.stringify(chat.findChat(ref))) as Chat;
+    const epoch = io.server!.epoch;
+    const revision = `${epoch}:1:1`;
+    chat.seedChats([{ characterId: "c", id: "a", revision }], []);
+    const window = (tail: boolean) => ({
+        epoch,
+        items: [],
+        chatWindows: [
+            {
+                characterId: "c",
+                id: "a",
+                revision,
+                trashedAt: null,
+                data: {
+                    ...full,
+                    message: tail ? [{ role: "char" as const, chatId: "latest", data: "Latest reply" }] : full.message,
+                },
+                startIndex: tail ? 99 : 0,
+                totalMessages: 100,
+                hasOlder: tail,
+                hasNewer: !tail,
+                omittedMeta: [],
+                memoCount: 0,
+                oocCount: 0,
+            },
+        ],
+    });
+    const read = vi.spyOn(client, "readRefs").mockResolvedValueOnce(window(false));
+    await drive(chat.loadChatWindow(ref, { startIndex: 0, limit: 2 }));
+    read.mockClear().mockImplementation(async (_refs, options) =>
+        options?.chats?.length
+            ? { epoch, items: [], chats: [{ characterId: "c", id: "a", revision, data: full, trashedAt: null }] }
+            : window(true),
+    );
+    const fullLoad = vi.spyOn(chat, "ensureFullChatLoaded");
+    return { ui, chat, ref, read, fullLoad };
+}
+
+it("runs the ordinary Draft hook from a detached window without moving the reader or completing history", async () => {
+    const { ui, chat, ref, read, fullLoad } = await detachedDraftComposer();
+    const before = JSON.parse(JSON.stringify({ body: chat.findChat(ref), window: chat.chatWindow(ref) }));
+    const end = transcript.readProps!().windowEnd;
+    const hook = holdHook();
+    ui.type("Original to rewrite");
+    ui.sendKey();
+    await until(() => io.runInputHook.mock.calls.length === 1);
+    hook.resolve("Rewritten draft");
+    await until(() => ui.draft()?.value === "Rewritten draft");
+    expect(ui.input().value).toBe("Original to rewrite");
+    expect({ body: chat.findChat(ref), window: chat.chatWindow(ref) }).toEqual(before);
+    expect(transcript.readProps!().windowEnd).toBe(end);
+    expect(fullLoad).not.toHaveBeenCalled();
+    expect(read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toEqual([]);
+    expect(io.createJob).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+    "sends a detached draft on a bounded tail and keeps newer edits: %s",
+    async (editWhileWaiting) => {
+        const { ui, chat, ref, read, fullLoad } = await detachedDraftComposer();
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const original = read.getMockImplementation()!;
+        read.mockImplementation(async (...args) => {
+            await gate;
+            return original(...args);
+        });
+        io.createJob.mockImplementation(() => new Promise(() => {}));
+        ui.type("Original main");
+        ui.enter(ui.draft()!, "Reviewed draft");
+        ui.click(ui.sendDraft());
+        await until(() => read.mock.calls.length > 0);
+        if (editWhileWaiting) {
+            ui.type("New main while loading");
+            ui.enter(ui.draft()!, "New draft while loading");
+        }
+        release();
+        await until(() => io.createJob.mock.calls.length === 1);
+        expect(fullLoad).not.toHaveBeenCalled();
+        expect(read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toEqual([]);
+        expect(read.mock.calls.flatMap(([, options]) => options?.chatWindows ?? [])).toEqual([
+            { characterId: "c", id: "a", limit: 80, omitMeta: [] },
+        ]);
+        expect(chat.chatWindow(ref)).toMatchObject({ startIndex: 99, hasOlder: true, hasNewer: false });
+        expect(transcript.readProps!().windowEnd).toBeNull();
+        expect.soft(io.createJob.mock.calls[0][0].context.input).toBe("Reviewed draft");
+        expect
+            .soft(ui.boxes())
+            .toEqual(editWhileWaiting ? ["New main while loading", "New draft while loading", ""] : ["", "", ""]);
+        expect(io.runInputHook).not.toHaveBeenCalled();
+    },
+);

@@ -168,6 +168,88 @@ describe("recovery of held chat windows", () => {
         return { ...h, rows };
     }
 
+    it.each(["windowed", "local work", "complete", "chat pin", "character pin", "unpinned"] as const)(
+        "admits a job window according to the %s mirror and preserves live stream text",
+        async (state) => {
+            const { chat, ref, server } = await windowed();
+            const client = await import("../resourceClient");
+            const sync = await import("../resourceSync.svelte");
+            sync.seedResources({ epoch: server.store.epoch(), kinds: {} });
+            let release = () => {};
+            const cold = ["chat pin", "character pin", "unpinned"].includes(state);
+            if (cold) {
+                const listed = server.store.readKinds([server.kind("characters")], { chatSummaries: true });
+                chat.assembleChats([{ chaId: "c" }], listed.chatSummaries!, listed.chatOrders!);
+                expect(chat.findChat(ref)).toBeUndefined();
+                expect(chat.hasChatPin(ref)).toBe(false);
+                if (state === "chat pin") release = chat.pinChat(ref);
+                if (state === "character pin") release = chat.pinChats("c");
+                expect(chat.hasChatPin(ref)).toBe(state !== "unpinned");
+            }
+            if (state === "complete") await chat.ensureFullChatLoaded(ref);
+            if (state === "local work") chat.setChatMeta(ref, { note: "unsent local note" });
+            const before = clone({ body: chat.findChat(ref), window: chat.chatWindow(ref) });
+            const read = vi.spyOn(client, "readRefs");
+            const answer = server.store.readRefs([], { chatWindows: [{ characterId: "c", id: "k", limit: 80 }] })
+                .chatWindows![0];
+            if (!("totalMessages" in answer) || answer.revision === null) throw new Error("Expected window");
+            const generation = { jobId: "J", messageId: "m299", generationId: "g" };
+            if (state === "windowed") {
+                chat.applyServerGeneration(ref, { ...generation, text: "row 299, live and growing", seq: 2 });
+            }
+            try {
+                const outcome = sync.applyWindowHydration(answer, {
+                    jobId: "J",
+                    streaming: [{ messageId: "m299", generationId: "g", seq: 1 }],
+                });
+                expect(outcome).toBe(state === "local work" ? "busy" : state === "complete" ? "mismatch" : "applied");
+                if (state === "local work" || state === "complete") {
+                    expect({ body: chat.findChat(ref), window: chat.chatWindow(ref) }).toEqual(before);
+                    expect(chat.isChatStale(ref)).toBe(true);
+                } else if (state === "unpinned") {
+                    expect(chat.findChat(ref)).toBeUndefined();
+                    expect(chat.chatSummaryList("c")).toEqual([
+                        expect.objectContaining({ id: "k", lastMessagePreview: "row 299" }),
+                    ]);
+                } else {
+                    expect(ids(chat.findChat(ref))).toEqual(Array.from({ length: 80 }, (_, i) => `m${220 + i}`));
+                    expect(chat.chatWindow(ref)).toMatchObject({
+                        startIndex: 220,
+                        totalMessages: 300,
+                        hasNewer: false,
+                        omittedMeta: [],
+                    });
+                    expect(chat.findChat(ref)?.message.at(-1)?.data).toBe(
+                        state === "windowed" ? "row 299, live and growing" : "row 299",
+                    );
+                }
+                expect(read).not.toHaveBeenCalled();
+            } finally {
+                release();
+            }
+            if (cold) expect(chat.hasChatPin(ref)).toBe(false);
+        },
+    );
+
+    it("installs a bounded send tail and leaves a complete mirror complete", async () => {
+        const { chat, ref } = await windowed(100, 180);
+        const client = await import("../resourceClient");
+        const read = vi.spyOn(client, "readRefs");
+        await chat.ensureChatTailLoaded(ref);
+        expect(ids(chat.findChat(ref))).toEqual(Array.from({ length: 80 }, (_, i) => `m${220 + i}`));
+        expect(chat.chatWindow(ref)).toMatchObject({ startIndex: 220, hasOlder: true, hasNewer: false });
+        expect(read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toEqual([]);
+        expect(read.mock.calls.flatMap(([, options]) => options?.chatWindows ?? [])).toEqual([
+            { characterId: "c", id: "k", limit: 80, omitMeta: [] },
+        ]);
+        await chat.ensureFullChatLoaded(ref);
+        read.mockClear();
+        await chat.ensureChatTailLoaded(ref);
+        expect(chat.chatWindow(ref)).toBeUndefined();
+        expect(chat.findChat(ref)?.message).toHaveLength(300);
+        expect(read).not.toHaveBeenCalled();
+    });
+
     it("keeps the active generation's latest text over a stored prefix from an equal-revision window", async () => {
         const { chat, ref, server } = await windowed();
         const revision = server.chat("c", "k")!.revision;

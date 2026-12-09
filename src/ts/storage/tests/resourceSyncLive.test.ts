@@ -2033,6 +2033,195 @@ describe("feed refreshes of held windows", () => {
         ]);
     }
 
+    it.each([
+        ["idle", "detached"],
+        ["deferred", "detached"],
+        ["idle", "tail"],
+        ["deferred", "tail"],
+        ["preflight", "missing anchor"],
+    ] as const)("refreshes %s %s coverage with hydrated memos and true tail activity", async (path, coverage) => {
+        const detached = coverage !== "tail";
+        const h = await windowed(detached ? 180 : 300);
+        h.live.paused = true;
+        const memo = (text: string) => ({ note: { text, createdAt: 1, updatedAt: 2 } });
+        const write = (rows: any[], text: string) =>
+            h.fake.chatBatch([
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: h.fake.chat("c", "k")!.revision,
+                    ops: [{ op: "replace", chat: { ...chat("k", rows), memos: memo(text), oocLog: {} } }],
+                },
+            ]);
+        write(h.rows, "before");
+        await h.chat.loadChatWindow(refK, { startIndex: 100, limit: detached ? 80 : 200 });
+        await h.chat.ensureChatMetaLoaded(refK, ["memos"]);
+        h.live.queue.length = 0;
+        h.read.mockClear();
+        if (path === "deferred") {
+            h.chat.applyServerGeneration(refK, {
+                jobId: "J",
+                messageId: detached ? "m179" : "m299",
+                generationId: "g",
+                text: "stream",
+                seq: 0,
+            });
+            h.chat.removeMessages(refK, ["m150", "m151"]);
+        }
+        const rows = [
+            ...h.rows.slice(2).filter((row) => coverage !== "missing anchor" || row.chatId !== "m100"),
+            ...Array.from({ length: 120 }, (_, i) => ({ ...m(`m${300 + i}`, `row ${300 + i}`), time: 300 + i })),
+        ];
+        write(rows, "fresh memo");
+        if (path === "deferred") {
+            h.chat.recoverChatConflicts(h.chat.takeChatWork(new Set()), new Set(["c\u0000k"]), new Set(), [
+                h.fake.chat("c", "k")!,
+            ]);
+            expect(h.chat.isChatDeferred("c\u0000k")).toBe(true);
+            h.chat.endServerJob("J");
+        } else {
+            h.flushFeed();
+        }
+        if (path === "preflight") expect(await h.sync.refreshStaleChat(refK)).toBe(true);
+        else await settle(h.fake);
+        const windows = h.read.mock.calls.flatMap(([, options]) => options?.chatWindows ?? []);
+        expect(windows).toEqual([
+            detached
+                ? {
+                      characterId: "c",
+                      id: "k",
+                      fromMessageId: "m100",
+                      startIndex: 100,
+                      limit: 80,
+                      omitMeta: ["oocLog"],
+                  }
+                : { characterId: "c", id: "k", tailFromMessageId: "m100", omitMeta: ["oocLog"] },
+        ]);
+        expect(h.read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toEqual([]);
+        if (detached) {
+            const request = h.read.mock.calls.find(([, options]) => options?.chatWindows?.length)![1]!;
+            expect(request.chatSummaries).toEqual([{ characterId: "c", id: "k" }]);
+        }
+        const first = coverage === "missing anchor" ? 103 : 100;
+        const count = detached ? 80 : 320;
+        expect(h.chat.findChat(refK)?.message.map((row) => row.chatId)).toEqual(
+            Array.from({ length: count }, (_, i) => `m${first + i}`),
+        );
+        expect(h.chat.chatWindow(refK)).toMatchObject({
+            startIndex: coverage === "missing anchor" ? 100 : 98,
+            totalMessages: coverage === "missing anchor" ? 417 : 418,
+            hasNewer: detached,
+            omittedMeta: ["oocLog"],
+        });
+        expect(h.chat.findChat(refK)?.memos).toEqual(memo("fresh memo"));
+        expect(h.chat.findChat(refK)?.oocLog).toBeUndefined();
+        expect(h.chat.chatSummaryList("c").find((entry) => entry.id === "k")).toMatchObject({
+            lastMessageAt: 419,
+            lastMessagePreview: "row 419",
+        });
+        expect(h.chat.characterLastChattedAt("c")).toBe(419);
+        expect(h.chat.isChatDeferred("c\u0000k")).toBe(false);
+    });
+
+    it("keeps an in-flight full hydration complete when an earlier window refresh answers", async () => {
+        const h = await windowed();
+        h.chat.markChatStale(refK);
+        h.intercept.hold = (path) => path === "/api/resources/read";
+        const refresh = h.sync.refreshStaleChat(refK);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.intercept.release).not.toBeNull();
+        await h.chat.ensureFullChatLoaded(refK);
+        expect(h.chat.chatWindow(refK)).toBeUndefined();
+        h.intercept.release!();
+        expect(await refresh).toBe(false);
+        expect(h.chat.chatWindow(refK)).toBeUndefined();
+        expect(h.chat.findChat(refK)?.message).toHaveLength(300);
+        expect(h.chat.isChatStale(refK)).toBe(true);
+        h.read.mockClear();
+        expect(await h.sync.refreshStaleChat(refK)).toBe(true);
+        expect(h.read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toEqual([
+            { characterId: "c", id: "k" },
+        ]);
+        expect(h.read.mock.calls.flatMap(([, options]) => options?.chatWindows ?? [])).toEqual([]);
+    });
+
+    it.each(["held", "newer"] as const)(
+        "preserves memos hydrated while a refresh of the %s revision waits",
+        async (revision) => {
+            const h = await windowed();
+            h.live.paused = true;
+            const writeMemo = (text: string) =>
+                h.fake.chatBatch([
+                    {
+                        characterId: "c",
+                        chatId: "k",
+                        baseRevision: h.fake.chat("c", "k")!.revision,
+                        ops: [
+                            {
+                                op: "replace",
+                                chat: { ...chat("k", h.rows), memos: { note: { text, createdAt: 1, updatedAt: 2 } } },
+                            },
+                        ],
+                    },
+                ]);
+            writeMemo("held memo");
+            await h.chat.loadChatWindow(refK, { startIndex: 100, limit: 200 });
+            // The metadata read captures the held revision, then waits while the refresh is issued.
+            h.intercept.hold = (path) => path === "/api/resources/read";
+            const metadata = h.chat.ensureChatMetaLoaded(refK, ["memos"]);
+            await vi.advanceTimersByTimeAsync(0);
+            const releaseMeta = h.intercept.release!;
+            if (revision === "newer") writeMemo("newer memo");
+            h.chat.markChatStale(refK);
+            h.intercept.hold = (path) => path === "/api/resources/read";
+            const refresh = h.sync.refreshStaleChat(refK);
+            await vi.advanceTimersByTimeAsync(0);
+            const releaseRefresh = h.intercept.release!;
+            releaseMeta();
+            await metadata;
+            expect(h.chat.findChat(refK)?.memos?.note.text).toBe("held memo");
+            releaseRefresh();
+            expect(await refresh).toBe(revision === "held");
+            expect(h.chat.findChat(refK)?.memos?.note.text).toBe("held memo");
+            expect(h.chat.chatWindow(refK)?.omittedMeta).toEqual(["oocLog"]);
+            if (revision === "newer") {
+                expect(h.chat.isChatStale(refK)).toBe(true);
+                h.read.mockClear();
+                expect(await h.sync.refreshStaleChat(refK)).toBe(true);
+                expect(h.read.mock.calls[0][1]?.chatWindows?.[0]?.omitMeta).toEqual(["oocLog"]);
+                expect(h.chat.findChat(refK)?.memos?.note.text).toBe("newer memo");
+            }
+            expect(h.chat.findChat(refK)?.oocLog).toBeUndefined();
+        },
+    );
+
+    it.each(["jump", "send tail"] as const)("does not reinstall a refresh slice replaced by %s", async (action) => {
+        const h = await windowed(180);
+        h.chat.markChatStale(refK);
+        h.intercept.hold = (path) => path === "/api/resources/read";
+        const refresh = h.sync.refreshStaleChat(refK);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.intercept.release).not.toBeNull();
+        if (action === "send tail") await h.chat.ensureChatTailLoaded(refK);
+        else await h.chat.loadChatWindow(refK, { startIndex: 20, limit: 80 });
+        const before = JSON.parse(JSON.stringify({ body: h.chat.findChat(refK), window: h.chat.chatWindow(refK) }));
+        h.intercept.release!();
+        await refresh;
+        expect({ body: h.chat.findChat(refK), window: h.chat.chatWindow(refK) }).toEqual(before);
+    });
+
+    it.each(["restore halt", "another epoch"] as const)("rejects job window hydration after %s", async (reason) => {
+        const h = await windowed();
+        const answer = h.fake.store.readRefs([], { chatWindows: [{ characterId: "c", id: "k", limit: 80 }] })
+            .chatWindows![0];
+        if (!("totalMessages" in answer) || answer.revision === null) throw new Error("Expected window");
+        const before = JSON.parse(JSON.stringify({ body: h.chat.findChat(refK), window: h.chat.chatWindow(refK) }));
+        if (reason === "restore halt") h.client.epochMismatch("restored-epoch");
+        if (reason === "another epoch") h.client.setResourceEpoch("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+        expect(h.sync.applyWindowHydration(answer)).toBe("old");
+        expect({ body: h.chat.findChat(refK), window: h.chat.chatWindow(refK) }).toEqual(before);
+    });
+
     it.each(["idle refresh", "row manifest fallback", "deferred reload", "unsupported window read"])(
         "keeps surviving held rows and new rows through a tail %s",
         async (path) => {
@@ -2099,9 +2288,9 @@ describe("feed refreshes of held windows", () => {
         },
     );
 
-    it.each(["complete chat", "detached older window"])("keeps whole refresh reads for a %s", async (kind) => {
+    it("keeps whole refresh reads for a complete chat", async () => {
         const h = await windowed(180);
-        if (kind === "complete chat") await h.chat.ensureFullChatLoaded(refK);
+        await h.chat.ensureFullChatLoaded(refK);
         h.read.mockClear();
         replace(h, [...h.rows, m("new", "new row")]);
         await settle(h.fake);

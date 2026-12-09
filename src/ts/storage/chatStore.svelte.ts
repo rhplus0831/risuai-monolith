@@ -45,6 +45,7 @@ import {
     type ChatRowsReadResult,
     type ChatWindowRequest,
     type ChatWindowReadResult,
+    type ResourceReadRefsResult,
     compareRevision,
     parseRevisionToken,
 } from "../../../shared/resources.ts";
@@ -148,6 +149,30 @@ type WindowState = {
 };
 const windowStates = new WeakMap<object, WindowState>();
 const windowVersions = new SvelteMap<string, number>();
+/**
+ * Per chat: counts the installs that put another slice in place of the held one for the reader or a
+ * send (`loadChatWindow`, `ensureChatTailLoaded`). A background refresh read for the slice held
+ * before is refused (`sameSliceView`).
+ */
+const sliceStamps = new Map<string, number>();
+type SliceView = { stamp: number; first: string | undefined; hasNewer: boolean };
+/** The held slice a refresh request is built for: its navigation stamp, first row, and side. */
+function sliceView(ref: ChatRef): SliceView {
+    const chat = heldChat(ref);
+    return {
+        stamp: sliceStamps.get(keyOf(ref.chaId, ref.chatId)) ?? 0,
+        first: chat?.message[0]?.chatId,
+        hasNewer: (chat && windowStates.get(chat)?.hasNewer) === true,
+    };
+}
+/** Stream chunks and appended rows keep the view; paging, a jump, or a send's tail install changes it. */
+function sameSliceView(ref: ChatRef, view: SliceView): boolean {
+    const now = sliceView(ref);
+    return now.stamp === view.stamp && now.first === view.first && now.hasNewer === view.hasNewer;
+}
+function noteSliceReplaced(key: string) {
+    sliceStamps.set(key, (sliceStamps.get(key) ?? 0) + 1);
+}
 /** The held slice's position; absent means a complete transcript and metadata. */
 export function chatWindow(ref: ChatRef | null): Readonly<WindowState> | undefined {
     if (!ref) return undefined;
@@ -1458,7 +1483,8 @@ function lastMessagePreview(
 
 /**
  * Summary fields from a chat or summary (`name` "", `fmIndex` -1, `pinned` only when true).
- * Lists omit activity so reading their metadata never subscribes to messages.
+ * Lists omit activity so reading their metadata never subscribes to messages. `window` is the
+ * coverage of a copy that is not installed yet: a detached copy's activity is its window's.
  */
 function metaOf(
     source: {
@@ -1476,6 +1502,7 @@ function metaOf(
         characterVersionId?: unknown;
     } & ChatMemoryInput,
     includeActivity = true,
+    window?: WindowState,
 ): ChatEntryMeta {
     const meta: ChatEntryMeta = {
         name: typeof source.name === "string" ? source.name : "",
@@ -1484,14 +1511,14 @@ function metaOf(
     if (includeActivity) {
         const time =
             source.message !== undefined
-                ? lastMessageTime(source as { message: readonly { time?: unknown }[] })
+                ? lastMessageTime(source as { message: readonly { time?: unknown }[] }, window)
                 : source.lastMessageAt;
         if (typeof time === "number" && Number.isFinite(time)) {
             meta.lastMessageAt = time;
         }
         const preview =
             source.message !== undefined
-                ? lastMessagePreview(source as { message: readonly { data?: unknown }[] })
+                ? lastMessagePreview(source as { message: readonly { data?: unknown }[] }, window)
                 : source.lastMessagePreview;
         if (typeof preview === "string") meta.lastMessagePreview = preview;
     }
@@ -2950,6 +2977,60 @@ export function hydrateChat(
     return outcome === "applied";
 }
 
+/** A job's window copy of a chat: the rows from `startIndex`, with the coverage a window read reports. */
+export type ChatWindowHydration = {
+    characterId: string;
+    id: string;
+    revision: string;
+    data: Chat;
+    trashedAt?: number | null;
+    startIndex: number;
+    totalMessages: number;
+    hasOlder: boolean;
+    hasNewer: boolean;
+    omittedMeta: ("memos" | "oocLog")[];
+    memoCount: number;
+    oocCount: number;
+};
+
+/**
+ * Applies a job's window copy of a chat under `hydrateChat`'s admission and job-lock rules: `"old"`
+ * changes nothing; `"busy"` is local work (marked stale). A loaded chat takes the rows and coverage
+ * as sent, and so does an unloaded member a consumer pinned (`hasChatPin`: a job follower whose chat
+ * was never loaded here); any other unloaded member takes the revision and summary only.
+ * `"mismatch"` (marked stale, locks settled as for local work) is a mirror that cannot take the
+ * window: a complete chat is never replaced by a partial copy, and a copy of another revision that
+ * omits metadata hydrated here is refused. At the held revision the hydrated field is kept instead.
+ */
+export function hydrateChatWindow(
+    window: ChatWindowHydration,
+    job?: ChatHydrationJob,
+): "applied" | "busy" | "mismatch" | "old" {
+    // The chat's stream updates held for the next frame came before this event.
+    flushStreamText((target) => target.chaId === window.characterId && target.chatId === window.id);
+    // The server holds the generation target active for the job.
+    const trashedAt = window.trashedAt === undefined && job && !job.otherChat ? null : window.trashedAt;
+    installChatTrashState({ chaId: window.characterId, chatId: window.id }, window.revision, trashedAt);
+    const prefix = `${keyOf(window.characterId, window.id)}\u0000`;
+    const streamedIds = new Set(job?.streaming.map((entry) => entry.messageId));
+    for (const key of serverGenerations.keys()) if (key.startsWith(prefix)) streamedIds.add(key.slice(prefix.length));
+    const storedText = new Map(
+        window.data.message
+            .filter((message) => streamedIds.has(message.chatId!))
+            .map((message) => [message.chatId!, message.data]),
+    );
+    const outcome = applyChatWindowHydration(window, job);
+    if (outcome === "old") {
+        return outcome;
+    }
+    settleJobHydration(window, outcome === "applied" ? "applied" : "busy", job, storedText);
+    if (outcome === "mismatch") {
+        // Marked stale: the save loop runs its idle refresh once the chat is idle (after the job).
+        notifyWork();
+    }
+    return outcome;
+}
+
 /**
  * Applies a job's `chatPatch` (`GenerationChatPatchEvent`): the change from `baseRevision` to
  * `revision` of a loaded chat, applied only when the mirror holds exactly one of the two revisions,
@@ -3228,6 +3309,35 @@ function projectChatTail(ref: ChatRef, data: Chat): { data: Chat; window?: Windo
     };
 }
 
+/**
+ * A job copy's rows whose stream buffer here is ahead of the copy's chunk (`job.streaming`) keep
+ * the held row object when only that newer text differs, so the row does not render again.
+ */
+function keepStreamedRows(ref: ChatRef, data: Chat, job?: ChatHydrationJob) {
+    const key = keyOf(ref.chaId, ref.chatId);
+    const current = heldChat(ref);
+    const active = new Map(job?.streaming.map((entry) => [entry.messageId, entry]));
+    for (let index = 0; index < data.message.length; index++) {
+        const raw = data.message[index];
+        const id = raw.chatId;
+        const buffer = id ? serverGenerations.get(messageKeyOf(ref, id)) : undefined;
+        const mark = id ? active.get(id) : undefined;
+        if (
+            !buffer ||
+            !mark ||
+            mark.seq < 0 ||
+            buffer.seq <= mark.seq ||
+            buffer.jobId !== job?.jobId ||
+            buffer.generationId !== mark.generationId ||
+            retiredGenerations.has(buffer.generationId)
+        )
+            continue;
+        const held = current?.message[positionOf(key, current, id!)];
+        if (held && held.data === buffer.text && isEqual(held, { ...raw, data: buffer.text }))
+            data.message[index] = held;
+    }
+}
+
 function applyChatHydration(
     server: {
         characterId: string;
@@ -3262,26 +3372,7 @@ function applyChatHydration(
     }
     if (isLoaded(ref)) {
         const current = heldChat(ref);
-        const active = new Map(job?.streaming.map((entry) => [entry.messageId, entry]));
-        for (let index = 0; index < server.data.message.length; index++) {
-            const raw = server.data.message[index];
-            const id = raw.chatId;
-            const buffer = id ? serverGenerations.get(messageKeyOf(ref, id)) : undefined;
-            const mark = id ? active.get(id) : undefined;
-            if (
-                !buffer ||
-                !mark ||
-                mark.seq < 0 ||
-                buffer.seq <= mark.seq ||
-                buffer.jobId !== job?.jobId ||
-                buffer.generationId !== mark.generationId ||
-                retiredGenerations.has(buffer.generationId)
-            )
-                continue;
-            const held = current?.message[positionOf(key, current, id!)];
-            if (held && held.data === buffer.text && isEqual(held, { ...raw, data: buffer.text }))
-                server.data.message[index] = held;
-        }
+        keepStreamedRows(ref, server.data, job);
         const projected = projectChatTail(ref, server.data);
         const copy = ownChatRead(projected.data, current);
         const heldData = heldChat(ref)?.hypaV3Data;
@@ -3298,6 +3389,108 @@ function applyChatHydration(
     staleChats.delete(key);
     changed(key);
     if (heldRevision !== server.revision) {
+        recordChatInstall(key);
+    }
+    remoteListener?.(ref);
+    return "applied";
+}
+
+/** `hydrateChatWindow`'s copy step: `applyChatHydration`'s fences, then the window as sent. */
+function applyChatWindowHydration(
+    server: ChatWindowHydration,
+    job?: ChatHydrationJob,
+): "applied" | "busy" | "mismatch" | "old" {
+    const key = keyOf(server.characterId, server.id);
+    const ref = { chaId: server.characterId, chatId: server.id };
+    const heldRevision = chatRevisions.get(key);
+    if (!findCharacter(server.characterId) || !isMember(ref) || heldRevision === undefined) {
+        return "old";
+    }
+    const order = compareRevision(server.revision, heldRevision);
+    if (retiredChat(key, server.revision) || order === null || order < 0) {
+        return "old";
+    }
+    if (
+        pending.has(key) ||
+        inflight.has(key) ||
+        deferred.has(key) ||
+        quarantined.has(key) ||
+        jobBlocked.has(key) ||
+        // Older than an acknowledgement of this client's edit: the copy lacks it (`ackedRevisions`).
+        belowAckedRevision(key, server.revision)
+    ) {
+        staleChats.add(key);
+        return "busy";
+    }
+    const current = isLoaded(ref) ? heldChat(ref) : undefined;
+    const state = current && windowStates.get(current);
+    const omittedMeta = server.omittedMeta;
+    if (current && !state && (server.hasOlder || server.hasNewer || omittedMeta.length > 0)) {
+        staleChats.add(key);
+        return "mismatch";
+    }
+    // The sender's view can lag a panel's metadata hydration: a hydrated field is never omitted again.
+    const hydrated = state ? omittedMeta.filter((field) => !state.omittedMeta.includes(field)) : [];
+    if (hydrated.length > 0 && server.revision !== heldRevision) {
+        staleChats.add(key);
+        return "mismatch";
+    }
+    const sameRevision = server.revision === heldRevision;
+    const window: WindowState = {
+        startIndex: server.startIndex,
+        totalMessages: server.totalMessages,
+        hasOlder: server.hasOlder,
+        hasNewer: server.hasNewer,
+        omittedMeta,
+        memoCount: server.memoCount,
+        oocCount: server.oocCount,
+    };
+    const holding = holdingOf(server.characterId);
+    const install = current !== undefined || hasChatPin(ref);
+    if (install) {
+        if (server.hasNewer && sameRevision) {
+            // The same revision has the same tail: its time and preview stay known.
+            const summary = holding.summaries[slot(server.id)];
+            window.lastMessageAt = current ? lastMessageTime(current, state) : summary?.lastMessageAt;
+            window.lastMessagePreview = current ? lastMessagePreview(current, state) : summary?.lastMessagePreview;
+        }
+        if (current) keepStreamedRows(ref, server.data, job);
+        const copy = ownChatRead(server.data, current);
+        if (current) {
+            for (const field of hydrated) {
+                if (current[field] === undefined) delete copy[field];
+                else Object.assign(copy, { [field]: current[field] });
+            }
+            window.omittedMeta = omittedMeta.filter((field) => !hydrated.includes(field));
+            const heldData = current.hypaV3Data;
+            if (keepsProjection("hypaV3Data", heldData, copy.hypaV3Data)) {
+                copy.hypaV3Data = heldData;
+            }
+        }
+        dropMessagePositions(key);
+        holding.chats[slot(server.id)] = copy;
+        if (!current) {
+            // A pinned follower's chat becomes a loaded chat, as a read of an unloaded member does.
+            delete holding.summaries[slot(server.id)];
+            loadedKeys.add(key);
+            touch(key);
+            scheduleTrim();
+        }
+        noteWindow(ref, window);
+    } else {
+        const meta = metaOf(server.data, true, window);
+        if (server.hasNewer) {
+            // The window does not say how the transcript ends: the held summary's activity stays.
+            const held = holding.summaries[slot(server.id)];
+            if (held?.lastMessageAt !== undefined) meta.lastMessageAt = held.lastMessageAt;
+            if (held?.lastMessagePreview !== undefined) meta.lastMessagePreview = held.lastMessagePreview;
+        }
+        holding.summaries[slot(server.id)] = meta;
+    }
+    holdChatRevision(key, server.revision);
+    staleChats.delete(key);
+    changed(key);
+    if (heldRevision !== server.revision || (install && !current)) {
         recordChatInstall(key);
     }
     remoteListener?.(ref);
@@ -7821,7 +8014,8 @@ export function acceptRemoteChat(
 /**
  * Applies a server copy without settling or discarding any work (callers establish eligibility). A
  * loaded chat takes the copy; a member that is not loaded, or a chat new to the list, takes its
- * summary only (a server copy never loads a chat). The copy is an authoritative read, so unlike a job's it
+ * summary only (a server copy never loads a chat). A detached window copy's summary takes the
+ * window's activity, never its last held row's. The copy is an authoritative read, so unlike a job's it
  * speaks for `hypaV3Data` too: without a projection of its own, one held is gone (the records are, or
  * another algorithm is selected). Feed locks reconcile from its stamped snapshot, with the
  * revision-based fallback only when the snapshot or stamp is absent.
@@ -7840,7 +8034,12 @@ function applyRemoteChat(server: RemoteChat, preserveTail = false) {
     dropFeedLocksOf(key, server.revision, server.streaming, server.readStamp);
     if (findCharacter(server.characterId)) {
         if (!isMember(ref)) {
-            insertSummary(server.characterId, memberIds(server.characterId).length, server.id, metaOf(server.data));
+            insertSummary(
+                server.characterId,
+                memberIds(server.characterId).length,
+                server.id,
+                metaOf(server.data, true, server.window),
+            );
         } else if (isLoaded(ref)) {
             const copy = server.window
                 ? { data: server.data, window: server.window }
@@ -7851,7 +8050,7 @@ function applyRemoteChat(server: RemoteChat, preserveTail = false) {
             holdingOf(server.characterId).chats[slot(server.id)] = ownChatRead(copy.data, heldChat(ref));
             noteWindow(ref, copy.window);
         } else {
-            holdingOf(server.characterId).summaries[slot(server.id)] = metaOf(server.data);
+            holdingOf(server.characterId).summaries[slot(server.id)] = metaOf(server.data, true, server.window);
         }
         installChatTrashState(ref, server.revision, server.trashedAt);
         changed(key);
@@ -8046,40 +8245,109 @@ export function chatNoticeSeq(ref: ChatRef): number {
 /** The manifest and notice captured when an idle row read is issued. */
 export type IdleChatRows = { revision: string; rows: ChatRowsManifest; notice: number };
 
-/** Tail refreshes stay bounded; detached older windows need the whole copy to preserve their position. */
+/** The slice each refresh request was built for (`chatRefreshWindow`), checked when its answer installs. */
+const refreshViews = new WeakMap<ChatWindowRequest, SliceView>();
+
+/**
+ * The bounded refresh of a held window, with the held window's omitted metadata so hydrated maps
+ * stay fresh and omitted ones stay out. A live tail reads from its first held row through the newest
+ * row: the server admits up to 2000 rows while that row survives and the newest 80 when it is gone.
+ * A detached older window reads forward from its first held row (from its start index when that row
+ * is gone) and keeps its length. A complete or unloaded chat has no window request.
+ */
 export function chatRefreshWindow(ref: ChatRef): ChatWindowRequest | undefined {
     const state = chatWindow(ref);
     const chat = heldChat(ref);
-    if (!state || state.hasNewer || !chat) return undefined;
-    return {
-        characterId: ref.chaId,
-        id: ref.chatId,
-        limit: Math.min(2000, chat.message.length + 80),
-        omitHeavyMeta: true,
-    };
+    if (!state || !chat) return undefined;
+    const first = chat.message[0]?.chatId;
+    const target = { characterId: ref.chaId, id: ref.chatId };
+    const omitMeta = [...state.omittedMeta];
+    const request: ChatWindowRequest = state.hasNewer
+        ? {
+              ...target,
+              ...(first ? { fromMessageId: first } : {}),
+              startIndex: state.startIndex,
+              limit: Math.min(2000, Math.max(80, chat.message.length)),
+              omitMeta,
+          }
+        : first
+          ? { ...target, tailFromMessageId: first, omitMeta }
+          : { ...target, limit: Math.min(2000, chat.message.length + 80), omitMeta };
+    refreshViews.set(request, sliceView(ref));
+    return request;
 }
 
-function windowRefreshCopy(server: ChatWindowReadResult, readStamp: number): RemoteChat {
+/**
+ * What a window refresh's answer is installed against: the request it was read for
+ * (`chatRefreshWindow`), and the named summaries the same read answered (absent when the server
+ * answered none).
+ */
+export type ChatWindowRefreshContext = {
+    request?: ChatWindowRequest;
+    summaries?: ResourceReadRefsResult["chatSummaries"];
+};
+
+/**
+ * Turns a window refresh's answer into the copy to install, or null when it must not install: the
+ * held slice is no longer the one the request was built for, the chat became a complete mirror
+ * meanwhile (marked stale, so it is read whole next), the answer omits metadata hydrated meanwhile,
+ * or a detached answer's summary is missing or of another revision. An idle refresh at the held body
+ * revision keeps the hydrated field instead; a deferred reload never does, since it discards local
+ * work the held field may carry. A held live tail keeps its first row when the answer starts before
+ * it; a detached answer installs as returned, with the summary's tail time and preview.
+ */
+function windowRefreshCopy(
+    server: ChatWindowReadResult,
+    readStamp: number,
+    context: ChatWindowRefreshContext,
+    deferredReload: boolean,
+): RemoteChat | null {
     if (!("totalMessages" in server)) return { ...server, readStamp };
     let { startIndex, hasOlder } = server;
-    const { totalMessages, hasNewer, omittedMeta, memoCount, oocCount } = server;
+    const { totalMessages, hasNewer, memoCount, oocCount } = server;
+    let omittedMeta = server.omittedMeta;
     const ref = { chaId: server.characterId, chatId: server.id };
-    const state = chatWindow(ref);
-    const first = state && !state.hasNewer ? heldChat(ref)?.message[0]?.chatId : undefined;
+    const key = keyOf(ref.chaId, ref.chatId);
+    const held = heldChat(ref);
+    const state = held && windowStates.get(held);
     let data = server.data as Chat;
+    if (held && !state && (hasOlder || hasNewer || omittedMeta.length > 0)) {
+        staleChats.add(key);
+        return null;
+    }
+    const view = context.request && refreshViews.get(context.request);
+    if (view && !sameSliceView(ref, view)) return null;
+    const hydrated = state ? omittedMeta.filter((field) => !state.omittedMeta.includes(field)) : [];
+    if (held && hydrated.length > 0) {
+        if (deferredReload) return null;
+        if (server.revision !== chatRevisions.get(key) || !canRefreshChat(ref)) {
+            staleChats.add(key);
+            return null;
+        }
+        data = { ...data };
+        for (const field of hydrated) {
+            if (held[field] === undefined) delete data[field];
+            else Object.assign(data, { [field]: held[field] });
+        }
+        omittedMeta = omittedMeta.filter((field) => !hydrated.includes(field));
+    }
+    const first = state && !state.hasNewer ? held?.message[0]?.chatId : undefined;
     const offset = first ? data.message.findIndex((message) => message.chatId === first) : -1;
-    // The extra tail rows make room for appends without dropping the user's already loaded history.
+    // An answer that starts before the first held row keeps the reader's loaded history as it was.
     if (offset > 0) {
         data = { ...data, message: data.message.slice(offset) };
         startIndex += offset;
         hasOlder = startIndex > 0;
     }
-    return {
-        ...server,
-        data,
-        readStamp,
-        window: { startIndex, totalMessages, hasOlder, hasNewer, omittedMeta, memoCount, oocCount },
-    };
+    const window: WindowState = { startIndex, totalMessages, hasOlder, hasNewer, omittedMeta, memoCount, oocCount };
+    if (hasNewer && context.summaries !== undefined) {
+        const summary = context.summaries.find((entry) => entry.characterId === ref.chaId && entry.id === ref.chatId);
+        // Another revision's tail time and preview never attach to this window.
+        if (!summary || summary.revision !== server.revision) return null;
+        if ("lastMessageAt" in summary) window.lastMessageAt = summary.lastMessageAt;
+        if ("lastMessagePreview" in summary) window.lastMessagePreview = summary.lastMessagePreview;
+    }
+    return { ...server, data, readStamp, window };
 }
 
 /** Window answers use the same notice, revision, trash, and read-stamp admission as whole idle reads. */
@@ -8088,13 +8356,23 @@ export function finishIdleChatWindowRefresh(
     readStamp: number,
     notice = 0,
     issued?: string | null,
+    context: ChatWindowRefreshContext = {},
 ): boolean {
-    return finishIdleChatRefresh(windowRefreshCopy(server, readStamp), notice, issued);
+    const copy = windowRefreshCopy(server, readStamp, context, false);
+    return copy !== null && finishIdleChatRefresh(copy, notice, issued);
 }
 
-/** Deferred refreshes capture and discard work even when their replacement is a window. */
-export function finishDeferredChatWindowReload(server: ChatWindowReadResult, readStamp: number): string | null {
-    return finishDeferredReload(windowRefreshCopy(server, readStamp));
+/**
+ * Deferred refreshes capture and discard work even when their replacement is a window. An answer that
+ * must not install (`windowRefreshCopy`) keeps the deferral for the next read.
+ */
+export function finishDeferredChatWindowReload(
+    server: ChatWindowReadResult,
+    readStamp: number,
+    context: ChatWindowRefreshContext = {},
+): string | null {
+    const copy = windowRefreshCopy(server, readStamp, context, true);
+    return copy === null ? null : finishDeferredReload(copy);
 }
 
 /** A noticed manifest still applies only to the loaded, idle, non-stale copy at its exact base. */
@@ -9471,6 +9749,56 @@ export async function loadChatMessageRows(ref: ChatRef, ids: readonly string[]):
 
 const windowReadTokens = new Map<string, object>();
 
+/**
+ * The rows a window read installs: a message a generation still streams into keeps its buffer's text
+ * when that is ahead of the read's chunk, else the stored text a hydration verified, and a row equal
+ * to the held one keeps its object. `answer.streaming` raises the watermark of the rows it read.
+ */
+function windowReadRows(
+    ref: ChatRef,
+    chat: Chat,
+    rows: Message[],
+    answer: { data: Chat; streaming?: readonly StreamingMessage[] },
+): Message[] {
+    const previous = new Map(chat.message.map((row) => [row.chatId, row]));
+    const incoming = new Map(answer.data.message.map((row) => [row.chatId, row]));
+    const streaming = new Map(answer.streaming?.map((entry) => [entry.messageId, entry]));
+    return rows.map((row) => {
+        const id = row.chatId;
+        const messageKey = id ? messageKeyOf(ref, id) : undefined;
+        const buffer = messageKey ? serverGenerations.get(messageKey) : undefined;
+        const active = id ? streaming.get(id) : undefined;
+        let effective = row;
+        if (
+            messageKey &&
+            buffer &&
+            !retiredGenerations.has(buffer.generationId) &&
+            (!active || active.generationId === buffer.generationId)
+        ) {
+            const watermark = serverWatermarks.get(messageKey);
+            let seq = watermark?.generationId === buffer.generationId ? watermark.seq : -1;
+            const raw = incoming.get(id);
+            if (raw && active && active.seq >= 0 && active.seq >= seq) {
+                seq = active.seq;
+                serverWatermarks.set(messageKey, { generationId: buffer.generationId, seq });
+                storedGenerationText.set(messageKey, { generationId: buffer.generationId, seq, text: raw.data });
+            }
+            const stored = storedGenerationText.get(messageKey);
+            // Equal-revision reads still carry stored prefixes. Keep an ahead stream buffer,
+            // or the verified stored text when a hydration watermark already covers it.
+            const text =
+                buffer.seq >= 0 && buffer.seq > seq
+                    ? buffer.text
+                    : stored?.generationId === buffer.generationId && stored.seq === seq
+                      ? stored.text
+                      : row.data;
+            if (text !== row.data) effective = { ...row, data: text };
+        }
+        const held = previous.get(id);
+        return held && isEqual(held, effective) ? held : effective;
+    });
+}
+
 /** Read a neighboring page or a detached target window without loading intervening history. */
 export async function loadChatWindow(
     ref: ChatRef,
@@ -9558,45 +9886,8 @@ export async function loadChatWindow(
                 : read.chatSummaries === undefined && answer.revision === issued
                   ? lastMessagePreview(chat, state)
                   : undefined;
-        const previous = new Map(chat.message.map((row) => [row.chatId, row]));
-        const incoming = new Map(answer.data.message.map((row) => [row.chatId, row]));
-        const streaming = new Map(answer.streaming?.map((entry) => [entry.messageId, entry]));
-        messages = messages.map((row) => {
-            const id = row.chatId;
-            const messageKey = id ? messageKeyOf(ref, id) : undefined;
-            const buffer = messageKey ? serverGenerations.get(messageKey) : undefined;
-            const active = id ? streaming.get(id) : undefined;
-            let effective = row;
-            if (
-                messageKey &&
-                buffer &&
-                !retiredGenerations.has(buffer.generationId) &&
-                (!active || active.generationId === buffer.generationId)
-            ) {
-                const watermark = serverWatermarks.get(messageKey);
-                let seq = watermark?.generationId === buffer.generationId ? watermark.seq : -1;
-                const raw = incoming.get(id);
-                if (raw && active && active.seq >= 0 && active.seq >= seq) {
-                    seq = active.seq;
-                    serverWatermarks.set(messageKey, { generationId: buffer.generationId, seq });
-                    storedGenerationText.set(messageKey, { generationId: buffer.generationId, seq, text: raw.data });
-                }
-                const stored = storedGenerationText.get(messageKey);
-                // Equal-revision reads still carry stored prefixes. Keep an ahead stream buffer,
-                // or the verified stored text when a hydration watermark already covers it.
-                const text =
-                    buffer.seq >= 0 && buffer.seq > seq
-                        ? buffer.text
-                        : stored?.generationId === buffer.generationId && stored.seq === seq
-                          ? stored.text
-                          : row.data;
-                if (text !== row.data) effective = { ...row, data: text };
-            }
-            const held = previous.get(id);
-            return held && isEqual(held, effective) ? held : effective;
-        });
         // Keep the chat identity so open panels and jump ownership survive page changes.
-        chat.message = messages;
+        chat.message = windowReadRows(ref, chat, messages, answer);
         if (answer.revision !== issued) {
             for (const field of Object.keys(chat))
                 if (field !== "message" && !answer.omittedMeta.includes(field as "memos" | "oocLog"))
@@ -9618,10 +9909,124 @@ export async function loadChatWindow(
             memoCount: answer.memoCount,
             oocCount: answer.oocCount,
         });
+        noteSliceReplaced(key);
         changed(key);
         return true;
     } finally {
         if (windowReadTokens.get(key) === token) windowReadTokens.delete(key);
+        release();
+    }
+}
+
+/**
+ * A send's live tail: resolves to the held chat at once when it is loaded and its rows reach the
+ * newest one (a complete chat stays complete), loads an unloaded chat as a selection does, and puts
+ * a bounded tail window in place of a detached older window, keeping the chat object, the metadata
+ * hydrated so far, and live stream text. The caller saves local work first: a chat with local work,
+ * or one streamed here, is not replaced. A read that a later revision, acknowledgement, or metadata
+ * hydration overtook is read again, at most `MAX_LOAD_READS` times; a navigation that started
+ * meanwhile keeps its slice. Rejects when the tail could not be installed.
+ */
+export async function ensureChatTailLoaded(ref: ChatRef): Promise<DeepReadonly<Chat>> {
+    const release = pinChat(ref);
+    const owner = lifetimeOf(ref.chaId);
+    const key = keyOf(ref.chaId, ref.chatId);
+    try {
+        if (!isMember(ref)) throw new Error(language.error);
+        const running = loading.get(key);
+        if (running?.lifetime === owner) await running.promise;
+        if (!isLoaded(ref)) await loadUnloaded(ref, owner);
+        // `isBusy` does not cover a generation streamed here, which a replaced slice would overwrite.
+        const assertIdle = () => {
+            if (isChatStreamedHere(ref) || deferred.has(key) || jobBlocked.has(key))
+                throw new Error(language.chatGenerating);
+            if (isBusy(key)) throw new Error(language.error);
+        };
+        for (let attempt = 0; attempt < MAX_LOAD_READS; attempt++) {
+            const chat = heldChat(ref);
+            if (owner !== lifetimeOf(ref.chaId) || !chat) throw new Error(language.error);
+            const state = windowStates.get(chat);
+            if (!state?.hasNewer) {
+                touch(key);
+                return chat;
+            }
+            assertIdle();
+            const seq = workSeq(key);
+            const token = {};
+            windowReadTokens.set(key, token);
+            try {
+                const read = await deadlineChatRead((signal) =>
+                    readRefs([], {
+                        chatWindows: [
+                            {
+                                characterId: ref.chaId,
+                                id: ref.chatId,
+                                limit: Math.min(2000, Math.max(80, getInitialChatLoadPages(settings.ui))),
+                                omitMeta: [...state.omittedMeta],
+                            },
+                        ],
+                        signal,
+                    }),
+                );
+                if (owner !== lifetimeOf(ref.chaId) || windowReadTokens.get(key) !== token)
+                    throw new Error(language.error);
+                assertIdle();
+                if (workSeq(key) !== seq) throw new Error(language.error);
+                const answer = read.chatWindows?.find(
+                    (entry) => entry.characterId === ref.chaId && entry.id === ref.chatId,
+                );
+                if (!answer || !("totalMessages" in answer) || !answer.data || answer.hasNewer)
+                    throw new Error(language.error);
+                if (retiredChat(key, answer.revision)) throw new Error(language.error);
+                installChatTrashState(ref, answer.revision, answer.trashedAt);
+                // Another install replaced the chat or completed it during the read: decide again on
+                // what is held now.
+                const latest = windowStates.get(chat);
+                if (heldChat(ref) !== chat || !latest?.hasNewer) continue;
+                const known = latestChatRevision(key);
+                const body = chatRevisions.get(key);
+                if (
+                    belowAckedRevision(key, answer.revision) ||
+                    (known !== undefined && (compareRevision(answer.revision, known) ?? -1) < 0)
+                )
+                    continue;
+                const sameRevision = answer.revision === body;
+                if (!sameRevision) {
+                    // A newer copy replaces the metadata too, so it must cover every field hydrated here.
+                    if (!canRefreshChat(ref)) throw new Error(language.error);
+                    if (answer.omittedMeta.some((field) => !latest.omittedMeta.includes(field))) continue;
+                }
+                chat.message = windowReadRows(ref, chat, answer.data.message, answer);
+                if (!sameRevision) {
+                    for (const field of Object.keys(chat))
+                        if (field !== "message" && !answer.omittedMeta.includes(field as "memos" | "oocLog"))
+                            delete (chat as unknown as Record<string, unknown>)[field];
+                    const { message: _message, ...meta } = answer.data;
+                    Object.assign(chat, meta);
+                    recordChatInstall(key);
+                }
+                holdChatRevision(key, answer.revision);
+                dropMessagePositions(key);
+                noteWindow(ref, {
+                    startIndex: answer.startIndex,
+                    totalMessages: answer.totalMessages,
+                    hasOlder: answer.startIndex > 0,
+                    hasNewer: false,
+                    // The same revision keeps the held metadata, and with it the fields hydrated so far.
+                    omittedMeta: sameRevision ? [...latest.omittedMeta] : answer.omittedMeta,
+                    memoCount: answer.memoCount,
+                    oocCount: answer.oocCount,
+                });
+                noteSliceReplaced(key);
+                changed(key);
+                touch(key);
+                return chat;
+            } finally {
+                if (windowReadTokens.get(key) === token) windowReadTokens.delete(key);
+            }
+        }
+        throw new Error(language.error);
+    } finally {
         release();
     }
 }
@@ -9697,6 +10102,11 @@ export function pinChats(chaId: string): () => void {
 /** Pins one chat (it is not evicted while a consumer works with it); call it before awaiting its load. */
 export function pinChat(ref: ChatRef): () => void {
     return pinKey(keyOf(ref.chaId, ref.chatId));
+}
+
+/** Whether a consumer pinned this chat (`pinChat`) or all chats of its character (`pinChats`). */
+export function hasChatPin(ref: ChatRef): boolean {
+    return (pins.get(keyOf(ref.chaId, ref.chatId))?.count ?? 0) > 0 || (pins.get(ref.chaId)?.count ?? 0) > 0;
 }
 
 /** Whether a consumer pinned a character's chats (`pinChats`). */

@@ -69,6 +69,8 @@
         currentChatRef,
         ensureChatLoaded,
         ensureFullChatLoaded,
+        ensureChatTailLoaded,
+        readDetachedChatRows,
         chatWindow,
         loadChatWindow,
         findChat,
@@ -144,7 +146,12 @@
     import { createComposer } from "src/ts/process/composerDrafts.svelte";
     import { pageDraftJournal } from "src/ts/storage/draftJournal";
     import { getResourceEpoch } from "src/ts/storage/resourceClient";
-    import { holdUnloadWarning, flushResources, refreshStaleChat } from "src/ts/storage/resourceSync.svelte";
+    import {
+        holdUnloadWarning,
+        flushResources,
+        GenerationBlockedError,
+        refreshStaleChat,
+    } from "src/ts/storage/resourceSync.svelte";
     import {
         createInputTranslation,
         handleMainComposerKeydown,
@@ -542,26 +549,75 @@
         });
     });
 
-    let observedTranscript: { key: string; tail?: string; hasNewer: boolean; endId?: string } | undefined;
+    /** The transcript as the effect below last saw it: `windowEnd` and the rows array tell a replaced slice from a navigation. */
+    let observedTranscript:
+        | {
+              key: string | null;
+              tail?: string;
+              hasNewer: boolean;
+              endId?: string;
+              windowEnd: number | null;
+              rows: readonly unknown[];
+          }
+        | undefined;
     $effect.pre(() => {
         const tail = messages.at(-1)?.chatId;
         const state = chatWindow(currentChatRef());
-        const endId = messages[windowEnd ?? messages.length - 1]?.chatId;
         const previous = observedTranscript;
         if (previous?.key === chatKey) {
+            const end = () =>
+                previous.endId ? messages.findIndex((message) => message.chatId === previous.endId) : -1;
             if (previous.hasNewer && !state) {
                 // Full hydration reveals an existing tail, not an appended reply. Keep the
                 // historical end by id before Chats diffs its rows: Remove subsequent is still
                 // awaiting this load and must not lose its mounted row (and pending action).
-                const end = previous.endId ? messages.findIndex((message) => message.chatId === previous.endId) : -1;
-                windowEnd = end >= 0 ? end : null;
-                if (end < 0) navAnchor = null;
+                const at = end();
+                windowEnd = at >= 0 ? at : null;
+                if (at < 0) navAnchor = null;
+            } else if (previous.hasNewer && previous.rows !== messages && previous.windowEnd === windowEnd) {
+                // A refresh or hydration put other rows in place of a detached window: the reader's end
+                // stays on its row. When that row is gone it stays near its index, unless the rows now
+                // reach a tail the window did not hold, which is followed. A navigation sets `windowEnd`
+                // itself, and one that only moved it replaced no rows.
+                const at = end();
+                const last = messages.length - 1;
+                const next =
+                    at >= 0
+                        ? at
+                        : state?.hasNewer || tail === previous.tail
+                          ? Math.min(last, previous.windowEnd ?? last)
+                          : -1;
+                if (at < 0) navAnchor = null;
+                // The last row of rows that reach the newest message is the followed tail; an end that
+                // was the last held row stays that.
+                windowEnd =
+                    next < 0 || (next === last && (!state?.hasNewer || previous.windowEnd === null)) ? null : next;
             } else if (!state?.hasNewer && previous.tail && tail !== previous.tail) {
                 windowEnd = null;
             }
         }
-        observedTranscript = { key: chatKey, tail, hasNewer: state?.hasNewer ?? false, endId };
+        observedTranscript = {
+            key: chatKey,
+            tail,
+            hasNewer: state?.hasNewer ?? false,
+            endId: messages[windowEnd ?? messages.length - 1]?.chatId,
+            windowEnd,
+            rows: messages,
+        };
     });
+
+    /**
+     * Follows the live tail a send installed in place of a detached older window, while the screen
+     * still shows that chat. The effect above may run after this: it must find the tail already observed,
+     * or it would put the end back on the historical row.
+     */
+    function followSendTail(ref: ChatRef) {
+        if (chatKey !== chatKeyOf(ref)) return;
+        windowEnd = null;
+        navAnchor = null;
+        const tail = messages.at(-1)?.chatId;
+        observedTranscript = { key: chatKey, tail, hasNewer: false, endId: tail, windowEnd: null, rows: messages };
+    }
 
     async function pageHistory(direction: "older" | "newer") {
         const ref = currentChatRef();
@@ -591,6 +647,8 @@
         if (!state || !(direction === "older" ? state.hasOlder : state.hasNewer)) return;
         paging = true;
         const before = messages.length;
+        // The end row by id: the effect that keeps a replaced slice's end may already have moved `windowEnd`.
+        const endId = windowEnd === null ? undefined : messages[windowEnd]?.chatId;
         try {
             const startIndex =
                 direction === "older" ? Math.max(0, state.startIndex - count) : state.startIndex + messages.length;
@@ -602,7 +660,10 @@
             );
             if (!loaded || !isCurrent()) return;
             if (direction === "older") {
-                if (windowEnd !== null) windowEnd += messages.length - before;
+                if (windowEnd !== null) {
+                    const at = endId ? messages.findIndex((message) => message.chatId === endId) : -1;
+                    windowEnd = at >= 0 ? at : Math.min(messages.length - 1, end + messages.length - before);
+                }
                 loadPages += count;
             } else {
                 windowEnd = Math.min(messages.length - 1, end + count);
@@ -1030,10 +1091,76 @@
         btwResults = next;
     }
 
-    /** Resolves an authoritative tail before a send reads its role or captures an anchor. */
-    async function resolveSendTail(ref: ChatRef) {
-        const loaded = await ensureFullChatLoaded(ref);
-        if (!loaded || chatWindow(ref)?.hasNewer) throw new Error(language.error);
+    /**
+     * The tail work of a send from a detached older window, under one pin. Local work is saved first, and
+     * a conflict discard or a refusal of this chat stops the send here: the send preflight's own flush
+     * starts later and no longer reports it. `peek` then reads the last stored row and leaves the held
+     * window alone, for the checks that come before a confirmation or refusal. `install` puts the bounded
+     * live tail window in place of the held one, for a send that is about to consume its input, and the
+     * transcript follows it. After every await the character's chats must be the ones the send started
+     * with, `shown` (the caller's display check) must hold, and the chat must not be busy.
+     * Resolves to the chat's last row (`last: null` for an empty chat), or to null when the send must stop:
+     * the reason was alerted, or the screen moved on.
+     */
+    async function sendTail(
+        ref: ChatRef,
+        step: "peek" | "install",
+        options: { shown?: () => boolean; flushed?: boolean } = {},
+    ): Promise<{ last: Pick<Message, "role" | "chatId"> | null } | null> {
+        const owner = chatOwnerToken(ref.chaId);
+        const current = () => {
+            if (chatOwnerToken(ref.chaId) !== owner || options.shown?.() === false) return false;
+            if (isScreenBusy(ref)) {
+                alertError(language.chatGenerating);
+                return false;
+            }
+            return true;
+        };
+        const release = pinChat(ref);
+        try {
+            if (!options.flushed) {
+                try {
+                    const { discarded, refused } = await flushResources();
+                    if (discarded.length > 0) {
+                        alertError(language.serverJob.discarded.send);
+                        return null;
+                    }
+                    if (
+                        refused.includes(`chats/${ref.chaId}/${ref.chatId}`) ||
+                        refused.includes(`chats/${ref.chaId}`)
+                    ) {
+                        alertError(language.serverJob.refusedDraft);
+                        return null;
+                    }
+                } catch (error) {
+                    alertError(error instanceof GenerationBlockedError ? language.chatGenerating : error);
+                    return null;
+                }
+                if (!current()) return null;
+            }
+            if (step === "peek") {
+                const rows = await readDetachedChatRows(ref, { limit: 1 });
+                if (chatOwnerToken(ref.chaId) !== owner || options.shown?.() === false) return null;
+                if (rows.status !== "ok") {
+                    alertError(isScreenBusy(ref) ? language.chatGenerating : language.error);
+                    return null;
+                }
+                return current() ? { last: rows.messages.at(-1) ?? null } : null;
+            }
+            try {
+                await ensureChatTailLoaded(ref);
+            } catch (error) {
+                if (chatOwnerToken(ref.chaId) === owner && options.shown?.() !== false)
+                    alertError(error instanceof Error ? error : String(error));
+                return null;
+            }
+            // The held rows changed whether or not the send goes on.
+            followSendTail(ref);
+            if (!current()) return null;
+            return { last: findChat(ref)?.message.at(-1) ?? null };
+        } finally {
+            release();
+        }
     }
 
     /**
@@ -1041,11 +1168,16 @@
      * this order, all before the composer or reroll history is consumed:
      * the chat busy or running a hook (`isScreenBusy`), a slash command (`processMultiCommand`, which
      * reserves the chat and consumes its line only if unchanged), the chat busy again after a line that is not
-     * a command, tail hydration with owner/display/busy rechecks, an incomplete binding (`chatBindingDialog`),
-     * then orphaned lore overrides. A chosen Draft hook runs on nonblank main text and returns without
-     * consuming anything; Continue, commands, blank main text, and the playground keep the send path.
+     * a command, an incomplete binding (`chatBindingDialog`), then orphaned lore overrides. A chosen Draft
+     * hook runs on nonblank main text and returns without consuming anything; Continue, commands, blank main
+     * text, and the playground keep the send path.
      * Last, a send that would run on this tab while a plugin is withheld here is refused
      * (`composerSendRefusal`); one a remote host can take goes on.
+     * From a detached older window (`chatWindow(ref).hasNewer`) none of these checks moves the reader: an
+     * empty Send or Continue reads the chat's last row for its checks (`sendTail`'s `peek`, after the Draft
+     * hook branch), and only a send that passed them all, the confirmation below included, installs the
+     * live tail window (`install`), right before the input is consumed. The checks run again on that tail,
+     * and an empty send whose last row changed meanwhile starts over.
      * While the binding is incomplete the send button reads "Set up this chat" and keeps the
      * `button-icon-send` class, so the send hotkey opens the setup too, and the composers are read-only.
      * The send text is `composerSendText`, which appends the queued `{{inlayed::id}}` tags.
@@ -1116,25 +1248,9 @@
             files: [...draft.files],
         };
         const composerRevision = composer.textRevision(key);
-        if (chatWindow(ref)?.hasNewer) {
-            const release = pinChat(ref);
-            try {
-                await resolveSendTail(ref);
-            } catch (error) {
-                alertError(error instanceof Error ? error : String(error));
-                return;
-            } finally {
-                release();
-            }
-            if (chatOwnerToken(ref.chaId) !== owner || displayGeneration !== display || chatKey !== key || !chatShown)
-                return;
-            if (isScreenBusy(ref)) {
-                alertError(language.chatGenerating);
-                return;
-            }
-        }
+        const shown = () => displayGeneration === display && chatKey === key && chatShown;
         // A pinned chat's override check below reads its version snapshot from the cache. A snapshot
-        // that is not loaded is read first, with the same rechecks as after the tail read.
+        // that is not loaded is read first, then the owner, display, and busy state are checked again.
         if (overrideOwnerUnloaded(ref)) {
             const release = pinChat(ref);
             try {
@@ -1149,18 +1265,19 @@
                 return;
             }
         }
-        const char = characterOf();
-        const cha = findChat(ref)?.message;
-        if (!char || char.type === "group" || !cha) {
-            return;
-        }
-        // An incomplete binding opens its setup before anything is consumed (also for Continue): the
-        // text, the translation draft, and the attachments stay in this chat's composer.
-        if (chatBinding(ref)?.ok === false) {
-            chatBindingDialog.set(ref);
-            return;
-        }
-        if (refuseOrphanedOverrides(ref)) {
+        // Run again after each later await. An incomplete binding opens its setup before anything is
+        // consumed (also for Continue): the text, the translation draft, and the attachments stay in this
+        // chat's composer.
+        const refused = () => {
+            const char = characterOf();
+            if (!char || char.type === "group" || !findChat(ref)?.message) return true;
+            if (chatBinding(ref)?.ok === false) {
+                chatBindingDialog.set(ref);
+                return true;
+            }
+            return refuseOrphanedOverrides(ref);
+        };
+        if (refused()) {
             return;
         }
 
@@ -1171,26 +1288,57 @@
         }
 
         const input = composerSendText(snapshot);
-        const saysNothing =
-            !continueResponse && input === "" && settings.ui.useSayNothing && cha.at(-1)?.role !== "user";
+        // What an empty Send or Continue does depends on the chat's last row. A detached older window
+        // does not hold it: it is read without changing the window, so a refusal or a cancelled
+        // confirmation below leaves the reader where they were.
+        let last: Pick<Message, "role" | "chatId"> | null = findChat(ref)?.message.at(-1) ?? null;
+        let flushed = false;
+        if (input === "" && chatWindow(ref)?.hasNewer) {
+            const tail = await sendTail(ref, "peek", { shown });
+            if (!tail) return;
+            last = tail.last;
+            flushed = true;
+            if (refused()) return;
+        }
+        const emptySend = (row: typeof last) => ({
+            saysNothing: !continueResponse && input === "" && settings.ui.useSayNothing && row?.role !== "user",
+            unanchoredContinue: continueResponse && input === "" && (row?.chatId ?? null) === null,
+        });
         // Check before consuming anything. Empty Send can relay, and empty Continue can relay when
         // it has a last message to name.
-        const pluginRefusal = composerSendRefusal({
-            remoteSend: get(remoteSend),
-            hostMode: get(hostMode),
-            unanchoredEmptyContinue: continueResponse && input === "" && (cha.at(-1)?.chatId ?? null) === null,
-        });
-        if (pluginRefusal) {
-            alertError(pluginRefusal);
+        const pluginRefused = (row: typeof last) => {
+            const pluginRefusal = composerSendRefusal({
+                remoteSend: get(remoteSend),
+                hostMode: get(hostMode),
+                unanchoredEmptyContinue: emptySend(row).unanchoredContinue,
+            });
+            if (pluginRefusal) alertError(pluginRefusal);
+            return !!pluginRefusal;
+        };
+        if (pluginRefused(last)) {
             return;
         }
+        const { saysNothing } = emptySend(last);
         // An empty Send that would post the placeholder asks first. The chat can change while the dialog is
         // open, so a yes starts over and rechecks everything; Continue never asks.
         if (saysNothing && !sayNothingConfirmed) {
             if (!(await alertConfirm(language.sayNothingConfirm))) return;
-            if (chatOwnerToken(ref.chaId) !== owner || displayGeneration !== display || chatKey !== key || !chatShown)
-                return;
+            if (chatOwnerToken(ref.chaId) !== owner || !shown()) return;
             return sendMain(continueResponse, true);
+        }
+        // The send is committed: a detached older window gives way to the live tail the send writes to.
+        // The awaits end here, before anything is consumed, and every check above is made again on the tail.
+        if (chatWindow(ref)?.hasNewer) {
+            const tail = await sendTail(ref, "install", { shown, flushed });
+            if (!tail) return;
+            if (input === "") {
+                // Another writer changed the last row since it was read: the answers above are void.
+                const before = emptySend(last);
+                const now = emptySend(tail.last);
+                if (now.saysNothing !== before.saysNothing || now.unanchoredContinue !== before.unanchoredContinue)
+                    return sendMain(continueResponse);
+            }
+            if (refused() || pluginRefused(tail.last)) return;
         }
         let serverInput: SendDraft | null = null;
         if (input === "") {
@@ -1223,33 +1371,49 @@
         return sendConsumed(continueResponse, ref, serverInput);
     }
 
-    /** Sends the draft box through the ordinary path, retaining the whole composer for a failed send. */
+    /**
+     * Sends the draft box through the ordinary path, retaining the whole composer for a failed send.
+     * The send is what the composer held at the click: the snapshot is taken after the refusal checks
+     * and before any later await. From a detached older window the live tail is then installed
+     * (`sendTail`) and the refusal checks run again on it, without reading the composer again. The
+     * snapshot's fields are consumed together with the send's ids, with no await in between, and only
+     * where they still hold the snapshot's value: text typed or files changed while the tail loaded stay.
+     */
     async function sendDraftMessage() {
         const ref = currentChatRef();
         if (!ref || ref.chaId === "§playground") return;
+        const owner = chatOwnerToken(ref.chaId);
+        const selected = () => {
+            const now = currentChatRef();
+            return chatOwnerToken(ref.chaId) === owner && now?.chaId === ref.chaId && now.chatId === ref.chatId;
+        };
         // The override check below reads a pinned chat's version snapshot from the cache.
         if (overrideOwnerUnloaded(ref)) {
-            const owner = chatOwnerToken(ref.chaId);
             const release = pinChat(ref);
             try {
                 await loadOverrideOwner(ref);
             } finally {
                 release();
             }
-            const now = currentChatRef();
-            if (chatOwnerToken(ref.chaId) !== owner || now?.chaId !== ref.chaId || now.chatId !== ref.chatId) return;
+            if (!selected()) return;
         }
-        if (isScreenBusy(ref)) {
-            alertError(language.chatGenerating);
-            return;
-        }
-        if (!characterList().some((character) => character?.chaId === ref.chaId) || !findChat(ref)?.message) return;
-        if (chatBinding(ref)?.ok === false) {
-            chatBindingDialog.set(ref);
-            return;
-        }
-        if (refuseOrphanedOverrides(ref)) return;
         const draft = composer.at(chatKeyOf(ref));
+        // Run again after the tail install; the composer is not among them, so the send keeps the
+        // text of the click.
+        const refused = () => {
+            if (isScreenBusy(ref)) {
+                alertError(language.chatGenerating);
+                return true;
+            }
+            if (!characterList().some((character) => character?.chaId === ref.chaId) || !findChat(ref)?.message)
+                return true;
+            if (chatBinding(ref)?.ok === false) {
+                chatBindingDialog.set(ref);
+                return true;
+            }
+            return refuseOrphanedOverrides(ref);
+        };
+        if (refused()) return;
         if (!draft.draft.trim()) return;
         const snapshot = {
             input: draft.input,
@@ -1259,14 +1423,18 @@
         };
         const input = composerSendText(snapshot, "draft");
         // A draft send can relay as an ordinary Send. Check before `idsFor` so a refusal keeps an earlier uncertain id.
-        const pluginRefusal = composerSendRefusal({
-            remoteSend: get(remoteSend),
-            hostMode: get(hostMode),
-            unanchoredEmptyContinue: false,
-        });
-        if (pluginRefusal) {
-            alertError(pluginRefusal);
-            return;
+        const pluginRefused = () => {
+            const pluginRefusal = composerSendRefusal({
+                remoteSend: get(remoteSend),
+                hostMode: get(hostMode),
+                unanchoredEmptyContinue: false,
+            });
+            if (pluginRefusal) alertError(pluginRefusal);
+            return !!pluginRefusal;
+        };
+        if (pluginRefused()) return;
+        if (chatWindow(ref)?.hasNewer) {
+            if (!(await sendTail(ref, "install", { shown: selected })) || refused() || pluginRefused()) return;
         }
         const hook = draftHookOf(settings.inputHooks ?? [], findChat(ref)?.draftHookId);
         const serverInput: SendDraft = {
@@ -1282,11 +1450,16 @@
             requestId: serverInput.requestId,
             sent: "draft",
         });
-        draft.input = "";
-        draft.draft = "";
-        draft.translate = "";
-        draft.files = [];
-        inputTranslation.invalidate();
+        // The tail install may have left newer edits in any field. Consume only the captured values;
+        // a changed attachment list stays intact with the newer composer.
+        if (draft.files.length === snapshot.files.length && draft.files.every((id, i) => id === snapshot.files[i]))
+            draft.files = [];
+        if (draft.input === snapshot.input) draft.input = "";
+        if (draft.draft === snapshot.draft) draft.draft = "";
+        if (draft.translate === snapshot.translate) {
+            draft.translate = "";
+            inputTranslation.invalidate();
+        }
         rerollHistory.clear(ref);
         void sleep(10).then(updateInputSizeAll);
         return sendConsumed(false, ref, serverInput);
@@ -1701,6 +1874,8 @@
      * `ok`: whether it ran to a reply (`sendChat`'s result: false for a failed, lost, or stopped job too).
      * `settled`: nothing of the send writes to the chat any more (`sendChat`'s `onEnd`; false when it threw).
      * `blockedChats`: the chats a flush refused for a generation waited on.
+     * A `target` held as a detached older window gets its live tail first (`sendTail`), shown or not; a tail
+     * that cannot be installed is a refusal.
      * It rechecks `target`'s busy state including hook runs, takes the chat's Stop controller (`sendAborts`, from
      * `createSendAborts`), and calls `sendChat` with `target` and `serverInput`'s ids. An input that
      * neither landed nor succeeded keeps its text and `userMessageId` (`sendDrafts.settle`), and the text
@@ -1747,13 +1922,17 @@
         };
         let releaseAbort: (() => void) | null = null;
         try {
-            if (!serverInput && chatWindow(target)?.hasNewer) {
-                // Repeats after a lore-stop choice may be looking at an older window again.
-                end.settled = true;
-                await resolveSendTail(target);
-                if (chatOwnerToken(target.chaId) !== owner || !findChat(target)) {
+            if (chatWindow(target)?.hasNewer) {
+                // Repeats after a lore-stop choice may be looking at an older window again. Their chat may
+                // no longer be the one shown: the tail is installed either way.
+                const tail = await sendTail(target, "install");
+                if (!tail || chatOwnerToken(target.chaId) !== owner || !findChat(target)) {
                     ran = false;
-                    end = { settled: true, blockedChats: [] };
+                    end = {
+                        settled: !serverInput?.requestUncertain,
+                        blockedChats: [],
+                        requestUncertain: serverInput?.requestUncertain === true,
+                    };
                     return { ran, ok, ...end };
                 }
             }

@@ -97,6 +97,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         releaseFeedLocks: vi.fn(),
         hydrateChat: vi.fn(() => false),
         hydrateChatPatch: vi.fn(() => "old" as const),
+        hydrateChatWindow: vi.fn(() => "old" as const),
         isChatStale: vi.fn(() => false),
         isChatBehind: vi.fn(() => false),
         isChatKnownAbsent: vi.fn(() => false),
@@ -199,6 +200,9 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         ensureChatLoaded: vi.fn(async () => undefined),
         ensureFullChatLoaded: vi.fn(async () => undefined),
         ensureChatWindowLoaded: vi.fn(async () => undefined),
+        ensureChatTailLoaded: vi.fn<ChatStoreModule["ensureChatTailLoaded"]>(async () => {
+            throw new Error("ensureChatTailLoaded is not mocked");
+        }),
         readDetachedChatRows: vi.fn(async () => ({ status: "unavailable" as const })),
         chatRefreshWindow: vi.fn(() => undefined),
         finishIdleChatWindowRefresh: vi.fn(() => false),
@@ -214,6 +218,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         refreshChatEntry: vi.fn(async () => {}),
         pinChats: vi.fn(() => () => {}),
         pinChat: vi.fn(() => () => {}),
+        hasChatPin: vi.fn(() => false),
         isChatPinned: vi.fn(() => false),
         trimLoadedChats: vi.fn(),
         scheduleTrim: vi.fn(),

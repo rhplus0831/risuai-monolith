@@ -140,7 +140,10 @@ import {
     ackCharacterDelete,
     hydrateChat,
     hydrateChatPatch,
+    hydrateChatWindow,
     type ChatHydrationJob,
+    type ChatWindowHydration,
+    type ChatWindowRefreshContext,
     isChatBehind,
     type JobChatPatch,
     JOB_RETRY_MS,
@@ -5028,37 +5031,54 @@ async function readDeferredChat(ref: ChatRef): Promise<boolean> {
         }
     }
     for (const chat of read.chatWindows ?? []) {
-        const refresh = finishDeferredChatWindowReload(chat, readStamp);
+        const refresh = finishDeferredChatWindowReload(chat, readStamp, read.windowContext(chat));
         if (refresh) queueCharacterRefresh(refresh, "hydrate");
     }
     refreshUnconfirmed();
     return chatDiscardSequence() > discardsBefore;
 }
 
-/** Reads tails as windows and complete or detached older chats whole, retaining old-server fallback. */
+/** A refresh read, with what each of its window answers installs against. */
+type ChatRefreshRead = ResourceReadRefsResult & {
+    windowContext(chat: { characterId: string; id: string }): ChatWindowRefreshContext;
+};
+
+/**
+ * Reads held windows as windows (`chatRefreshWindow`: a live tail from its first held row, a detached
+ * older window in place) and complete chats whole. A detached window's rows end before the transcript
+ * does, so its named summary is read beside it for the tail time and preview. Only a server that
+ * does not know `chatWindows` at all answers 400 and is read whole: one that knows them ignores
+ * request properties it does not know, so the anchored and selective-metadata requests rely on the
+ * server shipping with this client, not on a 400.
+ */
 async function readChatRefreshes(
     refs: readonly ChatRef[],
     signal: AbortSignal,
     chatRows?: NonNullable<Parameters<typeof readRefs>[1]>["chatRows"],
-): Promise<ResourceReadRefsResult> {
+): Promise<ChatRefreshRead> {
     const windows = refs.flatMap((ref) => {
         const window = chatRefreshWindow(ref);
         return window ? [window] : [];
     });
-    const windowKeys = new Set(windows.map((ref) => `${ref.characterId}\u0000${ref.id}`));
+    const requests = new Map(windows.map((request) => [`${request.characterId}\u0000${request.id}`, request]));
+    const detached = windows.filter((request) => request.startIndex !== undefined);
     const whole = (targets: readonly ChatRef[]) => targets.map((ref) => ({ characterId: ref.chaId, id: ref.chatId }));
     let read: ResourceReadRefsResult;
     try {
         read = await readRefs([], {
-            chats: whole(refs.filter((ref) => !windowKeys.has(`${ref.chaId}\u0000${ref.chatId}`))),
+            chats: whole(refs.filter((ref) => !requests.has(`${ref.chaId}\u0000${ref.chatId}`))),
             ...(windows.length ? { chatWindows: windows } : {}),
+            ...(detached.length ? { chatSummaries: detached.map(({ characterId, id }) => ({ characterId, id })) } : {}),
             ...(chatRows?.length ? { chatRows } : {}),
             signal,
         });
     } catch (error) {
         signal.throwIfAborted();
         if (!windows.length || !(error instanceof ResourceRequestError) || error.status !== 400) throw error;
-        return readRefs([], { chats: whole(refs), ...(chatRows?.length ? { chatRows } : {}), signal });
+        return {
+            ...(await readRefs([], { chats: whole(refs), ...(chatRows?.length ? { chatRows } : {}), signal })),
+            windowContext: () => ({}),
+        };
     }
     signal.throwIfAborted();
     const answered = new Set(
@@ -5074,7 +5094,11 @@ async function readChatRefreshes(
         if (fallback.epoch !== read.epoch) throw epochMismatch(fallback.epoch);
         read = { ...read, chats: [...(read.chats ?? []), ...(fallback.chats ?? [])] };
     }
-    return read;
+    const summaries = read.chatSummaries;
+    return {
+        ...read,
+        windowContext: (chat) => ({ request: requests.get(`${chat.characterId}\u0000${chat.id}`), summaries }),
+    };
 }
 
 /**
@@ -5117,7 +5141,7 @@ async function readIdleChats(refs: readonly ChatRef[]) {
             return request ? [[`${ref.chaId}\u0000${ref.chatId}`, { ref, request }] as const] : [];
         }),
     );
-    const finishCopies = (read: Awaited<ReturnType<typeof readRefs>>) => {
+    const finishCopies = (read: ChatRefreshRead) => {
         for (const chat of read.chats ?? []) {
             const key = `${chat.characterId}\u0000${chat.id}`;
             if (
@@ -5131,7 +5155,13 @@ async function readIdleChats(refs: readonly ChatRef[]) {
         for (const chat of read.chatWindows ?? []) {
             const key = `${chat.characterId}\u0000${chat.id}`;
             if (
-                finishIdleChatWindowRefresh(chat, readStamp, notices.get(key) ?? 0, issued.get(key)) &&
+                finishIdleChatWindowRefresh(
+                    chat,
+                    readStamp,
+                    notices.get(key) ?? 0,
+                    issued.get(key),
+                    read.windowContext(chat),
+                ) &&
                 chat.revision === null
             )
                 noteRemoteCollection(chat.characterId);
@@ -6284,6 +6314,21 @@ export function applyPatchHydration(
         return "old";
     }
     return hydrateChatPatch(patch, job);
+}
+
+/**
+ * Applies a job's window copy of a chat as `applyHydration` applies a whole one (never an outgoing
+ * write), through `hydrateChatWindow`: `"mismatch"` asks the caller to request the chat again with
+ * the view the mirror holds now.
+ */
+export function applyWindowHydration(
+    window: ChatWindowHydration,
+    job?: ChatHydrationJob,
+): "applied" | "busy" | "mismatch" | "old" {
+    if (halted || parseRevisionToken(window.revision)?.epoch !== getResourceEpoch()) {
+        return "old";
+    }
+    return hydrateChatWindow(window, job);
 }
 
 /**
