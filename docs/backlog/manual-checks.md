@@ -30,7 +30,7 @@ No open checks.
 
 ## Firefox, Safari, and other browsers than headless Chrome
 
-No open checks.
+- **Browser-Server Transport Traffic Remediation** (1). On Safari 26.3 or later (macOS 26), against a server reached directly over HTTPS with HTTP/1.1, save a chat history capture with "Save as file" in `ChatHistoryDialog`: the `zstd` download completes. An unconfirmed WebKit report (bug 311087) has HTTP/1.1, TLS, chunked transfer and `zstd` stall together; its cases were small answers and page navigations, not `fetch`.
 
 ## A real desktop browser, by hand
 
@@ -53,6 +53,9 @@ No open checks.
 
 - **Windowed Chat Completion and Warm Switch Budget**. On a chat of about 150 messages with styled rows and no whole-history tab plugin, jump to message #10 through message search (the window then has `hasNewer`), open and cancel the `useSayNothing` empty-Send confirmation (or run a Draft input hook): the view stays at message #10 and DevTools Network shows no whole-`chats` `/api/resources/read` request. Then send a real message: the view moves to the live tail through `chatWindows` and the reply streams in cleanly.
 - **Windowed Chat Completion and Warm Switch Budget**. With two tabs on the same chat of about 150 messages (tab A scrolled back to message #10, tab B at the live tail), edit a message or append replies in tab B: tab A refreshes its detached window through `chatWindows` (`fromMessageId`) without leaving message #10 and without downloading the whole chat.
+- **Browser-Server Transport Traffic Remediation**. On a long chat with at least 512 KiB of stored `supaMemoryData`/`hypaV3Data`, scroll back three older pages: DevTools Network shows `metaOmitted` window responses, each repeat page smaller. Switch between characters whose background uses `BackgroundDom`: the warm switch sends `sourceDigest` and `knownKey` and gets `same`.
+- **Browser-Server Transport Traffic Remediation**. Export a dated chat history JSON capture from `ChatHistoryDialog` ("Save as file"): the streamed download has `Content-Encoding: zstd` and no capture list reload follows. With a controlling service worker (`canUseDirectAssets()`), open `CharConfig` on a tab other than the main one: emotion and asset thumbnails load with `?w=256`, and no `/api/tokens/count` request is sent until the main tab is opened. Without a service worker, held previews keep loading originals.
+- **Browser-Server Transport Traffic Remediation**. With Diagnostics → Traffic meter on, page an open windowed chat, ask an OOC question, and save then abort a batch: `chatWindows`, `chatSummaries` and `/api/ooc/answer` count under Chat, and no `/sw/register/*` or pre-aborted upload bytes appear.
 
 ## Real providers and external services
 
@@ -77,3 +80,4 @@ No open checks.
 - **Structured Memory Panel Readability** (3). The step of `e2e/structuredMemoryUi.spec.ts` "Preview, the context meter and Pages show selected and omitted sections from real memory reads" that opens a page's slot-diagnostics fold (`data-memory-page-slots`) has not run in a browser: the test fails at an earlier step (it expects "Goals: embedding unavailable" and gets "Goals: empty", failing since `372274dcb`). Run it once that step passes.
 - **Windowed Chat Completion and Warm Switch Budget** (close-out). The close-out ([measurement](../reports/measurements/client/windowed-chat-completion-2026-12-09.md)) did not measure a Continue from a detached older window, paging older rows, a tab with a whole-history plugin (`chatView=full`), or the callback barrier's windowed receipt read (`readChatForReceipt` in `src/ts/network/jobChannel.ts`).
 - **Windowed Chat Completion and Warm Switch Budget** (5). `e2e/transformAndWindowedSeam.spec.ts` covers a detached-window Send, a resync, and an `A → B → A` return with no whole-chat reads, but not a job attach at a mismatched revision, which the slice could not make happen reliably in the browser; unit tests (`server/src/tests/generationDeltaEfficiency.test.ts`, `src/ts/network/generationJobs.transport.test.ts`) cover that path.
+- **Browser-Server Transport Traffic Remediation** (close-out). The close-out ([measurement](../reports/measurements/client/transport-traffic-remediation-2026-12-10.md#not-measured-or-not-delivered)) did not measure the `/hub-proxy/*` revalidation saving against the live hub (only against a loopback mock hub), the Structured Memory panel's tab sequence (the probes' Facts and Coverage clicks time out), the dialog and request-history refresh trimming of slice 7, or the `Suggestion` input guard of slice 6.

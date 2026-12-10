@@ -361,3 +361,11 @@ Left by the run: the items of the plan's Not In This Plan that are still open wo
 ## Windowed Chat Completion and Warm Switch Budget
 
 - A detached older window reads its window again (`chatWindows` from its first row, 80 rows) on every remote change to the chat, inside the window or outside it, where a complete mirror applies the feed frame without a read (`chatRefreshWindow` in `src/ts/storage/chatStore.svelte.ts`; 8,367 W / 287,296 D per change on the 150-message fixture of [the close-out](../reports/measurements/client/windowed-chat-completion-2026-12-09.md#wire-bytes)). Applying a feed patch that fits the held rows in place, as `localWindowPatch` does for a job's patch, would avoid most of those reads.
+
+## Browser-Server Transport Traffic Remediation
+
+Left by the run: the owner's deferrals of 2026-12-09 and the plan's Not In This Plan. The guide Limitations linked below state today's behavior.
+
+- Measure streaming traffic after the per-socket `emitRecords` revision dedupe, with its memory and CPU cost, before deciding on whole-record pushes past that dedupe, the streaming checkpoint `change` frame that also reaches the owner's tab (32,421 B per feed socket in [the close-out](../reports/measurements/client/transport-traffic-remediation-2026-12-10.md#not-measured-or-not-delivered); [live update feed](../structure/live-update-feed.md#limitations)), and WebSocket compression (none today).
+- Boot claim priority past `MAX_BOOT_CLAIMS` ([resource sync](../structure/resource-sync.md#limitations)), a metadata projection that leaves Gemini thought signatures out of inlay reads ([LLM requests](../structure/llm-requests.md#limitations)), server-side OOC anchor checks so a question stops loading the whole chat ([OOC session](../structure/ooc-session.md#limitations)), and a Coverage count by message reference in place of the text upload to `/api/tokens/count` ([memory panel](../structure/structured-memory/panel.md#limitations)).
+- Text-splice field patches, item ids on `loreBook` and `globalscript`, and compressed JSON uploads ([resource sync](../structure/resource-sync.md#limitations)); per-selection lazy previews in the checkpoint and capture dialogs; streaming compression of `/api/backups/export` archives ([server backups](../structure/server-backups.md#limitations)).
