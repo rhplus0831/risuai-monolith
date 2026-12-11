@@ -253,13 +253,62 @@ export async function confirmExportChatMemos(question: string) {
     return (await alertSelect([exportLeaveOut, exportInclude], question)) === "1";
 }
 
-/** Match the displayed text after translation and entity decoding, leaving tag names and markup intact. */
+/** Match across inline formatting. Emit each mask in the text node where the name starts, keeping every tag. */
+function maskInlineName(nodes: Text[], name: RegExp) {
+    if (!nodes.length) return;
+    const text = nodes.map((node) => node.data).join("");
+    const matches = text.matchAll(name);
+    let match = matches.next().value;
+    let end = 0;
+    let consumed = 0;
+    for (const node of nodes) {
+        if (!match && consumed === end) break;
+        end += node.length;
+        let masked = "";
+        while (match && match.index < end) {
+            masked += text.slice(consumed, match.index) + "×××";
+            // A name may consume text from one or more following nodes.
+            consumed = match.index + match[0].length;
+            match = matches.next().value;
+        }
+        node.data = masked + text.slice(consumed, end);
+        consumed = Math.max(consumed, end);
+    }
+}
+
+const htmlTextBreaks = new Set(
+    (
+        "address article aside blockquote br caption dd details dialog div dl dt fieldset figcaption figure footer form " +
+        "h1 h2 h3 h4 h5 h6 header hr img li main nav ol p pre section summary table td th tr ul"
+    ).split(" "),
+);
+
+/** Match decoded display text after translation. Keep URLs and other non-display attributes intact. */
 function maskHtmlPersona(html: string, name: RegExp) {
     const template = document.createElement("template");
     template.innerHTML = html;
-    const text = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
-    for (let node = text.nextNode(); node; node = text.nextNode()) {
-        node.textContent = node.textContent.replace(name, "×××");
+    const run: Text[] = [];
+    // Walk iteratively. A null marker ends a block so adjacent paragraphs never form one name.
+    const pending: (Node | null)[] = [null, template.content];
+    while (pending.length) {
+        const node = pending.pop();
+        if (node instanceof Text) {
+            run.push(node);
+            continue;
+        }
+        if (!node || (node instanceof Element && htmlTextBreaks.has(node.localName))) {
+            maskInlineName(run, name);
+            run.length = 0;
+            if (!node) continue;
+            pending.push(null);
+        }
+        if (node instanceof Element) {
+            for (const key of ["alt", "title"]) {
+                const value = node.getAttribute(key);
+                if (value) node.setAttribute(key, value.replace(name, "×××"));
+            }
+        }
+        for (let child = node.lastChild; child; child = child.previousSibling) pending.push(child);
     }
     return template.innerHTML;
 }

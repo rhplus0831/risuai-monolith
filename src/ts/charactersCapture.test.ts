@@ -450,7 +450,9 @@ it.each([
     const actualParser = await vi.importActual<typeof parser>("./parser/parser.svelte");
     vi.mocked(parser.parseMarkdownSafe).mockImplementation(actualParser.parseMarkdownSafe);
     const { translateHTML } = await import("./translator/translator");
-    vi.mocked(translateHTML).mockResolvedValue('<p style="color:red">Hola, <strong>a.&amp;B+</strong>. Bob.</p>');
+    vi.mocked(translateHTML).mockResolvedValue(
+        '<p style="color:red">Hola, <strong>a.&amp;B+</strong>. Bob. <em>A.</em>&amp;b+.</p>',
+    );
     const write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
     characterStore.selectCharacter("c");
     chat.selectChat("c", "k");
@@ -487,7 +489,7 @@ it.each([
         .soft(bodies.map((element) => element.textContent?.trim()))
         .toEqual(
             translate
-                ? Array(3).fill("Hola, ×××. Bob.")
+                ? Array(3).fill("Hola, ×××. Bob. ×××.")
                 : ["Hello, ×××!", "Good morning, ×××. Bob is here.", "I am ×××. Bob is stronger."],
         );
     expect.soft(bodies[0].querySelector("strong")?.textContent).toBe("×××");
@@ -495,6 +497,41 @@ it.each([
     expect.soft(doc.querySelector(".idat")).toBeNull();
     expect(html).not.toContain("Private");
     expect(chat.findChat({ chaId: "c", chatId: source.id! })?.note).toBe("Private " + name);
+});
+
+it("masks names across inline formatting and in alt and title text, keeping paragraphs and URLs separate", async () => {
+    const { characters, character, chat, activePersona, downloads } = await boot();
+    const parser = await import("./parser/parser.svelte");
+    const actualParser = await vi.importActual<typeof parser>("./parser/parser.svelte");
+    vi.mocked(parser.parseMarkdownSafe).mockImplementation(actualParser.parseMarkdownSafe);
+    character("c").firstMessage = "Hi Al**ic**e, **Alice** and Alice**son**.";
+    activePersona.name = "Alice";
+    const source = chat.createChat("c", {
+        name: "Export",
+        localLore: [],
+        note: "",
+        fmIndex: -1,
+        message: [
+            { role: "char", data: "<p>Al</p><p>ice</p><p>Al<br>ice</p>" },
+            { role: "user", data: '<img src="/Alice.png" alt="Alice and Bob" title="Hello, ALICE" data-key="Alice">' },
+        ],
+    });
+    alerts.select.mockResolvedValueOnce("2").mockResolvedValueOnce("1").mockResolvedValueOnce("1");
+
+    await characters.exportChat({ chaId: "c", chatId: source.id! });
+
+    expect(alerts.error).not.toHaveBeenCalled();
+    const doc = new DOMParser().parseFromString(downloads[0].data, "text/html");
+    const [greeting, lines, image] = doc.querySelectorAll(".chat > div");
+    expect.soft(greeting.textContent?.trim()).toBe("Hi ×××, ××× and Aliceson.");
+    expect.soft(greeting.querySelectorAll("strong")).toHaveLength(3);
+    expect.soft([...lines.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["Al", "ice", "Alice"]);
+    expect.soft(lines.querySelector("br")).not.toBeNull();
+    const img = image.querySelector("img")!;
+    expect.soft(img.getAttribute("alt")).toBe("××× and Bob");
+    expect.soft(img.getAttribute("title")).toBe("Hello, ×××");
+    expect(img.getAttribute("src")).toBe("/Alice.png");
+    expect(img.getAttribute("data-key")).toBe("Alice");
 });
 
 it("cancels HTML export when the persona choice is dismissed", async () => {

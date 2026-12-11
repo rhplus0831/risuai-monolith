@@ -206,9 +206,9 @@ compatible with existing readers ([card formats](#card-formats)).
   the chat has records or their read failed. TXT and HTML Embed export the conversation with its active greeting from
   `shared/greetings.ts` `greetingText`.
 - For both HTML formats, “Hide Persona Name” masks user labels and case-insensitive matches of the exported chat's
-  persona in greeting and message text after translation. Masking works on decoded text nodes, preserving HTML markup. A
-  file with the name hidden omits the original chat in `.idat`, so it is view-only. Dismissing the persona choice
-  cancels the export.
+  persona in greeting and message text after translation. Masking spans inline formatting within a paragraph and covers
+  `alt` and `title` text. It preserves tags and leaves image URLs intact. A file with the name hidden omits the original
+  chat in `.idat`, so it is view-only. Dismissing the persona choice cancels the export.
 - TXT and both HTML modes name the character and print the greeting of the card the chat uses
   (`resolveEffectiveCharacterOrAlert`): a chat pinned to a version snapshot exports with that snapshot's, and one whose
   snapshot is gone alerts `characterVersions.gone` and exports nothing.
