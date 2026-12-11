@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
-import { LLMFlags, LLMFormat, type LLMModel, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
+import { LLMFlags, LLMFormat } from "../../../shared/llm.ts";
 import type { LlmRequestBody } from "../../../shared/llm/request.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import { createLlmRequests, IDLE_COMMENT_MS, MAX_REQUESTS_PER_CLIENT } from "../llm/requests.ts";
@@ -242,41 +242,6 @@ describe("a buffered request", () => {
             },
         ]);
         expect(calls).toHaveLength(0);
-        await registry.dispose();
-    });
-
-    it("resolves a tab's dynamic model from its id, whatever descriptor the request carries", async () => {
-        const dynamic = {
-            id: "dynamic_google_gemini-x",
-            name: "Gemini X",
-            shortName: "Gemini X",
-            fullName: "Gemini X",
-            internalID: "gemini-x",
-            provider: 2,
-            format: LLMFormat.OpenAICompatible,
-            flags: [],
-            parameters: ["temperature"],
-            tokenizer: 0,
-        };
-        const records = makeRecords({
-            preset: { aiModel: "dynamic_google_gemini-x" },
-            secrets: { google: { accessToken: "google-key" } },
-        });
-        const { registry, calls } = harness(records, () =>
-            json({ candidates: [{ content: { parts: [{ text: "dyn" }] } }] }),
-        );
-        // A Plugin format, another id, or the honest descriptor: the id names a Google model either way.
-        for (const hint of [{ ...dynamic, format: LLMFormat.Plugin }, { ...dynamic, id: "other" }, dynamic]) {
-            const { events } = await run(registry, body({}, { dynamicModel: hint as never }));
-            expect(terminal(events)).toEqual([
-                { type: "result", response: expect.objectContaining({ type: "success", result: "dyn" }) },
-            ]);
-        }
-        expect(calls.map((call) => call.url)).toEqual(
-            Array(3).fill(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-x:generateContent?key=google-key",
-            ),
-        );
         await registry.dispose();
     });
 });
@@ -1242,40 +1207,21 @@ describe("discovered models on the server", () => {
         }
     });
 
-    it.each([
-        ["format", { format: LLMFormat.Anthropic }],
-        ["id", { id: "dynamic_anthropic_claude-other", internalID: "claude-other" }],
-        ["endpoint", { endpoint: "https://untrusted.example/v1/responses" }],
-        ["keyIdentifier", { keyIdentifier: "untrusted" }],
-    ] as const)("ignores a tab descriptor's %s", async (_field, override) => {
+    it.each(cases)("resolves a tab request from the saved $id", async ({ id, url, model, answer }) => {
         const records = makeRecords({
-            preset: { aiModel: "gpt-future-response-api" },
-            secrets: { openAIKey: "openai-key", OaiCompAPIKeys: { untrusted: "wrong-key" } },
+            preset: { aiModel: id },
+            secrets: { openAIKey: "openai-key", claudeAPIKey: "anthropic-key", google: { accessToken: "google-key" } },
         });
-        const { registry, calls } = harness(records, () => Response.json(cases[3].answer));
-        const hint: LLMModel = {
-            id: "gpt-future-response-api",
-            name: "Tab name",
-            internalID: "gpt-future",
-            provider: LLMProvider.OpenAI,
-            format: LLMFormat.OpenAIResponseAPI,
-            tokenizer: LLMTokenizer.tiktokenO200Base,
-            flags: [],
-            parameters: [],
-            ...override,
-        };
+        const { registry, calls } = harness(records, () => Response.json(answer));
         try {
-            const result = await run(registry, body({}, { dynamicModel: hint }));
-            expect(result.events).toContainEqual(
-                expect.objectContaining({
-                    type: "result",
-                    response: expect.objectContaining({ type: "success", result: "ok" }),
-                }),
-            );
+            const { events } = await run(registry, body());
+            expect(terminal(events)).toEqual([
+                { type: "result", response: expect.objectContaining({ type: "success", result: "ok" }) },
+            ]);
             expect(calls).toHaveLength(1);
-            expect(calls[0].url).toBe("https://api.openai.com/v1/responses");
-            expect(calls[0].headers.authorization).toBe("Bearer openai-key");
-            expect(JSON.parse(calls[0].body).model).toBe("gpt-future");
+            expect(calls[0].url).toBe(url);
+            expect(JSON.parse(calls[0].body).model).toBe(model);
+            if (id.startsWith("gpt-")) expect(calls[0].headers.authorization).toBe("Bearer openai-key");
         } finally {
             await registry.dispose();
         }

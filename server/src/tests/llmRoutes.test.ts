@@ -5,6 +5,8 @@ import { WebSocket as WsClient } from "ws";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import { NO_GENERATION_HOOKS, type GenerationEvent } from "../../../shared/jobs.ts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseLlmRequestBody } from "../routes/llm.ts";
+import { dynamicModelOf } from "../../../shared/llm/models.ts";
 import type { LlmRequestEvent } from "../../../shared/llm/request.ts";
 import { encodeSecretPath, type SecretPath } from "../../../shared/llmSecrets.ts";
 import {
@@ -288,6 +290,13 @@ describe("POST /api/llm/request", () => {
         expect(malformed.status).toBe(400);
     });
 
+    it("discards top-level dynamic model hints before admission", () => {
+        const request = body({ presetId: "p", modelPresetId: "m", personaId: "u" });
+        for (const dynamicModel of [{ id: "x" }, dynamicModelOf("dynamic_google_gemini-x")]) {
+            expect(parseLlmRequestBody({ ...request, dynamicModel })).toEqual(request);
+        }
+    });
+
     it("requires a JWT (not the proxy password), the loaded epoch, and a well-formed body", async () => {
         const ids = await seed();
         const noAuth = await client.app.request(
@@ -325,11 +334,11 @@ describe("POST /api/llm/request", () => {
             ]),
             [body(ids, { bias: undefined }), /arg.bias/],
             [body(ids, { extra: 1 }), /arg.extra is not a request field/],
+            [body(ids, { useEmotion: true }), /arg.useEmotion is not a request field/],
             [body(ids, { formated: [{ role: "user" }] }), /chat messages/],
             [body(ids, { chatRef: { chaId: "c" } }), /chatRef/],
             [body(ids, {}, { tools: [{ name: "x" }] }), /tools must be/],
             [body(ids, {}, { toolRecords: { a: { call: {} } } }), /toolRecords/],
-            [body(ids, {}, { dynamicModel: { id: "x" } }), /dynamicModel/],
             [body(ids, {}, { channelCall: { jobId: 1 } }), /channelCall/],
         ] as [unknown, RegExp][]) {
             const res = await client.json("/api/llm/request", bad);

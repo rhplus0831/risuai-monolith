@@ -31,7 +31,7 @@ import { RESOURCE_EPOCH_HEADER } from "../../../../shared/resources.ts";
 import { language } from "src/lang";
 import { alertError } from "src/ts/alert";
 import { appendFetchLog } from "src/ts/globalApi.svelte";
-import { getModelInfoForMode, isDynamicModel, LLMFlags, type LLMModel } from "src/ts/model/modellist";
+import { getModelInfoForMode, LLMFlags, type LLMModel } from "src/ts/model/modellist";
 import { generationClientId } from "src/ts/network/generationJobs";
 import { risuChatParserScoped } from "src/ts/parser/parser.svelte";
 import { capturePluginContext, type PluginCallContext } from "src/ts/plugins/apiV3/pluginContext";
@@ -147,7 +147,6 @@ export async function requestServer(
     arg: TransportArgument,
     model: ModelModeExtended,
     abortSignal: AbortSignal | null,
-    modelInfo: LLMModel,
 ): Promise<ClientResponse> {
     // Everything that depends on the selection is read now, before any await. A plugin context's
     // chat is the request's chat when the caller named none; the server sees it as `arg.chatRef`.
@@ -237,7 +236,6 @@ export async function requestServer(
                 })),
             ),
         ),
-        ...(isDynamicModel(modelInfo.id) ? { dynamicModel: JSON.parse(JSON.stringify(modelInfo)) } : {}),
     };
     // Only a request made from a job callback's hook (its call context names the callback) runs inside
     // it; the server refuses one whose callback has settled.
@@ -417,7 +415,6 @@ export async function requestServerOoc(
                             browserLanguage: navigator.language,
                         },
                     },
-                    ...(isDynamicModel(model.id) ? { dynamicModel: model } : {}),
                 }),
                 signal: controller.signal,
                 cache: "no-store",

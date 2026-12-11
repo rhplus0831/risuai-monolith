@@ -36,10 +36,10 @@ and what to look up.
   `normalizeRequestInterceptions`) and insertion (`interceptionMessages`, `applyRequestInterceptions`).
 - `shared/llm/responseChecks.ts`: `responseRejection`, the per-kind `MIN_RESPONSE_LENGTH_FIELDS`, and the contracts for
   `normalizeBannedScripts`, `normalizeMinResponseLength` and `measureResponseLength`.
-- `src/ts/model/modellist.ts`: the tab's registry and lookups: `LLMModels`, `isDynamicModel`, `registerModelDynamic`
-  (with a `profileId`, as the profile editor's `ModelList.svelte` passes on open, it discovers that profile's provider
-  with the profile's credential), `getModelInfo`, `getModelInfoForMode`, `getModelList`. The server's lookup is
-  `server/src/llm/request.ts` `requestModelLookup`.
+- `src/ts/model/modellist.ts`: the tab's registry and lookups: `LLMModels`, `registerModelDynamic` (with a `profileId`,
+  as the profile editor's `ModelList.svelte` passes on open, it discovers that profile's provider with the profile's
+  credential), `getModelInfo`, `getModelInfoForMode`, `getModelList`. The server's lookup is `server/src/llm/request.ts`
+  `requestModelLookup`.
 - `src/ts/model/openrouter.ts`, `src/ts/model/nanogpt.ts`, `src/ts/model/ollama.ts`: provider model discovery and
   account fetches for the profile editor; their credentials are in [LLM credentials](llm-credentials.md#credentials).
 
@@ -242,8 +242,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   ([STRUCTURE D5](../../STRUCTURE.md#data-and-persistence)).
 - Keep a model's `format`, `flags`, `parameters`, `internalID`, endpoint, and tokenizer consistent; the shared
   descriptor comment explains the prompt-shape failure.
-- Both runtimes use `dynamicModelOf` for discovery ids. Its source comment owns provider-specific inheritance and
-  fallback behavior.
+- Both runtimes use `dynamicModelOf` for discovery ids. The server reconstructs the descriptor from the resolved model
+  id. Standalone and OOC requests carry the tab's tokenizer scope and image capability without a model descriptor. See
+  `dynamicModelOf` for provider-specific inheritance and fallback behavior.
 - Profile custom flags replace eligible catalogue flags. Plugin descriptors keep their registered flags. See
   `resolveModelInfo` for lookup order and flag precedence. Model profile and custom model editors expose flags by
   `LLMFlags` name.

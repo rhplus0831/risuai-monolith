@@ -194,7 +194,6 @@ describe("an escape request in the tab", () => {
             expect.objectContaining({ forceStreaming: false, useStreaming: false }),
             "model",
             null,
-            expect.anything(),
         );
     });
 
@@ -476,7 +475,7 @@ describe("reverse proxy routing", () => {
         expect(provider1).toHaveBeenCalledTimes(1);
     });
 
-    it("runs WebLLM and Plugin profiles in the tab and sends every other custom format to the server with the overridden model", async () => {
+    it("runs WebLLM and Plugin profiles in the tab and sends every other custom format to the server", async () => {
         const profile = trackedRecord<ModelProfile[]>("modelProfiles")!.find((entry) => entry.id === "prof-1")!;
         profile.modelId = "reverse_proxy";
         profile.customProxyRequestModel = "hf:::captured-local-model";
@@ -521,12 +520,7 @@ describe("reverse proxy routing", () => {
                 expect(stubs.requestServer).not.toHaveBeenCalled();
             } else {
                 expect(result).toMatchObject({ type: "success", result: "server answer" });
-                expect(stubs.requestServer).toHaveBeenCalledExactlyOnceWith(
-                    expect.anything(),
-                    "model",
-                    null,
-                    expect.objectContaining({ id: "reverse_proxy", internalID: "hf:::captured-local-model", format }),
-                );
+                expect(stubs.requestServer).toHaveBeenCalledExactlyOnceWith(expect.anything(), "model", null);
                 expect(provider1).not.toHaveBeenCalled();
                 expect(runTransformers).not.toHaveBeenCalled();
             }

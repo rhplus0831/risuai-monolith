@@ -262,7 +262,6 @@ export function createBootMock<K extends keyof BootModules>(
             startObserveDom: vi.fn<BootModules["observer"]["startObserveDom"]>(),
         },
         modellist: {
-            isDynamicModel: vi.fn<BootModules["modellist"]["isDynamicModel"]>(),
             registerModelDynamic: vi.fn<BootModules["modellist"]["registerModelDynamic"]>(),
             getModelInfo: vi.fn<BootModules["modellist"]["getModelInfo"]>(),
             getModelInfoForMode: vi.fn<BootModules["modellist"]["getModelInfoForMode"]>(),

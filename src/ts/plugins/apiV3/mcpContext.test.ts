@@ -288,9 +288,7 @@ describe("plugin MCP call context", () => {
     it("answers a tab mcpTool callback with B's context for both ownership listing and execution", async () => {
         await register();
         const server = serverReply(true);
-        expect(
-            await requestServer(request(), "model", null, { id: "reverse_proxy", flags: [], tokenizer: 1 } as never),
-        ).toMatchObject({ type: "success" });
+        expect(await requestServer(request(), "model", null)).toMatchObject({ type: "success" });
         expect(server.answers).toEqual([
             expect.objectContaining({
                 callbackId: "tool-context",

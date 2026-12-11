@@ -10,7 +10,6 @@ import {
     type ToolDescriptor,
 } from "../../../shared/llm/request.ts";
 import { isRecordId } from "../../../shared/ids.ts";
-import { isModelDescriptor } from "../../../shared/llm/validate.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { isTabTokenScope } from "../../../shared/tokenizerChoice.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
@@ -41,7 +40,6 @@ const BOOLEAN_ARGS = [
     "useStreaming",
     "forceStreaming",
     "isGroupChat",
-    "useEmotion",
     "continue",
     "noMultiGen",
     "imageResponse",
@@ -171,9 +169,6 @@ export function parseLlmRequestBody(body: unknown): LlmRequestBody | string {
     ) {
         return "toolRecords must map markers to tool-call records";
     }
-    if (body.dynamicModel !== undefined && !isModelDescriptor(body.dynamicModel)) {
-        return "dynamicModel must be a model descriptor";
-    }
     if (
         body.channelCall !== undefined &&
         !(
@@ -215,9 +210,6 @@ export function parseLlmRequestBody(body: unknown): LlmRequestBody | string {
             inputSchema: tool.inputSchema,
         })) as ToolDescriptor[],
         toolRecords: body.toolRecords as Record<string, ToolCallRecord>,
-        ...(body.dynamicModel !== undefined
-            ? { dynamicModel: body.dynamicModel as LlmRequestBody["dynamicModel"] }
-            : {}),
         ...(body.channelCall !== undefined
             ? { channelCall: body.channelCall as unknown as NonNullable<LlmRequestBody["channelCall"]> }
             : {}),

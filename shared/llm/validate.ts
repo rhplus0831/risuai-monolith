@@ -1,11 +1,7 @@
 import type { LLMModel } from "../llm.ts";
 import { isPlainObject } from "../valueKinds.ts";
 
-/**
- * Whether `model` carries the `LLMModel` fields the server reads (`shared/llm.ts`): the hook list's
- * provider descriptors (`server/src/jobs/channel.ts`) and a request's dynamic model
- * (`server/src/routes/llm.ts`) are checked with it.
- */
+/** Whether a provider descriptor carries the `LLMModel` fields the server reads (`shared/llm.ts`). */
 export function isModelDescriptor(model: unknown): model is LLMModel {
     if (!isPlainObject(model)) {
         return false;

@@ -75,7 +75,6 @@ interface requestDataArgument {
     useStreaming?: boolean;
     forceStreaming?: boolean;
     isGroupChat?: boolean;
-    useEmotion?: boolean;
     continue?: boolean;
     chatId?: string;
     /** The chat the request is for (request triggers run on it; default: the selected chat). */
@@ -771,7 +770,7 @@ export async function requestChatDataMain(
     // Every format but the two that run in this tab goes to the server
     // (`POST /api/llm/request`), which reads the settings and credentials itself.
     if (targ.modelInfo.format !== LLMFormat.Plugin && targ.modelInfo.format !== LLMFormat.WebLLM) {
-        return requestServer(original, model, abortSignal, targ.modelInfo);
+        return requestServer(original, model, abortSignal);
     }
 
     const credential = credentialFor(targ.modelProfile, targ.aiModel);

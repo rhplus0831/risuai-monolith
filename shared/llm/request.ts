@@ -2,7 +2,7 @@
 // SSE events the server answers with, and the callback answers. Both runtimes compile this file;
 // keep it free of DOM types and runes.
 
-import type { LLMFormat, LLMModel, LLMTokenizer } from "../llm.ts";
+import type { LLMFormat, LLMTokenizer } from "../llm.ts";
 import type { OpenAIChat } from "../openai.ts";
 
 export type ModelModeExtended = "model" | "submodel" | "memory" | "emotion" | "otherAx" | "translate";
@@ -84,7 +84,6 @@ export type RequestArgs = {
     useStreaming?: boolean;
     forceStreaming?: boolean;
     isGroupChat?: boolean;
-    useEmotion?: boolean;
     continue?: boolean;
     chatId?: string;
     chatRef?: { chaId: string; chatId: string } | null;
@@ -115,7 +114,6 @@ export const REQUEST_ARG_KEYS = [
     "useStreaming",
     "forceStreaming",
     "isGroupChat",
-    "useEmotion",
     "continue",
     "chatId",
     "chatRef",
@@ -170,8 +168,6 @@ export type LlmRequestBody = {
     tools: ToolDescriptor[];
     /** `decodeToolCall(inner)` for every tool-call marker in `arg.formated`, by the marker's inner text. */
     toolRecords: Record<string, ToolCallRecord>;
-    /** The descriptor of a model from the tab's dynamic registry (the server knows only the static list). */
-    dynamicModel?: LLMModel;
     /**
      * The job callback this request runs inside, if any: the plugin call context's `channelCall`, set
      * only for a hook the job channel runs (never for a request the tab's UI starts).

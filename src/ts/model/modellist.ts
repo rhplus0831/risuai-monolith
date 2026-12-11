@@ -28,10 +28,10 @@ import { customV3ProviderMetaStore } from "../plugins/apiV3/providerMeta";
 
 /**
  * The tab's model catalogue, discovery registry, and picker grouping over `shared/llm/models.ts`.
- * Discovery appends to a detached base catalogue and tracks its ids separately; plugin descriptors are added only
- * when listing or resolving. Profile capability overrides follow an explicit profile or captured preset scope,
- * with null selecting schema defaults. Provider discovery uses server-held default or profile credentials through
- * `src/ts/network/auxFetch.ts`; dynamic-id reconstruction itself does not require discovery to have run.
+ * Discovery appends to a detached base catalogue. Plugin descriptors are added only when listing or resolving.
+ * Profile capability overrides follow an explicit profile or captured preset scope, with null selecting schema
+ * defaults. Provider discovery uses server-held default or profile credentials through `src/ts/network/auxFetch.ts`.
+ * Dynamic ids resolve even before discovery runs.
  */
 
 // Re-export types for backwards compatibility
@@ -41,20 +41,9 @@ export type { LLMModel };
 /**
  * This tab's catalogue: the static list (`shared/llm/models.ts`) plus what `registerModelDynamic`
  * appends. Dynamic ids resolve through the shared builder on both runtimes; this tab keeps
- * the provider display names. Requests still carry a descriptor for compatibility.
+ * the provider display names.
  */
 export const LLMModels: LLMModel[] = structuredClone(BASE_LLM_MODELS) as LLMModel[];
-const dynamicModelIds = new Set<string>();
-
-/** Whether `id` was appended by `registerModelDynamic` (not a static catalogue entry). */
-export function isDynamicModel(id: string): boolean {
-    return dynamicModelIds.has(id);
-}
-
-function pushDynamicModel(model: LLMModel) {
-    LLMModels.push(model);
-    dynamicModelIds.add(model.id);
-}
 
 /**
  * When `dynamicModelRegistry` is on, fetches the Google (models with `generateContent` only), Anthropic, and OpenAI
@@ -96,7 +85,7 @@ export async function registerModelDynamic(profileId?: string) {
                 const exists = LLMModels.find((m) => m.id === id || m.internalID === id);
 
                 if (!exists) {
-                    pushDynamicModel({
+                    LLMModels.push({
                         ...dynamicModelOf("dynamic_google_" + id)!,
                         name: model.displayName || id,
                         shortName: model.displayName || id,
@@ -130,7 +119,7 @@ export async function registerModelDynamic(profileId?: string) {
             for (let model of models) {
                 const exists = LLMModels.find((m) => m.id === model.id || m.internalID === model.id);
                 if (!exists) {
-                    pushDynamicModel({
+                    LLMModels.push({
                         ...dynamicModelOf(`dynamic_anthropic_${model.id}`)!,
                         name: model.display_name || model.id,
                         shortName: model.display_name || model.id,
@@ -170,8 +159,8 @@ export async function registerModelDynamic(profileId?: string) {
 
                 const a = dynamicModelOf(model.id);
                 if (!a) continue;
-                pushDynamicModel({ ...a, recommended: i < 8 });
-                pushDynamicModel({
+                LLMModels.push({ ...a, recommended: i < 8 });
+                LLMModels.push({
                     ...dynamicModelOf(`${a.id}-response-api`)!,
                     name: `${a.name} (Response API)`,
                     shortName: a.shortName,

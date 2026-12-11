@@ -75,8 +75,8 @@ text.
 ### Answer route flow
 
 1. `registerOocRoutes` checks auth and the body: valid `characterId`, `chatId` and `oocExchangeId` (400), then
-   `parseLlmRequestBody` over the tab's mode, context and model with the prompt `arg`, `tools`, `toolRecords` and
-   `channelCall` replaced, so a tab cannot supply the prompt or tools.
+   `parseLlmRequestBody` over the tab's mode and context with the prompt `arg`, `tools`, `toolRecords` and `channelCall`
+   replaced, so a tab cannot supply the prompt or tools.
 2. Admission checks epoch (412 `EpochMismatch`), shutdown or maintenance (503, `Retry-After: 5`), missing or trashed
    chat (404 or 409 `chatGone`), and an active answer for the chat or `chatHeld` (409 `chatBusy`). The process admits up
    to eight active previews and streams combined (429), then checks for an archived group owner (409 `groupArchived`) or

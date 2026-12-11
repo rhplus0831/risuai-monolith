@@ -1531,7 +1531,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 tokenScope,
                 controller,
                 redactor: () => redactor,
-                extraModels: (modelId) => dynamicModelFor(modelId),
+                extraModels: dynamicModelFor,
                 log: (entry) => emitRedacted({ type: "log", entry }),
                 tracker,
                 alertError: (text) => emitRedacted({ type: "notice", kind: "alertError", message: text }),
@@ -1831,7 +1831,7 @@ function decodeToolCall(text: string, calls: Record<string, ToolCallRecord> | un
     return structuredClone(calls[callId]);
 }
 
-/** Compatibility hints cannot supply routing, keys, flags, or endpoints to an adapter. */
+/** Resolve a discovered model from its id using the same catalogue as the tab. */
 function dynamicModelFor(id: string): LLMModel[] {
     const model = dynamicModelOf(id);
     return model ? [model] : [];
