@@ -915,6 +915,72 @@ it.each(["existing", "absent", "deleted", "home"] as const)(
     },
 );
 
+function commitNumber(input: HTMLInputElement, value = input.value) {
+    input.value = value;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+}
+
+it.each([
+    ["rebuildOlderMaxTokens", "8000", 6000],
+    ["rebuildOlderMaxTurns", "12", 5],
+    ["relationshipStandingSoftChars", "300", 220],
+    ["heldAutoPromote", "10", 0],
+] as const)("keeps unfinished digits in %s until they form a valid number", (field, digits, initial) => {
+    settings.hypaV3Presets.items[0].settings.structured[field] = initial;
+    open();
+    const input = target.querySelector<HTMLInputElement>(`#structured-memory-${field}`)!;
+    const stored = () => settings.hypaV3Presets.items[0].settings.structured[field];
+
+    change(input, "");
+    for (let i = 0; i < digits.length; i++) {
+        change(input, input.value + digits[i]);
+        expect(input.value).toBe(digits.slice(0, i + 1));
+        if (i === 0) expect(stored()).toBe(initial);
+    }
+    commitNumber(input);
+    expect(input.value).toBe(digits);
+    expect(stored()).toBe(Number(digits));
+});
+
+it("saves a pasted token limit immediately and normalizes unfinished entries only on commit", () => {
+    open();
+    const input = target.querySelector<HTMLInputElement>("#structured-memory-rebuildOlderMaxTokens")!;
+    const stored = () => settings.hypaV3Presets.items[0].settings.structured.rebuildOlderMaxTokens;
+    change(input, "8400");
+    expect(stored()).toBe(8400);
+    for (const [typed, expected] of [
+        ["8", 500],
+        ["65000", 64000],
+        ["7412.5", 7412],
+        ["", 7412],
+    ] as const) {
+        const previous = stored();
+        change(input, typed);
+        expect(input.value).toBe(typed);
+        expect(stored()).toBe(previous);
+        commitNumber(input);
+        expect(input.value).toBe(String(expected));
+        expect(stored()).toBe(expected);
+    }
+});
+
+it("drops an unfinished token limit when switching presets with the same saved limit", () => {
+    open();
+    const input = () => target.querySelector<HTMLInputElement>("#structured-memory-rebuildOlderMaxTokens")!;
+    const first = input();
+    first.focus();
+    change(first, "8");
+    settings.hypaV3Presets.selectedId = "second";
+    // Chrome sends a final change while the focused input is being removed.
+    commitNumber(first);
+    expect(input().value).toBe("6000");
+    commitNumber(input());
+    expect(settings.hypaV3Presets.items.map((preset) => preset.settings.structured.rebuildOlderMaxTokens)).toEqual([
+        6000, 6000,
+    ]);
+});
+
 it("edits advanced writer settings with temperature warning and normalization", () => {
     settings.ui.memoryAlgorithmType = "structuredMemory";
     open();
@@ -927,17 +993,12 @@ it("edits advanced writer settings with temperature warning and normalization", 
     const read = () => settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
     const input = (field: string) => target.querySelector<HTMLInputElement>(`#structured-memory-${field}`)!;
 
-    const commit = (el: HTMLInputElement, value: string) => {
-        el.value = value;
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-        flushSync();
-    };
     change(input("writerTemperature"), "0.35");
     expect(warning().getAttribute("data-structured-memory-temperature-warning")).toBe("active");
     expect(warning().textContent).toContain(text.advancedWriter.warning);
     change(input("createConfidence"), "0.65");
     change(input("pageCandidates"), "12");
-    commit(input("heldAutoPromote"), "1");
+    commitNumber(input("heldAutoPromote"), "1");
     expect(read()).toMatchObject({
         writerTemperature: 0.35,
         createConfidence: 0.65,
@@ -946,10 +1007,10 @@ it("edits advanced writer settings with temperature warning and normalization", 
     });
     expect(input("heldAutoPromote").value).toBe("2");
 
-    commit(input("writerTemperature"), "5");
+    commitNumber(input("writerTemperature"), "5");
     expect(read().writerTemperature).toBe(2);
     expect(input("writerTemperature").value).toBe("2");
-    commit(input("createConfidence"), "");
+    commitNumber(input("createConfidence"), "");
     expect(read().createConfidence).toBe(0.65);
     expect(input("createConfidence").value).toBe("0.65");
 });
@@ -960,11 +1021,6 @@ it("edits relationship Soft/Hard limits with dynamic auto-cap placeholder and nu
     const read = () => settings.hypaV3Presets.items.find(({ id }) => id === "first")!.settings.structured;
     const softInput = () => target.querySelector<HTMLInputElement>("#structured-memory-relationshipStandingSoftChars")!;
     const hardInput = () => target.querySelector<HTMLInputElement>("#structured-memory-relationshipStandingHardChars")!;
-    const commit = (el: HTMLInputElement, value: string) => {
-        el.value = value;
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-        flushSync();
-    };
 
     expect(softInput().value).toBe("150");
     expect(hardInput().value).toBe("");
@@ -977,7 +1033,7 @@ it("edits relationship Soft/Hard limits with dynamic auto-cap placeholder and nu
     expect(hardInput().placeholder).toBe("410");
 
     // Explicit Hard below Soft is clamped to Soft on commit; clearing restores null + placeholder.
-    commit(hardInput(), "250");
+    commitNumber(hardInput(), "250");
     expect(read().relationshipStandingHardChars).toBe(300);
     expect(hardInput().value).toBe("300");
 
@@ -990,7 +1046,7 @@ it("edits relationship Soft/Hard limits with dynamic auto-cap placeholder and nu
     expect(hardInput().placeholder).toBe("410");
 
     // Technical ceiling clamp at 4000.
-    commit(hardInput(), "5000");
+    commitNumber(hardInput(), "5000");
     expect(read().relationshipStandingHardChars).toBe(4000);
     expect(hardInput().value).toBe("4000");
 });

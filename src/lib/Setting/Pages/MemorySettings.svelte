@@ -301,10 +301,15 @@
         if (input.value.trim() === "") return;
         const value = input.valueAsNumber;
         if (!Number.isFinite(value)) return;
-        preset.structured = normalizeStructuredMemorySettings({ ...preset.structured, [field]: value });
+        const next = normalizeStructuredMemorySettings({ ...preset.structured, [field]: value });
+        // Keep unfinished digits in the box until change, e.g. the 8 in an 8000-token limit.
+        if (next[field] === value) preset.structured = next;
     }
 
-    function commitAdvancedWriter(preset: HypaV3Settings, field: AdvancedWriterField, input: HTMLInputElement) {
+    function commitAdvancedWriter(field: AdvancedWriterField, input: HTMLInputElement) {
+        // Removing a focused box can fire change after the selected preset has switched.
+        if (!currentHypaV3 || currentHypaV3.id !== input.dataset.presetId) return;
+        const preset = currentHypaV3.settings;
         const value = input.valueAsNumber;
         const next = normalizeStructuredMemorySettings(
             Number.isFinite(value) ? { ...preset.structured, [field]: value } : preset.structured,
@@ -631,18 +636,22 @@
     {@const id = `structured-memory-${field}`}
     <div class="flex flex-col items-start gap-1">
         <label for={id} class="text-textcolor">{label}</label>
-        <input
-            {id}
-            class="w-28 rounded-md border border-darkborderc bg-transparent px-2 py-1 text-textcolor focus:border-borderc"
-            type="number"
-            {min}
-            {max}
-            {step}
-            value={structured[field]}
-            aria-describedby={help ? `${id}-help` : undefined}
-            oninput={({ currentTarget }) => updateAdvancedWriter(preset, field, currentTarget)}
-            onchange={({ currentTarget }) => commitAdvancedWriter(preset, field, currentTarget)}
-        />
+        <!-- Discard unfinished input even when both presets have the same stored value. -->
+        {#key currentHypaV3?.id}
+            <input
+                {id}
+                class="w-28 rounded-md border border-darkborderc bg-transparent px-2 py-1 text-textcolor focus:border-borderc"
+                type="number"
+                {min}
+                {max}
+                {step}
+                value={structured[field]}
+                data-preset-id={currentHypaV3?.id}
+                aria-describedby={help ? `${id}-help` : undefined}
+                oninput={({ currentTarget }) => updateAdvancedWriter(preset, field, currentTarget)}
+                onchange={({ currentTarget }) => commitAdvancedWriter(field, currentTarget)}
+            />
+        {/key}
         {#if help}
             <p id={`${id}-help`} class="text-xs text-textcolor2">{help}</p>
         {/if}
