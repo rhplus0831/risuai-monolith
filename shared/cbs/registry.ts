@@ -528,18 +528,6 @@ export function registerCBS(arg: CBSRegisterArg) {
     });
 
     registerFunction({
-        name: "time",
-        callback: (str, matcherArg, args, vars) => {
-            noteVolatile?.();
-            const now = new Date();
-            return `${now.getHours()}:${now.getMinutes()}:${now.getSeconds()}`;
-        },
-        alias: [],
-        description:
-            "Returns the current local time in HH:MM:SS format. Updates in real-time when the function is called.\n\nUsage:: {{time}}",
-    });
-
-    registerFunction({
         name: "isotime",
         callback: (str, matcherArg, args, vars) => {
             noteVolatile?.();
@@ -1750,7 +1738,7 @@ export function registerCBS(arg: CBSRegisterArg) {
         },
         alias: [],
         description:
-            "Formats date/time using custom format string. No arguments returns h:m:s. First argument is format string, optional second argument is unix timestamp.\n\nUsage:: {{date::YYYY-MM-DD}} or {{date::HH:mm:ss::1640995200000}}",
+            "Returns the current local time without leading zeros. Pass a format string to customize the output. The optional second argument is a Unix timestamp in microseconds. Zero uses the current time.\n\nUsage:: {{time}}, {{time::HH:mm:ss}} or {{time::HH:mm:ss::1767225600000000}}",
     });
 
     registerFunction({

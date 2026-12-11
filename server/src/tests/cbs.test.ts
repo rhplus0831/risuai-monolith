@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCbsEvaluator } from "../../../shared/cbs/evaluator.ts";
 import type { CbsParseArg } from "../../../shared/cbs/evaluator.ts";
+import { defaultCBSRegisterArg, registerCBS } from "../../../shared/cbs/registry.ts";
 import type { Chat, Database, character, groupChat, loreBook } from "../../../shared/database.ts";
 import { runRegexScripts } from "../../../shared/scripts/regex.ts";
 import { createNodeCbsEvaluator, createNodeCbsHost } from "./cbsHost.ts";
@@ -179,6 +180,17 @@ describe("host parity (cbs-parity.json) from a Node host", () => {
             expect(parse(entry.input, resolveArg(entry))).toBe(entry.expected);
         });
     }
+});
+
+it("publishes one time entry with a formatting example for the Playground", () => {
+    const descriptions: string[] = [];
+    registerCBS({
+        ...defaultCBSRegisterArg,
+        registerFunction: ({ name, description, internalOnly }) => {
+            if (name === "time" && !internalOnly) descriptions.push(description);
+        },
+    });
+    expect(descriptions).toEqual([expect.stringContaining("{{time::")]);
 });
 
 describe("evaluators", () => {

@@ -138,6 +138,7 @@ tests.
 
 ### Gotchas
 
-- `{{time}}` and argument-less `{{date}}` print unpadded fields, although the `time` description says `HH:MM:SS`, and
-  `{{lastmessage}}` returns the stored text without parsing it. `server/src/tests/fixtures/cbs-parity.json` pins these
+- `{{time}}` and `{{date}}` print unpadded fields. Use `{{time::HH:mm:ss}}` and `{{date::YYYY-MM-DD}}` for leading
+  zeros. Both functions divide an explicit timestamp by 1,000 before reading it as milliseconds.
+- `{{lastmessage}}` returns the stored text without parsing it. `server/src/tests/fixtures/cbs-parity.json` pins these
   quirks.

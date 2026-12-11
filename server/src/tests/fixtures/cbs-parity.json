@@ -184,9 +184,14 @@
       "expected": "ERROR: Call stack limit reached"
     },
     {
-      "name": "quirk: the second time registration wins (a format argument is honored)",
+      "name": "time accepts a date format",
       "input": "{{time::YYYY}}",
       "expected": "2026"
+    },
+    {
+      "name": "time formats the current clock or a supplied Unix timestamp in microseconds",
+      "input": "{{time::HH:mm:ss}} {{time::HH:mm:ss::1767229323000000}}",
+      "expected": "12:00:00 01:02:03"
     },
     {
       "name": "date and time without arguments are unpadded",
