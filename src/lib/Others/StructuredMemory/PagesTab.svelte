@@ -958,18 +958,26 @@
     async function readContents() {
         if (!mounted) return;
         const ref = chatRef;
+        const atRefresh = refresh;
         contentsController?.abort();
         const controller = new AbortController();
         contentsController = controller;
         const publish = beginContentsRead?.(ref);
         const result = await readStructuredMemoryContents(ref, controller.signal);
-        if (!mounted || controller.signal.aborted || !sameChat(ref)) {
+        if (!mounted || controller.signal.aborted || !sameChat(ref) || refresh !== atRefresh) {
             return;
         }
         if (result.outcome === "ok") {
             contents = result.value;
             publish?.(result.value);
             failure = null;
+            // Only a contents answer can tell us the fact list is empty. An edit advances the
+            // local revision before the list for that revision arrives.
+            const key = `${ref.chaId}\u0000${ref.chatId}\u0000${contents.revision}\u0000${atRefresh}`;
+            if (key !== factsRequestKey) {
+                factsRequestKey = key;
+                void readPageFacts();
+            }
             return result.value;
         } else {
             failure = memoryReadFailureText(result);
@@ -1011,26 +1019,13 @@
         }
     }
 
-    $effect(() => {
-        const key = `${chatRef.chaId}\u0000${chatRef.chatId}\u0000${contents?.revision ?? ""}\u0000${refresh}`;
-        untrack(() => {
-            if (key === factsRequestKey) return;
-            factsRequestKey = key;
-            factsController?.abort();
-            factsRead++;
-            structuredFacts = [];
-            factsRevision = null;
-            factsFailure = null;
-            if (contents) void readPageFacts();
-        });
-    });
-
     async function changePageFact(edit: Extract<StructuredMemoryEdit, { factId: string } | { kind: "factAdd" }>) {
         if (!copy || !contents || factActionsOff || (edit.kind === "factAdd" && !canAddFact)) return;
         const ref = { ...chatRef };
         const pageId = copy.data.id;
         const selection = previewSelection;
         const before = contents;
+        const beforeFacts = structuredFacts;
         const submitted = edit.kind === "factAdd" ? pageFactDraft.submit() : undefined;
         sending = true;
         factsRevision = null;
@@ -1047,8 +1042,8 @@
         if (result.outcome === "ok" && result.value.kind === "facts") {
             const { data, revision } = result.value;
             structuredFacts = data
-                ? [...structuredFacts.filter(({ id }) => id !== data.id), data]
-                : structuredFacts.filter(({ id }) => !("factId" in edit) || id !== edit.factId);
+                ? [...beforeFacts.filter(({ id }) => id !== data.id), data]
+                : beforeFacts.filter(({ id }) => !("factId" in edit) || id !== edit.factId);
             contents = { ...before, revision };
             factsRevision = revision;
             if (copy?.data.id === pageId && previewSelection === selection) {
@@ -1265,7 +1260,13 @@
         refresh;
         chatRef.chaId;
         chatRef.chatId;
-        untrack(() => read());
+        untrack(() => {
+            factsController?.abort();
+            structuredFacts = [];
+            factsRevision = null;
+            factsFailure = null;
+            read();
+        });
     });
 
     // Import reports and new note or section forms belong to the current chat.

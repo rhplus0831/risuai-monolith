@@ -18,9 +18,11 @@ import {
     choosePageView,
     chooseTab,
     click,
+    deferred,
     open,
     press,
     query,
+    reads,
     ref,
     sentEdits,
     settle,
@@ -403,6 +405,55 @@ it("creates, edits, reveals, locks, suppresses, keeps, releases, and deletes fac
     ).toBe(true);
     endSend();
     flushSync();
+});
+
+async function saveFirstPageFact() {
+    await open();
+    click('[data-memory-page="ada"]');
+    await settle();
+    await choosePageView("manage");
+    press("[data-memory-page-fact-add-open]");
+    typePageField("[data-memory-page-fact-add] input", "New watchtower signal");
+    press("[data-memory-page-fact-add-save]");
+    await settle();
+}
+
+it("shows the first saved fact once in both Manage and Read without a refresh", async () => {
+    serveFactsAndPages([]);
+    await saveFirstPageFact();
+
+    const rows = () => [...target.querySelectorAll("[data-memory-page-fact-item] p")].map((row) => row.textContent);
+    expect(sentEdits()).toMatchObject([{ revision: "rev-1", edit: { kind: "factAdd" } }]);
+    expect(rows()).toEqual(["New watchtower signal"]);
+    await choosePageView("read");
+    expect(rows()).toEqual(["New watchtower signal"]);
+    expect(query("[data-memory-page-empty-fields]")?.textContent).not.toContain(
+        language.structuredMemory.pages.facts.title,
+    );
+    expect(reads("facts")).toHaveLength(1);
+});
+
+it("ignores a late facts response when a refresh replaces the first saved fact", async () => {
+    const state = serveFactsAndPages([]);
+    const serve = io.authFetch.getMockImplementation()!;
+    const firstRead = deferred<void>();
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        const answer = await serve(url, init, options);
+        if (url.includes("/facts") && reads("facts").length === 1) await firstRead.promise;
+        return answer;
+    });
+    await saveFirstPageFact();
+    expect(reads("facts")).toHaveLength(1);
+
+    state.replaceFacts([fact("replacement", { holders: [{ pageId: "ada", stance: "knows" }] })]);
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query('[data-memory-page-fact-item="replacement"]')).not.toBeNull();
+    expect(reads("facts")[0][1]?.signal?.aborted).toBe(true);
+    firstRead.resolve();
+    await settle();
+    expect(query('[data-memory-page-fact-item="replacement"]')).not.toBeNull();
+    expect(query("[data-memory-page-facts]")?.textContent).not.toContain("New watchtower signal");
 });
 
 it("keeps page fact edits in Manage and opens Facts from Read rows and search hits", async () => {
