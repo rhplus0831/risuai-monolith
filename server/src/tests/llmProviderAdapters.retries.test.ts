@@ -530,3 +530,594 @@ describe("Gemini overload retries", () => {
         },
     );
 });
+
+describe("Anthropic buffered tool follow-up retries", () => {
+    const settle = async (done: () => boolean) => {
+        while (!done()) {
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+    };
+    const TOOL_USE_1 = { type: "tool_use", id: "tool-1", name: "rollDice", input: { sides: 6 } };
+    const TOOL_USE_2 = { type: "tool_use", id: "tool-2", name: "rollDice", input: { sides: 20 } };
+
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    function runAnthropicOuter(options: {
+        requestRetrys: number;
+        antiServerOverloads?: boolean;
+        minResponseLengthModel?: number;
+        controller?: AbortController;
+        upstream: (call: { body: unknown }, followUpCount: number) => ReturnType<typeof json>;
+    }) {
+        const state = {
+            outerAttempts: 0,
+            followUps: 0,
+            ended: false,
+            upstreamCalls: [] as unknown[],
+            allToolCalls: [] as unknown[],
+        };
+        const reportRetry = vi.fn();
+        const controller = options.controller ?? new AbortController();
+        const providers = normalizeProviders({
+            requestRetrys: options.requestRetrys,
+            antiServerOverloads: options.antiServerOverloads ?? false,
+            minResponseLengthModel: options.minResponseLengthModel ?? 0,
+        });
+        const pending = runOuterRequest(prompt(), "model", {
+            db: providers,
+            signal: controller.signal,
+            reportRetry,
+            attempt: async (arg) => {
+                state.outerAttempts += 1;
+                const recorded = await run({
+                    settings: {
+                        preset: { aiModel: "claude-sonnet-4-5-20250929" },
+                        providers: {
+                            requestRetrys: options.requestRetrys,
+                            antiServerOverloads: options.antiServerOverloads ?? false,
+                        },
+                    },
+                    arg,
+                    tools: [ROLL_DICE],
+                    toolAnswer: [{ type: "text", text: "4" }],
+                    controller,
+                    reportRetry,
+                    upstream: (call) => {
+                        state.upstreamCalls.push(call.body);
+                        const bodyText = JSON.stringify(call.body);
+                        if (bodyText.includes("tool_result")) {
+                            state.followUps += 1;
+                        }
+                        return options.upstream(call, state.followUps);
+                    },
+                });
+                state.allToolCalls.push(...recorded.toolCalls);
+                return recorded.result as requestDataResponse;
+            },
+        }).finally(() => {
+            state.ended = true;
+        });
+
+        const waiting = async () => {
+            await settle(() => state.ended || vi.getTimerCount() > 0);
+            return state.followUps;
+        };
+
+        return { state, reportRetry, pending, waiting };
+    }
+
+    it.each([
+        {
+            name: "529 overloaded",
+            failResponse: () => json({ error: { type: "overloaded_error", message: "Overloaded" } }, 529),
+        },
+        {
+            name: "500 api_error",
+            failResponse: () => json({ error: { type: "api_error", message: "Internal error" } }, 500),
+        },
+        {
+            name: "200 empty content",
+            failResponse: () => json({ content: [] }, 200),
+        },
+    ])(
+        "recovers from transient $name follow-ups with 1s/2s/4s backoff without re-running tools",
+        async ({ failResponse }) => {
+            const { state, reportRetry, pending, waiting } = runAnthropicOuter({
+                requestRetrys: 3,
+                minResponseLengthModel: 5,
+                upstream: (_call, followUps) => {
+                    if (followUps === 0) return json({ content: [TOOL_USE_1] });
+                    if (followUps <= 3) return failResponse();
+                    return json({ content: [{ type: "text", text: "rolled a 4" }] });
+                },
+            });
+
+            expect(await waiting()).toBe(1);
+            await vi.advanceTimersByTimeAsync(999);
+            expect(await waiting()).toBe(1);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(await waiting()).toBe(2);
+            await vi.advanceTimersByTimeAsync(1999);
+            expect(await waiting()).toBe(2);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(await waiting()).toBe(3);
+            await vi.advanceTimersByTimeAsync(3999);
+            expect(await waiting()).toBe(3);
+            await vi.advanceTimersByTimeAsync(1);
+
+            const result = await pending;
+            expect(result).toEqual({ type: "success", result: "rolled a 4" });
+            expect(state.outerAttempts).toBe(1);
+            expect(state.allToolCalls).toEqual([{ name: "rollDice", args: { sides: 6 } }]);
+            expect(state.upstreamCalls).toHaveLength(5);
+            expect(reportRetry).toHaveBeenCalledTimes(3);
+            expect(vi.getTimerCount()).toBe(0);
+        },
+    );
+
+    it.each([
+        {
+            name: "529 overloaded",
+            failResponse: () => json({ error: { type: "overloaded_error", message: "Overloaded" } }, 529),
+            expectOverload: true,
+        },
+        {
+            name: "500 api_error",
+            failResponse: () => json({ error: { type: "api_error", message: "Internal error" } }, 500),
+            expectOverload: false,
+        },
+        {
+            name: "200 empty content",
+            failResponse: () => json({ content: [] }, 200),
+            expectOverload: false,
+        },
+    ])(
+        "returns noRetry when $name follow-ups exhaust retries without outer re-send",
+        async ({ failResponse, expectOverload }) => {
+            const { state, reportRetry, pending, waiting } = runAnthropicOuter({
+                requestRetrys: 2,
+                antiServerOverloads: true,
+                minResponseLengthModel: 10,
+                upstream: (_call, followUps) => {
+                    if (followUps === 0) return json({ content: [TOOL_USE_1] });
+                    return failResponse();
+                },
+            });
+
+            expect(await waiting()).toBe(1);
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(await waiting()).toBe(2);
+            await vi.advanceTimersByTimeAsync(2000);
+
+            const result = await pending;
+            expect(result).toMatchObject({ type: "fail", noRetry: true });
+            if (expectOverload) {
+                expect(result).toMatchObject({ failByServerError: true });
+            }
+            expect(state.outerAttempts).toBe(1);
+            expect(state.allToolCalls).toEqual([{ name: "rollDice", args: { sides: 6 } }]);
+            expect(state.upstreamCalls).toHaveLength(4);
+            expect(reportRetry).toHaveBeenCalledTimes(2);
+            expect(vi.getTimerCount()).toBe(0);
+        },
+    );
+
+    it.each([
+        {
+            name: "400 invalid_request_error",
+            failResponse: () => json({ error: { type: "invalid_request_error", message: "bad param" } }, 400),
+        },
+        {
+            name: "401 authentication_error",
+            failResponse: () => json({ error: { type: "authentication_error", message: "bad key" } }, 401),
+        },
+        {
+            name: "429 insufficient_quota",
+            failResponse: () => json({ error: { type: "insufficient_quota", message: "quota spent" } }, 429),
+        },
+    ])("stops immediately with noRetry on permanent follow-up $name", async ({ failResponse }) => {
+        const { state, reportRetry, pending } = runAnthropicOuter({
+            requestRetrys: 3,
+            upstream: (_call, followUps) => {
+                if (followUps === 0) return json({ content: [TOOL_USE_1] });
+                return failResponse();
+            },
+        });
+
+        const result = await pending;
+        expect(result).toMatchObject({ type: "fail", noRetry: true });
+        expect(state.outerAttempts).toBe(1);
+        expect(state.allToolCalls).toEqual([{ name: "rollDice", args: { sides: 6 } }]);
+        expect(state.upstreamCalls).toHaveLength(2);
+        expect(reportRetry).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("stops follow-up retries immediately on abort in both direct and outer calls", async () => {
+        // Direct call returns `{ type: "fail", noRetry: true }` and stops fetching.
+        {
+            const controller = new AbortController();
+            const state = { followUps: 0, ended: false };
+            const pending = run({
+                settings: {
+                    preset: { aiModel: "claude-sonnet-4-5-20250929" },
+                    providers: { requestRetrys: 3 },
+                },
+                arg: prompt(),
+                tools: [ROLL_DICE],
+                toolAnswer: [{ type: "text", text: "4" }],
+                controller,
+                upstream: (call) => {
+                    if (!JSON.stringify(call.body).includes("tool_result")) {
+                        return json({ content: [TOOL_USE_1] });
+                    }
+                    state.followUps += 1;
+                    return json({ error: { type: "overloaded_error", message: "Overloaded" } }, 529);
+                },
+            }).finally(() => {
+                state.ended = true;
+            });
+
+            await settle(() => state.ended || vi.getTimerCount() > 0);
+            expect(state.followUps).toBe(1);
+            controller.abort();
+            const recorded = await pending;
+            expect(recorded.result).toMatchObject({ type: "fail", noRetry: true });
+            expect(recorded.calls).toHaveLength(2);
+            expect(recorded.toolCalls).toHaveLength(1);
+            expect(vi.getTimerCount()).toBe(0);
+        }
+
+        // Outer call ends cleanly with `Aborted` without running another outer attempt.
+        {
+            const controller = new AbortController();
+            const { state, pending, waiting } = runAnthropicOuter({
+                requestRetrys: 3,
+                controller,
+                upstream: (_call, followUps) => {
+                    if (followUps === 0) return json({ content: [TOOL_USE_1] });
+                    return json({ error: { type: "overloaded_error", message: "Overloaded" } }, 529);
+                },
+            });
+
+            expect(await waiting()).toBe(1);
+            controller.abort();
+            const result = await pending;
+            expect(result).toEqual({ type: "fail", result: "Aborted" });
+            expect(state.outerAttempts).toBe(1);
+            expect(state.followUps).toBe(1);
+            expect(state.upstreamCalls).toHaveLength(2);
+            expect(state.allToolCalls).toHaveLength(1);
+            expect(vi.getTimerCount()).toBe(0);
+        }
+    });
+
+    it("handles multi-round tool chains across transient failures and Round 2 exhaustion", async () => {
+        // Part A: Round 1 recovers after 529, Round 2 recovers after 500 -> both tools run once.
+        {
+            let round1Calls = 0;
+            let round2Calls = 0;
+            const { state, reportRetry, pending } = runAnthropicOuter({
+                requestRetrys: 2,
+                upstream: (call) => {
+                    const body = JSON.stringify(call.body);
+                    if (!body.includes("tool-1")) {
+                        return json({ content: [TOOL_USE_1] });
+                    }
+                    if (!body.includes("tool-2")) {
+                        round1Calls += 1;
+                        if (round1Calls === 1) {
+                            return json({ error: { type: "overloaded_error", message: "Overloaded" } }, 529);
+                        }
+                        return json({ content: [TOOL_USE_2] });
+                    }
+                    round2Calls += 1;
+                    if (round2Calls === 1) {
+                        return json({ error: { type: "api_error", message: "Internal error" } }, 500);
+                    }
+                    return json({ content: [{ type: "text", text: "both rolled" }] });
+                },
+            });
+
+            await settle(() => state.ended || vi.getTimerCount() > 0);
+            await vi.advanceTimersByTimeAsync(1000);
+            await settle(() => state.ended || vi.getTimerCount() > 0);
+            await vi.advanceTimersByTimeAsync(1000);
+
+            expect(await pending).toEqual({ type: "success", result: "both rolled" });
+            expect(state.outerAttempts).toBe(1);
+            expect(state.allToolCalls).toEqual([
+                { name: "rollDice", args: { sides: 6 } },
+                { name: "rollDice", args: { sides: 20 } },
+            ]);
+            expect(state.upstreamCalls).toHaveLength(5);
+            expect(reportRetry).toHaveBeenCalledTimes(2);
+            expect(vi.getTimerCount()).toBe(0);
+        }
+
+        // Part B: Round 2 exhausts retries -> returns `noRetry: true` without re-running Round 0/1.
+        {
+            let round1Calls = 0;
+            const { state, reportRetry, pending } = runAnthropicOuter({
+                requestRetrys: 1,
+                upstream: (call) => {
+                    const body = JSON.stringify(call.body);
+                    if (!body.includes("tool-1")) {
+                        return json({ content: [TOOL_USE_1] });
+                    }
+                    if (!body.includes("tool-2")) {
+                        round1Calls += 1;
+                        if (round1Calls === 1) {
+                            return json({ error: { type: "overloaded_error", message: "Overloaded" } }, 529);
+                        }
+                        return json({ content: [TOOL_USE_2] });
+                    }
+                    return json({ error: { type: "api_error", message: "Still failing" } }, 500);
+                },
+            });
+
+            await settle(() => state.ended || vi.getTimerCount() > 0);
+            await vi.advanceTimersByTimeAsync(1000);
+            await settle(() => state.ended || vi.getTimerCount() > 0);
+            await vi.advanceTimersByTimeAsync(1000);
+
+            expect(await pending).toMatchObject({ type: "fail", noRetry: true });
+            expect(state.outerAttempts).toBe(1);
+            expect(state.allToolCalls).toEqual([
+                { name: "rollDice", args: { sides: 6 } },
+                { name: "rollDice", args: { sides: 20 } },
+            ]);
+            expect(state.upstreamCalls).toHaveLength(5);
+            expect(reportRetry).toHaveBeenCalledTimes(2);
+            expect(vi.getTimerCount()).toBe(0);
+        }
+    });
+
+    it("delegates Round 0 failures to requestChatDataOuter with abortSignal propagation", async () => {
+        // Direct run returns Round 0 overload without internal retries or noRetry.
+        {
+            const reportRetry = vi.fn();
+            const recorded = await run({
+                settings: {
+                    preset: { aiModel: "claude-sonnet-4-5-20250929" },
+                    providers: { requestRetrys: 2, antiServerOverloads: true },
+                },
+                arg: prompt(),
+                tools: [ROLL_DICE],
+                reportRetry,
+                upstream: () => json({ error: { type: "overloaded_error", message: "Overloaded" } }, 529),
+            });
+            expect(recorded.calls).toHaveLength(1);
+            expect(recorded.result).toMatchObject({ type: "fail", failByServerError: true });
+            expect((recorded.result as requestDataResponse & { noRetry?: boolean }).noRetry).toBeUndefined();
+            expect(reportRetry).not.toHaveBeenCalled();
+            expect(vi.getTimerCount()).toBe(0);
+        }
+
+        // Round 0 transient 529 retries via outer loop up to `requestRetrys` and recovers on call 3.
+        {
+            let calls = 0;
+            const { state, reportRetry, pending } = runAnthropicOuter({
+                requestRetrys: 2,
+                antiServerOverloads: false,
+                upstream: () => {
+                    calls += 1;
+                    if (calls <= 2) {
+                        return json({ error: { type: "overloaded_error", message: "Overloaded" } }, 529);
+                    }
+                    return json({ content: [{ type: "text", text: "ok" }] });
+                },
+            });
+            await settle(() => state.ended || vi.getTimerCount() > 0);
+            await vi.advanceTimersByTimeAsync(1000);
+            await settle(() => state.ended || vi.getTimerCount() > 0);
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(await pending).toEqual({ type: "success", result: "ok" });
+            expect(state.outerAttempts).toBe(3);
+            expect(state.upstreamCalls).toHaveLength(3);
+            expect(reportRetry).toHaveBeenCalledTimes(2);
+        }
+
+        // Round 0 permanent 401 carries `noRetry: true` so the outer loop stops immediately.
+        {
+            const { state, reportRetry, pending } = runAnthropicOuter({
+                requestRetrys: 2,
+                upstream: () => json({ error: { type: "authentication_error", message: "bad key" } }, 401),
+            });
+            expect(await pending).toMatchObject({ type: "fail", noRetry: true });
+            expect(state.outerAttempts).toBe(1);
+            expect(state.upstreamCalls).toHaveLength(1);
+            expect(reportRetry).not.toHaveBeenCalled();
+            expect(vi.getTimerCount()).toBe(0);
+        }
+    });
+});
+
+describe("OpenAI Responses buffered tool follow-up exhaustion and multi-round retries", () => {
+    const settle = async (done: () => boolean) => {
+        while (!done()) {
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+    };
+    const busy = () => json({ error: { message: "Rate limit reached", type: "rate_limit_error" } }, 429);
+    const callItem = (callId: string, sides: number) => ({
+        type: "function_call",
+        call_id: callId,
+        name: "rollDice",
+        arguments: JSON.stringify({ sides }),
+    });
+
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    function runResponsesOuter(options: {
+        requestRetrys: number;
+        minResponseLengthModel?: number;
+        upstream: (call: { body: unknown }) => ReturnType<typeof json>;
+    }) {
+        const state = {
+            outerAttempts: 0,
+            followUps: 0,
+            ended: false,
+            upstreamCalls: [] as unknown[],
+            allToolCalls: [] as unknown[],
+        };
+        const reportRetry = vi.fn();
+        const controller = new AbortController();
+        const providers = normalizeProviders({
+            requestRetrys: options.requestRetrys,
+            minResponseLengthModel: options.minResponseLengthModel ?? 0,
+        });
+        const pending = runOuterRequest(prompt(), "model", {
+            db: providers,
+            signal: controller.signal,
+            reportRetry,
+            attempt: async (arg) => {
+                state.outerAttempts += 1;
+                const recorded = await run({
+                    settings: {
+                        preset: { customAPIFormat: LLMFormat.OpenAIResponseAPI },
+                        providers: { requestRetrys: options.requestRetrys },
+                    },
+                    arg: { ...arg, useStreaming: false },
+                    tools: [ROLL_DICE],
+                    toolAnswer: [{ type: "text", text: "4" }],
+                    controller,
+                    reportRetry,
+                    upstream: (call) => {
+                        state.upstreamCalls.push(call.body);
+                        if (JSON.stringify(call.body).includes("function_call_output")) {
+                            state.followUps += 1;
+                        }
+                        return options.upstream(call);
+                    },
+                });
+                state.allToolCalls.push(...recorded.toolCalls);
+                return recorded.result as requestDataResponse;
+            },
+        }).finally(() => {
+            state.ended = true;
+        });
+
+        return { state, reportRetry, pending };
+    }
+
+    it("returns noRetry on single-round buffered follow-up exhaustion without outer re-send", async () => {
+        const { state, reportRetry, pending } = runResponsesOuter({
+            requestRetrys: 2,
+            minResponseLengthModel: 10,
+            upstream: (call) => {
+                if (!JSON.stringify(call.body).includes("fc_1")) {
+                    return json({ status: "completed", output: [callItem("fc_1", 6)] });
+                }
+                return busy();
+            },
+        });
+
+        await settle(() => state.ended || vi.getTimerCount() > 0);
+        expect(state.followUps).toBe(1);
+        await vi.advanceTimersByTimeAsync(1000);
+        await settle(() => state.ended || vi.getTimerCount() > 0);
+        expect(state.followUps).toBe(2);
+        await vi.advanceTimersByTimeAsync(2000);
+
+        const result = await pending;
+        expect(result).toMatchObject({ type: "fail", noRetry: true });
+        expect(state.outerAttempts).toBe(1);
+        expect(state.allToolCalls).toEqual([{ name: "rollDice", args: { sides: 6 } }]);
+        expect(state.upstreamCalls).toHaveLength(4);
+        expect(reportRetry).toHaveBeenCalledTimes(2);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("stops cleanly on Round 2 follow-up exhaustion without retrying Round 1 or re-running tools", async () => {
+        const { state, reportRetry, pending } = runResponsesOuter({
+            requestRetrys: 1,
+            upstream: (call) => {
+                const body = JSON.stringify(call.body);
+                if (!body.includes("fc_1")) {
+                    return json({ status: "completed", output: [callItem("fc_1", 6)] });
+                }
+                if (!body.includes("fc_2")) {
+                    return json({ status: "completed", output: [callItem("fc_2", 20)] });
+                }
+                return busy();
+            },
+        });
+
+        await settle(() => state.ended || vi.getTimerCount() > 0);
+        await vi.advanceTimersByTimeAsync(1000);
+
+        const result = await pending;
+        expect(result).toMatchObject({ type: "fail", noRetry: true });
+        expect(state.outerAttempts).toBe(1);
+        expect(state.allToolCalls).toEqual([
+            { name: "rollDice", args: { sides: 6 } },
+            { name: "rollDice", args: { sides: 20 } },
+        ]);
+        expect(state.upstreamCalls).toHaveLength(4);
+        expect(reportRetry).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("recovers across a two-round tool chain while preserving assistant text prefixes", async () => {
+        let round1Calls = 0;
+        let round2Calls = 0;
+        const { state, reportRetry, pending } = runResponsesOuter({
+            requestRetrys: 1,
+            upstream: (call) => {
+                const body = JSON.stringify(call.body);
+                if (!body.includes("fc_1")) {
+                    return json({
+                        status: "completed",
+                        output: [
+                            { type: "message", content: [{ type: "output_text", text: "Step 1" }] },
+                            callItem("fc_1", 6),
+                        ],
+                    });
+                }
+                if (!body.includes("fc_2")) {
+                    round1Calls += 1;
+                    if (round1Calls === 1) return busy();
+                    return json({
+                        status: "completed",
+                        output: [
+                            { type: "message", content: [{ type: "output_text", text: "Step 2" }] },
+                            callItem("fc_2", 20),
+                        ],
+                    });
+                }
+                round2Calls += 1;
+                if (round2Calls === 1) return busy();
+                return json({
+                    status: "completed",
+                    output: [{ type: "message", content: [{ type: "output_text", text: "Done" }] }],
+                });
+            },
+        });
+
+        await settle(() => state.ended || vi.getTimerCount() > 0);
+        await vi.advanceTimersByTimeAsync(1000);
+        await settle(() => state.ended || vi.getTimerCount() > 0);
+        await vi.advanceTimersByTimeAsync(1000);
+
+        expect(await pending).toEqual({ type: "success", result: "Step 1\n\nStep 2\n\nDone" });
+        expect(state.outerAttempts).toBe(1);
+        expect(state.allToolCalls).toEqual([
+            { name: "rollDice", args: { sides: 6 } },
+            { name: "rollDice", args: { sides: 20 } },
+        ]);
+        expect(state.upstreamCalls).toHaveLength(5);
+        expect(reportRetry).toHaveBeenCalledTimes(2);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+});

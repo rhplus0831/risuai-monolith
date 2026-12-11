@@ -9,12 +9,17 @@ import { NANOGPT_MESSAGES_ENDPOINT } from "../../../shared/llm/providers/nanogpt
 import { defaultCredentialKey } from "./credentials.ts";
 import { getClaudeCacheControls, limitCacheControls } from "./claudeObserver.ts";
 import type { MultiModal } from "../../../shared/openai.ts";
-import { deferFirstByte, textifyReadableStream } from "./transport.ts";
-import { replaceAsync, simplifySchema, sleep } from "./util.ts";
+import { deferFirstByte, textifyReadableStream, type BufferedFetchResult } from "./transport.ts";
+import { replaceAsync, simplifySchema, sleep, toolRetryDelay } from "./util.ts";
 import { extractJSON } from "./jsonSchema.ts";
 import { SseLines } from "./sseLines.ts";
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from "./request.ts";
-import { applyAdditionalParameters, applyParameters, getAdditionalParameters } from "./shared.ts";
+import {
+    applyAdditionalParameters,
+    applyParameters,
+    getAdditionalParameters,
+    providerFailureOptions,
+} from "./shared.ts";
 
 /**
  * Builds Anthropic Messages bodies with user/assistant content blocks, a separate leading system prompt, image and
@@ -29,9 +34,11 @@ import { applyAdditionalParameters, applyParameters, getAdditionalParameters } f
  * parser read text and thinking only, so its tool calls would be dropped.
  *
  * Unlike the shared HTTP prefix in `server/src/llm/messages.ts`, HTTP failures here carry provider text/JSON directly.
- * Buffered Messages failures containing "overload" set `failByServerError`; SSE error events append a redacted
- * `Error:` message to the answer. Batch errored/expired results error their stream, while polling exceptions are logged
- * and polling continues until its timeout. Body read failures propagate through the HTTP stream.
+ * Buffered Messages failures containing "overload" set `failByServerError`; once tools execute in a buffered run,
+ * follow-up fetches retry transient failures inside the adapter with `toolRetryDelay` backoff and return `noRetry: true`
+ * on permanent error, abort, or exhaustion so outer retry loops do not re-run executed tools. SSE error events append
+ * a redacted `Error:` message to the answer. Batch errored/expired results error their stream, while polling exceptions
+ * are logged and polling continues until its timeout. Body read failures propagate through the HTTP stream.
  */
 
 interface Claude3TextBlock {
@@ -906,25 +913,50 @@ type ClaudeCacheContinuation = {
     previous?: Claude3ToolResponseBlock;
 };
 
+type ClaudeFailResponse = {
+    type: "fail";
+    result: string;
+    noRetry?: boolean;
+    failByServerError?: boolean;
+};
+
+/** Classify an Anthropic buffered response failure and propagate provider permanence and overload flags. */
+function claudeBufferedFailure(res: BufferedFetchResult): ClaudeFailResponse | null {
+    if (!res.ok) {
+        const stringlified = JSON.stringify(res.data);
+        return {
+            type: "fail",
+            result: stringlified,
+            failByServerError: stringlified?.toLocaleLowerCase()?.includes("overload"),
+            ...providerFailureOptions(res.data, res.status),
+        };
+    }
+    if (res.data?.error) {
+        const stringlified = JSON.stringify(res.data.error);
+        return {
+            type: "fail",
+            result: stringlified,
+            failByServerError: stringlified?.toLocaleLowerCase()?.includes("overload"),
+            ...providerFailureOptions(res.data, res.status),
+        };
+    }
+    const contents = res?.data?.content;
+    if (!Array.isArray(contents) || contents.length === 0) {
+        return {
+            type: "fail",
+            result: JSON.stringify(res.data),
+        };
+    }
+    return null;
+}
+
 async function requestClaudeHTTP(
     replacerURL: string,
     headers: { [key: string]: string },
     body: any,
     arg: RequestDataArgumentExtended,
-    continuation?: ClaudeCacheContinuation,
 ): Promise<requestDataResponse> {
     limitCacheControls(body);
-    if (!continuation) {
-        const marker = getClaudeCacheControls(body).at(-1);
-        continuation = {
-            control: marker
-                ? {
-                      type: "ephemeral",
-                      ...(marker.ttl === "1h" || marker.ttl === "5m" ? { ttl: marker.ttl } : {}),
-                  }
-                : undefined,
-        };
-    }
     const registerCache = (usage: any) => {
         const cached = [usage?.cache_creation_input_tokens, usage?.cache_read_input_tokens].some(
             (tokens) => typeof tokens === "number" && tokens > 0,
@@ -1050,167 +1082,206 @@ async function requestClaudeHTTP(
     }
 
     const db = arg.ctx.db;
-    const res = await arg.ctx.transport.fetchBuffered(replacerURL, {
-        body: body,
-        headers: headers,
-        method: "POST",
-        chatId: arg.chatId,
-        interceptor: "anthropic_http",
-    });
+    const marker = getClaudeCacheControls(body).at(-1);
+    const continuation: ClaudeCacheContinuation = {
+        control: marker
+            ? {
+                  type: "ephemeral",
+                  ...(marker.ttl === "1h" || marker.ttl === "5m" ? { ttl: marker.ttl } : {}),
+              }
+            : undefined,
+    };
+    let toolsExecuted = false;
 
-    if (!res.ok) {
-        const stringlified = JSON.stringify(res.data);
-        return {
-            type: "fail",
-            result: stringlified,
-            failByServerError: stringlified?.toLocaleLowerCase()?.includes("overload"),
-        };
-    }
-    if (res.data.error) {
-        const stringlified = JSON.stringify(res.data.error);
-        return {
-            type: "fail",
-            result: stringlified,
-            failByServerError: stringlified?.toLocaleLowerCase()?.includes("overload"),
-        };
-    }
-    const contents = res?.data?.content;
-    if (!contents || contents.length === 0) {
-        return {
-            type: "fail",
-            result: JSON.stringify(res.data),
-        };
-    }
-    let resText = "";
-    let thinking = false;
-
-    const hasToolUse = (contents as any[]).some((v) => v.type === "tool_use");
-
-    if (hasToolUse) {
-        const messages: Claude3ExtendedChat[] = body.messages;
-        const response: Claude3Chat = {
-            role: "user",
-            content: [],
-        };
-
-        for (const content of contents as Claude3ContentBlock[]) {
-            if (messages[messages.length - 1].role !== "assistant") {
-                messages.push({
-                    role: "assistant",
-                    content: [],
+    while (true) {
+        let res: BufferedFetchResult;
+        if (!toolsExecuted) {
+            res = await arg.ctx.transport.fetchBuffered(replacerURL, {
+                body: body,
+                headers: headers,
+                method: "POST",
+                chatId: arg.chatId,
+                abortSignal: arg.abortSignal,
+                interceptor: "anthropic_http",
+            });
+            const fail = claudeBufferedFailure(res);
+            if (fail) {
+                return fail;
+            }
+        } else {
+            if (arg.abortSignal?.aborted) {
+                return { type: "fail", result: "Aborted", noRetry: true };
+            }
+            let fail: ClaudeFailResponse | null = null;
+            let attempt = 0;
+            do {
+                attempt++;
+                if (attempt > 1) arg.ctx.reportRetry?.();
+                limitCacheControls(body);
+                res = await arg.ctx.transport.fetchBuffered(replacerURL, {
+                    body: body,
+                    headers: headers,
+                    method: "POST",
+                    chatId: arg.chatId,
+                    abortSignal: arg.abortSignal,
+                    interceptor: "anthropic_http",
                 });
+                fail = claudeBufferedFailure(res);
+                if (!fail || fail.noRetry || arg.abortSignal?.aborted) {
+                    break;
+                }
+                if (attempt <= db.requestRetrys) {
+                    await sleep(toolRetryDelay(attempt), arg.abortSignal);
+                    if (arg.abortSignal?.aborted) {
+                        break;
+                    }
+                }
+            } while (attempt <= db.requestRetrys);
+
+            if (fail) {
+                return { ...fail, noRetry: true };
             }
-            if (typeof messages[messages.length - 1].content === "string") {
-                messages[messages.length - 1].content = [
-                    {
-                        type: "text",
-                        text: messages[messages.length - 1].content as string,
-                    },
-                ];
+        }
+
+        const contents = res.data.content;
+        let resText = "";
+        let thinking = false;
+
+        const hasToolUse = (contents as any[]).some((v) => v.type === "tool_use");
+
+        if (hasToolUse) {
+            if (arg.abortSignal?.aborted) {
+                return {
+                    type: "fail",
+                    result: "Aborted",
+                    ...(toolsExecuted ? { noRetry: true } : {}),
+                };
+            }
+            const messages: Claude3ExtendedChat[] = body.messages;
+            const response: Claude3Chat = {
+                role: "user",
+                content: [],
+            };
+
+            for (const content of contents as Claude3ContentBlock[]) {
+                if (messages[messages.length - 1].role !== "assistant") {
+                    messages.push({
+                        role: "assistant",
+                        content: [],
+                    });
+                }
+                if (typeof messages[messages.length - 1].content === "string") {
+                    messages[messages.length - 1].content = [
+                        {
+                            type: "text",
+                            text: messages[messages.length - 1].content as string,
+                        },
+                    ];
+                }
+
+                if (content.type === "tool_use") {
+                    arg.ctx.tools.attempt?.();
+                    const used = await arg.ctx.tools.call(content.name, content.input);
+                    const r: Claude3ToolResponseBlock = {
+                        type: "tool_result",
+                        tool_use_id: content.id,
+                        content: used.map((v) => {
+                            switch (v.type) {
+                                case "text": {
+                                    return {
+                                        type: "text",
+                                        text: v.text,
+                                    };
+                                }
+                                case "image": {
+                                    return {
+                                        type: "image",
+                                        source: {
+                                            type: "base64",
+                                            media_type: v.mimeType,
+                                            data: v.data,
+                                        },
+                                    };
+                                }
+                                default: {
+                                    return {
+                                        type: "text",
+                                        text: `Unsupported tool response type: ${v.type}`,
+                                    };
+                                }
+                            }
+                        }),
+                    };
+                    response.content.push(r);
+                    if (arg.rememberToolUsage) {
+                        arg.additionalOutput ??= "";
+                        arg.additionalOutput += await arg.ctx.tools.encode({
+                            call: {
+                                id: content.id,
+                                name: content.name,
+                                arg: content.input,
+                            },
+                            response: used,
+                        });
+                    }
+                }
+
+                (messages[messages.length - 1] as Claude3Chat).content.push(content);
             }
 
-            if (content.type === "tool_use") {
-                arg.ctx.tools.attempt?.();
-                const used = await arg.ctx.tools.call(content.name, content.input);
-                const r: Claude3ToolResponseBlock = {
-                    type: "tool_result",
-                    tool_use_id: content.id,
-                    content: used.map((v) => {
-                        switch (v.type) {
-                            case "text": {
-                                return {
-                                    type: "text",
-                                    text: v.text,
-                                };
-                            }
-                            case "image": {
-                                return {
-                                    type: "image",
-                                    source: {
-                                        type: "base64",
-                                        media_type: v.mimeType,
-                                        data: v.data,
-                                    },
-                                };
-                            }
-                            default: {
-                                return {
-                                    type: "text",
-                                    text: `Unsupported tool response type: ${v.type}`,
-                                };
-                            }
-                        }
-                    }),
-                };
-                response.content.push(r);
-                if (arg.rememberToolUsage) {
-                    arg.additionalOutput ??= "";
-                    arg.additionalOutput += await arg.ctx.tools.encode({
-                        call: {
-                            id: content.id,
-                            name: content.name,
-                            arg: content.input,
-                        },
-                        response: used,
-                    });
+            messages.push(response);
+
+            if (continuation.control) {
+                if (continuation.previous) delete continuation.previous.cache_control;
+                const result = response.content.findLast((block) => block.type === "tool_result");
+                if (result) {
+                    result.cache_control = { ...continuation.control };
+                    continuation.previous = result;
                 }
             }
 
-            (messages[messages.length - 1] as Claude3Chat).content.push(content);
+            body.messages = messages;
+            body.stream = false;
+            toolsExecuted = true;
+            continue;
         }
-
-        messages.push(response);
-
-        if (continuation.control) {
-            if (continuation.previous) delete continuation.previous.cache_control;
-            const result = response.content.findLast((block) => block.type === "tool_result");
-            if (result) {
-                result.cache_control = { ...continuation.control };
-                continuation.previous = result;
+        for (const content of contents) {
+            if (content.type === "text") {
+                if (thinking) {
+                    resText += "</Thoughts>\n\n";
+                    thinking = false;
+                }
+                resText += content.text;
+            }
+            if (content.type === "thinking") {
+                if (!thinking) {
+                    resText += "<Thoughts>\n";
+                    thinking = true;
+                }
+                resText += content.thinking ?? "";
+            }
+            if (content.type === "redacted_thinking") {
+                if (!thinking) {
+                    resText += "<Thoughts>\n";
+                    thinking = true;
+                }
+                resText += "\n{{redacted_thinking}}\n";
+            }
+            if (content.type === "tool_use") {
             }
         }
 
-        body.messages = messages;
-        body.stream = false;
+        if (thinking) {
+            resText += "</Thoughts>\n\n";
+        }
 
-        return requestClaudeHTTP(replacerURL, headers, body, arg, continuation);
+        arg.additionalOutput ??= "";
+        const result =
+            arg.extractJson && db.jsonSchemaEnabled ? await extractJSON(resText, arg.extractJson, arg.ctx) : resText;
+        registerCache(res.data.usage);
+        return {
+            type: "success",
+            result: arg.additionalOutput + result,
+        };
     }
-    for (const content of contents) {
-        if (content.type === "text") {
-            if (thinking) {
-                resText += "</Thoughts>\n\n";
-                thinking = false;
-            }
-            resText += content.text;
-        }
-        if (content.type === "thinking") {
-            if (!thinking) {
-                resText += "<Thoughts>\n";
-                thinking = true;
-            }
-            resText += content.thinking ?? "";
-        }
-        if (content.type === "redacted_thinking") {
-            if (!thinking) {
-                resText += "<Thoughts>\n";
-                thinking = true;
-            }
-            resText += "\n{{redacted_thinking}}\n";
-        }
-        if (content.type === "tool_use") {
-        }
-    }
-
-    if (thinking) {
-        resText += "</Thoughts>\n\n";
-    }
-
-    arg.additionalOutput ??= "";
-    const result =
-        arg.extractJson && db.jsonSchemaEnabled ? await extractJSON(resText, arg.extractJson, arg.ctx) : resText;
-    registerCache(res.data.usage);
-    return {
-        type: "success",
-        result: arg.additionalOutput + result,
-    };
 }

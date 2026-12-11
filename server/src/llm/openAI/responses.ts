@@ -589,14 +589,26 @@ async function appendResponsesToolOutputs(
         .join("\n\n");
 }
 
-async function requestHTTPResponsesAPI(
+type ResponsesFailResponse = {
+    type: "fail";
+    result: string;
+    noRetry?: boolean;
+    failByServerError?: boolean;
+};
+
+type ResponsesRoundResult =
+    | { kind: "fail"; response: ResponsesFailResponse }
+    | { kind: "calls"; data: any; calls: ResponseFunctionCallItem[] }
+    | { kind: "text"; result: string };
+
+/** Execute one buffered OpenAI Responses fetch and classify failures, tool calls, or final text. */
+async function fetchResponsesRound(
     requestURL: string,
     body: any,
     headers: Record<string, string>,
     arg: RequestDataArgumentExtended,
     networkOptions: LocalNetworkRequestOptions,
-): Promise<requestDataResponse> {
-    const db = arg.ctx.db;
+): Promise<ResponsesRoundResult> {
     const response = await arg.ctx.transport.fetchBuffered(requestURL, {
         body: toExternalResponsesBody(body),
         headers: headers,
@@ -609,51 +621,34 @@ async function requestHTTPResponsesAPI(
 
     if (!response.ok) {
         return {
-            type: "fail",
-            result: language.errors.httpError + `${JSON.stringify(response.data)}`,
-            ...providerFailureOptions(response.data, response.status),
+            kind: "fail",
+            response: {
+                type: "fail",
+                result: language.errors.httpError + `${JSON.stringify(response.data)}`,
+                ...providerFailureOptions(response.data, response.status),
+            },
         };
     }
 
     const data = response.data as any;
     if (data?.status === "failed" || data?.error) {
         return {
-            type: "fail",
-            result: JSON.stringify(data.error ?? data),
-            ...providerFailureOptions(data, response.status),
+            kind: "fail",
+            response: {
+                type: "fail",
+                result: JSON.stringify(data.error ?? data),
+                ...providerFailureOptions(data, response.status),
+            },
         };
     }
     if (data?.status === "incomplete") {
         const error = await incompleteResponseError(data, arg);
-        return { type: "fail", result: error.message, noRetry: true };
+        return { kind: "fail", response: { type: "fail", result: error.message, noRetry: true } };
     }
 
     const calls = extractResponsesFunctionCalls(data);
     if (calls.length > 0) {
-        const assistantText = await extractResponsesText(data, arg);
-        const prefix = await appendResponsesToolOutputs(body, calls, arg, assistantText, data.output ?? []);
-
-        let resRec: requestDataResponse;
-        let attempt = 0;
-        do {
-            attempt++;
-            if (attempt > 1) arg.ctx.reportRetry?.();
-            resRec = await requestHTTPResponsesAPI(requestURL, body, headers, arg, networkOptions);
-            if (resRec.type !== "fail" || resRec.noRetry) {
-                break;
-            }
-            if (attempt <= db.requestRetrys) {
-                await sleep(toolRetryDelay(attempt), arg.abortSignal);
-                if (arg.abortSignal?.aborted) {
-                    break;
-                }
-            }
-        } while (attempt <= db.requestRetrys);
-
-        if (resRec.type === "success") {
-            return { type: "success", result: prefix ? prefix + "\n\n" + resRec.result : resRec.result };
-        }
-        return resRec;
+        return { kind: "calls", data, calls };
     }
 
     const result = await extractResponsesText(data, arg);
@@ -661,10 +656,83 @@ async function requestHTTPResponsesAPI(
         const incomplete = data?.incomplete_details?.reason
             ? `Incomplete response: ${data.incomplete_details.reason}`
             : "";
-        return { type: "fail", result: incomplete || JSON.stringify(data) };
+        return { kind: "fail", response: { type: "fail", result: incomplete || JSON.stringify(data) } };
     }
 
-    return { type: "success", result };
+    return { kind: "text", result };
+}
+
+async function requestHTTPResponsesAPI(
+    requestURL: string,
+    body: any,
+    headers: Record<string, string>,
+    arg: RequestDataArgumentExtended,
+    networkOptions: LocalNetworkRequestOptions,
+): Promise<requestDataResponse> {
+    const db = arg.ctx.db;
+    const prefixes: string[] = [];
+    let toolsExecuted = false;
+
+    while (true) {
+        let round: ResponsesRoundResult;
+        if (!toolsExecuted) {
+            round = await fetchResponsesRound(requestURL, body, headers, arg, networkOptions);
+            if (round.kind === "fail") {
+                return round.response;
+            }
+        } else {
+            if (arg.abortSignal?.aborted) {
+                return { type: "fail", result: "Aborted", noRetry: true };
+            }
+            let attempt = 0;
+            do {
+                attempt++;
+                if (attempt > 1) arg.ctx.reportRetry?.();
+                round = await fetchResponsesRound(requestURL, body, headers, arg, networkOptions);
+                if (round.kind !== "fail" || round.response.noRetry || arg.abortSignal?.aborted) {
+                    break;
+                }
+                if (attempt <= db.requestRetrys) {
+                    await sleep(toolRetryDelay(attempt), arg.abortSignal);
+                    if (arg.abortSignal?.aborted) {
+                        break;
+                    }
+                }
+            } while (attempt <= db.requestRetrys);
+
+            if (round.kind === "fail") {
+                return { ...round.response, noRetry: true };
+            }
+        }
+
+        if (round.kind === "calls") {
+            if (arg.abortSignal?.aborted) {
+                return {
+                    type: "fail",
+                    result: "Aborted",
+                    ...(toolsExecuted ? { noRetry: true } : {}),
+                };
+            }
+            const assistantText = await extractResponsesText(round.data, arg);
+            const prefix = await appendResponsesToolOutputs(
+                body,
+                round.calls,
+                arg,
+                assistantText,
+                round.data.output ?? [],
+            );
+            if (prefix) {
+                prefixes.push(prefix);
+            }
+            toolsExecuted = true;
+            continue;
+        }
+
+        return {
+            type: "success",
+            result: prefixes.length > 0 ? [...prefixes, round.result].join("\n\n") : round.result,
+        };
+    }
 }
 
 type ResponsesStreamState = { output: any[] };

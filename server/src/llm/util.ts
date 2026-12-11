@@ -18,9 +18,9 @@ export function sleep(ms: number, signal?: AbortSignal | null) {
 }
 
 /**
- * The wait in ms before retry `retry` (1-based) of a failed tool follow-up request in the OpenAI,
- * Responses, or Gemini adapter: 1, 2, 4, then 8 s for every later retry. Callers wait with the request's
- * abort signal so Stop cancels the wait and any further attempts.
+ * The wait in ms before retry `retry` (1-based) of a failed tool follow-up request in the Anthropic, OpenAI,
+ * Responses, or Gemini adapter: 1, 2, 4, then 8 s for every later retry. Callers wait with the request's abort
+ * signal so Stop cancels the wait and any further attempts.
  */
 export function toolRetryDelay(retry: number): number {
     return Math.min(1000 * 2 ** (retry - 1), 8000);
