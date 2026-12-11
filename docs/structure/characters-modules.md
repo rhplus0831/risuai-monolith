@@ -173,6 +173,8 @@ Follow [Realm download](backup-sync-hub.md#realm-download) for staging, the card
 
 ### Import results
 
+- Character, chat and module lorebook pickers use `readLorebookFile` in `src/ts/process/lorebookImport.ts`. A module
+  gets its new rows only after all selected files pass validation.
 - `importLoreBook("global")` writes through `updateCharacter` using the character id captured before the dialog. The
   `"local"` path reloads the captured chat, checks its owner token, and applies the shared `loreWriteFenced` guard at
   the write, including running jobs from the feed ([lorebook writers](lorebook-editor.md#lorebook-rows-and-writers)).

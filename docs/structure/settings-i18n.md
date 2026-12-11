@@ -116,6 +116,8 @@ Pages live in `src/lib/Setting/Pages/`.
 - Its Recording block edits the preset's `stageProfiles`: one connection select per stage, whose first option stores
   `""`. An id that names no connection stays selected under a deleted label. See
   [a writer run](structured-memory/writer.md#a-writer-run) for the calls each stage covers.
+- `advancedWriterInput` saves a typed number immediately when `normalizeStructuredMemorySettings` keeps it unchanged.
+  Otherwise it waits for the change event before applying the limits. Switching presets discards unfinished input.
 - The block's advanced writer settings edit `patchBatchEvents` and `patchFlushImportant`. See
   [deferring page updates](structured-memory/page-updates.md#deferring-page-updates) for when page updates wait.
 - `StructuredMemoryPrompts.svelte` captures the memory preset ID before confirming fine-tuning and fetching defaults.

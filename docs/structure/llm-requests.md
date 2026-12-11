@@ -192,6 +192,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   service; the adapter appends the results and sends the follow-up request. The callback runs against the chat that
   supplied the tool list: the request's chat, else the chat selected when a chatless request discovered its tools
   (`toolChatRef`), which stays pinned meanwhile.
+- The tab passes the request signal and local `McpRequestState` through MCP callbacks. When the server ends the event
+  stream, the tab aborts pending tool work, including any child request still running after a callback timeout.
 - `requestChatDataMain` dispatches only a tool name the request offered and answers any other as an unknown tool. An
   explicit `tools: []` also leaves out the configured Responses web search; an omitted or automatically listed empty set
   keeps it (`allowConfiguredTools`).
@@ -239,7 +241,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 ## Invariants
 
 - `LLMFlags`, `LLMProvider`, `LLMFormat`, and `LLMTokenizer` are persisted numeric codes; append values only
-  ([STRUCTURE D5](../../STRUCTURE.md#data-and-persistence)).
+  ([STRUCTURE D5](../../STRUCTURE.md#data-and-persistence)). The custom flag editors preserve stored `hasCache` (5) and
+  `poolSupported` (11) values but no longer offer toggles for them.
 - Keep a model's `format`, `flags`, `parameters`, `internalID`, endpoint, and tokenizer consistent; the shared
   descriptor comment explains the prompt-shape failure.
 - Both runtimes use `dynamicModelOf` for discovery ids. The server reconstructs the descriptor from the resolved model

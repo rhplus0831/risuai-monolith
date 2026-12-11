@@ -35,8 +35,8 @@
 ### Local MCP clients
 
 - `src/ts/process/mcp/internalmcp.ts` `MCPClientLike`: the base of internal and plugin clients, and the
-  `callToolForChat(chatRef, name, args, scope?)` contract of the chat clients (`internal:graphmem`, `internal:risuai`,
-  `internal:aiaccess`).
+  `callToolForChat(chatRef, name, args, scope?, signal?, state?)` contract of the chat clients (`internal:graphmem`,
+  `internal:risuai`, `internal:aiaccess`).
 - `src/ts/process/mcp/graphmem.ts` `GraphMemClient`, `src/ts/process/mcp/aiaccess.ts` `AIAccessClient`: the tab's hosts
   of `shared/mcp/graphmem.ts` and `shared/mcp/aiaccess.ts`, whose tools the server shares.
 - `src/ts/process/mcp/filesystemclient.ts` `FileSystemClient` (`internal:fs`; PDFs through
@@ -171,6 +171,13 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - Pass caller signals from `getTools`/`callTool` and from job callbacks to tab-client readiness, listings and calls.
   Remote MCP and Google Search forward them to network work and throw on abort. `request.ts` converts aborted discovery
   to an `Aborted` failure. `transport.ts` and `jobChannel.ts` report callback errors to the server.
+- `fs_search_files` and `fs_find_duplicates` report paths relative to the picked directory even when the search starts
+  in a subdirectory. Content hashing reopens those same paths.
+- In a tab, `internal:aiaccess` passes the caller's signal to `runLLM`. Child requests share `McpRequestState` with
+  their parent. They refuse a second `runLLM` while the first is active. Separate requests can run concurrently.
+- GraphMem keys entries by exact name. `writeMemory` replaces the summary and connections (empty if omitted). Both hosts
+  read the last entry for a repeated name in older graphs, in the first occurrence's position. Reads leave storage
+  alone. The next write saves one entry per name.
 - `FileSystemClient` (`internal:fs`) gates destructive operations behind app confirmation (`alertConfirm` via
   `language.mcpAccessPrompt`, injectable via constructor `confirm`): `fs_delete_file`, `fs_move_file` (one confirmation
   at entry via unconfirmed internal copy/delete), and overwriting existing targets in `fs_write_file`/`fs_copy_file`.
@@ -187,8 +194,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - Add an internal MCP server: subclass `MCPClientLike` (`getToolList`, `callTool`), register it in `mcp.ts:syncMCPs`,
   and optionally expose it in `importMCPModule`. Also route server jobs in `server/src/mcp/internal.ts`/`jobTools.ts`,
   or use `TAB_MCP_IDENTIFIERS` (`shared/jobs.ts`), `readyTabClient`, and `jobChannel.ts` for a tab client. Chat clients
-  implement `callToolForChat(chatRef, name, args, scope?)` by stable id; their chat stays pinned and loaded during the
-  request, and `callTool` remains the no-request path.
+  implement `callToolForChat(chatRef, name, args, scope?, signal?, state?)` by stable id; their chat stays pinned and
+  loaded during the request, and `callTool` remains the no-request path.
 - Change graph-memory reads or writes in `shared/mcp/graphmem.ts` (`callGraphMemTool`). The tab and job hosts supply the
   chat's `graphmem_graph` variable and the embedding search. Check both with `graphmemHost.test.ts` and
   `mcpInternal.test.ts`.
@@ -215,10 +222,11 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - `googlesearchclient.test.ts` mocks `auxFetch` and `auxSecretSet` for the keyed search and the first-use key prompt.
 - `filesystemclient.test.ts` covers tool advertisement, no-directory errors, destructive-operation confirmation
   (`fs_delete_file`, `fs_move_file`, and overwriting `fs_write_file`/`fs_copy_file`), and same-entry
-  `fs_move_file`/`fs_copy_file` refusals over a mock `FileSystemDirectoryHandle`.
-  `risuaccess/tests/{modules,moduleWriters}.test.ts` cover `lowLevelAccess` read-only enforcement. Not tested: real
-  browser `FileSystemDirectoryHandle` I/O, PDF rendering, and cancellation while the job channel's dynamic MCP registry
-  import is pending.
+  `fs_move_file`/`fs_copy_file` refusals over a mock `FileSystemDirectoryHandle`. Subdirectory tests cover duplicate
+  names and contents, files with the same name at the root, and reading a search result.
+- `risuaccess/tests/{modules,moduleWriters}.test.ts` cover `lowLevelAccess` read-only enforcement. Not tested: real OS
+  directory pickers and user-granted folders, PDF rendering, and cancellation while the job channel's dynamic MCP
+  registry import is pending.
 
 ## Known Hazards
 
