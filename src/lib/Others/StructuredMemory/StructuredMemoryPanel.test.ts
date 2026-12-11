@@ -1197,8 +1197,7 @@ it("asks before recording a marked greeting repair and a confirmed turn and canc
         readChatSource: () => ({ data: chat }),
         get: () => ({ data: owner }),
         memory: {
-            readContents: () => ({ events: [repair] }),
-            readRecord: () => ({ data: repair }),
+            forEachEvent: (_chaId: string, _chatId: string, visit: (event: typeof repair) => void) => visit(repair),
             readWriterSettings: () => ({ screening: { refusal: [], format: [] }, omitUserMessages: false }),
         },
     };
