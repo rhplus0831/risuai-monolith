@@ -193,7 +193,6 @@ describe("generation jobs over HTTP and WebSocket", () => {
         characterId: "c",
         chatId: "k",
         ...bound,
-        mode: "normal",
         input,
         chatRevision: (await revision()).revision,
     });
@@ -812,6 +811,20 @@ describe("generation jobs over HTTP and WebSocket", () => {
         expect(res.body.error).toMatch(/mode: [^}]*"fresh"[^}]*turns: 1 \| 2/);
     });
 
+    it("ignores a legacy context mode and replays the same request without it", async () => {
+        await listen();
+        const ctx = await context("Hello");
+        const body = { kind: "send", clientId: "tab", requestId: "legacy-mode", context: ctx };
+        const observed = withResolvers<RunningJob>();
+        step((job) => observed.resolve(job));
+        const first = await create({ ...body, context: { ...ctx, mode: "normal" } });
+        expect(first.status).toBe(200);
+        const job = await observed.promise;
+        expect(job.context).toEqual(ctx);
+        expect(await create(body)).toMatchObject({ status: 200, body: { jobId: first.body.jobId, replayed: true } });
+        job.emit({ type: "done", revision: ctx.chatRevision });
+    });
+
     it("validates the body and needs a JWT (never the password) on every route", async () => {
         await listen();
         const body = { kind: "send", context: await context(), clientId: "tab" };
@@ -832,7 +845,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
             [{ ...body, context: { ...body.context, chatId: "" } }, /characterId and chatId/],
             [{ ...body, context: { ...body.context, presetId: 1 } }, /presetId/],
             [{ ...body, context: { ...body.context, modelPresetId: 1 } }, /modelPresetId/],
-            [{ ...body, context: { ...body.context, input: 1 } }, /mode and .*input/],
+            [{ ...body, context: { ...body.context, input: 1 } }, /context\.input must be a string/],
             [{ ...body, context: { ...body.context, chatRevision: null } }, /chatRevision/],
             [{ ...body, context: { ...body.context, triggerId: "" } }, /triggerId/],
             [{ ...body, context: { ...body.context, stopOverLoreBudget: "true" } }, /stopOverLoreBudget/],

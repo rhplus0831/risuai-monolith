@@ -212,8 +212,8 @@ function parseCreateBody(body: unknown): GenerationCreateBody | string {
             return `context.${field} must be an id or null`;
         }
     }
-    if (typeof context.mode !== "string" || typeof context.input !== "string") {
-        return "context.mode and context.input must be strings";
+    if (typeof context.input !== "string") {
+        return "context.input must be a string";
     }
     if (typeof context.chatRevision !== "string") {
         return "context.chatRevision must be a string";
@@ -293,7 +293,6 @@ function parseCreateBody(body: unknown): GenerationCreateBody | string {
         presetId: context.presetId as string | null,
         modelPresetId: context.modelPresetId as string | null,
         personaId: context.personaId as string | null,
-        mode: context.mode,
         input: context.input,
         ...(context.inputOriginal !== undefined ? { inputOriginal: context.inputOriginal as string } : {}),
         chatRevision: context.chatRevision,
