@@ -403,6 +403,30 @@ it.each(["before the mark", "after the mark"])(
     },
 );
 
+it("keeps scan reports in memory and drops legacy runs without restarting asset grace", async () => {
+    const f = fixture();
+    const key = "assets/old";
+    f.asset(key, 3);
+    expect((await f.lifecycle.scan()).complete).toBe(true);
+    await f.lifecycle.close();
+    const ledger = new DatabaseSync(path.join(f.dir, "data", "asset-lifecycle.sqlite"));
+    try {
+        const runs = ledger.prepare("SELECT name FROM sqlite_schema WHERE name = 'runs'");
+        expect.soft(runs.get()).toBeUndefined();
+        ledger.exec(`
+            CREATE TABLE IF NOT EXISTS runs (startedAt REAL NOT NULL, complete INTEGER NOT NULL, reasons TEXT NOT NULL, counts TEXT NOT NULL);
+            INSERT INTO runs VALUES (1, 1, '[]', '{}');
+        `);
+        await f.reopen();
+        expect(runs.get()).toBeUndefined();
+        expect(f.lifecycle.report().generatedAt).toBeNull();
+        f.setNow(NOW + 7 * DAY);
+        expect((await f.lifecycle.scan()).unreferenced.candidates).toEqual([{ key, since: NOW, bytes: 3 }]);
+    } finally {
+        ledger.close();
+    }
+});
+
 it("keeps since stamps, removes newly referenced keys, and requires both file age and unreferenced grace", async () => {
     const f = fixture();
     const old = f.asset("assets/old", 3);

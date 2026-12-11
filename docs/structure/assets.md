@@ -110,6 +110,8 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
   unreferenced checkpoint pages (`store.checkpoints.sweep`). `POST /api/assets/scan` can start a scan on demand. The
   retention roots and complete-scan rules are in `server/src/data/assetLifecycle.ts`. Boot reads `RISU_ASSET_GRACE_DAYS`
   and `RISU_AGENT_DEV_ASSET_CLOCK_OFFSET_MS`.
+- `GET /api/assets/report` reads the current process's report. The asset ledger keeps grace timestamps and snapshot
+  indexes across restarts. Opening it drops the legacy `runs` table. A sweep requires a complete scan in this process.
 - After a complete scan, a scheduled tick passes the candidates and orphan inlays past grace to `sweep`, so automatic
   deletion makes the same deletion-time checks as `POST /api/assets/sweep`. Its grace is the scan grace
   (`RISU_ASSET_GRACE_DAYS`, default seven days); the `autoSweep` and `autoReclaimGraceMs` options are test injections.

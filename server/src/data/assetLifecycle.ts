@@ -54,8 +54,8 @@ import { collectUpstreamAssetReferences, decodeNestedAssetJson } from "./upstrea
  * malformed memory pages, a chat history that is unavailable or fails a read, unsettled exports, an
  * epoch change, and aborts make a run incomplete. A lifecycle given no chat history reads none.
  * The separate WAL ledger holds unreferenced(key,since,bytes), orphanInlays(id,since,revision), snapshotIndexed,
- * snapshotRefs, snapshotInlays, a recognizer version, and bounded runs. An absent or changed version
- * clears all three snapshot index tables atomically at open; a fresh complete scan is required to sweep.
+ * snapshotRefs, snapshotInlays, and a recognizer version. An absent or changed version clears all three
+ * snapshot index tables atomically at open. Reports stay in memory. A fresh complete scan is required to sweep.
  * Complete scans update since stamps: insert once, restart orphan maturity on a changed or unknown
  * revision, update bytes, and remove stamps for referenced or vanished records/files. A real sweep also
  * clears stamps for live references and replaced inlays.
@@ -459,7 +459,7 @@ export function createAssetLifecycle(
         CREATE TABLE IF NOT EXISTS snapshotRefs (snapshotId TEXT NOT NULL, tail TEXT NOT NULL, PRIMARY KEY (snapshotId, tail));
         CREATE TABLE IF NOT EXISTS snapshotInlays (snapshotId TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (snapshotId, id));
         CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS runs (startedAt REAL NOT NULL, complete INTEGER NOT NULL, reasons TEXT NOT NULL, counts TEXT NOT NULL);`);
+        DROP TABLE IF EXISTS runs;`);
     transaction(() => {
         const version = ledger.prepare("SELECT value FROM metadata WHERE key = 'snapshotRecognizerVersion'").get();
         if (version?.value === SNAPSHOT_RECOGNIZER_VERSION) return;
@@ -496,15 +496,11 @@ export function createAssetLifecycle(
         ON CONFLICT(id) DO UPDATE SET since = excluded.since, revision = excluded.revision
         WHERE orphanInlays.revision IS NOT excluded.revision`);
     const deleteOrphanInlay = ledger.prepare("DELETE FROM orphanInlays WHERE id = ?");
-    const insertRun = ledger.prepare("INSERT INTO runs (startedAt, complete, reasons, counts) VALUES (?, ?, ?, ?)");
     const deleteSnapshotIndex = [
         ledger.prepare("DELETE FROM snapshotRefs WHERE snapshotId = ?"),
         ledger.prepare("DELETE FROM snapshotInlays WHERE snapshotId = ?"),
         ledger.prepare("DELETE FROM snapshotIndexed WHERE snapshotId = ?"),
     ];
-    const pruneRuns = ledger.prepare(
-        "DELETE FROM runs WHERE rowid NOT IN (SELECT rowid FROM runs ORDER BY rowid DESC LIMIT 100)",
-    );
     let reportVersion = 0;
     let latest: AssetReportContent = {
         generatedAt: null,
@@ -1107,11 +1103,7 @@ export function createAssetLifecycle(
         };
     }
 
-    async function run(
-        signal: AbortSignal,
-        runIdentity: AssetRunIdentity,
-        startedAt: number,
-    ): Promise<AssetLifecycleReport> {
+    async function run(signal: AbortSignal, runIdentity: AssetRunIdentity): Promise<AssetLifecycleReport> {
         const start = monoNow();
         const reasons: string[] = [];
         const stats: AssetScanMetrics = {
@@ -1186,21 +1178,6 @@ export function createAssetLifecycle(
                 signal.throwIfAborted();
             }
             stats.snapshotIndexMs += monoNow() - start;
-        }
-        function record(report: AssetReportContent) {
-            insertRun.run(
-                startedAt,
-                report.complete ? 1 : 0,
-                JSON.stringify(report.reasons),
-                JSON.stringify({
-                    identity: runIdentity,
-                    referenced: report.referenced,
-                    unreferenced: { count: report.unreferenced.count, bytes: report.unreferenced.bytes },
-                    orphanInlays: report.orphanInlays.count,
-                    metrics: stats,
-                }),
-            );
-            pruneRuns.run();
         }
         try {
             const liveStart = monoNow();
@@ -1293,8 +1270,6 @@ export function createAssetLifecycle(
                     }
                     latest = classify(root, listed, inventory.files, held, wallNow(), reasons, usage, disk);
                     reportVersion++;
-                    stats.totalMs = monoNow() - start;
-                    record(latest);
                 });
                 stats.longestChunkMs = Math.max(stats.longestChunkMs, monoNow() - finalStart);
                 break;
@@ -1303,8 +1278,6 @@ export function createAssetLifecycle(
             reasons.push(signal.aborted ? "Scan aborted" : `Scan failed: ${String(error)}`);
             latest = { ...latest, generatedAt: wallNow(), complete: false, reasons, running: false, usage, disk };
             reportVersion++;
-            stats.totalMs = monoNow() - start;
-            transaction(() => record(latest));
         }
         stats.totalMs = monoNow() - start;
         if (latest.complete) {
@@ -1706,9 +1679,8 @@ export function createAssetLifecycle(
         identity = { runId: ++runId, epoch: store.epoch(), writeCount: store.writeCount() };
         identityHistoryWrites = history?.writeCount() ?? 0;
         const runIdentity = identity;
-        const startedAt = wallNow();
         active = Promise.resolve()
-            .then(() => run(signal, runIdentity, startedAt))
+            .then(() => run(signal, runIdentity))
             .finally(() => {
                 active = null;
                 controller = null;
