@@ -167,8 +167,6 @@
         <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={editedPreset.ooba.top_p} />
         <span class="text-textcolor">Typical P</span>
         <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={editedPreset.ooba.typical_p} />
-        <span class="text-textcolor">Top A</span>
-        <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={editedPreset.ooba.top_a} />
         <span class="text-textcolor">No Repeat n-gram Size</span>
         <SliderInput min={0} max={20} step={1} marginBottom bind:value={editedPreset.ooba.no_repeat_ngram_size} />
         <div class="flex items-center mt-4">
@@ -179,9 +177,6 @@
         </div>
         <div class="flex items-center mt-4">
             <Check bind:check={editedPreset.ooba.ban_eos_token} name={"Ban EOS Token"} />
-        </div>
-        <div class="flex items-center mt-4">
-            <Check bind:check={editedPreset.ooba.skip_special_tokens} name={"Skip Special Tokens"} />
         </div>
         <div class="flex items-center mt-4">
             <Check
@@ -227,7 +222,6 @@
                 {/each}
             </div>
         {/if}
-        <Check bind:check={editedPreset.ooba.formating.useName} name={language.useNamePrefix} />
     {:else if modelInfo.format === LLMFormat.NovelAI}
         <Check bind:check={editedPreset.NAIadventure} name={language.textAdventureNAI} />
         <Check bind:check={editedPreset.NAIappendName} name={language.appendNameNAI} />

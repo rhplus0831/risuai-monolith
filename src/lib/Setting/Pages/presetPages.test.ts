@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { readFileSync } from "node:fs";
-import { LLMFormat, LLMTokenizer } from "../../../../shared/llm.ts";
+import { LLMFlags, LLMFormat, LLMTokenizer } from "../../../../shared/llm.ts";
 import { selectTokenizer } from "../../../../shared/tokenizerChoice.ts";
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -37,7 +37,7 @@ import { setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
 import { alertConfirm } from "src/ts/alert";
 import { deleteModelProfile, translatorPresetsUsingModelProfile } from "src/ts/storage/collectionStore.svelte";
-import { normalizeModelPreset, normalizeModelProfile } from "../../../../shared/presets.ts";
+import { normalizeModelPreset, normalizeModelProfile, normalizePreset } from "../../../../shared/presets.ts";
 import { createTranslatorPreset } from "../../../../shared/translatorPresets.ts";
 import { settings, activePreset, activeMainProfile, editedPreset } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
@@ -77,6 +77,23 @@ function button(page: HTMLElement, label: string) {
     );
     expect(found, `button ${label}`).toBeDefined();
     return found!;
+}
+
+function checkFlagEdits(page: HTMLElement, readFlags: () => number[]) {
+    expect(page.textContent).not.toContain("hasCache");
+    expect(page.textContent).not.toContain("poolSupported");
+    for (const [label, code] of [
+        ["noStructuredOutput", 25],
+        ["geminiThinkingNoMinimal", 26],
+        ["claudeThinkingOnByDefault", 27],
+    ] as const) {
+        button(page, label).click();
+        flushSync();
+        expect(readFlags()).toEqual([5, 11, code]);
+        button(page, label).click();
+        flushSync();
+        expect(readFlags()).toEqual([5, 11]);
+    }
 }
 
 function render(
@@ -336,32 +353,16 @@ describe("the Connections tab", () => {
         }
     });
 
-    it("offers flags 25, 26, and 27 and stores their numbers on the edited profile", () => {
+    it("edits profile flags while keeping stored cache and pool flags hidden and intact", () => {
+        settings.modelProfiles[1].customFlags = [LLMFlags.hasCache, LLMFlags.poolSupported];
         const page = render(ModelProfilesSettings);
         page.querySelector<HTMLElement>("[data-profile-id=spare]")!.click();
         flushSync();
-        const button = (label: string) =>
-            [...page.querySelectorAll<HTMLButtonElement>("button")].find(
-                (entry) => entry.textContent?.trim() === label,
-            );
-        button(language.customFlags)!.click();
+        button(page, language.customFlags).click();
         flushSync();
         page.querySelector<HTMLInputElement>(`input[alt="${language.enableCustomFlags}"]`)!.click();
         flushSync();
-        const flags = [
-            ["noStructuredOutput", 25],
-            ["geminiThinkingNoMinimal", 26],
-            ["claudeThinkingOnByDefault", 27],
-        ] as const;
-        for (const [label, number] of flags) {
-            expect(button(label), label).toBeDefined();
-            button(label)!.click();
-            flushSync();
-            expect(settings.modelProfiles.find((profile) => profile.id === "spare")?.customFlags).toEqual([number]);
-            button(label)!.click();
-            flushSync();
-            expect(settings.modelProfiles.find((profile) => profile.id === "spare")?.customFlags).toEqual([]);
-        }
+        checkFlagEdits(page, () => settings.modelProfiles[1].customFlags);
     });
 
     it("edits the selected profile's context size, also for a profile no slot uses", () => {
@@ -501,7 +502,7 @@ describe("custom model definitions", () => {
         ).toEqual({ kind: "family", family: "cl100k_base" });
     });
 
-    it("offers flags 11, 25, 26, and 27 and stores their numbers on the custom model", () => {
+    it("edits custom model flags while keeping stored cache and pool flags hidden and intact", () => {
         settings.customModels = [
             {
                 id: "xcustom:::claude",
@@ -511,37 +512,32 @@ describe("custom model definitions", () => {
                 format: 2,
                 tokenizer: 6,
                 params: "",
-                flags: [],
+                flags: [LLMFlags.hasCache, LLMFlags.poolSupported],
             },
         ];
         const page = render(CustomModelsSettings);
-        const button = (label: string) =>
-            [...page.querySelectorAll<HTMLButtonElement>("button")].find(
-                (entry) => entry.textContent?.trim() === label,
-            );
         for (const label of [language.customModels, "Custom Claude", language.flags]) {
-            button(label)!.click();
+            button(page, label).click();
             flushSync();
         }
-        const flags = [
-            ["poolSupported", 11],
-            ["noStructuredOutput", 25],
-            ["geminiThinkingNoMinimal", 26],
-            ["claudeThinkingOnByDefault", 27],
-        ] as const;
-        for (const [label, number] of flags) {
-            expect(button(label), label).toBeDefined();
-            button(label)!.click();
-            flushSync();
-            expect(settings.customModels[0].flags).toEqual([number]);
-            button(label)!.click();
-            flushSync();
-            expect(settings.customModels[0].flags).toEqual([]);
-        }
+        checkFlagEdits(page, () => settings.customModels[0].flags);
     });
 });
 
 describe("the Prompt page", () => {
+    it("edits Ooba sampling while keeping unused preset fields hidden and intact", () => {
+        settings.modelProfiles[0].modelId = "mancer";
+        const ooba = { top_a: 0.42, skip_special_tokens: false, formating: { useName: true } };
+        editedPreset.ooba = normalizePreset({ ooba }).ooba;
+        const page = render(PromptPresetSettings);
+        for (const label of ["Top A", "Skip Special Tokens", "Use Name Prefix"]) {
+            expect(page.textContent).not.toContain(label);
+        }
+        page.querySelector<HTMLInputElement>('input[alt="Ban EOS Token"]')!.click();
+        flushSync();
+        expect(settings.presets[0].ooba).toMatchObject({ ...ooba, ban_eos_token: true });
+    });
+
     it("initializes text to an empty string when a persona item is switched to chatML through the type select", () => {
         activePreset.promptTemplate = [{ type: "persona" }];
         const page = render(PromptPresetSettings);

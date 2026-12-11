@@ -798,7 +798,6 @@ export const languageVietnamese = {
     export: "Xuất khẩu",
     import: "Nhập khẩu",
     supporterThanks: "Người ủng hộ RisuAI",
-    useNamePrefix: "Sử dụng tiền tố tên",
     textAdventureNAI: "Chạy dưới dạng cuộc phiêu lưu văn bản",
     appendNameNAI: "Nối tên vào NAI",
     customStopWords: "Từ dừng tùy chỉnh",

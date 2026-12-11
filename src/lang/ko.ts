@@ -2179,7 +2179,6 @@ export const languageKorean = {
         "이 목록은 원본 RisuAI 프로젝트를 Patreon으로 후원하신 분들입니다. 이 앱은 RisuAI가 운영하지 않으며, 아래 버튼은 RisuAI의 Patreon과 이름 등록 페이지로 연결됩니다.",
     supporterLinkName: "RisuAI Patreon 이름 연동",
     supporterListLoadFailed: "후원자 목록을 불러오지 못했습니다. 연결 상태를 확인한 뒤 페이지를 다시 열어 주세요.",
-    useNamePrefix: "이름 접두사 사용",
     textAdventureNAI: "텍스트 어드벤처 모드로 실행",
     appendNameNAI: "NAI에서 텍스트 끝에 이름 붙이기",
     customStopWords: "사용자 지정 정지 단어",

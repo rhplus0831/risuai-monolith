@@ -812,7 +812,6 @@ export const languageGerman = {
     export: "Exportieren",
     import: "Importieren",
     supporterThanks: "RisuAI-Unterstützer",
-    useNamePrefix: "Einen Präfix vor dem Namen verwenden",
     textAdventureNAI: "Als Textabenteuer ausführen",
     appendNameNAI: "Namen an NAI anhängen",
     customStopWords: "Benutzerdefinierte Stoppwörter",

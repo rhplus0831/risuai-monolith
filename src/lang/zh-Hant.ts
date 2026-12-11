@@ -849,7 +849,6 @@ export const languageChineseTraditional = {
     import: "匯入",
     supporterThanks: "RisuAI 贊助者",
     supporterListLoadFailed: "無法載入贊助者列表。請檢查網路連線後重新開啟此頁面。",
-    useNamePrefix: "使用名稱前綴",
     textAdventureNAI: "以文字冒險模式執行",
     appendNameNAI: "在 NAI 中附加名稱",
     customStopWords: "自訂停止詞",

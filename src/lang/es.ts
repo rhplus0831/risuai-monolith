@@ -806,7 +806,6 @@ export const languageSpanish = {
     export: "Exportar",
     import: "Importar",
     supporterThanks: "Patrocinadores de RisuAI",
-    useNamePrefix: "Usar Prefijo de Nombre",
     textAdventureNAI: "Ejecutar como Aventura de Texto",
     appendNameNAI: "Agregar Nombre en NAI",
     customStopWords: "Palabras de Parada Personalizadas",

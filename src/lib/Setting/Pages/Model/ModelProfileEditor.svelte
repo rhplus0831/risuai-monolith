@@ -403,7 +403,6 @@
         {@render CustomFlagButton("hasAudioInput", 2)}
         {@render CustomFlagButton("hasAudioOutput", 3)}
         {@render CustomFlagButton("hasPrefill", 4)}
-        {@render CustomFlagButton("hasCache", 5)}
         {@render CustomFlagButton("hasFullSystemPrompt", 6)}
         {@render CustomFlagButton("hasFirstSystemPrompt", 7)}
         {@render CustomFlagButton("hasStreaming", 8)}

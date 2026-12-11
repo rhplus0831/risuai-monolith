@@ -1690,7 +1690,6 @@ export const languageEnglish = {
         "These are the people who support the original RisuAI project on Patreon. This app is not run by RisuAI, and the buttons below lead to RisuAI's Patreon page and its name registration.",
     supporterLinkName: "Add your name on RisuAI's Patreon",
     supporterListLoadFailed: "The supporter list could not be loaded. Check your connection and open this page again.",
-    useNamePrefix: "Use Name Prefix",
     textAdventureNAI: "Run as Text Adventure",
     appendNameNAI: "Append Name on NAI",
     customStopWords: "Custom Stop Words",

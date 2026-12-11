@@ -756,7 +756,6 @@ export const languageChinese = {
     import: "导入",
     supporterThanks: "叡苏支持者",
     supporterListLoadFailed: "无法加载支持者列表。请检查网络连接后重新打开此页面。",
-    useNamePrefix: "使用名称前缀",
     textAdventureNAI: "以文字冒险形式运行",
     appendNameNAI: "附加名称至 NAI",
     customStopWords: "自定义停止词",

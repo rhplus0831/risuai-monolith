@@ -195,13 +195,11 @@
                         {@render CustomFlagButton(index, "hasAudioInput", 2)}
                         {@render CustomFlagButton(index, "hasAudioOutput", 3)}
                         {@render CustomFlagButton(index, "hasPrefill", 4)}
-                        {@render CustomFlagButton(index, "hasCache", 5)}
                         {@render CustomFlagButton(index, "hasFullSystemPrompt", 6)}
                         {@render CustomFlagButton(index, "hasFirstSystemPrompt", 7)}
                         {@render CustomFlagButton(index, "hasStreaming", 8)}
                         {@render CustomFlagButton(index, "requiresAlternateRole", 9)}
                         {@render CustomFlagButton(index, "mustStartWithUserInput", 10)}
-                        {@render CustomFlagButton(index, "poolSupported", 11)}
                         {@render CustomFlagButton(index, "hasVideoInput", 12)}
                         {@render CustomFlagButton(index, "OAICompletionTokens", 13)}
                         {@render CustomFlagButton(index, "DeveloperRole", 14)}
