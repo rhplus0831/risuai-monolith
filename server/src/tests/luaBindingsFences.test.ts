@@ -281,6 +281,22 @@ describe("a live Lua chat read view", () => {
             });
         });
     });
+
+    it("refuses setFullChatMain when no read view or working copy is active", () => {
+        const h = setup();
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const before = structuredClone(h.chat());
+            const sync = h.bindings.host.sync!;
+            const messages = JSON.parse(sync.getFullChatMain(["c"], h.ctx) as string);
+            messages[0].data = "Unprotected write";
+            sync.setFullChatMain(["c", JSON.stringify(messages)], h.ctx);
+            expect(h.chat()).toEqual(before);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining("no read view is active"));
+        } finally {
+            warn.mockRestore();
+        }
+    });
 });
 
 describe("Lua and command history during a reroll", () => {

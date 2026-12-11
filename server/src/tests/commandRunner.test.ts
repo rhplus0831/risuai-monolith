@@ -3,7 +3,7 @@ import { symlinkSync } from "node:fs";
 import type http from "node:http";
 import path from "node:path";
 import { serve } from "@hono/node-server";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { Chat } from "../../../shared/database.ts";
 import type { GenerationCommand, GenerationEvent, GenerationTerminalEvent } from "../../../shared/jobs.ts";
@@ -149,7 +149,10 @@ async function readChat(characterId: string) {
     return result.body.chats[0] as { revision: string; data: Chat };
 }
 
-async function follow(jobId: string) {
+async function follow(
+    jobId: string,
+    onQuestion?: (event: Extract<GenerationEvent, { type: "question" }>) => Promise<unknown> | unknown,
+) {
     const socket = new WebSocket(
         `${base.replace("http", "ws")}/api/generations/${jobId}/ws` +
             `?risu-auth=${encodeURIComponent(await signer.jwt())}&clientId=tab`,
@@ -168,11 +171,18 @@ async function follow(jobId: string) {
         }),
     );
     socket.on("error", fail);
-    socket.on("message", (data) => {
+    socket.on("message", async (data) => {
         const event = JSON.parse(String(data)) as GenerationEvent;
         events.push(event);
         if (event.type === "done" || event.type === "error") {
             finish(event);
+        } else if (event.type === "question" && onQuestion) {
+            try {
+                const value = await onQuestion(event);
+                socket.send(JSON.stringify({ type: "answer", id: event.id, outcome: "answered", value }));
+            } catch (error) {
+                fail(error instanceof Error ? error : new Error(String(error)));
+            }
         } else if (event.type === "callback" || event.type === "question") {
             // A permission regression must fail immediately, without waiting on a channel deadline.
             fail(new Error(`Unexpected ${event.type} from a Lua form`));
@@ -186,7 +196,11 @@ async function follow(jobId: string) {
     }
 }
 
-async function runCommand(characterId: string, command: GenerationCommand) {
+async function runCommand(
+    characterId: string,
+    command: GenerationCommand,
+    onQuestion?: (event: Extract<GenerationEvent, { type: "question" }>) => Promise<unknown> | unknown,
+) {
     const created = await api(
         "/api/generations",
         json({
@@ -204,7 +218,7 @@ async function runCommand(characterId: string, command: GenerationCommand) {
         }),
     );
     expect(created.status).toBe(200);
-    return follow(created.body.jobId);
+    return follow(created.body.jobId, onQuestion);
 }
 
 describe("Lua form command jobs", () => {
@@ -318,4 +332,185 @@ describe("Lua form command jobs", () => {
             "module:string",
         ]);
     });
+
+    const interactionCommands: GenerationCommand[] = [
+        { type: "button", data: "go" },
+        { type: "form", key: "go", values: { ok: "1" } },
+    ];
+
+    it.each(interactionCommands)(
+        "$type run keeps its read view across awaits so setFullChat refuses to overwrite external edits",
+        async (command) => {
+            const code = `
+                local function handle(id)
+                    local before = getFullChat(id)
+                    alertInput(id, "pause"):await()
+                    setState(id, "flag", "kept")
+                    before[1].data = "stale"
+                    setFullChat(id, before)
+                end
+                onButtonClick = async(function(id, data) handle(id) end)
+                onFormSubmit = async(function(id, key, meta) handle(id) end)
+            `;
+            const characterId = await seedCharacter({ codes: [code] });
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+            try {
+                const { terminal } = await runCommand(characterId, command, async () => {
+                    const current = await readChat(characterId);
+                    const write = await api(
+                        "/api/resources/batch",
+                        json({
+                            chats: [
+                                {
+                                    characterId,
+                                    chatId: "k",
+                                    baseRevision: current.revision,
+                                    ops: [
+                                        {
+                                            op: "append",
+                                            anchor: { end: true },
+                                            messages: [{ chatId: "ext", role: "user", data: "external append" }],
+                                        },
+                                    ],
+                                },
+                            ],
+                        }),
+                    );
+                    expect(write.status).toBe(200);
+                    return "resume";
+                });
+                expect(terminal.type).toBe("done");
+                const stored = await readChat(characterId);
+                expect(stored.data.message.map(({ data }) => data)).toEqual(["before submit", "external append"]);
+                expect(stored.data.scriptstate).toMatchObject({ $__flag: '"kept"' });
+                expect(warn).toHaveBeenCalledWith(expect.stringContaining("full chat replacement was refused"));
+            } finally {
+                warn.mockRestore();
+            }
+        },
+    );
+
+    it.each(interactionCommands)(
+        "$type run resolves indexed setChat and removeChat against its captured view after external edits",
+        async (command) => {
+            const conflictCode = `
+                local function handle(id)
+                    alertInput(id, "pause"):await()
+                    setState(id, "flag", "kept")
+                    setChat(id, 0, "stale overwrite")
+                end
+                onButtonClick = async(function(id, data) handle(id) end)
+                onFormSubmit = async(function(id, key, meta) handle(id) end)
+            `;
+            const conflictChar = await seedCharacter({ codes: [conflictCode] });
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+            try {
+                const { terminal } = await runCommand(conflictChar, command, async () => {
+                    const current = await readChat(conflictChar);
+                    const write = await api(
+                        "/api/resources/batch",
+                        json({
+                            chats: [
+                                {
+                                    characterId: conflictChar,
+                                    chatId: "k",
+                                    baseRevision: current.revision,
+                                    ops: [{ op: "setText", id: "m1", text: "external edit" }],
+                                },
+                            ],
+                        }),
+                    );
+                    expect(write.status).toBe(200);
+                    return "resume";
+                });
+                expect(terminal.type).toBe("done");
+                const stored = await readChat(conflictChar);
+                expect(stored.data.message.map(({ data }) => data)).toEqual(["external edit"]);
+                expect(stored.data.scriptstate).toMatchObject({ $__flag: '"kept"' });
+                expect(warn).toHaveBeenCalledWith(expect.stringContaining("refused"));
+            } finally {
+                warn.mockRestore();
+            }
+
+            const prependCode = `
+                local function handle(id)
+                    alertInput(id, "pause"):await()
+                    setState(id, "flag", "kept")
+                    removeChat(id, 0)
+                end
+                onButtonClick = async(function(id, data) handle(id) end)
+                onFormSubmit = async(function(id, key, meta) handle(id) end)
+            `;
+            const prependChar = await seedCharacter({ codes: [prependCode] });
+            const { terminal: prependTerminal } = await runCommand(prependChar, command, async () => {
+                const current = await readChat(prependChar);
+                const write = await api(
+                    "/api/resources/batch",
+                    json({
+                        chats: [
+                            {
+                                characterId: prependChar,
+                                chatId: "k",
+                                baseRevision: current.revision,
+                                ops: [
+                                    {
+                                        op: "append",
+                                        anchor: { start: true },
+                                        messages: [{ chatId: "front", role: "user", data: "prepended" }],
+                                    },
+                                ],
+                            },
+                        ],
+                    }),
+                );
+                expect(write.status).toBe(200);
+                return "resume";
+            });
+            expect(prependTerminal.type).toBe("done");
+            const prependStored = await readChat(prependChar);
+            expect(prependStored.data.message.map(({ data }) => data)).toEqual(["prepended"]);
+            expect(prependStored.data.scriptstate).toMatchObject({ $__flag: '"kept"' });
+        },
+    );
+
+    it.each(interactionCommands)(
+        "$type run accepts own setFullChat without external edits and gives each trigger a fresh read view",
+        async (command) => {
+            const singleCode = `
+                local function handle(id)
+                    local before = getFullChat(id)
+                    setState(id, "flag", "ok")
+                    before[1].data = "updated"
+                    setFullChat(id, before)
+                end
+                onButtonClick = async(function(id, data) handle(id) end)
+                onFormSubmit = async(function(id, key, meta) handle(id) end)
+            `;
+            const singleChar = await seedCharacter({ codes: [singleCode] });
+            const { terminal: singleTerminal } = await runCommand(singleChar, command);
+            expect(singleTerminal.type).toBe("done");
+            const singleStored = await readChat(singleChar);
+            expect(singleStored.data.message.map(({ data }) => data)).toEqual(["updated"]);
+            expect(singleStored.data.scriptstate).toMatchObject({ $__flag: '"ok"' });
+
+            const firstCode = `
+                local function handle(id) addChat(id, "char", "from first") end
+                onButtonClick = async(function(id, data) handle(id) end)
+                onFormSubmit = async(function(id, key, meta) handle(id) end)
+            `;
+            const secondCode = `
+                local function handle(id) addChat(id, "char", "len:" .. tostring(getChatLength(id))) end
+                onButtonClick = async(function(id, data) handle(id) end)
+                onFormSubmit = async(function(id, key, meta) handle(id) end)
+            `;
+            const multiChar = await seedCharacter({ codes: [firstCode, secondCode] });
+            const { terminal: multiTerminal } = await runCommand(multiChar, command);
+            expect(multiTerminal.type).toBe("done");
+            expect((await readChat(multiChar)).data.message.map(({ data }) => data)).toEqual([
+                "before submit",
+                "from first",
+                "len:2",
+            ]);
+        },
+    );
 });

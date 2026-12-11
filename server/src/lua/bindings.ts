@@ -1747,12 +1747,11 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 working.chat.message = fullChatMessages(working.chat.message, realValue);
                 return undefined;
             }
-            const stored = scopeChat(scope);
-            if (!chatReadView && !stored) return undefined;
-            const baseline = chatReadView ?? {
-                stored: structuredClone(stored),
-                revision: scope.chatRevision,
-            };
+            if (!chatReadView) {
+                console.warn("[Lua] A full chat replacement was refused: no read view is active");
+                return undefined;
+            }
+            const baseline = chatReadView;
             writeChat((chat) => {
                 if (baseline.revision !== scope.chatRevision || !isDeepStrictEqual(chat, baseline.stored)) {
                     console.warn("[Lua] A full chat replacement was refused: the chat changed since it was read");

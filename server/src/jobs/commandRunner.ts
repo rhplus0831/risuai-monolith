@@ -161,7 +161,7 @@ async function runLuaInteractionTrigger(
     const { store } = deps;
     const { characterId, chatId } = job.context;
     const { setup, state, character } = prepare(job, deps);
-    const { scope, bindings } = setup;
+    const { scope } = setup;
     const triggers: triggerscript[] = [
         ...(character.triggerscript ?? []).map((trigger) => ({
             ...trigger,
@@ -180,40 +180,25 @@ async function runLuaInteractionTrigger(
         if (effect?.type !== "triggerlua") {
             continue;
         }
-        const result = await deps.scriptWorkers.runLua(
-            {
-                code: effect.code,
-                mode: command.type === "button" ? "onButtonClick" : "onFormSubmit",
-                data: command.type === "button" ? command.data : command.key,
-                ...(command.type === "form" ? { meta: { data: command.values } } : {}),
-                lowLevelAccess: !!trigger.lowLevelAccess,
-                identity: {
-                    characterId,
-                    chatId,
-                    presetId: scope.promptPreset.id,
-                    personaId: scope.effectivePersona.id,
-                },
-            },
-            { host: bindings.host, signal: state.runSignal, budget: state.budget },
-        );
-        flushChatMetadata(job);
-        const fatal = bindings.fatal();
-        if (fatal) {
-            throw fatal;
-        }
-        if (job.signal.aborted || result.aborted) {
+        const outcome = await setup.runLua(effect.code, {
+            mode: command.type === "button" ? "onButtonClick" : "onFormSubmit",
+            data: command.type === "button" ? command.data : command.key,
+            ...(command.type === "form" ? { meta: { data: command.values } } : {}),
+            lowLevelAccess: !!trigger.lowLevelAccess,
+        });
+        if (job.signal.aborted) {
             // The registry ends an aborted job with its abort's terminal.
             return;
         }
-        if (result.error !== undefined) {
+        if (outcome.error !== undefined) {
             // Only a failure inside the handler is the script's own (logged, as the client logs it);
             // a load failure, a spent budget, or a pool failure (no worker, a crash) ends the job.
-            if (result.failedAt !== "dispatch" || result.timedOut) {
-                throw new GenerationRunnerError(500, `Lua: ${result.error}`);
+            if (outcome.error.failedAt !== "dispatch" || outcome.error.timedOut) {
+                throw new GenerationRunnerError(500, `Lua: ${outcome.error.message}`);
             }
-            console.error("[Lua]", result.error);
+            console.error("[Lua]", outcome.error.message);
         }
-        if (result.stopSending) {
+        if (outcome.stopSending) {
             break;
         }
     }
