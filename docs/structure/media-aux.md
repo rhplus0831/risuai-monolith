@@ -123,6 +123,9 @@ aux-model selector, and playground tools.
   `generateAIImageForProvider` and the [network wrappers](network-jobs.md).
 - VITS model import uses `registerOnnxModel` in `src/ts/process/transformers.ts` and the
   [asset queue](assets.md#asset-queues). See `MAX_ONNX_MEMBER_BYTES` for the batch framing allowance.
+- In `PlaygroundSubtitle.svelte`, `transcribeLocally` decodes the original file to 16 kHz mono PCM and lets Transformers
+  merge overlapping Whisper windows. Only the OpenAI video path re-encodes audio as MP3. `runWhisperMode` passes the
+  decoded buffer's sample rate to the encoder so the audio stays in sync with the original video.
 
 ## Invariants
 
@@ -191,9 +194,10 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - `ttsPlayback.test.ts` substitutes provider requests and browser audio so tests can control playback and Stop.
 - `imageDelivery.test.ts` replaces provider requests and prompt generation and controls image loading.
 - `auxFetchJson` abort: [network tests](network-jobs.md#tests).
-- Playground: `pnpm --silent test:agent src/lib/Playground` (inlay explorer previews and subtitle cleanup and abort).
+- Playground: `pnpm --silent test:agent src/lib/Playground` (inlay explorer previews, Whisper windowing, MP3 headers,
+  subtitle cleanup and abort).
 - Not tested: full provider request-body coverage, real audio decoding, Stop-menu visibility, and interactions in this
-  guide's playground tools beyond image-preview retry, inlay preview and deletion, and subtitle resource cleanup.
+  guide's playground tools beyond image-preview retry, inlay preview and deletion, and the subtitle paths above.
 
 ## Known Hazards
 

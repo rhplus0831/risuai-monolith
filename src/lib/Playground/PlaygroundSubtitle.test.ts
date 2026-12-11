@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, unmount } from "svelte";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import type { requestDataResponse, StreamResponseChunk } from "src/ts/process/request/request";
@@ -12,8 +12,6 @@ const deps = vi.hoisted(() => ({
     requestChatData: vi.fn<typeof import("src/ts/process/request/request").requestChatData>(),
     alertError: vi.fn<typeof import("src/ts/alert").alertError>(),
     pipeline: vi.fn(),
-    encodeBuffer: vi.fn(() => new Int8Array([1, 2, 3])),
-    flush: vi.fn(() => new Int8Array([4])),
 }));
 
 vi.mock("src/ts/alert", async () =>
@@ -33,12 +31,6 @@ vi.mock("src/ts/process/request/request", async (importOriginal) => ({
 }));
 vi.mock("@huggingface/transformers", () => ({
     pipeline: deps.pipeline,
-}));
-vi.mock("@breezystack/lamejs", () => ({
-    Mp3Encoder: class MockMp3Encoder {
-        encodeBuffer = deps.encodeBuffer;
-        flush = deps.flush;
-    },
 }));
 
 import PlaygroundSubtitle from "./PlaygroundSubtitle.svelte";
@@ -73,19 +65,26 @@ let createdVideos: MockVideoProbe[];
 let createdContexts: MockAudioContextRecord[];
 let nextVideoPlay: () => Promise<void>;
 let nextVideoDuration: number;
-let nextDecodeAudio: () => Promise<AudioBuffer>;
+let deviceSampleRate: number;
+let nextDecodeAudio: (sampleRate: number) => Promise<AudioBuffer>;
 let nextCloseAudio: () => Promise<void>;
 let createObjectURL: ReturnType<typeof vi.spyOn>;
 let revokeObjectURL: ReturnType<typeof vi.spyOn>;
 let originalAudioContext: typeof globalThis.AudioContext;
 let originalAudio: typeof globalThis.Audio;
 
-function fakeAudioBuffer(samples = 4): AudioBuffer {
-    const ch0 = new Float32Array(samples).fill(0.25);
-    const ch1 = new Float32Array(samples).fill(-0.25);
+function fakeAudioBuffer(sampleRate: number, samples = 4, numberOfChannels = 2): AudioBuffer {
+    const channels = Array.from({ length: numberOfChannels }, (_, i) =>
+        new Float32Array(samples).fill(i ? 0.75 : 0.25),
+    );
     return {
-        numberOfChannels: 2,
-        getChannelData: (index: number) => (index === 0 ? ch0 : ch1),
+        sampleRate,
+        numberOfChannels,
+        length: samples,
+        getChannelData(index: number) {
+            if (!channels[index]) throw new RangeError("Missing channel");
+            return channels[index];
+        },
     } as unknown as AudioBuffer;
 }
 
@@ -160,18 +159,22 @@ async function flush(ms = 0) {
     flushSync();
 }
 
+beforeAll(async () => {
+    // Load the real encoder before the conversion loop runs under fake timers.
+    await import("@breezystack/lamejs");
+});
+
 beforeEach(() => {
     vi.useFakeTimers();
     installFlatDatabaseWithChats({ language: "en" });
     for (const dep of Object.values(deps)) dep.mockReset();
-    deps.encodeBuffer.mockImplementation(() => new Int8Array([1, 2, 3]));
-    deps.flush.mockImplementation(() => new Int8Array([4]));
 
     createdVideos = [];
     createdContexts = [];
     nextVideoDuration = 65;
     nextVideoPlay = async () => {};
-    nextDecodeAudio = async () => fakeAudioBuffer();
+    deviceSampleRate = 48_000;
+    nextDecodeAudio = async (sampleRate) => fakeAudioBuffer(sampleRate);
     nextCloseAudio = async () => {};
 
     let urlCounter = 0;
@@ -203,9 +206,11 @@ beforeEach(() => {
 
     originalAudioContext = globalThis.AudioContext;
     globalThis.AudioContext = class MockAudioContext {
-        decodeAudioData = vi.fn(() => nextDecodeAudio());
+        sampleRate: number;
+        decodeAudioData = vi.fn(() => nextDecodeAudio(this.sampleRate));
         close = vi.fn(() => nextCloseAudio());
-        constructor() {
+        constructor(options?: AudioContextOptions) {
+            this.sampleRate = options?.sampleRate ?? deviceSampleRate;
             createdContexts.push({ decodeAudioData: this.decodeAudioData, close: this.close });
         }
     } as unknown as typeof AudioContext;
@@ -228,8 +233,13 @@ afterEach(async () => {
     vi.useRealTimers();
 });
 
-describe("PlaygroundSubtitle resource cleanup and abort lifecycle", () => {
-    it("cleans up probe video, blob URL, and AudioContext on Whisper video success and passes AbortSignal", async () => {
+describe("PlaygroundSubtitle", () => {
+    it.each([
+        { sampleRate: 48_000, channels: 2 },
+        { sampleRate: 44_100, channels: 1 },
+    ])("uploads a $sampleRate Hz, $channels-channel MP3 and releases the video", async ({ sampleRate, channels }) => {
+        deviceSampleRate = sampleRate;
+        nextDecodeAudio = async (rate) => fakeAudioBuffer(rate, 4096, channels);
         deps.selectFileByDom.mockResolvedValueOnce([makeFile("clip.mp4")]);
         deps.auxFetch.mockResolvedValueOnce(new Response("WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n"));
         const { response } = streamingResponse(["```webvtt\nWEBVTT\n\n00:00.000 --> 00:01.000\nBonjour\n```"]);
@@ -251,15 +261,22 @@ describe("PlaygroundSubtitle resource cleanup and abort lifecycle", () => {
         expect(createdContexts).toHaveLength(1);
         expect(createdContexts[0].close).toHaveBeenCalledTimes(1);
 
+        expect(deps.alertError).not.toHaveBeenCalled();
         expect(deps.auxFetch).toHaveBeenCalledTimes(1);
         const auxInit = deps.auxFetch.mock.calls[0][2];
         expect(auxInit?.signal).toBeInstanceOf(AbortSignal);
         expect(auxInit?.signal?.aborted).toBe(false);
+        const file = (auxInit?.body as FormData).get("file") as File;
+        expect(file.name).toBe("audio.mp3");
+        const frame = new Uint8Array(await file.arrayBuffer());
+        // MPEG-1 Layer III sync/version/layer, sampling frequency and channel mode.
+        expect([frame[0], frame[1] & 0xfe]).toEqual([0xff, 0xfa]);
+        expect([44_100, 48_000, 32_000][(frame[2] >> 2) & 3]).toBe(sampleRate);
+        expect(frame[3] >> 6 === 3 ? 1 : 2).toBe(channels);
 
         expect(deps.requestChatData).toHaveBeenCalledTimes(1);
         expect(deps.requestChatData.mock.calls[0][2]).toBe(auxInit?.signal);
         expect(target.querySelector("pre")?.textContent).toContain("Bonjour");
-        expect(deps.alertError).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -315,7 +332,46 @@ describe("PlaygroundSubtitle resource cleanup and abort lifecycle", () => {
         expect(alerted instanceof Error ? alerted.message : alerted).toBe("corrupt audio stream");
     });
 
-    it("closes both AudioContexts and disposes the local Transformers pipeline on success and failure", async () => {
+    it("feeds the whole minute to local Whisper as overlapping 16 kHz mono windows", async () => {
+        // Exercise the installed pipeline's windowing without loading any weights.
+        const { AutomaticSpeechRecognitionPipeline } =
+            await vi.importActual<typeof import("@huggingface/transformers")>("@huggingface/transformers");
+        const processAudio = vi.fn((audio: Float32Array) => ({ input_features: audio }));
+        const pipeline = new AutomaticSpeechRecognitionPipeline({
+            task: "automatic-speech-recognition",
+            processor: Object.assign(processAudio, {
+                feature_extractor: { config: { sampling_rate: 16_000, chunk_length: 30, hop_length: 160 } },
+            }),
+            model: {
+                config: { model_type: "whisper", max_source_positions: 1500 },
+                generate: async () => [{ tolist: () => [] }],
+                dispose: async () => {},
+            },
+            tokenizer: { _decode_asr: () => ["", { chunks: [] }] },
+        } as unknown as ConstructorParameters<typeof AutomaticSpeechRecognitionPipeline>[0]);
+        deps.pipeline.mockResolvedValueOnce(pipeline);
+        deps.selectFileByDom.mockResolvedValueOnce([makeFile("minute.wav")]);
+        nextDecodeAudio = async (rate) => {
+            const audio = fakeAudioBuffer(rate, 60 * rate);
+            audio.getChannelData(1)[audio.length - 1] = -0.75;
+            return audio;
+        };
+        deps.requestChatData.mockResolvedValueOnce(streamingResponse(["```webvtt\nWEBVTT\n```"]).response);
+
+        mountSubtitle();
+        await selectMode("whisperLocal");
+        clickButton(language.run);
+        await flush(30);
+
+        expect(deps.alertError).not.toHaveBeenCalled();
+        expect(processAudio.mock.calls.map(([audio]) => [audio.length, audio.at(-1)])).toEqual([
+            [30 * 16_000, 0.5],
+            [30 * 16_000, 0.5],
+            [20 * 16_000, -0.25],
+        ]);
+    });
+
+    it("decodes local video only once and disposes the Transformers pipeline on success and failure", async () => {
         const disposeSuccess = vi.fn(async () => {});
         const transcriberSuccess = Object.assign(
             vi.fn(async () => ({ chunks: [{ timestamp: [0, 1], text: "Local hello" }] })),
@@ -332,9 +388,8 @@ describe("PlaygroundSubtitle resource cleanup and abort lifecycle", () => {
         await flush(30);
 
         expect(revokeObjectURL).toHaveBeenCalledTimes(1);
-        expect(createdContexts).toHaveLength(2);
+        expect(createdContexts).toHaveLength(1);
         expect(createdContexts[0].close).toHaveBeenCalledTimes(1);
-        expect(createdContexts[1].close).toHaveBeenCalledTimes(1);
         expect(disposeSuccess).toHaveBeenCalledTimes(1);
         expect(deps.requestChatData.mock.calls[0][2]).toBeInstanceOf(AbortSignal);
         expect(target.querySelector("pre")?.textContent).toContain("Translated local");
@@ -352,12 +407,37 @@ describe("PlaygroundSubtitle resource cleanup and abort lifecycle", () => {
         clickButton(language.run);
         await flush(30);
 
-        expect(createdContexts).toHaveLength(3);
-        expect(createdContexts[2].close).toHaveBeenCalledTimes(1);
+        expect(createdContexts).toHaveLength(2);
+        expect(createdContexts[1].close).toHaveBeenCalledTimes(1);
         expect(disposeFailure).toHaveBeenCalledTimes(1);
         expect(deps.alertError).toHaveBeenCalledTimes(1);
         const alerted = deps.alertError.mock.calls[0][0];
         expect(alerted instanceof Error ? alerted.message : alerted).toBe("onnx inference failed");
+    });
+
+    it("cancels the local video decode without starting inference when the buffer arrives late", async () => {
+        const decode = deferred<AudioBuffer>();
+        nextDecodeAudio = () => decode.promise;
+        const dispose = vi.fn(async () => {});
+        const transcriber = Object.assign(vi.fn(), { dispose });
+        deps.pipeline.mockResolvedValueOnce(transcriber);
+        deps.selectFileByDom.mockResolvedValueOnce([makeFile("clip.mp4")]);
+
+        mountSubtitle();
+        await selectMode("whisperLocal");
+        clickButton(language.run);
+        await flush();
+        expect(createdContexts[0].decodeAudioData).toHaveBeenCalledTimes(1);
+
+        clickButton(language.cancel);
+        decode.resolve(fakeAudioBuffer(16_000));
+        await flush(30);
+
+        expect(createdContexts[0].close).toHaveBeenCalledTimes(1);
+        expect(dispose).toHaveBeenCalledTimes(1);
+        expect(transcriber).not.toHaveBeenCalled();
+        expect(deps.requestChatData).not.toHaveBeenCalled();
+        expect(deps.alertError).not.toHaveBeenCalled();
     });
 
     it("disposes a late-arriving pipeline when unmounted during model loading without starting decode", async () => {

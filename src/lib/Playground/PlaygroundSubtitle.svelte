@@ -194,8 +194,9 @@
         }
     }
 
-    async function decodeAudio(run: SubtitleRun, file: File) {
-        const context = new AudioContext();
+    async function decodeAudio(run: SubtitleRun, file: File, sampleRate?: number) {
+        // decodeAudioData resamples to the context's rate, defaulting to the device rate.
+        const context = new AudioContext({ sampleRate });
         run.audioContext = context;
         try {
             const data = await file.arrayBuffer();
@@ -294,39 +295,37 @@
     async function runWhisperMode(run: SubtitleRun, file: File, local: boolean) {
         const signal = run.controller.signal;
         let requestFile = file;
-        const ext = file.name.split(".").pop();
-
-        if (videoExtensions.includes(ext)) {
+        const isVideo = videoExtensions.includes(file.name.split(".").pop());
+        if (isVideo) {
             const duration = await probeDuration(run, file);
             if (!isRunActive(run)) return;
             if (isNaN(duration)) {
                 throw new Error("This video does not have a duration");
             }
+        }
 
+        if (isVideo && !local) {
             outputText = "Converting video to audio...\n\n";
             const audioBuffer = await decodeAudio(run, file);
             if (!isRunActive(run)) return;
 
-            const [left, right] = [audioBuffer.getChannelData(0), audioBuffer.getChannelData(1)];
-
-            const leftInt16 = new Int16Array(left.length);
-            const rightInt16 = new Int16Array(right.length);
-
-            for (let i = 0; i < left.length; i++) {
-                leftInt16[i] = left[i] * 0x7fff;
-                rightInt16[i] = right[i] * 0x7fff;
-            }
-
             const lamejs = await import("@breezystack/lamejs");
             if (!isRunActive(run)) return;
-            const mp3encoder = new lamejs.Mp3Encoder(2, 44100, 128);
+            const channels = Math.min(audioBuffer.numberOfChannels, 2);
+            const mp3encoder = new lamejs.Mp3Encoder(channels, audioBuffer.sampleRate, 128);
             const enc = new AppendableBuffer();
+            const [leftInt16, rightInt16] = Array.from({ length: channels }, (_, index) => {
+                const data = audioBuffer.getChannelData(index);
+                const samples = new Int16Array(data.length);
+                for (let i = 0; i < data.length; i++) samples[i] = data[i] * 0x7fff;
+                return samples;
+            });
 
             for (let pointer = 0; pointer < leftInt16.length; pointer += 1152) {
                 enc.append(
                     mp3encoder.encodeBuffer(
                         leftInt16.subarray(pointer, pointer + 1152),
-                        rightInt16.subarray(pointer, pointer + 1152),
+                        rightInt16?.subarray(pointer, pointer + 1152),
                     ),
                 );
                 if (pointer % 115200 === 0) {
@@ -342,7 +341,7 @@
         }
 
         if (local) {
-            const transcription = await transcribeLocally(run, requestFile);
+            const transcription = await transcribeLocally(run, file);
             if (!isRunActive(run)) return;
             outputText = transcription;
         } else {
@@ -439,20 +438,14 @@
             run.transcriber = transcriber;
             if (!isRunActive(run)) return;
 
-            const audioBuffer = await decodeAudio(run, file);
+            // Transformers accepts raw PCM at Whisper's 16 kHz rate without resampling it.
+            const audioBuffer = await decodeAudio(run, file, 16_000);
             if (!isRunActive(run)) return;
-            const combined = new Float32Array(audioBuffer.getChannelData(0).length);
-            for (let j = 0; j < audioBuffer.getChannelData(0).length; j++) {
-                for (let i = 0; i < audioBuffer.numberOfChannels; i++) {
-                    combined[j] += audioBuffer.getChannelData(i)[j];
-                }
-
-                if (combined[j] > 1) {
-                    combined[j] = 1;
-                }
-                if (combined[j] < -1) {
-                    combined[j] = -1;
-                }
+            const { length, numberOfChannels } = audioBuffer;
+            const combined = new Float32Array(length);
+            for (let i = 0; i < numberOfChannels; i++) {
+                const channel = audioBuffer.getChannelData(i);
+                for (let j = 0; j < length; j++) combined[j] += channel[j] / numberOfChannels;
             }
 
             outputText = "Transcribing... (This may take a while. Do not close the tab.)";
@@ -463,7 +456,13 @@
             if (!isRunActive(run)) return;
 
             run.inferenceActive = true;
-            const result = await transcriber(combined, { return_timestamps: true, language: sourceLang });
+            // Let the pipeline merge overlapping windows before it returns cue timestamps.
+            const result = await transcriber(combined, {
+                return_timestamps: true,
+                language: sourceLang,
+                chunk_length_s: 30,
+                stride_length_s: 5,
+            });
             if (!isRunActive(run)) return;
             const { chunks } = Array.isArray(result) ? result[0] : result;
 
