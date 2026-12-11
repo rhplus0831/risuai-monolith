@@ -58,19 +58,12 @@
         return cachedPopupEditorContext;
     });
 
-    const checkFlagContain = (flag: string, matchFlag: string) => {
-        if (flag.length === 1) {
-            matchFlag = value.flag.replace(/<(.+?)>/g, "");
-        }
-        return matchFlag.includes(flag);
-    };
+    // Keep each action block intact, including comma-separated actions and order metadata.
+    const flagTokens = (): string[] => value.flag.match(/<.+?>|[\s\S]/g) ?? [];
 
     const toggleFlag = (flag: string) => {
-        if (checkFlagContain(flag, value.flag)) {
-            value.flag = value.flag.replace(flag, "");
-        } else {
-            value.flag += flag;
-        }
+        const tokens = flagTokens();
+        value.flag = tokens.includes(flag) ? tokens.filter((token) => token !== flag).join("") : value.flag + flag;
     };
 
     const getOrder = (flag: string) => {
@@ -182,15 +175,17 @@
                 <!-- <span class="text-textcolor mt-6">FLAG:</span>
                 <TextInput size="sm" bind:value={value.flag} /> -->
                 <Accordion styled name="FLAGS">
+                    {@const activeFlags = flagTokens()}
                     <span class="text-textcolor mt-3">Normal Flag</span>
                     <div class="grid w-full grid-cols-2 rounded-md border border-darkborderc">
                         {#each flags as flag, i}
+                            {@const active = activeFlags.includes(flag[1])}
                             <button
                                 class="w-full bg-darkbg border-darkborderc text-sm py-1"
                                 class:border-r-1={i % 2 === 0}
                                 class:border-b-1={i < flags.length - 2}
-                                class:text-textcolor2={!checkFlagContain(flag[1], value.flag)}
-                                class:text-textcolor={checkFlagContain(flag[1], value.flag)}
+                                class:text-textcolor2={!active}
+                                class:text-textcolor={active}
                                 onclick={() => {
                                     toggleFlag(flag[1]);
                                 }}

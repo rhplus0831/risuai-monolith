@@ -15,6 +15,7 @@ import { activePreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { characterList, selectedCharacter } from "src/ts/storage/characterStore.svelte";
 import { selectCharacter, selectPreset } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { runRegexScripts } from "../../../../shared/scripts/regex.ts";
 import RegexList from "./RegexList.svelte";
 
 let instance: ReturnType<typeof mount>;
@@ -42,6 +43,39 @@ function install() {
 afterEach(async () => {
     await unmount(instance);
     target.remove();
+});
+
+it.each([
+    ["Move Top", "<move_top>", "Multi Line (m)", "m", "X", "Y\nab"],
+    ["Move Bottom", "<move_bottom>", "Multi Line (m)", "m", "X", "ab\nY"],
+    ["IN CBS Parsing", "<cbs>", "Dot All (s)", "s", "{{char}}", "aYb"],
+])("keeps %s active when toggling a native flag off", (action, token, native, letter, pattern, expected) => {
+    install();
+    selectPreset("p1");
+    activePreset.regex = [{ ...regex("rule"), in: pattern, out: "Y" }];
+    instance = mount(RegexList, { target, props: { value: activePreset.regex } });
+    flushSync();
+    const click = (label: string) => {
+        [...target.querySelectorAll("button")].find((button) => button.textContent.trim() === label)!.click();
+        flushSync();
+    };
+    click("rule");
+    target.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    flushSync();
+    click("FLAGS");
+    click(action);
+    click(native);
+    expect(activePreset.regex[0].flag).toBe(`g${token}${letter}`);
+    click(native);
+    expect.soft(activePreset.regex[0].flag).toBe(`g${token}`);
+
+    const result = runRegexScripts("aXb", activePreset.regex, {
+        mode: "editoutput",
+        chatID: -1,
+        parse: (text) => text.replace("{{char}}", "X"),
+        repeatBackSource: () => "",
+    });
+    expect(result.data).toBe(expected);
 });
 
 it.each(["character switch", "row replacement"])(
