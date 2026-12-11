@@ -1396,6 +1396,7 @@
 
 {#if currentHypaV3?.settings}
     {@const settings = currentHypaV3.settings}
+    {@const localSummarization = settings.summarizationModel !== "subModel"}
 
     <span class="text-textcolor">{language.SuperMemory} {language.model}</span>
     <SelectInput className="mb-4" bind:value={settings.summarizationModel}>
@@ -1406,12 +1407,14 @@
             <OptionInput value="Qwen3-8B-q4f32_1-MLC">Qwen3 8B (GPU)</OptionInput>
         {/if}
     </SelectInput>
-    {#if settings.summarizationModel !== "subModel"}
+    {#if localSummarization}
         <span class="text-draculared text-xs mb-2">{language.hypaV3Settings.localSummarizationWarning}</span>
-    {:else if memoryUsesPlugin}
-        <span class="text-draculared text-xs mb-2">{language.hypaV3Settings.pluginMemoryModelWarning}</span>
+    {:else}
+        {#if memoryUsesPlugin}
+            <span class="text-draculared text-xs mb-2">{language.hypaV3Settings.pluginMemoryModelWarning}</span>
+        {/if}
+        <span class="text-textcolor2 text-xs mb-4">{language.hypaV3Settings.requestTriggerNote}</span>
     {/if}
-    <span class="text-textcolor2 text-xs mb-4">{language.hypaV3Settings.requestTriggerNote}</span>
     <span class="text-textcolor">{language.summarizationPrompt} <Help key="summarizationPrompt" /></span>
     <div class="mb-4">
         <TextAreaInput
@@ -1503,7 +1506,7 @@
     <span class="text-textcolor"
         >{language.hypaV3Settings.gapConfirmTokensLabel} <Help key="hypaV3GapConfirmTokens" /></span
     >
-    <NumberInput marginBottom size="sm" min={0} bind:value={settings.gapConfirmTokens} />
+    <NumberInput marginBottom size="sm" min={0} disabled={localSummarization} bind:value={settings.gapConfirmTokens} />
     <span class="text-textcolor"
         >{language.hypaV3Settings.summaryChunkSeparatorLabel}
         <Help key="hypaV3SummaryChunkSeparator" /></span
@@ -1575,7 +1578,11 @@
             <div class="mb-2 flex items-center">
                 <Check
                     name={language.hypaV3Settings.enableSimilarityCorrectionLabel}
-                    bind:check={settings.enableSimilarityCorrection}
+                    disabled={localSummarization}
+                    bind:check={
+                        () => !localSummarization && settings.enableSimilarityCorrection,
+                        (value) => (settings.enableSimilarityCorrection = value)
+                    }
                 />
                 <Help key="hypaV3EnableSimilarityCorrection" />
             </div>

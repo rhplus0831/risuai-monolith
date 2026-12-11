@@ -276,7 +276,7 @@ export const languageChineseTraditional = {
         hypaV3DoNotSummarizeUserMessage:
             "啟用後，HypaV3 建立摘要時會略過使用者訊息；使用者訊息也不會計入每份摘要的最大訊息數",
         hypaV3EnableSimilarityCorrection:
-            "啟用後，會額外使用近期對話摘要作為相似度搜尋的查詢內容。無法與實驗版 HypaMemory V3 搭配使用",
+            "啟用後，會額外使用近期對話摘要作為相似度搜尋的查詢內容。僅適用於選用輔助模型的標準版 HypaV3。",
         hypaV3UseExperimentalImpl: "切換至實驗版 HypaMemory V3。會啟用速率限制設定，並改變相似度查詢方式",
         hypaV3AlwaysToggleOn: "啟用後，選擇角色時會自動開啟 HypaMemory",
         hypaV3SummarizationRequestsPerMinute:

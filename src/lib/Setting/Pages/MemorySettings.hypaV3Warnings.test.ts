@@ -7,8 +7,8 @@ import { createHypaV3Preset, resolveHypaV3Budget } from "../../../../shared/hypa
 // The HypaV3 section warns about the summarization model the server cannot run in the background:
 // a preset model other than `subModel` (a browser WebLLM model), else a `memory` slot that resolves
 // to a plugin model (one this tab registered or any `pluginmodel:::` id), through the real model
-// preset and profile routing. The request-trigger note is always shown; the gap threshold is
-// bound to the selected preset.
+// preset and profile routing. Only the auxiliary model supports the request-trigger note,
+// gap prompts and similarity correction.
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
@@ -84,6 +84,7 @@ describe("the HypaV3 summarization model warnings", () => {
         );
         expect(text(target)).toContain(strings().localSummarizationWarning);
         expect(text(target)).not.toContain(strings().pluginMemoryModelWarning);
+        expect(text(target)).not.toContain(strings().requestTriggerNote);
     });
 
     it("follows the selected preset's summarization model", () => {
@@ -107,6 +108,36 @@ describe("the HypaV3 gap threshold", () => {
         expect(input).toBeInstanceOf(HTMLInputElement);
         return input as HTMLInputElement;
     }
+
+    it("disables gap prompts and similarity correction for a local model and restores both preferences on switch back", () => {
+        const target = render(
+            { aiModel: "gpt-4o", subModel: "gpt-4o-mini" },
+            { enableSimilarityCorrection: true, gapConfirmTokens: 2500 },
+        );
+        const selected = settings.hypaV3Presets.items[0].settings;
+        const advanced = [...target.querySelectorAll("button")].find(
+            (button) => button.textContent?.trim() === "Advanced Settings",
+        );
+        advanced!.click();
+        flushSync();
+        const correction = () =>
+            [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
+                (input) => input.alt === strings().enableSimilarityCorrectionLabel,
+            );
+        selected.summarizationModel = "Qwen3-4B-q4f32_1-MLC";
+        flushSync();
+        expect(correction()).toMatchObject({ disabled: true, checked: false });
+        expect(gapInput(target).disabled).toBe(true);
+        expect(selected).toMatchObject({ enableSimilarityCorrection: true, gapConfirmTokens: 2500 });
+
+        selected.summarizationModel = "subModel";
+        flushSync();
+        expect(correction()).toMatchObject({ disabled: false, checked: true });
+        expect(gapInput(target)).toMatchObject({ disabled: false, value: "2500" });
+        correction()!.click();
+        flushSync();
+        expect(selected.enableSimilarityCorrection).toBe(false);
+    });
 
     it("shows the preset's value and writes an edit into the selected preset", () => {
         const target = render({ aiModel: "gpt-4o", subModel: "gpt-4o-mini" }, { gapConfirmTokens: 2500 });

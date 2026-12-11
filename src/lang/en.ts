@@ -577,7 +577,7 @@ export const languageEnglish = {
         hypaV3DoNotSummarizeUserMessage:
             "If enabled, user messages are excluded from the max messages per summary count.",
         hypaV3EnableSimilarityCorrection:
-            "Also uses a summary of recent messages as a similarity query. Does not apply to experimental HypaV3.",
+            "Also searches with a summary of recent messages. Requires standard HypaV3 and Auxiliary Model.",
         hypaV3UseExperimentalImpl:
             "Switches to the experimental HypaV3 implementation, enabling rate-limit settings and an updated query method.",
         hypaV3AlwaysToggleOn:
@@ -592,8 +592,7 @@ export const languageEnglish = {
             "The number of recent chat messages used as the query for similarity search. " +
             "Higher values use more chat context to determine similarity.",
         hypaV3GapConfirmTokens:
-            "When a send would leave more than this many tokens of older messages without summaries, it first asks whether to make those summaries now or to continue and let them be made in the background. " +
-            "Gaps up to this size are filled in the background without asking. At 0, any gap asks.",
+            "With Auxiliary Model, choose whether to summarize omitted messages now or in the background when they exceed this many tokens. Set 0 to ask about any gap.",
         hypaV3SummaryChunkSeparator: "Separator used to split summaries into chunks for similarity search.",
     },
     triggerCategories: {
@@ -3025,7 +3024,7 @@ export const languageEnglish = {
         pluginMemoryModelWarning:
             "Plugin memory models run in a connected browser tab—keep it open; sends wait for summaries to finish.",
         localSummarizationWarning:
-            "Local summarization models cannot run in the background, so sends that need new summaries fail. Sends using stored summaries still work.",
+            "Local models can’t generate summaries during sends or in the background. Sends reuse saved summaries, omit older messages that don’t fit without asking, and fail if a new summary is required.",
         requestTriggerNote:
             "If a character or module has a request trigger, summaries run during the send so the trigger applies.",
         summaryChunkSeparatorLabel: "Chunk Separator Regex",

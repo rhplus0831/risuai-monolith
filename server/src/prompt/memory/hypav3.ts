@@ -50,8 +50,8 @@ import type { MemoryHost, MemoryTokenizer } from "./host.ts";
  *   summary covers instead of summarizing it, and the warming of the new summaries' vectors.
  * - The summaries come from the job's `memory` request. A preset whose summarization model is one of
  *   the browser's WebLLM models cannot run here: the summary fails with an explicit error where the
- *   client would call the engine (`LOCAL_SUMMARIZATION_UNSUPPORTED`), so a send that needs no new
- *   summary still works.
+ *   client would call the engine (`LOCAL_SUMMARIZATION_UNSUPPORTED`). Standard selection skips
+ *   similarity correction for those presets and searches with the recent messages alone.
  * - The progress store's writes are `progress` notices to the job's tab.
  * - The random selection's shuffle draws from the host's random source.
  * - `summaryChunkSeparator` is the owner's setting; valid regular expressions run on script workers
@@ -1816,16 +1816,15 @@ async function selectStandard(
             // Raw recent chat search
             const queries = recentChats.map((chat) => chat.content);
 
-            if (settings.enableSimilarityCorrection && recentChats.length > 1 && options?.correction !== undefined) {
+            const correctSimilarity =
+                settings.summarizationModel === "subModel" &&
+                settings.enableSimilarityCorrection &&
+                recentChats.length > 1;
+            if (correctSimilarity && options?.correction !== undefined) {
                 // A correction query made for an earlier selection of the same history
                 queries.push(options.correction);
                 correction = options.correction;
-            } else if (settings.enableSimilarityCorrection && recentChats.length > 1) {
-                // Raw + Summarized recent chat search
-                // Summarizing is meaningful when there are more than 2 recent chats
-
-                // Attempt summarization
-
+            } else if (correctSimilarity) {
                 try {
                     const summarizeResult = await summarize(host, recentChats);
 

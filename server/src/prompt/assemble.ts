@@ -779,7 +779,8 @@ async function structuredMemoryStep(
  * inside the job (blocking) for every job kind. With one: a preview selects only; an input job
  * blocks when its summary requests must run in the job (`blockingReason`), else it selects only and,
  * when the history it leaves out (the gap) is over the preset's `gapConfirmTokens`, asks the owner
- * whether to summarize it now (an initial run, sequential, with the stop control) or go on.
+ * whether to summarize it now (an initial run, sequential, with the stop control) or go on. A WebLLM
+ * preset skips the question because neither the job nor a background task can run its summarizer.
  *
  * Every summary is saved as it is made (checkpoints, after a source validation of its window);
  * blocking and initial runs hold the chat's summary writer lease. A refused save ends the
@@ -806,7 +807,7 @@ async function hypaV3Step(
     const job = host.memoryJob;
     const { chats, currentTokens, maxContextTokens, tokenizer } = arg;
     // A missing preset is thrown without the algorithm's prefix.
-    getCurrentHypaV3Preset(memory);
+    const canSummarize = getCurrentHypaV3Preset(memory).settings.summarizationModel === "subModel";
 
     // The task input, captured before the step changes anything.
     const input =
@@ -965,8 +966,8 @@ async function hypaV3Step(
                         summaryCount: summaries.length,
                     }),
                 ),
-                // A task refuses a blocking chat and an input whose stored coverage is ahead of it.
-                lookahead: input !== null && blockingReason === null && !prepared.coverageAhead,
+                // Omit the background forecast when a task would refuse this chat or its input.
+                lookahead: canSummarize && input !== null && blockingReason === null && !prepared.coverageAhead,
             },
             ...(input ? { memoryTask: { input, due } } : {}),
         };
@@ -1149,7 +1150,7 @@ async function hypaV3Step(
             return failed(selection.error);
         }
         const gap = selection.trim?.gap;
-        if (memoryJob.input && gap && gap.tokens > prepared.settings.gapConfirmTokens) {
+        if (canSummarize && memoryJob.input && gap && gap.tokens > prepared.settings.gapConfirmTokens) {
             const planned = await part(() => planHypaV3Summaries(prepared));
             const choice = await memoryJob.confirmGap({ gapTokens: gap.tokens, plannedCalls: planned.llmCalls });
             memory.fence();

@@ -123,8 +123,10 @@ production calls the parts. Source validation before a summary save is described
 `hypaV3Step` in `server/src/prompt/assemble.ts` owns dispatch; its comment says which jobs block, select only, or ask
 the owner tab through `confirmMemoryGap`. Select-only previews skip similarity-correction calls.
 
-A server WebLLM summary attempt throws `LOCAL_SUMMARIZATION_UNSUPPORTED`. A send needing no new summary can still select
-stored ones. A detached task skips with `localSummarization`.
+With a local WebLLM summarization model, Memory Settings disables Similarity Correction and the gap threshold but keeps
+their saved values. Standard selection searches stored summaries using recent messages alone. Select-only sends trim
+uncovered history without asking to generate summaries or forecasting background work. A detached task skips with
+`localSummarization`. A blocking run that needs a new summary still fails with `LOCAL_SUMMARIZATION_UNSUPPORTED`.
 
 ### Summary writers
 
@@ -353,10 +355,10 @@ lookahead starts at stored coverage and does not defer summaries.
 - A message edited after a hand-off invalidates its window and every later one: a chat edited often while a long backlog
   is summarized can restart the backlog more than once (not measured). Decision: HypaV3 Background Memory D15 and D16,
   [archive](../archived-plan/README.md).
-- A select-only send leaves out the oldest uncovered history that does not fit the context (the protected tail always
-  stays) until a task covers it; a task that fails or is skipped (shown in the modal; a failure also as the gap
-  question's `lastTaskError`) leaves the gap for the next send's hand-off or question. Decision: HypaV3 Background
-  Memory, "Modes of the V3 step" and D10, [archive](../archived-plan/README.md).
+- A select-only send leaves out the oldest uncovered history that does not fit the context and keeps the protected tail.
+  A failed or skipped task leaves the gap for the next send. The modal shows the task outcome. The gap question, when
+  available, includes a failure's `lastTaskError`. See [HypaV3 job modes](#hypav3-job-modes) for local models. Decision:
+  HypaV3 Background Memory, "Modes of the V3 step" and D10, [archive](../archived-plan/README.md).
 - The no-memory trim question has gaps: the late removable-message cleanup in `assemblePrompt` (`removable`) runs after
   formatting and can still drop history without asking; an unanswered question (a timeout, a lost owner) ends the job
   with an English error, since the server has no localized channel for terminal errors; and a raw record write that

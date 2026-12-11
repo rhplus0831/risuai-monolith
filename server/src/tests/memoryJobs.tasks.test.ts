@@ -411,6 +411,59 @@ describe("HypaV3 with a memory task service", () => {
     );
 
     it(
+        "a WebLLM preset searches stored summaries with recent messages even when similarity correction is saved",
+        async () => {
+            await withHypaV3(
+                {
+                    summarizationModel: "Qwen3-4B-q4f32_1-MLC",
+                    enableSimilarityCorrection: true,
+                    recentMemoryRatio: 0,
+                    similarMemoryRatio: 1,
+                },
+                async () => {
+                    const chaId = await seedCharacter();
+                    await setChatMeta(chaId, { hypaV3Data: { summaries: seededSummariesWithCandidate } });
+                    const { terminal } = await job("send", chaId, {
+                        input: "Find the first steps",
+                        userMessageId: "u1",
+                    });
+                    expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                    expect(summaries()).toHaveLength(0);
+                    expect(embedCalls.flatMap((call) => call.input)).toContain("Find the first steps");
+                    expect(memoryCard(mains()[0].body.messages)?.content).toContain(seededSummary.text);
+                },
+            );
+        },
+        SLOW,
+    );
+
+    it(
+        "consecutive sends with a WebLLM preset trim uncovered history without offering generation or forecasting a background summary",
+        async () => {
+            await withHypaV3({ summarizationModel: "Qwen3-4B-q4f32_1-MLC", gapConfirmTokens: 0 }, async () => {
+                const chaId = await seedCharacter();
+                for (const userMessageId of ["u1", "u2"]) {
+                    const { events, terminal } = await job(
+                        "send",
+                        chaId,
+                        { input: "Hello", userMessageId },
+                        { answer: () => "generate" },
+                    );
+                    expect(questions(events)).toHaveLength(0);
+                    expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                    const memory = (await readChat(chaId)).data.message.at(-1).generationInfo.context.memory;
+                    expect(memory.coverage).toBe("gap");
+                    expect(memory.lookaheadIn).toBeUndefined();
+                }
+                expect(fake.leases).toHaveLength(0);
+                expect(summaries()).toHaveLength(0);
+                expect(mains()).toHaveLength(2);
+            });
+        },
+        SLOW,
+    );
+
+    it(
         "a gap over the threshold asks once with the planned count: 'continue', a dismissed question, and a running task's silence all trim and hand off; a failed task's error is shown",
         async () => {
             await withHypaV3({ gapConfirmTokens: 0 }, async () => {
