@@ -157,8 +157,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   chat.
 - Initial windows omit `memos` and `oocLog`. Counts come from `chatMetaCount`; panels hydrate named fields through
   `ensureChatMetaLoaded` before editing. Omitted fields cannot be submitted as empty replacements. Memo and bookmark
-  previews use `loadChatMessageRows`, without expanding the transcript. Reads retain pins and check revisions, owner
-  lifetimes and local work before installation.
+  omittedMeta. Reads retain pins and check revisions, owner lifetimes and local work before installation; `installRead`
+  commits `noteWindow` atomically before `changed`.
 - `selectChat` and `loadSelectionPreference` own selection persistence; `selectedChatLoad` drives loading/error/retry
   ([chat screen](chat-screen.md#chat-screen)). `selectedChatId` and `selectChat` keep the selection on active members
   (their comments). A trash update that affects the open chat closes it with a notice and runs `syncSelection`.
@@ -306,10 +306,13 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 
 ### Message editor drafts
 
-- `messageEditorDrafts.svelte.ts` keeps editor text across remounts and eviction. Its owner token and removal
-  subscription clear drafts when the character is replaced or the chat or message is deleted. An open message or
-  stored-translation editor warns if its base changed and keeps its draft until saved, discarded, deleted or reloaded. A
-  message draft records its base's `textExpectation` for [the save](#by-id-ops).
+- `messageEditorDrafts.svelte.ts` keeps editor text across remounts, eviction, and partial window shifts
+  (`!chatCoordinates(ref)?.partial`). An open message or stored-translation editor warns if its base changed and keeps
+  its draft until saved, discarded, deleted or reloaded; message drafts record `textExpectation` for
+  [the save](#by-id-ops).
+- Its owner token, `onChatRemoved`, and `onMessagesRemoved` (authoritative `ids` from `applyRemoval`/`installChatPatch`,
+  full-to-tail `survivingIds` from `applyChatHydration`/`applyRemoteChat`) drop drafts only when the character is
+  replaced or the chat or message is actually deleted.
 - [Message editors](chat-transcript.md#message-editors) describes how the transcript, bookmarks, and translation and
   partial editors share this store. In the store, start at `messageEditorReplyKey`, `openCachedTranslationDraft`, or
   `openPartialEditorDraft` for reply identity. The [composer journal](draft-recovery.md#composer-api) is separate.

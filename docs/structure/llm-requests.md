@@ -272,6 +272,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - Tool-call and overload retries stay bounded and abortable; the adapter and `outer.ts` comments own the retry limits. A
   job's own request reports each re-send right before it (`reportRetry` on `OuterRequestDeps` and `RequestContext`,
   supplied by `server/src/lua/bindings.ts`); the [job registry](server-generation.md#generation-channels) counts them.
+- `requestClaudeHTTP` and buffered `requestHTTPResponsesAPI` run tool follow-ups iteratively with bounded inner retries
+  via `toolRetryDelay` and `reportRetry`, forwarding `abortSignal` and `providerFailureOptions` and returning
+  `noRetry: true` on exhaustion, permanent error, or abort so outer loops never replay earlier rounds.
 - One tab request (`createLlmRequests` `start`) has one cumulative budget of tool calls and generation POSTs across
   adapter continuations and retries (`MAX_STANDALONE_TOOL_CALLS`, `MAX_STANDALONE_GENERATION_POSTS`); exhaustion ends
   the request, as a `noRetry` failure when no stream was delivered. A job's tool budget is its own. Transport calls

@@ -207,7 +207,8 @@ answer repairs the order through `repairCharacterOrder`, the `characterStore.sve
 - `effectiveCharacter(ref?)` and `effectiveCharacterState` are the synchronous, reactive display reads: the head for a
   group, an unpinned chat, or no chat; a read-only view (`effectiveView`) for a pinned chat whose snapshot is loaded;
   the head as a display fallback while it loads or when it is gone. `settledEffectiveCharacter` answers nothing in those
-  fallback states.
+  fallback states. `chatFollowsHead(ref)` in `characterVersions.svelte.ts` synchronously reports (without starting a
+  snapshot read) whether `ref` follows its owner's head card (an existing group or unpinned chat).
 - The view is one stable object per head record and snapshot: card fields come from the snapshot (an absent one is
   `undefined` and not a key), every other field is read from the head at each access, and a write through it throws.
   Chat-scoped readers use it; writers keep the head as their target.

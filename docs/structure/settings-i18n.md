@@ -185,9 +185,11 @@ Pages live in `src/lib/Setting/Pages/`.
 
 ### Prompt editors
 
-- `src/lib/UI/PromptDataItem.svelte` edits one `PromptItem`. `PromptSettings` supplies the preset's `promptSettings`.
-  Request Rules supplies a single plain type, `showType2={false}`, `cbs={false}`, and its `extra` rule controls. See the
-  component's `Props` and `popupMode` for how those options affect the editor.
+- `src/lib/UI/PromptDataItem.svelte` edits one `PromptItem`, preserving/normalizing `text`, narrow `PromptRole`
+  (`"assistant"` to `"bot"`, cache `"all"` or other values to `"system"` via `normalizePlainRole` and `isPlainRole`),
+  and `type2` (`isPlainSpecialType`) across `plain`/`jailbreak`/`cot` type transitions. `PromptSettings` supplies the
+  preset's `promptSettings`. Request Rules supplies a single plain type, `showType2={false}`, `cbs={false}`, and its
+  `extra` rule controls. See the component's `Props` and `popupMode` for how those options affect the editor.
 - `PromptSettings.svelte`'s toolbar expands or collapses every row (also Ctrl+Alt+O) and adds a row of the chosen type
   from `itemDefaults`, opened. A new `PromptItem` type needs an `itemDefaults` entry, which its `satisfies` check
   enforces, and a `language.promptEditor.types` label. Open rows are indices in `openedItemIndices`, cleared on a preset

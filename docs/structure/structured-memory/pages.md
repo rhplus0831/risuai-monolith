@@ -154,7 +154,9 @@ the memory fence.
 - `toolEntry` in `pages.ts` owns the eventless history shape. Notes and added sections reuse `create` and `edit` because
   older chat-file readers check the closed list of kinds.
 - The route commits the merge's page, event, thread, and fact remapping together. `mergedPages` defines which references
-  and logs it leaves as written, including what happens when the source is restored.
+  and logs it leaves as written, including what happens when the source is restored, and refuses merges in either
+  direction with `MemoryPageToolRefusal("invalid")` when a locked legacy section collides with a slot holding structured
+  entries.
 - Purge, merge, and split capture the chat before confirmation and carry it through `runTool`/`sendChange`; navigation
   never redirects the request to another chat.
 

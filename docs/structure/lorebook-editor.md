@@ -65,9 +65,15 @@
   turns read-only during the fence and editable after it, and a close after the fence saves through the lore writer.
   Every `LoreEntryFields` use passes [`onPopupUnsaved`](ui-theming.md#gui-primitives) (`lorePopupUnsaved`) for text it
   could not save ([Limitations](#limitations)).
-- Preserve `LoreBookData`'s delete cascade (its component contract). Bulk delete (`deleteSelected` in `LoreBookList`)
-  repeats it for the selected entries: it refuses when the fenced chat links one, rechecks the chat and owner after
-  confirmation, and removes the linked `child` entries with one `setChatMeta`.
+- Preserve `LoreBookData`'s delete cascade (its component contract): delete buttons capture click-time
+  `recordValueIdentity`, and `LoreBookList`'s `removeEntry` verifies it before mutating or cascading child links.
+- Bulk delete (`deleteSelected` in `LoreBookList`) repeats the cascade for the selected entries: it refuses when a
+  fenced head-following chat links one, rechecks the chat and owner after confirmation, and removes the linked `child`
+  entries with one `setChatMeta`. Both `LoreBookData` and `deleteSelected` check `chatFollowsHead(ref)` and skip
+  head-lore delete cascades and fences onto pinned chats.
+- `LoreBookSetting` auto-open (`settledEffectiveCharacter`) and `LoreOverrideList` orphan rendering and `resolveOrphan`
+  gate on settled snapshot state, rendering `language.loading`, `characterVersions.loadFailed`, or
+  `characterVersions.pinnedGoneNotice` while loading, failed, or missing.
 - Bulk selection belongs to the root `LoreBookList` and holds entries by `recordValueIdentity`, so an entry replaced by
   another writer drops out. Selection turns drag off. Bulk active, move and delete each write the whole list once and
   recheck the chat draft and fence for chat lore. Folders cannot be selected.

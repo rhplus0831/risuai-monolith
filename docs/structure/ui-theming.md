@@ -138,6 +138,10 @@ Look for component contracts in their `<script>` headers and module contracts in
   Adopting a distinct outside value resets the displayed draft and its comparison baseline.
 - `src/lib/UI/GUI/CheckInput.svelte` reads an absent value as false without writing through its setter on mount; user
   changes still write and notify once per change.
+- `src/lib/UI/GUI/MultiLangInput.svelte` commits to `value` only on user text input, resyncs on `value` and
+  `popupEditorContext` changes (promoting plain `xx` without mutating `value` and resetting `addingLang`), preserves
+  non-empty `xx` preambles, prunes other empty draft tabs on switch, filters existing languages out of `+` with an
+  overwrite guard, and passes `optimaizedInput={false}` with a language-scoped `popupEditorContext` to `TextAreaInput`.
 - `src/lib/UI/GUI/TextAreaInput.svelte`: textarea with an expandable popup. Its header defines popup guards through
   `popupEditorContext` and `onPopupUnsaved`. `PromptDataItem` and `RegexData` use `recordValueIdentity` to replace the
   context only on an owner or row change, so remote replacement drops the write-back and the changed text stays an
@@ -330,7 +334,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 - Focused:
   `pnpm --silent test:agent src/lib/ChatScreens src/lib/SideBars src/lib/UI src/lib/Others src/lib/Mobile src/ts/gui`,
-  plus `src/ts/{tokenCountField,stores.popupEditorSession}.test.ts` for the logic outside those folders.
+  plus `src/ts/{tokenCountField,stores.popupEditorSession}.test.ts` for the logic outside those folders
+  (`src/lib/UI/GUI/MultiLangInput.test.ts` covers `MultiLangInput` resyncing, tab pruning, and `+` filtering).
 - `slow`: none in this guide's paths.
 - `e2e` for the sidebar and settings: `e2e/personaBinding.spec.ts` (binding panel and Chat Settings dialog),
   `e2e/readersCharacters.spec.ts` (sidebar folder menu stays addressed while the order changes),

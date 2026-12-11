@@ -29,6 +29,9 @@
   `getKeypairStore`).
 - `getNodetextToSentence` flattens a rendered paragraph to Markdown-like text for `translateHTML`'s
   [combine translation](translation.md#translator). Its comment covers the line break after a `<br>`.
+- `encodeMultilangString` prepends `data.xx` once, skips `xx` in the section loop and empty sections, and ignores
+  prototype-pollution keys; `parseMultilangString` guards non-string inputs, preserves empty sections, consumes
+  separator newlines so `xx` keeps exact preamble text, and ignores prototype-pollution keys.
 
 ### Alert queue
 

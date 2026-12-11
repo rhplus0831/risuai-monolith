@@ -175,6 +175,9 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   `language.mcpAccessPrompt`, injectable via constructor `confirm`): `fs_delete_file`, `fs_move_file` (one confirmation
   at entry via unconfirmed internal copy/delete), and overwriting existing targets in `fs_write_file`/`fs_copy_file`.
   Declining returns `"Access denied by user."` untouched; `directoryHandle` is re-checked after `await`.
+- `FileSystemClient.moveFile` and `copyFile` refuse same-entry operations non-destructively via three-tier
+  `isSameFileEntry` (normalized path segments, handle `isSameEntry`, and canonical on-disk segment resolution) both
+  before confirmation and after `confirmAccess`.
 - `ModuleHandler` (`shared/mcp/risuaccess/modules.ts`) keeps `lowLevelAccess` readable via `risu-get-module-info`, omits
   it from `risu-set-module-info`'s schema, and rejects payloads with an own `lowLevelAccess` property before
   `writeConfirmed`.
@@ -210,11 +213,12 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - `util/playwright/checkMcpFixes.mjs`: a manual browser check with a local MCP server that can refuse a token and rotate
   the refresh grant.
 - `googlesearchclient.test.ts` mocks `auxFetch` and `auxSecretSet` for the keyed search and the first-use key prompt.
-- `filesystemclient.test.ts` covers tool advertisement, no-directory errors, and destructive-operation confirmation
-  (`fs_delete_file`, `fs_move_file`, and overwriting `fs_write_file`/`fs_copy_file`) over a mock
-  `FileSystemDirectoryHandle`. `risuaccess/tests/{modules,moduleWriters}.test.ts` cover `lowLevelAccess` read-only
-  enforcement. Not tested: real browser `FileSystemDirectoryHandle` I/O, PDF rendering, and cancellation while the job
-  channel's dynamic MCP registry import is pending.
+- `filesystemclient.test.ts` covers tool advertisement, no-directory errors, destructive-operation confirmation
+  (`fs_delete_file`, `fs_move_file`, and overwriting `fs_write_file`/`fs_copy_file`), and same-entry
+  `fs_move_file`/`fs_copy_file` refusals over a mock `FileSystemDirectoryHandle`.
+  `risuaccess/tests/{modules,moduleWriters}.test.ts` cover `lowLevelAccess` read-only enforcement. Not tested: real
+  browser `FileSystemDirectoryHandle` I/O, PDF rendering, and cancellation while the job channel's dynamic MCP registry
+  import is pending.
 
 ## Known Hazards
 

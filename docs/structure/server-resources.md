@@ -326,7 +326,8 @@ The store lives under `save/` ([Disk layout](self-host-server.md#disk-layout)). 
 - `chatRerollAttempts` holds an in-place reroll's rollback payload per chat: the complete earlier reply and the
   attempt-owned variables, within `MAX_REROLL_ROLLBACK_BYTES` and `MAX_REROLL_ROLLBACK_TOTAL_BYTES`. No job survives a
   restart, so `openChatSchema` restores and deletes each unfinished attempt in its open transaction, before the summary
-  rebuild. A restore starts the table empty.
+  rebuild. Snapshot walks (`walkChatSnapshot`) apply unfinished attempts before install, leaving the restored table
+  empty.
 - `pendingPluginStorageDeletion` lists plugin names whose owned `pluginStorage` namespaces wait for removal
   ([plugin uninstall](#plugin-uninstall-store-side)). A whole-store replacement empties it.
 

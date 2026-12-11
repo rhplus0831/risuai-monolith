@@ -82,9 +82,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - Commands share the [plugin chat instance lifecycle](plugin-chat-instances.md#creation-and-binding). The tab can wait
   for instances before preflight and binds them for its own creation before `onStart` and the follow. If `onStart`
   throws, the tab still follows the admitted job to release its holds (`runPinnedServerJob`).
-- `runLuaInteractionTrigger` dispatches `onButtonClick` or `onFormSubmit` to the character's Lua scripts and then the
-  modules' under one job budget. `runManualTrigger` runs `createTriggerRuntime` on a working chat copy. See the runner
-  comments for handler failure, load failure and stop behavior.
+- `runLuaInteractionTrigger` routes `onButtonClick` and `onFormSubmit` runs through `setup.runLua` (entering
+  `withChatReadView`), dispatching to the character's Lua scripts and then the modules' under one job budget.
+  `runManualTrigger` runs `createTriggerRuntime` on a working chat copy. See the runner comments for handler failure,
+  load failure and stop behavior.
 - `risu-id` travels in `context.triggerId` for the job's `{{trigger_id}}`. The row sets the browser's
   `CurrentTriggerIdStore` in `onStart` for display and defers clearing it for 100 ms after the follow. The owner token
   keeps an older job's cleanup from clearing a newer trigger's value (`handleButtonTriggerWithin`).
@@ -173,8 +174,12 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   owner/list replacement or editor destruction.
 - The v2 effect form captures the owner, trigger and effect identities and the affected block before detaching.
   `saveEffectEdit` resolves them again and keeps the draft instead of saving when any changed.
-- Regex deletion captures owner and row identity before confirmation and resolves that row again before removal; preset
-  imports parse a detached list and apply only while the captured owner/list remains current.
+- Regex deletion captures owner and row identity before confirmation and resolves that row again before removal;
+  `RegexList.svelte` imports call `importRegex([])`, abort on cancel or changed owner/`recordValueIdentity`, and append
+  to the current list.
+- `TriggerV2List.svelte` blocks `deleteEffect` and `copyEffect` on `v2EndIndent` and `v2Header` (and `copyEffect` on
+  `v2Else`), rejects standalone structural markers at `clipboard.value[0]` in `pasteEffect` while allowing valid effect
+  pastes onto `v2EndIndent`, and clamps `selectedEffectIndex` to `-1` when the effect list becomes empty.
 - `regexScriptCacheKey` shares `parseFlagActions` with execution. It expands the input pattern when `ableFlag` is on and
   an action is `cbs`, including comma-separated blocks such as `<cbs,no_end_nl>`. Its `onPattern` passes the same
   expanded patterns to the shared `editprocess` cache key (`sharedScriptKey` in `server/src/prompt/scripts.ts`). The
@@ -187,9 +192,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   requires equal role and text. Unmatched input rows get fresh ids, and omitted rows are removed.
 - Each live Lua run reads the chat through one view captured at its start (`withChatReadView`, entered by `runLua`).
   Indexes resolve against that view plus the run's own accepted writes. Indexed setters refuse with a warning when the
-  target field changed since the read, insertions refuse when their anchor is gone, and live `setFullChat` refuses when
-  the stored chat differs from the view. Queued variable and note setters update the view immediately; their flush
-  advances its revision only across the job's own write, never an external edit.
+  target field changed since the read, insertions refuse when their anchor is gone, and live `setFullChat`
+  (`setFullChatMain`) fails closed without a read view or when the stored chat differs from the view. Queued variable
+  and note setters update the view immediately; their flush advances its revision only across the job's own write, never
+  an external edit.
 - A trigger effect or Lua function that changes a character writes one field of the run's character; never the selected
   index or the whole working copy.
 - While the job's chat is pinned to a character version snapshot, `patchCharacter` in `server/src/lua/bindings.ts`

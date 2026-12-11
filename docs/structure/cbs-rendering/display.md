@@ -94,6 +94,10 @@ edits.
   message id, `proceedWithEdit` opens a draft through `openPartialEditorDraft`. Remounts release the draft for reuse
   when the same range is selected again. See [Message editors](../chat-transcript.md#message-editors) for reply and
   range identity.
+- In `partialEdit.ts`, Stage 2 anchor pairing bounds span length (`maxSpanLen`), rejects blank-line crossings for
+  single-paragraph selections, checks interior similarity (`stripInlineMarkup`, `bigramSimilarity`, and CBS macro
+  precision), clamps confidence below `0.95`, and deduplicates overlapping spans; Stage 3 fuzzy matching clamps
+  `maxDist = Math.min(CUTOFF, threshold)` and gates candidates on `d <= maxDist`.
 - The row's `handlePartialEditSave` cancels the original edit's `save` event when the target is locked. The controller
   keeps the draft on refusal. An original-text save carries the `TextEditExpectation` captured at selection
   ([by-id ops](../chat-store.md#by-id-ops)) into `setMessageText`, so an edit of a body that a Continue or candidate
@@ -199,8 +203,9 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
   abort or reject a render between its awaits.
 
 - The [browser golden fixture](transforms.md#tests) excludes stored inlays and embedding-based dynamic assets. Tab media
-  paths have focused coverage in `src/ts/parser/tests/{inlayAssets,parseMarkdownLifetime}.test.ts`. Not directly tested:
-  the partial-edit matcher’s anchor, fuzzy and bigram stages.
+  paths have focused coverage in `src/ts/parser/tests/{inlayAssets,parseMarkdownLifetime}.test.ts`.
+  `src/ts/parser/tests/partialEdit.test.ts` covers occurrences, Stage 2 anchor pairing, and Stage 3 fuzzy cutoff
+  clamping; not directly tested: the partial-edit matcher’s Stage 4 bigram fallback stage.
 
 ## Known Hazards
 
