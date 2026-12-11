@@ -19,6 +19,9 @@ import type { PluginCallContext } from "../../plugins/apiV3/pluginContext";
  * shared through `readyTabClient` with callbacks in `src/ts/network/jobChannel.ts`.
  */
 
+/** Shared by a tab request's callbacks and the requests they start, independent of the chat and registry. */
+export type McpRequestState = { runLLMActive: boolean };
+
 export type MCPToolWithURL = MCPTool & {
     mcpURL: string;
 };
@@ -327,6 +330,8 @@ type ChatToolClient = {
         toolName: string,
         args: any,
         scope?: PresetScope,
+        signal?: AbortSignal,
+        state?: McpRequestState,
     ): Promise<RPCToolCallContent[]>;
 };
 
@@ -349,6 +354,7 @@ export async function callMCPTool(
     chatRef?: ModuleChatRef,
     context?: PluginCallContext,
     signal?: AbortSignal,
+    state?: McpRequestState,
 ): Promise<RPCToolCallContent[]> {
     const held: AnyMCPClient[] = [];
     try {
@@ -372,7 +378,7 @@ export async function callMCPTool(
                         context && chatRef && sameChat(context.chatRef, chatRef)
                             ? { presetId: context.presetId, modelPresetId: context.modelPresetId }
                             : undefined;
-                    return await client.callToolForChat(chatRef, methodName, args, scope);
+                    return await client.callToolForChat(chatRef, methodName, args, scope, signal, state);
                 }
                 return await client.callTool(methodName, args, undefined, signal);
             }
@@ -401,8 +407,9 @@ export async function callTool(
     chatRef?: ModuleChatRef,
     context?: PluginCallContext,
     signal?: AbortSignal,
+    state?: McpRequestState,
 ) {
-    return await callMCPTool(methodName, args, chatRef, context, signal);
+    return await callMCPTool(methodName, args, chatRef, context, signal, state);
 }
 
 /**

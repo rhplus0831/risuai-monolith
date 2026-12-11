@@ -45,6 +45,7 @@ const stubs = vi.hoisted(() => ({
     },
 }));
 
+vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock());
 vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: stubs.alertError,
@@ -200,8 +201,8 @@ function assembleFixture(unloaded: readonly string[]) {
  * plugin context captures in the cases below: never selected, so a request that carries them proves
  * the capture (a captured preset that does not exist is refused).
  */
-function installSettings() {
-    const { aiModel, currentPluginProvider, customTokenizer, ...raw } = { ...stubs.db };
+function installSettings(extra: Record<string, unknown> = {}) {
+    const { aiModel, currentPluginProvider, customTokenizer, ...raw } = { ...stubs.db, ...extra };
     raw.botPresets = [
         { id: "preset-1", name: "Preset 1" },
         { id: "preset-2", name: "Preset 2" },
@@ -1084,7 +1085,14 @@ describe("the callbacks", () => {
         );
 
         expect(await requestServer({ ...baseArg(), toolChatRef: null }, "model", null)).toEqual(success.response);
-        expect(stubs.callTool).toHaveBeenCalledExactlyOnceWith("read", {}, null, undefined, expect.any(AbortSignal));
+        expect(stubs.callTool).toHaveBeenCalledExactlyOnceWith(
+            "read",
+            {},
+            null,
+            undefined,
+            expect.any(AbortSignal),
+            expect.any(Object),
+        );
     });
 
     it("passes the exact request controller to an MCP call and aborts its pending fetch when the consumer cancels", async () => {
@@ -1170,6 +1178,7 @@ describe("the callbacks", () => {
             { chaId: "char-9", chatId: "chat-9" },
             expect.objectContaining({ chatRef: { chaId: "char-9", chatId: "chat-9" }, ...scope }),
             expect.any(AbortSignal),
+            expect.any(Object),
         );
         const sent = answers();
         expect(sent.every((entry) => entry.path === "/api/llm/request/req-1/answer")).toBe(true);
@@ -1301,6 +1310,157 @@ describe("the callbacks", () => {
         await flushTick();
         expect(stubs.callTool).toHaveBeenCalledTimes(1);
         // The request is dead: the late answer is not posted either.
+        expect(answers()).toHaveLength(0);
+    });
+});
+
+describe("internal:aiaccess callbacks", () => {
+    const chatRef = { chaId: "char-9", chatId: "chat-9" };
+    const runLLM = (id: string): LlmRequestEvent => ({
+        type: "callback",
+        name: "mcpTool",
+        id,
+        payload: { name: "runLLM", args: { model: "normal", messages: [{ role: "user", content: id }] } },
+    });
+
+    beforeEach(async () => {
+        // Exercise discovery and dispatch through the real registry on both sides of the nested request.
+        const mcp = await vi.importActual<typeof import("../../mcp/mcp")>("../../mcp/mcp");
+        stubs.getTools.mockImplementation(mcp.getTools);
+        stubs.callTool.mockImplementation(mcp.callTool);
+        installSettings({
+            modules: [
+                { id: "ai", name: "AI", lorebook: [], mcp: { url: "internal:aiaccess" } },
+                { id: "dice", name: "Dice", lorebook: [], mcp: { url: "internal:dice" } },
+            ],
+            enabledModules: ["ai", "dice"],
+            requestRetrys: 0,
+        });
+    });
+
+    it("refuses another runLLM in the same request while its child runs, but keeps other tools and subsequent calls", async () => {
+        const parent = controlledResponse();
+        const child = controlledResponse();
+        const calls: LlmRequestBody[] = [];
+        const pending = new Set(["nested", "concurrent", "dice"]);
+        stubs.fetch.mockImplementation(async (path, init) => {
+            const body = JSON.parse(init!.body as string);
+            if (path.endsWith("/answer")) {
+                if (pending.delete(body.callbackId) && !pending.size) {
+                    child.event(success);
+                    child.close();
+                } else if (body.callbackId === "first") {
+                    parent.event(runLLM("later"));
+                } else if (body.callbackId === "later") {
+                    parent.event(success);
+                    parent.close();
+                }
+                return Response.json({ accepted: true });
+            }
+            calls.push(body);
+            if (calls.length === 1) {
+                parent.event(accepted);
+                parent.event(runLLM("first"));
+                return parent.response;
+            }
+            if (calls.length === 2) {
+                parent.event(runLLM("concurrent"));
+                child.event({ type: "accepted", id: "child" });
+                child.event(runLLM("nested"));
+                child.event({
+                    type: "callback",
+                    name: "mcpTool",
+                    id: "dice",
+                    payload: { name: "rollDice", args: { notation: "1d1" } },
+                });
+                return child.response;
+            }
+            return sseResponse([accepted, success]);
+        });
+
+        expect(await requestChatData({ ...baseArg(), chatRef }, "model")).toEqual(success.response);
+        expect(calls.map((body) => body.arg.formated[0].content)).toEqual(["hi", "first", "later"]);
+        expect(calls[1].tools.map((tool) => tool.name)).toEqual(["runLLM", "rollDice"]);
+        const results = Object.fromEntries(answers().map(({ body }) => [body.callbackId, body]));
+        for (const id of ["nested", "concurrent"]) {
+            expect(results[id]).toMatchObject({ outcome: "failed", error: expect.stringContaining("runLLM") });
+        }
+        expect(results.dice).toMatchObject({
+            outcome: "answered",
+            value: [{ text: expect.stringContaining("Rolled 1d1: 1") }],
+        });
+        for (const id of ["first", "later"]) {
+            expect(JSON.parse(results[id].value[0].text)).toEqual({ success: true, message: "ok" });
+        }
+    });
+
+    it("lets a separate request for the same chat use runLLM while the first child is running", async () => {
+        const first = controlledResponse();
+        const second = controlledResponse();
+        const started = deferred();
+        const release = deferred<Response>();
+        stubs.fetch
+            .mockResolvedValueOnce(first.response)
+            .mockImplementationOnce(async () => {
+                started.resolve();
+                return release.promise;
+            })
+            .mockResolvedValueOnce(second.response)
+            .mockImplementation(async (path, init) => {
+                if (!path.endsWith("/answer")) return sseResponse([accepted, success]);
+                const parent = JSON.parse(init!.body as string).callbackId === "first" ? first : second;
+                parent.event(success);
+                parent.close();
+                return Response.json({ accepted: true });
+            });
+
+        const request = requestChatData({ ...baseArg(), chatRef }, "model");
+        first.event(accepted);
+        first.event(runLLM("first"));
+        await started.promise;
+        second.event({ type: "accepted", id: "independent" });
+        second.event(runLLM("second"));
+        expect(await requestChatData({ ...baseArg(), chatRef }, "model")).toEqual(success.response);
+        release.resolve(sseResponse([accepted, success]));
+        expect(await request).toEqual(success.response);
+        expect(answers().map(({ body }) => [body.callbackId, body.outcome])).toEqual([
+            ["second", "answered"],
+            ["first", "answered"],
+        ]);
+    });
+
+    it.each([
+        ["cancel", "Aborted"],
+        ["timeout", "callback timed out"],
+        ["truncation", "The server ended the request without an answer"],
+    ])("aborts a pending runLLM request when its parent ends by %s", async (end, message) => {
+        const parent = controlledResponse();
+        const controller = new AbortController();
+        const started = deferred<AbortSignal>();
+        const response = deferred<Response>();
+        stubs.fetch.mockResolvedValueOnce(parent.response).mockImplementationOnce(async (_path, init) => {
+            started.resolve(init!.signal!);
+            return response.promise;
+        });
+        const request = requestChatData({ ...baseArg(), chatRef }, "model", controller.signal);
+        parent.event(accepted);
+        parent.event(runLLM("first"));
+        const signal = await started.promise;
+        expect(signal.aborted).toBe(false);
+        if (end === "cancel") {
+            controller.abort();
+            expect(signal.aborted).toBe(true);
+            parent.close();
+        } else if (end === "timeout") {
+            parent.event({ type: "error", message });
+        } else {
+            parent.close();
+        }
+        expect(await request).toMatchObject({ type: "fail", result: message });
+        const aborted = signal.aborted;
+        response.resolve(sseResponse([accepted, success]));
+        await stubs.callTool.mock.results[0].value;
+        expect(aborted).toBe(true);
         expect(answers()).toHaveLength(0);
     });
 });

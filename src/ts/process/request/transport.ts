@@ -41,7 +41,7 @@ import { epochMismatch, getResourceEpoch } from "src/ts/storage/resourceClient";
 import { waitForResourceFlush } from "src/ts/storage/resourceFlushWait";
 import { flushResources } from "src/ts/storage/resourceSync.svelte";
 import { saveInlayedSignature, setInlayAsset, writeInlayImage } from "../files/inlays";
-import { callTool, decodeToolCall, encodeToolCall } from "../mcp/mcp";
+import { callTool, decodeToolCall, encodeToolCall, type McpRequestState } from "../mcp/mcp";
 import type { MCPTool } from "../mcp/mcplib";
 import type { ModelModeExtended } from "./shared";
 
@@ -71,6 +71,8 @@ export type TransportArgument = RequestArgs & {
     /** A chatless request's captured ids (`requestDataArgument.requestIds`). */
     requestIds?: { presetId: string; modelPresetId: string; personaId: string };
     tools?: MCPTool[];
+    /** Tab-only state shared with the request that called runLLM. */
+    mcpState?: McpRequestState;
     /** The selection that supplied discovered tools for a chatless request. */
     toolChatRef?: ChatRef | null;
     /** The request chat's owner when the request began (`requestChatData`); captured here otherwise. */
@@ -366,6 +368,7 @@ export async function requestServer(
         parseChatRef,
         toolChatRef,
         pluginContext,
+        mcpState: arg.mcpState,
         scope,
         targetsHeld,
     });
@@ -500,6 +503,7 @@ async function parseInLoadedChat(
 
 type ReadOptions = {
     pluginContext?: PluginCallContext;
+    mcpState?: McpRequestState;
     controller: AbortController;
     detach: () => void;
     clientId: string;
@@ -533,6 +537,7 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
     let lane: Promise<void> = Promise.resolve();
     // One answer per callback id, computed once: a repeat (in flight or done) reuses it.
     const answers = new Map<string, Promise<LlmCallbackAnswer>>();
+    const mcpState = options.mcpState ?? { runLLMActive: false };
     /** Set when the request ended here (cancelled, failed): nothing more is handled or started. */
     let stopped = false;
 
@@ -585,6 +590,7 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
                     options.toolChatRef,
                     options.pluginContext,
                     options.controller.signal,
+                    mcpState,
                 );
             } else {
                 const target = event.payload.chatRef ?? options.parseChatRef;
@@ -606,7 +612,7 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
         let answer = answers.get(event.id);
         if (!answer) {
             if (stopped) {
-                // Not started after the request ended (one already running cannot be stopped).
+                // No new callback after the request ended.
                 return;
             }
             answer = compute(event);
@@ -723,14 +729,17 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
                 stream?.close();
                 stream = null;
                 return;
-            case "error":
+            case "error": {
+                const error = new Error(event.message);
                 if (!settled) {
                     respond(fail(event.message));
                 } else {
-                    stream?.error(new Error(event.message));
+                    stream?.error(error);
                     stream = null;
                 }
+                stop(error);
                 return;
+            }
         }
     }
 
@@ -768,8 +777,8 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
                 }
             }
             await lane;
-            // The request is over: a tool still running answers nobody.
-            stopped = true;
+            // Even a truncated response must cancel any tool still running.
+            options.controller.abort();
             // The stream ended without a terminal event: a truncated answer is a failure.
             if (!settled) {
                 respond(fail("The server ended the request without an answer"));

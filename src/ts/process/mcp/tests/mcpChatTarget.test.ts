@@ -346,7 +346,8 @@ describe("callMCPTool and internal:aiaccess", () => {
         try {
             selectCharacter("a");
             selectChat("a", "a1");
-            const pending = mcp.callMCPTool("runLLM", { model: "lite", messages }, A1, context);
+            const controller = new AbortController();
+            const pending = mcp.callMCPTool("runLLM", { model: "lite", messages }, A1, context, controller.signal);
             selectCharacter("b");
             selectChat("b", "b1");
             selectPreset("pb");
@@ -366,6 +367,7 @@ describe("callMCPTool and internal:aiaccess", () => {
                     }),
                 }),
                 "otherAx",
+                controller.signal,
             );
         } finally {
             vi.mocked(requestChatData).mockReset();

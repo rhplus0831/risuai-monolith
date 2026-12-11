@@ -40,7 +40,7 @@ import {
 import { channelCallTargets } from "../../network/channelCallSource";
 import { getUserName, sleep } from "../../util";
 import type { OpenAIChat } from "../index.svelte";
-import { getTools } from "../mcp/mcp";
+import { getTools, type McpRequestState } from "../mcp/mcp";
 import type { MCPTool } from "../mcp/mcplib";
 import { unstringlizeChat } from "../stringlize";
 import { applyChatTemplate } from "../templates/chatTemplate";
@@ -110,6 +110,8 @@ interface requestDataArgument {
     requestIds?: ChatContextIds;
     escape?: boolean;
     tools?: MCPTool[];
+    /** A nested AI access request shares its parent's guard for tool callbacks. */
+    mcpState?: McpRequestState;
     /** The selection captured for MCP discovery when a request names no chat. */
     toolChatRef?: ChatRef | null;
     allowConfiguredTools?: boolean;

@@ -7,7 +7,7 @@ import type { PluginCallContext } from "../../plugins/apiV3/pluginContext";
  * Base for internal and plugin clients. The remote client is `src/ts/process/mcp/mcplib.ts`.
  * Listing and calls accept a trailing caller signal for cancellable network work.
  * Dispatchers pass the optional trailing `context` only to `plugin:` clients. A client whose tools
- * act on a chat also implements `callToolForChat(chatRef, name, args, scope?)`:
+ * act on a chat also implements `callToolForChat(chatRef, name, args, scope?, signal?, state?)`:
  * `callMCPTool` in `src/ts/process/mcp/mcp.ts` uses it for any supplied chat argument, including
  * `null`, and uses `callTool` only when that argument is `undefined` (no request chat).
  */
