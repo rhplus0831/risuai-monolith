@@ -38,7 +38,7 @@ function render() {
     const onClose = vi.fn();
     const target = document.createElement("div");
     document.body.appendChild(target);
-    mounted.push(mount(PromptDiffModal, { target, props: { firstPresetId: 0, secondPresetId: 1, onClose } }));
+    mounted.push(mount(PromptDiffModal, { target, props: { firstPresetId: "p1", secondPresetId: "p2", onClose } }));
     flushSync();
     return { target, onClose };
 }

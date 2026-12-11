@@ -34,6 +34,7 @@ vi.mock("src/ts/parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: str
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
 import { MODEL_PRESET_DEFAULT_NAME, normalizeModelPreset, normalizeModelProfile } from "../../../shared/presets.ts";
+import type { PromptItem, PromptItemCache, PromptItemPlain } from "src/ts/process/prompt";
 import {
     settings,
     activePreset,
@@ -184,6 +185,124 @@ describe("the prompt preset list", () => {
         flushSync();
         expect(activePreset.id).toBe("p2");
         expect(activeModelPreset.id).toBe("m1");
+    });
+});
+
+describe("prompt template comparison", () => {
+    const plain: PromptItemPlain = { type: "plain", type2: "normal", role: "system", text: "Welcome" };
+    const cache: PromptItemCache = { type: "cache", name: "Boundary", depth: 3, role: "assistant" };
+
+    async function compare(first: PromptItem[] | undefined, second: PromptItem[] | null) {
+        installFlatDatabase({
+            characters: [],
+            showPromptComparison: true,
+            botPresets: [
+                { id: "p1", name: "One", ...(first && { promptTemplate: first }) },
+                { id: "p2", name: "Two", promptTemplate: second },
+                { id: "p3", name: "Three", promptTemplate: [{ ...plain, name: "Unrelated" }] },
+            ],
+            promptDiffPrefs: {
+                diffStyle: "intraline",
+                formatStyle: "card",
+                viewStyle: "unified",
+                isGrouped: false,
+                showOnlyChanges: true,
+                contextRadius: 0,
+            },
+        });
+        const list = render("prompt");
+        const pick = (name: string) => {
+            list.icon(list.rowNamed(name), "git-compare")!.click();
+            flushSync();
+        };
+        pick("One");
+        pick("Two");
+        await vi.dynamicImportSettled();
+        flushSync();
+        const modal = () => list.target.querySelector(".z-50");
+        const text = () => modal()?.textContent?.replace(/\s+/g, " ");
+        return { list, pick, modal, text };
+    }
+
+    it.each(["plain", "jailbreak", "cot"] as const)(
+        "shows a %s role edit with Only changes in Card and Raw",
+        async (type) => {
+            const { modal, text } = await compare([{ ...plain, type }], [{ ...plain, type, role: "user" }]);
+            expect(text()).toContain("Modified");
+            expect(text()).toContain("system");
+            expect(text()).toContain("user");
+            modal()!.querySelector<HTMLInputElement>('input[value="raw"]')!.click();
+            flushSync();
+            expect(text()).toContain("system");
+            expect(text()).toContain("user");
+            expect(text()).not.toContain("No changes");
+        },
+    );
+
+    it("compares a block's role against its implicit system role", async () => {
+        const { text } = await compare([{ type: "persona" }], [{ type: "persona", role2: "bot" }]);
+        expect(text()).toContain("Modified");
+        expect(text()).toContain("system");
+        expect(text()).toContain("bot");
+    });
+
+    it("includes role edits in the Legacy text comparison", async () => {
+        const { modal, text } = await compare([plain], [{ ...plain, role: "user" }]);
+        const legacy = [...modal()!.querySelectorAll("label")].find((label) => label.textContent?.trim() === "Legacy");
+        legacy!.querySelector("input")!.click();
+        flushSync();
+        await vi.waitFor(() => expect(text()).toContain("system"));
+        expect(text()).toContain("user");
+    });
+
+    it("counts an added Cache item and shows its name, role and depth", async () => {
+        const { text } = await compare([plain], [plain, cache]);
+        expect(text()).toContain("total 1 → 2");
+        expect(text()).toContain("Added");
+        expect(text()).toContain(cache.name);
+        expect(text()).toContain(cache.role);
+        expect(text()).toContain(`${language.depth}: ${cache.depth}`);
+    });
+
+    it.each([{ role: "all" }, { depth: 5 }] as const)("shows an isolated Cache change to %o", async (edit) => {
+        const { text } = await compare([cache], [{ ...cache, ...edit }]);
+        expect(text()).toContain("Modified");
+        expect(text()).toContain(cache.name);
+        expect(text()).toContain("role" in edit ? edit.role : String(edit.depth));
+    });
+
+    it("reads absent and null templates as empty without initializing either preset", async () => {
+        const { text } = await compare(undefined, null);
+        expect(text()).toContain("total 0 → 0");
+        expect(settings.presets[0]).not.toHaveProperty("promptTemplate");
+        expect(settings.presets[1].promptTemplate).toBeNull();
+        settings.presets[1].promptTemplate = [plain];
+        await vi.waitFor(() => expect(text()).toContain("Added"));
+        expect(text()).toContain("total 0 → 1");
+    });
+
+    it("keeps the chosen presets and direction through a live reorder and edit", async () => {
+        const { text } = await compare([plain], [plain, { ...plain, name: "Original" }]);
+        expect(text()).toContain("Original");
+        settings.presets.reverse();
+        settings.presets[2].promptTemplate = [{ ...plain, name: "Revised" }];
+        await vi.waitFor(() => expect(text()).toContain("Revised"));
+        expect(text()).toContain("total 1 → 2");
+        expect(text()).toContain("Original");
+        expect(text()).not.toContain("Unrelated");
+    });
+
+    it.each([0, 1])("dismisses only the comparison when preset %i is deleted and clears both picks", async (index) => {
+        const { list, modal, pick } = await compare([plain], [plain]);
+        expect(modal()).not.toBeNull();
+        settings.presets.splice(index, 1);
+        flushSync();
+        expect(modal()).toBeNull();
+        expect(list.close).not.toHaveBeenCalled();
+        pick("Three");
+        expect(modal()).toBeNull();
+        pick(index === 0 ? "Two" : "One");
+        expect(modal()).not.toBeNull();
     });
 });
 

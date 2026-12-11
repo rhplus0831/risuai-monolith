@@ -4,26 +4,20 @@
     import { get } from "svelte/store";
     import { doingAlert, terminalNotice } from "src/ts/alert";
     import { type PromptDiffPrefs } from "../../ts/storage/database.svelte";
-    import type {
-        PromptItem,
-        PromptItemPlain,
-        PromptItemChatML,
-        PromptItemTyped,
-        PromptItemAuthorNote,
-        PromptItemChat,
-    } from "src/ts/process/prompt.ts";
+    import { language } from "src/lang";
+    import type { PromptItemCache, PromptRole } from "src/ts/process/prompt.ts";
 
     /**
-     * Diff saved presets' prompt templates by their list positions; preferences persist in
-     * `settings.ui.promptDiffPrefs` through `src/ts/storage/settingsViews.svelte.ts`.
+     * Compare the saved templates by preset id so list changes keep both sides on the chosen
+     * presets. Preferences persist in `settings.ui.promptDiffPrefs`.
      */
 
     interface Props {
-        firstPresetId: number;
-        secondPresetId: number;
-        onClose?: () => void;
+        firstPresetId: string;
+        secondPresetId: string;
+        onClose: () => void;
     }
-    let { firstPresetId, secondPresetId, onClose = () => {} }: Props = $props();
+    let { firstPresetId, secondPresetId, onClose }: Props = $props();
 
     // Lazy-loaded diff module
     // -----------------------------------------------------------------------------
@@ -43,12 +37,12 @@
     // Types
     // -----------------------------------------------------------------------------
     type DiffCounts = { modifiedCount: number; addedCount: number; removedCount: number };
-    type PromptKind = "plain" | "chatml" | "typed" | "authorNote" | "chat";
+    type PromptKind = "plain" | "chatml" | "typed" | "authorNote" | "chat" | "cache";
     type SimpleDiff = "same" | "add" | "remove";
 
     type PromptCard = {
         kind: PromptKind;
-        role?: "system" | "bot" | "user" | "unknown";
+        role?: PromptRole | PromptItemCache["role"];
         header: string;
         name: string;
         body: string | null;
@@ -240,8 +234,8 @@
 
     // Inputs
     // -----------------------------------------------------------------------------
-    const firstCards = $derived.by(() => getPromptCards(firstPresetId));
-    const secondCards = $derived.by(() => getPromptCards(secondPresetId));
+    const firstCards = $derived(getPromptCards(firstPresetId));
+    const secondCards = $derived(getPromptCards(secondPresetId));
 
     // Effects (state invariants + diff recompute)
     // -----------------------------------------------------------------------------
@@ -252,7 +246,10 @@
     });
 
     $effect(() => {
-        if (!firstCards || !secondCards) return;
+        if (!firstCards || !secondCards) {
+            onClose();
+            return;
+        }
         diffStyle;
         isFlatText;
         expandedRanges = [];
@@ -343,84 +340,76 @@
 
     // Data shaping (prompt → cards/lines/raw)
     // -----------------------------------------------------------------------------
-    function getPromptCards(id: number): PromptCard[] {
-        const isPromptItemPlain = (item: PromptItem): item is PromptItemPlain =>
-            item.type === "plain" || item.type === "jailbreak" || item.type === "cot";
+    /** A deleted preset cancels the comparison. A preset without a template has zero cards. */
+    function getPromptCards(id: string): PromptCard[] | null {
+        const preset = settings.presets.find((entry) => entry.id === id);
+        if (!preset) return null;
 
-        const isPromptItemChatML = (item: PromptItem): item is PromptItemChatML => item.type === "chatML";
-
-        const isPromptItemTyped = (item: PromptItem): item is PromptItemTyped =>
-            item.type === "persona" ||
-            item.type === "description" ||
-            item.type === "lorebook" ||
-            item.type === "postEverything" ||
-            item.type === "memory";
-
-        const isPromptItemAuthorNote = (item: PromptItem): item is PromptItemAuthorNote => item.type === "authornote";
-
-        const isPromptItemChat = (item: PromptItem): item is PromptItemChat => item.type === "chat";
-
-        const formated = safeStructuredClone(settings.presets[id].promptTemplate);
         const cards: PromptCard[] = [];
-
-        for (let i = 0; i < formated.length; i++) {
-            const item = formated[i];
-
-            switch (true) {
-                case isPromptItemPlain(item): {
+        for (const item of preset.promptTemplate ?? []) {
+            switch (item.type) {
+                case "plain":
+                case "jailbreak":
+                case "cot":
                     cards.push({
                         kind: "plain",
                         name: item.name ?? `${item.type.toUpperCase()} Prompt`,
-                        role: item.role ?? "unknown",
+                        role: item.role ?? "system",
                         header: `${item.type}; ${item.type2}`,
-                        body: item.text ? item.text : null,
+                        body: item.text || null,
                     });
                     break;
-                }
-
-                case isPromptItemChatML(item): {
+                case "cache":
+                    cards.push({
+                        kind: "cache",
+                        name: item.name || language.cachePoint,
+                        role: item.role,
+                        header: item.type,
+                        body: `${language.depth}: ${item.depth}`,
+                    });
+                    break;
+                case "chatML":
                     cards.push({
                         kind: "chatml",
                         name: item.name ?? item.type.toUpperCase(),
-                        header: `${item.type}`,
-                        body: item.text ? item.text : null,
+                        header: item.type,
+                        body: item.text || null,
                     });
                     break;
-                }
-
-                case isPromptItemTyped(item): {
+                case "persona":
+                case "description":
+                case "memory":
+                case "authornote":
+                case "lorebook":
+                case "postEverything":
                     cards.push({
-                        kind: "typed",
+                        kind: item.type === "authornote" ? "authorNote" : "typed",
                         name: item.name ?? item.type.toUpperCase(),
-                        header: `${item.type}`,
-                        body: item.innerFormat ? item.innerFormat : null,
+                        role:
+                            item.type === "lorebook" || item.type === "postEverything"
+                                ? undefined
+                                : (item.role2 ?? "system"),
+                        header: item.type,
+                        body: item.innerFormat || null,
                     });
                     break;
-                }
-
-                case isPromptItemAuthorNote(item): {
-                    cards.push({
-                        kind: "authorNote",
-                        name: item.name ?? item.type.toUpperCase(),
-                        header: `${item.type}`,
-                        body: item.innerFormat ? item.innerFormat : null,
-                    });
-                    break;
-                }
-
-                case isPromptItemChat(item): {
+                case "chat":
                     cards.push({
                         kind: "chat",
                         name: item.name ?? item.type.toUpperCase(),
-                        header: `${item.type}`,
+                        header: item.type,
                         body: `${item.rangeStart} - ${item.rangeEnd}`,
                     });
                     break;
-                }
             }
         }
 
         return cards;
+    }
+
+    // The type header pairs edited cards. Include the role in the lines compared within each pair.
+    function cardHeader(card: PromptCard) {
+        return card.role ? `${card.header}; ${language.role}: ${card.role}` : card.header;
     }
 
     function cardsToLines(cards: PromptCard[]): PromptLine[] {
@@ -434,7 +423,7 @@
                 id,
             };
             out.push({ ...meta, lineRole: "name", text: c.name });
-            out.push({ ...meta, lineRole: "header", text: c.header });
+            out.push({ ...meta, lineRole: "header", text: cardHeader(c) });
 
             if (c.body != null) {
                 for (const line of c.body.split("\n")) {
@@ -450,7 +439,7 @@
         const lines: string[] = [];
         for (const card of cards) {
             lines.push(`# ${card.name}`);
-            lines.push(`## ${card.header}\n`);
+            lines.push(`## ${cardHeader(card)}\n`);
             if (card.body) lines.push(...card.body.split("\n"));
             lines.push("");
         }
@@ -463,7 +452,6 @@
     let diffRunId = 0;
 
     async function recomputeDiff(firstCards: PromptCard[], secondCards: PromptCard[]) {
-        if (!firstCards || !secondCards) return;
         const runId = ++diffRunId;
 
         if (isFlatText) {
@@ -553,7 +541,12 @@
     ): Promise<CardDiffSummary> {
         const diff = await loadDiffModule();
         const arrayDiffs = diff.diffArrays(prompt1, prompt2, {
-            comparator: (x, y) => x.body === y.body && x.header === y.header && x.kind === y.kind && x.name === y.name,
+            comparator: (x, y) =>
+                x.body === y.body &&
+                x.header === y.header &&
+                x.kind === y.kind &&
+                x.name === y.name &&
+                x.role === y.role,
         });
 
         const parts: CardDiffSummaryPart[] = [];
@@ -1688,7 +1681,7 @@
         <div class="p-4 overflow-y-auto">
             <!-- card view -->
             {#if !isFlatText && formatStyle === "card"}
-                {#if cardDiffResult}
+                {#if cardDiffResult && firstCards && secondCards}
                     {@const cardChangedTotal =
                         cardDiffResult.cardCounts.modifiedCount +
                         cardDiffResult.cardCounts.addedCount +

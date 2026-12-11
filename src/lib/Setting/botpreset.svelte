@@ -56,7 +56,7 @@
      *
      * Archiving only changes list metadata, leaving selection and bindings intact; archived presets
      * remain selectable. Numbers count active rows; the archived view hides numbers, add, and import.
-     * Drag/drop and diff picks carry ids and resolve current positions on action. Drops between rows
+     * Drag/drop and diff picks carry preset ids. Drops between rows
      * reorder the list, while drops on a folder or the root section change membership.
      */
 
@@ -251,12 +251,9 @@
         dropItemFromFolders("presetFolders", id);
     }
 
-    // The comparison picks by preset id (a reorder, deletion, or the view toggle in between leaves
-    // them on the same presets); `PromptDiffModal` takes positions, resolved when it opens.
-    let showDiffModal = $state(false);
+    // The pending pick and the open comparison survive reorders and archive view changes.
     let selectedDiffPreset = $state<string | null>(null);
-    let firstPresetId = $state<string | null>(null);
-    let diffPair = $state<{ first: number; second: number } | null>(null);
+    let diffPair = $state<{ first: string; second: string } | null>(null);
 
     function movePreset(fromIndex: number, toIndex: number) {
         if (fromIndex === toIndex) return;
@@ -329,35 +326,14 @@
     }
 
     function handleDiffMode(id: string) {
-        if (selectedDiffPreset === id) {
-            selectedDiffPreset = null;
-            firstPresetId = null;
+        const first = selectedDiffPreset;
+        if (first === null) {
+            selectedDiffPreset = id;
             return;
         }
 
-        selectedDiffPreset = id;
-
-        if (firstPresetId === null) {
-            firstPresetId = id;
-            return;
-        }
-
-        const first = settings.presets.findIndex((preset) => preset.id === firstPresetId);
-        const second = settings.presets.findIndex((preset) => preset.id === id);
         selectedDiffPreset = null;
-        firstPresetId = null;
-        if (first === -1 || second === -1) {
-            return;
-        }
-        diffPair = { first, second };
-        showDiffModal = true;
-    }
-
-    function closeDiff() {
-        showDiffModal = false;
-        diffPair = null;
-        firstPresetId = null;
-        selectedDiffPreset = null;
+        if (first !== id) diffPair = { first, second: id };
     }
 </script>
 
@@ -730,8 +706,12 @@
     </div>
 </div>
 
-{#if showDiffModal && diffPair}
-    <PromptDiffModal firstPresetId={diffPair.first} secondPresetId={diffPair.second} onClose={closeDiff} />
+{#if diffPair}
+    <PromptDiffModal
+        firstPresetId={diffPair.first}
+        secondPresetId={diffPair.second}
+        onClose={() => (diffPair = null)}
+    />
 {/if}
 
 <style>

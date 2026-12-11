@@ -194,7 +194,9 @@ Pages live in `src/lib/Setting/Pages/`.
   from `itemDefaults`, opened. A new `PromptItem` type needs an `itemDefaults` entry, which its `satisfies` check
   enforces, and a `language.promptEditor.types` label. Open rows are indices in `openedItemIndices`, cleared on a preset
   switch.
-- `src/lib/Others/PromptDiffModal.svelte` compares saved presets' templates. Preferences are in [State](#state).
+- `botpreset.svelte` passes both preset ids to `src/lib/Others/PromptDiffModal.svelte`. The comparison follows the
+  chosen records across reorders and closes if either disappears. An absent or null template contributes zero cards.
+  `getPromptCards` includes prompt roles and Cache items. Preferences are in [State](#state).
 - `src/lib/Setting/OocToggleEditor.svelte` edits a forced-toggle map through `definitionsText`, `value`, and `onchange`.
   `PromptSettings` supplies its own definitions and map inside the OOC session toggles accordion, with `oocForcedCount`
   for the badge. The [OOC panel](ui-theming.md#dialogs-popovers-and-portals) supplies the chat's map.
@@ -354,8 +356,9 @@ Pages live in `src/lib/Setting/Pages/`.
 - Shared prompt row and popup identity:
   `pnpm --silent test:agent src/lib/UI/PromptDataItem.test.ts src/lib/UI/popupRowContext.svelte.test.ts`. The Request
   Rules page also exercises the row over real settings records in `RequestInterceptionSettings.test.ts`.
-- Prompt diff: `pnpm --silent test:agent src/lib/Others/PromptDiffModal.escape.test.ts`; its header describes the
-  comparison, alert, and global-hotkey isolation contract.
+- `pnpm --silent test:agent src/lib/Setting/botpreset.test.ts src/lib/Others/PromptDiffModal.escape.test.ts` covers
+  template comparisons from the picker and Escape handling. The Escape test's header describes alert and global-hotkey
+  isolation.
 - `slow`: none in this area.
 - `e2e`: `e2e/settingsPages.spec.ts` for page traversal and writes, `e2e/settingsSpacing.spec.ts` for registry spacing,
   `e2e/presetSelection.spec.ts` for tab selection, and `e2e/chatBinding.spec.ts` for chat binding versus a settings
