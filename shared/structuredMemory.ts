@@ -470,23 +470,14 @@ export const MEMORY_SECTION_BUDGETS = {
     note: 1600,
 } as const satisfies Record<MemoryPageType, number>;
 
-/** Character slots with tighter compaction budgets than their page type, in `body.length`. */
-export const MEMORY_CHARACTER_SLOT_BUDGETS = {} as const satisfies Partial<Record<CharacterSectionSlot, number>>;
-
-/** The scene field's soft limit, a character slot's budget, or the page type's budget. */
-export function memorySectionBudget(type: MemoryPageType, heading: string, currentLength = 0): number {
-    if (type === "scene") {
-        return memorySceneFieldLimit(currentLength);
-    }
-    if (type === "character" && Object.hasOwn(MEMORY_CHARACTER_SLOT_BUDGETS, heading)) {
-        return MEMORY_CHARACTER_SLOT_BUDGETS[heading as keyof typeof MEMORY_CHARACTER_SLOT_BUDGETS];
-    }
-    return MEMORY_SECTION_BUDGETS[type];
+/** The scene field's soft limit or the page type's compaction budget. */
+export function memorySectionBudget(type: MemoryPageType, currentLength = 0): number {
+    return type === "scene" ? memorySceneFieldLimit(currentLength) : MEMORY_SECTION_BUDGETS[type];
 }
 
-/** Whether `body`, a section of a page of `type` with `heading`, is past its budget. */
-export function memorySectionOverBudget(type: MemoryPageType, heading: string, body: string): boolean {
-    return body.length > memorySectionBudget(type, heading, body.length);
+/** Whether a section's body exceeds the budget for its page type. */
+export function memorySectionOverBudget(type: MemoryPageType, body: string): boolean {
+    return body.length > memorySectionBudget(type, body.length);
 }
 
 /** A message a record cites, as it was when the record was written. */
@@ -1023,7 +1014,7 @@ export interface MemoryEvent extends Omit<MemoryEventDraft, "knowledge">, Memory
     createdRevision: number;
     /** 0 to `STRUCTURED_MEMORY_LIMITS.gradeMax`, computed by code. */
     grade?: number;
-    /** In group chats, the page id of the character whose turn this was. */
+    /** Historical speaker page id preserved from legacy group chats. */
     speakerId?: string;
     /** How many near-identical events were merged into this one. */
     repeatCount?: number;

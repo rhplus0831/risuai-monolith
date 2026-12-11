@@ -543,7 +543,7 @@ export function showTargets(targets: PagePlan["targets"], context?: ShowTargetsC
                     sections.push({ heading, locked: true });
                 }
             } else if (headings.get(heading) !== null) {
-                const maxChars = memorySectionBudget(type, heading);
+                const maxChars = memorySectionBudget(type);
                 sections.push({
                     heading,
                     body,

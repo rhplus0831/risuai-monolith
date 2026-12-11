@@ -203,7 +203,7 @@ it("drops a compaction when the fresh attempt no longer changes or permits its s
     }
 });
 
-it("targets character sections only above their full slot budgets and ignores relationship receipts", () => {
+it("targets character sections only above the character page budget and ignores relationship receipts", () => {
     const page = memoryRecords(["Ada"], "Ada").pages[0];
     page.type = "character";
     page.sections = [

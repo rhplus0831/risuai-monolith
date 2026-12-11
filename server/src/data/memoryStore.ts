@@ -5,7 +5,6 @@ import type { Message } from "../../../shared/database.ts";
 import type { SerializableHypaV3Data } from "../../../shared/memory.ts";
 import { MAX_READ_RESPONSE_BYTES } from "../../../shared/resources.ts";
 import {
-    MEMORY_CHARACTER_SLOT_BUDGETS,
     MEMORY_EVENT_STATUSES,
     MEMORY_FACT_VISIBILITIES,
     MEMORY_HEALTH_ROUND_BYTES,
@@ -1357,7 +1356,7 @@ export function createMemoryTables(
     // in order, counts over the events' status column, their `rerecord` field, and `pendingPatch` objects
     // as SQLite reads them (unparseable JSON counts toward neither pending total), and one pass over the
     // sections of the pages out of the trash for their `unsupported` flags and the bodies past their
-    // type and slot's budget (`memorySectionBudget`). SQLite's `length` counts code points where
+    // page type's budget (`MEMORY_SECTION_BUDGETS`). SQLite's `length` counts code points where
     // `memorySectionOverBudget` counts UTF-16 units, so only a body with astral characters near its budget
     // can read differently here; the badge this feeds is advisory. The live pages', events', and runs'
     // stored bytes bound what one health request scans.
@@ -1374,15 +1373,8 @@ export function createMemoryTables(
             "WHERE chatSeq = ? AND status = 'active' " +
             "AND CASE WHEN json_valid(data) THEN json_type(data, '$.pendingPatch') = 'object' END",
     );
-    const slotBudgetCases = Object.entries(MEMORY_CHARACTER_SLOT_BUDGETS)
-        .map(([heading, budget]) => `WHEN '${heading}' THEN ${budget}`)
-        .join(" ");
     const budgetCases = Object.entries(MEMORY_SECTION_BUDGETS)
-        .map(([type, budget]) =>
-            type === "character" && slotBudgetCases
-                ? `WHEN '${type}' THEN CASE s.value ->> '$.heading' ${slotBudgetCases} ELSE ${budget} END`
-                : `WHEN '${type}' THEN ${budget}`,
-        )
+        .map(([type, budget]) => `WHEN '${type}' THEN ${budget}`)
         .join(" ");
     const countUnsupportedFacts = db.prepare(
         "SELECT COUNT(*) AS count FROM memory_facts WHERE chatSeq = ? AND CASE WHEN json_valid(data) THEN json_extract(data, '$.unsupported') = 1 ELSE 0 END",

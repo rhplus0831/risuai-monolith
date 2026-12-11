@@ -1627,7 +1627,7 @@ it("charges event and run bytes for health caps and stops a prefix before event 
     ]);
 });
 
-it("counts character sections by their slot budget and flags legacy short knowledge under character budget in health reads", async () => {
+it("uses the character page budget for both goals and legacy knowledge sections in health reads", async () => {
     const s = await server();
     const p = page("Ada", "x".repeat(1650));
     p.type = "character";

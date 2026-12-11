@@ -21,7 +21,7 @@ import {
  * what that makes of the pages as they stand at the commit. Only page sections are compacted, never an
  * event.
  *
- * - A section gets a call when a commit really changed it and left it past its type and slot's budget. One
+ * - A section gets a call when a commit really changed it and left it past the page type's budget. One
  *   past its budget that the commit did not change gets none during ordinary recording. Rebuilds defer
  *   smaller sections to a final scan of staged pages. Scene fields are rewritten directly, so nothing
  *   compacts the scene page.
@@ -91,7 +91,7 @@ export function compactionTargets(
             if (
                 !section ||
                 section.locked ||
-                !memorySectionOverBudget(type, heading, section.body) ||
+                !memorySectionOverBudget(type, section.body) ||
                 (options?.minChars !== undefined && section.body.length <= options.minChars)
             ) {
                 continue;
@@ -118,7 +118,7 @@ export function stagedCompactionTargets(pages: readonly MemoryPage[]): {
         const { id, type, title } = page;
         for (const section of page.sections) {
             const { heading, body } = section;
-            if (section.locked || !memorySectionOverBudget(type, heading, body)) continue;
+            if (section.locked || !memorySectionOverBudget(type, body)) continue;
             if (mayCompact(section)) {
                 targets.push({ page: { id, type, title }, heading, body });
             } else {

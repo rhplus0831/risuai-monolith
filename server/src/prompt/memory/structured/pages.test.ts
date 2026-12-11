@@ -643,7 +643,6 @@ it("merges references onto the target and trashes the source with an eventless h
         ...memoryRecords(["event"]).events[0],
         createdRevision: 1,
         participants: ["source", "target"],
-        speakerId: "source",
         pendingPatch: {
             targets: [
                 { pageId: "source", reason: "First update" },
@@ -698,7 +697,6 @@ it("merges references onto the target and trashes the source with an eventless h
                 {
                     ...event,
                     participants: ["target"],
-                    speakerId: "target",
                     pendingPatch: { targets: [{ pageId: "target", reason: "First update" }, { pageId: "linked" }] },
                     stateChanges: [
                         { pageId: "target", section: "Gate", before: "Shut", after: "Open", quote: "Opened" },
@@ -753,14 +751,18 @@ it("merges a pending-only page reference and keeps the first target's reason", (
 
 it("merges other page references when stored pending patches have malformed targets", () => {
     for (const pendingPatch of [{}, { targets: [null] }]) {
-        const event: MemoryEvent = { ...memoryRecords(["event"]).events[0], createdRevision: 1, speakerId: "source" };
+        const event: MemoryEvent = {
+            ...memoryRecords(["event"]).events[0],
+            createdRevision: 1,
+            participants: ["source"],
+        };
         Object.assign(event, { pendingPatch });
         const result = applyPageTool(
             toolRecords([page("source"), page("target")], [event]),
             { kind: "merge", sourceId: "source", targetId: "target" },
             { now: 200, newId: () => "merge-history" },
         );
-        expect(result.changes.events).toStrictEqual([{ ...event, speakerId: "target" }]);
+        expect(result.changes.events).toStrictEqual([{ ...event, participants: ["target"] }]);
     }
 });
 
@@ -787,7 +789,7 @@ it("merges an event loaded without participants and leaves it without them", () 
     const loaded: Partial<MemoryEvent> = {
         ...memoryRecords(["event"]).events[0],
         createdRevision: 1,
-        speakerId: "source",
+        pendingPatch: { targets: [{ pageId: "source" }] },
     };
     delete loaded.participants;
     const result = applyPageTool(
@@ -795,16 +797,16 @@ it("merges an event loaded without participants and leaves it without them", () 
         { kind: "merge", sourceId: "source", targetId: "target" },
         { now: 200, newId: () => "merge-history" },
     );
-    expect(result.changes.events).toStrictEqual([{ ...loaded, speakerId: "target" }]);
+    expect(result.changes.events).toStrictEqual([{ ...loaded, pendingPatch: { targets: [{ pageId: "target" }] } }]);
 });
 
 it("merges page references in sibling events when an unrelated event lacks state changes", () => {
     const sparse: Partial<MemoryEvent> = memoryRecords(["sparse"]).events[0];
     delete sparse.stateChanges;
+    sparse.speakerId = "source";
     const sibling: MemoryEvent = {
         ...memoryRecords(["sibling"]).events[0],
         createdRevision: 1,
-        speakerId: "source",
         participants: ["source"],
     };
 
@@ -813,7 +815,7 @@ it("merges page references in sibling events when an unrelated event lacks state
         { kind: "merge", sourceId: "source", targetId: "target" },
         { now: 200, newId: () => "merge-history" },
     );
-    expect(result.changes.events).toStrictEqual([{ ...sibling, speakerId: "target", participants: ["target"] }]);
+    expect(result.changes.events).toStrictEqual([{ ...sibling, participants: ["target"] }]);
 });
 
 it("splits selected sections and aliases into a reshaped page while leaving event references on the original", () => {

@@ -12,7 +12,6 @@ import {
     isFreeHeadingPageType,
     isPageProseSlot,
     isPageEntrySlot,
-    MEMORY_CHARACTER_SLOT_BUDGETS,
     MEMORY_PATCH_OPS,
     pageEntryKey,
     MEMORY_RUN_KINDS,
@@ -399,12 +398,19 @@ it("seals the memory revision so a whole-read baseline cannot be retagged", () =
 });
 
 it("keeps the 600-character scene minimum, longer stored lengths, and the 4000-character ceiling", () => {
-    expect(memorySectionOverBudget("scene", "state", "x".repeat(1520))).toBe(false);
+    expect(memorySectionOverBudget("scene", "x".repeat(1520))).toBe(false);
     expect([500, 600, 601, 1520, 4000, 4200].map(memorySceneFieldLimit)).toEqual([600, 600, 601, 1520, 4000, 4000]);
-    expect(memorySectionOverBudget("scene", "state", "x".repeat(4001))).toBe(true);
+    expect(memorySectionOverBudget("scene", "x".repeat(4001))).toBe(true);
 });
 
-it("uses character slot budgets, splits prose and entry slots, and keeps the page budget for other headings and types", () => {
+it("applies section budgets by page type", () => {
+    expect(memorySectionBudget("character")).toBe(1600);
+    expect(memorySectionBudget("location")).toBe(1200);
+    expect(memorySectionOverBudget("character", "x".repeat(1600))).toBe(false);
+    expect(memorySectionOverBudget("character", "x".repeat(1601))).toBe(true);
+});
+
+it("splits prose and entry slots by page type", () => {
     expect(CHARACTER_PROSE_SLOTS).toEqual(["identity", "currentState"]);
     expect(CHARACTER_ENTRY_SLOTS).toEqual(["condition", "goals", "inventory", "openContinuity"]);
     expect(CHARACTER_SECTION_SLOTS).not.toContain("knowledge");
@@ -414,13 +420,6 @@ it("uses character slot budgets, splits prose and entry slots, and keeps the pag
     expect(STRUCTURED_MEMORY_LIMITS.entryTextSoftChars).toBe(150);
     expect(STRUCTURED_MEMORY_LIMITS.entryTextHardChars).toBe(400);
     expect(STRUCTURED_MEMORY_LIMITS.entryTextWarningChars).toBe(500);
-    expect(MEMORY_CHARACTER_SLOT_BUDGETS).toEqual({});
-    expect(memorySectionBudget("character", "relationships")).toBe(1600);
-    expect(memorySectionBudget("character", "goals")).toBe(1600);
-    expect(memorySectionBudget("location", "knowledge")).toBe(1200);
-    expect(memorySectionBudget("character", "toString")).toBe(1600);
-    expect(memorySectionOverBudget("character", "relationships", "x".repeat(1201))).toBe(false);
-    expect(memorySectionOverBudget("character", "goals", "x".repeat(1001))).toBe(false);
     expect(ALL_PAGE_ENTRY_SLOTS).toEqual([
         "condition",
         "goals",

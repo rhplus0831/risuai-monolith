@@ -82,10 +82,10 @@ own.
 `mergedPages` and `splitPages` leave heading blockers for [the revert route](records.md#the-revert-route). See
 `revertChange` for refusals. `withHistory` drops oldest first, so a blocker outlives what it blocks.
 
-`remappedEvent` rewrites stored event references on merge, including pending targets; `remapFactsOnMerge` remaps
-`MemoryFact` `subjectPageId` and `holders`, and `mergedPages` also remaps `scene.placePageId` when merging the linked
-location. Its comment owns what stays as stored and which reason wins when two pending targets coincide. Historical runs
-keep their original references.
+`remappedEvent` rewrites live page references on merge, including pending targets. Its comment describes which reason
+wins when two pending targets coincide. `remapFactsOnMerge` remaps `MemoryFact` `subjectPageId` and `holders`, and
+`mergedPages` remaps `scene.placePageId` when merging the linked location. Historical runs and the
+`MemoryEvent.speakerId` restored from legacy group chats keep their original references.
 
 Entry merges join duplicate slot/label keys, preserve evidence and marks, enforce `entriesPerPage`, and leave
 `entryId`/`entryBefore` history. Page links to the source remap on every live page; self-links on the target clear. Both

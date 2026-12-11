@@ -189,8 +189,9 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
   parsed ops for inspection. Earlier builds carry them in stored runs and include them in Log downloads.
 - `STRUCTURED_MEMORY_LIMITS` bounds entry counts and text (`entriesPerPage`, `entryTextSoftChars`,
   `entryTextHardChars`), whole section bodies (`sectionBodyChars`), and a call's patches (`patchesPerCall`).
-- `MEMORY_SECTION_BUDGETS` sets section budgets in code. `memorySectionOverBudget` also supplies the health count's
-  threshold. The stored page body and its history are authoritative.
+- Compaction's `memorySectionOverBudget` and the SQL health count use `MEMORY_SECTION_BUDGETS` by page type. Scene
+  fields use `memorySceneFieldLimit` for rewrites and its ceiling for health. The stored page body and its history are
+  authoritative.
 
 ## Coupling
 

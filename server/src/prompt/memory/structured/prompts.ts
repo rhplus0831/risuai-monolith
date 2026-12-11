@@ -378,9 +378,9 @@ const COMPACT_GENERAL_RULES = `- Keep every fact that is still true and each cur
 const COMPACT_DATE_RULE = `- Keep the dates the section names and ${RELATIVE_DAY_WORDING}`;
 
 /** Compaction aims below the section's budget. */
-function compactRules(type: MemoryPage["type"], heading: string): string {
+function compactRules(type: MemoryPage["type"]): string {
     const rules = COMPACT_GENERAL_RULES;
-    const budget = memorySectionBudget(type, heading);
+    const budget = memorySectionBudget(type);
     return `Rules:\n${rules}\n${COMPACT_DATE_RULE}\n- Aim for at most ${sectionTargetChars(budget)} characters.`;
 }
 
@@ -657,7 +657,7 @@ export function compactSlots({ language, ownerInstructions, target }: CompactInp
     const { type, title } = page;
     return {
         format: COMPACT_FORMAT,
-        rules: withOwnerInstructions(compactRules(type, heading), ownerInstructions),
+        rules: withOwnerInstructions(compactRules(type), ownerInstructions),
         language: clampText(language, LIMITS.labelChars),
         page: JSON.stringify({ type, title, heading }),
         section: body,
@@ -679,7 +679,7 @@ export function batchCompactSlots({ language, ownerInstructions, targets }: Batc
                     type,
                     title,
                     heading,
-                    targetChars: sectionTargetChars(memorySectionBudget(type, heading)),
+                    targetChars: sectionTargetChars(memorySectionBudget(type)),
                     body,
                 }),
             )

@@ -1110,7 +1110,7 @@ it("checks custom slots after CBS and fills quoted data without evaluating it ag
     }
 });
 
-it("uses uniform factual compaction rules and slot budgets across character and location pages", () => {
+it("uses uniform factual compaction rules and page type budgets across character and location pages", () => {
     const rules = (type: "character" | "location", heading: string) =>
         compactSlots({
             language: "English",

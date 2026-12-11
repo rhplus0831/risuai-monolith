@@ -68,7 +68,7 @@ import type { EditStamp } from "./edits.ts";
  *   revision, and the write. A trashed page keeps everything and only leaves the lists. A merge and a split
  *   leave a `merge` or `split` entry on every heading they touch, with no event, so no older entry of that
  *   heading can be reverted over the arrangement, and mark the page `reshaped`, which a rebuild seeds whole
- *   and a branch does not rewind. A merge remaps references to the source onto the target in events,
+ *   and a branch does not rewind. A merge remaps live references to the source onto the target in events,
  *   threads, and live pages in the same change set; pages already in the trash keep their links to the
  *   source. A split leaves events on the old page, since nothing says which half they meant.
  * - A person's create uses the requested page type, defaulting to `note`. Its naming and one user-corrected
@@ -1660,7 +1660,7 @@ function remapMembers<T>(items: readonly T[], remap: (item: T) => T): T[] {
 }
 
 /**
- * `event` with every page reference to `from` on `to`, or null when it holds none. Snapshot rows can
+ * `event` with every live page reference to `from` on `to`, or null when it holds none. Snapshot rows can
  * have missing or malformed fields, which stay as stored.
  * Pending targets remap too, keeping the first target and its reason when the merge repeats `to`.
  * Unreadable pending values and targets, extra properties, and unrelated repeats stay as stored.
@@ -1711,7 +1711,6 @@ function remappedEvent(event: MemoryEvent, from: string, to: string): MemoryEven
             ),
         };
     }
-    if (event.speakerId !== undefined) mapped.speakerId = one(event.speakerId);
     const pending = event.pendingPatch;
     if (
         isPlainObject(pending) &&
@@ -1946,7 +1945,7 @@ function remappedRelationship(
  * `contextMode` stays the target's. A heading only the source has moves whole, one both have joins (`joinedSection`),
  * and the page is refused past `sectionsPerPage`. Each touched heading gets a `merge` entry on the target, the source's
  * own history stays with it, and the source goes to the trash as it is. Moving its history would put a source `before`
- * over the target's text on a branch cut in `server/src/prompt/memory/structured/inherit.ts`. References to the source
+ * over the target's text on a branch cut in `server/src/prompt/memory/structured/inherit.ts`. Live references to the source
  * in events, threads, other live pages' links, and the scene's attendance and location become ones to the target in the same change
  * set; manifests, receipts, and run inputs stay as logs. Restoring the source does not undo that remapping or empty its
  * sections and history.

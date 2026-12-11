@@ -333,7 +333,7 @@ it("persists renamed titles and replacement aliases through page tools and recor
     });
 });
 
-it("merges aliases, evidence, marks and every page reference in one revision", async () => {
+it("merges aliases, evidence, marks and live references in one revision while preserving a restored speaker ID", async () => {
     const s = await server();
     const source = page("source", "Source facts");
     source.aliases = ["Quay", "Harbor"];
@@ -369,11 +369,14 @@ it("merges aliases, evidence, marks and every page reference in one revision", a
     };
     const scene = { ...page("scene"), type: "scene" as const, participants: ["source", "target"] };
     const other = { ...page("other-page"), links: ["source", "target"] };
-    const revision = s.write({
-        pages: [source, target, scene, other],
-        events: [e, event("target-event")],
-        threads: [{ id: "thread", title: "Return", who: ["source", "target"], state: "open" }],
-    });
+    const { revision, restored } = await answer(
+        await s.json(`${base}/restore`, {
+            pages: [source, target, scene, other],
+            events: [e, event("target-event")],
+            threads: [{ id: "thread", title: "Return", who: ["source", "target"], state: "open" }],
+        }),
+    );
+    expect(restored).toBe(true);
     const merged = await answer(
         await s.json(`${base}/page-tools`, {
             revision,
@@ -408,7 +411,6 @@ it("merges aliases, evidence, marks and every page reference in one revision", a
     expect(await read("events", "source-event")).toEqual({
         ...e,
         participants: ["target"],
-        speakerId: "target",
         stateChanges: [{ ...e.stateChanges[0], pageId: "target" }],
         knowledge: [{ ...e.knowledge[0], pageId: "target", knowers: ["target"] }],
         relationshipShifts: [{ ...e.relationshipShifts[0], from: "target", to: "target" }],
