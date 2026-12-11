@@ -269,6 +269,52 @@ describe("filesystem tool advertisement", () => {
     });
 });
 
+describe("filesystem search paths", () => {
+    it("hashes files in the requested directory even when the picked root has a different duplicate pair", async () => {
+        const { client } = await openClient({
+            "a.txt": "root",
+            "b.txt": "root",
+            "docs/a.txt": "unique",
+            "docs/b.txt": "copy",
+            "docs/archive/c.txt": "copy",
+        });
+
+        const answer = await client.callTool("fs_find_duplicates", { path: "./docs//", byContent: true });
+
+        expect(answer).toEqual([
+            { type: "text", text: "Duplicate content (2 files):\n  docs/b.txt\n  docs/archive/c.txt\n" },
+        ]);
+    });
+
+    it("reports duplicate names relative to the picked root", async () => {
+        const { client } = await openClient({
+            "a.txt": "root",
+            "docs/a.txt": "draft",
+            "docs/archive/a.txt": "original",
+        });
+
+        const answer = await client.callTool("fs_find_duplicates", { path: "docs" });
+
+        expect(answer).toEqual([
+            { type: "text", text: 'Duplicate name "a.txt" (2 files):\n  docs/a.txt\n  docs/archive/a.txt\n' },
+        ]);
+    });
+
+    it("returns a search path that reads the matching file even when its name exists at the root", async () => {
+        const { client } = await openClient({
+            "a.txt": "root",
+            "docs/archive/a.txt": "original",
+        });
+
+        const [answer] = await client.callTool("fs_search_files", { path: "./docs//archive/", pattern: "*.txt" });
+
+        expect(answer).toEqual({ type: "text", text: "Found 1 matches:\ndocs/archive/a.txt" });
+        if (answer.type !== "text") throw new Error("Expected search results");
+        const path = answer.text.split("\n")[1];
+        expect(await client.callTool("fs_read_file", { path })).toEqual([{ type: "text", text: "original" }]);
+    });
+});
+
 describe("filesystem destructive operation confirmation", () => {
     it("prompts before fs_delete_file and keeps the file when declined", async () => {
         const confirm = vi.fn(async () => false);

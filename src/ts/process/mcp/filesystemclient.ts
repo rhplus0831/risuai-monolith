@@ -758,7 +758,8 @@ export class FileSystemClient extends MCPClientLike {
 
         const searchDir = searchPath ? await this.getDirectoryHandle(searchPath) : this.directoryHandle;
 
-        await this.searchInDirectory(searchDir, args.pattern, args.content, "", maxDepth, caseSensitive, results);
+        const prefix = this.parsePathParts(searchPath).join("/");
+        await this.searchInDirectory(searchDir, args.pattern, args.content, prefix, maxDepth, caseSensitive, results);
 
         return [
             {
@@ -1010,7 +1011,8 @@ export class FileSystemClient extends MCPClientLike {
         const searchDir = path ? await this.getDirectoryHandle(path) : this.directoryHandle;
         const files: { path: string; name: string; content?: string; hash?: string }[] = [];
 
-        await this.collectFiles(searchDir, "", files);
+        const prefix = this.parsePathParts(path).join("/");
+        await this.collectFiles(searchDir, prefix, files);
 
         if (byContent) {
             // Group by content hash
