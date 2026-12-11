@@ -126,7 +126,6 @@
 
     interface Props {
         submenu?: number;
-        lorePlus?: boolean;
         externalLoreBooks?: loreBook[];
         showFolder?: string;
         ancestorHidden?: boolean;
@@ -137,7 +136,6 @@
 
     let {
         submenu = 0,
-        lorePlus = false,
         externalLoreBooks = null,
         showFolder = "",
         ancestorHidden = false,
@@ -1001,7 +999,6 @@
                             onOpen={(isDetail = true) => onOpen(isDetail, book)}
                             onClose={(isDetail = true) => onClose(isDetail, book)}
                             {locked}
-                            {lorePlus}
                             bind:externalLoreBooks={currentCharacter.globalLore}
                         />
                     {:else}
@@ -1038,7 +1035,6 @@
                             onOpen={(isDetail = true) => onOpen(isDetail, book)}
                             onClose={(isDetail = true) => onClose(isDetail, book)}
                             {locked}
-                            {lorePlus}
                             bind:externalLoreBooks={localLore.value}
                         />
                     {:else}

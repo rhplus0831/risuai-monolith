@@ -55,7 +55,6 @@
         onClose?: (isDetail?: boolean) => void;
         onOpen?: (isDetail?: boolean) => void;
         onFolderActive?: (active: boolean) => void;
-        lorePlus?: boolean;
         idx: number;
         externalLoreBooks?: loreBook[];
         idgroup: string;
@@ -77,7 +76,6 @@
         onClose = (isDetail = true) => {},
         onOpen = (isDetail = true) => {},
         onFolderActive = (active) => {},
-        lorePlus = false,
         idx,
         externalLoreBooks = $bindable(),
         idgroup,
@@ -382,7 +380,7 @@
                 </div>
             </div>
         {:else}
-            <LoreEntryFields bind:value {lorePlus} disabled={locked}>
+            <LoreEntryFields bind:value disabled={locked}>
                 {#snippet localActivation()}
                     {#if !value.alwaysActive && selectedCharacter()?.globalLore?.includes(value) && settings.ui.localActivationInGlobalLorebook}
                         <div class="flex items-center mt-2">

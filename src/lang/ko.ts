@@ -300,8 +300,6 @@ export const languageKorean = {
             "활성화하면 채팅에 이미지를 첨부하거나 삽입할 수 있으며, 시각 입력을 지원하는 AI 모델이 해당 이미지를 인식할 수 있습니다.",
         metrica:
             "Metric Systemizer는 요청 시 미터법 단위를 야드파운드법으로 변환해 모델 성능을 높이고, 응답을 표시할 때는 다시 미터법으로 변환해 주는 플러그인입니다. 채팅에서 직접 야드파운드법을 사용할 때는 권장하지 않습니다.",
-        lorePlus:
-            "로어북+는 단순 문자열 일치 대신 벡터 DB를 활용해 검색 정확도와 봇 제작 편의성을 높이는 실험적 기능입니다.",
         topP: "Top P는 뉴클레우스 샘플링(Nucleus Sampling)의 확률 임계값입니다. 모델은 누적 확률 질량이 top_p에 도달할 때까지의 상위 토큰 후보만 고려합니다.",
         openAIFixer: "OpenAI Fixer는 OpenAI 호환 모델에서 발생하는 일부 호환성 문제를 보정하는 플러그인입니다.",
         sayNothing: "활성화하면 아무 내용도 입력하지 않고 전송했을 때 자동으로 'say nothing'을 입력해 보냅니다.",
@@ -1422,7 +1420,6 @@ export const languageKorean = {
     advanced: "고급",
     askReRollAutoSuggestions: "자동 제안 다시 생성",
     creatingSuggestions: "응답 제안 생성 중...",
-    activationProbability: "발동 확률",
     hub: "RisuRealm",
     tags: "태그",
     backgroundHTML: "백그라운드 HTML 임베딩",
@@ -2187,7 +2184,6 @@ export const languageKorean = {
     seed: "시드",
     depthPrompt: "깊이 프롬프트",
     largePortrait: "세로형 프로필 이미지",
-    lorePlus: "로어북+",
     reverseProxyOobaMode: "Ooba 모드",
     exactTokens: "정확한 토큰 계산",
     fixedTokens: "어림 토큰 계산",

@@ -19,10 +19,9 @@
     interface Props {
         value: loreBook;
         disabled?: boolean;
-        lorePlus?: boolean;
         localActivation?: Snippet;
     }
-    let { value = $bindable(), disabled = false, lorePlus = false, localActivation }: Props = $props();
+    let { value = $bindable(), disabled = false, localActivation }: Props = $props();
     function setField<K extends keyof loreBook>(key: K, next: loreBook[K]) {
         if (!disabled) value[key] = next;
     }
@@ -46,52 +45,25 @@
 <div class="border-0 outline-hidden w-full mt-2 flex flex-col mb-2">
     <span class="text-textcolor mt-6">{language.name} <Help key="loreName" /></span>
     <TextInput {disabled} size="sm" bind:value={() => value.comment, (next) => setField("comment", next)} />
-    {#if !lorePlus}
-        {#if !value.alwaysActive}
-            <span class="text-textcolor mt-6">{language.activationKeys} <Help key="loreActivationKey" /></span>
-            <span class="text-xs text-textcolor2">{language.activationKeysInfo}</span>
-            <TextInput {disabled} size="sm" bind:value={() => value.key, (next) => setField("key", next)} />
+    {#if !value.alwaysActive}
+        <span class="text-textcolor mt-6">{language.activationKeys} <Help key="loreActivationKey" /></span>
+        <span class="text-xs text-textcolor2">{language.activationKeysInfo}</span>
+        <TextInput {disabled} size="sm" bind:value={() => value.key, (next) => setField("key", next)} />
 
-            {#if value.selective}
-                <span class="text-textcolor mt-6">{language.SecondaryKeys}</span>
-                <span class="text-xs text-textcolor2">{language.activationKeysInfo}</span>
-                <TextInput
-                    {disabled}
-                    size="sm"
-                    bind:value={() => value.secondkey, (next) => setField("secondkey", next)}
-                />
-            {/if}
+        {#if value.selective}
+            <span class="text-textcolor mt-6">{language.SecondaryKeys}</span>
+            <span class="text-xs text-textcolor2">{language.activationKeysInfo}</span>
+            <TextInput {disabled} size="sm" bind:value={() => value.secondkey, (next) => setField("secondkey", next)} />
         {/if}
     {/if}
-    {#if !lorePlus}
-        {#if !(value.activationPercent === undefined || value.activationPercent === null)}
-            <span class="text-textcolor mt-6">{language.activationProbability}</span>
-            <NumberInput
-                {disabled}
-                size="sm"
-                bind:value={() => value.activationPercent, (next) => setField("activationPercent", next)}
-                onChange={() => {
-                    if (disabled) return;
-                    if (isNaN(value.activationPercent) || !value.activationPercent || value.activationPercent < 0) {
-                        value.activationPercent = 0;
-                    }
-                    if (value.activationPercent > 100) {
-                        value.activationPercent = 100;
-                    }
-                }}
-            />
-        {/if}
-    {/if}
-    {#if !lorePlus}
-        <span class="text-textcolor mt-4">{language.insertOrder} <Help key="loreorder" /></span>
-        <NumberInput
-            {disabled}
-            size="sm"
-            bind:value={() => value.insertorder, (next) => setField("insertorder", next)}
-            min={0}
-            max={1000}
-        />
-    {/if}
+    <span class="text-textcolor mt-4">{language.insertOrder} <Help key="loreorder" /></span>
+    <NumberInput
+        {disabled}
+        size="sm"
+        bind:value={() => value.insertorder, (next) => setField("insertorder", next)}
+        min={0}
+        max={1000}
+    />
     <span class="text-textcolor mt-4 mb-2">{language.prompt}</span>
     <TextAreaInput
         autocomplete="off"
@@ -109,7 +81,7 @@
         />
     </div>
     {@render localActivation?.()}
-    {#if !lorePlus && !value.useRegex}
+    {#if !value.useRegex}
         <div class="flex items-center mt-2">
             <Check
                 {disabled}
@@ -119,7 +91,7 @@
             <Help key="loreSelective" name={language.selective} />
         </div>
     {/if}
-    {#if !lorePlus && !value.alwaysActive}
+    {#if !value.alwaysActive}
         <div class="flex items-center mt-2">
             <Check
                 {disabled}

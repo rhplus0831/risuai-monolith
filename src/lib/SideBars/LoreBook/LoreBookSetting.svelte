@@ -16,7 +16,6 @@
     import Check from "../../UI/GUI/CheckInput.svelte";
     import NumberInput from "../../UI/GUI/NumberInput.svelte";
     import LoreBookList from "./LoreBookList.svelte";
-    import Help from "src/lib/Others/Help.svelte";
     import Accordion from "../../UI/Accordion.svelte";
     import LoreOverrideList from "./LoreOverrideList.svelte";
     import { mergeOwnerLore } from "../../../../shared/lore/overrides.ts";
@@ -154,7 +153,7 @@
     {#if listLocked}
         <p class="text-xs text-textcolor2 mb-2" role="status">{language.chatGenerating}</p>
     {/if}
-    <LoreBookList {submenu} lorePlus={currentCharacter?.lorePlus} locked={listLocked} />
+    <LoreBookList {submenu} locked={listLocked} />
 {:else}
     {#if currentCharacter.loreSettings}
         <div class="flex items-center mt-4">
@@ -191,13 +190,6 @@
             />
         </div>
     {/if}
-    <div class="flex items-center mt-4">
-        {#if settings.ui.useExperimental}
-            <Check bind:check={currentCharacter.lorePlus} name={language.lorePlus}
-                ><Help key="lorePlus"></Help><Help key="experimental"></Help></Check
-            >
-        {/if}
-    </div>
 {/if}
 {#if submenu !== 2}
     <div class="text-textcolor2 mt-2 flex">

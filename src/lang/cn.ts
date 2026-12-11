@@ -86,8 +86,6 @@ export const languageChinese = {
         inlayImages: "激活后，图片可嵌入聊天中，并且支持此功能的 AI 将能够看到它们。",
         metrica:
             "Metric Systemizer 是一个插件，会在请求阶段将公制单位转换为英制单位，而在输出时转回公制，让用户在接口上显示公制单位，但性能上使用英制单位。如果在聊天中已经使用英制单位，不建议激活。",
-        lorePlus:
-            "LoreBook+ 是一项实验性功能。使用向量数据库（VectorDB），而不仅是字符串匹配。目的在于提供更好的机器人创建体验和更好的匹配性能。",
         topP: "Top P 是内核采样（Nucleus Sampling）的概率阈值，模型只会考虑总概率质量达到 top_p 的 Token 结果。",
         openAIFixer: "OpenAI Fixer 是一个用于修复 OpenAI 部分问题的插件。",
         sayNothing: "激活后，如果用户没有输入聊天内容，系统会自动填入 ’say nothing‘。",
@@ -686,7 +684,6 @@ export const languageChinese = {
     advanced: "高级",
     askReRollAutoSuggestions: "自动滚动建议",
     creatingSuggestions: "正在产生建议⋯",
-    activationProbability: "概率",
     hub: "RisuRealm",
     tags: "标签",
     backgroundHTML: "背景嵌入",
@@ -764,7 +761,6 @@ export const languageChinese = {
     seed: "Seed",
     depthPrompt: "提示词深度",
     largePortrait: "肖像",
-    lorePlus: "Lorebook+",
     reverseProxyOobaMode: "Ooba 模式",
     exactTokens: "精确 Tokens",
     fixedTokens: "估算 Tokens",

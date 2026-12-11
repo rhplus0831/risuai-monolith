@@ -115,8 +115,6 @@ export const languageChineseTraditional = {
         inlayImages: "啟用後，可將圖片內嵌至對話；若 AI 支援圖片輸入，也能讀取這些圖片",
         metrica:
             "Metric Systemizer 會在送出請求時將公制轉成英制，並在顯示輸出時再轉回公制，讓模型以英制處理，而使用者仍看到公制。若對話原本使用英制，不建議啟用",
-        lorePlus:
-            "Lorebook+ 是使用向量資料庫取代單純字串比對的實驗性功能，可改善角色卡製作流程與 Lorebook 條目的比對效果",
         topP: "Top P 是核取樣（nucleus sampling）的機率門檻。模型會依 Token 機率由高到低累加，取涵蓋至少 top_p 累積機率的最小 Token 集合，再從該集合中取樣",
         openAIFixer: "OpenAI Fixer 是用來修正部分 OpenAI 問題的外掛",
         sayNothing: "啟用後，若沒有輸入任何文字，會自動輸入「say nothing」",
@@ -779,7 +777,6 @@ export const languageChineseTraditional = {
     advanced: "進階",
     askReRollAutoSuggestions: "重新產生自動建議",
     creatingSuggestions: "正在產生建議...",
-    activationProbability: "機率",
     hub: "RisuRealm",
     tags: "標籤",
     backgroundHTML: "對話背景 HTML",
@@ -857,7 +854,6 @@ export const languageChineseTraditional = {
     seed: "Seed",
     depthPrompt: "深度插入提示詞",
     largePortrait: "直式大圖",
-    lorePlus: "Lorebook+",
     reverseProxyOobaMode: "Ooba 模式",
     exactTokens: "精確 Token 數",
     fixedTokens: "估算 Token 數",

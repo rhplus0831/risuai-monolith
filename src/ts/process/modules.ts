@@ -30,7 +30,7 @@ import {
     withServerImportWait,
 } from "../storage/serverImportClient";
 import { v4 } from "uuid";
-import { convertExternalLorebook } from "./lorebook.svelte";
+import { convertExternalLorebook, prepareLorebookImport } from "./lorebookImport";
 import { compressImage } from "../media";
 import { decodeRPack, encodeRPack } from "../rpack/rpack_js";
 import {
@@ -47,7 +47,7 @@ import { moduleMembershipRevision, moduleAssetsRevision, moduleFieldPlain } from
 import { untrack } from "svelte";
 import { convertCharacterToModule, convertModuleToCharacter } from "../interchangeability";
 import { exportCharacterCard, importCharacterProcess } from "../characterCards";
-import { upgradeLorebook, type RisuModule } from "../../../shared/modules.ts";
+import type { RisuModule } from "../../../shared/modules.ts";
 import { personaLinksModule, personaModuleIdSet } from "../../../shared/personas.ts";
 import {
     decodeModuleMain,
@@ -342,7 +342,7 @@ export async function readModule(buf: Buffer): Promise<RisuModule> {
 
 /**
  * Prepares an imported module's lorebook before the module is added (every module import path calls
- * it): old-format entries are converted (`upgradeLorebook`); a lorebook that is not a list (a
+ * it): `prepareLorebookImport` converts old entries and checks text fields. A non-list lorebook (a
  * corrupted export) is reported and the user asked whether to import it with an empty one; a
  * lorebook whose entries cannot be read is reported. Returns false when the module is not to be
  * imported (the module mutations refuse a non-list lorebook rather than drop it).
@@ -353,7 +353,7 @@ export async function prepareModuleImport(module: { name?: unknown; lorebook?: u
     }
     if (Array.isArray(module.lorebook)) {
         try {
-            module.lorebook = upgradeLorebook(module.lorebook);
+            module.lorebook = prepareLorebookImport(module.lorebook);
         } catch (error) {
             console.error(error);
             alertError(language.errors.noData);

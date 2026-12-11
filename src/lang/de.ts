@@ -108,8 +108,6 @@ export const languageGerman = {
             "Wenn aktiviert, können Bilder in den Chat eingefügt werden und KIs können sie sehen, wenn sie dies unterstützen.",
         metrica:
             "Metric Systemizer ist ein Plugin, das bei Anfragen metrische Einheiten in imperiale Einheiten umwandelt und umgekehrt bei der Ausgabe, um dem Benutzer das metrische System anzuzeigen, während aus Leistungsgründen imperiale Einheiten verwendet werden. Es wird nicht empfohlen, dieses Plugin zu verwenden, wenn Sie im Chat imperiale Einheiten verwenden.",
-        lorePlus:
-            "LoreBook+ ist ein experimentelles Feature, das Vektordatenbanken anstelle von bloßem String-Abgleich verwendet, um eine bessere Erfahrung bei der Bot-Erstellung und eine bessere Abgleichleistung zu erzielen.",
         topP: "Top P ist ein Wahrscheinlichkeitsschwellenwert für das Nucleus-Sampling. Das Modell berücksichtigt die Ergebnisse der Tokens mit top_p Wahrscheinlichkeitsmasse.",
         openAIFixer: "OpenAI Fixer ist ein Plugin, das einige der Probleme von OpenAI behebt.",
         sayNothing: "Wenn aktiviert, wird 'sag nichts' eingegeben, wenn keine Zeichenfolge eingegeben wurde.",
@@ -743,7 +741,6 @@ export const languageGerman = {
     advanced: "Erweitert",
     askReRollAutoSuggestions: "Neue Generierung für automatische Vorschläge",
     creatingSuggestions: "Erstellung von Vorschlägen...",
-    activationProbability: "Wahrscheinlichkeit",
     hub: "RisuRealm",
     tags: "Schlagwörter",
     backgroundHTML: "Hintergrund-Einbettung",
@@ -820,7 +817,6 @@ export const languageGerman = {
     seed: "Seed",
     depthPrompt: "Tiefenanweisung",
     largePortrait: "Porträt",
-    lorePlus: "LoreBook+",
     reverseProxyOobaMode: "Ooba-Modus",
     exactTokens: "Exakte Tokens",
     fixedTokens: "Ungefähre Tokens",

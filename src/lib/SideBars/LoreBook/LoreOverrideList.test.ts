@@ -43,6 +43,7 @@ import {
     takeChatWork,
 } from "src/ts/storage/chatStore.svelte";
 import { setCharacterWriteListener } from "src/ts/storage/records.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import LoreBookSetting from "./LoreBookSetting.svelte";
@@ -209,6 +210,29 @@ function remoteOverrides(loreOverrides: ChatLoreOverride[]) {
     flushSync();
 }
 
+it("keeps activation fields editable on cards with the legacy lorePlus flag", () => {
+    install({ globalLore: [entry("Dragon", { key: "fire", selective: true, secondkey: "cave" })] });
+    selectedCharacter()!.lorePlus = true;
+    render(true);
+    click(button(language.character));
+    click(button("Dragon"));
+    const inputs = [...target.querySelectorAll<HTMLInputElement>("input")];
+    expect(inputs.map((input) => input.value)).toEqual(expect.arrayContaining(["fire", "cave", "100"]));
+    expect(inputs.map((input) => input.alt)).toEqual(
+        expect.arrayContaining([language.selective, language.useRegexLorebook]),
+    );
+    edit(
+        inputs.find((input) => input.value === "fire")!,
+        "smoke",
+    );
+    expect(originals()[0].key).toBe("smoke");
+
+    settings.ui.useExperimental = true;
+    click(button(language.settings));
+    expect(target.textContent).not.toContain("LoreBook+");
+    expect(selectedCharacter()!.lorePlus).toBe(true);
+});
+
 it("renders the character lore token budget above 4096 without an upper limit", () => {
     install({ globalLore: [] });
     selectedCharacter()!.loreSettings = { tokenBudget: 8000, scanDepth: 4, recursiveScanning: false };
@@ -329,6 +353,8 @@ it("keeps original rows dimmed and read-only without writing either record", () 
     click(button("Read only"));
     const body = row("Read only");
     const inputs = [...body.querySelectorAll<HTMLInputElement>("input")];
+    // Even on an old entry with activationPercent, the only numeric field is insertion order.
+    expect(inputs.filter((input) => input.type === "number").map((input) => input.value)).toEqual(["100"]);
     expect(inputs.length).toBeGreaterThan(0);
     for (const input of inputs) {
         expect(input.disabled).toBe(true);

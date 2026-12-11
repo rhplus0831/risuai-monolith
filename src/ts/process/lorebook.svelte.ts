@@ -25,7 +25,7 @@ import {
 } from "../storage/chatStore.svelte";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { findCharacter, updateCharacter } from "../storage/characterStore.svelte";
-import { upgradeLorebook } from "../../../shared/modules.ts";
+import { readLorebookFile } from "./lorebookImport";
 import { chatStatusKey, generatingChatKeys } from "./chatStatus.svelte";
 import { isLocalSend } from "./localSends";
 
@@ -210,9 +210,8 @@ async function activatePinnedLore(ref: ChatRef | null) {
 }
 
 /**
- * Imports a lorebook file (a Risu export, or another format's `entries` through
- * `convertExternalLorebook`) into the selected character's lore (`"global"`, its `globalLore`, entries
- * upgraded by `upgradeLorebook`) or the selected chat's (`"local"`, its `localLore`, refused with
+ * Imports a lorebook file (`readLorebookFile`) into the selected character's lore (`"global"`, its
+ * `globalLore`) or the selected chat's (`"local"`, its `localLore`, refused with
  * `chatGenerating` during a job there). Those are the only modes: the settings-level lorebook pages
  * (`Database.loreBook`) have none here or in `exportLoreBook`.
  */
@@ -222,34 +221,21 @@ export async function importLoreBook(mode: "global" | "local") {
     // it, with its owner (a replacement of its character's chats meanwhile gets nothing).
     const chatTarget = mode === "local" ? currentChatRef() : null;
     const chatOwner = chatTarget ? chatOwnerToken(chatTarget.chaId) : null;
-    const lore: loreBook[] = [];
     const file = await selectSingleFile(["json", "lorebook"]);
-    if (!file) {
-        return;
-    }
-    const lorebook = file.data;
-    if (!lorebook) {
-        return;
-    }
+    if (!file?.data) return;
 
+    const lore = readLorebookFile(file.data);
+    if (!lore) {
+        alertError(language.errors.noData);
+        return;
+    }
+    if (!lore.length) return;
     try {
-        const importedlore = JSON.parse(Buffer.from(lorebook).toString("utf-8"));
-        if (importedlore.type === "risu" && importedlore.data) {
-            const datas: loreBook[] = importedlore.data;
-            for (const data of datas) {
-                lore.push(data);
-            }
-        } else if (importedlore.entries) {
-            const entries: { [key: string]: CCLorebook } = importedlore.entries;
-            lore.push(...convertExternalLorebook(entries));
-        }
         if (mode === "global") {
             // The character selected when the import started, by id; a character removed meanwhile gets nothing.
             const character = chaId === undefined ? undefined : findCharacter(chaId);
             if (character) {
-                // Old entries in the file are converted as they enter (a refusal imports nothing); the
-                // character's own entries keep their content.
-                updateCharacter(chaId, { globalLore: [...(character.globalLore ?? []), ...upgradeLorebook(lore)] });
+                updateCharacter(chaId, { globalLore: [...(character.globalLore ?? []), ...lore] });
             }
         } else if (chatTarget) {
             const { loreWriteFenced } = await import("../storage/chatFieldDraft.svelte");
@@ -267,55 +253,6 @@ export async function importLoreBook(mode: "global" | "local") {
     } catch (error) {
         alertError(error);
     }
-}
-
-/** Accepted external lore entry fields and alternate names used during conversion. */
-export interface CCLorebook {
-    key: string[];
-    comment: string;
-    content: string;
-    order: number;
-    constant: boolean;
-    name: string;
-    keywords: string[];
-    priority: number;
-    entry: string;
-    secondary_keys: string[];
-    selective: boolean;
-    forceActivation: boolean;
-    keys: string[];
-    displayName: string;
-    text: string;
-    contextConfig?: {
-        budgetPriority: number;
-        prefix: string;
-        suffix: string;
-    };
-}
-
-/** Converts external entry aliases to normal lore entries; absent fields use empty strings, zero, or false. */
-export function convertExternalLorebook(entries: { [key: string]: CCLorebook }) {
-    let lore: loreBook[] = [];
-    for (const key in entries) {
-        const currentLore = entries[key];
-        lore.push({
-            key: currentLore.key
-                ? currentLore.key.join(", ")
-                : currentLore.keys
-                  ? currentLore.keys.join(", ")
-                  : currentLore.keywords
-                    ? currentLore.keywords.join(", ")
-                    : "",
-            insertorder: currentLore.order ?? currentLore.priority ?? currentLore?.contextConfig?.budgetPriority ?? 0,
-            comment: currentLore.comment || currentLore.name || currentLore.displayName || "",
-            content: currentLore.content || currentLore.entry || currentLore.text || "",
-            mode: "normal",
-            alwaysActive: currentLore.constant ?? currentLore.forceActivation ?? false,
-            secondkey: currentLore.secondary_keys ? currentLore.secondary_keys.join(", ") : "",
-            selective: currentLore.selective ?? false,
-        });
-    }
-    return lore;
 }
 
 /**

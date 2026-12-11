@@ -227,12 +227,16 @@ describe("importModule with a lorebook it cannot convert", () => {
         expect(record("modules")).toEqual(list());
     });
 
-    it("refuses a lorebook whose entries cannot be read with noData, never success, and adds nothing", async () => {
+    it.each([
+        { reason: "a null value", entry: null },
+        { reason: "an array key", entry: { ...lore("Bad", "entry"), key: ["sword"] } },
+        { reason: "missing content", entry: { key: "dragon" } },
+    ])("refuses a module before saving when a lore entry has $reason", async ({ entry }) => {
         const { modules, list, sync, record } = await boot();
         const before = list();
         picker.file = {
             name: "bad.json",
-            data: encode({ type: "risuModule", name: "Nulls", id: "x", lorebook: [null] }),
+            data: encode({ type: "risuModule", name: "Invalid", id: "x", lorebook: [entry] }),
         };
         await modules.importModule();
         expect(alerts.error).toHaveBeenCalledWith(language.errors.noData);

@@ -10,7 +10,6 @@ vi.mock("src/lib/SideBars/Scripts/RegexList.svelte", () => ({ default: () => {} 
 vi.mock("src/lib/SideBars/Scripts/TriggerList.svelte", () => ({ default: () => {} }));
 vi.mock("src/lib/UI/PopupList.svelte", () => ({ default: () => {} }));
 vi.mock("src/lib/UI/GUI/TextAreaInput.svelte", () => ({ default: () => {} }));
-vi.mock("src/ts/process/lorebook.svelte", () => ({ convertExternalLorebook: vi.fn() }));
 const io = vi.hoisted(() => ({
     selectSingleFile: vi.fn<typeof import("src/ts/util").selectSingleFile>(),
     selectMultipleFile: vi.fn<typeof import("src/ts/util").selectMultipleFile>(),
@@ -48,6 +47,7 @@ vi.mock("src/ts/globalApi.svelte", async () =>
 import ModuleMenu from "./ModuleMenu.svelte";
 import AssetInput from "src/lib/ChatScreens/AssetInput.svelte";
 import { language } from "src/lang";
+import { alertError } from "src/ts/alert";
 import type { RisuModule } from "src/ts/process/modules";
 import type { ClientCharacter } from "src/ts/storage/characterStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -549,7 +549,7 @@ it.each(["regex", "lorebook", "assets"] as const)(
             if (change === "unchanged") {
                 const expected = structuredClone(before);
                 if (kind === "regex") expected[0].regex!.push(regex("imported"));
-                if (kind === "lorebook") expected[0].lorebook!.push(lore("imported"));
+                if (kind === "lorebook") expected[0].lorebook!.push({ ...lore("imported"), bookVersion: 2 });
                 if (kind === "assets") expected[0].assets = [...expected[0].assets!, ["new.png", "saved", "png"]];
                 expect(plain(recordData("modules"))).toEqual(expected);
             } else expect(plain(recordData("modules"))).toEqual(before);
@@ -557,6 +557,36 @@ it.each(["regex", "lorebook", "assets"] as const)(
         }
     },
 );
+
+it("validates all selected lore files before appending upgraded module entries in picker order", async () => {
+    const { module } = render("module", []);
+    const existing = lore("<bot> unchanged");
+    module.lorebook = [existing];
+    click(button(language.loreBook)!);
+    const pick = async (...files: unknown[]) => {
+        io.selectMultipleFile.mockResolvedValueOnce(
+            files.map((file) => ({
+                name: "lore.json",
+                data: new TextEncoder().encode(JSON.stringify(file)),
+            })),
+        );
+        click(target.querySelector<HTMLButtonElement>("button:has(.lucide-hard-drive-upload)")!);
+        await tick();
+    };
+    const native = { type: "risu", data: [{ ...lore("Old"), content: "<user>\n@@end", activationPercent: 25 }] };
+    for (const invalid of [null, { ...lore("Bad"), key: ["sword"] }]) {
+        vi.mocked(alertError).mockClear();
+        await pick(native, { type: "risu", data: [invalid] });
+        expect(plain(module.lorebook)).toEqual([existing]);
+        expect(alertError).toHaveBeenCalledOnce();
+    }
+    await pick(native, { entries: [{ keys: ["ice", "snow"], name: "Winter", text: "<char>" }] });
+    expect(plain(module.lorebook)).toEqual([
+        existing,
+        { ...lore("Old"), content: "@@probability 25\n{{user}}\n@@depth 0", activationPercent: null, bookVersion: 2 },
+        { ...lore("Winter"), key: "ice, snow", content: "{{char}}", insertorder: 0, bookVersion: 2 },
+    ]);
+});
 
 it("cancels an asset import after selection changes during upload", async () => {
     const view = render("module", [["original", "old", "png"]], [["other", "other", "png"]]);

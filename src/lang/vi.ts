@@ -101,8 +101,6 @@ export const languageVietnamese = {
             "Nếu được bật, hình ảnh có thể được chèn vào cuộc trò chuyện và AI có thể nhìn thấy nó nếu chúng hỗ trợ.",
         metrica:
             "Metric Systemizer là plugin chuyển đổi hệ mét sang hệ đo lường Anh khi yêu cầu và ngược lại khi xuất ra để hiển thị hệ mét cho người dùng trong khi sử dụng hệ đo lường Anh để tăng hiệu suất. Không nên sử dụng plugin này khi sử dụng hệ đo lường Anh trong cuộc trò chuyện.",
-        lorePlus:
-            "LoreBook+ là tính năng thử nghiệm sử dụng vectordb thay vì chỉ khớp chuỗi để có trải nghiệm tạo bot tốt hơn và hiệu suất khớp tốt hơn.",
         topP: "Top P là ngưỡng xác suất cho việc lấy mẫu hạt nhân. Mô hình xem xét kết quả của các token với khối lượng xác suất top_p.",
         openAIFixer: "OpenAI Fixer là một plugin khắc phục một số vấn đề của OpenAI.",
         sayNothing: "Nếu được bật, nó sẽ nhập 'say nothing' khi không có chuỗi nào được nhập.",
@@ -729,7 +727,6 @@ export const languageVietnamese = {
     advanced: "Trình độ cao",
     askReRollAutoSuggestions: "Đề xuất tự động cuộn lại",
     creatingSuggestions: "Đang tạo đề xuất...",
-    activationProbability: "Xác suất",
     hub: "RisuRealm",
     tags: "Thẻ",
     backgroundHTML: "Nhúng nền",
@@ -806,7 +803,6 @@ export const languageVietnamese = {
     seed: "Hạt giống (Seed)",
     depthPrompt: "Lời nhắc độ sâu",
     largePortrait: "Chân dung",
-    lorePlus: "Sách truyền thuyết+",
     reverseProxyOobaMode: "Chế độ Ooba",
     exactTokens: "Token chính xác",
     fixedTokens: "Token ước tính",

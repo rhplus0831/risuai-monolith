@@ -33,7 +33,12 @@ vi.mock("../alert", async () =>
     }),
 );
 vi.mock("src/lang", () => ({
-    language: { resourceReloaded: "reloaded", resourceRestored: "restored", chatGenerating: "generating" },
+    language: {
+        errors: { noData: "invalid data" },
+        resourceReloaded: "reloaded",
+        resourceRestored: "restored",
+        chatGenerating: "generating",
+    },
     changeLanguage: vi.fn(),
 }));
 vi.mock("./modules", () => ({
@@ -172,10 +177,8 @@ describe("importLoreBook(global) writes the character captured before the dialog
     });
 });
 
-// The global import converts the file's old entries (below `bookVersion` 2) as they enter, refuses
-// a file the conversion cannot read without changing anything, and leaves the character's own
-// entries as written; the local import (the chat's lore) stays unconverted, as the old formatter
-// never covered it.
+// Both destinations convert old entries from the file and leave existing entries as written.
+// A malformed entry refuses the whole file before any write.
 describe("the lorebook conversion of an imported file", () => {
     const old = (comment: string, content: string, extra: Record<string, unknown> = {}) => ({
         ...lore(comment, content),
@@ -218,15 +221,49 @@ describe("the lorebook conversion of an imported file", () => {
         expect(fake.batchCount()).toBe(0);
     });
 
-    it("leaves the entries of a local import unconverted", async () => {
-        const { alpha, lorebook, chat, character } = await boot();
-        const file = nativeFile([old("Old", "<char> local\n@@end")]);
-        picker.answer = async () => file;
-        await lorebook.importLoreBook("local");
-        expect(alerts.error).not.toHaveBeenCalled();
+    it("upgrades only incoming legacy chat lore and persists the result", async () => {
+        const { alpha, lorebook, chat, character, sync, fake } = await boot();
         const selected = character(alpha);
         const ref = { chaId: alpha, chatId: selected.chats[selected.chatPage].id };
-        expect(plain(chat.findChat(ref)!.localLore)).toEqual([old("Old", "<char> local\n@@end")]);
+        const own = old("Own", "<bot> stays");
+        chat.setChatMeta(ref, { localLore: [own] });
+        const current = upgraded(lore("Current", "<char> kept"));
+        picker.answer = async () =>
+            nativeFile([old("Old", "<char> local\n@@end", { activationPercent: 30, secondkey: undefined }), current]);
+        await lorebook.importLoreBook("local");
+        expect(alerts.error).not.toHaveBeenCalled();
+        const expected = [
+            own,
+            { ...upgraded(lore("Old", "@@probability 30\n{{char}} local\n@@depth 0")), activationPercent: null },
+            current,
+        ];
+        expect(plain(chat.findChat(ref)!.localLore)).toEqual(expected);
+        await sync.flushResources();
+        expect(fake.chat(alpha, ref.chatId)?.data.localLore).toEqual(expected);
+    });
+
+    it.each(["global", "local"] as const)("refuses malformed %s entries before appending any rows", async (mode) => {
+        const { alpha, lorebook, chat, character, sync, fake, loreOf } = await boot();
+        const selected = character(alpha);
+        const ref = { chaId: alpha, chatId: selected.chats[selected.chatPage].id };
+        const before = loreOf(alpha);
+        const valid = lore("New", "n");
+        for (const invalid of [
+            null,
+            { ...valid, key: ["sword"] },
+            { ...valid, secondkey: ["axe"], selective: true },
+            { ...valid, content: undefined },
+            { ...upgraded(valid), content: 9 },
+        ]) {
+            alerts.error.mockClear();
+            picker.answer = async () => nativeFile([valid, invalid]);
+            await lorebook.importLoreBook(mode);
+            expect(alerts.error).toHaveBeenCalledExactlyOnceWith("invalid data");
+            expect(loreOf(alpha)).toEqual(before);
+            expect(plain(chat.findChat(ref)!.localLore)).toEqual([]);
+        }
+        await sync.flushResources();
+        expect(fake.batchCount()).toBe(0);
     });
 });
 
@@ -276,7 +313,7 @@ describe("importLoreBook(local) during a job in the chat", () => {
 
         await runLocal(nativeFile([lore("New", "n")]));
         expect(alerts.error).toHaveBeenCalledTimes(2);
-        expect(stored()).toEqual([lore("New", "n")]);
+        expect(stored()).toEqual([upgraded(lore("New", "n"))]);
     });
 
     it("refuses to write lore when a remote generation starts while the picker is open", async () => {
@@ -303,12 +340,12 @@ describe("importLoreBook(local) during a job in the chat", () => {
         const releaseOther = beginLocalSend({ chaId: ref.chaId, chatId: "other" })!;
         await runLocal(nativeFile([lore("Other", "o")]));
         expect(alerts.error).not.toHaveBeenCalled();
-        expect(stored()).toEqual([lore("Other", "o")]);
+        expect(stored()).toEqual([upgraded(lore("Other", "o"))]);
 
         const releaseOwn = beginLocalSend(ref)!;
         await runLocal(nativeFile([lore("Mine", "m")]));
         expect(alerts.error).toHaveBeenCalledWith("generating");
-        expect(stored()).toEqual([lore("Other", "o")]);
+        expect(stored()).toEqual([upgraded(lore("Other", "o"))]);
         releaseOwn();
         releaseOther();
     });

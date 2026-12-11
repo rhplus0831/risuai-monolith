@@ -103,8 +103,6 @@ export const languageSpanish = {
             "Si está habilitado, las imágenes podrían incrustarse en el chat y las IA pueden verlas si lo admiten.",
         metrica:
             "Metric Systemizer es un complemento que convierte métricas a unidades imperiales al solicitar datos, y viceversa en la respuesta para mostrar al usuario el sistema métrico mientras usa el imperial para el rendimiento. No se recomienda usar este complemento al usar unidades imperiales en el chat.",
-        lorePlus:
-            "LoreBook+ es una característica experimental que utiliza vectordb en lugar de solo coincidencia de cadenas para una mejor experiencia de creación de bots y un mejor rendimiento de coincidencia.",
         topP: "Top P es un umbral de probabilidad para el muestreo de núcleo. El modelo considera los resultados de los tokens con la masa de probabilidad top_p.",
         openAIFixer: "OpenAI Fixer es un complemento que soluciona algunos de los problemas de OpenAI.",
         sayNothing: "Si está habilitado, ingresará 'no decir nada' cuando no se haya ingresado ninguna cadena.",
@@ -737,7 +735,6 @@ export const languageSpanish = {
     advanced: "Avanzado",
     askReRollAutoSuggestions: "Regenerar Auto Sugerencias",
     creatingSuggestions: "Creando Sugerencias...",
-    activationProbability: "Probabilidad",
     hub: "RisuRealm",
     tags: "Etiquetas",
     backgroundHTML: "Incrustación de Fondo",
@@ -814,7 +811,6 @@ export const languageSpanish = {
     seed: "Semilla",
     depthPrompt: "Prompt de Profundidad",
     largePortrait: "Retrato",
-    lorePlus: "LoreBook+",
     reverseProxyOobaMode: "Modo Ooba",
     exactTokens: "Tokens Exactos",
     fixedTokens: "Tokens Aproximados",

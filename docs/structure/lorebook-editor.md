@@ -17,6 +17,8 @@
   `deleteSelected`), `src/lib/SideBars/LoreBook/LoreBookData.svelte` (`activateLocally`, the delete cascade),
   `src/lib/SideBars/LoreBook/LoreEntryFields.svelte` (fields and token counter).
 - `src/ts/process/lorebook.svelte.ts`: `importLoreBook` and `exportLoreBook` handle character and chat lore.
+- `readLorebookFile` in `src/ts/process/lorebookImport.ts` reads native and external lore for the character, chat and
+  module editors. `prepareLorebookImport` also runs on [module imports](characters-modules.md#module-import).
 
 ### Chat lore overrides
 
@@ -50,9 +52,12 @@
   when another update replaces or removes the entry.
 - `LoreBookList` rebuilds its Svelte arrays after SortableJS DOM moves. Avoid `bind:list[i]` in any other unkeyed list
   that can change while a focused input is removed.
-- Old lorebook entries (below `bookVersion` 2) are converted only as they enter: a character's creation
-  (`prepareNewCharacter`), a lorebook file imported into a character (`importLoreBook`), and the module import paths
-  (`upgradeLorebook`, `shared/modules.ts`); later updates keep their content.
+- Character creation (`prepareNewCharacter`), lorebook file imports and module imports convert entries below
+  `bookVersion` 2 with `upgradeLorebook` (`shared/modules.ts`). It converts nonzero `activationPercent` values to the
+  `@@probability` lines that activation reads. Later edits keep the content as written.
+- The editor ignores `lorePlus` so entries keep their activation fields. Cards and snapshots still carry the flag.
+- A malformed entry refuses the whole lorebook import, including every file selected together in the module editor. The
+  import checks string content, keys and comment before writing. Missing keys and comments default to empty text.
 - V2/V3 card writers carry each lore entry's `bookVersion` in `extensions.risu_bookVersion`; `convertCharbook` restores
   numeric versions before creation's legacy text migration. Missing or nonnumeric versions retain that migration.
 - Whole-list writes of `localLore` or `loreOverrides` must honor the [lore fence](chat-store.md#whole-chat-writers).
@@ -85,8 +90,9 @@
 
 ## Tests
 
-- Focused: `pnpm --silent test:agent src/lib/SideBars/LoreBook src/ts/process/lorebook`; `e2e`:
-  `e2e/chatLoreOverrides.spec.ts`.
+- Run `pnpm --silent test:agent src/lib/SideBars/LoreBook src/ts/process/lorebook` and the browser spec
+  `e2e/chatLoreOverrides.spec.ts`. For module imports, run
+  `pnpm --silent test:agent src/lib/Setting/Pages/Module/ModuleMenu.assets.test.ts src/ts/process/modulesImportPrepare.test.ts`.
 - Lore editor tests use real records and chat drafts. The SortableJS fake in `LoreBookList.test.ts` records options and
   lifecycle, including re-enabling drag after the filter clears.
 - Not tested: the performance cost of lorebook drag sorting, and a completed reorder through `onEnd` after the lorebook
