@@ -15,7 +15,6 @@ const infoFieldTypes: Record<string, "string" | "boolean"> = {
     name: "string",
     description: "string",
     enabled: "boolean",
-    lowLevelAccess: "boolean",
     backgroundEmbedding: "string",
     customModuleToggle: "string",
 };
@@ -163,7 +162,6 @@ export class ModuleHandler extends MCPToolHandler {
                                 customModuleToggle: { type: "string" },
                                 description: { type: "string" },
                                 enabled: { type: "boolean" },
-                                lowLevelAccess: { type: "boolean" },
                                 name: { type: "string" },
                             },
                             type: "object",
@@ -503,6 +501,15 @@ export class ModuleHandler extends MCPToolHandler {
     }
 
     async setModuleInfo(id: string, data: any): Promise<RPCToolCallContent[]> {
+        if (data && typeof data === "object" && Object.hasOwn(data, "lowLevelAccess")) {
+            return [
+                {
+                    type: "text",
+                    text: "Error: Field lowLevelAccess cannot be modified via MCP; change it in the module settings UI.",
+                },
+            ];
+        }
+
         return await this.writeConfirmed(
             id,
             "risu-set-module-info",

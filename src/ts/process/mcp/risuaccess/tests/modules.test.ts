@@ -252,3 +252,13 @@ test("errs if module not found", async () => {
             .every((response) => (response as RPCToolCallTextContent).text === "Error: Module with ID zzz not found."),
     ).toBe(true);
 });
+
+test("omits lowLevelAccess from risu-set-module-info schema while keeping it readable in risu-get-module-info", () => {
+    const instance = new ModuleHandler();
+    const tools = instance.getTools();
+    const getInfo = tools.find((tool) => tool.name === "risu-get-module-info");
+    const setInfo = tools.find((tool) => tool.name === "risu-set-module-info");
+
+    expect(getInfo?.inputSchema.properties.fields.items.enum).toContain("lowLevelAccess");
+    expect(setInfo?.inputSchema.properties.data.properties).not.toHaveProperty("lowLevelAccess");
+});

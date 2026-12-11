@@ -1,3 +1,5 @@
+import { language } from "src/lang";
+import { alertConfirm } from "../../alert";
 import { debugLog } from "../../diagnostics/debugLog";
 import { MCPClientLike } from "./internalmcp";
 import type { MCPTool, RPCToolCallContent } from "./mcplib";
@@ -11,12 +13,19 @@ import type { MCPTool, RPCToolCallContent } from "./mcplib";
 export class FileSystemClient extends MCPClientLike {
     private directoryHandle: FileSystemDirectoryHandle | null = null;
     private initialized: boolean = false;
+    private readonly confirmAccess: (tool: string, action: string) => Promise<boolean>;
 
-    constructor() {
+    constructor(options: { confirm?: (tool: string, action: string) => Promise<boolean> } = {}) {
         super("internal:fs");
         this.serverInfo.serverInfo.name = "File System Access MCP";
         this.serverInfo.serverInfo.version = "1.0.0";
         this.serverInfo.instructions = "FProvides file system access using the File System Access API";
+        this.confirmAccess =
+            options.confirm ??
+            ((tool, action) =>
+                alertConfirm(
+                    language.mcpAccessPrompt.replace("{{tool}}", () => tool).replace("{{action}}", () => action),
+                ));
     }
 
     async checkHandshake() {
@@ -453,6 +462,27 @@ export class FileSystemClient extends MCPClientLike {
         ];
     }
 
+    private accessDenied(): RPCToolCallContent[] {
+        return [
+            {
+                type: "text",
+                text: "Access denied by user.",
+            },
+        ];
+    }
+
+    private async fileExists(path: string): Promise<boolean> {
+        try {
+            await this.getFileHandle(path, false);
+            return true;
+        } catch (error) {
+            if ((error as { name?: unknown } | null)?.name === "NotFoundError") {
+                return false;
+            }
+            throw error;
+        }
+    }
+
     private async writeFile(path: string, content: string): Promise<RPCToolCallContent[]> {
         if (!this.directoryHandle) {
             return [
@@ -461,6 +491,20 @@ export class FileSystemClient extends MCPClientLike {
                     text: "No directory selected. Use fs_select_directory first.",
                 },
             ];
+        }
+
+        if (await this.fileExists(path)) {
+            if (!(await this.confirmAccess("fs_write_file", `overwrite existing file "${path}"`))) {
+                return this.accessDenied();
+            }
+            if (!this.directoryHandle) {
+                return [
+                    {
+                        type: "text",
+                        text: "No directory selected. Use fs_select_directory first.",
+                    },
+                ];
+            }
         }
 
         const fileHandle = await this.getFileHandle(path, true);
@@ -522,6 +566,18 @@ export class FileSystemClient extends MCPClientLike {
         ];
     }
 
+    private async deleteFileUnconfirmed(path: string): Promise<void> {
+        const pathParts = path.split("/").filter((part) => part.length > 0);
+        const fileName = pathParts.pop()!;
+
+        let currentDir = this.directoryHandle!;
+        for (const part of pathParts) {
+            currentDir = await currentDir.getDirectoryHandle(part);
+        }
+
+        await currentDir.removeEntry(fileName);
+    }
+
     private async deleteFile(path: string): Promise<RPCToolCallContent[]> {
         if (!this.directoryHandle) {
             return [
@@ -532,15 +588,19 @@ export class FileSystemClient extends MCPClientLike {
             ];
         }
 
-        const pathParts = path.split("/").filter((part) => part.length > 0);
-        const fileName = pathParts.pop()!;
-
-        let currentDir = this.directoryHandle;
-        for (const part of pathParts) {
-            currentDir = await currentDir.getDirectoryHandle(part);
+        if (!(await this.confirmAccess("fs_delete_file", `delete file "${path}"`))) {
+            return this.accessDenied();
+        }
+        if (!this.directoryHandle) {
+            return [
+                {
+                    type: "text",
+                    text: "No directory selected. Use fs_select_directory first.",
+                },
+            ];
         }
 
-        await currentDir.removeEntry(fileName);
+        await this.deleteFileUnconfirmed(path);
 
         return [
             {
@@ -662,6 +722,17 @@ export class FileSystemClient extends MCPClientLike {
         return new RegExp(`^${escaped}$`, flags);
     }
 
+    private async copyFileUnconfirmed(source: string, destination: string): Promise<void> {
+        const sourceHandle = await this.getFileHandle(source);
+        const file = await sourceHandle.getFile();
+        const content = await file.arrayBuffer();
+
+        const destHandle = await this.getFileHandle(destination, true);
+        const writable = await destHandle.createWritable();
+        await writable.write(content);
+        await writable.close();
+    }
+
     private async copyFile(source: string, destination: string): Promise<RPCToolCallContent[]> {
         if (!this.directoryHandle) {
             return [
@@ -672,14 +743,21 @@ export class FileSystemClient extends MCPClientLike {
             ];
         }
 
-        const sourceHandle = await this.getFileHandle(source);
-        const file = await sourceHandle.getFile();
-        const content = await file.arrayBuffer();
+        if (await this.fileExists(destination)) {
+            if (!(await this.confirmAccess("fs_copy_file", `overwrite existing file "${destination}"`))) {
+                return this.accessDenied();
+            }
+            if (!this.directoryHandle) {
+                return [
+                    {
+                        type: "text",
+                        text: "No directory available. Directory selection may have been cancelled or failed.",
+                    },
+                ];
+            }
+        }
 
-        const destHandle = await this.getFileHandle(destination, true);
-        const writable = await destHandle.createWritable();
-        await writable.write(content);
-        await writable.close();
+        await this.copyFileUnconfirmed(source, destination);
 
         return [
             {
@@ -699,11 +777,25 @@ export class FileSystemClient extends MCPClientLike {
             ];
         }
 
-        // Copy the file first
-        await this.copyFile(source, destination);
+        const destinationExists = await this.fileExists(destination);
+        const action = destinationExists
+            ? `move file "${source}" to "${destination}" (overwriting existing file)`
+            : `move file "${source}" to "${destination}"`;
+        if (!(await this.confirmAccess("fs_move_file", action))) {
+            return this.accessDenied();
+        }
+        if (!this.directoryHandle) {
+            return [
+                {
+                    type: "text",
+                    text: "No directory available. Directory selection may have been cancelled or failed.",
+                },
+            ];
+        }
 
-        // Then delete the source
-        await this.deleteFile(source);
+        // Confirm once at entry, then run the internal copy and source removal directly.
+        await this.copyFileUnconfirmed(source, destination);
+        await this.deleteFileUnconfirmed(source);
 
         return [
             {

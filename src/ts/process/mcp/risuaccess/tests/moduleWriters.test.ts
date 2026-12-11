@@ -185,7 +185,6 @@ describe("write tools", () => {
                 data: {
                     name: "Renamed",
                     description: "d",
-                    lowLevelAccess: true,
                     backgroundEmbedding: "<style>y</style>",
                     customModuleToggle: "k=v",
                     enabled: true,
@@ -204,7 +203,6 @@ describe("write tools", () => {
             id: "m",
             name: "Renamed",
             description: "d",
-            lowLevelAccess: true,
             backgroundEmbedding: "<style>y</style>",
             customModuleToggle: "k=v",
         });
@@ -350,7 +348,6 @@ describe("nothing is written", () => {
             [{ enabled: 1 }, "Error: Field enabled must be a boolean."],
             [{ enabled: null }, "Error: Field enabled must be a boolean."],
             [{ name: 5, enabled: true }, "Error: Field name must be a string."],
-            [{ lowLevelAccess: "true" }, "Error: Field lowLevelAccess must be a boolean."],
             [{ description: ["d"] }, "Error: Field description must be a string."],
             [{ enabled: true, customModuleToggle: () => 1 }, "Error: Field customModuleToggle must be a string."],
         ];
@@ -374,6 +371,29 @@ describe("nothing is written", () => {
         expect(
             await unchanged(() => call("risu-set-module-regex-script", { id: "m", name: "a", out: () => 1 })),
         ).toMatch(/^Error: regex: the value is not JSON data/);
+    });
+
+    it("refuses modifying lowLevelAccess via risu-set-module-info immediately without prompting", async () => {
+        const { call, unchangedEach, savedModule, record, settings } = await boot();
+        const attempts: Record<string, unknown>[] = [
+            { lowLevelAccess: true },
+            { lowLevelAccess: false },
+            { lowLevelAccess: "true" },
+            { name: "Renamed", enabled: true, lowLevelAccess: true },
+        ];
+        const answers = await unchangedEach(
+            attempts.map((data) => () => call("risu-set-module-info", { id: "m", data })),
+        );
+        expect(answers).toEqual(
+            attempts.map(
+                () => "Error: Field lowLevelAccess cannot be modified via MCP; change it in the module settings UI.",
+            ),
+        );
+        expect(consent.prompts).toEqual([]);
+        expect(savedModule().name).toBe("Mod");
+        expect(savedModule().lowLevelAccess).toBeUndefined();
+        expect(settings.enabledModules).toEqual([]);
+        expect(record("enabledModules")).toEqual([]);
     });
 });
 
