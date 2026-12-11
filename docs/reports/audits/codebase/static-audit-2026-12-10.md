@@ -1,6 +1,6 @@
 # Whole-source static audit — 2026-12-10
 
-Audited commit: `5edeaf603` (`docs(plan): retire the Browser-Server Transport Traffic Remediation plan`) on `dev`. Finders read the main checkout; refuters worked in ten detached worktrees at that commit. The checkout and the worktrees were checked clean at that commit after every wave. Nothing the audit found has been filed in the backlog or fixed: this report and the lists beside it are the input for that triage.
+Audited commit: `5edeaf603` (`docs(plan): retire the Browser-Server Transport Traffic Remediation plan`) on `dev`. Finders read the main checkout; refuters worked in ten detached worktrees at that commit. The checkout and the worktrees were checked clean at that commit after every wave. Owner decisions for 34 judgment-call items were recorded on `2026-12-11` (see [Owner decisions (2026-12-11)](#owner-decisions-2026-12-11)), and 12 manual checks were filed in [manual-checks.md](../../../backlog/manual-checks.md); the remaining findings in this report and the lists beside it are not yet filed in the backlog or fixed.
 
 Scope: the whole product source, 359,071 lines, cut by owning guide into 57 cuts, most of 3,400 to 8,500 lines (after the pilot, a file over 5,000 lines was split by line range across cuts). Each cut was read under two lenses, defects and efficiency with dead code, each in up to three rounds and a gap round. The earlier whole-tree pass is the [2026-12-02 static audit](static-audit-2026-12-02.md), which read six domains; this one reads every file.
 
@@ -435,6 +435,58 @@ Each entry is the finder's title and trigger, the refuter's table cells and deci
     - SHELL: whether iOS sends `touchcancel` when a native drag lifts, which decides whether the drag polyfill can drop twice.
     - MEDIA: whether WebKit starts an `AudioContext` created outside a user gesture as suspended (automatic speech would then be silent).
     - MEDIA: whether Firefox and Safari play the Whisper-mode preview that is labelled `data:audio/wav` (`PlaygroundSubtitle.svelte:404`).
+
+## Owner decisions (2026-12-11)
+
+Following triage of the judgment-call items in this audit on `2026-12-11`, the owner recorded dispositions for 34 IDs across security/permission policies, approved fixes/removals, and accepted keep-as-is items.
+
+### Security and permission policies (4)
+
+Target: Phase 1 remediation.
+
+| ID             | Disposition                                       | Agreed scope and rationale                                                                                                                                                                                                                                                                 |
+| -------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PLUGINA-D1-1` | **Block cross-plugin access**                     | Restrict both legacy `getArg` and `setArg` to the calling plugin's own keys; block cross-plugin reads and writes. (Distinct from RisuNest item 11 in [open-decisions.md](../../../backlog/open-decisions.md), which covers `pluginStorage`/`safeLocalStorage` isolation and remains open.) |
+| `PLUGINA-DG-2` | **Block + prompt by default, opt-in toggle**      | Block loopback, private-network, and cloud-metadata destinations for plugin `risuFetch` requests and require per-host permission prompts by default; add an opt-in toggle to allow restricted destinations when explicitly desired.                                                        |
+| `MCP-DG-1`     | **Add app confirmation for destructive fs tools** | Require an application-level confirmation prompt for destructive `internal:fs` operations (delete, overwrite, move); keep the Chrome no-user-gesture permission check in [manual-checks.md](../../../backlog/manual-checks.md).                                                            |
+| `MCP-D1-5`     | **Forbid via MCP**                                | Disallow changing a module's `lowLevelAccess` through `risu-set-module-info` (UI-only change).                                                                                                                                                                                             |
+
+### Approved for fix or removal (20)
+
+| ID                       | Disposition                                 | Agreed scope and rationale                                                                                                                                                                                                      |
+| ------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SCRIPTS1-D1-2`          | **Fix (Phase 2 P1)**                        | Apply `withChatReadView` to button and form Lua runs (`commandRunner.ts`).                                                                                                                                                      |
+| `GLOBALAPI-E2-2`         | **Remove (Phase 3)**                        | Remove the broken `Log` tab from the generation-info dialog (`AlertComp.svelte`).                                                                                                                                               |
+| `LOREOOC-EG-1`           | **Remove UI (Phase 3)**                     | Remove the `LoreBook+` checkbox, UI guards, and locale strings; keep persisted card/snapshot field compatibility.                                                                                                               |
+| `LOREOOC-EG-2`           | **Auto-upgrade + remove UI (Phase 3)**      | Run `upgradeLorebook` on chat-local and module imports to convert `activationPercent` to `@@probability`, and remove the dead `Probability` UI input.                                                                           |
+| `CBS1-E1-7`              | **Remove duplicate (Phase 3)**              | Remove the shadowed first `{{time}}` registration and duplicate Playground docs entry; sync `cbs-parity` tests and guide.                                                                                                       |
+| `LLM2-E1-8`              | **Remove UI toggles (Phase 3)**             | Remove `hasCache` (5) and `poolSupported` (11) toggles from custom-flag editors; preserve numeric flag constants for persisted data compatibility (D5).                                                                         |
+| `PERSIST1-EG-1`          | **Remove dead UI controls (Phase 3)**       | Remove the 3 non-functional Ooba editor controls (`Top A`, `Skip Special Tokens`, `Use Name Prefix`); retain upstream preset compatibility for the 14 unread leaves (or stop injecting defaults only).                          |
+| `GEN3-E1-5`              | **Remove (Phase 3)**                        | Remove server emission, storage, and attach replay of the `preset` generation event and the client no-op handler; update affected tests.                                                                                        |
+| `GEN3-E3-5`              | **Remove (Phase 3)**                        | Relax `GenerationContext.mode` from required, then remove it from writers and the `/api/generations` parser.                                                                                                                    |
+| `LLM2-E1-6`              | **Remove (Phase 3)**                        | Remove client `LlmRequestBody.dynamicModel` hint transmission and server route validation/copy (rely solely on server-side `dynamicModelFor` id resolution).                                                                    |
+| `LLM2-E2-4`              | **Remove (Phase 3)**                        | Remove `useEmotion` from `RequestArgs`, `REQUEST_ARG_KEYS`, and the `/api/llm/request` strict allowlist.                                                                                                                        |
+| `SRVBACKUP-E2-4`         | **Remove key-list mode (Phase 3)**          | Remove `partial: string[]` support on `POST /api/backups/export` and accept only `partial: boolean`.                                                                                                                            |
+| `ASSETS-E1-7`            | **Remove (Phase 3)**                        | Remove the unread asset-lifecycle `runs` ledger writes and table.                                                                                                                                                               |
+| `SM4-E1-4`               | **Remove (Phase 3)**                        | Remove the empty `MEMORY_CHARACTER_SLOT_BUDGETS` constant, unreachable TS/SQL branches, and pinning test.                                                                                                                       |
+| `SM4-E3-1`               | **Trim merge remap (Phase 3)**              | Keep `restore.ts` acceptance of legacy `MemoryEvent.speakerId` for old chat files, but remove the dead `pages.ts` merge remap.                                                                                                  |
+| `MEM1-E2-3`, `MEM2-E2-3` | **Replace with explicit error (Phase 4)**   | Remove mappings to retired OpenAI `text-curie-001` / `text-davinci-003` in HypaV2 and SupaMemory and return an explicit unsupported/migration error while keeping stored/imported settings safe to load.                        |
+| `MEM1-D1-1`, `MEM1-DG-1` | **Align UI, guide, and behavior (Phase 4)** | Keep local (WebLLM) summarization unsupported on server paths, but disable/guard `Similarity Correction` and gap `'Generate'` for local summarization models, prevent the repeated gap prompt loop, and align UI/guide wording. |
+| `SM3-E2-1`               | **Optimize (Phase 4)**                      | Include Structured Memory writer event-body scan optimization in the Phase 4 Structured Memory batch.                                                                                                                           |
+
+### Keep as-is / accepted (10)
+
+| ID                     | Disposition | Agreed scope and rationale                                                                                                                                                    |
+| ---------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SHELL-E1-2`           | **Keep**    | Intentional Easter-egg / joke hotkeys (`toggleVoice`, `webcam`; keeping `Ctrl+W` bound prevents closing the browser tab when no handler runs).                                |
+| `DIAG1-E2-3`           | **Keep**    | Respect frozen v1 diagnostic report format (`jobLink.terminal`); revisit only in v2.                                                                                          |
+| `SRVRES1-E2-3`         | **Keep**    | Preserve `chatCheckpoints.chatRevision` NOT NULL snapshot layout compatibility (optionally clean stale values on restore).                                                    |
+| `ASSETS-E2-4`          | **Keep**    | Zero runtime cost; removing `sweep` `dryRun: true` offers little gain against rewriting 7 server tests.                                                                       |
+| `ASSETS-E2-5`          | **Keep**    | Verifier-recommended keep (`unreferenced.bytes`, `snapshotIndexed.indexedAt`); SQLite skips identical-byte overwrites and dropping NOT NULL columns costs more than it saves. |
+| `PERSIST1-E1-3`        | **Keep**    | Preserve `llmSecrets.vertexAccessToken` / `vertexAccessTokenExpires` passthrough for upstream export-with-secrets round-trips.                                                |
+| `PERSIST1-E3-1`        | **Keep**    | Keep `character.backgroundCSS` as-is.                                                                                                                                         |
+| `PERSIST1-EG-2`        | **Keep**    | Keep `hordeConfig.model`/`softPrompt` and `sdConfig.script_name` for upstream export compatibility (optionally stop forcing defaults only).                                   |
+| `SM1-E2-3`, `SM1-E3-2` | **Keep**    | Retain `MemoryEvent.repeatCount`, event/fact `axes`, and fact `grade` storage for Markdown package exports, debugging, and future inspection UI.                              |
 
 ## Limits
 

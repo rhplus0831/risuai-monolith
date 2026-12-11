@@ -26,11 +26,15 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 
 ## iOS Safari and the Home Screen app
 
-No open checks.
+- **Whole-source static audit (2026-12-10)** (`SHELL`). Check whether iOS Safari or the Home Screen app fires `touchcancel` when a native drag lifts, to determine whether the drag polyfill can drop twice.
 
 ## Firefox, Safari, and other browsers than headless Chrome
 
 - **Browser-Server Transport Traffic Remediation** (1). On Safari 26.3 or later (macOS 26), against a server reached directly over HTTPS with HTTP/1.1, save a chat history capture with "Save as file" in `ChatHistoryDialog`: the `zstd` download completes. An unconfirmed WebKit report (bug 311087) has HTTP/1.1, TLS, chunked transfer and `zstd` stall together; its cases were small answers and page navigations, not `fetch`.
+- **Whole-source static audit (2026-12-10)** (`CBS2`). Check in Firefox and Chromium whether a cloned media element that partial-edit code never connects to the document autoplays.
+- **Whole-source static audit (2026-12-10)** (`SHELL`). Check what an installed Firefox app does when the unbounded `navigator.storage.persist()` call at standalone boot (`bootstrap.ts:133-142`) has its prompt dismissed.
+- **Whole-source static audit (2026-12-10)** (`MEDIA`). Check on Safari / WebKit whether an `AudioContext` created outside a user gesture starts suspended (which would silence automatic speech).
+- **Whole-source static audit (2026-12-10)** (`MEDIA`). Check in Firefox and Safari whether the Whisper-mode preview labelled `data:audio/wav` (`PlaygroundSubtitle.svelte:404`) plays.
 
 ## A real desktop browser, by hand
 
@@ -56,6 +60,9 @@ No open checks.
 - **Browser-Server Transport Traffic Remediation**. On a long chat with at least 512 KiB of stored `supaMemoryData`/`hypaV3Data`, scroll back three older pages: DevTools Network shows `metaOmitted` window responses, each repeat page smaller. Switch between characters whose background uses `BackgroundDom`: the warm switch sends `sourceDigest` and `knownKey` and gets `same`.
 - **Browser-Server Transport Traffic Remediation**. Export a dated chat history JSON capture from `ChatHistoryDialog` ("Save as file"): the streamed download has `Content-Encoding: zstd` and no capture list reload follows. With a controlling service worker (`canUseDirectAssets()`), open `CharConfig` on a tab other than the main one: emotion and asset thumbnails load with `?w=256`, and no `/api/tokens/count` request is sent until the main tab is opened. Without a service worker, held previews keep loading originals.
 - **Browser-Server Transport Traffic Remediation**. With Diagnostics → Traffic meter on, page an open windowed chat, ask an OOC question, and save then abort a batch: `chatWindows`, `chatSummaries` and `/api/ooc/answer` count under Chat, and no `/sw/register/*` or pre-aborted upload bytes appear.
+- **Whole-source static audit (2026-12-10)** (`MCP`, `MCP-DG-1`). Check in Chrome whether the implicit write-permission request of `createWritable` and `removeEntry` on a picked directory is granted or refused when no user gesture is active.
+- **Whole-source static audit (2026-12-10)** (`HOST`). Check in Chromium whether Network Error Logging reports are sent for `wss:` handshakes whose URL carries the auth token.
+- **Whole-source static audit (2026-12-10)** (`CBS2`). Check whether chat CSS scoping contains every rule beyond `@import` by comparing the scoped output against the browser's own CSS parse.
 
 ## Real providers and external services
 
@@ -67,10 +74,13 @@ No open checks.
 - **Structured Memory Quality and Latency** (6). Run a compaction preview on a long character section against a live model: the before and after texts and their character counts are shown, Apply replaces the section, Discard leaves it, and the prior text can be restored by editing from the section's history.
 - **Runtime Seam & Cache Remediation Phase 1** (5). With a real Claude model, directly and through OpenRouter, send several turns on a long chat with Structured Memory on, including a tool-calling turn. Provider usage (`cache_read_input_tokens`, or OpenRouter's cached tokens) shows cache reads on each later turn and tool-loop round, and no request is refused for more than four `cache_control` breakpoints.
 - **Runtime Seam & Cache Remediation Phase 1** (9). Record Structured Memory with a writer stage on a mapped Claude model whose writer prefix meets its cacheable floor (Sonnet 4.x, for example): a second analysis or patch call within the cache lifetime reports cache reads in provider usage. A custom or unmapped route sends no cache marker.
+- **Whole-source static audit (2026-12-10)** (`MCP-DG-6`). Send one real request to Anthropic and Gemini with a duplicate tool name listed by two MCP clients under different descriptors (confirmed duplicated in the request body) and check whether either provider refuses the request.
+- **Whole-source static audit (2026-12-10)** (`LLM1`). Send one real request to Mistral replaying a remembered tool exchange with no `tool_call_id` and no `tool_calls`, and check whether Mistral refuses it.
 
 ## The server process, Docker, and a production deployment
 
 - **Auxiliary Secrets Write-Only** (2). In a Docker install, a keyed DeepLX or embedding endpoint at `localhost` on the host fails with the provider error (the plan's Limitation) and works again once its URL names the host's address.
+- **Whole-source static audit (2026-12-10)** (`GEN3`). Check on host memory whether a `v2Impersonate` loop followed by `structuredClone` in `applyTriggerChat` (`chatResult.ts:91`) of ~50,000 rows sharing one `2^28`-character string fails with a catchable error or triggers an OOM kill.
 
 ## Scripts, specs, and measurements nobody ran
 
@@ -81,3 +91,4 @@ No open checks.
 - **Windowed Chat Completion and Warm Switch Budget** (close-out). The close-out ([measurement](../reports/measurements/client/windowed-chat-completion-2026-12-09.md)) did not measure a Continue from a detached older window, paging older rows, a tab with a whole-history plugin (`chatView=full`), or the callback barrier's windowed receipt read (`readChatForReceipt` in `src/ts/network/jobChannel.ts`).
 - **Windowed Chat Completion and Warm Switch Budget** (5). `e2e/transformAndWindowedSeam.spec.ts` covers a detached-window Send, a resync, and an `A → B → A` return with no whole-chat reads, but not a job attach at a mismatched revision, which the slice could not make happen reliably in the browser; unit tests (`server/src/tests/generationDeltaEfficiency.test.ts`, `src/ts/network/generationJobs.transport.test.ts`) cover that path.
 - **Browser-Server Transport Traffic Remediation** (close-out). The close-out ([measurement](../reports/measurements/client/transport-traffic-remediation-2026-12-10.md#not-measured-or-not-delivered)) did not measure the `/hub-proxy/*` revalidation saving against the live hub (only against a loopback mock hub), the Structured Memory panel's tab sequence (the probes' Facts and Coverage clicks time out), the dialog and request-history refresh trimming of slice 7, or the `Suggestion` input guard of slice 6.
+- **Whole-source static audit (2026-12-10)** (`SRVRES1`). Run a `node:sqlite` probe on `readMetaFields` applying `json_quote` to a top-level REAL to verify whether SQLite renders it with only 15 significant digits.
