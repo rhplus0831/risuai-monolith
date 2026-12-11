@@ -1,7 +1,7 @@
 <script lang="ts">
     import { currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
-    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
+    import { settledEffectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { useLocalLoreDraft } from "src/ts/storage/localLoreDraft.svelte";
     import { loreWriteFenced } from "src/ts/storage/chatFieldDraft.svelte";
@@ -60,14 +60,20 @@
     // Open on a switch to a chat with orphans, or when a new orphan appears in the same chat.
     $effect(() => {
         const key = chatKey;
-        // Against the lore of the card the chat uses (a pinned chat's snapshot), as the overrides list shows them.
-        const orphans = mergeOwnerLore(
-            effectiveCharacter()?.globalLore ?? [],
-            currentChat?.loreOverrides ?? [],
-        ).orphans;
-        const ids = new Map<string, number>();
-        for (const override of orphans) ids.set(override.entry.id, (ids.get(override.entry.id) ?? 0) + 1);
+        // Against the lore of the card the chat uses once settled (a pinned chat's loaded snapshot), as the overrides list shows them.
+        const owner = settledEffectiveCharacter();
+        const orphans = owner ? mergeOwnerLore(owner.globalLore ?? [], currentChat?.loreOverrides ?? []).orphans : null;
         untrack(() => {
+            if (!orphans) {
+                if (key !== previousChat) {
+                    overridesOpen = false;
+                    previousChat = key;
+                    previousOrphans = new Map();
+                }
+                return;
+            }
+            const ids = new Map<string, number>();
+            for (const override of orphans) ids.set(override.entry.id, (ids.get(override.entry.id) ?? 0) + 1);
             if (key !== previousChat) overridesOpen = ids.size > 0;
             else if ([...ids].some(([id, count]) => count > (previousOrphans.get(id) ?? 0))) overridesOpen = true;
             previousChat = key;

@@ -73,13 +73,15 @@ import { language } from "src/lang";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
-import { findChat, selectChat, setChatWorkListener } from "src/ts/storage/chatStore.svelte";
+import { findChat, selectChat, setChatMeta, setChatWorkListener } from "src/ts/storage/chatStore.svelte";
 import {
+    applyRaw,
     patchRawCharacter,
     replaceRecordList,
     setCharacterWriteListener,
     setRecordWriteListener,
 } from "src/ts/storage/records.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import type { loreBook } from "src/ts/storage/database.svelte";
 
@@ -581,6 +583,216 @@ describe("LoreBookList rows keyed by entry", () => {
         expect(props.externalLoreBooks.map((book) => book.comment)).toEqual(["x0", "x2"]);
         expect(labels()).toEqual(["x0", "x2"]);
     });
+
+    it("keeps shifted entry or folder and child links intact across concurrent patchRawCharacter reordering during confirmation, and deletes the shifted row when clicked after shift", async () => {
+        const child = (id: string) => entry("", { id, mode: "child", alwaysActive: true });
+        const initialLore = [
+            entry("First", { id: "id-1" }),
+            entry("Second", { id: "id-2" }),
+            { ...folder("FolderA", "fa"), id: "fa-id" },
+            entry("MemA", { id: "ma-id", folder: "fa" }),
+            { ...folder("FolderB", "fb"), id: "fb-id" },
+            entry("MemB", { id: "mb-id", folder: "fb" }),
+        ];
+        const initialLinks = ["id-1", "id-2", "fa-id", "ma-id", "fb-id", "mb-id"].map(child);
+        installFlatDatabaseWithChats({
+            characters: [
+                {
+                    chaId: "alpha",
+                    type: "character",
+                    name: "alpha",
+                    globalLore: initialLore,
+                    chatPage: 0,
+                    chats: [{ id: "k-alpha", name: "K", note: "", localLore: initialLinks, message: [] }],
+                },
+            ],
+        });
+        selectCharacter("alpha");
+        selectChat("alpha", "k-alpha");
+        render({ submenu: 0 });
+        const chatWrites = vi.fn();
+        setChatWorkListener(chatWrites);
+
+        // Single entry shifted while confirmation is open: neither entry nor child link is removed.
+        let confirmSingle!: (answer: boolean) => void;
+        mocks.alertConfirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => (confirmSingle = resolve)));
+        removeButton(rows()[0]).click();
+        expect(mocks.alertConfirm).toHaveBeenCalledTimes(1);
+        const swappedEntries = [
+            entry("Second", { id: "id-2" }),
+            entry("First", { id: "id-1" }),
+            { ...folder("FolderA", "fa"), id: "fa-id" },
+            entry("MemA", { id: "ma-id", folder: "fa" }),
+            { ...folder("FolderB", "fb"), id: "fb-id" },
+            entry("MemB", { id: "mb-id", folder: "fb" }),
+        ];
+        patchRawCharacter("alpha", [["globalLore", swappedEntries]]);
+        flushSync();
+        confirmSingle(true);
+        await settle();
+
+        expect(globalLore("alpha").map((book) => book.comment)).toEqual([
+            "Second",
+            "First",
+            "FolderA",
+            "MemA",
+            "FolderB",
+            "MemB",
+        ]);
+        expect(findChat({ chaId: "alpha", chatId: "k-alpha" })!.localLore).toEqual(initialLinks);
+        expect(chatWrites).not.toHaveBeenCalled();
+
+        // Clicking row 0 after the shift captures the shifted entry ("Second") and deletes it with its child link.
+        removeButton(rows()[0]).click();
+        await settle();
+        expect(globalLore("alpha").map((book) => book.comment)).toEqual([
+            "First",
+            "FolderA",
+            "MemA",
+            "FolderB",
+            "MemB",
+        ]);
+        expect(findChat({ chaId: "alpha", chatId: "k-alpha" })!.localLore.map((book) => book.id)).toEqual([
+            "id-1",
+            "fa-id",
+            "ma-id",
+            "fb-id",
+            "mb-id",
+        ]);
+
+        // Folder shifted while second confirmation is open: folder, members, and child links stay intact.
+        chatWrites.mockClear();
+        mocks.alertConfirm.mockResolvedValueOnce(true);
+        let confirmFolder!: (answer: boolean) => void;
+        mocks.alertConfirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => (confirmFolder = resolve)));
+        removeButton(rows()[1]).click();
+        await settle();
+        const swappedFolders = [
+            entry("First", { id: "id-1" }),
+            { ...folder("FolderB", "fb"), id: "fb-id" },
+            entry("MemB", { id: "mb-id", folder: "fb" }),
+            { ...folder("FolderA", "fa"), id: "fa-id" },
+            entry("MemA", { id: "ma-id", folder: "fa" }),
+        ];
+        patchRawCharacter("alpha", [["globalLore", swappedFolders]]);
+        flushSync();
+        confirmFolder(true);
+        await settle();
+
+        expect(globalLore("alpha").map((book) => book.comment)).toEqual([
+            "First",
+            "FolderB",
+            "MemB",
+            "FolderA",
+            "MemA",
+        ]);
+        expect(findChat({ chaId: "alpha", chatId: "k-alpha" })!.localLore.map((book) => book.id)).toEqual([
+            "id-1",
+            "fa-id",
+            "ma-id",
+            "fb-id",
+            "mb-id",
+        ]);
+        expect(chatWrites).not.toHaveBeenCalled();
+
+        // Clicking row 1 after the shift deletes the shifted folder ("FolderB") with its member and child links.
+        removeButton(rows()[1]).click();
+        await settle();
+        expect(globalLore("alpha").map((book) => book.comment)).toEqual(["First", "FolderA", "MemA"]);
+        expect(findChat({ chaId: "alpha", chatId: "k-alpha" })!.localLore.map((book) => book.id)).toEqual([
+            "id-1",
+            "fa-id",
+            "ma-id",
+        ]);
+    });
+
+    it('keeps shifted module entry or folder intact across concurrent applyRaw("modules", ...) reordering during confirmation, and deletes the shifted row when clicked after shift', async () => {
+        installFlatDatabaseWithChats({
+            characters: [{ chaId: "alpha", type: "character", name: "alpha", globalLore: [], chats: [] }],
+            modules: [
+                {
+                    id: "mod-1",
+                    name: "Mod",
+                    lorebook: [
+                        entry("M1"),
+                        entry("M2"),
+                        folder("MF1", "mf1"),
+                        entry("C1", { folder: "mf1" }),
+                        folder("MF2", "mf2"),
+                        entry("C2", { folder: "mf2" }),
+                    ],
+                },
+            ],
+        });
+        selectCharacter("alpha");
+        instance = mount(LoreBookList, { target, props: { externalLoreBooks: settings.modules[0].lorebook! } });
+        flushSync();
+
+        // Single module entry shifted during confirmation: nothing removed.
+        let confirmSingle!: (answer: boolean) => void;
+        mocks.alertConfirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => (confirmSingle = resolve)));
+        removeButton(rows()[0]).click();
+        expect(mocks.alertConfirm).toHaveBeenCalledTimes(1);
+        applyRaw("modules", [
+            {
+                id: "mod-1",
+                name: "Mod",
+                lorebook: [
+                    entry("M2"),
+                    entry("M1"),
+                    folder("MF1", "mf1"),
+                    entry("C1", { folder: "mf1" }),
+                    folder("MF2", "mf2"),
+                    entry("C2", { folder: "mf2" }),
+                ],
+            },
+        ]);
+        flushSync();
+        confirmSingle(true);
+        await settle();
+        expect(settings.modules[0].lorebook!.map((book) => book.comment)).toEqual([
+            "M2",
+            "M1",
+            "MF1",
+            "C1",
+            "MF2",
+            "C2",
+        ]);
+
+        // Clicking row 0 after shift deletes the shifted module entry ("M2").
+        removeButton(rows()[0]).click();
+        await settle();
+        expect(settings.modules[0].lorebook!.map((book) => book.comment)).toEqual(["M1", "MF1", "C1", "MF2", "C2"]);
+
+        // Module folder shifted during confirmation: folder and members remain intact.
+        mocks.alertConfirm.mockResolvedValueOnce(true);
+        let confirmFolder!: (answer: boolean) => void;
+        mocks.alertConfirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => (confirmFolder = resolve)));
+        removeButton(rows()[1]).click();
+        await settle();
+        applyRaw("modules", [
+            {
+                id: "mod-1",
+                name: "Mod",
+                lorebook: [
+                    entry("M1"),
+                    folder("MF2", "mf2"),
+                    entry("C2", { folder: "mf2" }),
+                    folder("MF1", "mf1"),
+                    entry("C1", { folder: "mf1" }),
+                ],
+            },
+        ]);
+        flushSync();
+        confirmFolder(true);
+        await settle();
+        expect(settings.modules[0].lorebook!.map((book) => book.comment)).toEqual(["M1", "MF2", "C2", "MF1", "C1"]);
+
+        // Clicking row 1 after shift deletes the shifted module folder ("MF2") and its member ("C2").
+        removeButton(rows()[1]).click();
+        await settle();
+        expect(settings.modules[0].lorebook!.map((book) => book.comment)).toEqual(["M1", "MF1", "C1"]);
+    });
 });
 
 describe("LoreBookList bulk selection", () => {
@@ -789,6 +1001,63 @@ describe("LoreBookList bulk selection", () => {
         await tick();
         flushSync();
         expect(globalLore(ref.chaId).map((book) => book.comment)).toEqual(["Beta"]);
+    });
+
+    it("preserves pinned chat child links on bulk head deletes even when pinned during confirmation or fenced", async () => {
+        const books = [entry("One", { id: "one" }), entry("Two", { id: "two" }), entry("Kept", { id: "kept" })];
+        const links = books.map(({ id }) => entry("", { id, mode: "child", alwaysActive: true }));
+        start(books, links);
+        setChatMeta(ref, { characterVersionId: "v1" });
+        flushSync();
+
+        const chatWrite = vi.fn();
+        setChatWorkListener(chatWrite);
+        click(language.loreBulk.select);
+        boxes()[0].click();
+        flushSync();
+
+        // Already pinned and fenced: bulk delete removes the head entry without touching pinned chat links or refusing.
+        const releasePinned = beginLocalSend(ref)!;
+        try {
+            click(language.loreBulk.deleteSelected);
+            await settle();
+            expect(mocks.alertError).not.toHaveBeenCalled();
+            expect(globalLore(ref.chaId).map((book) => book.comment)).toEqual(["Two", "Kept"]);
+            expect(findChat(ref)?.localLore).toEqual(links);
+            expect(chatWrite).not.toHaveBeenCalled();
+        } finally {
+            releasePinned();
+        }
+
+        // Unpinned at click time, then pinned and fenced during confirmation: child links stay intact.
+        setChatMeta(ref, {}, ["characterVersionId"]);
+        flushSync();
+        boxes()[0].click();
+        flushSync();
+        mocks.alertConfirm.mockClear();
+        let resolveConfirm!: (value: boolean) => void;
+        mocks.alertConfirm.mockImplementationOnce(
+            () =>
+                new Promise<boolean>((resolve) => {
+                    resolveConfirm = resolve;
+                }),
+        );
+        click(language.loreBulk.deleteSelected);
+        expect(mocks.alertConfirm).toHaveBeenCalledOnce();
+        setChatMeta(ref, { characterVersionId: "v1" });
+        chatWrite.mockClear();
+        const releaseDuringConfirm = beginLocalSend(ref)!;
+        try {
+            flushSync();
+            resolveConfirm(true);
+            await settle();
+            expect(mocks.alertError).not.toHaveBeenCalled();
+            expect(globalLore(ref.chaId).map((book) => book.comment)).toEqual(["Kept"]);
+            expect(findChat(ref)?.localLore).toEqual(links);
+            expect(chatWrite).not.toHaveBeenCalled();
+        } finally {
+            releaseDuringConfirm();
+        }
     });
 });
 

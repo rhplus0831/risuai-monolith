@@ -438,6 +438,15 @@ export function chatVersionPin(ref: ChatRef): string | undefined {
     return chatCharacterVersionId(ref);
 }
 
+/**
+ * Whether chat `ref` follows its owner's head card (the owner exists and either is a group or the
+ * chat is unpinned). Synchronous and read-free: never starts a snapshot read.
+ */
+export function chatFollowsHead(ref: ChatRef): boolean {
+    const head = headOf(ref.chaId);
+    return !!head && (head.type === "group" || chatVersionPin(ref) === undefined);
+}
+
 function headOf(chaId: string): AnyClientCharacter | undefined {
     return characterList().find((entry) => entry?.chaId === chaId);
 }

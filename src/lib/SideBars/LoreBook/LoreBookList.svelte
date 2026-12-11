@@ -69,7 +69,7 @@
 
 <script lang="ts">
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
-    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
+    import { chatFollowsHead, effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import LoreBookData from "./LoreBookData.svelte";
     import Sortable from "sortablejs/modular/sortable.core.esm.js";
     import { DetachedWrapperError, recordValueIdentity, replaceRecordList } from "src/ts/storage/records.svelte";
@@ -685,6 +685,7 @@
         };
         if (
             chatTarget &&
+            chatFollowsHead(chatTarget) &&
             loreWriteFenced(chatTarget) &&
             (selectedChat()?.localLore ?? []).some(linkedTo(targets.values()))
         ) {
@@ -699,13 +700,16 @@
             const confirmed = editableBooks(session);
             if (!confirmed) return;
             const needsLinks = confirmed.some((book) => targets.has(recordValueIdentity(book)) && book.id);
-            const chat = chatTarget && needsLinks ? await ensureChatLoaded(chatTarget) : undefined;
+            const chat =
+                chatTarget && chatFollowsHead(chatTarget) && needsLinks
+                    ? await ensureChatLoaded(chatTarget)
+                    : undefined;
             const live = editableBooks(session);
             if (!live) return;
 
             const removed = live.filter((book) => book.mode !== "folder" && targets.has(recordValueIdentity(book)));
             if (removed.length === 0) return;
-            if (chatTarget && chat && chatOwnerToken(chatTarget.chaId) === chatOwner) {
+            if (chatTarget && chat && chatOwnerToken(chatTarget.chaId) === chatOwner && chatFollowsHead(chatTarget)) {
                 const local = chat.localLore ?? [];
                 const isRemovedChild = linkedTo(removed);
                 if (local.some(isRemovedChild)) {
@@ -763,10 +767,17 @@
             if (item.folder === book.key) item.alwaysActive = active;
         }
     };
-    /** Removes `book` (a folder with its entries) from the shown list; reports whether it was held. */
-    const removeEntry = (book: loreBook): boolean => {
+    /** Removes `book` (a folder with its entries) from the shown list when `expectedIdentity` matches; reports whether it was held and matched. */
+    const removeEntry = (book: loreBook, expectedIdentity: symbol | null): boolean => {
+        if (expectedIdentity === null) return false;
         const lore = listHolding(book);
         if (!lore) return false;
+        try {
+            if (recordValueIdentity(book) !== expectedIdentity) return false;
+        } catch (error) {
+            if (error instanceof DetachedWrapperError) return false;
+            throw error;
+        }
         if (openedRefs.has(book)) {
             onClose(book.mode !== "folder", book);
         }
@@ -949,7 +960,7 @@
                             {ancestorHidden}
                             openFolders={openFolders()}
                             isLastInContainer={book === lastVisibleItem}
-                            onRemove={() => removeEntry(book)}
+                            onRemove={(expectedIdentity) => removeEntry(book, expectedIdentity)}
                             onFolderActive={(active) => setFolderActive(book, active)}
                             onOpen={(isDetail = true) => onOpen(isDetail, book)}
                             onClose={(isDetail = true) => onClose(isDetail, book)}
@@ -985,7 +996,7 @@
                             {ancestorHidden}
                             openFolders={openFolders()}
                             isLastInContainer={book === lastVisibleItem}
-                            onRemove={() => removeEntry(book)}
+                            onRemove={(expectedIdentity) => removeEntry(book, expectedIdentity)}
                             onFolderActive={(active) => setFolderActive(book, active)}
                             onOpen={(isDetail = true) => onOpen(isDetail, book)}
                             onClose={(isDetail = true) => onClose(isDetail, book)}
@@ -1022,7 +1033,7 @@
                             {ancestorHidden}
                             openFolders={openFolders()}
                             isLastInContainer={book === lastVisibleItem}
-                            onRemove={() => removeEntry(book)}
+                            onRemove={(expectedIdentity) => removeEntry(book, expectedIdentity)}
                             onFolderActive={(active) => setFolderActive(book, active)}
                             onOpen={(isDetail = true) => onOpen(isDetail, book)}
                             onClose={(isDetail = true) => onClose(isDetail, book)}

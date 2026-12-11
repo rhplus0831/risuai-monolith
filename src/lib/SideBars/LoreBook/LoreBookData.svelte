@@ -1,8 +1,9 @@
 <script lang="ts">
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
-    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
+    import { chatFollowsHead, effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { useLocalLoreDraft } from "src/ts/storage/localLoreDraft.svelte";
+    import { DetachedWrapperError, recordValueIdentity } from "src/ts/storage/records.svelte";
     import { getContext } from "svelte";
     import { XIcon, LinkIcon, SunIcon, BookCopyIcon, FolderIcon, FolderOpen, PlusIcon } from "@lucide/svelte";
     import { v4 } from "uuid";
@@ -35,19 +36,22 @@
      * `locked` (the row belongs to a chat's lore under that fence) disables every write control of the row and its
      * folder list, and opening the row writes nothing.
      *
-     * Delete captures the entry's id, a folder's member ids (`folder === key`), whether it is in the selected
-     * character's `globalLore`, the chat ref, and the owner token before either dialog. A character entry whose ids
-     * the captured chat links (`child`) is not removed while that chat is fenced: the click is refused before the
-     * dialogs when the selected chat shows such a link, and again after them, once `ensureChatLoaded` has the chat
-     * and the owner token still matches; otherwise `onRemove` and the removal of the matching links in one
-     * `setChatMeta` run together. A chat that fails to load, or a replaced owner, removes only the entry. A chat-local
-     * row (a child link or a nested folder member included) is removed only through its list's draft, with no
+     * Delete captures the entry's identity (`recordValueIdentity`) and primitives, a folder's member
+     * ids (`folder === key`), whether it is in the selected character's `globalLore`, the chat ref,
+     * and the owner token before either dialog. A character entry whose ids the captured chat links
+     * (`child`) while the chat follows its head (`chatFollowsHead`) is not removed while that chat is
+     * fenced: the click is refused before the dialogs when the selected chat shows such a link, and
+     * again after them, once `ensureChatLoaded` has the chat and the owner token and head-following
+     * state still hold; otherwise `onRemove` (verifying the captured identity) and the removal of
+     * the matching links in one `setChatMeta` run together. A pinned chat, a chat that fails to load,
+     * or a replaced owner leaves pinned or unrelated chat links untouched. A chat-local row (a child
+     * link or a nested folder member included) is removed only through its list's draft, with no
      * separate id cascade.
      */
 
     interface Props {
         value: loreBook;
-        onRemove?: () => boolean | void;
+        onRemove?: (expectedIdentity: symbol | null) => boolean | void;
         onClose?: (isDetail?: boolean) => void;
         onOpen?: (isDetail?: boolean) => void;
         onFolderActive?: (active: boolean) => void;
@@ -138,6 +142,14 @@
             activateLocally(book);
         } else {
             deactivateLocally(book);
+        }
+    }
+    function captureIdentity(book: loreBook): symbol | null {
+        try {
+            return recordValueIdentity(book);
+        } catch (error) {
+            if (error instanceof DetachedWrapperError) return null;
+            throw error;
         }
     }
     function getParentLoreName(book: loreBook) {
@@ -236,6 +248,8 @@
                 disabled={locked}
                 onclick={async () => {
                     if (locked) return;
+                    const expectedIdentity = captureIdentity(value);
+                    if (expectedIdentity === null) return;
                     // Keep only the entry's primitives and the chat address across the dialogs.
                     const members =
                         value.mode === "folder"
@@ -250,7 +264,8 @@
                     const removeMessage = language.removeConfirm + (value.comment || "Unnamed Folder");
                     const isRemovedChild = (entry: Pick<loreBook, "id" | "mode">) =>
                         entry.mode === "child" && !!entry.id && removedIds.has(entry.id);
-                    const cascades = isCharacterEntry && removedIds.size > 0;
+                    const cascades =
+                        isCharacterEntry && removedIds.size > 0 && !!chatTarget && chatFollowsHead(chatTarget);
                     if (
                         cascades &&
                         chatTarget &&
@@ -265,7 +280,7 @@
                     }
                     if (!(await alertConfirm(removeMessage))) return;
                     if (!cascades || !chatTarget) {
-                        onRemove();
+                        onRemove(expectedIdentity);
                         return;
                     }
 
@@ -274,19 +289,21 @@
                         // The captured chat may have been evicted while a dialog was open.
                         chat = await ensureChatLoaded(chatTarget);
                     } catch (error) {
-                        onRemove();
+                        onRemove(expectedIdentity);
                         alertError(error);
                         return;
                     }
                     const localLore =
-                        chat && chatOwnerToken(chatTarget.chaId) === chatOwner ? (chat.localLore ?? []) : [];
+                        chat && chatOwnerToken(chatTarget.chaId) === chatOwner && chatFollowsHead(chatTarget)
+                            ? (chat.localLore ?? [])
+                            : [];
                     const linked = localLore.some(isRemovedChild);
                     // Refused before the entry goes: removing it alone would leave the chat's links behind.
                     if (linked && loreWriteFenced(chatTarget)) {
                         alertError(language.chatGenerating);
                         return;
                     }
-                    if (!onRemove() || !linked) return;
+                    if (!onRemove(expectedIdentity) || !linked) return;
                     try {
                         setChatMeta(chatTarget, { localLore: localLore.filter((entry) => !isRemovedChild(entry)) });
                     } catch (error) {
@@ -306,9 +323,11 @@
                 disabled={locked}
                 onclick={async () => {
                     if (locked) return;
+                    const expectedIdentity = captureIdentity(value);
+                    if (expectedIdentity === null) return;
                     const d = await alertConfirm(language.removeConfirm + getParentLoreName(value));
                     if (d) {
-                        onRemove();
+                        onRemove(expectedIdentity);
                     }
                 }}
             >

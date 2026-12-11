@@ -16,13 +16,21 @@ vi.mock("src/ts/storage/serverAuth", async () =>
         }),
     }),
 );
+const readRefs = vi.hoisted(() =>
+    vi.fn(async (_refs: { id: string }[] = []) => ({ epoch: "", items: [] as unknown[] })),
+);
+vi.mock("src/ts/storage/resourceClient", async () =>
+    (await import("src/ts/storage/tests/resourceClientMock")).createResourceClientMock({ readRefs }),
+);
 
+import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { language } from "src/lang";
 import { alertConfirm, alertError } from "src/ts/alert";
 import { chatStatusKey } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+import { noteRemoteCharacterVersion, resetCharacterVersions } from "src/ts/storage/characterVersions.svelte";
 import {
     acceptRemoteChat,
     assembleChats,
@@ -175,7 +183,9 @@ function edit(control: HTMLInputElement | HTMLTextAreaElement, value: string) {
 }
 // The dialog and ensureChatLoaded continuations run with a controlled clock; no real sleep.
 async function settle() {
+    await Promise.resolve();
     await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
     flushSync();
 }
 function render(settings = false) {
@@ -218,6 +228,9 @@ it("renders the character lore token budget above 4096 without an upper limit", 
 
 beforeEach(() => {
     vi.useFakeTimers();
+    resetCharacterVersions();
+    readRefs.mockReset();
+    readRefs.mockImplementation(async () => ({ epoch: "", items: [] }));
     vi.mocked(alertConfirm).mockReset().mockResolvedValue(true);
     vi.mocked(alertError).mockClear();
     followedJobs.set(new Map());
@@ -232,6 +245,9 @@ afterEach(async () => {
     followedJobs.set(new Map());
     for (const release of releases.splice(0)) release();
     flushSync();
+    selectCharacter(null);
+    flushSync();
+    resetCharacterVersions();
     target.remove();
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -907,3 +923,311 @@ it.each(["local send", "followed job"] as const)(
         expect(orphanButtons().some((element) => element.disabled)).toBe(false);
     },
 );
+
+function versionRecord(id: string, globalLore: loreBook[], revision = "rv1") {
+    return {
+        kind: RESOURCE_KIND.characterVersions,
+        id,
+        revision,
+        data: {
+            id,
+            characterId: ref.chaId,
+            label: id,
+            createdAt: 1,
+            card: { name: "Snapshot", globalLore },
+        },
+    };
+}
+
+function deferredAnswer<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
+it("keeps loading, failed, and missing pinned snapshots collapsed without false orphans, renders status text, and auto-opens once settled with genuine orphans", async () => {
+    const headEntry = entry("Head only", { id: "head-only" });
+    const snapEntry = entry("Snapshot entry", { id: "snap-entry" });
+    const genuineOrphan = { entry: entry("Snap orphan", { id: "snap-orphan" }), off: false };
+    const snapOverride = { entry: snapEntry, off: false };
+    const vLoading = deferredAnswer<{ epoch: string; items: unknown[] }>();
+    const vWithOrphan = deferredAnswer<{ epoch: string; items: unknown[] }>();
+
+    readRefs.mockImplementation(async (refs: { id: string }[]) => {
+        const id = refs[0]?.id;
+        if (id === "v-ready") return await vLoading.promise;
+        if (id === "v-failed") throw new Error("network down");
+        if (id === "v-orphan") return await vWithOrphan.promise;
+        return { epoch: "", items: [] };
+    });
+
+    installFlatDatabaseWithChats({
+        localActivationInGlobalLorebook: true,
+        characters: [
+            {
+                chaId: ref.chaId,
+                name: "Owner",
+                type: "character",
+                globalLore: [headEntry],
+                versions: [
+                    { id: "v-ready", label: "Ready", characterVersion: "v-ready", createdAt: 1 },
+                    { id: "v-failed", label: "Failed", characterVersion: "v-failed", createdAt: 2 },
+                    { id: "v-orphan", label: "Orphan", characterVersion: "v-orphan", createdAt: 3 },
+                ],
+                chats: [
+                    {
+                        id: "unpinned-orphan",
+                        name: "unpinned-orphan",
+                        note: "",
+                        message: [],
+                        localLore: [],
+                        loreOverrides: [{ entry: entry("Head orphan", { id: "head-orphan" }), off: false }],
+                    },
+                    {
+                        id: "pinned-loading-clean",
+                        name: "pinned-loading-clean",
+                        note: "",
+                        message: [],
+                        localLore: [],
+                        characterVersionId: "v-ready",
+                        loreOverrides: [snapOverride],
+                    },
+                    {
+                        id: "pinned-failed",
+                        name: "pinned-failed",
+                        note: "",
+                        message: [],
+                        localLore: [],
+                        characterVersionId: "v-failed",
+                        loreOverrides: [snapOverride],
+                    },
+                    {
+                        id: "pinned-missing",
+                        name: "pinned-missing",
+                        note: "",
+                        message: [],
+                        localLore: [],
+                        characterVersionId: "v-missing",
+                        loreOverrides: [snapOverride],
+                    },
+                    {
+                        id: "pinned-with-orphan",
+                        name: "pinned-with-orphan",
+                        note: "",
+                        message: [],
+                        localLore: [],
+                        characterVersionId: "v-orphan",
+                        loreOverrides: [snapOverride, genuineOrphan],
+                    },
+                ],
+            },
+        ],
+    });
+    selectCharacter(ref.chaId);
+    selectChat(ref.chaId, "unpinned-orphan");
+    render(true);
+    expect(button(strings.title).getAttribute("aria-expanded")).toBe("true");
+
+    // Switching to a loading pinned chat collapses the accordion and renders loading status without false orphans.
+    selectChat(ref.chaId, "pinned-loading-clean");
+    flushSync();
+    await Promise.resolve();
+    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+    click(button(strings.title));
+    expect(target.textContent).toContain(language.loading);
+    expect(target.textContent).not.toContain(strings.originalDeleted);
+    expect(target.textContent).not.toContain(strings.empty);
+
+    // Resolving the snapshot with snapEntry shows no orphans and keeps the accordion collapsed on revisit.
+    vLoading.resolve({ epoch: "", items: [versionRecord("v-ready", [snapEntry])] });
+    await settle();
+    expect(target.textContent).toContain("Snapshot entry");
+    expect(target.textContent).not.toContain(strings.originalDeleted);
+    click(button(strings.title));
+    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+
+    // Failed snapshot stays collapsed and shows loadFailed status.
+    selectChat(ref.chaId, "pinned-failed");
+    await settle();
+    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+    click(button(strings.title));
+    expect(target.textContent).toContain(language.characterVersions.loadFailed);
+    expect(target.textContent).not.toContain(strings.originalDeleted);
+    expect(target.textContent).not.toContain(strings.empty);
+
+    // Missing snapshot stays collapsed and shows pinnedGoneNotice status.
+    selectChat(ref.chaId, "pinned-missing");
+    await settle();
+    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+    click(button(strings.title));
+    expect(target.textContent).toContain(language.characterVersions.pinnedGoneNotice);
+    expect(target.textContent).not.toContain(strings.originalDeleted);
+    expect(target.textContent).not.toContain(strings.empty);
+
+    // Loading snapshot with genuine orphan starts collapsed and auto-opens once settled.
+    selectChat(ref.chaId, "pinned-with-orphan");
+    flushSync();
+    await Promise.resolve();
+    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+    vWithOrphan.resolve({ epoch: "", items: [versionRecord("v-orphan", [snapEntry])] });
+    await settle();
+    expect(button(strings.title).getAttribute("aria-expanded")).toBe("true");
+    expect(target.textContent).toContain(strings.originalDeleted);
+    expect(target.textContent).toContain("Snap orphan");
+});
+
+it("preserves collapsed overrides state across temporary re-loading of the same pinned chat until a new orphan appears", async () => {
+    const snapEntry = entry("Snapshot entry", { id: "snap-entry" });
+    const firstOrphan = { entry: entry("First orphan", { id: "orphan-1" }), off: false };
+    const secondOrphan = { entry: entry("Second orphan", { id: "orphan-2" }), off: false };
+
+    let nextRead: Promise<{ epoch: string; items: unknown[] }> = Promise.resolve({
+        epoch: "",
+        items: [versionRecord("v1", [snapEntry, secondOrphan.entry], "r1")],
+    });
+    readRefs.mockImplementation(async () => await nextRead);
+
+    installFlatDatabaseWithChats({
+        localActivationInGlobalLorebook: true,
+        characters: [
+            {
+                chaId: ref.chaId,
+                name: "Owner",
+                type: "character",
+                globalLore: [],
+                versions: [{ id: "v1", label: "V1", characterVersion: "v1", createdAt: 1 }],
+                chats: [
+                    {
+                        id: ref.chatId,
+                        name: ref.chatId,
+                        note: "",
+                        message: [],
+                        localLore: [],
+                        characterVersionId: "v1",
+                        loreOverrides: [firstOrphan, secondOrphan],
+                    },
+                ],
+            },
+        ],
+    });
+    selectCharacter(ref.chaId);
+    selectChat(ref.chaId, ref.chatId);
+    render(true);
+    await settle();
+    expect(button(strings.title).getAttribute("aria-expanded")).toBe("true");
+
+    // User collapses the accordion while viewing the settled snapshot with 1 orphan.
+    click(button(strings.title));
+    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+
+    // Snapshot enters loading again on the same chat; reloading with the same orphan stays collapsed.
+    const reloadSame = deferredAnswer<{ epoch: string; items: unknown[] }>();
+    nextRead = reloadSame.promise;
+    noteRemoteCharacterVersion("v1", "r2");
+    await settle();
+    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+    reloadSame.resolve({ epoch: "", items: [versionRecord("v1", [snapEntry, secondOrphan.entry], "r2")] });
+    await settle();
+    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+
+    // Reloading with a new orphan opens the accordion.
+    nextRead = Promise.resolve({ epoch: "", items: [versionRecord("v1", [snapEntry], "r3")] });
+    noteRemoteCharacterVersion("v1", "r3");
+    await settle();
+    expect(button(strings.title).getAttribute("aria-expanded")).toBe("true");
+    expect(target.textContent).toContain("Second orphan");
+});
+
+it("cancels resolveOrphan when the pinned snapshot is invalidated, switches version, or restores the original in flight", async () => {
+    const snapEntry = entry("Snapshot entry", { id: "snap-entry" });
+    const orphanEntry = entry("Orphan", { id: "orphan-id" });
+    const orphan = { entry: orphanEntry, off: false };
+    let v1Answer = Promise.resolve({ epoch: "", items: [versionRecord("v1", [snapEntry], "r1")] });
+    readRefs.mockImplementation(async (refs: { id: string }[]) => {
+        if (refs[0]?.id === "v2") return { epoch: "", items: [versionRecord("v2", [snapEntry], "r1")] };
+        return await v1Answer;
+    });
+
+    installFlatDatabaseWithChats({
+        localActivationInGlobalLorebook: true,
+        characters: [
+            {
+                chaId: ref.chaId,
+                name: "Owner",
+                type: "character",
+                globalLore: [],
+                versions: [
+                    { id: "v1", label: "V1", characterVersion: "v1", createdAt: 1 },
+                    { id: "v2", label: "V2", characterVersion: "v2", createdAt: 2 },
+                ],
+                chats: [
+                    {
+                        id: ref.chatId,
+                        name: ref.chatId,
+                        note: "",
+                        message: [],
+                        localLore: [],
+                        characterVersionId: "v1",
+                        loreOverrides: [orphan],
+                    },
+                ],
+            },
+        ],
+    });
+    selectCharacter(ref.chaId);
+    selectChat(ref.chaId, ref.chatId);
+    render();
+    await settle();
+    setChatWorkListener(chatWrites);
+
+    // 1) Snapshot deleted/invalidated while confirmation is open: delete cancels.
+    let accept = holdConfirmation();
+    click(button(strings.delete));
+    await settle();
+    noteRemoteCharacterVersion("v1", null);
+    flushSync();
+    chatWrites.mockClear();
+    accept(true);
+    await settle();
+    expect(stored().loreOverrides).toEqual([orphan]);
+    expect(chatWrites).not.toHaveBeenCalled();
+
+    // Restore v1 and pre-warm v2, then switch pin to v2 during move confirmation: move cancels.
+    v1Answer = Promise.resolve({ epoch: "", items: [versionRecord("v1", [snapEntry], "r2")] });
+    noteRemoteCharacterVersion("v1", "r2");
+    await settle();
+    setChatMeta(ref, { characterVersionId: "v2" });
+    await settle();
+    setChatMeta(ref, { characterVersionId: "v1" });
+    await settle();
+    accept = holdConfirmation();
+    click(button(strings.move));
+    await settle();
+    setChatMeta(ref, { characterVersionId: "v2" });
+    flushSync();
+    chatWrites.mockClear();
+    accept(true);
+    await settle();
+    expect(stored().loreOverrides).toEqual([orphan]);
+    expect(stored().localLore).toEqual([]);
+    expect(chatWrites).not.toHaveBeenCalled();
+
+    // 3) Snapshot reloads during confirmation with the original entry present again: delete cancels.
+    setChatMeta(ref, { characterVersionId: "v1" });
+    await settle();
+    accept = holdConfirmation();
+    click(button(strings.delete));
+    await settle();
+    v1Answer = Promise.resolve({ epoch: "", items: [versionRecord("v1", [snapEntry, orphanEntry], "r3")] });
+    noteRemoteCharacterVersion("v1", "r3");
+    await settle();
+    chatWrites.mockClear();
+    accept(true);
+    await settle();
+    expect(stored().loreOverrides).toEqual([orphan]);
+    expect(chatWrites).not.toHaveBeenCalled();
+});

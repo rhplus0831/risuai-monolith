@@ -2,7 +2,7 @@
     import { v4 } from "uuid";
     import { language } from "src/lang";
     import { alertConfirm, alertError } from "src/ts/alert";
-    import { effectiveCharacter, effectiveCharacterState } from "src/ts/storage/characterVersions.svelte";
+    import { effectiveCharacterState, settledEffectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import {
         chatOwnerToken,
         currentChatRef,
@@ -60,10 +60,12 @@
     const keyOf = (ref: ChatRef | null) => (ref ? `${ref.chaId}\u0000${ref.chatId}` : "");
     const mountedKey = keyOf(mountedRef);
     const locked = $derived(mountedRef !== null && loreWriteFenced(mountedRef));
+    const ownerState = $derived(effectiveCharacterState());
+    const ownerSettled = $derived(ownerState.state === "head" || ownerState.state === "ready");
     // The lore of the card the chat uses: a chat pinned to a character version overrides its snapshot's entries.
-    const ownerLore = () => effectiveCharacter()?.globalLore ?? [];
+    const ownerLore = () => (ownerSettled ? (ownerState.character.globalLore ?? []) : []);
     /** A pinned chat's card is a frozen snapshot: its entries cannot be written. */
-    const ownerFrozen = () => effectiveCharacterState().state === "ready";
+    const ownerFrozen = () => ownerState.state === "ready";
     const goneEntry = (): loreBook => ({
         key: "",
         comment: "",
@@ -175,8 +177,12 @@
         }
         return [...ids];
     }
-    const orphans = $derived(mergeOwnerLore(ownerLore(), selectedChat()?.loreOverrides ?? []).orphans);
-    const offIds = $derived(offOverrideIds(ownerLore(), selectedChat()?.loreOverrides ?? []));
+    const orphans = $derived(
+        ownerSettled ? mergeOwnerLore(ownerLore(), selectedChat()?.loreOverrides ?? []).orphans : [],
+    );
+    const offIds = $derived(
+        ownerSettled ? offOverrideIds(ownerLore(), selectedChat()?.loreOverrides ?? []) : new Set<string>(),
+    );
     function hasOffLink(override: ChatLoreOverride | undefined) {
         return (
             !!override &&
@@ -196,8 +202,7 @@
     function writableRef(book: loreBook): ChatRef | undefined {
         const ref = currentChatRef();
         if (!ref || !selectedChat() || keyOf(ref) !== mountedKey || draft.key !== mountedKey) return;
-        // While a pinned chat's snapshot loads (or is gone), the list shows the head's lore, which
-        // is not the chat's: nothing is overridden from it.
+        // While a pinned chat's snapshot loads, failed, or is missing, its lore is not settled: nothing is overridden.
         const owner = effectiveCharacterState(ref).state;
         if (owner !== "head" && owner !== "ready") return;
         return holdsOriginal(book) ? ref : undefined;
@@ -272,7 +277,7 @@
     }
     /** Whether releasing changes more than the state: a collected entry copy differs from its original. */
     function hasEdits({ chaId, chatId }: ChatRef, collected: DeepReadonly<ChatLoreOverride[]>) {
-        const lore = effectiveCharacter({ chaId, chatId })?.globalLore ?? [];
+        const lore = settledEffectiveCharacter({ chaId, chatId })?.globalLore ?? [];
         return collected.some((override) => {
             const original = lore.find((entry) => entry.id === override.entry.id);
             if (original?.mode === "folder") return false;
@@ -319,11 +324,28 @@
             alertError(error);
         }
     }
+    function settledOrphanVersion(
+        ref: ChatRef,
+        chat: DeepReadonly<Chat>,
+        target: DeepReadonly<ChatLoreOverride>,
+    ): { settled: true; versionId: string | undefined } | { settled: false } {
+        const state = effectiveCharacterState(ref);
+        if (state.state !== "head" && state.state !== "ready") return { settled: false };
+        const overrides = chat.loreOverrides ?? [];
+        if (
+            !overrides.includes(target) ||
+            !mergeOwnerLore(state.character.globalLore ?? [], overrides).orphans.includes(target)
+        ) {
+            return { settled: false };
+        }
+        return { settled: true, versionId: state.versionId };
+    }
     async function resolveOrphan(target: DeepReadonly<ChatLoreOverride>, move: boolean) {
         const ref = currentChatRef();
         const chat = selectedChat();
-        if (!ref || !chat || keyOf(ref) !== mountedKey || !chat.loreOverrides?.includes(target) || (move && target.off))
-            return;
+        if (!ref || !chat || keyOf(ref) !== mountedKey || (move && target.off)) return;
+        const before = settledOrphanVersion(ref, chat, target);
+        if (!before.settled) return;
         const owner = chatOwnerToken(ref.chaId);
         if (refuseFenced(ref)) return;
         try {
@@ -336,8 +358,9 @@
             await ensureChatLoaded(ref);
             const current = findChat(ref);
             if (!current || chatOwnerToken(ref.chaId) !== owner || refuseFenced(ref)) return;
+            const after = settledOrphanVersion(ref, current, target);
+            if (!after.settled || after.versionId !== before.versionId) return;
             const overrides = current.loreOverrides ?? [];
-            if (!overrides.includes(target)) return;
             const loreOverrides = overrides.filter((override) => override !== target);
             if (move) {
                 const entry: loreBook = JSON.parse(JSON.stringify(target.entry));
@@ -355,31 +378,39 @@
 
 <div class="flex flex-col gap-2">
     <p class="text-xs text-textcolor2">{language.chatLoreOverrides.hint}</p>
-    {#each orphans as orphan (orphan)}
-        <div class="border border-darkborderc rounded-md p-2">
-            <p class="text-textcolor2 text-xs">{language.chatLoreOverrides.originalDeleted}</p>
-            <p class="text-textcolor break-words">
-                {orphan.entry.comment || orphan.entry.key || language.chatLoreOverrides.unnamedEntry}
-            </p>
-            <div class="flex flex-wrap gap-2 mt-2">
-                <button
-                    class="rounded-md bg-darkbutton text-textcolor px-2 py-1 hover:bg-selected disabled:opacity-50 disabled:cursor-not-allowed"
-                    disabled={locked}
-                    onclick={() => resolveOrphan(orphan, false)}>{language.chatLoreOverrides.delete}</button
-                >
-                {#if !orphan.off}
+    {#if ownerState.state === "loading"}
+        <p class="text-xs text-textcolor2" role="status">{language.loading}</p>
+    {:else if ownerState.state === "failed"}
+        <p class="text-xs text-textcolor2" role="status">{language.characterVersions.loadFailed}</p>
+    {:else if ownerState.state === "missing"}
+        <p class="text-xs text-textcolor2" role="status">{language.characterVersions.pinnedGoneNotice}</p>
+    {:else}
+        {#each orphans as orphan (orphan)}
+            <div class="border border-darkborderc rounded-md p-2">
+                <p class="text-textcolor2 text-xs">{language.chatLoreOverrides.originalDeleted}</p>
+                <p class="text-textcolor break-words">
+                    {orphan.entry.comment || orphan.entry.key || language.chatLoreOverrides.unnamedEntry}
+                </p>
+                <div class="flex flex-wrap gap-2 mt-2">
                     <button
                         class="rounded-md bg-darkbutton text-textcolor px-2 py-1 hover:bg-selected disabled:opacity-50 disabled:cursor-not-allowed"
                         disabled={locked}
-                        onclick={() => resolveOrphan(orphan, true)}>{language.chatLoreOverrides.move}</button
+                        onclick={() => resolveOrphan(orphan, false)}>{language.chatLoreOverrides.delete}</button
                     >
-                {/if}
+                    {#if !orphan.off}
+                        <button
+                            class="rounded-md bg-darkbutton text-textcolor px-2 py-1 hover:bg-selected disabled:opacity-50 disabled:cursor-not-allowed"
+                            disabled={locked}
+                            onclick={() => resolveOrphan(orphan, true)}>{language.chatLoreOverrides.move}</button
+                        >
+                    {/if}
+                </div>
             </div>
-        </div>
-    {/each}
-    {@render rows(tree)}
-    {#if tree.length === 0 && orphans.length === 0}
-        <p class="text-xs text-textcolor2">{language.chatLoreOverrides.empty}</p>
+        {/each}
+        {@render rows(tree)}
+        {#if tree.length === 0 && orphans.length === 0}
+            <p class="text-xs text-textcolor2">{language.chatLoreOverrides.empty}</p>
+        {/if}
     {/if}
 </div>
 
