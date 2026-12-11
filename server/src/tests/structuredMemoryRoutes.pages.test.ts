@@ -459,6 +459,107 @@ it("refuses oversized merges, different types and scene tools without partial wr
     expect(memorySnapshot(s, chatId)).toEqual(before);
 });
 
+it("refuses page merges with 400 and zero partial writes when either page holds a locked legacy section for a merged entry slot", async () => {
+    const s = await server();
+    const lockedLoc: MemoryPage = {
+        ...page("locked-loc"),
+        title: "Old Dock",
+        sections: [
+            {
+                heading: "features",
+                body: "- Locked stone pier",
+                provenance: [],
+                sources: [],
+                locked: true,
+                updatedAt: 1,
+            },
+        ],
+    };
+    const entryLoc: MemoryPage = {
+        ...page("entry-loc"),
+        title: "New Dock",
+        sections: [
+            { heading: "overview", body: "Harbor berth", provenance: [], sources: [], locked: false, updatedAt: 1 },
+        ],
+        entries: [
+            {
+                id: "loc-e1",
+                slot: "features",
+                label: "Lantern",
+                text: "Brass beacon",
+                locked: false,
+                updatedAt: 2,
+                provenance: [],
+                sources: [],
+            },
+        ],
+    };
+    let revision = s.write({ pages: [lockedLoc, entryLoc] });
+    const before = memorySnapshot(s, chatId);
+    for (const [sourceId, targetId] of [
+        ["locked-loc", "entry-loc"],
+        ["entry-loc", "locked-loc"],
+    ]) {
+        await answer(
+            await s.json(`${base}/page-tools`, {
+                revision,
+                tool: { kind: "merge", sourceId, targetId },
+            }),
+            400,
+        );
+        expect(memorySnapshot(s, chatId)).toEqual(before);
+    }
+
+    // Disjoint slot entries and empty entries arrays merge cleanly over the same route.
+    const disjointLoc: MemoryPage = {
+        ...page("disjoint-loc"),
+        title: "North Berth",
+        sections: [
+            { heading: "overview", body: "North harbor", provenance: [], sources: [], locked: false, updatedAt: 1 },
+        ],
+        entries: [
+            {
+                id: "loc-e2",
+                slot: "occupants",
+                label: "Dockmaster",
+                text: "Keeps watch",
+                locked: false,
+                updatedAt: 2,
+                provenance: [],
+                sources: [],
+            },
+        ],
+    };
+    revision = s.write({ pages: [lockedLoc, disjointLoc] });
+    const mergedDisjoint = await answer(
+        await s.json(`${base}/page-tools`, {
+            revision,
+            tool: { kind: "merge", sourceId: "locked-loc", targetId: "disjoint-loc" },
+        }),
+    );
+    expect(mergedDisjoint.data.sections.find((sec: { heading: string }) => sec.heading === "features")?.locked).toBe(
+        true,
+    );
+    expect(mergedDisjoint.data.entries.map((item: { slot: string }) => item.slot)).toEqual(["occupants"]);
+
+    const emptyEntriesLoc: MemoryPage = {
+        ...page("empty-loc"),
+        title: "Empty Berth",
+        sections: [
+            { heading: "overview", body: "Quiet berth", provenance: [], sources: [], locked: false, updatedAt: 1 },
+        ],
+        entries: [],
+    };
+    revision = s.write({ pages: [lockedLoc, emptyEntriesLoc] });
+    const mergedEmpty = await answer(
+        await s.json(`${base}/page-tools`, {
+            revision,
+            tool: { kind: "merge", sourceId: "empty-loc", targetId: "locked-loc" },
+        }),
+    );
+    expect(mergedEmpty.data.sections.find((sec: { heading: string }) => sec.heading === "features")?.locked).toBe(true);
+});
+
 it("blocks older reverts across moved and joined headings while allowing a later writer change to be undone", async () => {
     const s = await server();
     const source = page("source", "Source facts");

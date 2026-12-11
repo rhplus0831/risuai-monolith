@@ -5,6 +5,7 @@ import {
     isWriterRun,
     greetingCited,
     memoryCostTokens,
+    PAGE_SLOT_SCHEMAS,
     type MemoryEvent,
     type MemoryFact,
     memoryEventAdoptedLineage,
@@ -404,9 +405,9 @@ const relationshipMarked = ({ locked, pinned, suppressed, userCorrected }: Memor
  * A non-scene page also seeds when its grade or naming is a person's (`gradeByUser`, `namedByUser`) or
  * its `contextMode` is not `auto`, even with no marked section: these choices, including the title and
  * aliases, survive the rebuild.
- * A page named by a retained thread also seeds, keeping the id its `who` stores.
+ * A page named by a retained relationship, entry, fact, or thread also seeds, keeping its id.
  */
-function seededPage(page: MemoryPage, namedByThread: boolean): MemoryPage | null {
+function seededPage(page: MemoryPage, named: boolean): MemoryPage | null {
     const sections = page.reshaped ? page.sections : page.sections.filter(sectionMarked);
     const relationships =
         page.relationships === undefined
@@ -425,7 +426,7 @@ function seededPage(page: MemoryPage, namedByThread: boolean): MemoryPage | null
         (entries?.length ?? 0) === 0 &&
         !chosen &&
         !page.reshaped &&
-        !namedByThread
+        !named
     ) {
         return null;
     }
@@ -471,6 +472,9 @@ export function rebuildSeed(
     if (mode === "fresh") {
         return { pages: [], threads: [], facts: [] };
     }
+    const retainedRelationships = pages.flatMap((page) =>
+        page.reshaped ? (page.relationships ?? []) : (page.relationships?.filter(relationshipMarked) ?? []),
+    );
     const retainedEntries = pages.flatMap((page) =>
         page.reshaped ? (page.entries ?? []) : (page.entries?.filter(relationshipMarked) ?? []),
     );
@@ -478,6 +482,7 @@ export function rebuildSeed(
     const retainedThreads = threads.filter(({ id, openedBy }) => openedBy === undefined || namedThreads.has(id));
     const retainedFacts = facts.filter((fact) => fact.locked || fact.userCorrected || fact.provenance.length === 0);
     const namedPages = new Set([
+        ...retainedRelationships.flatMap(({ target }) => (target.kind === "page" ? [target.pageId] : [])),
         ...retainedEntries.flatMap(({ targetPageId }) => targetPageId ?? []),
         ...retainedThreads.flatMap(({ who }) => who),
         ...retainedFacts.flatMap((fact) => [
@@ -551,10 +556,17 @@ function withMarkedSections(staged: MemoryPage, live: MemoryPage): MemoryPage {
     if (marked.size === 0 && markedRelationships.length === 0 && markedEntries.length === 0) {
         return staged;
     }
+    const supportsRelationships = PAGE_SLOT_SCHEMAS[staged.type].hasRelationships;
+    const lockedLegacyRelationships = supportsRelationships && marked.get("relationships")?.locked === true;
+    const hasStructuredRelationships =
+        supportsRelationships &&
+        !lockedLegacyRelationships &&
+        (staged.relationships !== undefined || markedRelationships.length > 0);
+    const { relationships: stagedRelationships, ...stagedBase } = staged;
     const keptRelIds = new Set(markedRelationships.map(({ id }) => id));
     const replacedRelIds = new Set(keptRelIds);
     const restoredRelIds = new Set<string>();
-    const relationships = (staged.relationships ?? []).flatMap((rel) => {
+    const relationships = (stagedRelationships ?? []).flatMap((rel) => {
         const markedRel = markedRelationships.find(
             (own) => own.id === rel.id || relationshipTargetKey(own.target) === relationshipTargetKey(rel.target),
         );
@@ -565,7 +577,7 @@ function withMarkedSections(staged: MemoryPage, live: MemoryPage): MemoryPage {
         return [markedRel];
     });
     relationships.push(...markedRelationships.filter(({ id }) => !restoredRelIds.has(id)));
-    if (markedRelationships.length > 0) marked.delete("relationships");
+    if (hasStructuredRelationships) marked.delete("relationships");
     const keptEntryIds = new Set(markedEntries.map(({ id }) => id));
     const replacedEntryIds = new Set(keptEntryIds);
     const restoredEntryIds = new Set<string>();
@@ -593,31 +605,32 @@ function withMarkedSections(staged: MemoryPage, live: MemoryPage): MemoryPage {
     for (const slot of entrySlots) marked.delete(slot);
     const written = new Set(staged.sections.map(({ heading }) => heading));
     return {
-        ...staged,
+        ...stagedBase,
         sections: [
             ...staged.sections.map((section) => marked.get(section.heading) ?? section),
             ...[...marked.values()].filter(({ heading }) => !written.has(heading)),
         ].filter(
-            ({ heading }) =>
-                !entrySlots.has(heading) && (markedRelationships.length === 0 || heading !== "relationships"),
+            ({ heading }) => !entrySlots.has(heading) && (!hasStructuredRelationships || heading !== "relationships"),
         ),
-        ...(staged.relationships !== undefined || markedRelationships.length > 0 ? { relationships } : {}),
+        ...(hasStructuredRelationships ? { relationships } : {}),
         ...(staged.entries !== undefined || markedEntries.length > 0 ? { entries } : {}),
         history: prunePageHistory([
             ...live.history.filter(({ heading, relationshipId, entryId }) =>
                 entryId !== undefined
                     ? keptEntryIds.has(entryId)
                     : relationshipId === undefined
-                      ? heading !== null && marked.has(heading)
-                      : keptRelIds.has(relationshipId),
+                      ? heading !== null &&
+                        marked.has(heading) &&
+                        (!hasStructuredRelationships || heading !== "relationships")
+                      : !lockedLegacyRelationships && keptRelIds.has(relationshipId),
             ),
             ...staged.history.filter(({ heading, relationshipId, entryId }) =>
                 entryId !== undefined
                     ? !replacedEntryIds.has(entryId) && !droppedEntryIds.has(entryId)
                     : relationshipId === undefined
                       ? (heading === null || !marked.has(heading)) &&
-                        (markedRelationships.length === 0 || heading !== "relationships")
-                      : !replacedRelIds.has(relationshipId),
+                        (!hasStructuredRelationships || heading !== "relationships")
+                      : hasStructuredRelationships && !lockedLegacyRelationships && !replacedRelIds.has(relationshipId),
             ),
         ]),
     };

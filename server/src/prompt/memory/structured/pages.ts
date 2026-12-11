@@ -1958,6 +1958,13 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
     if (source.type !== target.type) {
         throw new MemoryPageToolRefusal("invalid", "Only pages of one type can be merged");
     }
+    const entrySlots = new Set([...(source.entries ?? []), ...(target.entries ?? [])].map(({ slot }) => slot));
+    const lockedEntrySlot = [...target.sections, ...source.sections].find(
+        ({ heading, locked }) => locked && entrySlots.has(heading),
+    );
+    if (lockedEntrySlot) {
+        throw new MemoryPageToolRefusal("invalid", "The legacy section for this entry slot is locked");
+    }
     const structuredRelationships =
         PAGE_SLOT_SCHEMAS[source.type].hasRelationships &&
         (source.relationships !== undefined || target.relationships !== undefined);
@@ -1966,7 +1973,6 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
         source = convertLegacyRelationshipsSection(source, livePages, stamp.newId);
         target = convertLegacyRelationshipsSection(target, livePages, stamp.newId);
     }
-    const entrySlots = new Set([...(source.entries ?? []), ...(target.entries ?? [])].map(({ slot }) => slot));
     const entries: MemoryPageHistoryEntry[] = [];
     const joined = new Map<string, MemorySection>();
     const moved: MemorySection[] = [];

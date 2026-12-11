@@ -26,7 +26,14 @@ import type { MemoryHost } from "../host.ts";
 import { applyCompactions, compactionTargets } from "./compact.ts";
 import { inheritedRecords } from "./inherit.ts";
 import { parseMemoryPackage } from "./importPackage.ts";
-import { applyPageTool, changeEntry, revertChange, type PageChanges, type PageStamp } from "./pages.ts";
+import {
+    applyPageTool,
+    changeEntry,
+    MemoryPageToolRefusal,
+    revertChange,
+    type PageChanges,
+    type PageStamp,
+} from "./pages.ts";
 import { applyPatches, commitPages, parsePatches, showTargets, writablePage } from "./patches.ts";
 import { rebuildChanges } from "./rebuild.ts";
 import { flagUnsupportedSections } from "./edits.ts";
@@ -658,4 +665,117 @@ it("preserves uniqueness, capacity, and link consistency across reconcile, inher
         [{ id: "e1", status: "retracted" }],
     );
     expect(flagged[0]?.entries?.[0].unsupported).toBe(true);
+});
+
+it("refuses merging character pages when either holds a locked legacy section in a structured entry slot while allowing disjoint slots, empty entries, legacy merges, unlocked conversions, and note pages", () => {
+    const mergeRecords = (pages: MemoryPage[]) => ({
+        pages: () => pages,
+        page: (id: string) => pages.find((p) => p.id === id),
+        events: () => [],
+        threads: () => [],
+        facts: () => [],
+    });
+    const mergeStamp = () => {
+        let seq = 0;
+        return { now: 300, newId: () => `merge-${++seq}` };
+    };
+
+    const legacyLockedGoals = charPage("locked-goals", "Ada Legacy", {
+        sections: [sec("identity", "Courier"), sec("goals", "- Guard the gate", true)],
+    });
+    const structuredGoals = charPage("entry-goals", "Ada Entries", {
+        entries: [entry("g1", "goals", "Harbor", "Reach the harbor")],
+    });
+
+    // Both merge directions must refuse before mutating or converting anything.
+    expect(() =>
+        applyPageTool(
+            mergeRecords([legacyLockedGoals, structuredGoals]),
+            { kind: "merge", sourceId: "locked-goals", targetId: "entry-goals" },
+            mergeStamp(),
+        ),
+    ).toThrow(expect.objectContaining({ reason: "invalid", constructor: MemoryPageToolRefusal }));
+    expect(() =>
+        applyPageTool(
+            mergeRecords([legacyLockedGoals, structuredGoals]),
+            { kind: "merge", sourceId: "entry-goals", targetId: "locked-goals" },
+            mergeStamp(),
+        ),
+    ).toThrow(expect.objectContaining({ reason: "invalid", constructor: MemoryPageToolRefusal }));
+
+    // Disjoint slots succeed and keep the locked legacy section alongside the entry.
+    const structuredInventory = charPage("entry-inv", "Ada Inventory", {
+        entries: [entry("i1", "inventory", "Lantern", "Brass lantern")],
+    });
+    const disjoint = applyPageTool(
+        mergeRecords([legacyLockedGoals, structuredInventory]),
+        { kind: "merge", sourceId: "locked-goals", targetId: "entry-inv" },
+        mergeStamp(),
+    )!;
+    const disjointMerged = disjoint.changes.pages!.find(({ id }) => id === "entry-inv")!;
+    expect(disjointMerged.sections.find(({ heading }) => heading === "goals")).toMatchObject({
+        locked: true,
+        body: "- Guard the gate",
+    });
+    expect(disjointMerged.entries?.map(({ slot, label }) => [slot, label])).toEqual([["inventory", "Lantern"]]);
+
+    // Empty entries array does not occupy any slot, so merging with a locked legacy section succeeds.
+    const emptyEntries = charPage("empty-entries", "Ada Empty", { entries: [] });
+    const withEmpty = applyPageTool(
+        mergeRecords([legacyLockedGoals, emptyEntries]),
+        { kind: "merge", sourceId: "locked-goals", targetId: "empty-entries" },
+        mergeStamp(),
+    )!;
+    expect(
+        withEmpty.changes.pages!.find(({ id }) => id === "empty-entries")!.sections.map(({ heading }) => heading),
+    ).toContain("goals");
+
+    // Both-legacy merges (even with locked legacy sections) succeed when neither has structured entries.
+    const otherLegacyGoals = charPage("other-legacy", "Ada Other", {
+        sections: [sec("identity", "Scout"), sec("goals", "- Watch the coast", false)],
+    });
+    const bothLegacy = applyPageTool(
+        mergeRecords([legacyLockedGoals, otherLegacyGoals]),
+        { kind: "merge", sourceId: "other-legacy", targetId: "locked-goals" },
+        mergeStamp(),
+    )!;
+    expect(
+        bothLegacy.changes
+            .pages!.find(({ id }) => id === "locked-goals")!
+            .sections.find(({ heading }) => heading === "goals")?.body,
+    ).toContain("Guard the gate");
+
+    // Unlocked legacy section in the same slot converts cleanly in favor of structured entries.
+    const unlockedLegacy = charPage("unlocked-goals", "Ada Unlocked", {
+        sections: [sec("identity", "Scout"), sec("goals", "- Legacy goal", false)],
+    });
+    const unlockedMerge = applyPageTool(
+        mergeRecords([unlockedLegacy, structuredGoals]),
+        { kind: "merge", sourceId: "unlocked-goals", targetId: "entry-goals" },
+        mergeStamp(),
+    )!;
+    const unlockedResult = unlockedMerge.changes.pages!.find(({ id }) => id === "entry-goals")!;
+    expect(unlockedResult.sections.some(({ heading }) => heading === "goals")).toBe(false);
+    expect(unlockedResult.entries?.map(({ label }) => label)).toEqual(["Harbor"]);
+
+    // Note pages do not have entry slots, so a locked "goals" heading merges normally.
+    const noteA: MemoryPage = {
+        ...memoryRecords(["note-a"], "Note A").pages[0],
+        type: "note",
+        sections: [sec("goals", "Note locked goals", true)],
+    };
+    const noteB: MemoryPage = {
+        ...memoryRecords(["note-b"], "Note B").pages[0],
+        type: "note",
+        sections: [sec("goals", "Note extra goals", false)],
+    };
+    const noteMerged = applyPageTool(
+        mergeRecords([noteA, noteB]),
+        { kind: "merge", sourceId: "note-a", targetId: "note-b" },
+        mergeStamp(),
+    )!;
+    expect(
+        noteMerged.changes.pages!.find(({ id }) => id === "note-b")!.sections.find(({ heading }) => heading === "goals")
+            ?.locked,
+    ).toBe(true);
 });
