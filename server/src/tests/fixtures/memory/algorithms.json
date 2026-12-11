@@ -643,7 +643,7 @@
       "summarizer": [],
       "completions": [
         {
-          "model": "text-curie-001",
+          "model": "gpt-3.5-turbo-instruct",
           "prompt": "User: Message 0: river meadow gravel orchard ember lantern.\n\nMira: Message 1: orchard ember lantern whisper saffron copper willow silent harbor river meadow gravel orchard.\n\nUser: Message 2: whisper saffron copper willow silent harbor river meadow gravel.\n\nMira: Message 3: willow silent harbor river meadow gravel orchard ember lantern whisper saffron copper willow silent harbor river.\n\nUser: Message 4: river meadow gravel orchard ember lantern whisper saffron copper willow silent harbor.\n\n\n\n[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output to reduce tokens for gpt3 and other sublanguage models]\n\n\nOutput:",
           "max_tokens": 600,
           "temperature": 0

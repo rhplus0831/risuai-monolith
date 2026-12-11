@@ -9,6 +9,7 @@ import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import { normalizeMemoryTranslateMedia } from "../data/normalize/memoryTranslateMedia.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import type { CachedVector, VectorCache } from "../data/vectorCache.ts";
 import { loadJobScope, scopeChat } from "../jobs/jobScope.ts";
@@ -432,6 +433,39 @@ describe("what the server adds to the algorithms", () => {
             cacheKeys: [],
         });
     }
+
+    describe.each(["supa", "hyper", "v2"])("%s saved summary model", (algorithm) => {
+        const scenario = scenarios.find(({ name }) => name === `${algorithm}-cold-overflow`)!;
+
+        it.each(["curie", "davinci", "unknown"])(
+            "loads %s and asks for a new model before making a summary request",
+            async (supaModelType) => {
+                const settings = normalizeMemoryTranslateMedia({
+                    supaModelType,
+                    hypav2: algorithm === "v2",
+                    hypaMemory: algorithm === "hyper",
+                });
+                expect(settings.supaModelType).toBe(supaModelType);
+                const outcome = await runServer({ ...scenario, settings });
+                expectNoRetrieval(outcome);
+                expect(outcome.result).toMatchObject({
+                    error: "The saved SupaMemory model is unsupported. Choose a different model in Settings > Memory.",
+                    chats: scenario.chats,
+                });
+                expect(outcome.result).not.toHaveProperty("memory");
+                expect(outcome.result).not.toHaveProperty("lastId");
+            },
+        );
+    });
+
+    it.each(["supa-existing-fits-after-drop", "hyper-existing-fits", "v2-fits"])(
+        "%s still works with an unsupported model when no new summary is needed",
+        async (name) => {
+            const scenario = scenarios.find((scenario) => scenario.name === name)!;
+            const settings = { ...scenario.settings, supaModelType: "curie" };
+            expect(await runServer({ ...scenario, settings })).toEqual(await runServer(scenario));
+        },
+    );
 
     it("assembles the HypaV2 memory card with zero retrieval calls when every detail is already rendered", async () => {
         const chats = makeChats(4);

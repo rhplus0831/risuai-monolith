@@ -33,3 +33,7 @@ The `v3-voyage-similar-full` and `v3exp-existing-voyage-groups` cases have hand-
 contextual group cache keys: the tab and server now use the shared 53-bit `textHash` over
 JSON-encoded chunks in place of the 32-bit hash over NUL-joined chunks. Only those cache keys
 changed; prompts, vectors, requests, and results remain the captured behavior.
+
+The `supa-instruct-http-error` case uses `instruct35` to keep testing the provider's HTTP error.
+Only the model name in the recorded request was hand-edited. The server now rejects `curie`
+before sending a request.

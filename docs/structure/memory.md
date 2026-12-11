@@ -91,6 +91,10 @@ writer and its model-backed tools, and the `subModel` paths of SupaMemory and Hy
 summarization, embeddings and Lua's own `memory` requests resolve independently. The rebuild cost preview resolves no
 model.
 
+SupaMemory and HypaV2 keep imported `supaModelType` values. When a new summary is needed, `resolveSupaModel` in
+`server/src/prompt/memory/supaModel.ts` accepts `distilbart`, `subModel` and `instruct35`. For any other value, the
+algorithm returns an error directing the user to Settings > Memory before any summary request or memory write.
+
 A request to a deleted named connection refuses with `missingNamedProfile`. This fails a HypaV3 send or task that calls
 it. Work queued before deletion goes stale at the fingerprint check. A Structured Memory gap run leaves the gap and lets
 the send continue.

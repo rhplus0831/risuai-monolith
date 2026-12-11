@@ -3,10 +3,11 @@ import type { HypaV2Data, SerializableHypaV2Data } from "../../../../shared/memo
 import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { HypaProcesser } from "../embeddings.ts";
 import type { MemoryHost, MemoryTokenizer } from "./host.ts";
+import { resolveSupaModel, type SupaModel, UNSUPPORTED_SUPA_MODEL } from "./supaModel.ts";
 
 /**
  * HypaMemory V2 on the server (`db.hypav2`, `server/src/prompt/assemble.ts`): `hypaMemoryV2` of the
- * former `src/ts/process/memory/hypav2.ts`, statement for statement, on the job's `MemoryHost`
+ * former `src/ts/process/memory/hypav2.ts` on the job's `MemoryHost`
  * (`host.ts`). A provider's answer in an error text is redacted.
  *
  * Summaries come from `supaModelType` (the local `distilbart` summarizer, OpenAI completions with the
@@ -15,10 +16,14 @@ import type { MemoryHost, MemoryTokenizer } from "./host.ts";
  * the value stored at the write (`mergeHypaV2Write`, `shared/memory.ts`).
  */
 
-async function summary(host: MemoryHost, stringlizedChat: string): Promise<{ success: boolean; data: string }> {
+async function summary(
+    host: MemoryHost,
+    model: SupaModel,
+    stringlizedChat: string,
+): Promise<{ success: boolean; data: string }> {
     const db = host.db;
 
-    if (db.supaModelType === "distilbart") {
+    if (model === "distilbart") {
         try {
             const sum = await host.summarizer(stringlizedChat);
             return { success: true, data: sum };
@@ -37,16 +42,11 @@ async function summary(host: MemoryHost, stringlizedChat: string): Promise<{ suc
             : db.supaMemoryPrompt;
     let result = "";
 
-    if (db.supaModelType !== "subModel") {
+    if (model !== "subModel") {
         const promptbody = stringlizedChat + "\n\n" + supaPrompt + "\n\nOutput:";
 
         const da = await host.completions({
-            model:
-                db.supaModelType === "curie"
-                    ? "text-curie-001"
-                    : db.supaModelType === "instruct35"
-                      ? "gpt-3.5-turbo-instruct"
-                      : "text-davinci-003",
+            model,
             prompt: promptbody,
             max_tokens: 600,
             temperature: 0,
@@ -96,7 +96,7 @@ async function summary(host: MemoryHost, stringlizedChat: string): Promise<{ suc
         result = da.result;
     }
     return { success: true, data: result };
-} // No, I am not going to touch any http API calls.
+}
 
 // Helper function start
 /** The old stored shape (chunks addressed by `targetId`), converted on read by `convertOldToNewHypaV2Data`. */
@@ -442,10 +442,13 @@ export async function hypaMemoryV2(
             };
         }
 
+        const model = resolveSupaModel(db.supaModelType);
+        if (!model) return { currentTokens, chats, error: UNSUPPORTED_SUPA_MODEL };
+
         const stringlizedChat = halfData.map((e) => `${e.role}: ${e.content}`).join("\n");
 
         // Summarize the accumulated chunk
-        const summaryData = await summary(host, stringlizedChat);
+        const summaryData = await summary(host, model, stringlizedChat);
 
         if (!summaryData.success || !summaryData.data.trim()) {
             summarizationFailures++;

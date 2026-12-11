@@ -530,7 +530,7 @@ describe("HypaV2, SupaMemory, Hanurai, and the priority", () => {
     it(
         "HypaV2 stores its chunks; three failed summaries end the job without any memory written",
         async () => {
-            // V2's summaries go to the sub model only with `supaModelType: "subModel"` (else OpenAI completions).
+            // Route V2 summaries through the job's memory model.
             await patchSettings({
                 hypav2: true,
                 supaModelType: "subModel",

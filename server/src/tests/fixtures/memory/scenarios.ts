@@ -377,7 +377,7 @@ export const scenarios: Scenario[] = [
     {
         name: "supa-instruct-http-error",
         algorithm: "supa",
-        settings: { supaModelType: "curie" },
+        settings: { supaModelType: "instruct35" },
         chats: makeChats(16),
         room: {},
         char: character,

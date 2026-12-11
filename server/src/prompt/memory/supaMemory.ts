@@ -3,6 +3,7 @@ import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { stringlizeChat } from "../../llm/stringlize.ts";
 import { HypaProcesser } from "../embeddings.ts";
 import type { MemoryHost, MemoryTokenizer } from "./host.ts";
+import { resolveSupaModel, type SupaModel, UNSUPPORTED_SUPA_MODEL } from "./supaModel.ts";
 
 /**
  * SupaMemory (and HypaMemory, its `asHyper` variant) on the server: the method `assemblePrompt`
@@ -23,7 +24,7 @@ type SupaResult = {
 
 /**
  * `supaMemory` of the former `src/ts/process/memory/supaMemory.ts` (SupaMemory, and HypaMemory with `asHyper`),
- * statement for statement, on a `MemoryHost`. A provider's answer in an error text is redacted.
+ * on a `MemoryHost`. A provider's answer in an error text is redacted.
  *
  * `Chat.supaMemoryData` (read from `room`, returned as `memory`) is one of two texts, told apart by
  * its first line: SupaMemory's `lastId + "\n" + summary` (the id of the message the next run resumes
@@ -222,8 +223,8 @@ export async function supaMemory(
             };
         }
 
-        async function summarize(stringlizedChat: string): Promise<string | SupaResult> {
-            if (db.supaModelType === "distilbart") {
+        async function summarize(model: SupaModel, stringlizedChat: string): Promise<string | SupaResult> {
+            if (model === "distilbart") {
                 try {
                     const sum = await host.summarizer(stringlizedChat);
                     if (sum.trim() === "") {
@@ -251,16 +252,11 @@ export async function supaMemory(
 
             let result = "";
 
-            if (db.supaModelType !== "subModel") {
+            if (model !== "subModel") {
                 const promptbody = stringlizedChat + "\n\n" + supaPrompt + "\n\nOutput:";
 
                 const da = await host.completions({
-                    model:
-                        db.supaModelType === "curie"
-                            ? "text-curie-001"
-                            : db.supaModelType === "instruct35"
-                              ? "gpt-3.5-turbo-instruct"
-                              : "text-davinci-003",
+                    model,
                     prompt: promptbody,
                     max_tokens: 600,
                     temperature: 0,
@@ -325,6 +321,9 @@ export async function supaMemory(
 
         // A hidden cursor with no eligible successor has no new source to summarize.
         while (!exhaustedCursor && currentTokens > maxContextTokens) {
+            const model = resolveSupaModel(db.supaModelType);
+            if (!model) return { currentTokens, chats, error: UNSUPPORTED_SUPA_MODEL };
+
             const beforeToken = currentTokens;
             let maxChunkSize = Math.floor(maxContextTokens / 3);
             if (db.maxSupaChunkSize < maxChunkSize) {
@@ -351,7 +350,7 @@ export async function supaMemory(
                         }
                         maxChunkSize = maxChunkSize * 0.7;
                     } else {
-                        const result = await summarize(supaMemory);
+                        const result = await summarize(model, supaMemory);
                         if (typeof result !== "string") {
                             return result;
                         }
@@ -388,7 +387,7 @@ export async function supaMemory(
             chats.splice(0, spiceLen);
 
             if (stringlizedChat !== "") {
-                const result = await summarize(stringlizedChat);
+                const result = await summarize(model, stringlizedChat);
 
                 if (typeof result !== "string") {
                     return result;
@@ -400,7 +399,7 @@ export async function supaMemory(
                 let SupaMemoryList = supaMemory.split("\n\n").filter((value) => value.length > 1);
                 if (SupaMemoryList.length >= (arg.asHyper ? 3 : 4)) {
                     const oldSupaMemory = supaMemory;
-                    const result = await summarize(supaMemory);
+                    const result = await summarize(model, supaMemory);
                     if (typeof result !== "string") {
                         return result;
                     }
