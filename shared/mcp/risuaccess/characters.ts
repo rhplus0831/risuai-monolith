@@ -673,6 +673,7 @@ export class CharacterHandler extends MCPToolHandler {
                 });
                 if (entryIndex === -1) {
                     const newEntry: loreBook = {
+                        bookVersion: 2,
                         key: alwaysActive ? "" : keys?.join(",") || "",
                         content: content || "",
                         comment: newName || name,

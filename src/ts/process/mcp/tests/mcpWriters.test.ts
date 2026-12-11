@@ -205,6 +205,7 @@ describe("importMCPModule", () => {
                 lorebook: [
                     {
                         comment: "MCP Info",
+                        bookVersion: 2,
                         content: "@@mcp\n\n<MCP Info>Name:Remote Server\nVersion:2.0\nInst:Be nice</MCP Info>",
                         key: "",
                         alwaysActive: true,

@@ -227,7 +227,7 @@ describe("write tools on a character that is not selected", () => {
             }),
         ).toBe('Successfully added lorebook entry "Town" to character C');
         await sync.flushResources();
-        expect(saved().globalLore).toEqual([{ ...lore("Town", "A town", "town,city"), alwaysActive: false }]);
+        expect(saved().globalLore).toEqual([{ ...lore("Town", "A town", "town,city"), bookVersion: 2 }]);
         expect(
             await call("risu-set-character-lorebook", {
                 id: "c",
@@ -242,14 +242,14 @@ describe("write tools on a character that is not selected", () => {
         );
         await sync.flushResources();
         expect(saved().globalLore).toEqual([
-            { ...lore("City", "A city", ""), alwaysActive: true },
-            lore("Second", "s"),
+            { ...lore("City", "A city", ""), alwaysActive: true, bookVersion: 2 },
+            { ...lore("Second", "s"), bookVersion: 2 },
         ]);
         expect(await call("risu-delete-character-lorebook", { id: "c", name: "City" })).toBe(
             'Successfully deleted lorebook entry "City" from character C',
         );
         await sync.flushResources();
-        expect(saved().globalLore).toEqual([lore("Second", "s")]);
+        expect(saved().globalLore).toEqual([{ ...lore("Second", "s"), bookVersion: 2 }]);
     });
 
     it("the regex, asset, and Lua tools patch their one list and keep the rest of the record", async () => {
@@ -412,7 +412,7 @@ describe("the consent gate", () => {
         release(true);
         expect(await pending).toBe('Successfully added lorebook entry "Added" to character C');
         await sync.flushResources();
-        expect(saved().globalLore).toEqual([lore("Fresh", "f"), lore("Added", "a")]);
+        expect(saved().globalLore).toEqual([lore("Fresh", "f"), { ...lore("Added", "a"), bookVersion: 2 }]);
     });
 
     it("leaves no gap between the lookup after consent and the write", async () => {
@@ -431,7 +431,7 @@ describe("the consent gate", () => {
         });
         expect(await pending).toBe('Successfully added lorebook entry "Added" to character C');
         // The write had landed before the microtask ran, and the later replacement is what remains.
-        expect(seenAtReplacement).toEqual([lore("Old", "o"), lore("Added", "a")]);
+        expect(seenAtReplacement).toEqual([lore("Old", "o"), { ...lore("Added", "a"), bookVersion: 2 }]);
         expect(plain(character("c").globalLore)).toEqual([lore("Fresh", "f")]);
         await sync.flushResources();
         expect(saved().globalLore).toEqual([lore("Fresh", "f")]);

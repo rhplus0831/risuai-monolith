@@ -637,6 +637,7 @@ export class ModuleHandler extends MCPToolHandler {
                 if (index === -1) {
                     const newEntry = {
                         key: alwaysActive ? "" : keys?.join(",") || "",
+                        bookVersion: 2,
                         content: content || "",
                         comment: newName || name,
                         alwaysActive: alwaysActive || false,

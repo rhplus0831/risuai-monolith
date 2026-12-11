@@ -2200,6 +2200,7 @@
                 );
         }
         const entry: loreBook = {
+            bookVersion: 2,
             key: [page.title, ...page.aliases].join(","),
             secondkey: "",
             insertorder: 100,

@@ -250,7 +250,7 @@ describe("write tools", () => {
         const saved = savedModule();
         expect(saved.lorebook).toEqual([
             { ...lore("City", "city", ""), alwaysActive: true },
-            lore("New", "n", "k1,k2"),
+            { ...lore("New", "n", "k1,k2"), bookVersion: 2 },
         ]);
         expect(saved.regex).toEqual([
             { ...regex("a"), out: "changed", ableFlag: false },
@@ -266,7 +266,7 @@ describe("write tools", () => {
             'Successfully deleted lorebook entry "City" from module Mod',
         );
         await sync.flushResources();
-        expect(savedModule().lorebook).toEqual([lore("New", "n", "k1,k2")]);
+        expect(savedModule().lorebook).toEqual([{ ...lore("New", "n", "k1,k2"), bookVersion: 2 }]);
         expect(await call("risu-get-module-lua-script", { id: "m" })).toBe("-- new");
     });
 
@@ -283,7 +283,7 @@ describe("write tools", () => {
         );
         keys.push("later");
         await sync.flushResources();
-        expect(savedModule("bare").lorebook).toEqual([lore("L", "c", "k")]);
+        expect(savedModule("bare").lorebook).toEqual([{ ...lore("L", "c", "k"), bookVersion: 2 }]);
         expect(savedModule("bare").regex).toEqual([
             { comment: "R", in: "", out: "", type: "editdisplay", flag: "", ableFlag: true },
         ]);
@@ -407,7 +407,7 @@ describe("the consent gate", () => {
         release(true);
         expect(await pending).toBe('Successfully added lorebook entry "Added" to module Mod');
         await sync.flushResources();
-        expect(savedModule().lorebook).toEqual([lore("Fresh", "f"), lore("Added", "a")]);
+        expect(savedModule().lorebook).toEqual([lore("Fresh", "f"), { ...lore("Added", "a"), bookVersion: 2 }]);
     });
 
     it("leaves no gap between the lookup after consent and the write", async () => {
@@ -425,7 +425,7 @@ describe("the consent gate", () => {
         });
         expect(await pending).toBe('Successfully added lorebook entry "Added" to module Mod');
         // The write had landed before the microtask ran; the replacement is what remains.
-        expect(seenAtReplacement).toEqual([lore("Town", "t", "town"), lore("Added", "a")]);
+        expect(seenAtReplacement).toEqual([lore("Town", "t", "town"), { ...lore("Added", "a"), bookVersion: 2 }]);
         await sync.flushResources();
         expect(savedModule()).toMatchObject({ lorebook: [], mcp: { url: "internal:test" } });
         expect(record("modules")).toHaveLength(2);

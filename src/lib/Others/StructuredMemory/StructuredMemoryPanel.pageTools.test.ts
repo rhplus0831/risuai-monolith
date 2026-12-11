@@ -629,6 +629,7 @@ it("appends an inactive lore entry that cannot activate even when a section name
     expect(chat.localLore).toHaveLength(2);
     expect(chat.localLore[0]).toEqual(existing);
     expect(chat.localLore[1]).toMatchObject({
+        bookVersion: 2,
         comment: "The gate",
         key: "The gate",
         alwaysActive: false,

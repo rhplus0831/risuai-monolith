@@ -461,6 +461,7 @@ export async function importMCPModule() {
             lorebook: [
                 {
                     comment: "MCP Info",
+                    bookVersion: 2,
                     content: `@@mcp\n\n<MCP Info>Name:${meta.serverInfo.name}\nVersion:${meta.serverInfo.version}\nInst:${meta.instructions ?? "None"}</MCP Info>`,
                     key: "",
                     alwaysActive: true,
