@@ -156,6 +156,11 @@ export function createBootMock<K extends keyof BootModules>(
             revokePermissionGrants: vi.fn<BootModules["permissionStore"]["revokePermissionGrants"]>(),
             setStandingPermissionGrants: vi.fn<BootModules["permissionStore"]["setStandingPermissionGrants"]>(),
             onPermissionGrantsRemoved: vi.fn<BootModules["permissionStore"]["onPermissionGrantsRemoved"]>(),
+            allowPluginPrivateNetwork: vi.fn<BootModules["permissionStore"]["allowPluginPrivateNetwork"]>(() => false),
+            setAllowPluginPrivateNetwork: vi.fn<BootModules["permissionStore"]["setAllowPluginPrivateNetwork"]>(),
+            onPluginPrivateNetworkChange: vi.fn<BootModules["permissionStore"]["onPluginPrivateNetworkChange"]>(
+                () => () => {},
+            ),
         },
         router: {
             browserHistory: vi.fn<BootModules["router"]["browserHistory"]>(),

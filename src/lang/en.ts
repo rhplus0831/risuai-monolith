@@ -1194,6 +1194,12 @@ export const languageEnglish = {
     pluginPermissionsCarriedOver: "The permissions the previous version was allowed are checked.",
     pluginPermissionsInstallNote: "The plugin is installed whichever you answer.",
     pluginPermissionSaveError: "Could not save plugin permissions: {error}",
+    pluginAllowPrivateNetwork: "Allow plugins to access local and private networks",
+    pluginAllowPrivateNetworkWarning:
+        "Lets plugins reach localhost, LAN services, and cloud metadata endpoints through the server proxy (SSRF risk). Keep this off unless you trust every installed plugin.",
+    pluginAllowPrivateNetworkSaveError: "Could not save the plugin network setting: {error}",
+    pluginFetchConsent: (plugin: string, host: string) =>
+        `Plugin "${plugin}" wants to send network requests to "${host}".\n\nAllow this host?`,
     pluginImportSavePending:
         "Waiting for the plugin save to finish. Reload this page once it completes to run the new version.",
     pluginImportUnconfirmed:

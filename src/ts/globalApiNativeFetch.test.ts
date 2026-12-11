@@ -317,3 +317,33 @@ describe.each(["plain fetch", "userscript", "/proxy2"] as const)("globalFetch vi
         expect(upstreamHeaders()).toEqual({ "Content-Type": "application/json" });
     });
 });
+
+describe("globalFetch plugin proxy header", () => {
+    beforeEach(() => {
+        fetchStub.mockImplementation(async () => new Response("{}"));
+        vi.stubGlobal("userScriptFetch", undefined);
+        settings.providers.usePlainFetch = false;
+    });
+
+    it("sends outer risu-plugin-fetch: 1 on /proxy2 when pluginFetch is true and strips any caller header", async () => {
+        await globalFetch(url, {
+            method: "POST",
+            body: { ok: true },
+            headers: { "Risu-Plugin-Fetch": "0", "X-Keep": "1" },
+            pluginFetch: true,
+        });
+        const [, init] = fetchStub.mock.lastCall!;
+        const outerHeaders = init!.headers as Record<string, string>;
+        expect(outerHeaders["risu-plugin-fetch"]).toBe("1");
+        const encodedUpstreamHeaders = JSON.parse(decodeURIComponent(outerHeaders["risu-header"])) as Record<
+            string,
+            string
+        >;
+        expect(encodedUpstreamHeaders["X-Keep"]).toBe("1");
+        expect(Object.keys(encodedUpstreamHeaders).some((k) => k.toLowerCase() === "risu-plugin-fetch")).toBe(false);
+
+        await globalFetch(url, { method: "POST", body: { ok: true } });
+        const nonPluginOuter = fetchStub.mock.lastCall![1]!.headers as Record<string, string>;
+        expect(nonPluginOuter["risu-plugin-fetch"]).toBeUndefined();
+    });
+});

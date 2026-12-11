@@ -2,6 +2,11 @@ import { isValidResourceId, RESOURCE_EPOCH_HEADER } from "../../../shared/resour
 import { isRecordId } from "../../../shared/ids.ts";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { UNTRUSTED_CONTENT_CSP } from "../http/securityHeaders.ts";
+import {
+    fetchWithPluginProxyGuard,
+    PluginProxyBlockedError,
+    type PluginProxyGuardOptions,
+} from "../http/pluginProxyGuard.ts";
 import { planAuxOp, type AuxCredential, type AuxRecords } from "../llm/auxOps.ts";
 import { createRedactor, REDACTED } from "../llm/redact.ts";
 import type { AppEnv } from "../types.ts";
@@ -86,6 +91,7 @@ const strippedProxyRequestHeaders = [
     "upgrade",
     "content-length",
     "risu-auth",
+    "risu-plugin-fetch",
     RESOURCE_EPOCH_HEADER,
     "risu-aux-profile",
     "risu-aux-character",
@@ -322,6 +328,10 @@ export function registerProxyRoutes(
         auxCredential?: (profileId: string) => AuxCredential;
         /** The `/hub-proxy` target (tests replace it); default `https://sv.risuai.xyz`. */
         hubURL?: string;
+        /** Whether private/local/metadata destinations are enabled for plugin fetches. */
+        allowPluginPrivateNetwork?: () => boolean;
+        /** Injected lookup/fetch hooks for testing the plugin proxy SSRF guard. */
+        pluginProxyGuard?: PluginProxyGuardOptions;
     },
 ) {
     const { auth, limiter, clientIp, auxRecords } = arg;
@@ -557,16 +567,36 @@ export function registerProxyRoutes(
         const timeoutMs = getRequestTimeoutMs(c.req.header("risu-timeout-ms"));
         const timeout = createTimeoutController(timeoutMs);
         const aborted = () => timeout.signal.aborted || downstreamSignal.aborted;
+        const isPluginFetch = c.req.header("risu-plugin-fetch") === "1";
+        const guardPluginFetch = isPluginFetch && !(arg.allowPluginPrivateNetwork?.() ?? false);
         let upstream: Response;
         try {
-            upstream = await fetch(urlParam, {
-                method: method === "GET" ? "GET" : c.req.method,
-                headers: header,
-                body: method === "GET" ? undefined : await c.req.arrayBuffer(),
-                signal: AbortSignal.any([timeout.signal, downstreamSignal]),
-            });
+            const upstreamMethod = method === "GET" ? "GET" : c.req.method;
+            const upstreamSignal = AbortSignal.any([timeout.signal, downstreamSignal]);
+            if (guardPluginFetch) {
+                upstream = await fetchWithPluginProxyGuard(
+                    urlParam,
+                    {
+                        method: upstreamMethod,
+                        headers: header,
+                        readBody: method === "GET" ? undefined : () => c.req.arrayBuffer(),
+                        signal: upstreamSignal,
+                    },
+                    arg.pluginProxyGuard,
+                );
+            } else {
+                upstream = await fetch(urlParam, {
+                    method: upstreamMethod,
+                    headers: header,
+                    body: method === "GET" ? undefined : await c.req.arrayBuffer(),
+                    signal: upstreamSignal,
+                });
+            }
         } catch (error) {
             timeout.cleanup();
+            if (error instanceof PluginProxyBlockedError) {
+                return c.json({ error: error.message }, 403);
+            }
             if (aborted()) {
                 return c.json(
                     {

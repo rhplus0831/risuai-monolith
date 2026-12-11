@@ -1,0 +1,101 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import { isLocalNetworkHost, isRestrictedNetworkHost, isRestrictedNetworkUrl } from "../localNetwork.ts";
+
+describe("isRestrictedNetworkHost", () => {
+    it("blocks loopback, private, CGNAT, link-local, metadata, internal names, and IPv4 shorthand forms", () => {
+        for (const host of [
+            "",
+            "   ",
+            "localhost",
+            "localhost.",
+            "sub.localhost",
+            "foo.local",
+            "metadata.google.internal",
+            "service.internal",
+            "ollama",
+            "0.0.0.0",
+            "0.1.2.3",
+            "10.0.0.1",
+            "100.64.0.1",
+            "100.127.255.254",
+            "127.0.0.1",
+            "127.0.0.2",
+            "127.1",
+            "2130706433",
+            "0177.0.0.1",
+            "169.254.169.254",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "[::]",
+            "::1",
+            "[::1]",
+            "[fe80::1%eth0]",
+            "fc00::1",
+            "fd12:3456:789a::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "[::ffff:127.0.0.1]",
+            "::ffff:7f00:1",
+            "::ffff:169.254.169.254",
+            "::ffff:a9fe:a9fe",
+            "::ffff:10.0.0.1",
+            "64:ff9b::127.0.0.1",
+            "not::valid::ipv6",
+        ]) {
+            expect(isRestrictedNetworkHost(host), host).toBe(true);
+        }
+    });
+
+    it("permits public domains, public IPv4/IPv6 addresses, and IPv4-mapped public IPv6 addresses", () => {
+        for (const host of [
+            "api.openai.com",
+            "example.org.",
+            "8.8.8.8",
+            "1.1.1.1",
+            "93.184.216.34",
+            "100.63.255.254",
+            "100.128.0.1",
+            "172.32.0.1",
+            "2001:4860:4860::8888",
+            "::ffff:93.184.216.34",
+            "::ffff:0808:0808",
+        ]) {
+            expect(isRestrictedNetworkHost(host), host).toBe(false);
+        }
+    });
+
+    it("preserves existing isLocalNetworkHost semantics", () => {
+        expect(isLocalNetworkHost("127.0.0.2")).toBe(false);
+        expect(isLocalNetworkHost("127.0.0.1")).toBe(true);
+    });
+});
+
+describe("isRestrictedNetworkUrl", () => {
+    it("blocks non-HTTP(S) protocols, malformed URLs, and restricted hosts", () => {
+        for (const url of [
+            "",
+            "not-a-url",
+            "/relative/path",
+            "file:///etc/passwd",
+            "ftp://example.com/file",
+            "javascript:alert(1)",
+            "http://127.0.0.2:8080/api",
+            "https://foo.localhost/hook",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/",
+            "http://[::ffff:127.0.0.1]/",
+        ]) {
+            expect(isRestrictedNetworkUrl(url), url).toBe(true);
+        }
+    });
+
+    it("permits public HTTP and HTTPS URLs", () => {
+        expect(isRestrictedNetworkUrl("https://api.example.com/v1/chat")).toBe(false);
+        expect(isRestrictedNetworkUrl("http://93.184.216.34:8080/status")).toBe(false);
+    });
+});

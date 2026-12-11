@@ -202,6 +202,7 @@ import { registerMCPModule, registeredCustomPluginMCPs, unregisterMCPModule } fr
 import { createInlayFromData, getInlayAsset } from "src/ts/process/files/inlays";
 import { getLLMCache, searchLLMCache } from "src/ts/translator/translator";
 import {
+    allowPluginPrivateNetwork,
     getLastGrantTime,
     getPermissionResetCount,
     hasPermissionGrant,
@@ -212,6 +213,7 @@ import {
     setStandingPermissionGrants,
     StalePermissionListError,
 } from "./permissionStore";
+import { isRestrictedNetworkUrl } from "../../../../shared/localNetwork.ts";
 import { hasher, risuChatParser, risuChatParserScoped, type CbsConditions } from "src/ts/parser/parser.svelte";
 import { customV3ProviderMetaStore } from "./providerMeta";
 import { registerV3Runtime } from "./runtime";
@@ -1267,6 +1269,28 @@ const silentPluginPermission = async (plugin: PluginIdentity, permissionDesc: Pl
     return hasPermissionGrant(grantKey);
 };
 
+async function confirmPluginConsent(pluginName: string, prompt: string, isCurrent: () => boolean): Promise<boolean> {
+    const { value: confirmed, dialog } = openAlertDialog(() => alertConfirm(prompt));
+    let cancel!: () => void;
+    const cancelled = new Promise<false>((resolve) => {
+        cancel = () => {
+            dialog?.cancel();
+            resolve(false);
+        };
+    });
+    const cancels = activePermissionCancels.get(pluginName) ?? new Set<() => void>();
+    activePermissionCancels.set(pluginName, cancels);
+    cancels.add(cancel);
+    try {
+        if (!isCurrent()) cancel();
+        return await Promise.race([confirmed, cancelled]);
+    } finally {
+        cancels.delete(cancel);
+        if (cancels.size === 0 && activePermissionCancels.get(pluginName) === cancels)
+            activePermissionCancels.delete(pluginName);
+    }
+}
+
 /** One uncached check of `getPluginPermission`, begun at reset generation `generation`. */
 const decidePluginPermission = async (
     plugin: PluginIdentity,
@@ -1299,28 +1323,11 @@ const decidePluginPermission = async (
     }
 
     const pluginName = plugin.name;
-    const { value: confirmed, dialog } = openAlertDialog(() =>
-        alertConfirm(permissionConsentTexts[permissionDesc]().replace("{}", pluginName)),
+    const conf = await confirmPluginConsent(
+        pluginName,
+        permissionConsentTexts[permissionDesc]().replace("{}", pluginName),
+        isCurrent,
     );
-    let cancel!: () => void;
-    const cancelled = new Promise<false>((resolve) => {
-        cancel = () => {
-            dialog?.cancel();
-            resolve(false);
-        };
-    });
-    const cancels = activePermissionCancels.get(pluginName) ?? new Set<() => void>();
-    activePermissionCancels.set(pluginName, cancels);
-    cancels.add(cancel);
-    let conf: boolean;
-    try {
-        if (!isCurrent()) cancel();
-        conf = await Promise.race([confirmed, cancelled]);
-    } finally {
-        cancels.delete(cancel);
-        if (cancels.size === 0 && activePermissionCancels.get(pluginName) === cancels)
-            activePermissionCancels.delete(pluginName);
-    }
     if (!isCurrent()) return false;
     if (conf) {
         const answer = { granted: true, grantKey: pluginHash };
@@ -1343,6 +1350,71 @@ const decidePluginPermission = async (
     }
     permissionAnswers.set(answerKey, { granted: false, grantKey: pluginHash });
     return false;
+};
+
+const fetchPermissionName = (host: string) => `fetch_${host}`;
+
+const silentPluginFetchPermission = async (plugin: PluginIdentity, host: string): Promise<boolean> => {
+    const permissionName = fetchPermissionName(host);
+    const answerKey = permissionAnswerKey(plugin.name, permissionName);
+    const answered = permissionAnswers.get(answerKey);
+    if (answered !== undefined) return answered.granted;
+    const generation = permissionResetGenerations.get(plugin.name) ?? 0;
+    const grantKey = (await scriptHash(plugin.script)) + `_${permissionName}`;
+    const answeredMeanwhile = permissionAnswers.get(answerKey);
+    if (answeredMeanwhile !== undefined) return answeredMeanwhile.granted;
+    if (generation !== (permissionResetGenerations.get(plugin.name) ?? 0)) return false;
+    return hasPermissionGrant(grantKey);
+};
+
+const decidePluginFetchPermission = async (
+    plugin: PluginIdentity,
+    host: string,
+    generation: number,
+): Promise<boolean> => {
+    const isCurrent = () => generation === (permissionResetGenerations.get(plugin.name) ?? 0);
+    const permissionName = fetchPermissionName(host);
+    const answerKey = permissionAnswerKey(plugin.name, permissionName);
+    const grantKey = (await scriptHash(plugin.script)) + `_${permissionName}`;
+    if (!isCurrent()) return false;
+
+    if (hasPermissionGrant(grantKey)) {
+        permissionAnswers.set(answerKey, { granted: true, grantKey });
+        return true;
+    }
+
+    const conf = await confirmPluginConsent(plugin.name, language.pluginFetchConsent(plugin.name, host), isCurrent);
+    if (!isCurrent()) return false;
+    if (conf) {
+        const answer = { granted: true, grantKey };
+        permissionAnswers.set(answerKey, answer);
+        try {
+            await recordPermissionGrants({ grants: [grantKey] }, isCurrent);
+        } catch (error) {
+            console.error(`[RisuAI Plugin: ${plugin.name}] Could not save host permission grant:`, error);
+        }
+        const stillCurrent = isCurrent();
+        if (!stillCurrent && permissionAnswers.get(answerKey) === answer) permissionAnswers.delete(answerKey);
+        return stillCurrent;
+    }
+    permissionAnswers.set(answerKey, { granted: false, grantKey });
+    return false;
+};
+
+const getPluginFetchPermission = (plugin: PluginIdentity, host: string, silent = false): Promise<boolean> => {
+    if (silent) return silentPluginFetchPermission(plugin, host);
+    const permissionName = fetchPermissionName(host);
+    const answered = permissionAnswers.get(permissionAnswerKey(plugin.name, permissionName));
+    if (answered !== undefined) return Promise.resolve(answered.granted);
+    const generation = permissionResetGenerations.get(plugin.name) ?? 0;
+    const pendingKey = [plugin.name, permissionName, generation].join("\u0000");
+    const pending = pendingPermissionChecks.get(pendingKey);
+    if (pending) return pending;
+    const check = decidePluginFetchPermission(plugin, host, generation).finally(() => {
+        if (pendingPermissionChecks.get(pendingKey) === check) pendingPermissionChecks.delete(pendingKey);
+    });
+    pendingPermissionChecks.set(pendingKey, check);
+    return check;
 };
 
 const urlBlacklist = ["risuai.xyz", "risuai.net", "sionyw.com"];
@@ -1368,6 +1440,34 @@ const assertPluginUrlAllowed = (url: string) => {
         }
     }
 };
+
+function resolvePluginFetchUrl(url: string): URL {
+    try {
+        return new URL(url, globalThis.location?.href || undefined);
+    } catch {
+        throw new Error("Invalid URL");
+    }
+}
+
+async function ensurePluginFetchAllowed(identity: PluginIdentity, url: string, silent: boolean): Promise<void> {
+    const parsed = resolvePluginFetchUrl(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error(`Unsupported plugin fetch protocol: ${parsed.protocol}`);
+    }
+    if (isRestrictedNetworkUrl(parsed.href) && !allowPluginPrivateNetwork()) {
+        throw new Error(
+            "Access to local, private, or metadata network addresses is blocked for plugins unless enabled in Plugin Settings.",
+        );
+    }
+    const normalizedHost = parsed.hostname
+        .toLowerCase()
+        .replace(/^\[|\]$/g, "")
+        .replace(/\.+$/, "");
+    const allowed = await getPluginFetchPermission(identity, normalizedHost, silent);
+    if (!allowed) {
+        throw new Error(`Permission denied for plugin "${identity.name}" to access host "${normalizedHost}".`);
+    }
+}
 
 const authorizationHeaders = ["x-api-key", "authorization", "proxy-authorization"];
 
@@ -3499,11 +3599,12 @@ export const makeRisuaiAPIV3 = (
     const registered = <F extends Function>(hook: F): F => (hookWrappers.get(hook) as unknown as F) ?? hook;
     return {
         //Older API names, kept for compatibility
-        risuFetch: (url, options) => {
+        risuFetch: async (url, options) => {
             console.error(
                 `[DEPRECATION WARNING] risuFetch is deprecated and will be removed in future versions. Please use nativeFetch instead.`,
             );
             assertPluginUrlAllowed(url);
+            await ensurePluginFetchAllowed(identity, url, chat !== undefined);
 
             //scan headers
             const headers = options?.headers || {};
@@ -3514,11 +3615,12 @@ export const makeRisuaiAPIV3 = (
                     );
                 }
             }
-            return globalFetch(url, options);
+            return globalFetch(url, { ...options, pluginFetch: true });
         },
         nativeFetch: async (url: string, options: RequestInit = {}) => {
             const callSignal = hostCallSignal();
             assertPluginUrlAllowed(url);
+            await ensurePluginFetchAllowed(identity, url, chat !== undefined);
 
             // Normalize both sandbox-supported forms before scanning or logging their names.
             const normalizedHeaders = new Headers(options.headers ?? {});

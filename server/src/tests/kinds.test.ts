@@ -241,6 +241,16 @@ describe("default normalizers", () => {
             { grants: {}, lastGrantTime: { a: "1" } },
             "pluginPermissions.lastGrantTime values must be numbers",
         );
+        accepts("pluginPermissions", "main", { grants: {}, lastGrantTime: {}, allowPrivateNetwork: true });
+        accepts("pluginPermissions", "main", { grants: {}, lastGrantTime: {}, allowPrivateNetwork: false });
+        for (const badAllow of ["true", 1, null, {}]) {
+            rejects(
+                "pluginPermissions",
+                "main",
+                { grants: {}, lastGrantTime: {}, allowPrivateNetwork: badAllow },
+                "pluginPermissions.allowPrivateNetwork must be a boolean",
+            );
+        }
     });
 
     it("validates optional inlay creation timestamps against the finite Date range", () => {

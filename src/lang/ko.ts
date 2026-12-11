@@ -1193,6 +1193,12 @@ export const languageKorean = {
     pluginPermissionsCarriedOver: "이전 버전에 허용했던 권한이 체크되어 있습니다.",
     pluginPermissionsInstallNote: "어느 쪽을 선택해도 플러그인은 설치됩니다.",
     pluginPermissionSaveError: "플러그인 권한을 저장하지 못했습니다: {error}",
+    pluginAllowPrivateNetwork: "플러그인의 로컬 및 사설 네트워크 접근 허용",
+    pluginAllowPrivateNetworkWarning:
+        "플러그인이 서버 프록시를 통해 localhost, 사설망 서비스, 클라우드 메타데이터 주소에 접근할 수 있게 됩니다(SSRF 위험). 설치된 모든 플러그인을 신뢰할 때만 켜 주세요.",
+    pluginAllowPrivateNetworkSaveError: "플러그인 네트워크 설정을 저장하지 못했습니다: {error}",
+    pluginFetchConsent: (plugin: string, host: string) =>
+        `플러그인 "${plugin}"이(가) "${host}" 호스트로 네트워크 요청을 보내려고 합니다.\n\n이 호스트에 대한 접근을 허용할까요?`,
     pluginImportSavePending:
         "플러그인 저장이 끝나기를 기다리는 중입니다. 저장이 완료되면 페이지를 새로고침해야 새 버전이 실행됩니다.",
     pluginImportUnconfirmed:

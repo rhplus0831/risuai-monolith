@@ -217,6 +217,9 @@ export const DEFAULT_RESOURCE_KINDS: readonly ResourceKind[] = [
                     throw new ResourceValidationError("pluginPermissions.standing values must be true");
                 }
             }
+            if (record.allowPrivateNetwork !== undefined && typeof record.allowPrivateNetwork !== "boolean") {
+                throw new ResourceValidationError("pluginPermissions.allowPrivateNetwork must be a boolean");
+            }
             return record;
         },
     },

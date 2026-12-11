@@ -10,6 +10,10 @@ const mocks = vi.hoisted(() => ({
     reviewPluginPermissions: vi.fn<typeof import("src/ts/plugins/apiV3/v3.svelte").reviewPluginPermissions>(),
     checkPluginUpdate: vi.fn<typeof import("src/ts/plugins/plugins.svelte").checkPluginUpdate>(),
     updatePlugin: vi.fn<typeof import("src/ts/plugins/plugins.svelte").updatePlugin>(),
+    privateNetworkAllowed: false,
+    privateNetworkListeners: new Set<(allowed: boolean) => void>(),
+    setAllowPluginPrivateNetwork:
+        vi.fn<typeof import("src/ts/plugins/apiV3/permissionStore").setAllowPluginPrivateNetwork>(),
 }));
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
@@ -27,6 +31,18 @@ vi.mock("src/ts/plugins/apiV3/v3.svelte", async (importOriginal) => ({
     resetPluginPermissions: mocks.resetPluginPermissions,
     reviewPluginPermissions: mocks.reviewPluginPermissions,
 }));
+vi.mock("src/ts/plugins/apiV3/permissionStore", async () =>
+    (await import("src/ts/plugins/apiV3/tests/permissionStoreMock")).createPermissionStoreMock({
+        allowPluginPrivateNetwork: () => mocks.privateNetworkAllowed,
+        setAllowPluginPrivateNetwork: mocks.setAllowPluginPrivateNetwork,
+        onPluginPrivateNetworkChange: (listener: (allowed: boolean) => void) => {
+            mocks.privateNetworkListeners.add(listener);
+            return () => {
+                mocks.privateNetworkListeners.delete(listener);
+            };
+        },
+    }),
+);
 
 import { language } from "src/lang";
 import { PLUGIN_COMPLETION_QUIET_SECONDS } from "../../../../shared/plugins.ts";
@@ -48,6 +64,12 @@ beforeAll(async () => {
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout"] });
     vi.clearAllMocks();
+    mocks.privateNetworkAllowed = false;
+    mocks.privateNetworkListeners.clear();
+    mocks.setAllowPluginPrivateNetwork.mockImplementation(async (enabled: boolean) => {
+        mocks.privateNetworkAllowed = enabled;
+        for (const listener of mocks.privateNetworkListeners) listener(enabled);
+    });
     mocks.loadPlugins.mockResolvedValue();
     const plugin: RisuPlugin = {
         name: "reset-plugin",
@@ -242,4 +264,36 @@ it("passes the plugin script and update URL shown before the update confirmation
         { name: "reset-plugin", script: "plugin script", updateURL },
         expect.any(Symbol),
     );
+});
+
+it("renders the plugin private-network SSRF warning toggle and updates via permissionStore", async () => {
+    const toggle = target.querySelector<HTMLInputElement>(
+        `input[type="checkbox"][alt="${language.pluginAllowPrivateNetwork}"]`,
+    )!;
+    expect(toggle).not.toBeNull();
+    expect(toggle.checked).toBe(false);
+    expect(target.textContent).toContain(language.pluginAllowPrivateNetworkWarning);
+
+    toggle.click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(mocks.setAllowPluginPrivateNetwork).toHaveBeenCalledWith(true);
+    expect(toggle.checked).toBe(true);
+
+    // Live updates from permissionStore keep the checkbox in sync.
+    mocks.privateNetworkAllowed = false;
+    for (const listener of mocks.privateNetworkListeners) listener(false);
+    flushSync();
+    expect(toggle.checked).toBe(false);
+
+    // A save error alerts and reverts to the stored value.
+    mocks.setAllowPluginPrivateNetwork.mockRejectedValueOnce(new Error("permission write refused"));
+    toggle.click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    const { alertError } = await import("src/ts/alert");
+    expect(alertError).toHaveBeenCalledWith(
+        language.pluginAllowPrivateNetworkSaveError.replace("{error}", "Error: permission write refused"),
+    );
+    expect(toggle.checked).toBe(false);
 });

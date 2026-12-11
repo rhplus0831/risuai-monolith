@@ -124,6 +124,7 @@ import { registerTokenRoutes, TOKEN_COUNT_PATH, TOKEN_ENCODE_PATH } from "./rout
 import { isCredentialRoute, registerLlmSecretRoutes } from "./routes/llmSecrets.ts";
 import { limitedBody } from "./routes/limitedBody.ts";
 import { registerProxyRoutes } from "./routes/proxy.ts";
+import type { PluginProxyGuardOptions } from "./http/pluginProxyGuard.ts";
 import {
     REQUEST_HISTORY_PATH,
     REQUEST_HISTORY_SHARE_PATH,
@@ -146,6 +147,7 @@ import { ASSET_BATCH_READ_PATH, ASSET_BATCH_WRITE_PATH } from "../../shared/asse
 import { createScriptWorkerPool, type ScriptWorkerTimingOptions } from "./scripts/workerPool.ts";
 import {
     MAX_READ_RESPONSE_BYTES,
+    type PluginPermissionGrants,
     RESOURCE_BOOT_PATH,
     RESOURCE_KIND,
     SINGLETON_RESOURCE_ID,
@@ -336,6 +338,8 @@ export function createServerContext(options: {
     characterTrashPurge?: { now?: () => number; firstRunDelayMs?: number; intervalMs?: number };
     /** The chat history pass's clock, first delay, free-space check, database size, yield, and log (tests). */
     chatHistoryPass?: ChatHistoryPassTestOptions;
+    /** Injected lookup/fetch hooks for testing `/proxy2`'s plugin SSRF guard. */
+    pluginProxyGuard?: PluginProxyGuardOptions;
 }) {
     const graceDays = options.assetLifecycle?.graceDays ?? parseAssetGraceDays(process.env.RISU_ASSET_GRACE_DAYS);
     const aiDisclosure = parseAiDisclosure(process.env.RISU_AI_DISCLOSURE);
@@ -1163,6 +1167,14 @@ export function createServerContext(options: {
         limiter: authenticatedRouteLimiter.middleware,
         clientIp,
         hubURL: options.realm?.hubURL,
+        allowPluginPrivateNetwork: () => {
+            const permissionsKind = resourceKinds.get(RESOURCE_KIND.pluginPermissions);
+            const permissions = permissionsKind
+                ? (resources.get(permissionsKind, SINGLETON_RESOURCE_ID)?.data as PluginPermissionGrants | undefined)
+                : undefined;
+            return permissions?.allowPrivateNetwork === true;
+        },
+        pluginProxyGuard: options.pluginProxyGuard,
         auxRecords: (characterId) => {
             const read = resources.readRefs(
                 [RESOURCE_KIND.llmSecrets, RESOURCE_KIND.secrets, RESOURCE_KIND.memoryTranslateMedia].map((name) => ({

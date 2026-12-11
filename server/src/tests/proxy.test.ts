@@ -191,6 +191,189 @@ describe("/proxy2", () => {
         expect(upstream.requests).toHaveLength(0);
     });
 
+    it("blocks loopback and cloud metadata targets on /proxy2 when risu-plugin-fetch is 1", async () => {
+        const auth = await serverWithJwt();
+        for (const blockedUrl of [upstream.url + "/echo", "http://169.254.169.254/latest/meta-data/"]) {
+            const res = await server.app.request("/proxy2", {
+                method: "POST",
+                headers: {
+                    "risu-auth": auth,
+                    "risu-url": encodeURIComponent(blockedUrl),
+                    "risu-plugin-fetch": "1",
+                    "risu-header": rh({}),
+                },
+                body: "{}",
+            });
+            expect(res.status, blockedUrl).toBe(403);
+        }
+        expect(upstream.requests).toHaveLength(0);
+    });
+
+    it("blocks DNS answers resolving to restricted IPs, unresolvable hosts, private redirects, and redirect loops for plugin fetches", async () => {
+        const guardFetch = vi.fn<typeof fetch>();
+        let dnsAnswers: Record<string, string[]> = {
+            "rebind.example.com": ["93.184.216.34", "169.254.169.254"],
+            "loopback.example.com": ["127.0.0.1"],
+            "public.example.com": ["93.184.216.34"],
+            "other.example.org": ["93.184.216.35"],
+        };
+        const lookup = vi.fn(async (hostname: string) => {
+            if (!Object.hasOwn(dnsAnswers, hostname)) {
+                throw new Error(`ENOTFOUND ${hostname}`);
+            }
+            return dnsAnswers[hostname];
+        });
+        const auth = await serverWithJwt({
+            pluginProxyGuard: {
+                lookup,
+                fetch: guardFetch,
+                maxRedirects: 2,
+            },
+        });
+
+        // DNS returning any restricted IP or unresolvable/empty host answers 403 without connecting.
+        for (const host of ["rebind.example.com", "loopback.example.com", "missing.example.com"]) {
+            const res = await server.app.request("/proxy2", {
+                method: "POST",
+                headers: {
+                    "risu-auth": auth,
+                    "risu-url": encodeURIComponent(`https://${host}/hook`),
+                    "risu-plugin-fetch": "1",
+                    "risu-header": rh({ Authorization: "Bearer secret", Cookie: "c=1" }),
+                },
+                body: "{}",
+            });
+            expect(res.status, host).toBe(403);
+        }
+        expect(guardFetch).not.toHaveBeenCalled();
+
+        // Empty DNS answer also fails closed.
+        dnsAnswers["empty.example.com"] = [];
+        const emptyRes = await server.app.request("/proxy2", {
+            headers: {
+                "risu-auth": auth,
+                "risu-url": encodeURIComponent("https://empty.example.com/hook"),
+                "risu-plugin-fetch": "1",
+                "risu-header": rh({}),
+            },
+        });
+        expect(emptyRes.status).toBe(403);
+        expect(guardFetch).not.toHaveBeenCalled();
+
+        // A 302 redirect to a private IP is blocked on hop validation before a second fetch.
+        guardFetch.mockResolvedValueOnce(
+            new Response(null, { status: 302, headers: { Location: "http://10.0.0.5/secret" } }),
+        );
+        const privateRedirect = await server.app.request("/proxy2", {
+            headers: {
+                "risu-auth": auth,
+                "risu-url": encodeURIComponent("https://public.example.com/start"),
+                "risu-plugin-fetch": "1",
+                "risu-header": rh({}),
+            },
+        });
+        expect(privateRedirect.status).toBe(403);
+        expect(guardFetch).toHaveBeenCalledTimes(1);
+
+        // Redirect loops past maxRedirects are blocked with 403.
+        guardFetch.mockReset();
+        guardFetch.mockImplementation(
+            async () => new Response(null, { status: 302, headers: { Location: "https://public.example.com/hop" } }),
+        );
+        const looped = await server.app.request("/proxy2", {
+            headers: {
+                "risu-auth": auth,
+                "risu-url": encodeURIComponent("https://public.example.com/hop"),
+                "risu-plugin-fetch": "1",
+                "risu-header": rh({}),
+            },
+        });
+        expect(looped.status).toBe(403);
+        expect(guardFetch).toHaveBeenCalledTimes(3);
+
+        // Valid cross-origin redirect strips sensitive auth/cookie headers and strips risu-plugin-fetch.
+        guardFetch.mockReset();
+        guardFetch
+            .mockResolvedValueOnce(
+                new Response(null, { status: 302, headers: { Location: "https://other.example.org/final" } }),
+            )
+            .mockResolvedValueOnce(Response.json({ ok: true }));
+        const forwarded = await server.app.request("/proxy2", {
+            method: "POST",
+            headers: {
+                "risu-auth": auth,
+                "risu-url": encodeURIComponent("https://public.example.com/start"),
+                "risu-plugin-fetch": "1",
+                "risu-header": rh({ Authorization: "Bearer secret", Cookie: "sid=1", "X-Custom": "kept" }),
+            },
+            body: JSON.stringify({ hello: 1 }),
+        });
+        expect(forwarded.status).toBe(200);
+        expect(await forwarded.json()).toEqual({ ok: true });
+        expect(guardFetch).toHaveBeenCalledTimes(2);
+        const hopHeaders = new Headers(guardFetch.mock.calls[1][1]!.headers);
+        expect(guardFetch.mock.calls[1][1]!.method).toBe("GET");
+        expect(hopHeaders.get("authorization")).toBeNull();
+        expect(hopHeaders.get("cookie")).toBeNull();
+        expect(hopHeaders.get("x-custom")).toBe("kept");
+        expect(hopHeaders.get("risu-plugin-fetch")).toBeNull();
+    });
+
+    it("keeps non-plugin /proxy2 unrestricted, strips risu-plugin-fetch upstream, and honors pluginPermissions.allowPrivateNetwork", async () => {
+        const client = await createResourceTestClient();
+        server = client;
+        await client.readEpoch();
+
+        // Owner /proxy2 request without risu-plugin-fetch still reaches loopback upstream, and any
+        // risu-header copy of risu-plugin-fetch is stripped before leaving the server.
+        const ownerRes = await client.request("/proxy2", {
+            method: "POST",
+            headers: {
+                "risu-url": target("/echo"),
+                "risu-header": rh({ "Risu-Plugin-Fetch": "1", "X-Keep": "ok" }),
+            },
+            body: "owner",
+        });
+        expect(ownerRes.status).toBe(200);
+        const ownerSeen = (await ownerRes.json()) as { headers: Record<string, string>; body: string };
+        expect(ownerSeen.headers["risu-plugin-fetch"]).toBeUndefined();
+        expect(ownerSeen.headers["x-keep"]).toBe("ok");
+
+        // Plugin fetch to loopback is blocked while allowPrivateNetwork is off.
+        const blocked = await client.request("/proxy2", {
+            method: "POST",
+            headers: { "risu-url": target("/echo"), "risu-plugin-fetch": "1", "risu-header": rh({}) },
+            body: "blocked",
+        });
+        expect(blocked.status).toBe(403);
+
+        // Enabling allowPrivateNetwork in server-owned pluginPermissions allows plugin fetches through.
+        const saved = await client.put("pluginPermissions", "main", {
+            baseRevision: null,
+            data: {
+                grants: {},
+                lastGrantTime: {},
+                allowPrivateNetwork: true,
+            },
+        });
+        expect(saved.status).toBe(200);
+
+        const allowed = await client.request("/proxy2", {
+            method: "POST",
+            headers: {
+                "risu-url": target("/echo"),
+                "risu-plugin-fetch": "1",
+                "risu-header": rh({ "X-Plugin": "yes" }),
+            },
+            body: "allowed",
+        });
+        expect(allowed.status).toBe(200);
+        const allowedSeen = (await allowed.json()) as { headers: Record<string, string>; body: string };
+        expect(allowedSeen.body).toBe("allowed");
+        expect(allowedSeen.headers["risu-plugin-fetch"]).toBeUndefined();
+        expect(allowedSeen.headers["x-plugin"]).toBe("yes");
+    });
+
     it("streams SSE through, and a timeout before upstream headers is a 504", async () => {
         const auth = await serverWithJwt();
         const sse = await server.app.request("/proxy2", {

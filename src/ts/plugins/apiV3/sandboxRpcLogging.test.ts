@@ -3,6 +3,9 @@ import { MessageChannel as NodeMessageChannel, MessagePort as NodeMessagePort } 
 import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("./permissionStore", async () =>
+    (await import("./tests/permissionStoreMock")).createPermissionStoreMock({ hasPermissionGrant: () => true }),
+);
 
 import * as globalApi from "src/ts/globalApi.svelte";
 import { executePluginV3, loadV3Plugins } from "./v3.svelte";

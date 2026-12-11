@@ -135,6 +135,8 @@ export type PluginPermissionGrants = {
      * grant is not asked again periodically. A key here always has its `grants` key.
      */
     standing?: Record<string, true>;
+    /** Opt-in allowing plugin fetch calls to reach loopback/private/metadata targets. Kept server-owned so plugins cannot toggle it via DB APIs. */
+    allowPrivateNetwork?: boolean;
 };
 
 /** Request header naming the database epoch a mutation was based on. */

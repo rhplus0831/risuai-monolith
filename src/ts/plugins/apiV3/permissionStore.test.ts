@@ -15,9 +15,11 @@ vi.mock("../../storage/serverAuth", async () =>
 
 import * as client from "../../storage/resourceClient";
 import {
+    allowPluginPrivateNetwork,
     getLastGrantTime,
     hasPermissionGrant,
     loadPluginPermissions,
+    onPluginPrivateNetworkChange,
     recordPermissionGrants,
     refreshPluginPermissions,
     getPermissionResetCount,
@@ -25,6 +27,7 @@ import {
     onPermissionGrantsRemoved,
     revokePermissionGrants,
     seedPluginPermissions,
+    setAllowPluginPrivateNetwork,
     setStandingPermissionGrants,
     StalePermissionListError,
 } from "./permissionStore";
@@ -665,5 +668,60 @@ describe("refreshPluginPermissions", () => {
         fake.delete("pluginPermissions", "main");
         await refreshPluginPermissions(null);
         expect(hasPermissionGrant("gone")).toBe(false);
+    });
+});
+
+describe("allowPrivateNetwork opt-in setting", () => {
+    it("defaults to false, persists updates with conflict retries, notifies listeners, and survives unrelated grant mutations", async () => {
+        expect(allowPluginPrivateNetwork()).toBe(false);
+        const seen: boolean[] = [];
+        const stop = onPluginPrivateNetworkChange((allowed) => seen.push(allowed));
+        try {
+            await setAllowPluginPrivateNetwork(true);
+            expect(allowPluginPrivateNetwork()).toBe(true);
+            expect(seen).toEqual([true]);
+            expect(fake.data("pluginPermissions", "main")?.allowPrivateNetwork).toBe(true);
+
+            // An unrelated grant write and revocation must preserve allowPrivateNetwork.
+            await recordPermissionGrants({ grants: ["h_db"] });
+            expect(allowPluginPrivateNetwork()).toBe(true);
+            expect(fake.data("pluginPermissions", "main")?.allowPrivateNetwork).toBe(true);
+            await revokePermissionGrants(
+                (key) => key === "h_db",
+                () => false,
+            );
+            expect(allowPluginPrivateNetwork()).toBe(true);
+
+            // Conflict during write re-reads and lands the setting cleanly.
+            const held = holdNextPermissionWrite();
+            const disabling = setAllowPluginPrivateNetwork(false);
+            await held.entered;
+            fake.set("pluginPermissions", "main", {
+                grants: { concurrent: true },
+                lastGrantTime: {},
+                allowPrivateNetwork: true,
+            });
+            held.release();
+            await disabling;
+            expect(held.statuses).toEqual([409, 200]);
+            expect(allowPluginPrivateNetwork()).toBe(false);
+            expect(seen).toEqual([true, false]);
+            expect(fake.data("pluginPermissions", "main")).toMatchObject({
+                grants: { concurrent: true },
+                allowPrivateNetwork: false,
+            });
+
+            // Live refresh notifies when another tab enables it.
+            fake.set("pluginPermissions", "main", {
+                grants: { concurrent: true },
+                lastGrantTime: {},
+                allowPrivateNetwork: true,
+            });
+            await refreshPluginPermissions(null);
+            expect(allowPluginPrivateNetwork()).toBe(true);
+            expect(seen).toEqual([true, false, true]);
+        } finally {
+            stop();
+        }
     });
 });

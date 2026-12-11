@@ -79,6 +79,7 @@ export type TestServerOptions = {
     /** The context's own memory task service: `now` and `limits` replace its clock and caps. */
     memoryTaskOptions?: { now?: () => number; limits?: Partial<MemoryTaskLimits> };
     remoteCommandOptions?: Parameters<typeof createServerContext>[0]["remoteCommandOptions"];
+    pluginProxyGuard?: Parameters<typeof createServerContext>[0]["pluginProxyGuard"];
 };
 
 /** Stages a restore in process, with `resourceKinds` or the defaults: a gate test starts no worker. */
@@ -125,6 +126,7 @@ export function createTestServer(options: TestServerOptions = {}) {
         memoryTasks: options.memoryTasks,
         memoryTaskOptions: options.memoryTaskOptions,
         remoteCommandOptions: options.remoteCommandOptions,
+        pluginProxyGuard: options.pluginProxyGuard,
     });
     return {
         rootDir,

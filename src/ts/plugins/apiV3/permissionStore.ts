@@ -30,6 +30,8 @@ let current: Loaded = { revision: null, data: emptyGrants() };
 let queue: Promise<unknown> = Promise.resolve();
 type RemovalListener = (keys: ReadonlySet<string>, resetPlugins: ReadonlySet<string>) => void;
 const removalListeners = new Set<RemovalListener>();
+type PrivateNetworkListener = (allowed: boolean) => void;
+const privateNetworkListeners = new Set<PrivateNetworkListener>();
 
 /** Synchronously reports removed grant keys and plugin names whose persisted reset counts changed. */
 export function onPermissionGrantsRemoved(listener: RemovalListener): () => void {
@@ -39,8 +41,18 @@ export function onPermissionGrantsRemoved(listener: RemovalListener): () => void
     };
 }
 
+/** Synchronously notifies listeners whenever `allowPrivateNetwork` changes across loads, saves, or live updates. */
+export function onPluginPrivateNetworkChange(listener: PrivateNetworkListener): () => void {
+    privateNetworkListeners.add(listener);
+    return () => {
+        privateNetworkListeners.delete(listener);
+    };
+}
+
 /** Installs grants before notifying listeners, including reset counts that appeared or disappeared. */
 function installGrants(next: Loaded): void {
+    const prevAllowed = current.data.allowPrivateNetwork === true;
+    const nextAllowed = next.data.allowPrivateNetwork === true;
     const removed = new Set(Object.keys(current.data.grants).filter((key) => !Object.hasOwn(next.data.grants, key)));
     const resetPlugins = new Set(
         [...new Set([...Object.keys(current.data.resets ?? {}), ...Object.keys(next.data.resets ?? {})])].filter(
@@ -50,6 +62,9 @@ function installGrants(next: Loaded): void {
     current = next;
     if (removed.size > 0 || resetPlugins.size > 0) {
         for (const listener of removalListeners) listener(removed, resetPlugins);
+    }
+    if (prevAllowed !== nextAllowed) {
+        for (const listener of privateNetworkListeners) listener(nextAllowed);
     }
 }
 
@@ -87,6 +102,9 @@ function copyGrants(source: PluginPermissionGrants | null | undefined): PluginPe
             }
         }
     }
+    if (typeof source?.allowPrivateNetwork === "boolean") {
+        copy.allowPrivateNetwork = source.allowPrivateNetwork;
+    }
     return copy;
 }
 
@@ -104,9 +122,28 @@ async function fetchGrants(signal?: AbortSignal): Promise<Loaded> {
  * reset: a grant write already in flight would overwrite the seeded state.
  */
 export function seedPluginPermissions(record: ResourceRecord | undefined): void {
+    const prevAllowed = current.data.allowPrivateNetwork === true;
     current = record
         ? { revision: record.revision, data: copyGrants(record.data as PluginPermissionGrants) }
         : { revision: null, data: emptyGrants() };
+    const nextAllowed = current.data.allowPrivateNetwork === true;
+    if (prevAllowed !== nextAllowed) {
+        for (const listener of privateNetworkListeners) listener(nextAllowed);
+    }
+}
+
+export function allowPluginPrivateNetwork(): boolean {
+    return current.data.allowPrivateNetwork === true;
+}
+
+export function setAllowPluginPrivateNetwork(enabled: boolean): Promise<void> {
+    return rewriteGrants((next) => {
+        if ((next.allowPrivateNetwork === true) === enabled) {
+            return false;
+        }
+        next.allowPrivateNetwork = enabled;
+        return true;
+    }, "Could not save the plugin private-network setting");
 }
 
 /** Reloads grants from the server after the legacy browser-permission migration merges them. */

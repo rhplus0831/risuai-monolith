@@ -34,6 +34,11 @@
     import { hotReloadPluginFiles } from "src/ts/plugins/apiV3/developMode";
     import { safeBootOff } from "src/ts/safeBoot";
     import { resetPluginPermissions, reviewPluginPermissions } from "src/ts/plugins/apiV3/runtime";
+    import {
+        allowPluginPrivateNetwork,
+        onPluginPrivateNetworkChange,
+        setAllowPluginPrivateNetwork,
+    } from "src/ts/plugins/apiV3/permissionStore";
     import PluginDataSettings from "./PluginDataSettings.svelte";
     import { uninstallPluginWithStorage } from "src/ts/storage/resourceSync.svelte";
     import { deleteOwnedPluginStorage } from "src/ts/storage/pluginStorageStore.svelte";
@@ -85,6 +90,23 @@
     const showParams = new SvelteSet<symbol>();
     let showPluginData = $state(false);
     let changingPermissions = $state(false);
+    let privateNetworkAllowed = $state(allowPluginPrivateNetwork());
+    let savingPrivateNetwork = $state(false);
+    const stopPrivateNetworkWatch = onPluginPrivateNetworkChange((allowed) => {
+        privateNetworkAllowed = allowed;
+    });
+    async function togglePluginPrivateNetwork(enabled: boolean) {
+        if (savingPrivateNetwork || enabled === privateNetworkAllowed) return;
+        savingPrivateNetwork = true;
+        try {
+            await setAllowPluginPrivateNetwork(enabled);
+        } catch (error) {
+            alertError(language.pluginAllowPrivateNetworkSaveError.replace("{error}", String(error)));
+        } finally {
+            privateNetworkAllowed = allowPluginPrivateNetwork();
+            savingPrivateNetwork = false;
+        }
+    }
     const selfId = generationClientId();
     const hosts = $derived(hostTargets($connectedClients, selfId));
     const folders = $derived(settings.pluginFolders ?? []);
@@ -257,6 +279,7 @@
     onDestroy(() => {
         stopWithheldWatch();
         stopListWatch();
+        stopPrivateNetworkWatch();
     });
     function offHere(name: string): boolean {
         void deviceRevision;
@@ -386,6 +409,21 @@
     <PluginDataSettings />
 {:else}
     <span class="text-draculared text-xs mb-4">{language.pluginWarn}</span>
+
+    <div class="mb-4 flex flex-col gap-1 rounded-md border border-darkborderc p-3">
+        <CheckInput
+            name={language.pluginAllowPrivateNetwork}
+            disabled={savingPrivateNetwork}
+            margin={false}
+            bind:check={
+                () => privateNetworkAllowed,
+                (enabled) => {
+                    void togglePluginPrivateNetwork(enabled);
+                }
+            }
+        />
+        <p class="text-xs text-draculared">{language.pluginAllowPrivateNetworkWarning}</p>
+    </div>
 
     {#if safeBootOff("plugins")}
         <!-- Safe boot: `loadPlugins` loads nothing in this page load, so the controls below only save. -->

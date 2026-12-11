@@ -848,6 +848,7 @@ export interface GlobalFetchArgs {
     interceptor?: string;
     requestTimeoutMs?: number;
     networkRoute?: "auto" | "local_network";
+    pluginFetch?: boolean;
 }
 
 /**
@@ -1074,18 +1075,24 @@ async function fetchWithUSFetch(url: string, arg: GlobalFetchArgs): Promise<Glob
  */
 async function fetchWithProxy(url: string, arg: GlobalFetchArgs): Promise<GlobalFetchResult> {
     try {
-        arg.headers ??= {};
+        const upstreamHeaders: Record<string, string> = {};
+        for (const [key, value] of Object.entries(arg.headers ?? {})) {
+            if (key.toLowerCase() !== "risu-plugin-fetch") {
+                upstreamHeaders[key] = value;
+            }
+        }
         if (arg.method !== "GET") {
-            arg.headers["Content-Type"] ??=
+            upstreamHeaders["Content-Type"] ??=
                 arg.body instanceof URLSearchParams ? "application/x-www-form-urlencoded" : "application/json";
         }
         const nodeProxyAuth = await getNodeServerProxyAuth();
         const headers = {
-            "risu-header": encodeURIComponent(JSON.stringify(arg.headers)),
+            "risu-header": encodeURIComponent(JSON.stringify(upstreamHeaders)),
             "risu-url": encodeURIComponent(url),
             "Content-Type":
                 arg.body instanceof URLSearchParams ? "application/x-www-form-urlencoded" : "application/json",
             ...(arg.useRisuToken && { "x-risu-tk": "use" }),
+            ...(arg.pluginFetch && { "risu-plugin-fetch": "1" }),
             ...(arg.requestTimeoutMs && {
                 "risu-timeout-ms": Math.max(1, Math.floor(arg.requestTimeoutMs)).toString(),
             }),
