@@ -48,14 +48,13 @@ The host logs refused writes with `console.warn` and lets the transform continue
 | `setCharacter`, `setChar`, `setCharacterToIndex`, `setChatToIndex`                               | `undefined`                                                         |
 | `setDatabase`, `setDatabaseLite`                                                                 | `undefined`. The host skips the entire call, including custom keys. |
 | `changeColorScheme`, `setColorScheme`, `changeTextTheme`, `setCustomTextTheme`, `checkCharOrder` | `undefined`                                                         |
-| `setArg("another-plugin::key", value)`                                                           | `undefined`                                                         |
 | `sendChat`                                                                                       | `false`                                                             |
 | `saveAsset`                                                                                      | `""`                                                                |
 | `createInlay`                                                                                    | `null`. The host skips the permission check and the write.          |
 | `parseRisuChat`                                                                                  | Parsed text with `runVar` forced to `false`.                        |
 
 Plugin storage remains writable, including `pluginStorage`, `getLocalPluginStorage()`, and `safeLocalStorage`.
-Your own arguments remain writable through `setArgument` or `setArg("your-plugin::key", value)`.
+Your own arguments remain writable through `setArgument` or `setArg("your-plugin::key", value)`. Legacy `getArg` and `setArg` are always restricted to the calling plugin's own keys; cross-plugin arguments warn and return `undefined`.
 
 The host checks all active contexts of the calling plugin instance at API entry. An overlapping writable hook of
 that instance is subject to the same write restrictions. Target selection still follows the innermost context.

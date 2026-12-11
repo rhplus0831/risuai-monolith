@@ -21,7 +21,7 @@ await Risuai.setArgument("max_retries", 5);
 
 `getArgument(key)` reads this plugin's value and returns `undefined` when the key has no value.
 `setArgument(key, value)` accepts a string or finite number. The legacy `getArg` and `setArg` take a
-qualified key such as `"my_plugin::max_retries"`.
+qualified key for this plugin such as `"my_plugin::max_retries"`; cross-plugin keys warn and are refused.
 
 ## Plugin Storage (Recommended)
 

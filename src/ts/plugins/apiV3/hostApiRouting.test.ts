@@ -989,7 +989,7 @@ describe("setArg, setArgument, and the theme APIs", () => {
         expect(css("--FontColorBold")).toBe("#0f172a");
     });
 
-    it("setArg and setArgument write the plugin's argument through setPluginArgument, and a bad value is refused", async () => {
+    it("setArg, getArg, and setArgument access only the calling plugin's own keys and refuse cross-plugin or bad values", async () => {
         settings.plugins = [
             { name: "other", script: "", version: "3.0", realArg: { foo: "bar" } },
             { name: "self", script: "", version: "3.0", realArg: {} },
@@ -997,27 +997,39 @@ describe("setArg, setArgument, and the theme APIs", () => {
         const api = await makeApi("self");
         const argOf = (name: string) => plain(settings.plugins.find((plugin: any) => plugin.name === name).realArg);
 
-        api.setArg("other::foo", 3);
-        api.setArg("other::added", "x");
+        api.setArg("self::foo", 3);
+        api.setArg("self::added", "x");
         await api.setArgument("mine", "v");
         await api.setArgument("constructor", "own");
-        expect(argOf("other")).toEqual({ foo: 3, added: "x" });
-        expect(argOf("self")).toEqual({ mine: "v", constructor: "own" });
+        expect(argOf("self")).toEqual({ foo: 3, added: "x", mine: "v", constructor: "own" });
+        expect(api.getArg("self::foo")).toBe(3);
+        expect(api.getArg("self::added")).toBe("x");
+        expect(api.getArg("self::constructor")).toBe("own");
+        expect(api.getArg("self::toString")).toBeUndefined();
+        expect(argOf("other")).toEqual({ foo: "bar" });
         expect(console.warn).not.toHaveBeenCalled();
 
-        api.setArg("other::foo", { not: "allowed" } as any);
+        api.setArg("self::foo", { not: "allowed" } as any);
         await api.setArgument("mine", Number.NaN as any);
-        expect(argOf("other").foo).toBe(3);
+        expect(argOf("self").foo).toBe(3);
         expect(argOf("self").mine).toBe("v");
         expect(warnings()).toEqual([
-            expect.stringMatching(/^\[Plugin\] Refused the argument other::foo;/),
+            expect.stringMatching(/^\[Plugin\] Refused the argument self::foo;/),
             expect.stringMatching(/^\[Plugin\] Refused the argument mine;/),
         ]);
 
-        // An unknown plugin name is a no-op.
+        // Cross-plugin and malformed legacy keys warn and leave every plugin untouched.
+        expect(api.getArg("other::foo")).toBeUndefined();
+        expect(api.getArg("foo")).toBeUndefined();
+        expect(api.getArg("self::")).toBeUndefined();
+        api.setArg("other::foo", 99);
+        api.setArg("other::added", "hijack");
         api.setArg("missing::foo", 1);
+        api.setArg("foo", 1);
+        api.setArg("self::", 1);
+        expect(argOf("other")).toEqual({ foo: "bar" });
         expect(settings.plugins.map((plugin: any) => plugin.name)).toEqual(["other", "self"]);
-        expect(warnings()).toHaveLength(2);
+        expect(warnings()).toHaveLength(10);
     });
 
     it("changeColorScheme writes the named scheme and its name; an unknown name changes nothing", async () => {

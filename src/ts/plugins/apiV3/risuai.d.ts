@@ -1594,14 +1594,12 @@ interface RisuaiPluginAPI {
     setArgument(key: string, value: string | number): Promise<void>;
 
     /**
-     * @deprecated Use getArgument() instead
+     * @deprecated Use getArgument() instead. Restricted to this plugin's own `<pluginName>::<key>` arguments; cross-plugin keys warn and return `undefined`.
      */
     getArg(arg: string): Promise<string | number | undefined>;
 
     /**
-     * @deprecated Use setArgument() instead
-     * Read-only transform/display continuations allow this plugin's own arguments; another plugin's
-     * argument warns and returns undefined without writing or throwing.
+     * @deprecated Use setArgument() instead. Restricted to this plugin's own `<pluginName>::<key>` arguments; cross-plugin keys warn and return `undefined` without writing or throwing.
      */
     setArg(arg: string, value: string | number): Promise<void>;
 

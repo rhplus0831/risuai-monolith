@@ -189,7 +189,13 @@ async function importPermissions() {
     if (list.length === 0) {
         return;
     }
-    if (localStorage.getItem(PERMISSIONS_IMPORTED_KEY)) {
+    let alreadyImported = false;
+    try {
+        alreadyImported = Boolean(localStorage.getItem(PERMISSIONS_IMPORTED_KEY));
+    } catch (error) {
+        console.warn("[Import] Could not read permission-import marker:", error);
+    }
+    if (alreadyImported) {
         for (const [key, value] of list) {
             await removeIfUnchanged(legacy, key, value);
         }
@@ -206,7 +212,11 @@ async function importPermissions() {
     }
     await recordPermissionGrants({ grants, lastGrantTime });
     await loadPluginPermissions();
-    localStorage.setItem(PERMISSIONS_IMPORTED_KEY, "1");
+    try {
+        localStorage.setItem(PERMISSIONS_IMPORTED_KEY, "1");
+    } catch (error) {
+        console.warn("[Import] Could not write permission-import marker:", error);
+    }
     for (const [key, value] of list) {
         const kept =
             key.endsWith("_lastGrantTime") && typeof value === "number"

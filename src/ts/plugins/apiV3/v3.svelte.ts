@@ -2638,18 +2638,43 @@ function applyPluginCharacters(
     if (removeCharacters(removals).length) safety.result.applied = true;
 }
 
-const getArg = (arg: string) => {
-    const [name, realArg] = arg.split("::");
+/**
+ * Legacy `getArg`/`setArg` only address this plugin's own `<pluginName>::<key>` entries.
+ * Cross-plugin or malformed keys log a warning and return without reading or mutating anything.
+ */
+const parseOwnLegacyArg = (ownerName: string, method: "getArg" | "setArg", arg: string): string | undefined => {
+    if (typeof arg !== "string") {
+        console.warn(`[Plugin] Refused ${method} for non-string key; plugins may only access their own arguments.`);
+        return undefined;
+    }
+    const separator = arg.indexOf("::");
+    if (separator === -1) {
+        console.warn(`[Plugin] Refused ${method} for ${arg}; expected "${ownerName}::<key>".`);
+        return undefined;
+    }
+    const targetPlugin = arg.slice(0, separator);
+    const realArg = arg.slice(separator + 2);
+    if (targetPlugin !== ownerName || !realArg) {
+        console.warn(`[Plugin] Refused ${method} for ${arg}; plugins may only access their own arguments.`);
+        return undefined;
+    }
+    return realArg;
+};
+
+const getOwnArg = (ownerName: string, arg: string) => {
+    const realArg = parseOwnLegacyArg(ownerName, "getArg", arg);
+    if (realArg === undefined) return undefined;
     for (const plugin of settings.plugins) {
-        if (plugin.name === name) {
-            return plugin.realArg[realArg];
+        if (plugin.name === ownerName) {
+            return Object.hasOwn(plugin.realArg, realArg) ? plugin.realArg[realArg] : undefined;
         }
     }
 };
 
-const setArg = (arg: string, value: string | number) => {
-    const [name, realArg] = arg.split("::");
-    warnRefused(`the argument ${arg}`, () => setPluginArgument(name, realArg, value));
+const setOwnArg = (ownerName: string, arg: string, value: string | number) => {
+    const realArg = parseOwnLegacyArg(ownerName, "setArg", arg);
+    if (realArg === undefined) return;
+    warnRefused(`the argument ${arg}`, () => setPluginArgument(ownerName, realArg, value));
 };
 
 // The six helpers below write to the registry of the calling instance (`PluginInstanceRecord.hooks`).
@@ -3923,17 +3948,16 @@ export const makeRisuaiAPIV3 = (
 
         //Deprecated APIs
         //Use getArgument / setArgument instead if possible
-        getArg: getArg,
+        getArg: (arg: string) => getOwnArg(identity.name, arg),
         setArg: (arg: string, value: string | number) => {
-            if (arg.split("::")[0] !== identity.name && refuseTransformWrite("setArg")) return;
-            setArg(arg, value);
+            setOwnArg(identity.name, arg, value);
         },
 
         //New APIs for v3
         getArgument: async (key: string) => {
             for (const p of settings.plugins) {
                 if (p.name === plugin.name) {
-                    return p.realArg[key];
+                    return Object.hasOwn(p.realArg, key) ? p.realArg[key] : undefined;
                 }
             }
         },

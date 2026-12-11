@@ -405,6 +405,55 @@ describe("permissions", () => {
         expect(fake.get("pluginPermissions", "main")).toBeNull();
         expect(table(PERMISSIONS).get("hash_db")).toBe(true);
     });
+
+    it("cleans up legacy permission entries and keeps revocations even when localStorage cannot store the import marker", async () => {
+        table(PERMISSIONS).set("hash_db", true);
+        table(PERMISSIONS).set("p_db_lastGrantTime", 10);
+        const backing = new Map<string, string>([["risuauth", "stale token"]]);
+        const setItem = vi.fn((key: string, value: string) => {
+            if (key === "risu_legacy_plugin_permissions_imported") {
+                throw new DOMException("Quota exceeded", "QuotaExceededError");
+            }
+            backing.set(key, value);
+        });
+        vi.stubGlobal("localStorage", {
+            getItem: (key: string) => backing.get(key) ?? null,
+            setItem,
+            removeItem: (key: string) => {
+                backing.delete(key);
+            },
+            clear: () => {
+                backing.clear();
+            },
+            key: (index: number) => [...backing.keys()][index] ?? null,
+            get length() {
+                return backing.size;
+            },
+        });
+
+        await importer.importBrowserLocalData();
+
+        expect(setItem).toHaveBeenCalledWith("risu_legacy_plugin_permissions_imported", "1");
+        expect(fake.data("pluginPermissions", "main")).toEqual({
+            grants: { hash_db: true },
+            lastGrantTime: { p_db_lastGrantTime: 10 },
+        });
+        expect(console.warn).toHaveBeenCalledWith(
+            expect.stringContaining("permission-import marker"),
+            expect.anything(),
+        );
+        expect([...table(PERMISSIONS).keys()]).toEqual([]);
+
+        await permissions.revokePermissionGrants(
+            (key) => key === "hash_db",
+            (key) => key === "p_db_lastGrantTime",
+        );
+        await boot();
+        await importer.importBrowserLocalData();
+
+        expect(permissions.hasPermissionGrant("hash_db")).toBe(false);
+        expect(fake.data("pluginPermissions", "main")).toEqual({ grants: {}, lastGrantTime: {} });
+    });
 });
 
 describe("Iris dialogue and Google credentials", () => {
