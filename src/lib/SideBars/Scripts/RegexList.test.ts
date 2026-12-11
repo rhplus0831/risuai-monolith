@@ -114,3 +114,41 @@ it("cancels a preset regex import after a preset switch without mutating either 
     flushSync();
     expect(settings.presets.map((preset) => preset.regex)).toEqual(before);
 });
+
+it("treats cancelling regex import as a no-op without writing or replacing the list", async () => {
+    install();
+    selectPreset("p1");
+    const setValueSpy = vi.fn((next: typeof activePreset.regex) => {
+        activePreset.regex = next;
+    });
+    instance = mount(RegexList, {
+        target,
+        props: {
+            buttons: true,
+            get value() {
+                return activePreset.regex;
+            },
+            set value(next) {
+                setValueSpy(next);
+            },
+            get popupEditorContext() {
+                return activePreset.id;
+            },
+        },
+    });
+    flushSync();
+    const initialRef = activePreset.regex;
+    const picked = deferred<Awaited<ReturnType<typeof io.selectSingleFile>>>();
+    io.selectSingleFile.mockReturnValueOnce(picked.promise);
+    target.querySelector<HTMLButtonElement>("button:has(.lucide-hard-drive-upload)")!.click();
+    expect(io.selectSingleFile).toHaveBeenCalledExactlyOnceWith(["json"]);
+
+    picked.resolve(null);
+    await tick();
+    await tick();
+    flushSync();
+
+    expect(setValueSpy).not.toHaveBeenCalled();
+    expect(activePreset.regex).toBe(initialRef);
+    expect(activePreset.regex).toEqual([regex("p1")]);
+});

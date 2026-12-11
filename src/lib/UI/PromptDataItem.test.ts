@@ -52,6 +52,26 @@ function render(props: Partial<ComponentProps<typeof PromptDataItem>> = {}) {
 
 const optionValues = (select: HTMLSelectElement) => [...select.options].map((option) => option.value);
 
+function selectOption(select: HTMLSelectElement, value: string) {
+    const index = [...select.options].findIndex((opt) => opt.value === value);
+    if (index === -1) {
+        throw new Error(`Option "${value}" not found in select`);
+    }
+    const querySelector = select.querySelector.bind(select);
+    // happy-dom does not match :checked on <option>; Svelte's <select bind:value> queries it on change.
+    select.querySelector = ((selector: string) =>
+        selector === ":checked"
+            ? (select.options[select.selectedIndex] ?? null)
+            : querySelector(selector)) as typeof select.querySelector;
+    for (let i = 0; i < select.options.length; i++) {
+        select.options[i].selected = i === index;
+    }
+    select.selectedIndex = index;
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+}
+
 describe("PromptDataItem", () => {
     it("hides the single allowed type and special type, and renders a plain textarea with CBS off", () => {
         const target = render({ allowedTypes: ["plain"], showType2: false, cbs: false });
@@ -88,5 +108,102 @@ describe("PromptDataItem", () => {
             ]);
             expect(target.querySelector("textarea")?.value).toBe("Keep {{user}} literal");
         }
+    });
+
+    it("preserves text, role, and type2 across plain, jailbreak, and cot type round-trips", () => {
+        activePreset.promptTemplate = [{ type: "plain", type2: "main", text: "Preserve this text", role: "user" }];
+        const target = render({
+            promptItem: activePreset.promptTemplate[0],
+            promptSettings: { customChainOfThought: true, sendChatAsSystem: false },
+        });
+
+        const typeSelect = () => target.querySelectorAll("select")[0];
+        selectOption(typeSelect(), "jailbreak");
+        expect(activePreset.promptTemplate[0]).toMatchObject({
+            type: "jailbreak",
+            type2: "main",
+            text: "Preserve this text",
+            role: "user",
+        });
+
+        selectOption(typeSelect(), "cot");
+        expect(activePreset.promptTemplate[0]).toMatchObject({
+            type: "cot",
+            type2: "main",
+            text: "Preserve this text",
+            role: "user",
+        });
+
+        selectOption(typeSelect(), "plain");
+        expect(activePreset.promptTemplate[0]).toMatchObject({
+            type: "plain",
+            type2: "main",
+            text: "Preserve this text",
+            role: "user",
+        });
+    });
+
+    it("normalizes roles and defaults missing fields when transitioning from chatML, cache, chat, and block types", async () => {
+        const unmountAll = async () => {
+            for (const component of mounted.splice(0)) await unmount(component);
+            for (const el of targets.splice(0)) el.remove();
+        };
+
+        // chatML -> plain preserves text and defaults role/type2
+        activePreset.promptTemplate = [{ type: "chatML", text: "ChatML body" }];
+        let target = render({ promptItem: activePreset.promptTemplate[0] });
+        selectOption(target.querySelectorAll("select")[0], "plain");
+        expect(activePreset.promptTemplate[0]).toMatchObject({
+            type: "plain",
+            type2: "normal",
+            text: "ChatML body",
+            role: "system",
+        });
+        await unmountAll();
+
+        // cache (assistant) -> plain maps assistant -> bot and defaults missing text/type2
+        activePreset.promptTemplate = [{ type: "cache", name: "c1", depth: 1, role: "assistant" }];
+        target = render({ promptItem: activePreset.promptTemplate[0] });
+        selectOption(target.querySelectorAll("select")[0], "plain");
+        expect(activePreset.promptTemplate[0]).toMatchObject({
+            type: "plain",
+            type2: "normal",
+            text: "",
+            role: "bot",
+        });
+        await unmountAll();
+
+        // cache (all) -> plain maps all -> system and defaults missing text/type2
+        activePreset.promptTemplate = [{ type: "cache", name: "c2", depth: 1, role: "all" }];
+        target = render({ promptItem: activePreset.promptTemplate[0] });
+        selectOption(target.querySelectorAll("select")[0], "plain");
+        expect(activePreset.promptTemplate[0]).toMatchObject({
+            type: "plain",
+            type2: "normal",
+            text: "",
+            role: "system",
+        });
+        await unmountAll();
+
+        // chat -> plain defaults missing text/role/type2
+        activePreset.promptTemplate = [{ type: "chat", rangeStart: 0, rangeEnd: "end" }];
+        target = render({ promptItem: activePreset.promptTemplate[0] });
+        selectOption(target.querySelectorAll("select")[0], "plain");
+        expect(activePreset.promptTemplate[0]).toMatchObject({
+            type: "plain",
+            type2: "normal",
+            text: "",
+            role: "system",
+        });
+        await unmountAll();
+
+        // block type with legacy "assistant" role2 normalizes to "bot" on type switch
+        activePreset.promptTemplate = [{ type: "persona", role2: "assistant" as unknown as "bot" }];
+        target = render({ promptItem: activePreset.promptTemplate[0] });
+        selectOption(target.querySelectorAll("select")[0], "description");
+        expect(activePreset.promptTemplate[0]).toMatchObject({
+            type: "description",
+            role2: "bot",
+        });
     });
 });

@@ -1735,8 +1735,12 @@
     };
 
     const deleteEffect = () => {
-        const type = value[selectedIndex].effect[selectedEffectIndex];
-        value[selectedIndex].effect.splice(selectedEffectIndex, 1);
+        const effects = value[selectedIndex]?.effect;
+        const type = effects?.[selectedEffectIndex];
+        if (!effects || !type || type.type === "v2EndIndent" || type.type === "v2Header") {
+            return;
+        }
+        effects.splice(selectedEffectIndex, 1);
         if (
             type.type === "v2If" ||
             type.type === "v2IfAdvanced" ||
@@ -1746,33 +1750,37 @@
         ) {
             let pointer = selectedEffectIndex;
             let indent = (type as triggerEffectV2).indent;
-            while (pointer < value[selectedIndex].effect.length) {
+            while (pointer < effects.length) {
                 if (
-                    value[selectedIndex].effect[pointer].type === "v2EndIndent" &&
-                    (value[selectedIndex].effect[pointer] as triggerEffectV2).indent === indent + 1
+                    effects[pointer].type === "v2EndIndent" &&
+                    (effects[pointer] as triggerEffectV2).indent === indent + 1
                 ) {
-                    value[selectedIndex].effect.splice(pointer, 1);
-                    if (value?.[selectedIndex]?.effect?.[pointer]?.type === "v2Else") {
-                        value[selectedIndex].effect.splice(pointer, 1);
+                    effects.splice(pointer, 1);
+                    if (effects[pointer]?.type === "v2Else") {
+                        effects.splice(pointer, 1);
                         continue;
                     } else {
                         break;
                     }
                 }
-                (value[selectedIndex].effect[pointer] as triggerEffectV2).indent -= 1;
+                (effects[pointer] as triggerEffectV2).indent -= 1;
                 pointer += 1;
             }
         }
 
-        selectedEffectIndex -= 1;
-        if (selectedEffectIndex < 0) {
-            selectedEffectIndex = 0;
+        if (effects.length === 0) {
+            selectedEffectIndex = -1;
+        } else {
+            selectedEffectIndex = Math.min(Math.max(selectedEffectIndex - 1, 0), effects.length - 1);
         }
         updateGuideLines();
     };
 
     const copyEffect = () => {
-        const type = value[selectedIndex].effect[selectedEffectIndex];
+        const type = value[selectedIndex]?.effect?.[selectedEffectIndex];
+        if (!type || type.type === "v2EndIndent" || type.type === "v2Header" || type.type === "v2Else") {
+            return;
+        }
 
         if (
             type.type === "v2If" ||
@@ -1786,10 +1794,6 @@
                 type: "effect",
                 value: safeStructuredClone(blockEffects),
             };
-            return;
-        }
-
-        if (type.type === "v2Else") {
             return;
         }
 
@@ -1856,16 +1860,24 @@
             return;
         }
 
+        const firstEffect = clipboard.value[0] as triggerEffectV2 | undefined;
+        if (
+            !firstEffect ||
+            firstEffect.type === "v2EndIndent" ||
+            firstEffect.type === "v2Else" ||
+            firstEffect.type === "v2Header"
+        ) {
+            return;
+        }
+
         let insertIndex = selectedEffectIndex === -1 ? value[selectedIndex].effect.length : selectedEffectIndex;
         const targetIndent = getInsertIndent(insertIndex);
 
-        const firstEffect = clipboard.value[0] as triggerEffectV2;
         const isBlock =
-            firstEffect &&
-            (firstEffect.type === "v2If" ||
-                firstEffect.type === "v2IfAdvanced" ||
-                firstEffect.type === "v2Loop" ||
-                firstEffect.type === "v2LoopNTimes");
+            firstEffect.type === "v2If" ||
+            firstEffect.type === "v2IfAdvanced" ||
+            firstEffect.type === "v2Loop" ||
+            firstEffect.type === "v2LoopNTimes";
 
         if (isBlock) {
             const baseIndent = firstEffect.indent;
@@ -2535,7 +2547,11 @@
                     {/if}
 
                     {#if selectMode === 1}
-                        {#if selectedEffectIndex !== -1 && value[selectedIndex].effect[selectedEffectIndex].type !== "v2EndIndent"}
+                        {@const selectedEffect =
+                            selectedEffectIndex !== -1
+                                ? value[selectedIndex]?.effect?.[selectedEffectIndex]
+                                : undefined}
+                        {#if selectedEffect?.type && selectedEffect.type !== "v2EndIndent" && selectedEffect.type !== "v2Header"}
                             <button
                                 class="text-textcolor2 hover:text-textcolor"
                                 onclick={(e) => {

@@ -129,9 +129,16 @@
             onclick={async () => {
                 const owner = popupEditorContext;
                 const list = recordValueIdentity(value);
-                const scripts = await importRegex($state.snapshot(value));
-                if (destroyed || !Object.is(owner, popupEditorContext) || list !== recordValueIdentity(value)) return;
-                value = scripts;
+                const imported = await importRegex([]);
+                if (
+                    imported.length === 0 ||
+                    destroyed ||
+                    !Object.is(owner, popupEditorContext) ||
+                    list !== recordValueIdentity(value)
+                ) {
+                    return;
+                }
+                value = [...(value ?? []), ...imported];
             }}><HardDriveUploadIcon /></button
         >
     </div>

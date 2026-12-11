@@ -15,6 +15,11 @@ import { FileSystemClient } from "../filesystemclient";
 
 type FakeNode = { kind: "file"; content: string } | { kind: "dir"; children: Map<string, FakeNode> };
 
+interface FakeFsOptions {
+    caseInsensitive?: boolean;
+    withIsSameEntry?: boolean;
+}
+
 function makeNotFoundError(message: string) {
     return new DOMException(message, "NotFoundError");
 }
@@ -23,8 +28,35 @@ function makeTypeMismatchError(message: string) {
     return new DOMException(message, "TypeMismatchError");
 }
 
-function createFakeFileHandle(name: string, node: Extract<FakeNode, { kind: "file" }>): FileSystemFileHandle {
-    return {
+function findChildEntry(
+    children: Map<string, FakeNode>,
+    childName: string,
+    caseInsensitive: boolean,
+): [string, FakeNode] | undefined {
+    const exact = children.get(childName);
+    if (exact) {
+        return [childName, exact];
+    }
+    if (!caseInsensitive) {
+        return undefined;
+    }
+    const folded = childName.normalize("NFC").toLowerCase();
+    for (const [key, value] of children.entries()) {
+        if (key.normalize("NFC").toLowerCase() === folded) {
+            return [key, value];
+        }
+    }
+    return undefined;
+}
+
+const fakeHandleNodes = new WeakMap<FileSystemFileHandle, Extract<FakeNode, { kind: "file" }>>();
+
+function createFakeFileHandle(
+    name: string,
+    node: Extract<FakeNode, { kind: "file" }>,
+    options: FakeFsOptions = {},
+): FileSystemFileHandle {
+    const handle: Record<string, unknown> = {
         kind: "file",
         name,
         async getFile() {
@@ -51,63 +83,79 @@ function createFakeFileHandle(name: string, node: Extract<FakeNode, { kind: "fil
                 },
             } as unknown as FileSystemWritableFileStream;
         },
-    } as unknown as FileSystemFileHandle;
+    };
+    if (options.withIsSameEntry) {
+        handle.isSameEntry = async (other: FileSystemHandle) => {
+            return fakeHandleNodes.get(other as FileSystemFileHandle) === node;
+        };
+    }
+    const typed = handle as unknown as FileSystemFileHandle;
+    fakeHandleNodes.set(typed, node);
+    return typed;
 }
 
-function createFakeDirHandle(name: string, node: Extract<FakeNode, { kind: "dir" }>): FileSystemDirectoryHandle {
+function createFakeDirHandle(
+    name: string,
+    node: Extract<FakeNode, { kind: "dir" }>,
+    options: FakeFsOptions = {},
+): FileSystemDirectoryHandle {
+    const caseInsensitive = options.caseInsensitive ?? false;
     return {
         kind: "directory",
         name,
-        async getDirectoryHandle(childName: string, options?: { create?: boolean }) {
-            const existing = node.children.get(childName);
-            if (!existing) {
-                if (options?.create) {
+        async getDirectoryHandle(childName: string, handleOptions?: { create?: boolean }) {
+            const found = findChildEntry(node.children, childName, caseInsensitive);
+            if (!found) {
+                if (handleOptions?.create) {
                     const created: Extract<FakeNode, { kind: "dir" }> = { kind: "dir", children: new Map() };
                     node.children.set(childName, created);
-                    return createFakeDirHandle(childName, created);
+                    return createFakeDirHandle(childName, created, options);
                 }
                 throw makeNotFoundError(`Directory not found: ${childName}`);
             }
+            const [actualName, existing] = found;
             if (existing.kind !== "dir") {
                 throw makeTypeMismatchError(`Not a directory: ${childName}`);
             }
-            return createFakeDirHandle(childName, existing);
+            return createFakeDirHandle(actualName, existing, options);
         },
-        async getFileHandle(childName: string, options?: { create?: boolean }) {
-            const existing = node.children.get(childName);
-            if (!existing) {
-                if (options?.create) {
+        async getFileHandle(childName: string, handleOptions?: { create?: boolean }) {
+            const found = findChildEntry(node.children, childName, caseInsensitive);
+            if (!found) {
+                if (handleOptions?.create) {
                     const created: Extract<FakeNode, { kind: "file" }> = { kind: "file", content: "" };
                     node.children.set(childName, created);
-                    return createFakeFileHandle(childName, created);
+                    return createFakeFileHandle(childName, created, options);
                 }
                 throw makeNotFoundError(`File not found: ${childName}`);
             }
+            const [actualName, existing] = found;
             if (existing.kind !== "file") {
                 throw makeTypeMismatchError(`Not a file: ${childName}`);
             }
-            return createFakeFileHandle(childName, existing);
+            return createFakeFileHandle(actualName, existing, options);
         },
         async removeEntry(childName: string) {
-            if (!node.children.has(childName)) {
+            const found = findChildEntry(node.children, childName, caseInsensitive);
+            if (!found) {
                 throw makeNotFoundError(`Entry not found: ${childName}`);
             }
-            node.children.delete(childName);
+            node.children.delete(found[0]);
         },
         async *entries() {
             for (const [childName, child] of node.children.entries()) {
                 yield [
                     childName,
                     child.kind === "dir"
-                        ? createFakeDirHandle(childName, child)
-                        : createFakeFileHandle(childName, child),
+                        ? createFakeDirHandle(childName, child, options)
+                        : createFakeFileHandle(childName, child, options),
                 ] as [string, FileSystemHandle];
             }
         },
     } as unknown as FileSystemDirectoryHandle;
 }
 
-function createFakeFs(initial: Record<string, string> = {}) {
+function createFakeFs(initial: Record<string, string> = {}, options: FakeFsOptions = {}) {
     const root: Extract<FakeNode, { kind: "dir" }> = { kind: "dir", children: new Map() };
     const setFile = (path: string, content: string) => {
         const parts = path.split("/").filter(Boolean);
@@ -123,14 +171,37 @@ function createFakeFs(initial: Record<string, string> = {}) {
         }
         dir.children.set(fileName, { kind: "file", content });
     };
+    const linkFile = (existingPath: string, aliasPath: string) => {
+        const existingParts = existingPath.split("/").filter(Boolean);
+        let cur: FakeNode = root;
+        for (const part of existingParts) {
+            if (cur.kind !== "dir") throw new Error("Not a directory");
+            const next = cur.children.get(part);
+            if (!next) throw new Error(`Missing source: ${existingPath}`);
+            cur = next;
+        }
+        if (cur.kind !== "file") throw new Error("Not a file");
+        const aliasParts = aliasPath.split("/").filter(Boolean);
+        const aliasName = aliasParts.pop()!;
+        let dir = root;
+        for (const part of aliasParts) {
+            let next = dir.children.get(part);
+            if (!next) {
+                next = { kind: "dir", children: new Map() };
+                dir.children.set(part, next);
+            }
+            dir = next as Extract<FakeNode, { kind: "dir" }>;
+        }
+        dir.children.set(aliasName, cur);
+    };
     const readFile = (path: string): string | undefined => {
         const parts = path.split("/").filter(Boolean);
         let cur: FakeNode = root;
         for (const part of parts) {
             if (cur.kind !== "dir") return undefined;
-            const next = cur.children.get(part);
-            if (!next) return undefined;
-            cur = next;
+            const found = findChildEntry(cur.children, part, options.caseInsensitive ?? false);
+            if (!found) return undefined;
+            cur = found[1];
         }
         return cur.kind === "file" ? cur.content : undefined;
     };
@@ -139,24 +210,25 @@ function createFakeFs(initial: Record<string, string> = {}) {
         let cur: FakeNode = root;
         for (const part of parts) {
             if (cur.kind !== "dir") return false;
-            const next = cur.children.get(part);
-            if (!next) return false;
-            cur = next;
+            const found = findChildEntry(cur.children, part, options.caseInsensitive ?? false);
+            if (!found) return false;
+            cur = found[1];
         }
         return cur.kind === "dir";
     };
     for (const [path, content] of Object.entries(initial)) {
         setFile(path, content);
     }
-    const handle = createFakeDirHandle("root", root);
-    return { handle, readFile, hasDir, setFile };
+    const handle = createFakeDirHandle("root", root, options);
+    return { handle, readFile, hasDir, setFile, linkFile };
 }
 
 async function openClient(
     initial: Record<string, string>,
     confirm?: (tool: string, action: string) => Promise<boolean>,
+    options: FakeFsOptions = {},
 ) {
-    const fs = createFakeFs(initial);
+    const fs = createFakeFs(initial, options);
     vi.stubGlobal(
         "showDirectoryPicker",
         vi.fn(async () => fs.handle),
@@ -374,5 +446,143 @@ describe("filesystem destructive operation confirmation", () => {
         expect((result[0] as { text: string }).text).toContain("Error:");
         expect(confirm).not.toHaveBeenCalled();
         expect(fs.hasDir("folder")).toBe(true);
+    });
+});
+
+describe("filesystem same-entry move and copy guards", () => {
+    it("refuses identical and dot/extra-slash moves before confirmation without deleting the file", async () => {
+        const confirm = vi.fn(async () => true);
+        const { client, fs } = await openClient({ "dir/note.txt": "precious" }, confirm);
+
+        const same = await client.callTool("fs_move_file", {
+            source: "dir/note.txt",
+            destination: "dir/note.txt",
+        });
+        expect((same[0] as { text: string }).text.toLowerCase()).toContain("same file");
+        expect(confirm).not.toHaveBeenCalled();
+        expect(fs.readFile("dir/note.txt")).toBe("precious");
+
+        const normalizedSame = await client.callTool("fs_move_file", {
+            source: "./dir//note.txt",
+            destination: "dir/./note.txt/",
+        });
+        expect((normalizedSame[0] as { text: string }).text.toLowerCase()).toContain("same file");
+        expect(confirm).not.toHaveBeenCalled();
+        expect(fs.readFile("dir/note.txt")).toBe("precious");
+    });
+
+    it("refuses identical and normalized same-entry copies before confirmation", async () => {
+        const confirm = vi.fn(async () => true);
+        const { client, fs } = await openClient({ "src.txt": "keep" }, confirm);
+
+        const res = await client.callTool("fs_copy_file", { source: "src.txt", destination: "./src.txt" });
+        expect((res[0] as { text: string }).text.toLowerCase()).toContain("same file");
+        expect(confirm).not.toHaveBeenCalled();
+        expect(fs.readFile("src.txt")).toBe("keep");
+    });
+
+    it.each([
+        { withIsSameEntry: true, label: "with isSameEntry" },
+        { withIsSameEntry: false, label: "without isSameEntry" },
+    ])(
+        "refuses case-only moves and copies on case-insensitive volumes $label without prompting",
+        async ({ withIsSameEntry }) => {
+            const confirm = vi.fn(async () => true);
+            const { client, fs } = await openClient({ "Sub/Foo.txt": "case-data" }, confirm, {
+                caseInsensitive: true,
+                withIsSameEntry,
+            });
+
+            const moveRes = await client.callTool("fs_move_file", {
+                source: "Sub/Foo.txt",
+                destination: "sub/foo.txt",
+            });
+            expect((moveRes[0] as { text: string }).text.toLowerCase()).toContain("same file");
+            expect(confirm).not.toHaveBeenCalled();
+            expect(fs.readFile("Sub/Foo.txt")).toBe("case-data");
+
+            const copyRes = await client.callTool("fs_copy_file", {
+                source: "Sub/Foo.txt",
+                destination: "sub/foo.txt",
+            });
+            expect((copyRes[0] as { text: string }).text.toLowerCase()).toContain("same file");
+            expect(confirm).not.toHaveBeenCalled();
+            expect(fs.readFile("Sub/Foo.txt")).toBe("case-data");
+        },
+    );
+
+    it("allows case-only rename and distinct-case overwrite on case-sensitive volumes", async () => {
+        const confirm = vi.fn(async () => true);
+        const { client, fs } = await openClient({ "Foo.txt": "upper" }, confirm, {
+            caseInsensitive: false,
+            withIsSameEntry: false,
+        });
+
+        const renameRes = await client.callTool("fs_move_file", { source: "Foo.txt", destination: "foo.txt" });
+        expect(renameRes).toEqual([{ type: "text", text: "Successfully moved Foo.txt to foo.txt" }]);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(fs.readFile("Foo.txt")).toBeUndefined();
+        expect(fs.readFile("foo.txt")).toBe("upper");
+
+        fs.setFile("Foo.txt", "new-upper");
+        const overwriteRes = await client.callTool("fs_move_file", { source: "Foo.txt", destination: "foo.txt" });
+        expect(overwriteRes).toEqual([{ type: "text", text: "Successfully moved Foo.txt to foo.txt" }]);
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(confirm).toHaveBeenLastCalledWith(
+            "fs_move_file",
+            'move file "Foo.txt" to "foo.txt" (overwriting existing file)',
+        );
+        expect(fs.readFile("Foo.txt")).toBeUndefined();
+        expect(fs.readFile("foo.txt")).toBe("new-upper");
+    });
+
+    it("re-verifies same-entry after confirmation before mutating disk in move and copy", async () => {
+        let resolveMoveConfirm!: (value: boolean) => void;
+        let markMoveConfirmEntered!: () => void;
+        const moveConfirmEntered = new Promise<void>((resolve) => {
+            markMoveConfirmEntered = resolve;
+        });
+        const moveConfirm = vi.fn(() => {
+            markMoveConfirmEntered();
+            return new Promise<boolean>((resolve) => {
+                resolveMoveConfirm = resolve;
+            });
+        });
+        const moveCtx = await openClient({ "alpha.txt": "keep-alpha" }, moveConfirm, { withIsSameEntry: true });
+        const pendingMove = moveCtx.client.callTool("fs_move_file", {
+            source: "alpha.txt",
+            destination: "alias.txt",
+        });
+        await moveConfirmEntered;
+        moveCtx.fs.linkFile("alpha.txt", "alias.txt");
+        resolveMoveConfirm(true);
+        const moveAnswer = await pendingMove;
+        expect((moveAnswer[0] as { text: string }).text.toLowerCase()).toContain("same file");
+        expect(moveCtx.fs.readFile("alpha.txt")).toBe("keep-alpha");
+
+        let resolveCopyConfirm!: (value: boolean) => void;
+        let markCopyConfirmEntered!: () => void;
+        const copyConfirmEntered = new Promise<void>((resolve) => {
+            markCopyConfirmEntered = resolve;
+        });
+        const copyConfirm = vi.fn(() => {
+            markCopyConfirmEntered();
+            return new Promise<boolean>((resolve) => {
+                resolveCopyConfirm = resolve;
+            });
+        });
+        const copyCtx = await openClient({ "src.txt": "keep-src", "dst.txt": "old-dst" }, copyConfirm, {
+            withIsSameEntry: true,
+        });
+        const pendingCopy = copyCtx.client.callTool("fs_copy_file", {
+            source: "src.txt",
+            destination: "dst.txt",
+        });
+        await copyConfirmEntered;
+        copyCtx.fs.linkFile("src.txt", "dst.txt");
+        resolveCopyConfirm(true);
+        const copyAnswer = await pendingCopy;
+        expect((copyAnswer[0] as { text: string }).text.toLowerCase()).toContain("same file");
+        expect(copyCtx.fs.readFile("src.txt")).toBe("keep-src");
     });
 });

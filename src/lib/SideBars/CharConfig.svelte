@@ -1213,10 +1213,14 @@
             <button
                 class="font-medium cursor-pointer hover:text-green-500"
                 onclick={async () => {
-                    const character = currentCharacter;
-                    const chaId = character.chaId;
-                    const scripts = await importRegex($state.snapshot(character.customscript));
-                    updateCharacter(chaId, { customscript: scripts });
+                    const chaId = currentCharacter?.chaId;
+                    if (!chaId) return;
+                    const imported = await importRegex([]);
+                    if (imported.length === 0) return;
+                    const target = findCharacter(chaId);
+                    if (target?.type !== "character" || target.trashTime) return;
+                    const current = $state.snapshot(target.customscript ?? []);
+                    updateCharacter(chaId, { customscript: [...current, ...imported] });
                 }}><HardDriveUploadIcon /></button
             >
         </div>

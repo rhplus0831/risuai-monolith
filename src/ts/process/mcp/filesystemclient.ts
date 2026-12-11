@@ -471,16 +471,112 @@ export class FileSystemClient extends MCPClientLike {
         ];
     }
 
-    private async fileExists(path: string): Promise<boolean> {
+    private parsePathParts(path: string): string[] {
+        return path.split("/").filter((part) => part.length > 0 && part !== ".");
+    }
+
+    private async getExistingFileHandle(path: string): Promise<FileSystemFileHandle | null> {
+        if (this.parsePathParts(path).length === 0) {
+            return null;
+        }
         try {
-            await this.getFileHandle(path, false);
-            return true;
+            return await this.getFileHandle(path, false);
         } catch (error) {
             if ((error as { name?: unknown } | null)?.name === "NotFoundError") {
-                return false;
+                return null;
             }
             throw error;
         }
+    }
+
+    private async resolveDiskSegments(parts: string[]): Promise<string[] | null> {
+        if (!this.directoryHandle || parts.length === 0) {
+            return null;
+        }
+        let currentDir: FileSystemDirectoryHandle = this.directoryHandle;
+        const resolved: string[] = [];
+        const fold = (segment: string) => segment.normalize("NFC").toLowerCase();
+
+        for (let i = 0; i < parts.length; i++) {
+            const target = parts[i];
+            const targetFold = fold(target);
+            const expectedKind = i === parts.length - 1 ? "file" : "directory";
+            let exactMatch: [string, FileSystemHandle] | null = null;
+            let foldedMatch: [string, FileSystemHandle] | null = null;
+
+            for await (const [name, handle] of currentDir.entries()) {
+                if (handle.kind !== expectedKind) {
+                    continue;
+                }
+                if (name === target) {
+                    exactMatch = [name, handle];
+                    break;
+                }
+                if (!foldedMatch && fold(name) === targetFold) {
+                    foldedMatch = [name, handle];
+                }
+            }
+
+            const matched = exactMatch ?? foldedMatch;
+            if (!matched) {
+                return null;
+            }
+            resolved.push(matched[0]);
+            if (i < parts.length - 1) {
+                currentDir = matched[1] as FileSystemDirectoryHandle;
+            }
+        }
+        return resolved;
+    }
+
+    private async isSameFileEntry(
+        source: string,
+        destination: string,
+        sourceHandle: FileSystemFileHandle | null,
+        destHandle: FileSystemFileHandle | null,
+    ): Promise<boolean> {
+        const sourceParts = this.parsePathParts(source);
+        const destParts = this.parsePathParts(destination);
+        if (
+            sourceParts.length > 0 &&
+            sourceParts.length === destParts.length &&
+            sourceParts.every((part, i) => part === destParts[i])
+        ) {
+            return true;
+        }
+
+        if (sourceHandle && destHandle && typeof sourceHandle.isSameEntry === "function") {
+            return await sourceHandle.isSameEntry(destHandle);
+        }
+
+        if (!sourceHandle || !destHandle || sourceParts.length === 0 || sourceParts.length !== destParts.length) {
+            return false;
+        }
+
+        const fold = (segment: string) => segment.normalize("NFC").toLowerCase();
+        if (!sourceParts.every((part, i) => fold(part) === fold(destParts[i]))) {
+            return false;
+        }
+
+        const sourceDiskParts = await this.resolveDiskSegments(sourceParts);
+        const destDiskParts = await this.resolveDiskSegments(destParts);
+        if (!sourceDiskParts || !destDiskParts || sourceDiskParts.length !== destDiskParts.length) {
+            return false;
+        }
+        return sourceDiskParts.every((part, i) => part === destDiskParts[i]);
+    }
+
+    private sameEntryRefusal(source: string, destination: string): RPCToolCallContent[] {
+        return [
+            {
+                type: "text",
+                text: `Error: Source and destination refer to the same file ("${source}" and "${destination}").`,
+            },
+        ];
+    }
+
+    private async fileExists(path: string): Promise<boolean> {
+        return (await this.getExistingFileHandle(path)) !== null;
     }
 
     private async writeFile(path: string, content: string): Promise<RPCToolCallContent[]> {
@@ -567,8 +663,11 @@ export class FileSystemClient extends MCPClientLike {
     }
 
     private async deleteFileUnconfirmed(path: string): Promise<void> {
-        const pathParts = path.split("/").filter((part) => part.length > 0);
-        const fileName = pathParts.pop()!;
+        const pathParts = this.parsePathParts(path);
+        const fileName = pathParts.pop();
+        if (!fileName) {
+            throw new DOMException("Invalid file path", "NotFoundError");
+        }
 
         let currentDir = this.directoryHandle!;
         for (const part of pathParts) {
@@ -611,8 +710,11 @@ export class FileSystemClient extends MCPClientLike {
     }
 
     private async getFileHandle(path: string, create = false): Promise<FileSystemFileHandle> {
-        const pathParts = path.split("/").filter((part) => part.length > 0);
-        const fileName = pathParts.pop()!;
+        const pathParts = this.parsePathParts(path);
+        const fileName = pathParts.pop();
+        if (!fileName) {
+            throw new DOMException("Invalid file path", "NotFoundError");
+        }
 
         let currentDir = this.directoryHandle!;
         for (const part of pathParts) {
@@ -623,7 +725,7 @@ export class FileSystemClient extends MCPClientLike {
     }
 
     private async getDirectoryHandle(path: string, create = false): Promise<FileSystemDirectoryHandle> {
-        const pathParts = path.split("/").filter((part) => part.length > 0);
+        const pathParts = this.parsePathParts(path);
 
         let currentDir = this.directoryHandle!;
         for (const part of pathParts) {
@@ -743,7 +845,13 @@ export class FileSystemClient extends MCPClientLike {
             ];
         }
 
-        if (await this.fileExists(destination)) {
+        const sourceHandle = await this.getExistingFileHandle(source);
+        const destHandle = await this.getExistingFileHandle(destination);
+        if (await this.isSameFileEntry(source, destination, sourceHandle, destHandle)) {
+            return this.sameEntryRefusal(source, destination);
+        }
+
+        if (destHandle !== null) {
             if (!(await this.confirmAccess("fs_copy_file", `overwrite existing file "${destination}"`))) {
                 return this.accessDenied();
             }
@@ -754,6 +862,11 @@ export class FileSystemClient extends MCPClientLike {
                         text: "No directory available. Directory selection may have been cancelled or failed.",
                     },
                 ];
+            }
+            const latestSourceHandle = await this.getExistingFileHandle(source);
+            const latestDestHandle = await this.getExistingFileHandle(destination);
+            if (await this.isSameFileEntry(source, destination, latestSourceHandle, latestDestHandle)) {
+                return this.sameEntryRefusal(source, destination);
             }
         }
 
@@ -777,7 +890,13 @@ export class FileSystemClient extends MCPClientLike {
             ];
         }
 
-        const destinationExists = await this.fileExists(destination);
+        const sourceHandle = await this.getExistingFileHandle(source);
+        const destHandle = await this.getExistingFileHandle(destination);
+        if (await this.isSameFileEntry(source, destination, sourceHandle, destHandle)) {
+            return this.sameEntryRefusal(source, destination);
+        }
+
+        const destinationExists = destHandle !== null;
         const action = destinationExists
             ? `move file "${source}" to "${destination}" (overwriting existing file)`
             : `move file "${source}" to "${destination}"`;
@@ -791,6 +910,12 @@ export class FileSystemClient extends MCPClientLike {
                     text: "No directory available. Directory selection may have been cancelled or failed.",
                 },
             ];
+        }
+
+        const latestSourceHandle = await this.getExistingFileHandle(source);
+        const latestDestHandle = await this.getExistingFileHandle(destination);
+        if (await this.isSameFileEntry(source, destination, latestSourceHandle, latestDestHandle)) {
+            return this.sameEntryRefusal(source, destination);
         }
 
         // Confirm once at entry, then run the internal copy and source removal directly.

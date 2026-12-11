@@ -157,8 +157,22 @@
         );
     };
 
-    const isPromptRole = (role: unknown): role is PromptRole => {
-        return role === "user" || role === "bot" || role === "system" || role === "assistant";
+    const isPlainRole = (role: unknown): role is PromptRole => {
+        return role === "user" || role === "bot" || role === "system";
+    };
+
+    const isPlainSpecialType = (type2: unknown): type2 is "normal" | "main" | "globalNote" => {
+        return type2 === "normal" || type2 === "main" || type2 === "globalNote";
+    };
+
+    const normalizePlainRole = (role: unknown): PromptRole => {
+        if (isPlainRole(role)) {
+            return role;
+        }
+        if (role === "assistant") {
+            return "bot";
+        }
+        return "system";
     };
 
     function getName(promptItem: PromptItem) {
@@ -344,8 +358,13 @@
                 bind:value={promptItem.type}
                 onchange={() => {
                     if (promptItem.type === "plain" || promptItem.type === "jailbreak" || promptItem.type === "cot") {
-                        promptItem.text = "";
-                        promptItem.role = "system";
+                        if (typeof promptItem.text !== "string") {
+                            promptItem.text = "";
+                        }
+                        promptItem.role = normalizePlainRole(promptItem.role);
+                        if (!isPlainSpecialType(promptItem.type2)) {
+                            promptItem.type2 = "normal";
+                        }
                     }
                     if (promptItem.type === "chatML" && typeof promptItem.text !== "string") {
                         promptItem.text = "";
@@ -358,8 +377,8 @@
                         promptItem.rangeStart = -1000;
                         promptItem.rangeEnd = "end";
                     }
-                    if (hasPromptBlockRole(promptItem) && !isPromptRole(promptItem.role2)) {
-                        promptItem.role2 = "system";
+                    if (hasPromptBlockRole(promptItem) && !isPlainRole(promptItem.role2)) {
+                        promptItem.role2 = normalizePlainRole(promptItem.role2);
                     }
                 }}
             >
