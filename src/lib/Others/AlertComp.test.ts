@@ -5,6 +5,7 @@ import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     alertInput,
+    alertRequestData,
     alertWait,
     dismissReloadNotice,
     reloadNotice,
@@ -43,6 +44,7 @@ import { language } from "src/lang";
 import { startPopupEditorSession, closePopupEditorSession, popUpEditorStore } from "src/ts/popupEditorSession.svelte";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import * as sourcemap from "src/ts/sourcemap";
+import * as tokenizer from "src/ts/tokenizer";
 
 const dialogs: AlertDialog[] = [];
 let component: ReturnType<typeof mount> | undefined;
@@ -511,6 +513,42 @@ describe("dialogs keep their requested character and chat", () => {
             expect(findChat(ref("a"))?.hypaV2Data).toBeUndefined();
         },
     );
+});
+
+it("offers only tokens, metadata and the saved prompt in the generation info dialog", async () => {
+    vi.spyOn(tokenizer, "tokenize").mockResolvedValue(1);
+    alertRequestData({
+        idx: 1,
+        genInfo: { generationId: "reply-id", model: "Model A", inputTokens: 20, outputTokens: 10, maxContext: 100 },
+        message: {
+            role: "char",
+            data: "Reply",
+            promptInfo: { promptText: [{ role: "user", content: "Saved prompt" }] },
+        },
+    });
+    await showAlert();
+
+    const panel = dialogPanel();
+    const buttons = [...panel.querySelectorAll("button")];
+    expect(buttons.map((button) => button.textContent.trim())).toEqual([
+        language.tokens,
+        language.metaData,
+        language.prompt,
+        "✖",
+    ]);
+    const [tokens, metadata, prompt, close] = buttons;
+    expect(panel.textContent).toContain(`20 ${language.tokens}`);
+    metadata.click();
+    await tick();
+    expect(panel.textContent).toContain("reply-id");
+    prompt.click();
+    await tick();
+    expect(panel.textContent).toContain("Saved prompt");
+    tokens.click();
+    await tick();
+    expect(panel.textContent).toContain(`10 ${language.tokens}`);
+    close.click();
+    expect(alertStore.hasDialogs()).toBe(false);
 });
 
 describe("alert dialog focus and keyboard answers", () => {

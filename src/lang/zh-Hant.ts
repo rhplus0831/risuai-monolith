@@ -26,8 +26,6 @@ export const languageChineseTraditional = {
         vertexAuthError: "缺少 Vertex AI 驗證資訊",
         networkFetch: "通常是網路連線不穩定，或伺服器暫時無法使用所致",
         networkFetchPlain: "這可能是一般 Fetch 錯誤。請嘗試在設定中停用「強制一般 Fetch」",
-        requestLogRemoved: "此請求記錄已被移除",
-        requestLogRemovedDesc: "重新整理或重新載入用戶端後，請求記錄會被移除",
     },
     showHelp: "顯示說明",
     help: {
@@ -925,7 +923,6 @@ export const languageChineseTraditional = {
     inputTokens: "輸入 Token",
     outputTokens: "輸出 Token",
     tokenWarning: "Token 計算可能不準確，建議僅作為參考",
-    log: "記錄",
     popularityLevelDesc: "人氣會隨下載次數等方式增加",
     additionalParams: "額外參數",
     heightMode: "高度模式",

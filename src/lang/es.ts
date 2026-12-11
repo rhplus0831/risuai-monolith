@@ -26,8 +26,6 @@ export const languageSpanish = {
         networkFetch: "Esto ocurre cuando la red es inestable o el servidor está caído.",
         networkFetchPlain:
             "Esto puede ser un error de fetch simple. Intenta desactivar la opción de forzar fetch simple en la configuración.",
-        requestLogRemoved: "Este registro de solicitud ha sido eliminado.",
-        requestLogRemovedDesc: "Este registro de solicitud se elimina cuando el cliente se actualiza o recarga.",
         vertexAuthError: "Faltan los detalles de autenticación de Vertex AI.",
     },
     showHelp: "Mostrar Ayuda",
@@ -882,7 +880,6 @@ export const languageSpanish = {
     inputTokens: "Tokens de Entrada",
     outputTokens: "Tokens de Salida",
     tokenWarning: "El cálculo de tokens puede ser inexacto. se recomienda usarlo como referencia.",
-    log: "Registro",
     popularityLevelDesc:
         "La popularidad aumenta con las descargas, etc. Para estimar, 3.7 de popularidad equivale a aproximadamente 1 descarga.",
     additionalParams: "Parámetros Adicionales",

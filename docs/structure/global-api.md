@@ -84,6 +84,8 @@
   answers the visible dialog, settling that caller before the next dialog shows.
 - `alertToast` and `errorAlert` forward entries to the opt-in [browser log](diagnostics.md#browser) before installing
   their status or dialog.
+- The model button in [a message row](chat-transcript.md#message-row) calls `alertRequestData`. `AlertComp` shows token
+  counts, metadata, and any saved prompt. `alertRequestLogs` opens request history separately.
 - Close the owning dialog before opening its follow-up. The job error opens request history with its job filter. See the
   [request history viewer](diagnostics.md#browser) and `ServerRequestHistory.svelte` for its close before confirmation
   or a share error.

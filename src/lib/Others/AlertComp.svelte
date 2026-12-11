@@ -65,7 +65,6 @@
     import SelectInput from "../UI/GUI/SelectInput.svelte";
     import OptionInput from "../UI/GUI/OptionInput.svelte";
     import { language } from "src/lang";
-    import { getFetchData } from "src/ts/globalApi.svelte";
     import { tokenize } from "src/ts/tokenizer";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
@@ -317,14 +316,6 @@
             if (run === traceRun) isTranslating = false;
         }
     }
-
-    const beautifyJSON = (data: string) => {
-        try {
-            return JSON.stringify(JSON.parse(data), null, 2);
-        } catch (error) {
-            return data;
-        }
-    };
 
     /** Edits one chunk in the dialog's captured chat, saving the whole memory data through the chat module. */
     function setHypaV2ChunkText(list: "chunks" | "mainChunks", index: number, text: string) {
@@ -650,15 +641,6 @@
                             generationInfoMenuIndex = 2;
                         }}
                     >
-                        {language.log}
-                    </Button>
-                    <Button
-                        selected={generationInfoMenuIndex === 3}
-                        size="sm"
-                        onclick={() => {
-                            generationInfoMenuIndex = 3;
-                        }}
-                    >
                         {language.prompt}
                     </Button>
                     <button
@@ -750,27 +732,6 @@
                     </div>
                 {/if}
                 {#if generationInfoMenuIndex === 2}
-                    {#await getFetchData($alertStore.msg) then data}
-                        {#if !data}
-                            <span class="text-gray-300 text-lg mt-2">{language.errors.requestLogRemoved}</span>
-                            <span class="text-gray-500">{language.errors.requestLogRemovedDesc}</span>
-                        {:else}
-                            <h1 class="text-2xl font-bold my-4">URL</h1>
-                            <code class="text-gray-300 border border-darkborderc p-2 rounded-md whitespace-pre-wrap"
-                                >{data.url}</code
-                            >
-                            <h1 class="text-2xl font-bold my-4">Request Body</h1>
-                            <code class="text-gray-300 border border-darkborderc p-2 rounded-md whitespace-pre-wrap"
-                                >{beautifyJSON(data.body)}</code
-                            >
-                            <h1 class="text-2xl font-bold my-4">Response</h1>
-                            <code class="text-gray-300 border border-darkborderc p-2 rounded-md whitespace-pre-wrap"
-                                >{beautifyJSON(data.response)}</code
-                            >
-                        {/if}
-                    {/await}
-                {/if}
-                {#if generationInfoMenuIndex === 3}
                     {@const promptInfo = requestMessage?.promptInfo}
                     {#if !promptInfo || Object.keys(promptInfo).length === 0}
                         <div class="text-gray-300 text-lg mt-2">{language.promptInfoEmptyMessage}</div>

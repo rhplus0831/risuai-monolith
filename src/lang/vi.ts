@@ -25,8 +25,6 @@ export const languageVietnamese = {
         wrongPassword: "Wrong Password",
         networkFetch: "This happens when the network is unstable or the server is down.",
         networkFetchPlain: "This can be a plain fetch error. try disabling force plain fetch option in settings.",
-        requestLogRemoved: "This request log is removed.",
-        requestLogRemovedDesc: "This request log removes when client is refreshed or reloaded.",
         vertexAuthError: "Thiếu thông tin xác thực Vertex AI.",
     },
     showHelp: "Hiển thị trợ giúp",
@@ -875,7 +873,6 @@ export const languageVietnamese = {
     inputTokens: "Token đầu vào",
     outputTokens: "Token đầu ra",
     tokenWarning: "Tính toán token có thể không chính xác. Nên sử dụng nó để tham khảo.",
-    log: "Nhật ký",
     popularityLevelDesc:
         "Mức độ phổ biến tăng theo số lượt tải xuống, v.v. để ước tính, mức độ phổ biến 3.7 là khoảng 1 lượt tải xuống.",
     additionalParams: "Tham số bổ sung",

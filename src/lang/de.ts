@@ -27,9 +27,6 @@ export const languageGerman = {
         networkFetch: "Dies passiert, wenn das Netzwerk instabil ist oder der Server ausgefallen ist.",
         networkFetchPlain:
             "Dies kann ein einfacher Abruffehler sein. Versuchen Sie, die Option 'Erzwinge einfachen Abruf' in den Einstellungen zu deaktivieren.",
-        requestLogRemoved: "Dieses Anfrage-Protokoll wurde entfernt.",
-        requestLogRemovedDesc:
-            "Dieses Anfrage-Protokoll wird entfernt, wenn der Client aktualisiert oder neu geladen wird.",
         vertexAuthError: "Vertex AI-Authentifizierungsdetails fehlen.",
     },
     showHelp: "Hilfe anzeigen",
@@ -890,7 +887,6 @@ export const languageGerman = {
     inputTokens: "Eingabe-Tokens",
     outputTokens: "Ausgabe-Tokens",
     tokenWarning: "Die Token-Berechnung kann ungenau sein. Es wird empfohlen, sie als Referenz zu verwenden.",
-    log: "Protokoll",
     popularityLevelDesc:
         "Beliebtheit steigt mit Downloads usw. Zur Schätzung: 3,7 Beliebtheit entspricht etwa 1 Download.",
     additionalParams: "Zusätzliche Parameter",
