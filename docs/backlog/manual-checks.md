@@ -63,6 +63,10 @@ Checks that a finished plan left to a person, a device, a real provider, or a sc
 - **Whole-source static audit (2026-12-10)** (`MCP`, `MCP-DG-1`). Check in Chrome whether the implicit write-permission request of `createWritable` and `removeEntry` on a picked directory is granted or refused when no user gesture is active.
 - **Whole-source static audit (2026-12-10)** (`HOST`). Check in Chromium whether Network Error Logging reports are sent for `wss:` handshakes whose URL carries the auth token.
 - **Whole-source static audit (2026-12-10)** (`CBS2`). Check whether chat CSS scoping contains every rule beyond `@import` by comparing the scoped output against the browser's own CSS parse.
+- **Static Audit Security Remediation** (S2). In real Chrome, import a card with `extensions.risuai.backgroundHTML` containing `<svg><style>a{x:<img src=x onerror=window.__xss=1>}</style></svg>`, open its chat, and verify `window.__xss` stays `undefined`.
+- **Static Audit Security Remediation** (S2). Import a card with an `.svg` `additionalAssets` entry, delete it past grace, run Settings > Storage > Scan, and verify the SVG row shows the icon placeholder with no `blob:` `<img>` preview or `/api/assets/preview/*` image load.
+- **Static Audit Security Remediation** (S5). In Chrome with `internal:fs` enabled on a picked folder, trigger `fs_delete_file`, `fs_move_file`, and an overwriting `fs_write_file`; verify the app confirmation prompt appears before any filesystem change and declining leaves the files untouched.
+- **Static Audit Security Remediation** (S6). Install a test plugin calling `risuFetch("http://127.0.0.1:...")` and `risuFetch("http://169.254.169.254/...")` with `plainFetchDeforce: true`; verify both fail with default settings, verify enabling the Plugin Settings private-network toggle and confirming the per-host prompt allows `127.0.0.1`, and verify disabling or resetting plugin permissions revokes access again.
 
 ## Real providers and external services
 
