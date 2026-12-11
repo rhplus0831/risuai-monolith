@@ -1163,6 +1163,35 @@ function notifyRemoval(removal: ChatRemoval) {
     }
 }
 
+export type ChatMessageRemoval = { chaId: string; chatId: string } & (
+    { ids: readonly string[] } | { survivingIds: ReadonlySet<string> }
+);
+const messageRemovalListeners = new Set<(removal: ChatMessageRemoval) => void>();
+
+/** Observes message deletions here and on the server, including full-copy projections onto a window. */
+export function onMessagesRemoved(listener: (removal: ChatMessageRemoval) => void): () => void {
+    messageRemovalListeners.add(listener);
+    return () => messageRemovalListeners.delete(listener);
+}
+
+function notifyMessagesRemoved(removal: ChatMessageRemoval) {
+    for (const listener of messageRemovalListeners) {
+        try {
+            listener(removal);
+        } catch (error) {
+            console.warn("[Chat message removal]", error);
+        }
+    }
+}
+
+function messageIdSet(messages: readonly Message[]): Set<string> {
+    const ids = new Set<string>();
+    for (const message of messages) {
+        if (message.chatId) ids.add(message.chatId);
+    }
+    return ids;
+}
+
 function nextSeq() {
     localSeq += 1;
     return localSeq;
@@ -3370,6 +3399,7 @@ function applyChatHydration(
         staleChats.add(key);
         return "busy";
     }
+    let survivingIds: Set<string> | undefined;
     if (isLoaded(ref)) {
         const current = heldChat(ref);
         keepStreamedRows(ref, server.data, job);
@@ -3382,6 +3412,9 @@ function applyChatHydration(
         dropMessagePositions(key);
         holdingOf(server.characterId).chats[slot(server.id)] = copy;
         noteWindow(ref, projected.window);
+        if (projected.window && (projected.window.hasOlder || projected.window.hasNewer)) {
+            survivingIds = messageIdSet(server.data.message);
+        }
     } else {
         holdingOf(server.characterId).summaries[slot(server.id)] = metaOf(server.data);
     }
@@ -3390,6 +3423,9 @@ function applyChatHydration(
     changed(key);
     if (heldRevision !== server.revision) {
         recordChatInstall(key);
+    }
+    if (survivingIds) {
+        notifyMessagesRemoved({ chaId: server.characterId, chatId: server.id, survivingIds });
     }
     remoteListener?.(ref);
     return "applied";
@@ -3873,6 +3909,9 @@ function installChatPatch(
     changed(key);
     if (heldRevision !== patch.revision) {
         recordChatInstall(key);
+    }
+    if (patch.removed?.length) {
+        notifyMessagesRemoved({ chaId: patch.characterId, chatId: patch.id, ids: patch.removed });
     }
     remoteListener?.({ chaId: patch.characterId, chatId: patch.id });
 }
@@ -4918,6 +4957,9 @@ function applyRemoval(ref: ChatRef, chat: Chat, present: readonly string[], mark
     dropMessagePositions(keyOf(ref.chaId, ref.chatId));
     changed(keyOf(ref.chaId, ref.chatId));
     enqueueLocalEdit(ref, { op: "remove", ids: [...removing], ...mark }, before);
+    if (removing.size > 0) {
+        notifyMessagesRemoved({ chaId: ref.chaId, chatId: ref.chatId, ids: [...removing] });
+    }
 }
 
 /**
@@ -8032,6 +8074,7 @@ function applyRemoteChat(server: RemoteChat, preserveTail = false) {
     }
     staleChats.delete(key);
     dropFeedLocksOf(key, server.revision, server.streaming, server.readStamp);
+    let survivingIds: Set<string> | undefined;
     if (findCharacter(server.characterId)) {
         if (!isMember(ref)) {
             insertSummary(
@@ -8049,6 +8092,9 @@ function applyRemoteChat(server: RemoteChat, preserveTail = false) {
             dropMessagePositions(key);
             holdingOf(server.characterId).chats[slot(server.id)] = ownChatRead(copy.data, heldChat(ref));
             noteWindow(ref, copy.window);
+            if (!server.window && copy.window && (copy.window.hasOlder || copy.window.hasNewer)) {
+                survivingIds = messageIdSet(server.data.message);
+            }
         } else {
             holdingOf(server.characterId).summaries[slot(server.id)] = metaOf(server.data, true, server.window);
         }
@@ -8058,6 +8104,9 @@ function applyRemoteChat(server: RemoteChat, preserveTail = false) {
         recordChatInstall(key);
     }
     holdChatRevision(key, server.revision);
+    if (survivingIds) {
+        notifyMessagesRemoved({ chaId: server.characterId, chatId: server.id, survivingIds });
+    }
     remoteListener?.({ chaId: server.characterId, chatId: server.id });
 }
 
@@ -9482,15 +9531,19 @@ async function readUnloaded(chaId: string, ids: readonly string[], lifetime: str
         const retry: string[] = [];
         let gone = false;
         for (const id of wanted) {
-            const outcome = installRead(chaId, id, records.get(id), issued.get(id) ?? null);
-            if (outcome === "installed" && windows.has(id)) {
-                const { startIndex, totalMessages, hasOlder, hasNewer, omittedMeta, memoCount, oocCount } =
-                    windows.get(id)!;
-                noteWindow(
-                    { chaId, chatId: id },
-                    { startIndex, totalMessages, hasOlder, hasNewer, omittedMeta, memoCount, oocCount },
-                );
-            }
+            const win = windows.get(id);
+            const windowState: WindowState | undefined = win
+                ? {
+                      startIndex: win.startIndex,
+                      totalMessages: win.totalMessages,
+                      hasOlder: win.hasOlder,
+                      hasNewer: win.hasNewer,
+                      omittedMeta: win.omittedMeta,
+                      memoCount: win.memoCount,
+                      oocCount: win.oocCount,
+                  }
+                : undefined;
+            const outcome = installRead(chaId, id, records.get(id), issued.get(id) ?? null, windowState);
             if (outcome === "retry") {
                 retry.push(id);
             } else if (outcome === "gone") {
@@ -9524,6 +9577,7 @@ function installRead(
     id: string,
     server: RemoteChat | undefined,
     issued: string | null,
+    window?: WindowState,
 ): "installed" | "skip" | "gone" | "retry" {
     const ref = { chaId, chatId: id };
     const key = keyOf(chaId, id);
@@ -9575,6 +9629,7 @@ function installRead(
     }
     dropMessagePositions(key);
     holding.chats[slot(id)] = chat;
+    noteWindow(ref, window);
     delete holding.summaries[slot(id)];
     loadedKeys.add(key);
     if (!busy) {

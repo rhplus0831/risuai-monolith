@@ -40,6 +40,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         setChatWorkListener: vi.fn(),
         setRemoteChatListener: vi.fn(),
         onChatRemoved: vi.fn(() => () => {}),
+        onMessagesRemoved: vi.fn(() => () => {}),
         requestChatListRefresh: vi.fn(),
         isActiveChat: vi.fn(() => false),
         chatReadRevision: vi.fn(() => null),

@@ -1,7 +1,15 @@
 import type { TextEditExpectation } from "../../../shared/chats.ts";
 import { untrack } from "svelte";
 import { textHash } from "../../../shared/textHash.ts";
-import { chatEntry, chatOwnerToken, findChat, heldMessageById, onChatRemoved, type ChatRef } from "./chatStore.svelte";
+import {
+    chatCoordinates,
+    chatEntry,
+    chatOwnerToken,
+    heldMessageById,
+    onChatRemoved,
+    onMessagesRemoved,
+    type ChatRef,
+} from "./chatStore.svelte";
 import type { StoredTranslationEdit } from "../translator/storedTranslation.svelte";
 
 type EditorKind = "message" | `message:${string}` | "translation" | `cache:${string}` | `partial:${number}`;
@@ -119,10 +127,11 @@ export function openMessageEditorDraft(
     });
     const dispose = $effect.root(() => {
         $effect(() => {
-            // Eviction is not deletion: an unloaded member keeps its editor until its next read.
+            // Eviction and partial window shifts are not deletions: keep drafts until a full read or removal drops them.
+            const coordinates = chatCoordinates(ref);
             if (
                 !chatEntry(ref) ||
-                (messageId && findChat(ref) && !heldMessageById(ref, messageId)) ||
+                (messageId && coordinates && !coordinates.partial && !heldMessageById(ref, messageId)) ||
                 owner !== chatOwnerToken(ref.chaId)
             ) {
                 untrack(() => dropDraft(entry));
@@ -299,6 +308,17 @@ export function openPartialEditorDraft(
 onChatRemoved((removal) => {
     for (const entry of drafts.values()) {
         if (entry.ref.chaId === removal.chaId && (removal.chatId === null || entry.ref.chatId === removal.chatId)) {
+            dropDraft(entry);
+        }
+    }
+});
+
+onMessagesRemoved((removal) => {
+    const removed = "ids" in removal ? new Set(removal.ids) : null;
+    const surviving = "survivingIds" in removal ? removal.survivingIds : null;
+    for (const entry of drafts.values()) {
+        if (entry.ref.chaId !== removal.chaId || entry.ref.chatId !== removal.chatId || !entry.messageId) continue;
+        if (removed ? removed.has(entry.messageId) : !surviving!.has(entry.messageId)) {
             dropDraft(entry);
         }
     }
