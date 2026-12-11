@@ -85,7 +85,6 @@ function setup() {
         chatId: "k",
         ...bound,
         speakerChaId: "s",
-        mode: "manual",
         input: "",
         chatRevision: store.chatRevision("c", "k")!,
     };

@@ -563,7 +563,6 @@ describe("createJobTools", () => {
                         characterId: "c",
                         chatId: "k",
                         ...ids,
-                        mode: "normal",
                         input: "",
                         chatRevision: store.chatRevision("c", "k")!,
                     },
@@ -1342,7 +1341,6 @@ describe("the bindings' ask with a withdrawing signal", () => {
             presetId: "p",
             modelPresetId: "m",
             personaId: "u",
-            mode: "button",
             input: "",
             chatRevision: store.chatRevision("c", "k")!,
         };

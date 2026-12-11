@@ -653,7 +653,6 @@ describe("plugin reload lifecycle", () => {
                         presetId: null,
                         modelPresetId: null,
                         personaId: null,
-                        mode: "normal",
                         input: "hello",
                         chatRevision: "r1",
                     },

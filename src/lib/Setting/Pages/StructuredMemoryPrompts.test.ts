@@ -174,7 +174,7 @@ it("tests only an open chat, reports followed and lost results, and renders the 
     expect(runServerJob).toHaveBeenLastCalledWith(
         expect.objectContaining({ chaId: "c" }),
         { chaId: "c", chatId: "k" },
-        { kind: "command", command: { type: "memoryTest" }, label: "memoryTest", context: { mode: "manual" } },
+        { kind: "command", command: { type: "memoryTest" }, label: "memoryTest" },
     );
     expect(alertToast).toHaveBeenLastCalledWith(language.structuredMemory.receipt.busy);
     vi.mocked(runServerJob).mockResolvedValue({

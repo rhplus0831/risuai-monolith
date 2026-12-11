@@ -189,7 +189,6 @@ export function registerOocRoutes(
                     modelPresetId,
                     personaId,
                     selectedPersonaId,
-                    mode: "normal",
                     input: "",
                     chatRevision: chat.revision,
                     ...(client ? { client } : {}),

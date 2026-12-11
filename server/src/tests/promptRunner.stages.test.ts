@@ -336,7 +336,6 @@ describe("trigger stage chat copies", () => {
                     presetId,
                     modelPresetId,
                     personaId,
-                    mode: "send",
                     input: "",
                     chatRevision: runnerStore.chatRevision(chaId, "k")!,
                 },

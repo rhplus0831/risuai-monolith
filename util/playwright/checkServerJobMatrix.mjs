@@ -437,7 +437,6 @@ try {
                 presetId: binding.promptPresetId,
                 modelPresetId: binding.modelPresetId,
                 personaId: null,
-                mode: "send",
                 input: "Hi group",
                 chatRevision: groupChat?.revision,
             },

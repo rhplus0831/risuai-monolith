@@ -183,7 +183,6 @@ function harness() {
         presetId,
         modelPresetId,
         personaId,
-        mode: "normal",
         input: "",
         chatRevision: store.chatRevision("a", chatId) ?? "",
         ...extra,

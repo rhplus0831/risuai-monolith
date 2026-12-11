@@ -92,7 +92,6 @@ function setup() {
         characterId: "c",
         chatId: "k",
         ...bound,
-        mode: "normal",
         input: "",
         chatRevision: store.chatRevision("c", "k")!,
     };

@@ -924,7 +924,6 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
                 modelPresetId: request.context.modelPresetId,
                 personaId: request.context.personaId,
                 selectedPersonaId: request.context.selectedPersonaId,
-                mode: "transform",
                 input: "",
                 chatRevision: "",
                 ...(request.client ? { client: request.client } : {}),

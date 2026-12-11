@@ -566,7 +566,6 @@ async function createCommandJob(s: ResourceTestClient): Promise<string> {
             characterId: "c",
             chatId: "k",
             ...bound,
-            mode: "normal",
             input: "",
             chatRevision: read.chats[0].revision,
         },

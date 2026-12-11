@@ -590,7 +590,6 @@ async function runJob(binding) {
                 presetId: binding.presetId,
                 modelPresetId: binding.modelPresetId,
                 personaId: binding.personaId,
-                mode: args.kind,
                 input: args.kind === "send" ? args.input : "",
                 chatRevision: revision,
             },

@@ -136,7 +136,6 @@ describe("manual metadata jobs through the routes", () => {
                     characterId,
                     chatId: "k",
                     ...bound,
-                    mode: "manual",
                     input: "",
                     chatRevision: before.revision,
                 },

@@ -772,12 +772,12 @@ describe("runServerJob", () => {
             presetId: "preset",
             modelPresetId: "preset",
             personaId: "selected",
-            mode: "send",
             input: "hi",
             userMessageId: "u1",
             continueMessageId: "m9",
             chatRevision: "e:1:1",
         });
+        expect(body.context).not.toHaveProperty("mode");
         endWith(follows()[0], done);
         expect(await run).toEqual({ outcome: "started", terminal: done, requestUncertain: false });
         expect(stubs.abort).not.toHaveBeenCalled();

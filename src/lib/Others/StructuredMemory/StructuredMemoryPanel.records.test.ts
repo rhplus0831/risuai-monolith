@@ -674,7 +674,6 @@ it("confirms a fold-only backfill without a model cost and starts it only on yes
             kind: "command",
             command: { type: "memoryRebuild", mode: "backfill", turns: 1 },
             label: "memoryRebuild",
-            context: { mode: "manual" },
         },
     );
     expect(alertToast).not.toHaveBeenCalledWith(text.nothing);
@@ -768,7 +767,6 @@ it("offers a language rebuild without starting it and confirms rebuild, start ov
                 kind: "command",
                 command: { type: "memoryRebuild", mode, turns: 1 },
                 label: "memoryRebuild",
-                context: { mode: "manual" },
             },
         );
         expect(alertToast).toHaveBeenLastCalledWith(text.started[mode]);
@@ -976,7 +974,6 @@ it("shows run progress and pause or resumable controls and always permits abando
             kind: "command",
             command: { type: "memoryRebuild", resume: true },
             label: "memoryRebuild",
-            context: { mode: "manual" },
         },
     );
     noteMemoryTaskFrame({
@@ -1243,7 +1240,6 @@ it("applies waiting updates once per press, reports every result count, and rere
             kind: "command",
             command: { type: "memoryFlush" },
             label: "memoryFlush",
-            context: { mode: "manual" },
         },
     );
     const button = query("[data-memory-pending-patches-action]")!.closest("button")!;

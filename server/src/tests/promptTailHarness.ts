@@ -406,7 +406,6 @@ export function createPromptTailHarness() {
                     modelPresetId,
                     personaId,
                     selectedPersonaId: personaId,
-                    mode: kind,
                     input: "",
                     chatRevision: chat.revision,
                     client: {

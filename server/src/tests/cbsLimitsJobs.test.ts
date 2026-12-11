@@ -221,7 +221,6 @@ async function job(
                 modelPresetId,
                 personaId,
                 selectedPersonaId: personaId,
-                mode: kind === "command" ? "button" : kind,
                 input: "",
                 chatRevision: chat.revision,
                 ...extra,

@@ -204,7 +204,6 @@ function setup(options: { attached?: boolean; embeddings?: EmbeddingsService; le
         presetId: "p",
         modelPresetId: "m",
         personaId: "u",
-        mode: "button",
         input: "",
         chatRevision: store.chatRevision("c", "k")!,
     };

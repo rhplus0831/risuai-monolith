@@ -124,7 +124,7 @@ function setup(hook?: Parameters<typeof createGenerationJobs>[0]["onChatJobDone"
         const result = jobs.create(
             {
                 kind,
-                context: { ...ref, ...bound, mode: "normal", input: "", chatRevision: revision() },
+                context: { ...ref, ...bound, input: "", chatRevision: revision() },
                 clientId: "tab",
             },
             store.epoch(),
@@ -497,7 +497,7 @@ async function server() {
         const created = await s.json("/api/generations", {
             kind: "send",
             clientId: "tab",
-            context: { ...ref, ...bound, mode: "normal", input: "", chatRevision: chat.revision },
+            context: { ...ref, ...bound, input: "", chatRevision: chat.revision },
         });
         expect(created.status).toBe(200);
         await s.context.generationJobs.drain();

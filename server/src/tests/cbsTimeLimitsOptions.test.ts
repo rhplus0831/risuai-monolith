@@ -159,7 +159,6 @@ describe.each<{ time: ServerCbsTimeLimits; expected: RegExp }>([
                     chatId: "k",
                     ...ids,
                     selectedPersonaId: ids.personaId,
-                    mode: "button",
                     input: "",
                     chatRevision: (await readChat()).revision,
                 },

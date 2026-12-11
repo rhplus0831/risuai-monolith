@@ -148,7 +148,6 @@ describe("the registry over a real socket", () => {
                     characterId: "c",
                     chatId: "k",
                     ...bound,
-                    mode: "normal",
                     input: "",
                     chatRevision: await chatRevision(),
                 },

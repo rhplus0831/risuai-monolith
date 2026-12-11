@@ -561,7 +561,6 @@ export function createTranslationRunner(deps: {
             characterId: request.characterId,
             chatId: request.chatId,
             ...sent,
-            mode: "translate",
             input: "",
             chatRevision: "",
         };

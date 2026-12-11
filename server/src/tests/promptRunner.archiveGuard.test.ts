@@ -139,7 +139,6 @@ describe("prompt runner archive guards", () => {
                     presetId,
                     modelPresetId,
                     personaId,
-                    mode: "normal",
                     input: "hi",
                     chatRevision: runnerStore.chatRevision(chaId, "k")!,
                 },

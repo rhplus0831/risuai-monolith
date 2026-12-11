@@ -550,7 +550,6 @@ describe("the context report", () => {
                             characterId: "counter",
                             chatId,
                             ...binding,
-                            mode: "normal",
                             input: "",
                             chatRevision: store.chatRevision("counter", chatId)!,
                         });

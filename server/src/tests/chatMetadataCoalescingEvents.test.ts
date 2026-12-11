@@ -122,7 +122,7 @@ async function setup() {
             kind: "command",
             clientId: "tab",
             command: { type: "button", data: "" },
-            context: { characterId: "c", chatId: "k", ...bound, mode: "manual", input: "", chatRevision: admitted },
+            context: { characterId: "c", chatId: "k", ...bound, input: "", chatRevision: admitted },
         },
         store.epoch(),
     );
@@ -434,7 +434,6 @@ describe("coalescing through generation routes", () => {
                     chatId: "k",
                     ...bound,
                     chatRevision: before.revision,
-                    mode: "manual",
                     input: "",
                 },
             });

@@ -234,7 +234,6 @@ function boundMemoryScope(
             modelPresetId,
             personaId,
             chatRevision: chat.revision,
-            mode: "manual",
             input: "",
         },
         { metadataOnly, chatMetadata: chat },

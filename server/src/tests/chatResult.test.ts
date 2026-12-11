@@ -93,7 +93,6 @@ function setup() {
         presetId: "p",
         modelPresetId: "m",
         personaId: "u",
-        mode: "manual",
         input: "",
         chatRevision: store.chatRevision("c", "k")!,
     };

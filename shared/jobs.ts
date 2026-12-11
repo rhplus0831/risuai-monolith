@@ -46,7 +46,6 @@ export type GenerationContext = {
     modelPresetId: string | null;
     /** The effective persona (a bound persona wins). */
     personaId: string | null;
-    mode?: string;
     input: string;
     /**
      * The text the user typed for a send whose `input` is a reviewed draft. The input stage stores

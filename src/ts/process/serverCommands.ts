@@ -1146,7 +1146,6 @@ export type ServerJobRequest = {
     context?: Partial<
         Pick<
             GenerationContext,
-            | "mode"
             | "input"
             | "inputOriginal"
             | "userMessageId"
@@ -1363,7 +1362,6 @@ export async function prepareServerJob(ref: ChatRef, request: ServerJobRequest, 
             presetId,
             modelPresetId,
             personaId,
-            mode: request.kind,
             input: "",
             chatRevision,
             client,
@@ -1627,10 +1625,7 @@ async function runServerCommand(
             kind: "command",
             command,
             label: commandLabel(command),
-            context: {
-                mode: command.type === "button" ? "button" : "manual",
-                ...(options.triggerId ? { triggerId: options.triggerId } : {}),
-            },
+            ...(options.triggerId ? { context: { triggerId: options.triggerId } } : {}),
         },
         { onStart: options.onStart },
     );

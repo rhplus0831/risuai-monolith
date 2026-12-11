@@ -152,7 +152,6 @@ describe("generation delta chunks on the owner socket", () => {
         characterId: "c",
         chatId: "k",
         ...bound,
-        mode: "normal",
         input,
         chatRevision: (await revision()).revision,
     });

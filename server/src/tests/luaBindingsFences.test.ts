@@ -156,7 +156,6 @@ function setup(
         presetId: "p",
         modelPresetId: "m",
         personaId: "u",
-        mode: "button",
         input: "",
         chatRevision: store.chatRevision("c", "k")!,
     };

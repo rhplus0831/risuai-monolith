@@ -1118,7 +1118,7 @@ describe("credentials and the other consumers", () => {
                 failure === "provider refusal" ? { fail: `Patch unavailable for ${EMBED_KEY}` } : '{"other":[]}',
             ];
 
-            const { terminal } = await job("command", chaId, { mode: "manual" }, { command: { type: "memoryFlush" } });
+            const { terminal } = await job("command", chaId, {}, { command: { type: "memoryFlush" } });
 
             const error = failure === "provider refusal" ? /Patch unavailable for \[redacted\]/ : /patch/i;
             expect(terminal).toMatchObject({ type: "error", message: expect.stringMatching(error) });

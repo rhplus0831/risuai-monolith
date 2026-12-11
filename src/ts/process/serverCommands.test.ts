@@ -459,9 +459,9 @@ describe("runServerButton", () => {
             presetId: "preset",
             modelPresetId: "preset",
             personaId: "bound",
-            mode: "button",
             chatRevision: "e:1:1",
         });
+        expect(body.context).not.toHaveProperty("mode");
         // A chat job has one persona, the chat's: no selected persona is sent.
         expect(body.context).not.toHaveProperty("selectedPersonaId");
         expect(body.context.client).toMatchObject({ viewport: { width: expect.any(Number) } });
@@ -632,10 +632,10 @@ describe("runServerManualTrigger", () => {
             chatId: "k",
             presetId: "preset",
             personaId: "selected",
-            mode: "manual",
             chatRevision: "e:1:1",
             triggerId: "btn-1",
         });
+        expect(body.context).not.toHaveProperty("mode");
         expect(onStart).toHaveBeenCalledTimes(1);
         expect(follows()[0]?.jobId).toBe("j");
         endWith(follows()[0], done);

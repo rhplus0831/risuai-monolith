@@ -259,7 +259,6 @@ function openStore(options: StoreOptions = {}) {
         presetId,
         modelPresetId,
         personaId,
-        mode: "normal",
         input: "",
         chatRevision: store.chatRevision(characterId, chatId) ?? "",
         ...extra,

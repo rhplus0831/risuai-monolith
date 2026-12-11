@@ -349,7 +349,6 @@ const context = async (chaId: string, bound = false) => ({
     modelPresetId,
     personaId: bound ? "bound" : defaultPersonaId,
     selectedPersonaId: defaultPersonaId,
-    mode: "button",
     input: "",
     chatRevision: (await readChat(chaId)).revision,
     client: { viewport: { width: 800, height: 600 }, browserLanguage: "ko" },
@@ -580,7 +579,6 @@ describe("the lore reader binding", () => {
                         characterId: "c",
                         chatId,
                         ...binding,
-                        mode: "normal" as const,
                         input: "",
                         chatRevision: store.chatRevision("c", chatId)!,
                     };
@@ -808,7 +806,6 @@ function imageAssetFixture(method: (typeof imageMethods)[number], answerStoredIm
         presetId: "p",
         modelPresetId: "m",
         personaId: "u",
-        mode: "button" as const,
         input: "",
         chatRevision: store.chatRevision("c", "k")!,
     };
@@ -1106,7 +1103,6 @@ it.each(["getCharacterImageMain", "getPersonaImageMain", "generateImageMain"] as
                 presetId: "p",
                 modelPresetId: "m",
                 personaId: "u",
-                mode: "button" as const,
                 input: "",
                 chatRevision: store.chatRevision("c", "k")!,
             };
@@ -1836,7 +1832,7 @@ describe("Lua full-chat updates", () => {
                 kind: "command",
                 clientId: "tab",
                 command: { type: "manual", name: "go" },
-                context: { ...(await context(chaId)), mode: "manual" },
+                context: await context(chaId),
             });
             expect(created.status).toBe(200);
             expect((await follow(created.body.jobId)).terminal?.type).toBe("done");
@@ -1954,7 +1950,7 @@ describe("Lua edit hooks", () => {
         const created = await createJob({
             kind: "send",
             clientId: "tab",
-            context: { ...(await context(chaId)), mode: "send" },
+            context: await context(chaId),
             hooks: NO_GENERATION_HOOKS,
         });
         expect(created.status).toBe(200);

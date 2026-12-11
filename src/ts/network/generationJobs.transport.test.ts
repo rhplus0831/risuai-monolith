@@ -285,7 +285,6 @@ describe("the requests", () => {
             presetId: null,
             modelPresetId: null,
             personaId: null,
-            mode: "normal",
             input: "",
             chatRevision: "r",
         },

@@ -85,7 +85,7 @@ async function setup(patches = true, rows = false) {
         {
             kind: "send",
             clientId: "tab",
-            context: { characterId: "c", chatId: "k", ...bound, mode: "normal", input: "", chatRevision: revision() },
+            context: { characterId: "c", chatId: "k", ...bound, input: "", chatRevision: revision() },
             hooks: { ...NO_GENERATION_HOOKS, scripts: ["editoutput"] },
         },
         store.epoch(),

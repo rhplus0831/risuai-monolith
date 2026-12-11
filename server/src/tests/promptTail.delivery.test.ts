@@ -168,7 +168,6 @@ describe("reply hooks during an ownership handoff", () => {
                     characterId: chaId,
                     chatId: "k",
                     ...harness.bindings,
-                    mode: "normal",
                     input: "",
                     chatRevision: chat.revision,
                 },

@@ -394,7 +394,6 @@ export function createFixture(options: FixtureOptions) {
         presetId,
         modelPresetId,
         personaId,
-        mode: "normal",
         input: "",
         chatRevision: store.chatRevision(CHARACTER_ID, CHAT_ID) ?? "",
     });

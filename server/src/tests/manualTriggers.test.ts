@@ -227,7 +227,6 @@ const context = async (chaId: string, extra: Record<string, unknown> = {}) => ({
     modelPresetId,
     personaId: defaultPersonaId,
     selectedPersonaId: defaultPersonaId,
-    mode: "manual",
     input: "",
     chatRevision: (await readChat(chaId)).revision,
     ...extra,

@@ -291,7 +291,7 @@ describe("loadLoreBookV3Prompt (the client wrapper)", () => {
             presetId: binding.promptPresetId,
             modelPresetId: binding.modelPresetId,
             personaId: binding.bindedPersona,
-            mode: "normal",
+            input: "",
         };
         const job = {
             kind: "send",

@@ -965,12 +965,7 @@ describe("HypaV3 with the server's memory task service", () => {
             return statuses;
         };
         const record = (chaId: string, options: Parameters<typeof job>[3] = {}) =>
-            job(
-                "command",
-                chaId,
-                { mode: "manual" },
-                { command: { type: "memoryRecord", messageId: "a2" }, ...options },
-            );
+            job("command", chaId, {}, { command: { type: "memoryRecord", messageId: "a2" }, ...options });
 
         it.each(["Plugin memory model", "request trigger"] as const)(
             "publishes %s Record now progress and a mid-run hello, then done after receipts and metadata",
@@ -1155,17 +1150,12 @@ describe("HypaV3 with the server's memory task service", () => {
 
         it("returns completed when there is nothing to record and queued when the service accepts the press", async () => {
             const empty = await seedCharacter({ messages: [] });
-            const nothing = await job("command", empty, { mode: "manual" }, { command: { type: "memoryRecord" } });
+            const nothing = await job("command", empty, {}, { command: { type: "memoryRecord" } });
             expect(nothing.terminal?.type === "done" && nothing.terminal.result).toEqual({ memoryRecord: "completed" });
             const chaId = await seedCharacter({ messages: messages.slice(0, 2) });
             const terminal = nextTerminal(chaId);
             state.summaries = [analysis(0)];
-            const result = await job(
-                "command",
-                chaId,
-                { mode: "manual" },
-                { command: { type: "memoryRecord", messageId: "a1" } },
-            );
+            const result = await job("command", chaId, {}, { command: { type: "memoryRecord", messageId: "a1" } });
             expect(result.terminal?.type === "done" && result.terminal.result).toEqual({ memoryRecord: "queued" });
             expect(await terminal).toMatchObject({ state: "done", done: 1, total: 1 });
         });
@@ -1234,7 +1224,7 @@ describe("HypaV3 with the server's memory task service", () => {
                     const result = await job(
                         "command",
                         chaId,
-                        { mode: "manual" },
+                        {},
                         {
                             command: { type: "memoryRecord", messageId },
                         },
@@ -1342,12 +1332,7 @@ describe("HypaV3 with the server's memory task service", () => {
                 }),
             ];
             const recordedTask = nextTerminal(chaId);
-            const result = await job(
-                "command",
-                chaId,
-                { mode: "manual" },
-                { command: { type: "memoryRecord", messageId: "a2" } },
-            );
+            const result = await job("command", chaId, {}, { command: { type: "memoryRecord", messageId: "a2" } });
             expect(result.terminal?.type, JSON.stringify(result)).toBe("done");
             expect(await recordedTask).toMatchObject({ kind: "structuredMemory", state: "done", done: 1 });
             expect(summaries()).toHaveLength(1);

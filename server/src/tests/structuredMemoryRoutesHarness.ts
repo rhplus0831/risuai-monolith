@@ -226,7 +226,6 @@ export function bindChat(s: Awaited<ReturnType<typeof server>>, id = chatId) {
         chatId: id,
         ...binding,
         chatRevision: s.store.chatRevision(characterId, id)!,
-        mode: "normal" as const,
         input: "",
     };
 }

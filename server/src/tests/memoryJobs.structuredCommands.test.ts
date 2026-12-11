@@ -62,8 +62,7 @@ describe("structured memory job hand-offs", () => {
                 file: path.join(rootDir, "save", "data", "resources.sqlite"),
                 kinds: createKindRegistry(DEFAULT_RESOURCE_KINDS),
             });
-        const testJob = (chaId: string) =>
-            job("command", chaId, { mode: "manual" }, { command: { type: "memoryTest" } });
+        const testJob = (chaId: string) => job("command", chaId, {}, { command: { type: "memoryTest" } });
 
         const pendingFlush = async () => {
             const chaId = await seedCharacter({ messages });
@@ -87,7 +86,7 @@ describe("structured memory job hand-offs", () => {
             return { chaId, store, page, event };
         };
         const flushJob = (chaId: string) =>
-            job("command", chaId, { mode: "manual" }, { command: { type: "memoryFlush" }, hooks: pluginHooks });
+            job("command", chaId, {}, { command: { type: "memoryFlush" }, hooks: pluginHooks });
 
         it("returns a flush result in done after writing the pages and settled events on the writer lease", async () => {
             const { chaId, store, page, event } = await pendingFlush();
@@ -298,7 +297,7 @@ describe("structured memory job hand-offs", () => {
             job(
                 "command",
                 chaId,
-                { mode: "manual" },
+                {},
                 {
                     command: {
                         type: "memoryCompactPreview",
@@ -474,7 +473,7 @@ describe("structured memory job hand-offs", () => {
             const reviewed = await job(
                 "command",
                 chaId,
-                { mode: "manual" },
+                {},
                 {
                     command: { type: "memoryThreadReview", threadIds: ["promise"] },
                 },
@@ -521,7 +520,7 @@ describe("structured memory job hand-offs", () => {
             const second = { title: "The ferry", synopsis: "Mira reached the landing." };
             state.summaries = [JSON.stringify(first), JSON.stringify(second)];
             const command = (fields: Record<string, unknown>) =>
-                job("command", chaId, { mode: "manual" }, { command: { type: "memoryChapters", ...fields } });
+                job("command", chaId, {}, { command: { type: "memoryChapters", ...fields } });
             const made = await command({ limit: 1 });
             expect(made.terminal).toMatchObject({
                 type: "done",
@@ -601,7 +600,7 @@ describe("structured memory job hand-offs", () => {
             const result = await job(
                 "command",
                 chaId,
-                { mode: "manual" },
+                {},
                 { command: { type: "memoryChapters", limit: 1 }, hooks: pluginHooks },
             );
             expect(result.terminal).toMatchObject({ type: "error", message: expect.stringMatching(message) });
@@ -639,7 +638,7 @@ describe("structured memory job hand-offs", () => {
                     ],
                 });
                 state.summaries = [analysis(0)];
-                const result = await job("command", chaId, { mode: "manual" }, { command: { type: "memoryRecord" } });
+                const result = await job("command", chaId, {}, { command: { type: "memoryRecord" } });
                 expect(result.terminal).toMatchObject({ type: "done", result: { memoryRecord: "completed" } });
                 expect(summaries()).toHaveLength(1);
                 const persona = (await single("personas")).data.find(
@@ -703,12 +702,7 @@ describe("structured memory job hand-offs", () => {
                 }),
                 '{"wrong": []}',
             ];
-            const failed = await job(
-                "command",
-                chaId,
-                { mode: "manual" },
-                { command: { type: "memoryRecord", messageId: "a1" } },
-            );
+            const failed = await job("command", chaId, {}, { command: { type: "memoryRecord", messageId: "a1" } });
             expect(failed.terminal).toMatchObject({ type: "error" });
             const contents = store.memory.readContents(chaId, "k")!;
             const run = store.memory.readRecord(chaId, "k", "runs", contents.runs.at(-1)!.id)!.data;
@@ -766,12 +760,7 @@ describe("structured memory job hand-offs", () => {
                     }),
                     '{"patches":[]}',
                 ];
-                const result = await job(
-                    "command",
-                    chaId,
-                    { mode: "manual" },
-                    { command: { type: "memoryRecord", messageId: "a1" } },
-                );
+                const result = await job("command", chaId, {}, { command: { type: "memoryRecord", messageId: "a1" } });
                 expect(result.terminal).toMatchObject({
                     type: "done",
                 });
@@ -811,12 +800,7 @@ describe("structured memory job hand-offs", () => {
             });
             await setChatMeta(chaId, { memoryProfileId: "chat-memory" });
             state.summaries = [analysis(0)];
-            const result = await job(
-                "command",
-                chaId,
-                { mode: "manual" },
-                { command: { type: "memoryRecord", messageId: "a1" } },
-            );
+            const result = await job("command", chaId, {}, { command: { type: "memoryRecord", messageId: "a1" } });
             expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
             expect(summaries().map(({ body }) => body.model)).toEqual(["chat-memory-model"]);
             const store = testStore();
@@ -1063,7 +1047,7 @@ describe("structured memory job hand-offs", () => {
                         );
                     const beforeChat = await readChat(chaId);
                     const beforeMemory = readRecordSet(store.memory, chaId, "k");
-                    const result = await job("command", chaId, { mode: "manual" }, { command, hooks: pluginHooks });
+                    const result = await job("command", chaId, {}, { command, hooks: pluginHooks });
                     if (reason === "rebuild") {
                         expect(result.status).toBe(409);
                         expect(result.body).toEqual({ error: "memoryRebuilding" });
@@ -1162,7 +1146,7 @@ describe("structured memory job hand-offs", () => {
                 const result = await job(
                     "command",
                     chaId,
-                    { mode: "manual" },
+                    {},
                     {
                         command: { type: "memoryRecord", messageId: "a2" },
                         hooks: pluginHooks,
@@ -1226,7 +1210,7 @@ describe("structured memory job hand-offs", () => {
             ]) {
                 const chaId = await seedCharacter({ messages });
                 await setChatMeta(chaId, { memoryEnabled: false });
-                const off = await job("command", chaId, { mode: "manual" }, { command });
+                const off = await job("command", chaId, {}, { command });
                 expect(off.terminal).toMatchObject({
                     type: "error",
                     message: expect.stringMatching(/memory is turned off/i),
@@ -1237,7 +1221,7 @@ describe("structured memory job hand-offs", () => {
                     outcome: "queued",
                     status: { kind: "structuredMemory", taskId: "record", state: "queued", done: 0, total: 0 },
                 };
-                const on = await job("command", chaId, { mode: "manual" }, { command });
+                const on = await job("command", chaId, {}, { command });
                 expect(on.terminal?.type, JSON.stringify(on.terminal)).toBe("done");
             }
         });
@@ -1249,7 +1233,7 @@ describe("structured memory job hand-offs", () => {
                 status: { kind: "structuredMemory", taskId: "record", state: "queued", done: 0, total: 0 },
             };
             for (const command of [{ type: "memoryRecord", messageId: "a2" }, { type: "memoryRecord" }]) {
-                const result = await job("command", chaId, { mode: "manual" }, { command });
+                const result = await job("command", chaId, {}, { command });
                 expect(result.terminal?.type, JSON.stringify(result)).toBe("done");
             }
             expect(
@@ -1260,29 +1244,14 @@ describe("structured memory job hand-offs", () => {
             ]);
             expect((await readChat(chaId)).data.message).toEqual(messages);
             for (const messageId of ["", null, 42]) {
-                const invalid = await job(
-                    "command",
-                    chaId,
-                    { mode: "manual" },
-                    { command: { type: "memoryRecord", messageId } },
-                );
+                const invalid = await job("command", chaId, {}, { command: { type: "memoryRecord", messageId } });
                 expect(invalid.status).toBe(400);
             }
-            const user = await job(
-                "command",
-                chaId,
-                { mode: "manual" },
-                { command: { type: "memoryRecord", messageId: "u1" } },
-            );
+            const user = await job("command", chaId, {}, { command: { type: "memoryRecord", messageId: "u1" } });
             expect(user.terminal).toMatchObject({ type: "error" });
             expect(fake.records).toHaveLength(2);
             fake.recordAnswer = { outcome: "refused", reason: "queueFull" };
-            const full = await job(
-                "command",
-                chaId,
-                { mode: "manual" },
-                { command: { type: "memoryRecord", messageId: "a2" } },
-            );
+            const full = await job("command", chaId, {}, { command: { type: "memoryRecord", messageId: "a2" } });
             expect(full.terminal).toMatchObject({ type: "error", message: expect.stringContaining("Too many chats") });
         });
 
@@ -1304,7 +1273,7 @@ describe("structured memory job hand-offs", () => {
                     const result = await job(
                         "command",
                         chaId,
-                        { mode: "manual" },
+                        {},
                         {
                             command: { type: "memoryRecord", messageId: "a1" },
                             hooks: pluginHooks,
@@ -1362,7 +1331,7 @@ describe("structured memory job hand-offs", () => {
                 const result = await job(
                     "command",
                     chaId,
-                    { mode: "manual" },
+                    {},
                     {
                         command: { type: "memoryRecord", messageId: "a2" },
                         hooks: pluginHooks,

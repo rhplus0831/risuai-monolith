@@ -435,7 +435,7 @@ describe("structured memory job hand-offs", () => {
                 const { terminal } = await job(
                     "send",
                     chaId,
-                    { mode: "normal", input, userMessageId: "question" },
+                    { input, userMessageId: "question" },
                     pluginModel
                         ? {
                               hooks: {
@@ -524,7 +524,6 @@ describe("structured memory job hand-offs", () => {
             }
 
             const { terminal } = await job("send", chaId, {
-                mode: "normal",
                 input: "Continue the scene.",
                 userMessageId: "question",
             });

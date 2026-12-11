@@ -475,7 +475,7 @@ describe("chat checkpoint routes", () => {
                 await s.json("/api/generations", {
                     kind,
                     clientId: "tab",
-                    context: { ...ref, ...bound, chatRevision: revision, input: "", mode: "normal" },
+                    context: { ...ref, ...bound, chatRevision: revision, input: "" },
                     ...(kind === "command" ? { command: { type: "button", data: "" } } : {}),
                 }),
                 200,

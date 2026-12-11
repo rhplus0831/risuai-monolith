@@ -1741,7 +1741,6 @@
             kind: "command",
             command: { type: "form", key, values },
             label: "button",
-            context: { mode: "form" },
         });
         if (outcome === "started" || outcome === "replayed") {
             ReloadChatPointer.update((v) => {

@@ -121,7 +121,6 @@ function reviewChat(reviewProfile = "", remote = false) {
                     presetId: scope.promptPreset.id,
                     modelPresetId: scope.modelPreset.id,
                     personaId: scope.effectivePersona.id,
-                    mode: "manual",
                     input: "",
                     chatRevision: scope.chatRevision,
                 },

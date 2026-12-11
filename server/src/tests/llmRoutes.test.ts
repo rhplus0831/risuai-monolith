@@ -855,7 +855,7 @@ describe("auxiliary requests across a handoff", () => {
             const create = await client.json("/api/generations", {
                 kind: "send",
                 clientId: "tab-1",
-                context: { ...ids, characterId: "c", chatId: "k", mode: "normal", input: "", chatRevision: revision },
+                context: { ...ids, characterId: "c", chatId: "k", input: "", chatRevision: revision },
                 hooks: { ...NO_GENERATION_HOOKS, scripts: ["editoutput"] },
             });
             expect(create.status).toBe(200);

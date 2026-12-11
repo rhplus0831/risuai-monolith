@@ -221,7 +221,6 @@ it("records the newest message or resumes the chat through a job, and disables r
         kind: "command",
         command: { type: "memoryRecord", messageId: "a2" },
         label: "memoryRecord",
-        context: { mode: "manual" },
     });
     props.locked = true;
     flushSync();
@@ -247,7 +246,6 @@ it("records the newest message or resumes the chat through a job, and disables r
         kind: "command",
         command: { type: "memoryRecord" },
         label: "memoryRecord",
-        context: { mode: "manual" },
     });
 });
 
@@ -285,7 +283,6 @@ it("records one-call work immediately and asks before multiple calls or an unrea
         kind: "command",
         command: { type: "memoryRecord", messageId: "a2" },
         label: "memoryRecord",
-        context: { mode: "manual" },
     });
 });
 

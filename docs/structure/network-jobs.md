@@ -44,9 +44,10 @@ send asks another browser to start the send and provide those callbacks.
   `releaseCompletionHold`.
 - Socket/events: `GenerationFollow`, `followGenerationJob`, `JobChatView`, `applyGenerationEvent`,
   `releaseGenerationJob`, `detachGenerationJob`, `resyncAfterLocalWork`, `requestResync`, `dispatcher`.
-- `src/ts/process/serverCommands.ts`: `prepareServerJob` is the shared local-job and remote-send preflight.
-  `followJobToEnd` and `resumeServerJobs` own follow and recovery lifetimes. `jobChatView` and `attachChatRevision` name
-  the job chat's view.
+- `src/ts/process/serverCommands.ts`: `prepareServerJob` is the shared local-job and remote-send preflight. At create,
+  `kind` and a command job's `command.type` identify the action. `GenerationContext` always carries `input` as a string,
+  empty when there is no input. `followJobToEnd` and `resumeServerJobs` own follow and recovery lifetimes. `jobChatView`
+  and `attachChatRevision` name the job chat's view.
 - `src/ts/network/handoff.ts`: local preferences, offers, acceptance, presence and manual requests; module contract,
   `replaceHandoffOffers`, `receiveHandoffOffer`, `setHandoffWork`, `connectedClients`, `handoffTargets`, `handOffJob`.
   `src/lib/Others/HandoffStatus.svelte` renders worker progress.

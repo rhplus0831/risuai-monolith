@@ -192,7 +192,6 @@ describe("POST /api/translate/message with the Echo model", () => {
                 characterId: "c",
                 chatId: "k",
                 ...ids,
-                mode: "normal",
                 input: "",
                 chatRevision: (await readChat()).revision,
             },

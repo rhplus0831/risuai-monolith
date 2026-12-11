@@ -213,7 +213,6 @@ it.each([false, true])(
                         characterId: "c",
                         chatId: "k",
                         ...f.binding,
-                        mode: "normal",
                         input: "",
                         chatRevision: f.store.chatRevision("c", "k")!,
                     },

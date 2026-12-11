@@ -425,7 +425,6 @@ export async function job(
                     modelPresetId,
                     personaId,
                     selectedPersonaId: personaId,
-                    mode: kind,
                     input: "",
                     chatRevision: chat.revision,
                     ...extra,

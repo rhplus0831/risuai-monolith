@@ -543,7 +543,7 @@ describe("a send with the Echo model and a banned script", () => {
                 `    }`,
                 `    return realRun(spec);`,
                 `};`,
-                `const created = await required(await client.json("/api/generations", { kind: "send", clientId: "charset-test", context: { characterId: "speaker", chatId: "k", presetId, modelPresetId, personaId, mode: "send", input: "", chatRevision: before.revision } }));`,
+                `const created = await required(await client.json("/api/generations", { kind: "send", clientId: "charset-test", context: { characterId: "speaker", chatId: "k", presetId, modelPresetId, personaId, input: "", chatRevision: before.revision } }));`,
                 `jobId = (await created.json()).jobId;`,
                 `let terminal = null;`,
                 `for (let i = 0; i < 2000 && !terminal; i++) {`,

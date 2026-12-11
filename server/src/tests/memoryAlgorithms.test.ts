@@ -838,7 +838,6 @@ describe("what the server adds to the algorithms", () => {
                     characterId: "c",
                     chatId: "k",
                     ...binding,
-                    mode: "normal",
                     input: "",
                     chatRevision: store.chatRevision("c", "k")!,
                 });

@@ -1133,7 +1133,6 @@ it("derives the writer line from current state and dispatches record and resume 
             kind: "command",
             command: { type: "memoryRecord", messageId: "a1" },
             label: "memoryRecord",
-            context: { mode: "manual" },
         },
     ]);
     settings.hypaV3Presets.items[0].settings.structured!.cadence = "manual";
@@ -1158,7 +1157,6 @@ it("derives the writer line from current state and dispatches record and resume 
             kind: "command",
             command: { type: "memoryRecord" },
             label: "memoryRecord",
-            context: { mode: "manual" },
         },
     ]);
     state.runs = [];

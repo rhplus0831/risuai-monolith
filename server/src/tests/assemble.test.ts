@@ -287,7 +287,6 @@ async function previewJob(s: Server, fixture: Fixture, kind: "preview" | "previe
                 modelPresetId,
                 personaId: chat.data.bindedPersona ?? selectedPersona.id,
                 selectedPersonaId: selectedPersona.id,
-                mode: kind,
                 input: "",
                 chatRevision: chat.revision,
                 client: { viewport: scenario.environment.viewport, browserLanguage: scenario.environment.locale },

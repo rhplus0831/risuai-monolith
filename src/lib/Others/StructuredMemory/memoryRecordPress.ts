@@ -71,7 +71,6 @@ export async function pressMemoryRecord(owner: AnyClientCharacter, chatRef: Chat
         kind: "command",
         command: { type: "memoryRecord", ...(messageId === undefined ? {} : { messageId }) },
         label: "memoryRecord",
-        context: { mode: "manual" },
     });
     if (outcome === "followed") {
         alertToast(text.busy);
@@ -88,7 +87,6 @@ export async function pressMemoryFlush(owner: AnyClientCharacter, chatRef: ChatR
         kind: "command",
         command: { type: "memoryFlush" },
         label: "memoryFlush",
-        context: { mode: "manual" },
     });
     if (outcome === "followed") {
         alertToast(language.structuredMemory.receipt.busy);
@@ -113,7 +111,6 @@ export async function pressMemoryTest(
         kind: "command",
         command: { type: "memoryTest" },
         label: "memoryTest",
-        context: { mode: "manual" },
     });
     if (outcome === "followed") {
         alertToast(language.structuredMemory.receipt.busy);
@@ -160,7 +157,6 @@ export async function pressMemoryChapters(
         kind: "command",
         command,
         label: "memoryChapters",
-        context: { mode: "manual" },
     });
     if (outcome === "followed") {
         alertToast(language.structuredMemory.receipt.busy);
@@ -185,7 +181,6 @@ export async function pressMemoryThreadReview(owner: AnyClientCharacter, chatRef
             kind: "command",
             command: { type: "memoryThreadReview", threadIds },
             label: "memoryThreadReview",
-            context: { mode: "manual" },
         });
         if (outcome === "followed") {
             alertToast(language.structuredMemory.receipt.busy);
@@ -217,7 +212,6 @@ export async function pressMemoryCompactPreview(
             kind: "command",
             command: { type: "memoryCompactPreview", ...target },
             label: "memoryCompactPreview",
-            context: { mode: "manual" },
         });
         if (outcome === "followed") {
             alertToast(language.structuredMemory.receipt.busy);
@@ -243,7 +237,6 @@ async function runRebuildCommand(
         kind: "command",
         command,
         label: "memoryRebuild",
-        context: { mode: "manual" },
     });
     if (outcome === "followed") {
         alertToast(language.structuredMemory.receipt.busy);

@@ -152,7 +152,6 @@ function timeline(count: number, chapterProfile = "") {
                         presetId: scope.promptPreset.id,
                         modelPresetId: scope.modelPreset.id,
                         personaId: scope.effectivePersona.id,
-                        mode: "manual",
                         input: "",
                         chatRevision: scope.chatRevision,
                     },

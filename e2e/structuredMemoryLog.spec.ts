@@ -236,7 +236,6 @@ async function runMemory(page: Page, command: LogCommand) {
                     kind: "command",
                     command,
                     label: command.type,
-                    context: { mode: "manual" },
                 },
                 { reports },
             );

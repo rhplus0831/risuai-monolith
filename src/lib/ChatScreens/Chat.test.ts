@@ -482,10 +482,7 @@ describe("chat row form submissions", () => {
         const [target, capturedRef, request] = vi.mocked(runServerJob).mock.calls[0];
         expect(target).toBe(character);
         expect(capturedRef).toEqual(ref);
-        expect(request).toMatchObject({
-            kind: "command",
-            context: { mode: "form" },
-        });
+        expect(request.kind).toBe("command");
         expect(request.command).toEqual({
             type: "form",
             key: "survey",

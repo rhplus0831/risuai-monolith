@@ -1611,7 +1611,6 @@ describe("shared display scopes", () => {
     const loaderContext = (h: Harness, chatId = "k") => ({
         ...h.request("context").context,
         chatId,
-        mode: "transform" as const,
         input: "",
         chatRevision: "",
     });

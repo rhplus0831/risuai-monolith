@@ -158,7 +158,7 @@ async function setup() {
             });
             wake?.();
         });
-    const context = { characterId: "c", chatId: "k", ...bound, mode: "normal", input: "", chatRevision: revision() };
+    const context = { characterId: "c", chatId: "k", ...bound, input: "", chatRevision: revision() };
     const created = jobs.create({ kind: "send", context, clientId: "tab" }, store.epoch());
     if (!created.ok) throw new Error(`Admission failed: ${JSON.stringify(created.body)}`);
     const listener = createServer();

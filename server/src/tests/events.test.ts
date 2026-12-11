@@ -372,7 +372,6 @@ describe("the live-update socket on the server", () => {
                         ...bound,
                         characterId: "c",
                         chatId: "k",
-                        mode: "normal",
                         input: "private prompt",
                         chatRevision,
                     },
@@ -484,7 +483,7 @@ describe("the live-update socket on the server", () => {
             kind: "send",
             clientId: "creator",
             handoff: "prefer",
-            context: { ...bound, characterId: "c", chatId: "k", mode: "normal", input: "", chatRevision },
+            context: { ...bound, characterId: "c", chatId: "k", input: "", chatRevision },
         });
         expect(created.status).toBe(200);
         const { jobId } = (await created.json()) as { jobId: string };

@@ -788,7 +788,6 @@ export function createMemoryTasks(deps: {
             presetId: input.effective.presetId,
             modelPresetId: input.effective.modelPresetId,
             personaId: input.binding.personaId,
-            mode: "memory",
             input: "",
             chatRevision: input.admittedRevision,
             ...(input.speakerId !== null ? { speakerChaId: input.speakerId } : {}),

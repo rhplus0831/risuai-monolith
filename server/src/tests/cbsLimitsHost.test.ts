@@ -335,7 +335,6 @@ function bindingsSetup(options: { desc?: string; triggerscript?: triggerscript[]
         presetId: "p",
         modelPresetId: "m",
         personaId: "u",
-        mode: "button",
         input: "",
         chatRevision: store.chatRevision("c", "k")!,
     };

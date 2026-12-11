@@ -68,7 +68,6 @@ function harness() {
         modelPresetId,
         personaId,
         speakerChaId: "named",
-        mode: "normal",
         input: "",
         chatRevision: "",
     };
