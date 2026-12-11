@@ -21,16 +21,14 @@ import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { characterVersionsKind, overlayPinnedVersion } from "../jobs/effectiveCharacter.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
 import { isValidResourceId, RESOURCE_KIND } from "../../../shared/resources.ts";
-import { validHistoryDependencies } from "./chatHistoryStore.ts";
+import { CAPTURED_MEMORY_KINDS as memoryKinds, parseHistoryMemoryManifest } from "./chatHistoryStore.ts";
 import { contentPageHash } from "./contentPages.ts";
 import type { ResourceKindRegistry } from "./kinds.ts";
 import { checkMemoryRow, memoryRowClaims, messageSourceHash } from "./memoryStore.ts";
 import type { ResourceBatchOperation, ResourceStore } from "./resourceStore.ts";
 import type { MaintenanceGate } from "./snapshots.ts";
 
-const memoryKinds = ["pages", "events", "threads", "facts"] as const;
 type MemoryKind = (typeof memoryKinds)[number];
-type Manifest = Record<MemoryKind, string[]>;
 
 export class CaptureRefusal extends Error {
     readonly code: "missing" | "corrupt" | "characterGone" | "groupArchived" | "maintenance" | "epochMismatch";
@@ -92,17 +90,9 @@ export function openCapture(file: string, id: string) {
             if (!page || contentPageHash(page.text) !== hash) throw new CaptureRefusal("corrupt");
             return parse(page.text);
         };
-        const manifest = read(row.memory);
-        if (
-            !isPlainObject(manifest) ||
-            Object.keys(manifest).some((key) => ![...memoryKinds, "dependencies"].includes(key)) ||
-            (manifest.dependencies !== undefined && !validHistoryDependencies(manifest.dependencies))
-        )
-            throw new CaptureRefusal("corrupt");
-        const dependencies = validHistoryDependencies(manifest.dependencies) ? manifest.dependencies : undefined;
-        if (manifest.facts === undefined) manifest.facts = [];
-        for (const kind of memoryKinds) hashes(manifest[kind]);
-        const memory = manifest as Manifest;
+        const manifest = parseHistoryMemoryManifest(read(row.memory));
+        if (!manifest) throw new CaptureRefusal("corrupt");
+        const { dependencies, ...memory } = manifest;
         let closed = false;
         const close = () => {
             if (!closed) {

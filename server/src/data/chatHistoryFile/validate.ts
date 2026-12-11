@@ -11,7 +11,7 @@ import { isPlainObject } from "../../../../shared/valueKinds.ts";
 import {
     CAPTURED_MEMORY_KINDS,
     captureContentHash,
-    validHistoryDependencies,
+    parseHistoryMemoryManifest,
     type ChatHistoryFileReport,
     HISTORY_RETENTION_INDEXES_SQL,
     HISTORY_TABLES_SQL,
@@ -41,10 +41,10 @@ import { ResourceValidationError, serialize } from "../resourceStore.ts";
  *   messages in the checkpoint preview's shape, and pages, fields, and memory naming pages that exist. The message pages parse
  *   and each message passes the stored message check, with message ids unique across the capture's
  *   pages, `messageCount` their number and `userTurns` the user messages'. Field pages parse as JSON,
- *   under any field name (`__proto__` included). The memory manifest lists exactly the captured kinds'
- *   chunks, and every chunk row passes the stored memory row check, with ids unique per kind and at most
- *   one scene page across the capture's chunks; a capture holding a record has `memoryRows` 1. Its
- *   `contentHash` is recomputed with the store's own function.
+ *   under any field name (`__proto__` included). The memory manifest lists the captured kinds' chunks
+ *   and optional dependencies. Older manifests may omit facts. Every chunk row passes the stored
+ *   memory row check, with ids unique per kind and at most one scene page across the capture's chunks.
+ *   A capture holding a record has `memoryRows` 1. The store's own function recomputes its `contentHash`.
  * - References: every `historyPageRefs` row, whatever capture it names, so a capture's refs are exactly
  *   the pages it names and no ref names a capture that does not exist; and every page is named by a
  *   capture, as the store's deletes leave no page that no capture names.
@@ -265,21 +265,12 @@ function checkMessagePage(text: string): MessagePage {
     return page;
 }
 
-/** A memory manifest page: the captured kinds (each an array of chunk hashes) and optional `dependencies`. */
-function checkManifest(text: string): Record<(typeof CAPTURED_MEMORY_KINDS)[number], string[]> {
-    const manifest = parseContent(text);
-    if (
-        !isPlainObject(manifest) ||
-        Object.keys(manifest).some((key) => ![...CAPTURED_MEMORY_KINDS, "dependencies"].includes(key)) ||
-        (manifest.dependencies !== undefined && !validHistoryDependencies(manifest.dependencies)) ||
-        !CAPTURED_MEMORY_KINDS.every((kind) => {
-            const chunks = manifest[kind];
-            return Array.isArray(chunks) && chunks.every((hash) => typeof hash === "string");
-        })
-    ) {
+function checkManifest(text: string) {
+    const manifest = parseHistoryMemoryManifest(parseContent(text));
+    if (!manifest) {
         throw new ChatHistoryFileRefusal("must list chunk hashes by captured record kind");
     }
-    return manifest as Record<(typeof CAPTURED_MEMORY_KINDS)[number], string[]>;
+    return manifest;
 }
 
 /** What the rules across a capture's chunks of one kind need of a checked chunk. */
@@ -405,7 +396,7 @@ function walk(source: DatabaseSync): Omit<ChatHistoryFileReport, "size" | "mtime
     const captureIds = new Set<string>();
     const messagePages = new Map<string, MessagePage>();
     const fieldPages = new Set<string>();
-    const manifests = new Map<string, Record<(typeof CAPTURED_MEMORY_KINDS)[number], string[]>>();
+    const manifests = new Map<string, ReturnType<typeof checkManifest>>();
     const memoryChunks = new Map<string, MemoryChunk>();
     let captures = 0;
     let pinnedCaptures = 0;

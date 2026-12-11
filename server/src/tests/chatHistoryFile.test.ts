@@ -266,6 +266,25 @@ it.each([
     expect(after.countedBytes).toBe(before.countedBytes);
 });
 
+it("round-trips history containing a capture from before the facts list was added", async () => {
+    const source = await start();
+    await seed(source);
+    // Only the chat with memory predates facts. The other capture has the current manifest.
+    const id = withDb(join(source.savePath, "data", "chat-history.sqlite"), (db) =>
+        rewriteManifest(db, 1, { facts: undefined }),
+    );
+
+    const client = await start();
+    const response = await upload(client, await exported(source));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ lineages: 2, captures: 2 });
+    const download = await client.json(path("download"), { id }, {}, null);
+    expect(download.status).toBe(200);
+    expect(await download.json()).toMatchObject({
+        structuredMemory: [{ chatId: ref.chatId, pages: memoryRecords(["arrival"]).pages, facts: [] }],
+    });
+});
+
 it("keeps an imported pin through cleanup after its lineage keys are cleared and the chat is absent", async () => {
     const source = await start();
     await seed(source);
@@ -389,7 +408,7 @@ it("waits for the worker to terminate before rejecting an aborted task", async (
 });
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-type CaptureRow = { seq: number; pages: string; fields: string; memory: string; memoryRows: number };
+type CaptureRow = { seq: number; id: string; pages: string; fields: string; memory: string; memoryRows: number };
 function rehashCapture(db: DatabaseSync, row: CaptureRow, pages: string[]) {
     const contentHash = hash(
         JSON.stringify({
@@ -399,12 +418,30 @@ function rehashCapture(db: DatabaseSync, row: CaptureRow, pages: string[]) {
             memoryRows: row.memoryRows === 1,
         }),
     );
-    db.prepare("UPDATE historyCaptures SET pages = ?, contentHash = ?, memoryRows = ? WHERE seq = ?").run(
+    db.prepare("UPDATE historyCaptures SET pages = ?, contentHash = ?, memoryRows = ?, memory = ? WHERE seq = ?").run(
         JSON.stringify(pages),
         contentHash,
         row.memoryRows,
+        row.memory,
         row.seq,
     );
+}
+
+/** Change one seeded capture's manifest while keeping its hashes and references consistent. */
+function rewriteManifest(db: DatabaseSync, memoryRows: 0 | 1, changes: Record<string, unknown>) {
+    const row = db.prepare("SELECT * FROM historyCaptures WHERE memoryRows = ?").get(memoryRows) as CaptureRow;
+    const page = db.prepare("SELECT text FROM historyPages WHERE hash = ?").get(row.memory) as { text: string };
+    const text = JSON.stringify({ ...JSON.parse(page.text), ...changes });
+    const memory = hash(text);
+    db.prepare("UPDATE historyPages SET hash = ?, bytes = ?, text = ? WHERE hash = ?").run(
+        memory,
+        Buffer.byteLength(text),
+        text,
+        row.memory,
+    );
+    db.prepare("UPDATE historyPageRefs SET hash = ? WHERE hash = ?").run(memory, row.memory);
+    rehashCapture(db, { ...row, memory }, JSON.parse(row.pages) as string[]);
+    return row.id;
 }
 
 const corruptions: { name: string; tamper: (db: DatabaseSync) => void; memory?: Parameters<typeof seed>[2] }[] = [
@@ -448,6 +485,14 @@ const corruptions: { name: string; tamper: (db: DatabaseSync) => void; memory?: 
             const text = JSON.stringify("Unreferenced 한글 😀");
             db.prepare("INSERT INTO historyPages VALUES (?, ?, ?)").run(hash(text), Buffer.byteLength(text), text);
         },
+    },
+    {
+        name: "a null facts list in a memory manifest",
+        tamper: (db) => rewriteManifest(db, 1, { facts: null }),
+    },
+    {
+        name: "a missing threads list in an otherwise empty memory manifest",
+        tamper: (db) => rewriteManifest(db, 0, { threads: undefined }),
     },
     {
         name: "a memory page with memoryRows set to 0",

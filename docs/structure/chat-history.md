@@ -102,8 +102,8 @@
 - Incremental capture reuses page hashes when page text is unchanged. Unchanged chat or memory revisions reuse their
   validated page manifests without rereading the corresponding source rows; damaged reusable pages are rebuilt.
 - The memory manifest page also lists the capture's dependencies: the character's asset keys and the inlay records its
-  messages, metadata and captured memory pages, events and threads name (each memory row decoded from its JSON string
-  first). Restore uses them to recreate missing inlay records, and the asset mark keeps their assets.
+  messages, metadata and captured memory pages, events, threads and facts name (each memory row decoded from its JSON
+  string first). Restore uses them to recreate missing inlay records, and the asset mark keeps their assets.
 
 ### Pass and cleanup
 
@@ -171,7 +171,7 @@
   until its output is read, cancelled or cut off.
 - Both actions follow `exportChatMemory`: sealed `hypaV3Data` goes, candidates are normalized, and message and candidate
   `generationInfo.memory` receipts go only when `memoryRows` is true. Structured memory appears in files only when at
-  least one page, event, or thread exists.
+  least one page, event, thread, or fact exists.
 - "New chat from backup" keeps the client character precheck, then sends only the capture id and localized date. The
   server checks maintenance (409), character existence (404 `characterGone`), and archived groups (409 `groupArchived`)
   before preparation and again inside the transaction. It assigns a UUID, appends a non-empty date label to the captured
@@ -215,6 +215,9 @@
 - The import's walk takes a file with exactly the store's layout, plus none, either, or both retention indexes when each
   one's stored SQL text matches `HISTORY_RETENTION_INDEXES_SQL`. The destination store creates its own retention indexes
   on open. The `SCHEMA_VERSION` stays the same.
+- Capture reuse, reads and file imports share `parseHistoryMemoryManifest`. Earlier version-1 manifests may omit
+  `facts`. The parser supplies an empty list in memory and keeps the original page hash. The other three lists (`pages`,
+  `events`, `threads`) are required. Every supplied list must contain only chunk hashes.
 - `POST import[?replace=1&generation=…]`: the route header states the admission, the `replaceRequired` answer before the
   body is read, the spool under `save/.tmp`, the walk in the worker, and the disk checks. After the walk it checks for
   twice the staged file size, calls `pass.pause()`, which drains the pass's worker, and, after a last check of the
@@ -354,8 +357,8 @@
 
 ### Limitations
 
-- A capture holds memory pages, events and threads, trashed pages included, which a chat export leaves out; runs,
-  chapters, staged rebuild rows and `memory_state` are not captured.
+- A capture holds memory pages, events, threads and facts. It includes trashed pages, which a chat export leaves out.
+  Runs, chapters, staged rebuild rows and `memory_state` are not captured.
 - Only the timed pass covers what the loss hook does not precede: a text edit, a one-id `remove`, a metadata field set
   or unset, a candidate switch, a translation cleared, and a structured memory clear or rebuild. What such a change
   destroys comes back only as the chat was when last examined: one interval old at most while passes succeed, older

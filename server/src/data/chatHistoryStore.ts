@@ -43,15 +43,15 @@ import { BUSY_TIMEOUT_MS } from "./resourceStore.ts";
  *
  * What a capture holds: the chat's message rows as stored, in position order; every top-level field of
  * its stored metadata (`chats.meta`), each as a page of its own, so a capture stands without its chat;
- * and its structured memory records of the three kinds a chat file carries, pages (trashed pages
- * included, which a chat export leaves out), events, and threads, as chunks a manifest page lists. A
- * chunk is a JSON array of strings, each a row's stored text, as a checkpoint's are. A capture also
+ * and its structured memory pages (including trashed pages, which a chat export leaves out), events,
+ * threads, and facts in chunks listed on a manifest page. As in a checkpoint, each chunk is a JSON
+ * array of strings containing the rows' stored text. A capture also
  * records whether the chat held a memory row of any kind, runs included (`memoryRows`): a chat file's
  * export removes the messages' memory receipts of a chat that did. Memory runs, chapters, a rebuild's
  * staged rows, `memory_state`, the trash mark, generation fences, checkpoints, and the checkpoint policy
  * are not captured. Rows are cut into pages by the checkpoint store's rule (`contentPages.ts`), so a
  * chat that only grew adds only its last pages. The memory manifest may also hold dependencies:
- * resolved character asset keys and the inlay records referenced by messages or metadata. This
+ * resolved character asset keys and the inlay records referenced by messages, metadata or memory. This
  * optional extension leaves older v1 manifests readable and keeps dependencies in the content hash,
  * byte accounting, page references, and asset retention walk.
  *
@@ -638,17 +638,16 @@ function parseFields(text: string | undefined): Map<string, string> | undefined 
         : undefined;
 }
 
-function parseManifest(text: string | undefined): HistoryMemoryManifest | undefined {
-    const value = parseStored(text);
-    return isPlainObject(value) &&
-        Object.keys(value).every(
-            (key) => CAPTURED_MEMORY_KINDS.includes(key as CapturedMemoryKind) || key === "dependencies",
-        ) &&
-        (value.dependencies === undefined || validHistoryDependencies(value.dependencies)) &&
-        CAPTURED_MEMORY_KINDS.every((kind) =>
-            isHashes(kind === "facts" && value[kind] === undefined ? [] : value[kind]),
-        )
-        ? ({ ...value, facts: value.facts ?? [] } as HistoryMemoryManifest)
+/** Early v1 captures omit facts. Supply an empty list only in memory, preserving the stored page hash. */
+export function parseHistoryMemoryManifest(value: unknown): HistoryMemoryManifest | undefined {
+    if (!isPlainObject(value)) return undefined;
+    const manifest: Record<string, unknown> = { facts: [], ...value };
+    return Object.keys(manifest).every(
+        (key) => CAPTURED_MEMORY_KINDS.includes(key as CapturedMemoryKind) || key === "dependencies",
+    ) &&
+        (manifest.dependencies === undefined || validHistoryDependencies(manifest.dependencies)) &&
+        CAPTURED_MEMORY_KINDS.every((kind) => isHashes(manifest[kind]))
+        ? (manifest as HistoryMemoryManifest)
         : undefined;
 }
 
@@ -1265,7 +1264,7 @@ export function createChatHistoryStore(options: {
             };
             const prevPages = parseHashes(newest?.pages);
             const prevFields = parseFields(newest?.fields);
-            const prevManifest = parseManifest(newest ? pageText(newest.memory) : undefined);
+            const prevManifest = newest && parseHistoryMemoryManifest(parseStored(pageText(newest.memory)));
             const sameChat = lineage?.keyEpoch === key.epoch && lineage.keyChatSeq === key.chatSeq;
 
             let pages: string[];
@@ -1621,14 +1620,14 @@ export function createChatHistoryStore(options: {
                 return normalizeCandidateFields(entry) as unknown as Message;
             }),
         );
-        const manifest = readPage(row.memory);
-        if (!isPlainObject(manifest)) {
+        const manifest = parseHistoryMemoryManifest(readPage(row.memory));
+        if (!manifest) {
             throw new CorruptCapture();
         }
         const records = Object.fromEntries(
             CAPTURED_MEMORY_KINDS.map((kind) => [
                 kind,
-                listOf(kind === "facts" && manifest[kind] === undefined ? [] : manifest[kind]).flatMap((hash) =>
+                manifest[kind].flatMap((hash) =>
                     listOf(readPage(hash)).map((text) => {
                         if (typeof text !== "string") {
                             throw new CorruptCapture();
