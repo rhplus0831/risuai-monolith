@@ -136,6 +136,10 @@ request, so a hub `304` reaches the browser without a body. `hubHeaders` and `as
 `UNTRUSTED_CONTENT_CSP` from `server/src/http/securityHeaders.ts`. Stored-credential operations use
 `server/src/llm/auxOps.ts` ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
 
+`server/src/http/pluginProxyGuard.ts` (`PluginProxyBlockedError`, `PluginProxyGuardOptions`,
+`validatePluginProxyTarget`, `fetchWithPluginProxyGuard`) enforces SSRF checks on `/proxy2` when
+`allowPluginPrivateNetwork` from `RESOURCE_KIND.pluginPermissions` in `server/src/app.ts` is false.
+
 ### Push routes
 
 `server/src/routes/push.ts` `registerPushRoutes` serves `GET /api/push/key`, `PUT /api/push/subscription`, and
@@ -258,6 +262,11 @@ message search, and the route module for its cap.
 - The tab's `fetchNative` can use `/proxy2` for a local-network URL. See
   [network clients](network-jobs.md#network-clients) for tab routing and [Proxy routes](#proxy-routes) for server
   admission.
+- Plugin `risuFetch` requests arrive with outer header `risu-plugin-fetch: 1`, which is stripped before upstream
+  dispatch. While `pluginPermissions.allowPrivateNetwork` is false, `fetchWithPluginProxyGuard` validates scheme,
+  hostname, and resolved IPs via `isRestrictedNetworkHost` before reading POST bodies and checks up to 5 manual
+  redirects, stripping `authorization`, `proxy-authorization`, and `cookie` cross-origin and returning `403` JSON on
+  `PluginProxyBlockedError`.
 - `createTransport` in `server/src/llm/transport.ts` fetches providers directly. For local OpenAI streams,
   `getLocalNetworkRequestOptions` supplies the profile timeout and the transport consumes `requestTimeoutMs`. A job's
   stream follows the job's [abort and owner-absence rules](server-generation.md#generation-channels).
@@ -337,6 +346,8 @@ layout has no reader or migration.
   removing it loses user data and registered keys.
 - Preserve the global cap and route-specific exceptions in [Request bodies](#request-bodies). Keep JSON decoding
   independent of the request charset and leave compressed bodies undecoded.
+- Strip `risu-plugin-fetch` from upstream proxy headers and keep `registerProxyRoutes`'s `allowPluginPrivateNetwork`
+  callback reading server-owned `pluginPermissions` so plugins cannot disable `/proxy2` SSRF enforcement.
 
 ## Recipes
 
@@ -375,7 +386,8 @@ for runner and timing rules.
   `pnpm --silent test:agent server/src/tests/{health,dataHealth,pluginUninstall}.test.ts`.
 - Process shutdown: `shutdown.test.ts` starts a real Node child and signals it. The whole file is
   [slow](test-harness.md#slow-test-table).
-- Storage and HTTP: `pnpm --silent test:agent server/src/tests/{assets,proxy}.test.ts`. The asset route, preview,
+- Storage and HTTP: `pnpm --silent test:agent server/src/tests/{assets,proxy}.test.ts` (`proxy.test.ts` also covers
+  `/proxy2` plugin SSRF blocking, DNS/redirect checks, and the `allowPrivateNetwork` opt-in). The asset route, preview,
   verification and thumbnail tests are in [asset tests](assets.md#tests).
 - Storage reclamation: `pnpm --silent test:agent server/src/tests/storageGc.test.ts` covers automatic asset reclamation,
   SQLite vacuum, the model and thumbnail cache budgets, and the staging retry queue, beside other areas' cleanup.

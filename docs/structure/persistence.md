@@ -157,6 +157,9 @@ local deletion, permission revocations, and restore handling.
   `src/ts/storage/resourceFlushWait.ts` and `VERIFICATION_READ_DEADLINE_MS` in the importer.
 - An inlay with metadata but missing media goes through `repairInlayMedia` in `src/ts/process/files/inlays.ts`. The
   importer still requires a successful `verifyInlay` before deleting the browser copy.
+- `importPermissions` catches `localStorage.setItem` errors such as `QuotaExceededError` when writing its completion
+  marker so cleanup of verified legacy `plugin_permissions` IndexedDB entries still runs and revoked grants do not
+  return on later boots.
 
 ### Access
 
@@ -327,6 +330,8 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
 - Formats metatron created during its own implementation phases are owed none: the version-1 and version-2 resource
   stores, fields and records marked "alpha, no migration", the removed browser stores. Those are refused or ignored,
   with a message where the user sees one, and changing them needs no converter.
+- `RESOURCE_KIND.pluginPermissions` (`shared/resources.ts`, `server/src/data/kinds.ts`) validates `allowPrivateNetwork`
+  as an optional boolean alongside `grants` and `lastGrantTime`.
 
 ## Recipes
 

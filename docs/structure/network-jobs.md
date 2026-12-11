@@ -20,8 +20,9 @@ send asks another browser to start the send and provide those callbacks.
 
 - `src/ts/globalApi.svelte.ts`: `globalFetch`, `fetchWithProxy`, `fetchNative`, and the tab-log helpers. Their comments
   own routing, proxy headers, timeouts, and log limits.
-- `shared/localNetwork.ts`: host classification shared with the server request layer; `isLocalNetworkHost`,
-  `isLocalNetworkUrl`. `src/ts/network/localNetwork.ts` is the client re-export.
+- `shared/localNetwork.ts`: host classification shared with the server request and proxy layers; `isLocalNetworkHost`,
+  `isLocalNetworkUrl`, `isRestrictedNetworkHost`, `isRestrictedNetworkUrl`. `src/ts/network/localNetwork.ts` is the
+  client re-export.
 - `src/ts/network/auxFetch.ts`: transport for stored LLM and auxiliary service credentials; `auxFetch`, `auxFetchJson`
   and their contracts.
 - `src/ts/network/channelCallSource.ts`: lookup of a captured callback's live targets; `channelCallTargets`,
@@ -88,7 +89,9 @@ send asks another browser to start the send and provide those callbacks.
   streaming path selects userscript or direct fetch. Their function comments specify headers, error and abort behavior.
 - The plugin `nativeFetch` adapter in `src/ts/plugins/apiV3/v3.svelte.ts` defaults to GET and passes only method,
   headers, body, and signal to `fetchNative`. It uses the host-call signal unless the caller supplies one. Both plugin
-  fetch adapters check the URL. See the adapter for header and body normalization.
+  fetch adapters check the URL, and `risuFetch` sets `pluginFetch: true` on `globalFetch` to pass `risu-plugin-fetch: 1`
+  to `/proxy2` and strip it from forwarded headers ([plugin sandbox](plugin-sandbox.md#invariants),
+  [Proxy routes](self-host-server.md#proxy-routes)). See the adapter for header and body normalization.
 - Plugin body interceptors are opt-in transport hooks. Configured request interception inserts prompt messages in the
   [LLM request layer](llm-requests.md#request-interception).
 
@@ -348,7 +351,7 @@ send asks another browser to start the send and provide those callbacks.
 ## Tests
 
 - Vitest:
-  `pnpm --silent test:agent src/ts/network src/ts/globalApiNativeFetch.test.ts src/ts/process/serverCommands*.test.ts shared/tests/notifications.test.ts`.
+  `pnpm --silent test:agent src/ts/network src/ts/globalApiNativeFetch.test.ts src/ts/process/serverCommands*.test.ts shared/tests/{notifications,localNetwork}.test.ts`.
   Slow: none in this selection.
 - `jobChannel.test.ts` covers notices, questions and memory progress. `jobChannel.callbacks.test.ts` covers callback
   dispatch and cancellation, and `jobChannel.callbackHandlers.test.ts` covers reply-tail, selected-chat and provider

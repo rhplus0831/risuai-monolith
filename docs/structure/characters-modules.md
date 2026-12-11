@@ -39,7 +39,7 @@ Read the module header or the named entrypoint with its code.
 ### Modules
 
 - `src/ts/process/modules.ts`: `RisuModule`, the codecs (`exportModule`, `exportModuleLegacy`, `readModule`), the
-  imports, `getModules` and its `getModule*` getters, and `moduleUpdate`.
+  imports, `getModules` and its `getModule*` getters, `applyModule`, and `moduleUpdate`.
 - The `.risum` layout and the server reader are `shared/moduleImport.ts` (`decodeModuleMain`, the route
   `server/src/routes/importModule.ts`); `shared/rpack.ts` owns `encodeRPack`/`decodeRPack`, which `src/ts/rpack/`
   bridges for the tab.
@@ -335,6 +335,9 @@ files. Both document the dispatch to the card, preset and module importers.
   the last row with that id is deleted. Persona, character and chat module links keep their ids.
 - Keep `character.modules`, `chat.modules`, `enabledModules`, and `moduleIntergration` distinct. Membership revisions
   invalidate the `getModules` memo synchronously; `getModuleAssets` returns detached tuples and must not be mutated.
+- `applyModule` confirms via `alertConfirm` (`language.applyModuleLowLevelWarning`) before copying triggers from a
+  `!module.lowLevelAccess` module onto a `lowLevelAccess` character, aborts cleanly on decline, and re-resolves
+  character and module after `await` ([STRUCTURE U4](../../STRUCTURE.md#ui)).
 
 ### Character creation
 
@@ -382,7 +385,7 @@ files. Both document the dispatch to the card, preset and module importers.
 ## Tests
 
 - Focused tab tests:
-  `pnpm --silent test:agent src/ts/characterCards src/ts/characters src/ts/exportBatches src/ts/assetList src/ts/personaImport src/ts/process/modulesImport src/ts/process/lorebook src/lib/SideBars/CharConfig src/lib/Setting/Pages/Module src/lib/Setting/Pages/PersonaSettings src/lib/Setting/Pages/personaGrid src/ts/storage/tests/{moduleCache,personaModuleLinks,moduleImportClient,charxImportClient,serverImportWait}`.
+  `pnpm --silent test:agent src/ts/characterCards src/ts/characters src/ts/exportBatches src/ts/assetList src/ts/personaImport src/ts/process/{modulesImport,modulesApply} src/ts/process/lorebook src/lib/SideBars/CharConfig src/lib/Setting/Pages/Module src/lib/Setting/Pages/PersonaSettings src/lib/Setting/Pages/personaGrid src/ts/storage/tests/{moduleCache,personaModuleLinks,moduleImportClient,charxImportClient,serverImportWait}`.
 - Persona picker and catalog UI tests:
   `pnpm --silent test:agent src/lib/Setting/listedPersona.test.ts src/lib/Others/GridCatalog.test.ts src/ts/storage/tests/chatBindingPick.test.ts`.
 - Folder readers, mutations, and device-local fold state:

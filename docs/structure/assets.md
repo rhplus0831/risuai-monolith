@@ -200,6 +200,10 @@ every half lease while a composer, send, or journal row owns a claim.
 - Asset publication and reuse follow the `claimAssetKey` contract in `server/src/routes/storage.ts`, including its
   restore/import exception. See the storage module header for verification and lease renewal on `/api/assets/missing`,
   and `claimInlayId` in `server/src/http/assetLeases.ts` for the inlay handout rule.
+- Cleanup previews never serve or wrap active markup: `GET /api/assets/preview/*` returns `404` for SVG
+  (`image/svg+xml`), `src/lib/Setting/Pages/Storage/StorageAssetPreview.svelte` skips preview fetches for SVG rows, and
+  `loadAssetPreview` rejects `image/svg+xml`, `text/html`, `application/xhtml+xml`, and `+xml` MIME types from response
+  headers or blobs before `URL.createObjectURL`. `/api/asset/*` keeps serving SVG under its sandbox CSP.
 
 ## Recipes
 
@@ -237,8 +241,10 @@ every half lease while a composer, send, or journal row owns a claim.
     queue.
   - `assetThumbnails.test.ts` wraps `sharp` in `encoder`, which gates or fails `toBuffer` while decoding stays real, to
     order concurrent, replaced and failed encodes.
-  - `assetPreview.test.ts` encodes with real `sharp`, injects an unavailable or failing `loadSharp`, and uses deferred
-    promises to order a preview against a sweep.
+  - `assetPreview.test.ts` encodes with real `sharp`, injects an unavailable or failing `loadSharp`, verifies `404`
+    rejection for `.svg` previews, and uses deferred promises to order a preview against a sweep.
+- `src/ts/storage/tests/assetLifecycleClient.test.ts` and `src/lib/Setting/Pages/Storage/StorageSettings.test.ts` cover
+  client MIME rejection before `URL.createObjectURL` and SVG candidate icon fallback.
 - Slow asset batch record cap (the only slow case in `assets.test.ts`):
   `pnpm --silent test:agent --tags-filter=slow server/src/tests/assets.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).

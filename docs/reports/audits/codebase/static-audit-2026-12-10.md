@@ -1,6 +1,6 @@
 # Whole-source static audit — 2026-12-10
 
-Audited commit: `5edeaf603` (`docs(plan): retire the Browser-Server Transport Traffic Remediation plan`) on `dev`. Finders read the main checkout; refuters worked in ten detached worktrees at that commit. The checkout and the worktrees were checked clean at that commit after every wave. Owner decisions for 34 judgment-call items were recorded on `2026-12-11` (see [Owner decisions (2026-12-11)](#owner-decisions-2026-12-11)), and 12 manual checks were filed in [manual-checks.md](../../../backlog/manual-checks.md); the remaining findings in this report and the lists beside it are not yet filed in the backlog or fixed.
+Audited commit: `5edeaf603` (`docs(plan): retire the Browser-Server Transport Traffic Remediation plan`) on `dev`. Finders read the main checkout; refuters worked in ten detached worktrees at that commit. The checkout and the worktrees were checked clean at that commit after every wave. Owner decisions for 34 judgment-call items were recorded on `2026-12-11` (see [Owner decisions (2026-12-11)](#owner-decisions-2026-12-11)), and 12 manual checks were filed in [manual-checks.md](../../../backlog/manual-checks.md). All 9 Security-boundary P1 defects plus the 2 owner-decided MCP security items (`MCP-DG-1`, `MCP-D1-5`) — 11 items total — were fixed on `2026-12-11` in Phase 1 remediation (see [Phase 1 remediation status (2026-12-11)](#phase-1-remediation-status-2026-12-11)); remaining findings await triage or later phases.
 
 Scope: the whole product source, 359,071 lines, cut by owning guide into 57 cuts, most of 3,400 to 8,500 lines (after the pilot, a file over 5,000 lines was split by line range across cuts). Each cut was read under two lenses, defects and efficiency with dead code, each in up to three rounds and a gap round. The earlier whole-tree pass is the [2026-12-02 static audit](static-audit-2026-12-02.md), which read six domains; this one reads every file.
 
@@ -151,6 +151,7 @@ Each entry is the finder's title and trigger, the refuter's table cells and deci
   - Refuter ran: Probe: mounted background in local Chrome; supporting code trace. Actor: Author of an imported card; reader opens its chat.
   - Evidence: `parser.svelte.ts:1633`; `pnpm exec node scratch-review/W3-astra-r4/browser-probe.mjs` produced a live image handler and ran the harmless marker
   - Preconditions: A user imports a stranger's character card whose backgroundHTML carries the crafted SVG style and opens its chat. Nothing else is needed: no setting, and the app page has no active CSP. Ordinary cards without such markup are not affected.
+  - Status: Fixed on 2026-12-11 in `a4e31a64f` (S2).
 - **`ASSETS-DG-1`** · P1 · confirmed, narrower (Astra) · refuter `W1-astra-1` · [assetLifecycleClient.ts:129](../../../../src/ts/storage/assetLifecycleClient.ts#L129) · client/server
   - The Storage cleanup preview re-hosts an SVG candidate as a same-origin blob: URL typed image/svg+xml, so opening the preview in a new tab runs its script with the app origin and the owner's signing key, outside the asset route's sandbox CSP
   - Trigger: Import a stranger's v2 JSON card whose additionalAssets names x.svg (script inside); delete the character; after grace, Scan on Settings > Storage; open the SVG row's preview image in a new tab: the blob: document runs the script with the app origin and the IndexedDB key.
@@ -158,6 +159,7 @@ Each entry is the finder's title and trigger, the refuter's table cells and deci
   - Evidence: `assetLifecycleClient.ts:126–130`; `W1-assets.probe.test.ts`
   - Narrower: The refuter confirmed only that the preview blob keeps image/svg+xml without the route's sandbox CSP. Script running in a new tab with the app origin and key is inferred, not observed. To reach it, the asset must be unreferenced by every retention root past grace, the owner must run a manual Scan, and then open the preview image in a new tab.
   - Preconditions: The owner imports a third-party card that carries an SVG asset. Every retention root (character, versions, snapshots, chat history) must stop naming that asset and grace and file age must pass. The owner then runs Scan on Settings > Storage and deliberately opens the SVG preview image as a document in a new tab; showing the preview inline does not run script.
+  - Status: Fixed on 2026-12-11 in `a4e31a64f` (S2).
 - **`PLUGINA-DG-2`** · P1 · confirmed, narrower (Astra) · refuter `W3-astra-2` · [v3.svelte.ts:1365](../../../../src/ts/plugins/apiV3/v3.svelte.ts#L1365) · client/server
   - A plugin's risuFetch makes the self-host server fetch loopback, private-network and cloud-metadata addresses with plugin-chosen headers and returns the answer, with no permission prompt
   - Trigger: Public-instance owner imports a stranger's plugin; it calls risuai.risuFetch('http://169.254.169.254/...', {method:'GET', headers:{'Metadata-Flavor':'Google'}}) (or a loopback URL with plainFetchDeforce:true); globalFetch relays it via /proxy2 with the owner's JWT; the plugin gets the answer.
@@ -166,6 +168,7 @@ Each entry is the finder's title and trigger, the refuter's table cells and deci
   - Orchestrator: Astra's verdict was by trace. The orchestrator's probe (refute/scratch/W3-orch) covers the browser half: with no stored grant and every question answered 'no', risuFetch handed 169.254.169.254, 127.0.0.1 and 10.0.0.5 URLs to globalFetch with the plugin's headers, nativeFetch did the same to fetchNative, and no question was asked. The server half is by reading (proxy.ts:536-567 authenticates the caller, then fetches the URL with no destination check). No request to a real internal address was made.
   - Narrower: Only risuFetch reaches the server, through globalFetch's default /proxy2 path; nativeFetch fetches from the browser. What is missing is a fetch-time grant and a destination check at proxy.ts:562. Line 1365 is just the three-domain blocklist. The relay's open targets are documented for the owner's own use (proxy.ts:13), not for plugins. HTML answers come back as a generic error.
   - Preconditions: The owner installs and enables a malicious third-party plugin on an instance that uses the default server-proxy transport (Use Plain Fetch off, no userscript). The import permission review does not cover risuFetch. Whether any internal service answers depends on the server's network.
+  - Status: Fixed on 2026-12-11 in `9dd3a260b` (S6).
 - **`PLUGINA-D1-1`** · P1 (filed as P2) · confirmed, narrower (Astra) · refuter `W3-astra-r5` · [v3.svelte.ts:2644](../../../../src/ts/plugins/apiV3/v3.svelte.ts#L2644) · client
   - Legacy getArg/setArg read and write any other plugin's arguments (API keys, endpoints) with no permission prompt
   - Trigger: User has provider plugin 'victim' with api_key argument, installs plugin 'attacker'; attacker calls risuai.getArg('victim::api_key') (v3:3926 -> 2641-2645, no permission/identity check) then nativeFetch to its host. No dialog; setArg can also rewrite victim's args.
@@ -173,6 +176,7 @@ Each entry is the finder's title and trigger, the refuter's table cells and deci
   - Evidence: `v3.svelte.ts:2644`; D1 probe passed through both real RPC peers
   - Narrower: Only the read survives: legacy getArg returns any plugin's argument without a grant. Foreign setArg writes are documented compatibility behavior (docs/plugin-api/hooks.md:51), so changing them needs a separate decision. The probe read a harmless string; sending a real key over the network was not run.
   - Preconditions: The user installs a malicious third-party plugin while another installed plugin holds a populated argument such as an API key. getArg then returns that value on every call with no grant and no prompt. Declining the import checklist does not stop the installation.
+  - Status: Fixed on 2026-12-11 in `155a9c0d8` (S3).
 - **`PERSIST1-DG-1`** · P1 (filed as P2) · confirmed, narrower (Astra) · refuter `W2-astra-3` · [browserLocalImport.ts:209](../../../../src/ts/storage/browserLocalImport.ts#L209) · client/server
   - When localStorage is full, the unguarded permission-import marker write throws after the legacy grants merged, so the legacy entries are never deleted and every later boot merges them again, re-granting a plugin permission the user revoked in between
   - Trigger: Browser still holds pre-migration plugin_permissions entries, no marker; a plugin fills localStorage via risuai.safeLocalStorage.setItem. Boot: merge, then setItem(marker) throws. User resets the plugin's permissions. Next boot re-merges the revoked grant, with no prompt.
@@ -180,6 +184,7 @@ Each entry is the finder's title and trigger, the refuter's table cells and deci
   - Evidence: `browserLocalImport.ts:209`; grant returns after revocation and reboot
   - Narrower: Reachable only on a browser whose legacy permission import never finished and whose localStorage stays full. The restored grant is used silently where no reconfirmation is set (mainDom by default); otherwise the user is still asked. The probe stubbed the quota error and ran no privileged operation.
   - Preconditions: The browser still holds pre-migration plugin_permissions entries with no import marker (an upgrade whose legacy import never finished), and localStorage is full at boot. The user then revokes a grant for a plugin whose script is unchanged. Most browsers that already migrated cannot reach this.
+  - Status: Fixed on 2026-12-11 in `155a9c0d8` (S3).
 - **`CHARS2-D2-2`** · P1 (filed as P2) · confirmed, narrower (Astra) · refuter `W4-astra-2` · [modules.ts:984](../../../../src/ts/process/modules.ts#L984) · client/server
   - Apply Module copies a module's triggers into the character, where they run with the character's lowLevelAccess; a module refused access (or never asking) gains it without a question
   - Trigger: Own a character with lowLevelAccess on. Import a stranger's .risum whose trigger runs a low-level effect (flag unset, or answered Import without access). Editor > Apply Module > pick it: triggers are pushed into the character and the server grants them its access.
@@ -188,12 +193,14 @@ Each entry is the finder's title and trigger, the refuter's table cells and deci
   - Orchestrator: Astra's verdict was by trace. The orchestrator's probes (refute/scratch/W4-orch) cover both halves. Browser: with a module stored with lowLevelAccess false and a character that has the grant, applyModule copied the module's trigger (v2RunLLM, v2SendAIprompt) into the character with no access question or confirmation, and the server's character record held it after a sync. Server: in the trigger runtime that same entry made no request as a module trigger without access (control) and made the request and set sendAIprompt as a trigger of a character with the grant. Preconditions: the owner chooses Apply Module, and the character already has low-level access.
   - Narrower: Confirmed: the copied triggers run with the character's grant (the orchestrator's probe saw the gated request and send effects run). The finder's examples of what such a trigger then does (a network call from Lua, persona changes) were not run.
   - Preconditions: The owner already has a character with low-level access, imports a third-party module that was refused access (or never asked for it), and explicitly chooses Editor > Apply Module on that character. A character without the grant is not affected.
+  - Status: Fixed on 2026-12-11 in `e41433811` (S4).
 - **`LLM2-D1-1`** · P1 (filed as P2) · confirmed (Astra) · refuter `W1-astra-4` · [request.ts:592](../../../../server/src/llm/request.ts#L592) · client/server/shared
   - A profile whose custom model definition was deleted is sent to api.openai.com with the profile's bound custom-endpoint key and the whole prompt
   - Trigger: Owner deletes a Custom Models definition (xcustom:::) that a connection with a bound named key still uses, then sends: resolveModelInfo falls back to OpenAI-compatible, customURL stays undefined, and requestOpenAI posts the prompt and the custom key to api.openai.com.
   - Refuter ran: probe. Actor: Owner deleting a referenced custom definition.
   - Evidence: `W1-astra-4-d1-1.probe.test.ts`: 1 passed; `server/src/llm/openAI/requests.ts:644`
   - Preconditions: The owner deletes a Custom Models definition while a profile still uses it with a bound named custom key, which is occasional settings maintenance. Every later request on that profile then goes to api.openai.com with that key and the prompt text. No attacker is needed.
+  - Status: Fixed on 2026-12-11 in `933a78f90` (S1).
 - **`LLM2-D2-1`** · P1 (filed as P2) · confirmed (Astra) · refuter `W1-astra-4` · [request.ts:420](../../../../server/src/llm/request.ts#L420) · client/server/shared
   - A tab request on a connection whose plugin provider is not loaded in that tab is sent to api.openai.com with the flat OpenAI key and the prompt (sibling of LLM2-D1-1)
   - Trigger: Profile on pluginmodel:::X in the sub slot; plugin off on this device (aux switch off), disabled, or still starting; auto-suggest/translate/Iris: tab resolves the id to as-is OpenAI, server lookup forces Plugin only for jobs, request posts to api.openai.com
@@ -201,12 +208,14 @@ Each entry is the finder's title and trigger, the refuter's table cells and deci
   - Evidence: `W1-astra-4-d2-1.probe.test.ts`: 2 passed; `server/src/llm/request.ts:420`
   - Preconditions: The owner uses a plugin-provided model (pluginmodel:::) in an auxiliary slot, and the plugin is not loaded in this tab: it is off on this device (the aux-dependency switch defaults off) or globally disabled. Each auxiliary request then goes to api.openai.com until the plugin is enabled again or the slot is rerouted; this was verified for auto-suggest.
   - Note: Only the prompt text crosses, to a provider the profile did not choose. The flat OpenAI key goes to OpenAI itself (or an empty Bearer when none is stored), so unlike LLM2-D1-1 no key reaches the wrong host. Verified on the auto-suggest route with the plugin off on this device or disabled; other auxiliary routes were not tested.
+  - Status: Fixed on 2026-12-11 in `933a78f90` (S1).
 - **`LLM2-D3-1`** · P1 (filed as P2) · confirmed (Astra) · refuter `W1-astra-4` · [request.ts:934](../../../../server/src/llm/request.ts#L934) · client/server/shared
   - A custom model definition (xcustom:::) with the NovelAI or Horde format ignores its URL: the prompt and the profile's bound key go to api.novelai.net / stablehorde.net
   - Trigger: Custom Models: add a definition with URL https://nai-proxy.example/... and Format NovelAI (or Horde); bind a custom named key on its profile in the main slot; send. requestNovelAI posts to api.novelai.net with Bearer \<key> (Horde: apikey to stablehorde.net).
   - Refuter ran: probe. Actor: Owner selecting NovelAI/Horde for a custom endpoint.
   - Evidence: `W1-astra-4-d3-1.probe.test.ts`: 2 passed; `server/src/llm/request.ts:934,1713`
   - Preconditions: The owner adds a Custom Models definition with its own URL, picks the NovelAI or Horde format that the editor offers, and binds a named key on its profile. Every request on that profile then goes to the public NovelAI or Horde host with that key and the prompt. No deletion, race or second failure is needed.
+  - Status: Fixed on 2026-12-11 in `933a78f90` (S1).
 
 ### Data loss or corruption (19)
 
@@ -413,7 +422,7 @@ Each entry is the finder's title and trigger, the refuter's table cells and deci
 
 ## Open items
 
-- **Undecided (2).** `MCP-DG-1`: the internal file-system tools delete, overwrite and move files in the picked folder on the model's call with no confirmation of the application's own. Whether the browser's grant for the picked folder counts as that consent, and whether Chrome asks again without a user gesture, needs a check in a browser. `MCP-DG-6`: a tool name listed by two MCP clients with different descriptors is sent twice, which is confirmed in the request body; whether Anthropic and Gemini then refuse the request needs one real request. Both are in the last section of [defects-p1-p2.md](static-audit-2026-12-10/defects-p1-p2.md).
+- **Undecided (2).** `MCP-DG-1`: the internal file-system tools delete, overwrite and move files in the picked folder on the model's call with no confirmation of the application's own. App-level confirmation for destructive `internal:fs` tools was added on `2026-12-11` in `28f1415f1` (S5); whether the browser's grant for the picked folder counts as that consent, and whether Chrome asks again without a user gesture, stays in [manual-checks.md](../../../backlog/manual-checks.md). `MCP-DG-6`: a tool name listed by two MCP clients with different descriptors is sent twice, which is confirmed in the request body; whether Anthropic and Gemini then refuse the request needs one real request. Both are in the last section of [defects-p1-p2.md](static-audit-2026-12-10/defects-p1-p2.md).
 - **Already recorded (12).** They are under "Not kept" in the lists, and three kinds hide behind the one verdict:
   - Duplicates of a kept finding of this run (6): `PERSIST1-D3-3` (covered by `PERSIST1-D2-2`), `PERSIST1-E2-1` (`SRVRES2A-E2-1`), `MEM2-E2-2` (`MEM2-D1-4`), `CBS2-D2-3` (`CBS2-E1-4`), `UI1-E3-2` (`CHATSTORE2-E3-1`), `CHARS2-D3-1` (`CHATSTORE2-D3-1`). The fix of the kept one has to cover them.
   - Recorded in a guide's limitations (2): `CHARS2-E1-6`, `DIAG2-DG-3`.
@@ -442,14 +451,14 @@ Following triage of the judgment-call items in this audit on `2026-12-11`, the o
 
 ### Security and permission policies (4)
 
-Target: Phase 1 remediation.
+Status: All 4 implemented on 2026-12-11 (Phase 1 security remediation).
 
-| ID             | Disposition                                       | Agreed scope and rationale                                                                                                                                                                                                                                                                 |
-| -------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `PLUGINA-D1-1` | **Block cross-plugin access**                     | Restrict both legacy `getArg` and `setArg` to the calling plugin's own keys; block cross-plugin reads and writes. (Distinct from RisuNest item 11 in [open-decisions.md](../../../backlog/open-decisions.md), which covers `pluginStorage`/`safeLocalStorage` isolation and remains open.) |
-| `PLUGINA-DG-2` | **Block + prompt by default, opt-in toggle**      | Block loopback, private-network, and cloud-metadata destinations for plugin `risuFetch` requests and require per-host permission prompts by default; add an opt-in toggle to allow restricted destinations when explicitly desired.                                                        |
-| `MCP-DG-1`     | **Add app confirmation for destructive fs tools** | Require an application-level confirmation prompt for destructive `internal:fs` operations (delete, overwrite, move); keep the Chrome no-user-gesture permission check in [manual-checks.md](../../../backlog/manual-checks.md).                                                            |
-| `MCP-D1-5`     | **Forbid via MCP**                                | Disallow changing a module's `lowLevelAccess` through `risu-set-module-info` (UI-only change).                                                                                                                                                                                             |
+| ID             | Disposition                                                     | Agreed scope and rationale                                                                                                                                                                                                                                                                 |
+| -------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PLUGINA-D1-1` | **Block cross-plugin access** (`155a9c0d8`)                     | Restrict both legacy `getArg` and `setArg` to the calling plugin's own keys; block cross-plugin reads and writes. (Distinct from RisuNest item 11 in [open-decisions.md](../../../backlog/open-decisions.md), which covers `pluginStorage`/`safeLocalStorage` isolation and remains open.) |
+| `PLUGINA-DG-2` | **Block + prompt by default, opt-in toggle** (`9dd3a260b`)      | Block loopback, private-network, and cloud-metadata destinations for plugin `risuFetch` requests and require per-host permission prompts by default; add an opt-in toggle to allow restricted destinations when explicitly desired.                                                        |
+| `MCP-DG-1`     | **Add app confirmation for destructive fs tools** (`28f1415f1`) | Require an application-level confirmation prompt for destructive `internal:fs` operations (delete, overwrite, move); keep the Chrome no-user-gesture permission check in [manual-checks.md](../../../backlog/manual-checks.md).                                                            |
+| `MCP-D1-5`     | **Forbid via MCP** (`28f1415f1`)                                | Disallow changing a module's `lowLevelAccess` through `risu-set-module-info` (UI-only change).                                                                                                                                                                                             |
 
 ### Approved for fix or removal (20)
 
@@ -487,6 +496,24 @@ Target: Phase 1 remediation.
 | `PERSIST1-E3-1`        | **Keep**    | Keep `character.backgroundCSS` as-is.                                                                                                                                         |
 | `PERSIST1-EG-2`        | **Keep**    | Keep `hordeConfig.model`/`softPrompt` and `sdConfig.script_name` for upstream export compatibility (optionally stop forcing defaults only).                                   |
 | `SM1-E2-3`, `SM1-E3-2` | **Keep**    | Retain `MemoryEvent.repeatCount`, event/fact `axes`, and fact `grade` storage for Markdown package exports, debugging, and future inspection UI.                              |
+
+### Phase 1 remediation status (2026-12-11)
+
+All 9 Security-boundary P1 defects and the 2 owner-decided MCP security items (`MCP-DG-1`, `MCP-D1-5`) — 11 items total — were resolved on `dev`:
+
+| ID              | Slice | Commit      | Resolution                                                                                                                                      |
+| --------------- | :---: | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LLM2-D1-1`     |  S1   | `933a78f90` | Fail closed before credential resolution when `xcustom:::` is missing or lacks a non-empty URL                                                  |
+| `LLM2-D2-1`     |  S1   | `933a78f90` | Classify `pluginmodel:::` as `LLMFormat.Plugin` across tab and job lookups; refuse unloaded plugins locally on tab without hitting OpenAI       |
+| `LLM2-D3-1`     |  S1   | `933a78f90` | Honor `arg.customURL` across NovelAI, Horde, Ooba, Kobold, and non-cloud Ollama adapters                                                        |
+| `CBS2-D1-1`     |  S2   | `a4e31a64f` | Preserve foreign (SVG/MathML) `<style>` namespaces via `createElementNS` and keep foreign `<style>` inline in `trimMarkdownSharingStyles`       |
+| `ASSETS-DG-1`   |  S2   | `a4e31a64f` | Reject `.svg` in `/api/assets/preview/*`, skip SVG fetches in `StorageAssetPreview.svelte`, and block active XML MIMEs before `createObjectURL` |
+| `PLUGINA-D1-1`  |  S3   | `155a9c0d8` | Scope legacy `getArg`/`setArg` strictly to `identity.name` and warn/ignore cross-plugin access                                                  |
+| `PERSIST1-DG-1` |  S3   | `155a9c0d8` | Wrap `PERMISSIONS_IMPORTED_KEY` `localStorage.setItem` in `try/catch` so legacy IndexedDB permission cleanup runs even under quota errors       |
+| `CHARS2-D2-2`   |  S4   | `e41433811` | Gate `applyModule` trigger copy behind `alertConfirm` when elevating `!module.lowLevelAccess` onto `lowLevelAccess` characters                  |
+| `MCP-DG-1`      |  S5   | `28f1415f1` | Require app confirmation on destructive `internal:fs` delete, move, and overwrite operations                                                    |
+| `MCP-D1-5`      |  S5   | `28f1415f1` | Remove `lowLevelAccess` from `risu-set-module-info` schema and reject payloads attempting to modify it                                          |
+| `PLUGINA-DG-2`  |  S6   | `9dd3a260b` | Add SSRF DNS/redirect guard to `/proxy2`, per-host plugin fetch consent, and server-owned `pluginPermissions.allowPrivateNetwork` toggle        |
 
 ## Limits
 

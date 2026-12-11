@@ -459,7 +459,7 @@
     { "match": "shared/prompt/toggles.test.ts", "guide": "cbs-rendering/runtime" },
     { "match": "src/lib/ChatScreens/tests/PartialEditControllerIme.test.ts", "guide": "cbs-rendering/display" },
     { "match": "src/lib/Others/MonacoEditor.test.ts", "guide": "cbs-rendering/runtime" },
-    { "match": "shared/tests/{notifications,logRedaction}.test.ts", "guide": "network-jobs" },
+    { "match": "shared/tests/{notifications,logRedaction,localNetwork}.test.ts", "guide": "network-jobs" },
     { "match": "src/lib/ChatScreens/MemoryReceiptLine.svelte*", "guide": "structured-memory" },
     {
       "match": "src/lib/ChatScreens/MemoryThreadReminder.svelte{,.test.ts}",
@@ -470,7 +470,7 @@
     { "match": "src/lib/Others/{GridCatalog,CharacterVersionMergeDialog}.test.ts", "guide": "characters-modules" },
     { "match": "src/lib/Setting/{Pages/PersonaSettings,listedPersona}.test.ts", "guide": "characters-modules" },
     { "match": "src/lib/SideBars/CharConfig.*.test.ts", "guide": "characters-modules" },
-    { "match": "src/ts/process/modulesImport*.test.ts", "guide": "characters-modules" },
+    { "match": "src/ts/process/{modulesImport*,modulesApply}.test.ts", "guide": "characters-modules" },
     { "match": "src/ts/storage/tests/{charxImportClient,moduleImportClient}.test.ts", "guide": "characters-modules" },
     { "match": "src/lib/Others/PromptDiffModal.*.test.ts", "guide": "settings-i18n" },
     { "match": "src/lib/Setting/Pages/Translation/TranslatorPresetSettings.test.ts", "guide": "translation" },

@@ -52,7 +52,8 @@ entrypoints.
 - `src/ts/plugins/apiV3/pluginContext.ts`: a hook's call context, a stack keyed by the loaded instance's `contextOwner`
   (module header): `PluginCallContext`, `capturePluginContext`, `invokeHook`, `currentContext`, `hasReadOnlyContext`,
   `PluginTargetGoneError`.
-- `src/ts/plugins/apiV3/permissionStore.ts`: the `pluginPermissions` grants (module header; [State](#state)).
+- `src/ts/plugins/apiV3/permissionStore.ts`: the `pluginPermissions` grants, `allowPluginPrivateNetwork`,
+  `setAllowPluginPrivateNetwork`, and `onPluginPrivateNetworkChange` (module header; [State](#state)).
 - `src/lib/Others/PluginDefinedIcon.svelte`: plugin icons (component contract). `src/ts/plugins/apiV3/developMode.ts`:
   `hotReloadPluginFiles`, `databaseAccessRecorderScript`. `src/ts/plugins/apiV3/transpiler.ts`: `pluginCodeTranspiler`.
 
@@ -279,6 +280,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - The server-owned `pluginPermissions` record is separate from settings. `permissionStore.ts` owns its write and
   invalidation contract. See `PluginPermissionGrants` in `shared/resources.ts` for persisted keys, and
   `getPluginPermission` in `v3.svelte.ts` for the loaded script identity, per-page answers and in-flight checks.
+- `PluginPermissionGrants.allowPrivateNetwork` is an optional server-owned boolean toggled in `PluginSettings.svelte`
+  (default `false`), unreachable from plugin database APIs. Per-host fetch grants use `${scriptHash}_fetch_${host}` keys
+  so `resetPluginPermissions` and `cleanPluginPermissionGrants` revoke them with the plugin.
 - `PluginSettings.svelte` resets permissions for the installed and loaded script via `resetPluginPermissions`, then
   calls `loadPlugins` even if revocation failed. Other tabs running that plugin learn the reset count through
   `onPermissionGrantsRemoved` and queue a forced reload. `PluginDataSettings.svelte` can remove orphan grants via
@@ -317,8 +321,13 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   consent (shared with `readInlay`), or when aborted or unloading before the write starts. It passes that signal and an
   `unloading` check to `createInlayFromData` ([inlays](chat-pipeline.md#inlays)), so a call aborted, or whose plugin
   starts unloading, before its writes are dispatched throws and stores no inlay.
-- `risuFetch` and `nativeFetch` call `assertPluginUrlAllowed` before dispatch. The check uses normalized hostnames from
-  each valid parse, and the transport gets the original string.
+- `risuFetch` and `nativeFetch` reject disallowed hosts (`assertPluginUrlAllowed` on normalized hostnames) and
+  non-`http:`/`https:` URLs, refuse `isRestrictedNetworkUrl` targets unless `allowPluginPrivateNetwork()` is on, and
+  require per-host `${scriptHash}_fetch_${host}` consent (silent on chat instances). `risuFetch` sets
+  `pluginFetch: true` on `globalFetch` so `/proxy2` runs server DNS/redirect checks
+  ([Proxy routes](self-host-server.md#proxy-routes)).
+- Legacy `getArg` and `setArg` in `createPluginV3HostApi` are restricted to `identity.name` (`<plugin>::<key>`);
+  cross-plugin reads return `undefined` and cross-plugin writes are ignored with a warning.
 - New v3 UI and hooks use the instance's `addPluginUnloadCallback` and `refuseRegistration` checks. Sanitize external
   HTML and URLs. See `makeRisuaiAPIV3` for the instance record and its registration fence.
 - `setDatabase`, `setDatabaseLite`, `setChar`, `setCharacter`, `setCharacterToIndex` and `setChatToIndex` need the
@@ -400,6 +409,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   `onPluginActivity`.
 - `pluginQuiet.test.ts`: `waitForPluginsQuiet` under fake timers. `shared/plugins.test.ts`: `pluginCompletionQuietMs`.
 - `permissionStore.test.ts`: grants over `FakeResourceServer`.
+- `pluginFetchSecurity.test.ts` covers per-host fetch consent, restricted-network blocks, chat-instance silent denials,
+  and `pluginFetch` forwarding; `hostApiRouting.test.ts` covers self-only `getArg`/`setArg` isolation.
 - Browser probes outside the gate: `util/playwright/checkJobProtocol.mjs` runs a v3 provider and `checkJobHandoff.mjs`
   exercises hooks on two tabs, including a newly hidden worker. See [test-harness](test-harness.md).
 - Import and update coverage: `plugins.test.ts`.
@@ -443,6 +454,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   typed into every field that is not a password input or marked `data-plugin-secret`; `nativeFetch` lets a plugin choose
   its request headers. Decision: owner, 2026-11-10 (known-issues review): the consent is the boundary, and plugin
   providers send their own API keys.
+- `nativeFetch` executes directly in the browser (`fetchNative`): client-side URL classification and per-host grants
+  apply, while DNS-rebinding and redirect-hop enforcement runs on `/proxy2` for `risuFetch`. Decision: owner,
+  2026-12-11.
 
 ### Gotchas
 

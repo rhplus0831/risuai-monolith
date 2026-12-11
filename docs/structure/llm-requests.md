@@ -83,7 +83,7 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
 - `server/src/llm/shared.ts` `applyParameters`, `applyAdditionalParameters`: server parameter application and the
   trusted custom-parameter syntax, mirrored in `src/ts/process/request/shared.ts`.
 - `server/src/llm/jsonSchema.ts`: `convertInterfaceToSchema` names empty and invalid JSON schemas in its failures.
-  `server/src/llm/messages.ts` supplies those messages and Gemini's buffered empty or non-JSON body failures.
+  `server/src/llm/messages.ts` supplies those, `customModelUrlMissing`/`customModelUrlInvalid`, and Gemini body errors.
 - `server/src/llm/sseLines.ts` `SseLines`, and the stream parsers in `server/src/llm/openAI/requests.ts`,
   `server/src/llm/google.ts`, and `server/src/llm/anthropic.ts` (comments on each parser), under the snapshot contract
   in `Flows`.
@@ -121,6 +121,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   including its character's `request` trigger. Jobs run WebLLM through `ctx.localGeneration` and plugin providers
   through a callback to their owning tab. Both dispatchers use `applyReverseProxyOverride` in
   `shared/llm/reverseProxy.ts`.
+- In client `requestChatDataMain`, an unloaded `pluginmodel:::` id fails closed locally (`noRetry: true`, or blocked
+  when `blockPlugins` is set) rather than delegating to `requestServer`.
 - An OOC answer on a server format with no registered plugin hooks goes through `requestServerOoc`, which skips the tab
   loop and uses the server outer loop's retries and buffered checks ([OOC](ooc-session.md#ooc-question)).
 - A plugin's `runLLMModel` calls `requestChatDataMain` directly. It skips the outer retry and replacer loop, still
@@ -259,6 +261,13 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   ([credentials](llm-credentials.md#credentials)) for their fail-closed decisions.
 - Adapters use the resolved key. `getOpenAIRequestKey` owns the OpenAI key precedence and never crosses provider
   defaults.
+- `requestModelLookup` classifies every `pluginmodel:::` id as `LLMFormat.Plugin` across tab requests and generation
+  jobs so unloaded plugin providers fail closed without falling back to `OpenAICompatible`. Server `requestChatDataMain`
+  fails closed before credential resolution when an `xcustom:::` definition is missing or lacks a non-empty URL for
+  network-dispatched formats.
+- `arg.customURL` overrides provider defaults and global URL settings across custom-capable adapters (`requestNovelAI`,
+  `requestHorde`, `requestOobaLegacy`, `requestOoba`, `requestKobold`, and non-cloud `requestOllama`) so `xcustom:::`
+  credentials never reach unrelated hosts.
 - For fire-and-forget adapter work, follow the rejection handling in the `server/src/llm/transport.ts` header.
 - Tool-call and overload retries stay bounded and abortable; the adapter and `outer.ts` comments own the retry limits. A
   job's own request reports each re-send right before it (`reportRetry` on `OuterRequestDeps` and `RequestContext`,
@@ -359,6 +368,8 @@ The `writeModelRoot` comment owns the no-op, refusal and partial-application rul
   cases run a single-character Echo send in a child process with a kill deadline.
 - Browser check outside the gate: `util/playwright/checkLlmTransport.mjs`. Credential traffic:
   [LLM credentials](llm-credentials.md#tests).
+- Fail-closed `pluginmodel:::`/`xcustom:::` dispatch and `customURL` adapter routing: `llmLegacyFormats.test.ts`,
+  `llmRequests.test.ts`, and `requestPresetScope.test.ts` (client tab refusal).
 - For transport routing coverage and gaps see [network jobs](network-jobs.md#tests).
 
 ## Known Hazards

@@ -73,7 +73,8 @@ edits.
 ### Shared styles
 
 - `trimMarkdownSharingStyles` and the `src/ts/parser/chatStyles.ts` header have the placeholder, ordering, and
-  retained-sheet rules. See [Bilingual rendering](../translation.md#bilingual-rendering) for pruning order.
+  retained-sheet rules; foreign-namespace `<style>` elements (SVG/MathML) stay inline rather than hoisting into HTML
+  `ChatStyle` buckets. See [Bilingual rendering](../translation.md#bilingual-rendering) for pruning order.
 - Equal CSS after CBS is scoped once ([Caches](#caches)) and reaches the registry as one `css` string.
 - `scopeCss` removes denied and unapproved `@import` nodes, including inside grouping rules. Built-in font hosts and
   selected Korean font paths on jsDelivr remain allowed. Other HTTPS hosts require approval through the chat banner or
@@ -151,6 +152,9 @@ edits.
   before classification: `data:`, other non-HTTPS schemes, relative URLs, credentials, malformed targets and path
   traversal are always stripped without prompting. Built-in CDN path checks use URL-normalized paths and repository or
   package boundaries, never a blanket grant for jsDelivr. User grants match exact normalized DNS hostnames.
+- `restoreStyles` preserves foreign element namespaces (SVG, MathML) via `createElementNS` instead of creating HTML
+  `<style>` nodes, so `innerHTML` escapes `<` and `&` in foreign style text instead of emitting raw HTML markup.
+  `trimMarkdownSharingStyles` leaves foreign-namespace `<style>` elements inline.
 - Code that serializes or clones a row (plugins reading `.chattext`, `html-to-image` screenshots, which inline computed
   styles) gets the placeholders without the shared CSS, plus any retained sheets.
 - A row whose sheet was removed after a real gap (a `{#key}` reload, a remount) gets a new one. Rows `Chats` trims are
@@ -181,11 +185,11 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
   `pnpm --silent test:agent src/ts/parser` (the colocated `streamingRender.test.ts` and `parser.lazyMarkdown.test.ts`
   sit beside `tests/`).
 - `src/lib/ChatScreens/Chat.controls.test.ts` exercises GUI name substitutions against ordinary CBS output.
-- CSS import policy and live approval: `shared/tests/cssImportPolicy.test.ts`,
-  `src/ts/parser/tests/trimMarkdownStyle.test.ts`, `src/lib/ChatScreens/CssImportBanner.svelte.test.ts`,
-  `src/lib/ChatScreens/ChatBody.styles.svelte.test.ts`, and
-  `src/lib/Setting/Pages/Display/CssImportHosts.svelte.test.ts` cover stripping, cache replay, approval/revocation,
-  mounted shared sheets, settings validation and English/Korean key parity.
+- CSS import policy, style namespaces, and live approval: `shared/tests/cssImportPolicy.test.ts`,
+  `src/ts/parser/tests/trimMarkdownStyle.test.ts`, `src/ts/parser/tests/trimMarkdownSharingStyles.test.ts`,
+  `src/lib/ChatScreens/CssImportBanner.svelte.test.ts`, `src/lib/ChatScreens/ChatBody.styles.svelte.test.ts`, and
+  `src/lib/Setting/Pages/Display/CssImportHosts.svelte.test.ts` cover foreign SVG `<style>` namespace preservation and
+  HTML escaping, `@import` stripping, cache replay, approval, mounted sheets, and English/Korean key parity.
 - Editor component checks (`src/lib/ChatScreens/PartialEditController.test.ts`,
   `src/lib/ChatScreens/tests/PartialEditControllerIme.test.ts`, `src/lib/Others/MonacoEditor.test.ts`) run with the
   [UI checks](../ui-theming.md#tests).
