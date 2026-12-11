@@ -4,7 +4,7 @@ Plans live here while work is in progress. Current architecture guides describe
 shipped behavior; [the archive](../archived-plan/README.md) indexes completed plans with
 their last commit and path, and the [backlog](../README.md) holds what they left open.
 
-- [Static Audit Security Remediation](static-audit-security-remediation.md): drafted 2026-12-11; slices S1 (`933a78f90`), S2 (`a4e31a64f`), S3 (`155a9c0d8`), and S4 (`e41433811`) landed, slices S5–S7 pending.
+- [Static Audit Security Remediation](static-audit-security-remediation.md): drafted 2026-12-11; slices S1 (`933a78f90`), S2 (`a4e31a64f`), S3 (`155a9c0d8`), S4 (`e41433811`), and S5 (`28f1415f1`) landed, slices S6–S7 pending.
 
 When a plan is completed or retired, remove its file and active link and record it
 in the archive, following the archive's procedure for the plan's open items. Use `None`
