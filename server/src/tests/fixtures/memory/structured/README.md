@@ -107,8 +107,8 @@ the story did not expect. Temp databases go under `--dir` (default the OS temp d
   which" (the prototype method is timed while it runs as it is), `cache.get` calls, the selection's
   own `tokenizeChat` calls and busy time (the tokenizer the send gets is wrapped to count, overlapping
   calls counted once, nothing else changes), the longest gap between two `setImmediate` ticks during
-  the send (how long the thread was held), and the writer
-  task's two planning reads labelled as not part of a send; then cache reads alone beside `addText`
+  the send (how long the thread was held), and the writer task's combined read of citations and repair
+  marks (`planningMs`), timed separately. Then it measures cache reads alone beside `addText`
   over 1k to 8k warm texts with a fresh processor per pass. The scripted embedding answers without
   real I/O, so a production send yields once more, at the query's embedding call, than this one.
 - `checkpoint`: a first and a second save through the real transaction, on the fixture's records and

@@ -85,11 +85,7 @@ import {
     readMemoryRecords,
     selectMemory,
 } from "../../../../prompt/memory/structured/step.ts";
-import {
-    readRecordedMessages,
-    readRerecordEvents,
-    writerCadence,
-} from "../../../../prompt/memory/structured/window.ts";
+import { readWriterSources, writerCadence } from "../../../../prompt/memory/structured/window.ts";
 import type { Tokenizers } from "../../../../prompt/tokenizers/index.ts";
 import { createTokenCounter } from "../../../../prompt/tokens.ts";
 import type { TransformersService } from "../../../../prompt/transformers.ts";
@@ -849,14 +845,11 @@ export function createFixture(options: FixtureOptions) {
             return result;
         },
 
-        /** The writer task's two planning reads, timed: not part of a send. */
-        timePlanningReads(): { rerecordMs: number; recordedMs: number } {
-            const a = performance.now();
-            readRerecordEvents(store, CHARACTER_ID, CHAT_ID);
-            const b = performance.now();
-            readRecordedMessages(store, CHARACTER_ID, CHAT_ID);
-            const c = performance.now();
-            return { rerecordMs: b - a, recordedMs: c - b };
+        /** The writer task's planning read, timed separately from a send. */
+        timePlanningRead(): number {
+            const start = performance.now();
+            readWriterSources(store, CHARACTER_ID, CHAT_ID);
+            return performance.now() - start;
         },
 
         /** The texts a send's events lane embeds: every eligible event's summary and key lines. */

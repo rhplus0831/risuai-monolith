@@ -788,7 +788,7 @@ async function runSendTiming(fixture, story, entry) {
             tokenizeMs.push(send.timings.tokenizeMs);
             stalls.push(stallMs);
         }
-        const planning = Array.from({ length: repeats }, () => fixture.timePlanningReads());
+        const planning = Array.from({ length: repeats }, () => fixture.timePlanningRead());
         const measured = {
             probe: probe.id,
             readMemoryRecordsMs: median(reads),
@@ -798,8 +798,7 @@ async function runSendTiming(fixture, story, entry) {
             tokenizeCalls: median(tokenizeCalls),
             tokenizeMs: median(tokenizeMs),
             longestStallMs: median(stalls),
-            planningRerecordMs: median(planning.map(({ rerecordMs }) => rerecordMs)),
-            planningRecordedMs: median(planning.map(({ recordedMs }) => recordedMs)),
+            planningMs: median(planning),
         };
         entry.send.queries.push(measured);
         rows.push([
@@ -811,8 +810,7 @@ async function runSendTiming(fixture, story, entry) {
             measured.tokenizeCalls,
             measured.tokenizeMs,
             measured.longestStallMs,
-            measured.planningRerecordMs,
-            measured.planningRecordedMs,
+            measured.planningMs,
         ]);
     }
     table(
@@ -825,13 +823,12 @@ async function runSendTiming(fixture, story, entry) {
             "tokenizeChat calls",
             "tokenizeChat busy ms",
             "longest stall ms",
-            "readRerecordEvents ms (task)",
-            "readRecordedMessages ms (task)",
+            "readWriterSources ms (task)",
         ],
         rows,
     );
     print(
-        `The last two columns are the writer task's planning reads, not part of a send. ` +
+        `The last column times the writer task's planning read separately from a send. ` +
             `The send is \`readMemoryRecords\` and \`selectMemory\` alone: admission, assembly, and the hand-off are outside it. ` +
             `"tokenizeChat" is the selection's own counting (the dropped entries, the card's lines and parts, the trim), ` +
             `its busy time being the time any call was in flight, overlapping calls counted once; ` +

@@ -49,8 +49,7 @@ import {
     confirmedWindows,
     writerGreeting,
     greetingRerecordCeiling,
-    readRecordedMessages,
-    readRerecordEvents,
+    readWriterSources,
     recordedMessages,
     turnsOf,
     windowOf,
@@ -1073,7 +1072,7 @@ export async function memoryWorkCost(
         requireEffectiveCharacter(store, { characters: charactersKind, versions: versionsKind }, chaId, chat),
         chat,
     );
-    const rerecord = readRerecordEvents(store, chaId, chatId);
+    const { recorded, rerecord } = readWriterSources(store, chaId, chatId);
     const confirmedBefore =
         through ?? writerCeiling(chat.message) ?? greetingRerecordCeiling(chat.message, rerecord, greeting);
     const windows =
@@ -1083,7 +1082,7 @@ export async function memoryWorkCost(
                   messages: chat.message,
                   confirmedBefore,
                   inclusive: through !== undefined,
-                  recorded: readRecordedMessages(store, chaId, chatId),
+                  recorded,
                   greeting,
                   cadence: {
                       cadence: "everyK",

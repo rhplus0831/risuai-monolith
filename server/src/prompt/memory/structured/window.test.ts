@@ -4,11 +4,13 @@ import { describe, expect, it } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
 import { greetingSourceHash, messageSourceHash } from "../../../data/memoryStore.ts";
-import { memoryRecords } from "../../../tests/memoryFixtures.ts";
+import { memoryRecords, writeMemory } from "../../../tests/memoryFixtures.ts";
+import { createMemoryStoreHarness, seed } from "../../../tests/memoryStoreHarness.ts";
 import { writerState } from "./step.ts";
 import {
     writerGreeting,
     recordedMessages,
+    readWriterSources,
     greetingRerecordCeiling,
     confirmedThrough,
     confirmedWindows,
@@ -18,6 +20,33 @@ import {
     type WriterCadence,
     type WriterWindow,
 } from "./window.ts";
+
+describe("stored writer sources", () => {
+    const { fileStore } = createMemoryStoreHarness();
+
+    it("keeps standing marks in storage order even when their citations cannot count as recorded", () => {
+        const { store } = fileStore();
+        seed(store);
+        const [stale, retired, damaged] = memoryRecords(["z", "retired", "a"]).events;
+        Object.assign(stale, { status: "stale", sources: [null, { messageId: "valid" }] });
+        Object.assign(retired, {
+            status: "retracted",
+            sources: [{ messageId: "withdrawn" }],
+            greeting: { fmIndex: -1, hash: greetingSourceHash("Welcome") },
+        });
+        Object.assign(damaged, { knowledge: null, sources: [{ messageId: "unreadable" }] });
+        writeMemory(store, "c", "k", {
+            events: [stale, retired, damaged].map((event) => ({ ...event, rerecord: true })),
+        });
+        const { recorded, rerecord } = readWriterSources(store, "c", "k");
+        expect(recorded).toEqual({ messages: new Set(["valid", "withdrawn"]), greeting: true });
+        expect(rerecord.map(({ id }) => id)).toEqual(["z", "a"]);
+        expect(readWriterSources(store, "c", "missing")).toEqual({
+            recorded: { messages: new Set(), greeting: false },
+            rerecord: [],
+        });
+    });
+});
 
 describe("confirmed writer windows", () => {
     it("counts only reply tokens when omission is enabled while keeping every turn source", async () => {

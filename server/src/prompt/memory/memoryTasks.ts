@@ -84,8 +84,7 @@ import {
     confirmedWindows,
     writerGreeting,
     historicalWindow,
-    readRecordedMessages,
-    readRerecordEvents,
+    readWriterSources,
     writerCadence,
     writerCeiling,
     type WriterCeiling,
@@ -1252,12 +1251,12 @@ export function createMemoryTasks(deps: {
                 ? { id: task.through, inclusive: true }
                 : { id: (task.manual ? writerCeiling(messages) : null) ?? input.confirmedBefore, inclusive: false };
         const cadence = writerCadence(scope.db);
-        const marked = readRerecordEvents(store, chaId, chatId);
+        const { recorded, rerecord: marked } = readWriterSources(store, chaId, chatId);
         const windows = await confirmedWindows({
             messages,
             confirmedBefore: ceiling.id,
             inclusive: ceiling.inclusive,
-            recorded: readRecordedMessages(store, chaId, chatId),
+            recorded,
             greeting: writerGreeting(
                 scope.db.characters.find((owner) => owner?.chaId === chaId),
                 scopeChat(scope),

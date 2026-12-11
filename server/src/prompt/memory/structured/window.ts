@@ -143,41 +143,39 @@ export function writerCeiling(messages: readonly Message[], continueMessageId?: 
     return lastUser.chatId;
 }
 
-/**
- * The message ids and whether a greeting is cited by readable `events`, retracted and stale ones
- * included, so nothing automatically brings
- * back what the user retracted. A failed run writes no event, so its window stays open and is retried.
- */
-export function recordedMessages(
-    events: readonly Pick<
-        MemoryEvent,
-        "sources" | "summary" | "knowledge" | "keyLines" | "participants" | "greeting"
-    >[],
-): RecordedSources {
-    const recorded = new Set<string>();
-    let greeting = false;
-    for (const event of events) {
-        if (!memoryEventHasReadableFields(event)) {
-            continue;
-        }
-        greeting ||= storedMemoryGreeting(event.greeting) !== null;
-        for (const source of storedMemorySources(event.sources)) {
-            recorded.add(source.messageId);
-        }
+type RecordedEvent = Pick<MemoryEvent, "sources" | "summary" | "knowledge" | "keyLines" | "participants" | "greeting">;
+
+function addRecorded(recorded: { messages: Set<string>; greeting: boolean }, event: RecordedEvent) {
+    if (!memoryEventHasReadableFields(event)) return;
+    recorded.greeting ||= storedMemoryGreeting(event.greeting) !== null;
+    for (const source of storedMemorySources(event.sources)) {
+        recorded.messages.add(source.messageId);
     }
-    return { messages: recorded, greeting };
 }
 
-/** `recordedMessages` of every event stored for the chat; empty for a missing chat. */
-export function readRecordedMessages(
+/** Readable citations in every status keep the writer from automatically recording that evidence again. */
+export function recordedMessages(events: readonly RecordedEvent[]): RecordedSources {
+    const recorded = { messages: new Set<string>(), greeting: false };
+    for (const event of events) addRecorded(recorded, event);
+    return recorded;
+}
+
+/**
+ * Collect citations and repair marks in one ordered pass. A marked event can need repair even if
+ * its fields are unreadable. Only standing marked events need to keep their bodies for planning.
+ */
+export function readWriterSources(
     store: Pick<ResourceStore, "memory">,
     chaId: string,
     chatId: string,
-): RecordedSources {
-    const stored = store.memory.readContents(chaId, chatId)?.events ?? [];
-    return recordedMessages(
-        stored.flatMap(({ id }) => store.memory.readRecord(chaId, chatId, "events", id)?.data ?? []),
-    );
+): { recorded: RecordedSources; rerecord: MemoryEvent[] } {
+    const recorded = { messages: new Set<string>(), greeting: false };
+    const rerecord: MemoryEvent[] = [];
+    store.memory.forEachEvent(chaId, chatId, (event) => {
+        addRecorded(recorded, event);
+        if (event.status !== "retracted" && event.rerecord) rerecord.push(event);
+    });
+    return { recorded, rerecord };
 }
 
 /**
@@ -219,15 +217,6 @@ export function historicalWindow(
         }
     }
     return undefined;
-}
-
-/** The chat's events waiting for a re-record: marked, and not retracted. Empty for a missing chat. */
-export function readRerecordEvents(store: Pick<ResourceStore, "memory">, chaId: string, chatId: string): MemoryEvent[] {
-    const stored = store.memory.readContents(chaId, chatId)?.events ?? [];
-    return stored.flatMap(({ id, status }) => {
-        const event = status === "retracted" ? undefined : store.memory.readRecord(chaId, chatId, "events", id)?.data;
-        return event?.rerecord ? [event] : [];
-    });
 }
 
 /**
@@ -386,7 +375,7 @@ function rerecordWindows(
  * other lists its unrecorded messages.
  *
  * `rerecord` are the events this start re-records, every mark on a person's start
- * (`readRerecordEvents`) and what an edit explains on an automatic one (`automaticRerecords`): their
+ * (`readWriterSources`) and what an edit explains on an automatic one (`automaticRerecords`): their
  * windows (`rerecordWindows`) come first and count toward `limit`.
  *
  * `tokenizer` counts a stored message as `role` and `data` alone, so the job's step and its task decide

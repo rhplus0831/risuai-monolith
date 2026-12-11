@@ -49,8 +49,7 @@ import {
     writerGreeting,
     greetingRerecordCeiling,
     historicalWindow,
-    readRecordedMessages,
-    readRerecordEvents,
+    readWriterSources,
     writerCadence,
     writerCeiling,
     type WriterCeiling,
@@ -232,6 +231,7 @@ async function runWindows(
         stop = arg.phase === "initial" ? run.registerStop() : null;
         // A lease holder reads what the chat's task wrote before the lease.
         refreshed();
+        const sources = readWriterSources(store, characterId, chatId);
         const windows = await confirmedWindows({
             messages: scopeChat(scope)?.message ?? [],
             greeting: writerGreeting(
@@ -240,13 +240,13 @@ async function runWindows(
             ),
             confirmedBefore: ceiling.id,
             inclusive: ceiling.inclusive,
-            recorded: readRecordedMessages(store, characterId, chatId),
+            recorded: sources.recorded,
             cadence: writerCadence(scope.db),
             maxContext: input.maxContext,
             tokenizer,
             limit: MEMORY_TASK_LIMITS.maxWriterWindows,
             manual: true,
-            ...(arg.rerecords ? { rerecord: readRerecordEvents(store, characterId, chatId) } : {}),
+            ...(arg.rerecords ? { rerecord: sources.rerecord } : {}),
         });
         setup.check();
         if (!windows) {
@@ -417,7 +417,7 @@ export async function runMemoryRecord(
         writerCeiling(messages) ??
         greetingRerecordCeiling(
             messages,
-            readRerecordEvents(store, characterId, chatId),
+            readWriterSources(store, characterId, chatId).rerecord,
             writerGreeting(owner, scopeChat(scope)),
         );
     if (confirmedBefore === null) {

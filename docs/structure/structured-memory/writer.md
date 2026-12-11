@@ -23,9 +23,9 @@
 - `server/src/prompt/memory/host.ts`: `MemoryHost.request`. `createJobMemoryHost` in `server/src/prompt/runner.ts` and
   `createMemoryTaskHost` in `server/src/prompt/memory/memoryTaskHost.ts` resolve its stage override.
 - `server/src/prompt/memory/structured/window.ts`: confirmed writer windows; `confirmedWindows`, `WriterWindow`,
-  `WriterCeiling`, `writerCeiling`, `writerCadence`, `RecordedSources`, `recordedMessages`, `readRecordedMessages`,
-  `writerGreeting`, `greetingRerecordCeiling`, `historicalWindow`, `readRerecordEvents`, `confirmedThrough`,
-  `windowStillConfirmed`, `windowOf`.
+  `WriterCeiling`, `writerCeiling`, `writerCadence`, `RecordedSources`, `recordedMessages`, `readWriterSources`,
+  `writerGreeting`, `greetingRerecordCeiling`, `historicalWindow`, `confirmedThrough`, `windowStillConfirmed`,
+  `windowOf`.
 - `server/src/prompt/memory/structured/prompts.ts`: prompt frames and safe slot filling; `analysisSlots`,
   `assembleAnalysisPrompt`, `chapterSlots`, `assembleChapterPrompt`, `parseCustomFrame`, `defaultPrompts`,
   `sceneTakenBackLines`; see [page updates](page-updates.md#files) for the patch and compaction frames.
@@ -63,6 +63,10 @@
 
 `confirmedWindows` plans from stored messages and events. The next send rediscovers open windows after a restart loses
 the queue. See `window.ts` for confirmation, turns, cadence, screening and manual partial windows.
+
+`readWriterSources` collects recorded citations and repair marks together. `store.memory.forEachEvent` visits each live
+event once in storage order. Only marked, unretracted events keep their full bodies for planning. A mark survives
+unreadable citation fields, and readable citations still count after retraction.
 
 A press plans eligible repairs first. See `automaticRerecords` for narrower detached selection and
 [reconciliation and repairs](lifecycle.md#reconciliation-and-repairs) for marks across checkpoints.
@@ -460,5 +464,5 @@ admits title and synopsis.
   separately.
 - A character's language override does not travel in a card: the card exporters use explicit field lists. Its writer
   instructions do ([card formats](../characters-modules.md#card-formats)).
-- `readRecordedMessages` reads every stored event body individually. `historicalWindow` scans event bodies per window
-  until it finds later evidence. `buildPrompt` reads each unresolved thread body before applying the prompt cap.
+- `historicalWindow` scans event bodies per window until it finds later evidence. `buildPrompt` reads each unresolved
+  thread body before applying the prompt cap.

@@ -25,7 +25,7 @@ import { admitRecord } from "./recordJob.ts";
 import {
     anchoredMessages,
     confirmedWindows,
-    readRecordedMessages,
+    readWriterSources,
     windowOf,
     windowStillConfirmed,
     writerGreeting,
@@ -150,7 +150,7 @@ async function testWindow(
     const windows = await confirmedWindows({
         messages,
         confirmedBefore: ceiling,
-        recorded: readRecordedMessages(store, chaId, chatId),
+        recorded: readWriterSources(store, chaId, chatId).recorded,
         greeting: currentGreeting,
         cadence,
         maxContext: base.maxContext,

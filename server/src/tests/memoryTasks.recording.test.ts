@@ -62,6 +62,35 @@ describe("structured memory tasks", () => {
     };
     const ids = (call: WriterCall) => call.window.messages.map((message) => message.chatId);
 
+    it("plans a fully recorded chat without listing records or reading events individually", async () => {
+        const t = structuredHarness();
+        const sources = t
+            .chat("k1")!
+            .message.slice(0, 6)
+            .map((message, index) => ({
+                messageId: message.chatId!,
+                index,
+                hash: messageSourceHash(message),
+            }));
+        writeMemory(t.store, "c", "k1", {
+            events: [
+                event("first", sources.slice(0, 2)),
+                event("second", sources.slice(2, 4)),
+                { ...event("third", sources.slice(4), "retracted"), rerecord: true },
+            ],
+        });
+        const read = vi.spyOn(t.store.memory, "readRecord");
+        const list = vi.spyOn(t.store.memory, "readContents");
+        const scan = vi.spyOn(t.store.memory, "forEachEvent");
+        const terminal = t.nextTerminal("k1");
+        t.service.handOff(writerInput(t));
+        expect((await terminal).status).toMatchObject({ state: "done", done: 0, total: 0 });
+        await t.service.drain();
+        expect(scan).toHaveBeenCalledTimes(1);
+        expect(read.mock.calls.filter(([, , kind]) => kind === "events")).toHaveLength(0);
+        expect(list.mock.calls.filter(([, , options]) => !options?.kinds)).toHaveLength(0);
+    });
+
     it.each(["rewritten", "removed"])("reports a repairGap when a %s source lost its repair notice", async (change) => {
         const t = structuredHarness({ hypaSettings: { structured: { cadence: "everyTurn" } } });
         const messages = t.chat("k1")!.message.slice(0, 2);

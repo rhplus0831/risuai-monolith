@@ -65,6 +65,7 @@ import {
     sealHypaV3Data,
     STRUCTURED_MEMORY_ALGORITHM,
     type MemoryChapter,
+    type MemoryEvent,
     type MemoryRun,
     type SealedHypaV3Data,
     type StructuredMemoryHealthEntry,
@@ -3093,6 +3094,15 @@ export function createResourceStore(options: {
             readContents(...args: Parameters<typeof memoryTables.readContents>) {
                 assertOpen();
                 return memoryTables.readContents(...args);
+            },
+            /** Visit live events synchronously in storage order, holding one body at a time. */
+            forEachEvent(characterId: string, chatId: string, visit: (event: MemoryEvent) => void) {
+                assertOpen();
+                const chat = chatTables.chatState(characterId, chatId);
+                if (!chat) return;
+                for (const { data } of memoryTables.rows(chat.seq, "events")) {
+                    visit(JSON.parse(data) as MemoryEvent);
+                }
             },
             readUnsupportedPages(...args: Parameters<typeof memoryTables.readUnsupportedPages>) {
                 assertOpen();

@@ -328,6 +328,8 @@ function costStore(
         get: () => null,
         memory: {
             readWriterSettings: () => ({ screening, omitUserMessages }),
+            forEachEvent: (_chaId: string, _chatId: string, visit: (event: MemoryEvent) => void) =>
+                events.forEach(visit),
             readContents: () => ({ events }),
             readRecord: (_chaId: string, _chatId: string, _kind: string, id: string) => ({
                 data: events.find((record) => record.id === id),
