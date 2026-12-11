@@ -175,6 +175,38 @@ describe("durable in-place reroll recovery", () => {
     );
 });
 
+it("keeps the preceding reply and its variable changes when rerolling after a branch marker", async () => {
+    const first = { role: "char", chatId: "a", saying: "speaker", data: "First reply." };
+    const before = { $x: "first" };
+    const after = { $x: "second" };
+    const chaId = await seedCharacter({
+        name: "Branch",
+        messages: [
+            { role: "user", chatId: "u", data: "Question" },
+            first,
+            { ...first, chatId: "b", data: "Second reply.", scriptstateCheckpoint: { before, after } },
+            {
+                role: "char",
+                chatId: "branch",
+                data: "{{specialcomment::branchedfrom::source::Source::b::}}",
+                isComment: true,
+                disabled: true,
+            },
+        ],
+        chat: { scriptstate: after },
+    });
+    providerState.mode = { chunks: ["Replacement."], delayMs: 0 };
+    const result = await job("reroll", chaId);
+    expect(result.terminal?.type).toBe("done");
+    const saved = (await readChat(chaId)).data;
+    expect(saved.message).toMatchObject([
+        { chatId: "u" },
+        first,
+        { data: "Replacement.", scriptstateCheckpoint: { before } },
+    ]);
+    expect(saved.scriptstate).toEqual(before);
+});
+
 describe("candidate eviction at reroll commit", () => {
     it.each(["abort", "failure", "commit"] as const)(
         "keeps all 16 original candidates until %s and retains full rollback metadata",

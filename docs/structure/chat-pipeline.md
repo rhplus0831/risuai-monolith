@@ -172,6 +172,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 - `reroll`/`unReroll` switch the newest reply's `candidates`, then the bundle history; past the last, a one-reply tail
   rerolls [in place](server-generation.md#reroll-in-place) while the current `hello` allows it (`serverRerollsInPlace`),
   else the tail is removed and sent again.
+- The tab and server use `selectCandidateChange` to save the departing reply's edits and translation. If the refreshed
+  list exceeds its byte budget, both keep the departing and requested ids and drop the oldest other candidates first. If
+  that pair cannot fit, the switch is refused. `switchCandidate` reports dropped candidates after the save settles.
 - A one-reply press waits for a connecting feed's `hello` (`awaitServerRerollsInPlace`) and ignores further presses.
   `reroll` rechecks the chat, busy state and tail on return; a connection still without the capability uses removal.
 - A removal of a non-empty tail holds the page's leave question (`holdUnloadWarning`,
@@ -182,6 +185,8 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
   refresh and refuses the create unless the turn's tail still equals the captured replies. The admitted `reroll` job
   without `rerollMessageId` then removes the tail and rolls back variables (`server/src/prompt/runner.ts`), so a refused
   create deletes nothing.
+- `rerollTurnStart` takes replies back to the preceding reply by the last speaker or the last user message, excluding
+  that boundary. Comments such as a branch marker travel with the replies they follow and never determine the speaker.
 - The job's rollback and the tab's restore expectation both use the last non-comment reply's `scriptstateCheckpoint`
   when its `after` snapshot exists. Restoration undoes that rollback only for keys still at the rollback values. After a
   settled failure the tab flushes and refreshes the chat before restoring; a failed refresh skips the restore.

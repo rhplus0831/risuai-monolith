@@ -4,6 +4,7 @@ import type { Chat, Message } from "../database.ts";
 import {
     isLatestReply,
     isRerollCarrier,
+    rerollTurnStart,
     selectCandidateChange,
     trimCandidates,
     type CandidateNoticeCode,
@@ -19,6 +20,33 @@ const message = (chatId: string, role: Message["role"], isComment = false): Mess
 const user = message("user", "user");
 const reply = message("reply", "char");
 const comment = message("comment", "char", true);
+
+it("protects both switch ids when an edit needs room, refusing if even those two no longer fit", () => {
+    const current: Message = {
+        ...reply,
+        data: "e".repeat(110 * 1024),
+        candidates: [
+            { id: "edited", data: "old" },
+            { id: "requested", data: "r".repeat(60 * 1024) },
+            { id: "other", data: "o".repeat(60 * 1024) },
+            { id: "newest", data: "new" },
+        ],
+    };
+    const change = selectCandidateChange(current, "requested", {});
+    expect(change).not.toBeNull();
+    const changed = change!.message;
+    expect(changed.candidates?.map(({ id }) => id)).toEqual(["edited", "requested", "newest"]);
+    expect(changed.selected).toBe(1);
+    expect(changed.data).toEqual(current.candidates![1].data);
+    expect(selectCandidateChange(changed, "edited", {})?.message.data).toBe(current.data);
+
+    for (const size of [140, 200]) {
+        const tooLarge = { ...current, data: "e".repeat(size * 1024) };
+        const before = structuredClone(tooLarge);
+        expect(selectCandidateChange(tooLarge, "requested", {})).toBeNull();
+        expect(tooLarge).toEqual(before);
+    }
+});
 
 it("keeps a manual translation's stale hash through repeated candidate switches and rejects malformed translations", () => {
     const translation = {
@@ -101,6 +129,16 @@ describe("trimCandidates", () => {
 });
 
 describe("reply tail predicates", () => {
+    it("uses the last real speaker across comments, including when replies have no speaker id", () => {
+        const speaker = { ...reply, saying: "a" };
+        const other = { ...reply, saying: "b" };
+        const note = { ...comment, role: "user" as const, saying: "a" };
+        expect(rerollTurnStart([user, speaker, other, note, speaker, comment])).toBe(2);
+        expect(rerollTurnStart([user, reply, comment, reply, comment])).toBe(3);
+        expect(rerollTurnStart([user, speaker, user, speaker, comment])).toBe(3);
+        expect(rerollTurnStart([user, comment, comment])).toBe(3);
+    });
+
     it("recognizes reroll carriers through comments and stops at the preceding non-comment message", () => {
         const cases: { messages: Message[]; id: string; expected: boolean; visited: number[] }[] = [
             {

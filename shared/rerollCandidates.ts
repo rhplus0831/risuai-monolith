@@ -10,6 +10,9 @@ export const MAX_CANDIDATES_BYTES_PER_MESSAGE = 192 * 1024;
 export type CandidateNoticeCode = "rerollCandidateDropped" | "rerollCandidateTooLarge" | "scriptstateCheckpointSkipped";
 
 export const candidateBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+const overCandidateBudget = (candidates: unknown, scriptstateCheckpoint: unknown) =>
+    candidateBytes({ candidates, scriptstateCheckpoint }) > MAX_CANDIDATES_BYTES_PER_MESSAGE;
+
 const plain = (value: unknown): value is Record<string, unknown> => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
     const proto = Object.getPrototypeOf(value);
@@ -122,10 +125,7 @@ export function normalizeCandidateFields<T extends object>(input: T, refuse?: (f
         if (!plain(value) || !isScriptstateSnapshot(value.before) || !optional(value, "after", isScriptstateSnapshot))
             drop("scriptstateCheckpoint");
     }
-    if (
-        candidateBytes({ candidates: result.candidates, scriptstateCheckpoint: result.scriptstateCheckpoint }) >
-        MAX_CANDIDATES_BYTES_PER_MESSAGE
-    ) {
+    if (overCandidateBudget(result.candidates, result.scriptstateCheckpoint)) {
         drop("candidates");
         if (Object.hasOwn(result, "selected")) drop("selected");
     }
@@ -158,7 +158,11 @@ export function withCandidate(message: Message): Message {
     return { ...message, candidates };
 }
 
-/** Switches by stable id, refreshing the leaving slot and restoring only variables still owned by it. */
+/**
+ * Switches by stable id and restores only variables still owned by the leaving reply. An edit,
+ * translation or different checkpoint can require evicting older alternatives. Both sides of
+ * the switch must survive, otherwise the original reply and its variables stay untouched.
+ */
 export function selectCandidateChange(
     message: Message,
     candidateId: string,
@@ -171,7 +175,7 @@ export function selectCandidateChange(
         if (index < 0 || !message.candidates[selected]) return null;
         const leavingAfter = message.scriptstateCheckpoint?.after;
         const target = message.candidates[index];
-        const copy = withCandidate(structuredClone(message));
+        let copy = withCandidate(structuredClone(message));
         copy.data = target.data;
         for (const field of ["generationInfo", "promptInfo", "translation"] as const) delete copy[field];
         if (target.generationInfo !== undefined) copy.generationInfo = structuredClone(target.generationInfo);
@@ -184,9 +188,17 @@ export function selectCandidateChange(
             if (target.scriptstateAfter !== undefined)
                 copy.scriptstateCheckpoint.after = structuredClone(target.scriptstateAfter);
         }
-        normalizeCandidateFields(copy, (field) => {
+        const refuse = (field: string): never => {
             throw new Error(`Invalid candidate field: ${field}`);
-        });
+        };
+        if (selected !== index && overCandidateBudget(copy.candidates, copy.scriptstateCheckpoint)) {
+            // Only a valid stored list may shrink. Never hide a malformed field by evicting it.
+            normalizeCandidateFields(message, refuse);
+            const leavingId = message.candidates[selected].id;
+            copy = trimCandidates(copy, () => {}, leavingId);
+            if (!copy.candidates?.some((entry) => entry.id === leavingId)) return null;
+        }
+        normalizeCandidateFields(copy, refuse);
         // Even a no-op checks the refreshed row's bounds, but never rewrites the selected reply.
         if (selected === index) return { message: structuredClone(message), merge: {}, mergeUnset: [] };
         const patch =
@@ -206,7 +218,7 @@ export function withoutCandidateCheckpoints(message: Message): Message {
     return copy;
 }
 
-/** Drops oldest unselected slots until both bounds fit, keeping the previous reply when starting a reroll if it fits. A sole or oversized selected slot is not persisted. */
+/** Drops the oldest unselected slots first, sparing `previousId` when it fits. A sole or oversized selected slot is not persisted. */
 export function trimCandidates(
     message: Message,
     notice: (code: CandidateNoticeCode) => void,
@@ -228,8 +240,7 @@ export function trimCandidates(
     for (let index = candidates.length - 1; index >= 0; index--) {
         if (
             candidateBytes(candidates[index]) > MAX_CANDIDATE_BYTES ||
-            candidateBytes({ candidates: [candidates[index]], scriptstateCheckpoint: copy.scriptstateCheckpoint }) >
-                MAX_CANDIDATES_BYTES_PER_MESSAGE
+            overCandidateBudget([candidates[index]], copy.scriptstateCheckpoint)
         ) {
             notice("rerollCandidateTooLarge");
             if (index === selected) {
@@ -259,10 +270,7 @@ export function trimCandidates(
             return false;
         });
     }
-    while (
-        candidateBytes({ candidates, scriptstateCheckpoint: copy.scriptstateCheckpoint }) >
-        MAX_CANDIDATES_BYTES_PER_MESSAGE
-    ) {
+    while (overCandidateBudget(candidates, copy.scriptstateCheckpoint)) {
         let index = candidates.findIndex((entry, index) => index !== selected && entry.id !== previousId);
         if (index < 0) index = candidates.findIndex((_entry, index) => index !== selected);
         if (index < 0) break;
@@ -313,18 +321,19 @@ export function restoredScriptstate(
     return restored;
 }
 
-/** The removal reroll's tail stops at a user message or the preceding reply by its last speaker. */
-export function rerollTurnStart(messages: readonly Pick<Message, "role" | "saying">[]): number {
-    const speaker = messages.at(-1)?.saying;
-    let seenSpeaker = false;
-    let index = messages.length - 1;
-    for (; index >= 0 && messages[index].role !== "user"; index--) {
-        if (messages[index].saying === speaker) {
-            if (seenSpeaker) break;
-            seenSpeaker = true;
-        }
+/** Comments travel with the replies they follow, but never supply a speaker or a turn boundary. */
+export function rerollTurnStart(messages: readonly Pick<Message, "role" | "saying" | "isComment">[]): number {
+    const last = messages.findLastIndex((message) => !message.isComment);
+    if (last < 0 || messages[last].role === "user") return messages.length;
+    const speaker = messages[last].saying;
+    let start = last;
+    for (let index = last - 1; index >= 0; index--) {
+        const message = messages[index];
+        if (message.isComment) continue;
+        if (message.role === "user" || message.saying === speaker) break;
+        start = index;
     }
-    return index + 1;
+    return start;
 }
 
 /** The last non-comment message must be the only reply since the last user message. */

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { bootMutations, plain, refK, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
 import type { StoreBackedServer } from "../storage/tests/storeBackedServer";
 
@@ -83,6 +84,40 @@ async function boot() {
 }
 
 describe("candidate switching through the save adapter", () => {
+    it("can switch back to a translated reply after the refreshed candidates no longer fit together", async () => {
+        const { fake, chat, sync, switchCandidate, row } = await boot();
+        const { alertToast } = await import("../alert");
+        const { language } = await import("src/lang");
+        vi.mocked(alertToast).mockClear();
+        const older = { id: "older", data: "x".repeat(190 * 1024) };
+        chat.patchMessage(refK, "c", { candidates: [older, ...row().candidates!], selected: 2 });
+        const translation = {
+            text: "번역".repeat(1024),
+            sourceHash: translationSourceHash("Second"),
+            targetLanguage: "ko",
+            translatedAt: 1,
+        };
+        expect(chat.setMessageTranslation(refK, "c", translation)).toBe(true);
+        await sync.flushResources();
+        const revision = row().candidatesRevision!;
+        expect(fake.chat("c", "k")!.data.message.at(-1)!.candidates).toHaveLength(3);
+
+        await switchCandidate(refK, "c", "first");
+        expect(row()).toMatchObject({ data: "First", selected: 0, candidatesRevision: revision + 1 });
+        expect(row().candidates!.map(({ id }) => id)).toEqual(["first", "second"]);
+        expect(row().candidates![1].translation).toEqual(translation);
+        expect(plain(chat.findChat(refK)!.scriptstate)).toEqual({ $x: "1", $foreign: "1" });
+        const saved = fake.chat("c", "k")!;
+        expect(plain(chat.findChat(refK))).toEqual(saved.data);
+
+        chat.acceptRemoteChat(saved);
+        await switchCandidate(refK, "c", "second");
+        expect(row()).toMatchObject({ data: "Second", selected: 1, candidatesRevision: revision + 2, translation });
+        expect(plain(chat.findChat(refK)!.scriptstate)).toEqual({ $x: "2", $foreign: "2" });
+        expect(plain(chat.findChat(refK))).toEqual(fake.chat("c", "k")!.data);
+        expect(alertToast).toHaveBeenCalledExactlyOnceWith(language.rerollCandidateDropped);
+    });
+
     it("accepts the first candidate switch after an acknowledged append is deleted", async () => {
         const { fake, chat, sync, switchCandidate, row } = await boot();
         chat.appendMessage(refK, { chatId: "next", role: "user", data: "Next question" });

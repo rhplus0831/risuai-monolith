@@ -2,6 +2,7 @@ import type { Chat, Message } from "../../../shared/database.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { isRerollCarrier } from "../../../shared/rerollCandidates.ts";
 import { language } from "src/lang";
+import { alertToast } from "../alert";
 import {
     type ChatRef,
     chatHasUnackedWork,
@@ -46,7 +47,10 @@ export async function switchCandidate(ref: ChatRef, messageId: string, candidate
         throw new Error(language.rerollCandidatePending);
     if (isChatBusy(ref) || isMessageLocked(ref, messageId)) throw new Error(language.chatGenerating);
     const chat = findChat(ref);
-    if (!chat || !isRerollCarrier(chat, messageId)) throw new Error(language.rerollCandidateUnavailable);
+    const carrier = chat && rerollCarrier(chat);
+    if (carrier?.chatId !== messageId) throw new Error(language.rerollCandidateUnavailable);
+    const count = carrier.candidates?.length ?? 0;
+    const revision = carrier.candidatesRevision ?? 0;
     unsettled.delete(key);
     switching.add(key);
     const release = pinChat(ref);
@@ -57,6 +61,16 @@ export async function switchCandidate(ref: ChatRef, messageId: string, candidate
         if (!(await refreshStaleChat(ref)) || chatHasUnackedWork(ref))
             throw new Error(language.rerollCandidateRefreshFailed);
         unsettled.delete(key);
+        // A refused switch can replace the optimistic row. Report eviction only on the saved selection.
+        const saved = findChat(ref);
+        const reply = saved && rerollCarrier(saved);
+        if (
+            reply?.chatId === messageId &&
+            reply.candidatesRevision === revision + 1 &&
+            reply.candidates?.[reply.selected ?? 0]?.id === candidateId &&
+            reply.candidates.length < count
+        )
+            alertToast(language.rerollCandidateDropped);
     } finally {
         release();
         switching.delete(key);
