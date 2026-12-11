@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { alertConfirm } from "src/ts/alert";
 import { beginLocalSend } from "src/ts/process/localSends";
+import { createChat, currentChatRef } from "src/ts/storage/chatStore.svelte";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import UnsavedEditorDrafts from "../UnsavedEditorDrafts.svelte";
 import { pressMemoryRebuild } from "./memoryRecordPress";
@@ -430,6 +431,17 @@ it("shows the first saved fact once in both Manage and Read without a refresh", 
     expect(query("[data-memory-page-empty-fields]")?.textContent).not.toContain(
         language.structuredMemory.pages.facts.title,
     );
+    expect(reads("facts")).toHaveLength(1);
+});
+
+it("keeps a saved fact visible when adding a different chat without selecting it", async () => {
+    serveFactsAndPages([]);
+    await saveFirstPageFact();
+    expect(query("[data-memory-page-fact-item] p")?.textContent).toBe("New watchtower signal");
+    createChat("c", { message: [], note: "", name: "Other", localLore: [] }, { select: false });
+    await settle();
+    expect(currentChatRef()).toEqual(ref);
+    expect(query("[data-memory-page-fact-item] p")?.textContent).toBe("New watchtower signal");
     expect(reads("facts")).toHaveLength(1);
 });
 

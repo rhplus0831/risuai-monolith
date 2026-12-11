@@ -269,6 +269,7 @@
     let factsFailure = $state<string | null>(null);
     let factsController: AbortController | undefined;
     let factsRead = 0;
+    const factsScope = $derived(`${chatRef.chaId}\u0000${chatRef.chatId}\u0000${refresh}`);
     let factsRequestKey = "";
     type PageFactFields = {
         fact: string;
@@ -973,7 +974,7 @@
             failure = null;
             // Only a contents answer can tell us the fact list is empty. An edit advances the
             // local revision before the list for that revision arrives.
-            const key = `${ref.chaId}\u0000${ref.chatId}\u0000${contents.revision}\u0000${atRefresh}`;
+            const key = `${factsScope}\u0000${contents.revision}`;
             if (key !== factsRequestKey) {
                 factsRequestKey = key;
                 void readPageFacts();
@@ -1256,17 +1257,21 @@
         }
     }
 
+    // A membership change can replace chatRef without changing the selected chat or refresh.
+    $effect(() => {
+        factsScope;
+        factsRequestKey = "";
+        factsController?.abort();
+        structuredFacts = [];
+        factsRevision = null;
+        factsFailure = null;
+    });
+
     $effect(() => {
         refresh;
         chatRef.chaId;
         chatRef.chatId;
-        untrack(() => {
-            factsController?.abort();
-            structuredFacts = [];
-            factsRevision = null;
-            factsFailure = null;
-            read();
-        });
+        untrack(() => read());
     });
 
     // Import reports and new note or section forms belong to the current chat.
