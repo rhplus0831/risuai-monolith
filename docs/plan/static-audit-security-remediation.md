@@ -1,6 +1,6 @@
 # Static Audit Security Remediation Plan
 
-Status: drafted 2026-12-11 at `90e73ca8b` from [static-audit-2026-12-10.md](../reports/audits/codebase/static-audit-2026-12-10.md) and the owner's 2026-12-11 security and permission decisions. Landed: S1 (`933a78f90`), S2 (`a4e31a64f`).
+Status: drafted 2026-12-11 at `90e73ca8b` from [static-audit-2026-12-10.md](../reports/audits/codebase/static-audit-2026-12-10.md) and the owner's 2026-12-11 security and permission decisions. Landed: S1 (`933a78f90`), S2 (`a4e31a64f`), S3 (`155a9c0d8`).
 
 Sources: [static-audit-2026-12-10.md](../reports/audits/codebase/static-audit-2026-12-10.md), [defects-p1-p2.md](../reports/audits/codebase/static-audit-2026-12-10/defects-p1-p2.md), [manual-checks.md](../backlog/manual-checks.md), [llm-requests.md](../structure/llm-requests.md), [cbs-rendering/display.md](../structure/cbs-rendering/display.md), [assets.md](../structure/assets.md), [plugin-sandbox.md](../structure/plugin-sandbox.md), [self-host-server.md](../structure/self-host-server.md), [persistence.md](../structure/persistence.md), [characters-modules.md](../structure/characters-modules.md), [scripts-triggers.md](../structure/scripts-triggers.md), [mcp.md](../structure/mcp.md), [hooks.md](../plugin-api/hooks.md), and current sources (`server/src/llm/request.ts`, `src/ts/process/request/request.ts`, `src/ts/model/modellist.ts`, `src/ts/parser/parser.svelte.ts`, `server/src/routes/assetLifecycle.ts`, `server/src/http/assetThumbnails.ts`, `src/ts/storage/assetLifecycleClient.ts`, `src/lib/Setting/Pages/Storage/StorageAssetPreview.svelte`, `src/ts/plugins/apiV3/v3.svelte.ts`, `src/ts/plugins/apiV3/permissionStore.ts`, `src/ts/storage/browserLocalImport.ts`, `src/ts/process/modules.ts`, `server/src/prompt/triggers.ts`, `src/ts/process/mcp/filesystemclient.ts`, `shared/mcp/risuaccess/modules.ts`, `shared/localNetwork.ts`, `shared/resources.ts`, `server/src/data/kinds.ts`, `src/ts/globalApi.svelte.ts`, `server/src/routes/proxy.ts`, `server/src/app.ts`, `src/lib/Setting/Pages/PluginSettings.svelte`) read at `90e73ca8b`.
 
@@ -166,13 +166,15 @@ Wave 1 (disjoint). Implements D3 (`PLUGINA-D1-1`, `PERSIST1-DG-1`).
 
 - Files:
   - `src/ts/plugins/apiV3/v3.svelte.ts`
+  - `src/ts/plugins/apiV3/risuai.d.ts`
   - `src/ts/storage/browserLocalImport.ts`
   - `docs/plugin-api/hooks.md`
+  - `docs/plugin-api/data.md`
 - Implement:
   - D3: enforce self-only `identity.name` ownership on both legacy `getArg` and `setArg`; guard `localStorage.setItem(PERMISSIONS_IMPORTED_KEY, "1")` with `try/catch` so IndexedDB `plugin_permissions` cleanup still runs under quota errors.
 - Tests & V6:
-  - Add V6-failing-first cases in `src/ts/plugins/apiV3/hostApi.test.ts` (or a new `src/ts/plugins/apiV3/legacyArgs.test.ts` (new)) verifying cross-plugin `getArg("victim::secret")` returns `undefined` and cross-plugin `setArg("victim::secret", "x")` leaves `victim` untouched while own `getArg`/`setArg` continue working; and in `src/ts/storage/tests/browserLocalImport.test.ts` verifying legacy `plugin_permissions` IndexedDB entries are still deleted after `localStorage.setItem` throws `QuotaExceededError`, so revoking a grant does not restore it on next boot.
-- Focused run: `pnpm check:changed` and `pnpm --silent test:agent src/ts/plugins/apiV3/hostApi.test.ts src/ts/storage/tests/browserLocalImport.test.ts` (plus the new test file if created).
+  - Add V6-failing-first cases in `src/ts/plugins/apiV3/hostApiRouting.test.ts` verifying cross-plugin `getArg("other::foo")` returns `undefined` and cross-plugin `setArg("other::foo", ...)` leaves `other` untouched while own `getArg`/`setArg` continue working; and in `src/ts/storage/tests/browserLocalImport.test.ts` verifying legacy `plugin_permissions` IndexedDB entries are still deleted after `localStorage.setItem` throws `QuotaExceededError`, so revoking a grant does not restore it on next boot.
+- Focused run: `pnpm check:changed` and `pnpm --silent test:agent src/ts/plugins/apiV3/hostApiRouting.test.ts src/ts/storage/tests/browserLocalImport.test.ts`.
 
 ### 4. S4 — `applyModule` `lowLevelAccess` Consent Gate (_small_)
 
