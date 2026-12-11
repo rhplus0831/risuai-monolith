@@ -75,6 +75,21 @@ function drainPreviews() {
     }
 }
 
+/** Refuses active/XML and non-image MIME types before turning a preview response into an object URL. */
+function isUnsafePreviewMime(rawType: string): boolean {
+    const mime = rawType.split(";", 1)[0].trim().toLowerCase();
+    if (!mime) return false;
+    return (
+        mime === "image/svg+xml" ||
+        mime === "text/html" ||
+        mime === "application/xhtml+xml" ||
+        mime === "text/xml" ||
+        mime === "application/xml" ||
+        mime.endsWith("+xml") ||
+        !mime.startsWith("image/")
+    );
+}
+
 /**
  * Loads a candidate image without leasing it. The FIFO slot covers authentication, fetch and the
  * entire body read. After sign-in, a 60 s deadline releases the preview with an Error even if the
@@ -123,9 +138,17 @@ export function loadAssetPreview(key: string): { src: Promise<string>; release()
                 if (!response.ok) {
                     throw new ResourceRequestError(response.status, `Preview request failed (${response.status})`);
                 }
+                const headerType = response.headers.get("content-type");
+                if (headerType && isUnsafePreviewMime(headerType)) {
+                    void response.body?.cancel().catch(() => {});
+                    throw new Error(`Refused unsafe preview media type: ${headerType}`);
+                }
                 const blob = await response.blob();
                 // An aborted body read may still finish; never create a URL after release.
                 if (released) return;
+                if (blob.type && isUnsafePreviewMime(blob.type)) {
+                    throw new Error(`Refused unsafe preview media type: ${blob.type}`);
+                }
                 url = URL.createObjectURL(blob);
                 resolve(url);
             } catch (error) {

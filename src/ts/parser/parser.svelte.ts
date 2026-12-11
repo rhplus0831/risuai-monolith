@@ -1613,6 +1613,8 @@ export function trimMarkdown(data: string, metadata?: MarkdownRenderMetadata) {
     return root.innerHTML;
 }
 
+const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
+
 /** Restores encoded styles and scopes ordinary styles in the sanitized tree through the same CSS path. */
 function restoreStyles(root: HTMLElement | DocumentFragment) {
     // Only actual elements are processed; tag text inside an attribute stays inert.
@@ -1630,11 +1632,16 @@ function restoreStyles(root: HTMLElement | DocumentFragment) {
             el.replaceWith(root.ownerDocument.createTextNode(decoded.fallback ?? ""));
             continue;
         }
-        const style = root.ownerDocument.createElement("style");
+        const namespace = el.namespaceURI || el.parentElement?.namespaceURI;
+        const style =
+            namespace && namespace !== HTML_NAMESPACE
+                ? root.ownerDocument.createElementNS(namespace, "style")
+                : root.ownerDocument.createElement("style");
         for (const { name, value } of Array.from(el.attributes)) style.setAttribute(name, value);
-        // <style> is RAWTEXT, so '</style' is the only sequence that can end the
+        // HTML <style> is RAWTEXT, so '</style' is the only sequence that can end the
         // block early and leak the rest of the CSS as markup once this string is
-        // parsed again ('\/' is still '/' inside CSS).
+        // parsed again ('\/' is still '/' inside CSS). Foreign <style> elements keep
+        // their namespace so HTML serialization escapes '<' and '&' in their text.
         style.textContent = decoded.css.replaceAll(/<\/(?=style)/gi, "<\\/");
         el.replaceWith(style);
     }
@@ -1645,7 +1652,8 @@ function restoreStyles(root: HTMLElement | DocumentFragment) {
  * the same sanitized tree with its `<risu-style>`s restored, `prepare` run on it, then shareable
  * styles replaced by an inert CSS comment in place, their CSS and sanitized attributes returned
  * in document order. Placeholders keep their attributes and structure (including `:empty`).
- * Layer/scope sheets stay untouched at their row positions; layers inside imports are not detected.
+ * Layer/scope sheets and foreign-namespace (SVG/MathML) styles stay untouched at their row positions;
+ * layers inside imports are not detected.
  */
 export function trimMarkdownSharingStyles(
     data: string,
@@ -1668,6 +1676,7 @@ export function trimMarkdownSharingStyles(
     prepare?.(root);
     const styles: ChatStyle[] = [];
     for (const style of Array.from(root.querySelectorAll("style"))) {
+        if (style.namespaceURI && style.namespaceURI !== HTML_NAMESPACE) continue;
         const css = style.textContent ?? "";
         if (css === "" || /@layer\b|\blayer\(|@scope\b/i.test(css)) continue;
         const attributes: [string, string][] = Array.from(style.attributes, ({ name, value }) => [name, value]);

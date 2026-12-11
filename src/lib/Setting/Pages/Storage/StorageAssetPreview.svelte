@@ -1,7 +1,7 @@
 <script lang="ts">
     import { FileIcon, ImageIcon, MusicIcon, VideoIcon } from "@lucide/svelte";
     import { loadAssetPreview } from "src/ts/storage/assetLifecycleClient";
-    import { assetExtension, isActiveAssetExtension } from "../../../../../shared/assetMime.ts";
+    import { assetExtension, assetMimeType, isActiveAssetExtension } from "../../../../../shared/assetMime.ts";
     import { cleanupAssetKind } from "./storageCleanup";
 
     /** The asset key owns the URL; equal keys in fresh reports keep their loaded preview. */
@@ -20,11 +20,13 @@
     $effect(() => {
         const key = previewKey;
         src = "";
+        const extension = key === null ? "" : assetExtension(key);
         if (
             !anchor ||
             key === null ||
             cleanupAssetKind(key) !== "image" ||
-            isActiveAssetExtension(assetExtension(key))
+            assetMimeType(extension) === "image/svg+xml" ||
+            isActiveAssetExtension(extension)
         ) {
             return;
         }

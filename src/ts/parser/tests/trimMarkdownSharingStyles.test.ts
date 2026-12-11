@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import DOMPurify from "dompurify";
 import css from "@adobe/css-tools";
 import { ParseMarkdown, trimMarkdown, trimMarkdownSharingStyles } from "../parser.svelte";
 import { ChatStyleRegistry } from "../chatStyles";
@@ -158,6 +159,39 @@ describe("trimMarkdownSharingStyles", () => {
         const html = "<p>Hello <b>there</b></p>";
         expect(trimMarkdownSharingStyles(html)).toEqual({ html: trimMarkdown(html), styles: [] });
         expect(trimMarkdownSharingStyles("")).toEqual({ html: "", styles: [] });
+    });
+
+    it("keeps foreign-namespace styles inline in their own namespace instead of sharing them as HTML sheets", () => {
+        const svgNs = "http://www.w3.org/2000/svg";
+        const htmlNs = "http://www.w3.org/1999/xhtml";
+        const doc = new DOMParser().parseFromString("", "text/html");
+        const body = doc.createElement("body");
+
+        const svg = doc.createElementNS(svgNs, "svg");
+        const svgStyle = doc.createElementNS(svgNs, "style");
+        svgStyle.textContent = "a{x:<img src=x onerror=alert(1)>}";
+        svg.appendChild(svgStyle);
+
+        const htmlStyle = doc.createElement("style");
+        htmlStyle.textContent = ".probe{color:red}";
+
+        body.append(svg, htmlStyle);
+        vi.spyOn(DOMPurify, "sanitize").mockReturnValueOnce(body as never);
+
+        const shared = trimMarkdownSharingStyles(
+            "<svg><style>a{x:&lt;img src=x onerror=alert(1)&gt;}</style></svg><style>.probe{color:red}</style>",
+        );
+        expect(shared.styles).toEqual([{ css: ".chattext .x-risu-probe{color:red;}", attributes: [] }]);
+
+        const restoredSvgStyle = body.querySelector("svg style");
+        expect(restoredSvgStyle).not.toBeNull();
+        expect(restoredSvgStyle!.namespaceURI).toBe(svgNs);
+        expect(restoredSvgStyle!.textContent).toBe(".chattext a{x:<img src=x onerror=alert(1)>;}");
+
+        const placeholderHtmlStyle = body.querySelector("body > style");
+        expect(placeholderHtmlStyle).not.toBeNull();
+        expect(placeholderHtmlStyle!.namespaceURI).toBe(htmlNs);
+        expect(placeholderHtmlStyle!.textContent).toBe("/**/");
     });
 });
 

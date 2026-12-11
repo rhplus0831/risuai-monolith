@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import DOMPurify from "dompurify";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { applyMarkdownToNode, ParseMarkdown, trimMarkdown, trimMarkdownSharingStyles } from "../parser.svelte";
 
@@ -475,5 +476,51 @@ describe.each([
             "@layer a, b;@keyframes spin{from{opacity:0;}to{opacity:1;}}@font-face{font-family:demo;src:url(x.woff);}";
         const md = await ParseMarkdown(`<style>${sheet}</style><p>x</p>`, null, "notrim");
         expect(trim(md)).toContain(`<style>${sheet}</style>`);
+    });
+});
+
+describe("foreign-namespace style restoration", () => {
+    it("preserves SVG and MathML style namespaces while keeping sibling HTML styles in the HTML namespace", () => {
+        const svgNs = "http://www.w3.org/2000/svg";
+        const mathNs = "http://www.w3.org/1998/Math/MathML";
+        const htmlNs = "http://www.w3.org/1999/xhtml";
+
+        const doc = new DOMParser().parseFromString("", "text/html");
+        const body = doc.createElement("body");
+
+        const svg = doc.createElementNS(svgNs, "svg");
+        const svgStyle = doc.createElementNS(svgNs, "style");
+        svgStyle.setAttribute("type", "text/css");
+        svgStyle.textContent = "a{x:<img src=x onerror=alert(1)>}";
+        svg.appendChild(svgStyle);
+
+        const math = doc.createElementNS(mathNs, "math");
+        const mathStyle = doc.createElementNS(mathNs, "style");
+        mathStyle.textContent = "a{color:red}";
+        math.appendChild(mathStyle);
+
+        const htmlStyle = doc.createElement("style");
+        htmlStyle.textContent = ".plain{color:blue}";
+
+        body.append(svg, math, htmlStyle);
+        vi.spyOn(DOMPurify, "sanitize").mockReturnValueOnce(body as never);
+
+        trimMarkdown("<svg><style>a{x:&lt;img src=x onerror=alert(1)&gt;}</style></svg>");
+
+        const restoredSvgStyle = body.querySelector("svg style");
+        expect(restoredSvgStyle).not.toBeNull();
+        expect(restoredSvgStyle!.namespaceURI).toBe(svgNs);
+        expect(restoredSvgStyle!.getAttribute("type")).toBe("text/css");
+        expect(restoredSvgStyle!.textContent).toBe(".chattext a{x:<img src=x onerror=alert(1)>;}");
+
+        const restoredMathStyle = body.querySelector("math style");
+        expect(restoredMathStyle).not.toBeNull();
+        expect(restoredMathStyle!.namespaceURI).toBe(mathNs);
+        expect(restoredMathStyle!.textContent).toBe(".chattext a{color:red;}");
+
+        const restoredHtmlStyle = body.querySelector("body > style");
+        expect(restoredHtmlStyle).not.toBeNull();
+        expect(restoredHtmlStyle!.namespaceURI).toBe(htmlNs);
+        expect(restoredHtmlStyle!.textContent).toBe(".chattext .x-risu-plain{color:blue;}");
     });
 });

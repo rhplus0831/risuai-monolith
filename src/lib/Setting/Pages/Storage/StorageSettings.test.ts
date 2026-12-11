@@ -587,6 +587,33 @@ describe("StorageSettings", () => {
         expect(handles[3].release).toHaveBeenCalledOnce();
     });
 
+    it("skips preview requests for SVG candidates and inlays while keeping static icon fallbacks", async () => {
+        globalThis.IntersectionObserver = undefined as never;
+        const value = report();
+        value.unreferenced.candidates = [
+            { key: "assets/photo.PNG", bytes: 10, since: SCANNED_AT - 1000 },
+            { key: "assets/vector.svg", bytes: 20, since: SCANNED_AT - 2000 },
+            { key: "assets/VECTOR.SVG", bytes: 30, since: SCANNED_AT - 3000 },
+        ];
+        value.orphanInlays.records = [
+            { id: "svg-inlay", asset: "assets/inlay.svg", bytes: 11, since: SCANNED_AT - 1000 },
+        ];
+        deps.readStorageReport.mockResolvedValue(value);
+        deps.loadAssetPreview.mockImplementation((key) => ({
+            src: Promise.resolve(`blob:${key}`),
+            release: vi.fn(),
+        }));
+
+        await open();
+
+        expect(deps.loadAssetPreview.mock.calls).toEqual([["assets/photo.PNG"]]);
+        expect(cleanupRow("assets/photo.PNG").querySelector("img")?.getAttribute("src")).toBe("blob:assets/photo.PNG");
+        for (const row of ["assets/vector.svg", "assets/VECTOR.SVG", "svg-inlay"]) {
+            expect(cleanupRow(row).querySelector("img")).toBeNull();
+            expect(cleanupRow(row).querySelector("svg")).not.toBeNull();
+        }
+    });
+
     it("reads storage without writes and shows totals, owners, candidates, inlays, and live snapshots matched by id", async () => {
         deps.listBackups.mockResolvedValue([
             snapshot("snap-a", "Live A"),

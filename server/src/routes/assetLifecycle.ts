@@ -43,7 +43,7 @@ const PREVIEW_ORIGINAL_MAX_BYTES = 256n * 1024n;
  * 409 when its process-local scan/epoch/uptime gates fail. All require auth, use the storage rate-limit
  * bucket before authentication, answer 503 once closed, and set no-store on every answer, including 429.
  * GET /api/assets/preview/<hex> admits current past-grace candidates or orphan candidates' assets,
- * images only (no active extensions), serving a 256 WebP or inline original bytes. An image without a
+ * raster images only (no active extensions or SVG), serving a 256 WebP or inline original bytes. An image without a
  * WebP whose file is over 256 KiB answers 413 with { error } instead of its original bytes. It never leases,
  * claims, or verifies. Admission is rechecked under the key lock, held through file opens and thumbnail
  * generation. Ineligible/missing files and thumbnail failures answer 404; auth failures answer 401.
@@ -82,7 +82,12 @@ export function registerAssetLifecycleRoutes(
         }
         const extension = assetExtension(key);
         const mime = assetMimeType(extension);
-        if (!mime.startsWith("image/") || isActiveAssetExtension(extension)) {
+        if (
+            !mime.startsWith("image/") ||
+            mime === "image/svg+xml" ||
+            mime.includes("+xml") ||
+            isActiveAssetExtension(extension)
+        ) {
             return c.json({ error: "Not found" }, 404);
         }
         return withAssetLocks(

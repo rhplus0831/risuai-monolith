@@ -290,4 +290,45 @@ describe("asset previews", () => {
         expect(authFetch).toHaveBeenCalledTimes(5);
         expect(authFetch.mock.calls[4][0]).toBe("/api/assets/preview/6173736574732f7175657565642e706e67");
     });
+
+    it.each([
+        "image/svg+xml",
+        "image/svg+xml; charset=utf-8",
+        "text/html",
+        "application/xhtml+xml",
+        "application/xml",
+        "text/xml",
+        "image/custom+xml",
+        "application/octet-stream",
+    ])(
+        "rejects unsafe preview Content-Type %s without creating an object URL or leaking a slot",
+        async (contentType) => {
+            authFetch.mockResolvedValueOnce(new Response("<svg/>", { headers: { "Content-Type": contentType } }));
+            for (let i = 0; i < 4; i++) authFetch.mockResolvedValueOnce(pendingBody().response);
+
+            const rejected = preview("assets/unsafe.svg");
+            for (const name of ["b", "c", "d", "queued"]) preview(`assets/${name}.png`);
+            await vi.advanceTimersByTimeAsync(0);
+
+            await expect(rejected.src).rejects.toThrow(/unsafe preview media type/i);
+            expect(URL.createObjectURL).not.toHaveBeenCalled();
+            // Rejecting freed the slot, admitting the queued fifth request.
+            expect(authFetch).toHaveBeenCalledTimes(5);
+        },
+    );
+
+    it.each(["image/svg+xml", "text/html"])(
+        "rejects an unsafe Blob type %s even when the response omits Content-Type",
+        async (blobType) => {
+            const response = new Response();
+            vi.spyOn(response, "blob").mockResolvedValueOnce(new Blob(["<svg/>"], { type: blobType }));
+            authFetch.mockResolvedValueOnce(response);
+
+            const handle = preview("assets/headerless.svg");
+            await vi.advanceTimersByTimeAsync(0);
+
+            await expect(handle.src).rejects.toThrow(/unsafe preview media type/i);
+            expect(URL.createObjectURL).not.toHaveBeenCalled();
+        },
+    );
 });

@@ -116,19 +116,25 @@ it("requires auth even for a past-grace image and secures the 401 response", asy
     await previewBody(await s.context.app.request(previewUrl(key)), 401, "unauthenticated preview");
 });
 
-it("returns 404 for referenced, young, non-image, active-extension, and unknown keys", async () => {
+it("returns 404 for referenced, young, non-image, svg, active-extension, and unknown keys", async () => {
     const s = await server();
     const cases = [
         ["referenced", "assets/referenced.png"],
         ["young", "assets/young.png"],
         ["non-image", "assets/audio.mp3"],
-        // assetMime.ts lists HTML as active; SVG is intentionally allowed inline under CSP.
+        // Cleanup previews exclude SVG because the client turns previews into same-origin blob: URLs outside the
+        // asset route's sandbox CSP, while `/api/asset/*` continues serving SVGs inline under that CSP.
+        ["svg", "assets/vector.svg"],
         ["active-extension", "assets/document.html"],
         ["unknown", "assets/unknown.png"],
     ] as const;
     for (const [label, key] of cases) {
-        // Valid PNG bytes make a missing MIME/admission check observable even under the other extensions.
-        if (label !== "young" && label !== "unknown") await s.seed(key);
+        // Seed valid bytes for inactive cases so a missing MIME or admission check stays observable.
+        if (label === "svg") {
+            await s.seed(key, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>'));
+        } else if (label !== "young" && label !== "unknown") {
+            await s.seed(key);
+        }
     }
     await s.create("pluginStorage", "main", { image: "assets/referenced.png" });
     await s.mature();
