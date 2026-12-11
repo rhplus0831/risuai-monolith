@@ -160,8 +160,8 @@ export function withCandidate(message: Message): Message {
 
 /**
  * Switches by stable id and restores only variables still owned by the leaving reply. An edit,
- * translation or different checkpoint can require evicting older alternatives. Both sides of
- * the switch must survive, otherwise the original reply and its variables stay untouched.
+ * translation or different checkpoint can require evicting older alternatives. The pair must
+ * fit with either checkpoint active, otherwise the reply and its variables stay untouched.
  */
 export function selectCandidateChange(
     message: Message,
@@ -176,6 +176,7 @@ export function selectCandidateChange(
         const leavingAfter = message.scriptstateCheckpoint?.after;
         const target = message.candidates[index];
         let copy = withCandidate(structuredClone(message));
+        const leaving = copy.candidates![selected];
         copy.data = target.data;
         for (const field of ["generationInfo", "promptInfo", "translation"] as const) delete copy[field];
         if (target.generationInfo !== undefined) copy.generationInfo = structuredClone(target.generationInfo);
@@ -194,13 +195,19 @@ export function selectCandidateChange(
         if (selected !== index && overCandidateBudget(copy.candidates, copy.scriptstateCheckpoint)) {
             // Only a valid stored list may shrink. Never hide a malformed field by evicting it.
             normalizeCandidateFields(message, refuse);
-            const leavingId = message.candidates[selected].id;
-            copy = trimCandidates(copy, () => {}, leavingId);
-            if (!copy.candidates?.some((entry) => entry.id === leavingId)) return null;
+            copy = trimCandidates(copy, () => {}, leaving.id);
+            if (!copy.candidates?.some((entry) => entry.id === leaving.id)) return null;
         }
         normalizeCandidateFields(copy, refuse);
         // Even a no-op checks the refreshed row's bounds, but never rewrites the selected reply.
         if (selected === index) return { message: structuredClone(message), merge: {}, mergeUnset: [] };
+        // Switching back refreshes the target and stores the leaving snapshot again in the active
+        // checkpoint. Even after all other alternatives are gone, that pair must still fit.
+        if (
+            leavingAfter !== undefined &&
+            overCandidateBudget([leaving, candidateOf(copy, target.id)], message.scriptstateCheckpoint)
+        )
+            return null;
         const patch =
             leavingAfter !== undefined && target.scriptstateAfter !== undefined
                 ? scriptstateRestorePatch(target.scriptstateAfter, leavingAfter, scriptstate)

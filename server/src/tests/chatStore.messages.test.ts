@@ -1141,6 +1141,38 @@ describe("persisted reply candidates", () => {
         expect(chat(store, "k")).toEqual(before);
     });
 
+    it.each([0, 50])("checks the return checkpoint before switching with %i KiB of older replies", (older) => {
+        const store = memoryStore();
+        init(store);
+        const after = { $x: "v".repeat(50 * 1024) };
+        const list = [
+            ...(older ? [{ id: "older", data: "c".repeat(older * 1024) }] : []),
+            { id: "first", data: "First", scriptstateAfter: {} },
+            { id: "second", data: "Second", scriptstateAfter: after },
+        ];
+        write(store, [
+            { op: "meta", set: { scriptstate: after } },
+            {
+                op: "patchMessage",
+                id: "r",
+                set: { candidates: list, selected: list.length - 1, scriptstateCheckpoint: { before: null, after } },
+            },
+            { op: "setText", id: "r", text: "e".repeat(96 * 1024) },
+        ]);
+        // The pair fits with First active. Returning to Second needs its 50 KiB snapshot twice.
+        const before = chat(store, "k")!;
+        const switchTo = (id: string) => write(store, [select(id, row(store).candidatesRevision!)]).chats[0].selections;
+        expect(switchTo("first")).toEqual(["refused"]);
+        expect(chat(store, "k")).toEqual(before);
+
+        const shorter = "e".repeat(90 * 1024);
+        write(store, [{ op: "setText", id: "r", text: shorter }]);
+        expect(switchTo("first")).toEqual(["applied"]);
+        expect(switchTo("second")).toEqual(["applied"]);
+        expect(row(store).data).toBe(shorter);
+        expect(chat(store, "k")!.data.scriptstate).toEqual(after);
+    });
+
     it("refuses malformed and oversized candidate writes atomically and owns revisions across old whole-row writes and list removal", () => {
         const store = memoryStore();
         init(store);
