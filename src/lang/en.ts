@@ -2721,6 +2721,8 @@ export const languageEnglish = {
     format: "Format",
     v2Warning: "Warning: V2 card is no longer supported. It may not contain all the data.",
     applyModule: "Apply Module",
+    applyModuleLowLevelWarning: (name: string) =>
+        `Applying "${name}" copies its triggers into this character, granting them this character's Low Level Access.\n\nApply this module anyway?`,
     successApplyModule: "Module is successfully applied",
     font: "Font",
     lineHeight: "Line Height",

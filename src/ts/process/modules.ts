@@ -952,22 +952,51 @@ export function getModuleMcps(chatRef?: ModuleChatRef) {
 }
 
 export async function applyModule() {
-    // The character selected when the dialog opened, found again after it (it can be deleted meanwhile).
+    // The character selected when the dialog opened, found again after each dialog (it can be deleted meanwhile).
     const chaId = selectedCharacter()?.chaId;
     const sel = await alertModuleSelect();
     if (!sel) {
         return;
     }
 
-    const module = safeStructuredClone(getModuleById(sel));
-    if (!module) {
+    const resolveTarget = () => {
+        const currentChar = chaId === undefined ? undefined : characterList().find((entry) => entry?.chaId === chaId);
+        if (!currentChar || currentChar.type === "group") {
+            return null;
+        }
+        const sourceModule = getModuleById(sel);
+        if (!sourceModule) {
+            return null;
+        }
+        return { currentChar, sourceModule };
+    };
+
+    let target = resolveTarget();
+    if (!target) {
         return;
     }
 
-    const currentChar = chaId === undefined ? undefined : characterList().find((entry) => entry?.chaId === chaId);
-    if (!currentChar || currentChar.type === "group") {
-        return;
+    // Character triggers inherit `currentChar.lowLevelAccess`, so confirm before promoting unprivileged module triggers.
+    if (
+        target.currentChar.lowLevelAccess &&
+        !target.sourceModule.lowLevelAccess &&
+        Array.isArray(target.sourceModule.trigger) &&
+        target.sourceModule.trigger.length > 0
+    ) {
+        const confirmed = await alertConfirm(
+            language.applyModuleLowLevelWarning(target.sourceModule.name?.trim() || language.module),
+        );
+        if (!confirmed) {
+            return;
+        }
+        target = resolveTarget();
+        if (!target) {
+            return;
+        }
     }
+
+    const { currentChar, sourceModule } = target;
+    const module = safeStructuredClone(sourceModule);
 
     if (module.lorebook) {
         for (const lore of module.lorebook) {

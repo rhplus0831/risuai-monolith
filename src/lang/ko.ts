@@ -2600,6 +2600,8 @@ export const languageKorean = {
     format: "포맷",
     v2Warning: "주의: V2 카드 규격은 더 이상 권장되지 않으며 일부 데이터가 누락될 수 있습니다.",
     applyModule: "모듈 적용",
+    applyModuleLowLevelWarning: (name: string) =>
+        `"${name}" 모듈을 적용하면 모듈의 트리거가 이 캐릭터에 복사되어, 이 캐릭터의 저수준 접근(Low Level Access) 권한을 함께 얻게 됩니다.\n\n그래도 모듈을 적용할까요?`,
     successApplyModule: "모듈이 성공적으로 적용되었습니다.",
     font: "글꼴",
     lineHeight: "줄 간격",
