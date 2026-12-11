@@ -400,14 +400,13 @@ function formatName(format: LLMFormat): string | null {
 /**
  * A request context's descriptor lookup (`RequestContext.getModelInfo`): the catalogue with the
  * profile's custom flags, `db.customModels`, `extraModels(id)`, and `db.pluginModels` (returned as
- * registered: custom flags do not apply to them). `browserOnlyModels` (a job's own request): a
- * `pluginmodel:::` id is a Plugin model whatever its descriptor says, so it still needs the job's tab
- * callback and admitted descriptor.
+ * registered: custom flags do not apply to them). A `pluginmodel:::` id is always classified as
+ * `LLMFormat.Plugin` regardless of whether its plugin is loaded on this device, so missing or
+ * unloaded plugin models fail closed on the server instead of falling back to an OpenAI host.
  */
 export function requestModelLookup(
     db: RequestDb,
     extraModels: (modelId: string) => readonly LLMModel[],
-    browserOnlyModels = false,
 ): RequestContext["getModelInfo"] {
     return (modelId, profile = db) => {
         const model = resolveModelInfo(modelId, {
@@ -417,7 +416,7 @@ export function requestModelLookup(
             extraModels: extraModels(modelId),
             pluginModels: db.pluginModels,
         });
-        if (browserOnlyModels && modelId.startsWith("pluginmodel:::")) {
+        if (modelId.startsWith("pluginmodel:::")) {
             return { ...model, format: LLMFormat.Plugin };
         }
         return model;
@@ -495,7 +494,7 @@ export function resolveJobRequestModel(
     model: ModelModeExtended,
     select: { staticModel?: string; profileId?: string } = {},
 ): ResolvedRequestModel {
-    return resolveRequestModel({ db, getModelInfo: requestModelLookup(db, () => [], true) }, model, select);
+    return resolveRequestModel({ db, getModelInfo: requestModelLookup(db, () => []) }, model, select);
 }
 
 /**
@@ -589,7 +588,26 @@ export async function requestChatDataMain(
     }
     if (targ.aiModel.startsWith("xcustom:::")) {
         const found = db.customModels.find((m) => m.id === targ.aiModel);
-        targ.customURL = found?.url;
+        if (!found) {
+            return {
+                type: "fail",
+                result: language.errors.unknownModel,
+                noRetry: true,
+            };
+        }
+        const trimmedUrl = typeof found.url === "string" ? found.url.trim() : "";
+        const formatNeedsUrl =
+            targ.modelInfo.format !== LLMFormat.Echo &&
+            targ.modelInfo.format !== LLMFormat.WebLLM &&
+            targ.modelInfo.format !== LLMFormat.Plugin;
+        if (formatNeedsUrl && !trimmedUrl) {
+            return {
+                type: "fail",
+                result: language.errors.customModelUrlMissing,
+                noRetry: true,
+            };
+        }
+        targ.customURL = trimmedUrl || undefined;
     }
 
     // The request history's model, with its final format.
@@ -834,6 +852,50 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
     };
 }
 
+function parseUrl(raw: string): URL | null {
+    try {
+        return new URL(raw);
+    } catch {
+        return null;
+    }
+}
+
+function resolveHordeUrls(customURL?: string): { submitUrl: string; statusBaseUrl: string } | null {
+    if (!customURL) {
+        return {
+            submitUrl: "https://stablehorde.net/api/v2/generate/text/async",
+            statusBaseUrl: "https://stablehorde.net/api/v2/generate/text/status/",
+        };
+    }
+    const parsed = parseUrl(customURL);
+    if (!parsed) {
+        return null;
+    }
+    const trimmedPath = parsed.pathname.replace(/\/+$/, "");
+    if (trimmedPath.endsWith("/async")) {
+        return {
+            submitUrl: parsed.toString(),
+            statusBaseUrl: new URL(trimmedPath.slice(0, -"/async".length) + "/status/", parsed.origin).toString(),
+        };
+    }
+    if (trimmedPath.endsWith("/generate/text")) {
+        return {
+            submitUrl: new URL(trimmedPath + "/async", parsed.origin).toString(),
+            statusBaseUrl: new URL(trimmedPath + "/status/", parsed.origin).toString(),
+        };
+    }
+    if (trimmedPath.endsWith("/api/v2")) {
+        return {
+            submitUrl: new URL(trimmedPath + "/generate/text/async", parsed.origin).toString(),
+            statusBaseUrl: new URL(trimmedPath + "/generate/text/status/", parsed.origin).toString(),
+        };
+    }
+    return {
+        submitUrl: new URL(trimmedPath + "/api/v2/generate/text/async", parsed.origin).toString(),
+        statusBaseUrl: new URL(trimmedPath + "/api/v2/generate/text/status/", parsed.origin).toString(),
+    };
+}
+
 async function requestNovelAI(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
     const formated = arg.formated;
     const db = arg.ctx.db;
@@ -920,7 +982,12 @@ async function requestNovelAI(arg: RequestDataArgumentExtended): Promise<request
 
     let body = {
         input: prompt,
-        model: aiModel === "novelai_kayra" ? "kayra-v1" : "clio-v1",
+        model:
+            aiModel.startsWith("xcustom:::") && arg.modelInfo.internalID
+                ? arg.modelInfo.internalID
+                : aiModel === "novelai_kayra"
+                  ? "kayra-v1"
+                  : "clio-v1",
         parameters: payload,
     };
 
@@ -930,15 +997,15 @@ async function requestNovelAI(arg: RequestDataArgumentExtended): Promise<request
 
     body = applyAdditionalParameters(body, headers, getAdditionalParameters(arg.ctx.db, aiModel));
 
-    const da = await arg.ctx.transport.fetchBuffered(
-        aiModel === "novelai_kayra" ? "https://text.novelai.net/ai/generate" : "https://api.novelai.net/ai/generate",
-        {
-            body: body,
-            headers: headers,
-            abortSignal,
-            chatId: arg.chatId,
-        },
-    );
+    const requestURL =
+        arg.customURL ||
+        (aiModel === "novelai_kayra" ? "https://text.novelai.net/ai/generate" : "https://api.novelai.net/ai/generate");
+    const da = await arg.ctx.transport.fetchBuffered(requestURL, {
+        body: body,
+        headers: headers,
+        abortSignal,
+        chatId: arg.chatId,
+    });
 
     if (!da.ok || !da.data.output) {
         return {
@@ -960,8 +1027,13 @@ async function requestOobaLegacy(arg: RequestDataArgumentExtended): Promise<requ
     if (!isOutputTokenCap(maxTokens)) return invalidOutputTokenCap;
     const useStreaming = arg.useStreaming;
     const abortSignal = arg.abortSignal;
-    let streamUrl = db.textgenWebUIStreamURL.replace(/\/api.*/, "/api/v1/stream");
-    let blockingUrl = db.textgenWebUIBlockingURL.replace(/\/api.*/, "/api/v1/generate");
+    let streamUrl = arg.customURL
+        ? arg.customURL
+              .replace(/^http:/i, "ws:")
+              .replace(/^https:/i, "wss:")
+              .replace(/\/api.*/, "/api/v1/stream")
+        : db.textgenWebUIStreamURL.replace(/\/api.*/, "/api/v1/stream");
+    let blockingUrl = arg.customURL || db.textgenWebUIBlockingURL.replace(/\/api.*/, "/api/v1/generate");
     let bodyTemplate: { [key: string]: any } = {};
     const prompt = applyChatTemplate(formated, arg.ctx);
     let stopStrings = getStopStrings(arg.ctx, false);
@@ -1156,8 +1228,24 @@ async function requestOoba(arg: RequestDataArgumentExtended): Promise<requestDat
         top_p: db.top_p,
     };
 
-    const url = new URL(db.textgenWebUIBlockingURL);
-    url.pathname = "/v1/completions";
+    let url: URL;
+    if (arg.customURL) {
+        const parsed = parseUrl(arg.customURL);
+        if (!parsed) {
+            return {
+                type: "fail",
+                result: language.errors.customModelUrlInvalid(arg.customURL),
+                noRetry: true,
+            };
+        }
+        url = parsed;
+        if (url.pathname.length < 2) {
+            url.pathname = "/v1/completions";
+        }
+    } else {
+        url = new URL(db.textgenWebUIBlockingURL);
+        url.pathname = "/v1/completions";
+    }
     const urlStr = url.toString();
 
     const OobaBodyTemplate = db.reverseProxyOobaArgs as Record<string, any>;
@@ -1226,7 +1314,20 @@ async function requestKobold(arg: RequestDataArgumentExtended): Promise<requestD
     const abortSignal = arg.abortSignal;
 
     const prompt = applyChatTemplate(formated, arg.ctx);
-    const url = new URL(db.koboldURL);
+    let url: URL;
+    if (arg.customURL) {
+        const parsed = parseUrl(arg.customURL);
+        if (!parsed) {
+            return {
+                type: "fail",
+                result: language.errors.customModelUrlInvalid(arg.customURL),
+                noRetry: true,
+            };
+        }
+        url = parsed;
+    } else {
+        url = new URL(db.koboldURL);
+    }
     if (url.pathname.length < 3) {
         url.pathname = "api/v1/generate";
     }
@@ -1334,17 +1435,18 @@ async function requestNovelList(arg: RequestDataArgumentExtended): Promise<reque
 
     send_body = applyAdditionalParameters(send_body, headers, getAdditionalParameters(arg.ctx.db, arg.aiModel));
 
+    const requestURL = arg.customURL || api_server_url + "/api";
     if (arg.previewBody) {
         return {
             type: "success",
             result: JSON.stringify({
-                url: api_server_url + "/api",
+                url: requestURL,
                 body: send_body,
                 headers: headers,
             }),
         };
     }
-    const response = await arg.ctx.transport.fetchBuffered(arg.customURL ?? api_server_url + "/api", {
+    const response = await arg.ctx.transport.fetchBuffered(requestURL, {
         method: "POST",
         headers: headers,
         body: send_body,
@@ -1379,7 +1481,16 @@ async function requestOllama(arg: RequestDataArgumentExtended): Promise<requestD
     const db = arg.ctx.db;
     const isCloud = arg.aiModel === "ollama-cloud";
     const requestFormat = isCloud ? db.ollamaRequestFormat : LLMFormat.Ollama;
-    const ollamaModel = isCloud ? db.ollamaCloudModel : db.ollamaModel;
+    const ollamaModel = isCloud
+        ? db.ollamaCloudModel
+        : arg.aiModel.startsWith("xcustom:::") && arg.modelInfo.internalID
+          ? arg.modelInfo.internalID
+          : db.ollamaModel;
+    const ollamaHost = isCloud
+        ? "https://ollama.com"
+        : arg.customURL
+          ? arg.customURL.replace(/\/api\/chat\/?$/, "").replace(/\/+$/, "")
+          : db.ollamaURL;
     const ollamaThinkMode = getOllamaThinkMode(db.ollamaThinkingMode);
 
     if (isCloud && requestFormat === LLMFormat.OpenAICompatible) {
@@ -1421,7 +1532,8 @@ async function requestOllama(arg: RequestDataArgumentExtended): Promise<requestD
     }
 
     const apiKey = arg.key ?? defaultCredentialKey(arg.aiModel, db.ollamaApiKey);
-    let customHeaders: Record<string, string> = isCloud && apiKey ? { Authorization: "Bearer " + apiKey } : {};
+    let customHeaders: Record<string, string> =
+        (isCloud || Boolean(arg.customURL)) && apiKey ? { Authorization: "Bearer " + apiKey } : {};
 
     let requestBody: any = {
         model: ollamaModel,
@@ -1442,7 +1554,7 @@ async function requestOllama(arg: RequestDataArgumentExtended): Promise<requestD
         return {
             type: "success",
             result: JSON.stringify({
-                url: isCloud ? "https://ollama.com/api/chat" : `${db.ollamaURL}/api/chat`,
+                url: `${ollamaHost}/api/chat`,
                 model: ollamaModel,
                 source: db.ollamaModelSource,
                 stream: arg.useStreaming,
@@ -1454,7 +1566,7 @@ async function requestOllama(arg: RequestDataArgumentExtended): Promise<requestD
     }
 
     const ollama = new Ollama({
-        host: isCloud ? "https://ollama.com" : db.ollamaURL,
+        host: ollamaHost,
         headers: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
         // The browser's local Ollama used the page's fetch directly; here it is the server's,
         // aborted with the request (the SDK's `abort()` reaches only streams it has registered).
@@ -1662,7 +1774,9 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
 
     const prompt = applyChatTemplate(formated, arg.ctx);
 
-    const realModel = aiModel.split(":::")[1];
+    const realModel = aiModel.startsWith("horde:::")
+        ? aiModel.slice("horde:::".length)
+        : arg.modelInfo.internalID || aiModel.split(":::")[1] || "auto";
 
     const argument = {
         prompt: prompt,
@@ -1710,7 +1824,16 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
      */
     const watchHorde = (response: Response) => deferFirstByte(response, hook);
 
-    const submitResponse = await fetch("https://stablehorde.net/api/v2/generate/text/async", {
+    const hordeUrls = resolveHordeUrls(arg.customURL || undefined);
+    if (!hordeUrls) {
+        return {
+            type: "fail",
+            result: language.errors.customModelUrlInvalid(arg.customURL!),
+            noRetry: true,
+        };
+    }
+
+    const submitResponse = await fetch(hordeUrls.submitUrl, {
         body: JSON.stringify(finalBody),
         method: "POST",
         headers: headers,
@@ -1747,7 +1870,7 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
         throw error;
     }
 
-    const statusUrl = "https://stablehorde.net/api/v2/generate/text/status/" + encodeURIComponent(json.id);
+    const statusUrl = hordeUrls.statusBaseUrl + encodeURIComponent(json.id);
     const aborted = { type: "fail", result: "Aborted" } as const;
     let finished = false;
     let cancellationSent = false;

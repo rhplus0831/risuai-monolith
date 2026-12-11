@@ -643,7 +643,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
     function buildContext(p: ContextParts): RequestContext {
         const { db } = p.loaded;
         // A job's request (`browserOnlyModels`) resolves as `resolveJobRequestModel` does.
-        const modelInfo = requestModelLookup(db, p.extraModels, p.browserOnlyModels === true);
+        const modelInfo = requestModelLookup(db, p.extraModels);
         const tokenizeNum = (text: string) => options.tokens.encode(text, p.tokenScope);
         const tokenizerKey = tokenizerIdentityKey(p.tokenScope);
         const { tracker } = p;

@@ -746,6 +746,21 @@ export async function requestChatDataMain(
         });
     }
 
+    if (targ.aiModel.startsWith("pluginmodel:::") && targ.modelInfo.format !== LLMFormat.Plugin) {
+        if (arg.blockPlugins) {
+            return {
+                type: "fail",
+                result: "Plugin calls are blocked by the caller.",
+            };
+        }
+        return {
+            type: "fail",
+            result: language.pluginProviderNotFound,
+            model: targ.aiModel,
+            noRetry: true,
+        };
+    }
+
     if (arg.blockPlugins && targ.modelInfo.format === LLMFormat.Plugin) {
         return {
             type: "fail",

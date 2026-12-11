@@ -14,6 +14,8 @@
 export const messages = {
     errors: {
         unknownModel: "Error: Unknown model selected",
+        customModelUrlMissing: "Custom model has no URL configured.",
+        customModelUrlInvalid: (url: string) => `Custom model URL is invalid: ${url}`,
         httpError: "Error: error in request:",
         openrouterFreeModelUnavailable: "OpenRouter free model: no free model is available.",
         openrouterFreeModelDiscoveryFailed: (reason: string) => `OpenRouter free model discovery failed: ${reason}`,

@@ -534,3 +534,39 @@ describe("reverse proxy routing", () => {
         expect(provider2).not.toHaveBeenCalled();
     });
 });
+
+describe("unloaded pluginmodel::: refusal on the tab", () => {
+    it("fails closed locally without retries or server dispatch when a pluginmodel::: id is not registered", async () => {
+        const profile = trackedRecord<ModelProfile[]>("modelProfiles")!.find((entry) => entry.id === "prof-1")!;
+        profile.modelId = "pluginmodel:::unloaded";
+        stubs.getModelInfo.mockImplementation((id) => ({
+            id,
+            format: LLMFormat.OpenAICompatible,
+            flags: [],
+            tokenizer: 0,
+        }));
+
+        expect(await requestChatDataMain(argOf(), "model")).toEqual({
+            type: "fail",
+            result: language.pluginProviderNotFound,
+            model: "pluginmodel:::unloaded",
+            noRetry: true,
+        });
+        expect(stubs.requestServer).not.toHaveBeenCalled();
+
+        trackedRecord<{ requestRetrys?: number }>("providers")!.requestRetrys = 3;
+        expect(await requestChatData(argOf(), "model")).toEqual({
+            type: "fail",
+            result: language.pluginProviderNotFound,
+            model: "pluginmodel:::unloaded",
+            noRetry: true,
+        });
+        expect(stubs.requestServer).not.toHaveBeenCalled();
+
+        expect(await requestChatDataMain(argOf({ blockPlugins: true }), "model")).toEqual({
+            type: "fail",
+            result: "Plugin calls are blocked by the caller.",
+        });
+        expect(stubs.requestServer).not.toHaveBeenCalled();
+    });
+});

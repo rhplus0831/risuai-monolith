@@ -5,6 +5,7 @@ import { LLMFlags, LLMFormat, type LLMModel, LLMProvider, LLMTokenizer } from ".
 import type { LlmRequestBody } from "../../../shared/llm/request.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import { createLlmRequests, IDLE_COMMENT_MS, MAX_REQUESTS_PER_CLIENT } from "../llm/requests.ts";
+import { messages } from "../llm/messages.ts";
 import { requestChatDataOuter } from "../llm/outer.ts";
 import { createTokenCounter } from "../prompt/tokens.ts";
 import type { Tokenizers } from "../prompt/tokenizers/index.ts";
@@ -1500,6 +1501,119 @@ describe("standalone request budgets", () => {
             expect(terminal(events)).toEqual([{ type: "end" }]);
         } finally {
             await registry.dispose();
+        }
+    });
+});
+
+describe("fail-closed custom and plugin model dispatch", () => {
+    it("refuses an unloaded pluginmodel::: id on tab requests instead of falling back to OpenAI", async () => {
+        const records = makeRecords({ preset: { aiModel: "pluginmodel:::missing" } });
+        const { registry, calls } = harness(records, () => chat("x"));
+        try {
+            const { events } = await run(registry, body());
+            expect(terminal(events)).toEqual([
+                {
+                    type: "result",
+                    response: {
+                        type: "fail",
+                        result: "pluginmodel:::missing runs in the browser, not on the server.",
+                        noRetry: true,
+                    },
+                },
+            ]);
+            expect(calls).toHaveLength(0);
+        } finally {
+            await registry.dispose();
+        }
+    });
+
+    it("refuses a deleted xcustom::: model before credential resolution with zero upstream calls", async () => {
+        for (const credentialId of ["proxy", "nonexistent"]) {
+            const records = makeRecords({ preset: { aiModel: "xcustom:::deleted", credentialId } });
+            records.customModels = [];
+            const { registry, calls } = harness(records, () => chat("x"));
+            try {
+                const { events } = await run(registry, body());
+                expect(terminal(events)).toEqual([
+                    {
+                        type: "result",
+                        response: {
+                            type: "fail",
+                            result: messages.errors.unknownModel,
+                            noRetry: true,
+                        },
+                    },
+                ]);
+                expect(calls).toHaveLength(0);
+            } finally {
+                await registry.dispose();
+            }
+        }
+    });
+
+    it("refuses an xcustom::: model with a blank URL for network formats while still running Echo", async () => {
+        for (const format of [LLMFormat.OpenAICompatible, LLMFormat.GoogleCloud]) {
+            const records = makeRecords({ preset: { aiModel: "xcustom:::blank", credentialId: "proxy" } });
+            records.customModels = [
+                {
+                    id: "xcustom:::blank",
+                    name: "Blank",
+                    internalId: "m",
+                    url: "   ",
+                    format,
+                    flags: [],
+                    tokenizer: 0,
+                    params: "",
+                },
+            ];
+            const { registry, calls } = harness(records, () => chat("x"));
+            try {
+                const { events } = await run(registry, body());
+                expect(terminal(events)).toEqual([
+                    {
+                        type: "result",
+                        response: {
+                            type: "fail",
+                            result: "Custom model has no URL configured.",
+                            noRetry: true,
+                        },
+                    },
+                ]);
+                expect(calls).toHaveLength(0);
+            } finally {
+                await registry.dispose();
+            }
+        }
+
+        const echoRecords = makeRecords({ preset: { aiModel: "xcustom:::echo" } });
+        echoRecords.providers = normalizeProviders({ echoMessage: "echo-ok", echoDelay: 0 });
+        echoRecords.customModels = [
+            {
+                id: "xcustom:::echo",
+                name: "Echo",
+                internalId: "echo",
+                url: "",
+                format: LLMFormat.Echo,
+                flags: [],
+                tokenizer: 0,
+                params: "",
+            },
+        ];
+        const { registry: echoRegistry, calls: echoCalls } = harness(echoRecords, () => chat("x"));
+        try {
+            const { events } = await run(echoRegistry, body());
+            expect(terminal(events)).toEqual([
+                {
+                    type: "result",
+                    response: {
+                        type: "success",
+                        result: "echo-ok",
+                    },
+                },
+            ]);
+            expect(echoCalls).toHaveLength(0);
+        } finally {
+            await echoRegistry.dispose();
         }
     });
 });

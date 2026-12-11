@@ -10,7 +10,14 @@ import { normalizeProviders } from "../data/normalize/providers.ts";
 import type { ResourceStore } from "../data/resourceStore.ts";
 import { createLlmRequests, type LlmRequestsOptions, type RequestObserver } from "../llm/requests.ts";
 import { createAdapterRuns, prompt } from "./llmProviderAdaptersHarness.ts";
-import { run as runRequest, terminal } from "./llmRequestsHarness.ts";
+import {
+    body as requestBody,
+    harness as requestHarness,
+    makeRecords,
+    run as runRequest,
+    SECRET,
+    terminal,
+} from "./llmRequestsHarness.ts";
 
 // The recorded provider bodies of the formats whose client functions lived in
 // `src/ts/process/request/request.ts` itself (NovelAI, Kobold, Cohere, NovelList, Horde, Echo) and
@@ -915,6 +922,372 @@ describe("Horde's first byte", () => {
         } finally {
             globalThis.fetch = realFetch;
             vi.useRealTimers();
+        }
+    });
+});
+
+describe("custom model URL dispatch across legacy and local adapters", () => {
+    it("NovelAI custom model posts to its configured custom URL instead of novelai.net", async () => {
+        const records = makeRecords({ preset: { aiModel: "xcustom:::nai", credentialId: "proxy" } });
+        records.customModels = [
+            {
+                id: "xcustom:::nai",
+                name: "Custom NAI",
+                internalId: "custom-nai",
+                url: "https://nai-custom.test/ai/generate",
+                format: LLMFormat.NovelAI,
+                flags: [],
+                tokenizer: 0,
+                params: "",
+            },
+        ];
+        const { registry, calls } = requestHarness(records, () => json({ output: "nai custom reply" }));
+        try {
+            const { events } = await runRequest(registry, requestBody());
+            expect(terminal(events)).toEqual([
+                { type: "result", response: { type: "success", result: "nai custom reply" } },
+            ]);
+            expect(calls).toHaveLength(1);
+            expect(calls[0].url).toBe("https://nai-custom.test/ai/generate");
+            expect(calls[0].headers.authorization).toBe(`Bearer ${SECRET}`);
+            expect(JSON.parse(calls[0].body)).toMatchObject({ model: "custom-nai" });
+        } finally {
+            await registry.dispose();
+        }
+    });
+
+    it("Horde custom model submits, polls, and cancels on its configured custom URL", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const realFetch = globalThis.fetch;
+        const seen: { url: string; method: string; headers: Record<string, string> }[] = [];
+        let polls = 0;
+        globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+            seen.push({
+                url,
+                method: init.method ?? "GET",
+                headers: Object.fromEntries(new Headers(init.headers as Record<string, string>)),
+            });
+            if (url.endsWith("/generate/text/async")) {
+                return json({ id: polls === 0 ? "gen-1" : "gen-2", kudos: 1, message: "" }, 202);
+            }
+            polls++;
+            return json(
+                polls === 1
+                    ? { is_possible: true, done: true, generations: [{ text: "horde custom" }] }
+                    : { is_possible: true, done: false },
+            );
+        }) as typeof fetch;
+
+        try {
+            const originRecords = makeRecords({ preset: { aiModel: "xcustom:::horde-origin", credentialId: "proxy" } });
+            originRecords.customModels = [
+                {
+                    id: "xcustom:::horde-origin",
+                    name: "Custom Horde Origin",
+                    internalId: "auto",
+                    url: "https://horde-custom.test",
+                    format: LLMFormat.Horde,
+                    flags: [],
+                    tokenizer: 0,
+                    params: "",
+                },
+            ];
+            const { registry: originRegistry } = requestHarness(originRecords, () => json({}));
+            try {
+                const pending = runRequest(originRegistry, requestBody({ maxTokens: 32 }));
+                await vi.advanceTimersByTimeAsync(2000);
+                const { events } = await pending;
+                expect(terminal(events)).toEqual([
+                    { type: "result", response: { type: "success", result: "horde custom" } },
+                ]);
+                expect(seen[0]).toMatchObject({
+                    url: "https://horde-custom.test/api/v2/generate/text/async",
+                    method: "POST",
+                    headers: expect.objectContaining({ apikey: SECRET }),
+                });
+                expect(seen[1]).toMatchObject({
+                    url: "https://horde-custom.test/api/v2/generate/text/status/gen-1",
+                    method: "GET",
+                });
+            } finally {
+                await originRegistry.dispose();
+            }
+
+            seen.length = 0;
+            const fullRecords = makeRecords({ preset: { aiModel: "xcustom:::horde-full", credentialId: "proxy" } });
+            fullRecords.customModels = [
+                {
+                    id: "xcustom:::horde-full",
+                    name: "Custom Horde Full",
+                    internalId: "auto",
+                    url: "https://horde-custom.test/sub/api/v2/generate/text/async",
+                    format: LLMFormat.Horde,
+                    flags: [],
+                    tokenizer: 0,
+                    params: "",
+                },
+            ];
+            const { registry: fullRegistry, calls } = requestHarness(fullRecords, () => json({}));
+            const abort = new AbortController();
+            try {
+                const started = fullRegistry.start(requestBody({ maxTokens: 32 }), abort.signal);
+                if (!started.ok) {
+                    throw new Error(started.error);
+                }
+                const responseText = new Response(started.stream).text();
+                await vi.advanceTimersByTimeAsync(2000);
+                expect(seen.map((entry) => entry.url)).toEqual([
+                    "https://horde-custom.test/sub/api/v2/generate/text/async",
+                    "https://horde-custom.test/sub/api/v2/generate/text/status/gen-2",
+                ]);
+                abort.abort();
+                await responseText;
+                expect(calls.some((c) => c.method === "DELETE")).toBe(true);
+                expect(
+                    calls
+                        .filter((c) => c.method === "DELETE")
+                        .every((c) => c.url === "https://horde-custom.test/sub/api/v2/generate/text/status/gen-2"),
+                ).toBe(true);
+            } finally {
+                await fullRegistry.dispose();
+            }
+        } finally {
+            globalThis.fetch = realFetch;
+            vi.useRealTimers();
+        }
+    });
+
+    it("OobaLegacy custom model uses its configured custom URL and key instead of global settings", async () => {
+        const records = makeRecords({
+            preset: {
+                aiModel: "xcustom:::ooba-legacy",
+                credentialId: "proxy",
+                textgenWebUIBlockingURL: "https://global-ooba.test/api/v1/generate",
+                textgenWebUIStreamURL: "wss://global-ooba.test/api/v1/stream",
+            },
+        });
+        records.customModels = [
+            {
+                id: "xcustom:::ooba-legacy",
+                name: "Custom OobaLegacy",
+                internalId: "ooba-model",
+                url: "https://ooba-legacy-custom.test/api/v1/generate",
+                format: LLMFormat.OobaLegacy,
+                flags: [],
+                tokenizer: 0,
+                params: "",
+            },
+        ];
+        const { registry, calls } = requestHarness(records, () => json({ results: [{ text: "ooba legacy reply" }] }));
+        try {
+            const { events } = await runRequest(registry, requestBody());
+            expect(terminal(events)).toEqual([
+                { type: "result", response: { type: "success", result: "ooba legacy reply" } },
+            ]);
+            expect(calls).toHaveLength(1);
+            expect(calls[0].url).toBe("https://ooba-legacy-custom.test/api/v1/generate");
+            expect(calls[0].headers["x-api-key"]).toBe(SECRET);
+
+            const { events: previewEvents } = await runRequest(registry, requestBody({ previewBody: true }));
+            const previewResult = terminal(previewEvents)[0] as {
+                response: { type: string; result: string };
+            };
+            expect(previewResult.response.type).toBe("success");
+            expect(JSON.parse(previewResult.response.result).url).toBe(
+                "https://ooba-legacy-custom.test/api/v1/generate",
+            );
+        } finally {
+            await registry.dispose();
+        }
+    });
+
+    it("Ooba custom model honors both explicit paths and origin-only custom URLs", async () => {
+        const cases = [
+            {
+                url: "https://ooba-custom.test/proxy/completions",
+                expected: "https://ooba-custom.test/proxy/completions",
+            },
+            {
+                url: "https://ooba-origin.test",
+                expected: "https://ooba-origin.test/v1/completions",
+            },
+        ];
+        for (const { url, expected } of cases) {
+            const records = makeRecords({
+                preset: {
+                    aiModel: "xcustom:::ooba",
+                    textgenWebUIBlockingURL: "https://global-ooba.test",
+                },
+            });
+            records.customModels = [
+                {
+                    id: "xcustom:::ooba",
+                    name: "Custom Ooba",
+                    internalId: "ooba-model",
+                    url,
+                    format: LLMFormat.Ooba,
+                    flags: [],
+                    tokenizer: 0,
+                    params: "",
+                },
+            ];
+            const { registry, calls } = requestHarness(records, () => json({ choices: [{ text: "ooba reply" }] }));
+            try {
+                const { events } = await runRequest(registry, requestBody());
+                expect(terminal(events)).toEqual([
+                    { type: "result", response: { type: "success", result: "ooba reply" } },
+                ]);
+                expect(calls).toHaveLength(1);
+                expect(calls[0].url).toBe(expected);
+            } finally {
+                await registry.dispose();
+            }
+        }
+    });
+
+    it("Kobold custom model honors both origin-only and explicit-path custom URLs", async () => {
+        const cases = [
+            {
+                url: "https://kobold-custom.test",
+                expected: "https://kobold-custom.test/api/v1/generate",
+            },
+            {
+                url: "https://kobold-custom.test/custom/generate",
+                expected: "https://kobold-custom.test/custom/generate",
+            },
+        ];
+        for (const { url, expected } of cases) {
+            const records = makeRecords({
+                preset: {
+                    aiModel: "xcustom:::kobold",
+                    koboldURL: "https://global-kobold.test",
+                },
+            });
+            records.customModels = [
+                {
+                    id: "xcustom:::kobold",
+                    name: "Custom Kobold",
+                    internalId: "kobold-model",
+                    url,
+                    format: LLMFormat.Kobold,
+                    flags: [],
+                    tokenizer: 0,
+                    params: "",
+                },
+            ];
+            const { registry, calls } = requestHarness(records, () => json({ results: [{ text: "kobold custom" }] }));
+            try {
+                const { events } = await runRequest(registry, requestBody());
+                expect(terminal(events)).toEqual([
+                    { type: "result", response: { type: "success", result: "kobold custom" } },
+                ]);
+                expect(calls).toHaveLength(1);
+                expect(calls[0].url).toBe(expected);
+            } finally {
+                await registry.dispose();
+            }
+        }
+    });
+
+    it("Ollama custom model dispatches to its custom URL with internalId model and Authorization header", async () => {
+        const realFetch = globalThis.fetch;
+        const seen: { url: string; headers: Record<string, string>; body: unknown }[] = [];
+        globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+            const rawBody =
+                typeof init.body === "string"
+                    ? init.body
+                    : init.body instanceof Uint8Array
+                      ? new TextDecoder().decode(init.body)
+                      : "";
+            seen.push({
+                url,
+                headers: Object.fromEntries(new Headers(init.headers as Record<string, string>)),
+                body: rawBody ? JSON.parse(rawBody) : undefined,
+            });
+            return json({ message: { content: "ollama custom reply" }, done: true });
+        }) as typeof fetch;
+
+        try {
+            for (const url of ["https://ollama-custom.test/api/chat", "https://ollama-custom.test"]) {
+                seen.length = 0;
+                const records = makeRecords({
+                    preset: {
+                        aiModel: "xcustom:::ollama",
+                        credentialId: "proxy",
+                        ollamaURL: "http://global-ollama.test",
+                        ollamaModel: "global-model",
+                    },
+                });
+                records.customModels = [
+                    {
+                        id: "xcustom:::ollama",
+                        name: "Custom Ollama",
+                        internalId: "custom-llama",
+                        url,
+                        format: LLMFormat.Ollama,
+                        flags: [],
+                        tokenizer: 0,
+                        params: "",
+                    },
+                ];
+                const { registry } = requestHarness(records, () => json({}));
+                try {
+                    const { events } = await runRequest(registry, requestBody());
+                    expect(terminal(events)).toEqual([
+                        {
+                            type: "result",
+                            response: { type: "success", result: "ollama custom reply", model: "xcustom:::ollama" },
+                        },
+                    ]);
+                    expect(seen).toHaveLength(1);
+                    const parsedUrl = new URL(seen[0].url);
+                    expect(parsedUrl.origin).toBe("https://ollama-custom.test");
+                    expect(parsedUrl.pathname).toBe("/api/chat");
+                    expect(seen[0].headers.authorization).toBe(`Bearer ${SECRET}`);
+                    expect(seen[0].body).toMatchObject({ model: "custom-llama" });
+
+                    const { events: previewEvents } = await runRequest(registry, requestBody({ previewBody: true }));
+                    const previewResult = terminal(previewEvents)[0] as {
+                        response: { type: string; result: string };
+                    };
+                    expect(previewResult.response.type).toBe("success");
+                    expect(JSON.parse(previewResult.response.result).url).toBe("https://ollama-custom.test/api/chat");
+                } finally {
+                    await registry.dispose();
+                }
+            }
+        } finally {
+            globalThis.fetch = realFetch;
+        }
+    });
+
+    it("NovelList custom model previewBody reports its configured custom URL", async () => {
+        const records = makeRecords({ preset: { aiModel: "xcustom:::novellist", credentialId: "proxy" } });
+        records.customModels = [
+            {
+                id: "xcustom:::novellist",
+                name: "Custom NovelList",
+                internalId: "novellist-model",
+                url: "https://novellist-custom.test/api",
+                format: LLMFormat.NovelList,
+                flags: [],
+                tokenizer: 0,
+                params: "",
+            },
+        ];
+        const { registry, calls } = requestHarness(records, () => json({}));
+        try {
+            const { events } = await runRequest(registry, requestBody({ previewBody: true }));
+            const previewResult = terminal(events)[0] as {
+                response: { type: string; result: string };
+            };
+            expect(previewResult.response.type).toBe("success");
+            expect(JSON.parse(previewResult.response.result).url).toBe("https://novellist-custom.test/api");
+            expect(calls).toHaveLength(0);
+        } finally {
+            await registry.dispose();
         }
     });
 });
