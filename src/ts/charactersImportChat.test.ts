@@ -692,6 +692,13 @@ describe("importChat prepares each imported chat's binding", () => {
     });
 });
 
+it("reports no chat data when importing a transcript without an embedded chat", async () => {
+    const { run, alpha, chatsOf } = await boot();
+    await run({ name: "chat.html", data: new TextEncoder().encode('<div class="chat">Hello, ×××!</div>') });
+    expect(alerts.error).toHaveBeenCalledExactlyOnceWith(language.errors.noData);
+    expect(chatsOf(alpha)).toHaveLength(1);
+});
+
 it.each([
     { description: "an empty note", note: "" },
     { description: "a nonempty note", note: "Keep this note" },

@@ -2619,6 +2619,8 @@ export const languageKorean = {
     doNotTranslate: "번역 안 함",
     includePersonaName: "페르소나 이름 포함",
     hidePersonaName: "페르소나 이름 숨기기",
+    hidePersonaNameFileNotice:
+        "페르소나 이름을 숨기면 HTML 파일을 열어 볼 수는 있지만 채팅으로 다시 가져올 수 없습니다.",
     triggerSwitchWarn: "트리거 방식을 변경할까요?\n\n현재 작성된 트리거 내용이 초기화됩니다.",
     triggerLegacyUnsupported:
         "이 트리거 목록은 더 이상 지원되지 않는 구버전(V1) 형식이며 실행 시 무시됩니다. V2 또는 Lua로 전환하면 새 목록으로 대체됩니다.",

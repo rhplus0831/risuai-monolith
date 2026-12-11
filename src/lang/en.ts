@@ -2740,6 +2740,8 @@ export const languageEnglish = {
     doNotTranslate: "Do Not Translate",
     includePersonaName: "Include Persona Name",
     hidePersonaName: "Hide Persona Name",
+    hidePersonaNameFileNotice:
+        "If you hide the persona name, you can view this HTML file but cannot import it as a chat.",
     triggerSwitchWarn: "Change trigger type?\n\nCurrent triggers will be cleared.",
     triggerLegacyUnsupported:
         "This trigger list uses a legacy format that is no longer supported, and its legacy effects are ignored. Switching to V2 or Lua replaces this list.",

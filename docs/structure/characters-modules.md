@@ -186,8 +186,9 @@ Follow [Realm download](backup-sync-hub.md#realm-download) for staging, the card
   restore as ok; the other formats show it without a wait.
 - Every format ends in `addChats`, which keeps a chat's `characterVersionId` only when the target character's `versions`
   lists it, so a file from another character or server follows the head.
-- HTML export escapes the JSON in `.idat` with `escapeHtml`. `importChat` reads `textContent` and accepts an empty
-  `note`, preserving literal entity text and angle brackets in the embedded chat.
+- HTML files with “Include Persona Name” escape the JSON in `.idat` with `escapeHtml`. `importChat` reads `textContent`
+  and accepts an empty `note`, preserving literal entity text and angle brackets in the embedded chat. An HTML file
+  without embedded chat data reports `errors.noData`.
 
 ### Card export
 
@@ -204,6 +205,10 @@ compatible with existing readers ([card formats](#card-formats)).
   HTML file always omits `memos` from `.idat`, and its success notice says it carries no Structured Memory records when
   the chat has records or their read failed. TXT and HTML Embed export the conversation with its active greeting from
   `shared/greetings.ts` `greetingText`.
+- For both HTML formats, “Hide Persona Name” masks user labels and case-insensitive matches of the exported chat's
+  persona in greeting and message text after translation. Masking works on decoded text nodes, preserving HTML markup. A
+  file with the name hidden omits the original chat in `.idat`, so it is view-only. Dismissing the persona choice
+  cancels the export.
 - TXT and both HTML modes name the character and print the greeting of the card the chat uses
   (`resolveEffectiveCharacterOrAlert`): a chat pinned to a version snapshot exports with that snapshot's, and one whose
   snapshot is gone alerts `characterVersions.gone` and exports nothing.

@@ -2,6 +2,7 @@ import { selectCharacter, selection } from "./storage/selection.svelte";
 import { isArchivedGroup } from "./storage/archivedGroup";
 import { settings } from "./storage/settingsViews.svelte";
 import { writable } from "svelte/store";
+import escapeRegExp from "lodash/escapeRegExp";
 import { saveImage, type character, type Chat, type ChatFolder, defaultSdDataFunc } from "./storage/database.svelte";
 import { plainClone } from "../../shared/presets.ts";
 import { normalizeIdList } from "../../shared/ids.ts";
@@ -252,6 +253,17 @@ export async function confirmExportChatMemos(question: string) {
     return (await alertSelect([exportLeaveOut, exportInclude], question)) === "1";
 }
 
+/** Match the displayed text after translation and entity decoding, leaving tag names and markup intact. */
+function maskHtmlPersona(html: string, name: RegExp) {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const text = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+    for (let node = text.nextNode(); node; node = text.nextNode()) {
+        node.textContent = node.textContent.replace(name, "×××");
+    }
+    return template.innerHTML;
+}
+
 /** Exports the named chat. A bare chat id uses the character selected before the dialogs. */
 export async function exportChat(target: string | ChatRef) {
     try {
@@ -268,10 +280,15 @@ export async function exportChat(target: string | ChatRef) {
             mode === "2" || mode === "3"
                 ? (await alertSelect([language.translateContent, language.doNotTranslate])) === "0"
                 : false;
-        const anonymous =
-            mode === "2" || mode === "3"
-                ? (await alertSelect([language.includePersonaName, language.hidePersonaName])) === "1"
-                : false;
+        let anonymous = false;
+        if (mode === "2" || mode === "3") {
+            const choice = await alertSelect(
+                [language.includePersonaName, language.hidePersonaName],
+                mode === "2" ? language.hidePersonaNameFileNotice : undefined,
+            );
+            if (choice === "") return;
+            anonymous = choice === "1";
+        }
         if (chaId === undefined || chatOwnerToken(chaId) !== owner) {
             return;
         }
@@ -319,6 +336,14 @@ export async function exportChat(target: string | ChatRef) {
         const userName = getUserName(ref);
         const transform = doTranslate ? captureTransform(-1, { chatRef: ref }) : null;
         const date = new Date().toJSON();
+        // Avoid masking parts of longer words while still matching names next to Korean particles.
+        const hiddenName =
+            anonymous && userName.trim() ? new RegExp(`(?<!\\w)${escapeRegExp(userName.trim())}(?!\\w)`, "giu") : null;
+        const htmlSpeaker = (message: Chat["message"][number]) => {
+            if (anonymous && message.role === "user") return "×××";
+            if (message.saying) return findCharacterbyId(message.saying).name;
+            return message.role === "char" ? char.name : userName;
+        };
         const htmlChatParse = async (v: string) => {
             v = parseMarkdownSafe(v);
 
@@ -326,14 +351,7 @@ export async function exportChat(target: string | ChatRef) {
                 v = await translateHTML(v, false, "", -1, false, transform);
             }
 
-            if (anonymous) {
-                //case insensitive match, replace all
-                const excapedName = char.name.replace(/[-\/\\^$*+\?\.()|[\]{}]/g, "\\$&");
-
-                v = v.replace(new RegExp(`${excapedName}`, "gi"), "×××");
-            }
-
-            return sanitizeExportHtml(v);
+            return sanitizeExportHtml(hiddenName ? maskHtmlPersona(v, hiddenName) : v);
         };
 
         if (mode === "0") {
@@ -366,19 +384,15 @@ export async function exportChat(target: string | ChatRef) {
             let i = 0;
             for (const v of chat.message) {
                 alertWait(`Translating... ${i++}/${chat.message.length}`);
-                const name = v.saying
-                    ? findCharacterbyId(v.saying).name
-                    : v.role === "char"
-                      ? char.name
-                      : anonymous
-                        ? "×××"
-                        : userName;
+                const name = htmlSpeaker(v);
                 chatContentHTML += `<div class="chat">
                     <h2>${escapeHtml(name)}</h2>
                     <div>${await htmlChatParse(v.data)}</div>
                 </div>`;
             }
 
+            // The import payload contains the unmasked transcript and private metadata.
+            const embeddedChat = anonymous ? "" : `<div class="idat" hidden>${escapeHtml(JSON.stringify(chat))}</div>`;
             const doc = `
                 <!DOCTYPE html>
                 <html>
@@ -405,9 +419,6 @@ export async function exportChat(target: string | ChatRef) {
                                 display: flex;
                                 flex-direction: column;
                             }
-                            .idat{
-                                display: none;
-                            }
                             h2{
                                 margin: 0;
                             }
@@ -425,7 +436,7 @@ export async function exportChat(target: string | ChatRef) {
                             </div>
                             ${chatContentHTML}
                         </div>
-                        <div class="idat">${escapeHtml(JSON.stringify(chat))}</div>
+                        ${embeddedChat}
                     </body>
             `;
 
@@ -440,13 +451,7 @@ export async function exportChat(target: string | ChatRef) {
             let i = 0;
             for (const v of chat.message) {
                 alertWait(`Translating... ${i++}/${chat.message.length}`);
-                const name = v.saying
-                    ? findCharacterbyId(v.saying).name
-                    : v.role === "char"
-                      ? char.name
-                      : anonymous
-                        ? "×××"
-                        : userName;
+                const name = htmlSpeaker(v);
                 chatContentHTML += `<tr>
                     <td>${escapeHtml(name)}</td>
                     <td>${await htmlChatParse(v.data)}</td>
@@ -749,7 +754,11 @@ export async function importChat() {
             }
         } else if (dat.name.endsWith("html")) {
             const doc = new DOMParser().parseFromString(Buffer.from(dat.data).toString("utf-8"), "text/html");
-            const chat = doc.querySelector(".idat").textContent;
+            const chat = doc.querySelector(".idat")?.textContent;
+            if (!chat) {
+                alertError(language.errors.noData);
+                return;
+            }
             const json = JSON.parse(chat);
             if (json.message && (json.note || json.note === "") && json.name && json.localLore) {
                 addChats(chaId, [json]);

@@ -440,6 +440,87 @@ describe("handlers that await keep their target", () => {
 });
 
 it.each([
+    { mode: "2", format: "HTML File", translate: false },
+    { mode: "3", format: "HTML Embed", translate: false },
+    { mode: "2", format: "HTML File", translate: true },
+    { mode: "3", format: "HTML Embed", translate: true },
+])("hides the exported chat's persona in $format (translate=$translate)", async ({ mode, translate }) => {
+    const { characters, characterStore, character, chat, collectionStore, downloads } = await boot();
+    const parser = await import("./parser/parser.svelte");
+    const actualParser = await vi.importActual<typeof parser>("./parser/parser.svelte");
+    vi.mocked(parser.parseMarkdownSafe).mockImplementation(actualParser.parseMarkdownSafe);
+    const { translateHTML } = await import("./translator/translator");
+    vi.mocked(translateHTML).mockResolvedValue('<p style="color:red">Hola, <strong>a.&amp;B+</strong>. Bob.</p>');
+    const write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
+    characterStore.selectCharacter("c");
+    chat.selectChat("c", "k");
+    character("c").name = "Bob";
+    character("c").firstMessage = "Hello, **STRONG**!";
+    const name = translate ? "A.&B+" : "Strong";
+    const bindedPersona = collectionStore.addPersona({ name, personaPrompt: "", icon: "" });
+    const source = chat.createChat("c", {
+        name: "Export",
+        bindedPersona,
+        note: "Private " + name,
+        localLore: [],
+        fmIndex: -1,
+        message: [
+            { role: "char", data: "Good morning, Strong. Bob is here." },
+            { role: "user", saying: "d", data: "I am strong. Bob is stronger." },
+        ],
+    });
+    alerts.select
+        .mockResolvedValueOnce(mode)
+        .mockResolvedValueOnce(translate ? "0" : "1")
+        .mockResolvedValueOnce("1");
+
+    await characters.exportChat({ chaId: "c", chatId: source.id! });
+
+    expect(alerts.error).not.toHaveBeenCalled();
+    const html = mode === "2" ? downloads[0].data : await (await write.mock.calls[0][0][0].getType("text/html")).text();
+    if (mode === "3") expect(await (await write.mock.calls[0][0][0].getType("text/plain")).text()).toBe(html);
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const speakers = [...doc.querySelectorAll(mode === "2" ? "h2" : "td:first-child")];
+    expect.soft(speakers.map((element) => element.textContent)).toEqual(["Bob", "Bob", "×××"]);
+    const bodies = [...doc.querySelectorAll(mode === "2" ? ".chat > div" : "td:nth-child(2)")];
+    expect
+        .soft(bodies.map((element) => element.textContent?.trim()))
+        .toEqual(
+            translate
+                ? Array(3).fill("Hola, ×××. Bob.")
+                : ["Hello, ×××!", "Good morning, ×××. Bob is here.", "I am ×××. Bob is stronger."],
+        );
+    expect.soft(bodies[0].querySelector("strong")?.textContent).toBe("×××");
+    expect(doc.querySelector("[style]")).toBeNull();
+    expect.soft(doc.querySelector(".idat")).toBeNull();
+    expect(html).not.toContain("Private");
+    expect(chat.findChat({ chaId: "c", chatId: source.id! })?.note).toBe("Private " + name);
+});
+
+it("cancels HTML export when the persona choice is dismissed", async () => {
+    const { characters, downloads } = await boot();
+    alerts.select.mockResolvedValueOnce("2").mockResolvedValueOnce("1").mockResolvedValueOnce("");
+    await characters.exportChat({ chaId: "c", chatId: "k" });
+    expect(downloads).toHaveLength(0);
+    expect(alerts.error).not.toHaveBeenCalled();
+});
+
+it("hiding an empty persona name leaves the HTML text intact", async () => {
+    const { characters, character, chat, activePersona } = await boot();
+    const write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
+    character("c").firstMessage = "C is here.";
+    activePersona.name = "";
+    const ref = { chaId: "c", chatId: "k" };
+    await chat.ensureChatLoaded(ref);
+    chat.setChatMeta(ref, { fmIndex: -1 });
+    alerts.select.mockResolvedValueOnce("3").mockResolvedValueOnce("1").mockResolvedValueOnce("1");
+    await characters.exportChat(ref);
+    const html = await (await write.mock.calls[0][0][0].getType("text/html")).text();
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    expect(doc.querySelector("td:nth-child(2)")?.textContent?.trim()).toBe("C is here.");
+});
+
+it.each([
     { format: "TXT", mode: "1" },
     { format: "HTML Embed", mode: "3" },
 ])("exports the active alternate greeting as $format", async ({ mode }) => {

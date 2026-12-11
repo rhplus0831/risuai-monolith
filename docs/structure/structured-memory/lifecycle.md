@@ -190,8 +190,9 @@ Export crosses `src/ts/characters.ts`, the memory client and the routes:
 A failed memory read leaves receipts and real summaries in the download so refused chat data can still be rescued. One
 dialog, `structuredMemory.memoryFile.exportedWithoutRecords`, replaces `successExport` for JSON. `exportAllChats` names
 the failed-chat count and continues past failures. HTML-file export also reads records and runs the adapter on the chat
-JSON in `.idat`. Its success notice says the file omits records when the chat holds a row or the read failed. See
-[Limitations](#limitations) for formats without records.
+copy. Only [files that include the persona name](../characters-modules.md#chat-exports) embed that copy in `.idat`. The
+success notice says the file omits records when the chat holds a row or the read failed. See [Limitations](#limitations)
+for formats without records.
 
 Import crosses the file adapter, chat creation, save loop and restore route:
 
