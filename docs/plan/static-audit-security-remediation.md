@@ -1,6 +1,6 @@
 # Static Audit Security Remediation Plan
 
-Status: drafted 2026-12-11 at `90e73ca8b` from [static-audit-2026-12-10.md](../reports/audits/codebase/static-audit-2026-12-10.md) and the owner's 2026-12-11 security and permission decisions. Not started.
+Status: drafted 2026-12-11 at `90e73ca8b` from [static-audit-2026-12-10.md](../reports/audits/codebase/static-audit-2026-12-10.md) and the owner's 2026-12-11 security and permission decisions. Landed: S1 (`933a78f90`).
 
 Sources: [static-audit-2026-12-10.md](../reports/audits/codebase/static-audit-2026-12-10.md), [defects-p1-p2.md](../reports/audits/codebase/static-audit-2026-12-10/defects-p1-p2.md), [manual-checks.md](../backlog/manual-checks.md), [llm-requests.md](../structure/llm-requests.md), [cbs-rendering/display.md](../structure/cbs-rendering/display.md), [assets.md](../structure/assets.md), [plugin-sandbox.md](../structure/plugin-sandbox.md), [self-host-server.md](../structure/self-host-server.md), [persistence.md](../structure/persistence.md), [characters-modules.md](../structure/characters-modules.md), [scripts-triggers.md](../structure/scripts-triggers.md), [mcp.md](../structure/mcp.md), [hooks.md](../plugin-api/hooks.md), and current sources (`server/src/llm/request.ts`, `src/ts/process/request/request.ts`, `src/ts/model/modellist.ts`, `src/ts/parser/parser.svelte.ts`, `server/src/routes/assetLifecycle.ts`, `server/src/http/assetThumbnails.ts`, `src/ts/storage/assetLifecycleClient.ts`, `src/lib/Setting/Pages/Storage/StorageAssetPreview.svelte`, `src/ts/plugins/apiV3/v3.svelte.ts`, `src/ts/plugins/apiV3/permissionStore.ts`, `src/ts/storage/browserLocalImport.ts`, `src/ts/process/modules.ts`, `server/src/prompt/triggers.ts`, `src/ts/process/mcp/filesystemclient.ts`, `shared/mcp/risuaccess/modules.ts`, `shared/localNetwork.ts`, `shared/resources.ts`, `server/src/data/kinds.ts`, `src/ts/globalApi.svelte.ts`, `server/src/routes/proxy.ts`, `server/src/app.ts`, `src/lib/Setting/Pages/PluginSettings.svelte`) read at `90e73ca8b`.
 
@@ -135,7 +135,9 @@ Wave 1 slices (`S1`–`S5`) are file-disjoint and can run in parallel. `S6` runs
 Wave 1 (disjoint). Implements D1 (`LLM2-D1-1`, `LLM2-D2-1`, `LLM2-D3-1`).
 
 - Files:
+  - `server/src/llm/messages.ts`
   - `server/src/llm/request.ts`
+  - `server/src/llm/requests.ts`
   - `src/ts/process/request/request.ts`
 - Implement:
   - D1: always classify `pluginmodel:::` as `LLMFormat.Plugin` in `requestModelLookup`; fail closed on client tab when an unloaded `pluginmodel:::` resolves outside `Plugin`; fail closed before credential resolution when an `xcustom:::` definition is missing or lacks a non-empty URL for network-dispatched formats; wire `arg.customURL` through `requestNovelAI`, `requestHorde`, `requestOobaLegacy`, `requestOoba`, `requestKobold`, and non-cloud `requestOllama`.
