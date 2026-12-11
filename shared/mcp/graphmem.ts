@@ -76,7 +76,7 @@ export const GRAPHMEM_TOOLS: MCPTool[] = [
 
 /**
  * Failures that reach this dispatcher's catch answer `Error:` text unless `host.fatal` says the
- * failure is not the tool's own; the graph-reading helpers swallow `getVar` failures before that
+ * failure is not the tool's own; `loadGraph` swallows `getVar` failures before that
  * check. A server job's dispatch also fences the completed result (`server/src/mcp/jobTools.ts`).
  */
 export async function callGraphMemTool(host: GraphMemHost, toolName: string, args: any): Promise<RPCToolCallContent[]> {
@@ -100,6 +100,24 @@ export async function callGraphMemTool(host: GraphMemHost, toolName: string, arg
     }
 }
 
+/** Older graphs can contain repeated names. Keep the last entry in each name's original position. */
+function loadGraph(host: GraphMemHost): Map<string, GraphIndex> {
+    const graph = new Map<string, GraphIndex>();
+    let stored: unknown;
+    try {
+        stored = JSON.parse(host.getVar("graphmem_graph"));
+    } catch {
+        return graph;
+    }
+    // An unset chat variable reads as "null": a chat without a graph starts with an empty one.
+    if (Array.isArray(stored)) {
+        for (const entry of stored) {
+            graph.set(entry.name, entry);
+        }
+    }
+    return graph;
+}
+
 async function writeMemory(host: GraphMemHost, args: any): Promise<RPCToolCallContent[]> {
     const {
         name,
@@ -111,19 +129,9 @@ async function writeMemory(host: GraphMemHost, args: any): Promise<RPCToolCallCo
         connections: string[];
     } = args;
 
-    let graph: GraphIndex[] = [];
-
-    try {
-        // An unset chat variable reads as "null": a chat without a graph starts with an empty one.
-        const parsed: unknown = JSON.parse(host.getVar("graphmem_graph"));
-        if (Array.isArray(parsed)) {
-            graph = parsed as GraphIndex[];
-        }
-    } catch (error) {}
-
-    graph.push({ name, summary, connections });
-
-    host.setVar("graphmem_graph", JSON.stringify(graph));
+    const graph = loadGraph(host);
+    graph.set(name, { name, summary, connections });
+    host.setVar("graphmem_graph", JSON.stringify([...graph.values()]));
     return [{ type: "text", text: `Memory entry "${name}" written successfully.` }];
 }
 
@@ -137,21 +145,16 @@ async function readMemory(host: GraphMemHost, args: any): Promise<RPCToolCallCon
         threshold?: number;
     } = args;
 
-    let graph: GraphIndex[] = [];
-
-    try {
-        graph = JSON.parse(host.getVar("graphmem_graph")) as GraphIndex[];
-    } catch (error) {}
-
     if (!Array.isArray(query) || query.length === 0) {
         return [{ type: "text", text: `Query must be a non-empty array of strings.` }];
     }
 
-    if (!Array.isArray(graph) || graph.length === 0) {
+    const graph = loadGraph(host);
+    if (graph.size === 0) {
         return [{ type: "text", text: `No memory entries found in the graph database.` }];
     }
 
-    const search = await host.search(graph.map((g) => g.name));
+    const search = await host.search([...graph.keys()]);
 
     let results: {
         queryTerm: string;
@@ -169,8 +172,8 @@ async function readMemory(host: GraphMemHost, args: any): Promise<RPCToolCallCon
                     continue;
                 }
                 const searched = await search(searchTerm);
-                for (const entry of searched) {
-                    const found = graph.find((g) => g.name === entry);
+                for (const name of searched) {
+                    const found = graph.get(name);
                     if (found && !foundNames.has(found.name)) {
                         foundNames.add(found.name);
                         newEntries.push(found);

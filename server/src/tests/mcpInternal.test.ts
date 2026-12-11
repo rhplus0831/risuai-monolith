@@ -875,6 +875,25 @@ describe("internal:aiaccess on the server", () => {
 });
 
 describe("internal:graphmem on the server", () => {
+    it("reads the last stored entry for each name and removes older duplicates on the next write", async () => {
+        const embeddings = fakeEmbeddings();
+        const s = setup({ embeddings: embeddings.service });
+        const old = { name: "Alice", summary: "likes tea", connections: ["former friend"] };
+        const bob = { name: "Bob", summary: "likes tea", connections: ["Alice"] };
+        const latest = { name: "Alice", summary: "drinks coffee", connections: ["Bob"] };
+        const stored = JSON.stringify([old, bob, latest]);
+        s.bindings.services.setChatVar("graphmem_graph", stored, s.ctx);
+
+        const read = JSON.parse(s.text(await s.tool("readMemory", { query: ["Alice"] })));
+        expect(read).toEqual([{ queryTerm: "Alice", entries: [latest, bob] }]);
+        expect(embeddings.embedded).toEqual([["Alice", "Bob"], ["Alice"]]);
+        expect(s.bindings.services.getChatVar("graphmem_graph")).toBe(stored);
+
+        const carol = { name: "Carol", summary: "likes coffee", connections: ["Alice"] };
+        await s.tool("writeMemory", carol);
+        expect(JSON.parse(s.bindings.services.getChatVar("graphmem_graph"))).toEqual([latest, bob, carol]);
+    });
+
     it("writes the graph into the job chat's variable; a chat that never held it starts with an empty graph", async () => {
         const s = setup();
         const jobChatGraph = () => {

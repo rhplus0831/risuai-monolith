@@ -206,6 +206,22 @@ describe("the tab's graph memory host without a request (`callTool`: the selecte
 });
 
 describe("the tab's graph memory host for a request's chat (`callToolForChat`)", () => {
+    it("replaces a memory by exact name in the request chat, defaulting omitted connections to an empty list", async () => {
+        const { GraphMemClient } = await import("../graphmem");
+        const client = new GraphMemClient();
+        const other = entry("alice", "different person", ["Alice"]);
+        await client.callToolForChat(A1, "writeMemory", entry("Alice", "likes tea", ["PresetA"]));
+        await client.callToolForChat(A1, "writeMemory", other);
+        await client.callToolForChat(A1, "writeMemory", { name: "Alice", summary: "drinks coffee" });
+
+        const expected = [entry("PresetA", "from preset PresetA"), entry("Alice", "drinks coffee"), other];
+        const read = JSON.parse(text(await client.callToolForChat(A1, "readMemory", { query: ["Alice"] })));
+        expect(read[0].entries).toEqual(expect.arrayContaining(expected));
+        expect(read[0].entries).toHaveLength(expected.length);
+        expect(graphOf(A1)).toEqual(expected);
+        expect(graphOf(B1)).toBeUndefined();
+    });
+
     it("reads and writes chat A's graph while chat B is selected: B's chat and preset are never touched", async () => {
         const { GraphMemClient } = await import("../graphmem");
         const client = new GraphMemClient();
