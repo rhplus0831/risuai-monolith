@@ -269,7 +269,7 @@ function reportStage(job: RunningJob, stage: GenerationStage): void {
  *    `accepted { userMessageId }` follows. It runs on the admitted preset, before applying
  *    `presetChain`, as the tab runs it before `sendChat`.
  * 3. `presetChain` (picked by name with `deps.random` before input): the scope now becomes the picked
- *    preset's (the keep rules of `setPreset`), later callbacks name it, and `preset { presetId }` tells the tab.
+ *    preset's (the keep rules of `setPreset`), and later callbacks name it.
  *    A preview naming `oocExchangeId` then owns a detached chat: history through the exchange's
  *    anchor, its OOC tail, and the chat's or picked preset's forced toggles. Groups are refused.
  * 4. A continue's message is locked first (`begin`, `accepted`); the prompt is assembled
@@ -544,7 +544,6 @@ async function runSend(
         scope = chain.scope;
         refreshChat(store, scope);
         job.setCallbackPreset?.(chain.presetId);
-        job.emit({ type: "preset", presetId: chain.presetId });
     }
 
     // The owner as the input stage and the preset pick left the projection.

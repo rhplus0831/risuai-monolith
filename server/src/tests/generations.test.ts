@@ -959,10 +959,9 @@ describe("generation jobs over HTTP and WebSocket", () => {
             // Dropped: an older sequence and a foreign generation.
             job.emit({ type: "chunk", messageId: "r", generationId: "g1", text: "one", seq: 1 });
             job.emit({ type: "chunk", messageId: "r", generationId: "g0", text: "stale", seq: 9 });
-            job.emit({ type: "preset", presetId: "p1" });
             job.emit({ type: "progress", payload: { stage: "x" } });
         });
-        await until(owner, 8);
+        await until(owner, 7);
         const statusResponse = await request(`/api/generations/${jobId}?clientId=tab`);
         expect(statusResponse.status).toBe(200);
         expect(statusResponse.headers.get("vary")).toContain("Accept-Encoding");
@@ -1000,13 +999,12 @@ describe("generation jobs over HTTP and WebSocket", () => {
             "accepted",
             "chunk",
             "chunk",
-            "preset",
             "progress",
             "chatPatch",
             "done",
         ]);
         expect(owner.events.every((event) => "epoch" in event && event.epoch === epoch)).toBe(true);
-        const [role, snapshot, hydration, accepted, first, second, , , finalChat, done] = owner.events as any[];
+        const [role, snapshot, hydration, accepted, first, second, , finalChat, done] = owner.events as any[];
         expect(role).toEqual({ type: "handoff", epoch, owner: "self" });
         // The attach snapshot: from the admission copy (the revision the owner named) to itself.
         expect(snapshot).toMatchObject({

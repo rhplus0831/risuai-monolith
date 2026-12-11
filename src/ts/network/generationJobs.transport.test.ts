@@ -31,7 +31,6 @@ vi.mock("../alert", mocks.alert);
 vi.mock("../storage/chatStore.svelte", mocks.chatStore);
 vi.mock("../storage/resourceSync.svelte", mocks.resourceSync);
 vi.mock("./jobChannel", mocks.jobChannel);
-vi.mock("../storage/presets.svelte", mocks.presets);
 vi.mock("../diagnostics/collector", mocks.collector);
 vi.mock("../diagnostics/trafficMeter", mocks.trafficMeter);
 

@@ -32,7 +32,6 @@ export function createGenerationJobsTransportMocks(mock: typeof vi) {
         rememberHydration: mock.fn(),
         rememberJobStreaming: mock.fn(),
         endJobChannel: mock.fn(),
-        changeToPreset: mock.fn(),
         /** `recordClientEvent`: the job link's diagnostics. */
         record: mock.fn<(input: unknown) => void>(),
         /** `meterSocketFrame`: the traffic meter's tap on the job socket. */
@@ -73,10 +72,6 @@ export function createGenerationJobsTransportMocks(mock: typeof vi) {
                 rememberJobStreaming: stubs.rememberJobStreaming,
                 endJobChannel: stubs.endJobChannel,
             }) satisfies ModuleMockOverrides<typeof import("../jobChannel")>,
-        presets: () =>
-            ({
-                changeToPreset: stubs.changeToPreset,
-            }) satisfies ModuleMockOverrides<typeof import("../../storage/presets.svelte")>,
         collector: async () =>
             (await import("../../diagnostics/tests/collectorMock")).createCollectorMock({
                 recordClientEvent: (input: unknown) => stubs.record(input),

@@ -999,7 +999,6 @@ export type GenerationEvent =
     | { type: "handoff"; epoch: string; owner: "self" | "other"; clientName?: string; pending?: true }
     | GenerationAcceptedEvent
     | GenerationChunkEvent
-    | { type: "preset"; epoch: string; presetId: string }
     /** The job's current stage, sent only when it changes, retained and replayed on attach while it runs. */
     | { type: "stage"; epoch: string; stage: GenerationStage }
     /** Re-sent provider requests since the last stage change; null clears it live, attach replays only a count. */

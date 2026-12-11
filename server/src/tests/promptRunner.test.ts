@@ -69,7 +69,7 @@ import {
 // checkpoint timer during a stalled stream and the text kept on abort; a non-streaming reply; a failing provider as the job's
 // error or, with `inlayErrorResponse`, a stopped send; a start trigger's stop; the request trigger's
 // effect limit ending the job before any provider call; `previewPrompt` and `preview`; `presetChain`
-// (the input stage on the admitted preset, the pick for the prompt, the `preset` event, a missing
+// (the input stage on the admitted preset, the pick for the prompt and later callbacks, a missing
 // name's toast); and the route's `userMessageId` rule. The assembled prompt's parity is the golden in
 // `assemble.test.ts`; the worker task's bounds are in `regexScriptsTask.test.ts`.
 
@@ -1534,29 +1534,33 @@ describe("a send", () => {
     );
 
     it(
-        "presetChain runs the input stage on the admitted preset, picks the chain's preset for the prompt, tells the tab once, and toasts a missing name",
+        "presetChain runs the input stage on the admitted preset, uses the picked preset for the prompt and output hook, and toasts a missing name",
         async () => {
             const chaId = await seedCharacter({ name: "Ann" });
             providerState.mode = { chunks: ["Picked."], delayMs: 0 };
-            await patchProviders({ presetChain: "Alpha" });
+            await patchProviders({ presetChain: "Alpha, Missing" }); // generationRandom is 0.
             try {
-                const { events, terminal } = await job("send", chaId, { input: "hi there", userMessageId: "u" });
+                const input = { input: "hi there", userMessageId: "u" };
+                const { events, terminal } = await job("send", chaId, input, {
+                    hooks: { ...NO_GENERATION_HOOKS, scripts: ["editinput", "editoutput"] },
+                    answerCallback: (event) => ({ outcome: "answered", value: event.payload.text }),
+                });
                 expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
                 // The admitted preset's editinput regex ran (Alpha has none); the prompt is Alpha's.
                 expect(texts(await readChat(chaId))).toEqual(["user:hello there", "char:Picked."]);
                 expect(bodies.at(-1).messages[0].content).toBe("Alpha Ann");
-                const picks = events.filter((event) => event.type === "preset");
-                expect(picks).toEqual([expect.objectContaining({ presetId: "preset-alpha" })]);
+                expect(events.filter((event) => event.type === "callback")).toMatchObject([
+                    { name: "editinput", targets: { presetId } },
+                    { name: "editoutput", targets: { presetId: "preset-alpha" } },
+                ]);
+                expect(events.map((event) => event.type)).not.toContain("preset");
 
-                await patchProviders({ presetChain: "Alpha, Missing" });
-                // `generationRandom` is 0: the first name, Alpha. A missing-only chain toasts and keeps the preset.
                 await patchProviders({ presetChain: "Missing" });
                 const missing = await job("preview", chaId);
                 expect(missing.terminal?.type).toBe("done");
                 expect(notices(missing.events, "alertToast").map((event) => event.payload.message)).toEqual([
                     "Cannot find preset: Missing",
                 ]);
-                expect(missing.events.some((event) => event.type === "preset")).toBe(false);
                 expect(((missing.terminal as any).result.messages as any[])[0].content).toMatch(/^Main Ann/);
             } finally {
                 await patchProviders({ presetChain: "" });

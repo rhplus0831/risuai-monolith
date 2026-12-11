@@ -29,7 +29,6 @@ vi.mock("../alert", mocks.alert);
 vi.mock("../storage/chatStore.svelte", mocks.chatStore);
 vi.mock("../storage/resourceSync.svelte", mocks.resourceSync);
 vi.mock("./jobChannel", mocks.jobChannel);
-vi.mock("../storage/presets.svelte", mocks.presets);
 vi.mock("../diagnostics/collector", mocks.collector);
 vi.mock("../diagnostics/trafficMeter", mocks.trafficMeter);
 
@@ -397,7 +396,6 @@ describe("the event dispatcher and the resume", () => {
             [{ kind: "characters", id: "c", characterId: undefined, revision: "y", data: { chaId: "c" } }],
         ]);
         transport.applyGenerationEvent("j1", ref, { type: "progress", epoch: EPOCH, payload: 1 });
-        transport.applyGenerationEvent("j1", ref, { type: "preset", epoch: EPOCH, presetId: "p" });
         expect(stubs.endServerJob).not.toHaveBeenCalled();
         transport.applyGenerationEvent("j1", ref, {
             type: "error",
@@ -789,18 +787,6 @@ describe("the event dispatcher and the resume", () => {
             expect(stubs.flushResources).toHaveBeenCalledTimes(1);
             expect(follow.send.mock.calls).toEqual([[{ type: "resync" }]]);
         });
-    });
-
-    it("leaves the selection alone on a job's `preset` event: a presetChain pick is the job's own", async () => {
-        await flush();
-        stubs.changeToPreset.mockClear();
-        const preset = { type: "preset" as const, epoch: EPOCH, presetId: "pa" };
-        transport.applyGenerationEvent("jp1", ref, preset);
-        transport.applyGenerationEvent("jp1", ref, preset);
-        transport.applyGenerationEvent("jp2", ref, { ...preset, presetId: "pb" });
-        await flush();
-        expect(stubs.changeToPreset).not.toHaveBeenCalled();
-        expect(stubs.endServerJob).not.toHaveBeenCalled();
     });
 
     it("hands channel events to the lazily loaded dispatcher with the follow as transport, in socket order with the hydrations, and ends the channel on the terminal", async () => {

@@ -245,6 +245,8 @@ send asks another browser to start the send and provide those callbacks.
 
 ### Job callbacks
 
+- When `presetChain` selects a prompt preset, callbacks after the input stage carry the pick in `targets.presetId`. It
+  belongs to the job. The tab's selection and the chat's binding stay unchanged.
 - The send guard in `src/ts/process/request/request.ts` reads `channelCallTargets` using the captured
   `PluginCallContext.channelCall`. Cancellation and the live lookup govern whether a captured context still applies.
 - `runHook` and `runChatOutputListeners` read live hooks. Replacers, edit hooks and listeners use

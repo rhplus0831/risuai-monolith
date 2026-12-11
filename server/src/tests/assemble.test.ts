@@ -42,13 +42,13 @@ import {
 // path produced (`fixtures/baseline/prompts.json`, captured before any server code existed), the
 // `lore` fixture taking the approved delta (`deltas/lore-regex-fix-prompts.json`). A difference
 // here is a parity defect to attribute, never a fixture to recapture. The `presetChain` fixture
-// also pins the `preset` event (the pick with the seeded random), and the `jinja` fixture the
+// checks the seeded pick in the assembled prompt and the `jinja` fixture checks the
 // `previewPrompt` job's provider body against the captured one.
 // This file also covers the final token recheck and the context report for lore and prompt trimming.
 
 const SLOW = 60_000;
 
-type Captured = Record<string, { formated: OpenAIChat[]; selectedPresetName: string; previewBody?: unknown }>;
+type Captured = Record<string, { formated: OpenAIChat[]; previewBody?: unknown }>;
 
 const prompts = readJson("prompts.json") as Captured;
 const loreDelta = readJson("deltas/lore-regex-fix-prompts.json") as {
@@ -315,7 +315,7 @@ async function previewJob(s: Server, fixture: Fixture, kind: "preview" | "previe
         };
     });
     ws.close();
-    return { events, terminal: events.at(-1), presets };
+    return { events, terminal: events.at(-1) };
 }
 
 beforeAll(() => {
@@ -348,19 +348,13 @@ describe("the prompt golden (the browser capture)", () => {
     }
 
     it(
-        "picks the presetChain preset with the seeded random, tells the tab, and assembles with it",
+        "assembles the seeded presetChain prompt without sending a separate preset event",
         async () => {
             const s = await startServer();
-            const { events, terminal, presets } = await previewJob(s, fixtureOf("presetChain"), "preview");
+            const { events, terminal } = await previewJob(s, fixtureOf("presetChain"), "preview");
             expect(terminal.type, JSON.stringify(terminal)).toBe("done");
             expect(terminal.result.messages).toEqual(expectedOf("presetChain"));
-            const picked = events.filter((event) => event.type === "preset");
-            expect(picked).toHaveLength(1);
-            expect(presets.find((preset) => preset.id === picked[0].presetId)?.name).toBe(
-                prompts.presetChain.selectedPresetName,
-            );
-            // The pick comes before the speaker's work: after the first `accepted`, before `done`.
-            expect(events.map((event) => event.type).indexOf("preset")).toBeGreaterThan(0);
+            expect(events.map((event) => event.type)).not.toContain("preset");
         },
         SLOW,
     );

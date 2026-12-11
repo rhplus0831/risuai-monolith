@@ -565,7 +565,6 @@ type Job = {
     watermarks: Map<string, { generationId: string; seq: number; raw?: true; rawText?: string }>;
     /** Attach stamps are ordered only within one client, never across devices. */
     attachStamps: Map<string, number>;
-    preset: Extract<GenerationEvent, { type: "preset" }> | null;
     /** The current presentation stage, retained for attach while the job runs. */
     stage: GenerationStage | null;
     /** The job's spans and meters for its request history row; null without `timings`. */
@@ -2770,9 +2769,6 @@ export function createGenerationJobs(options: {
                         send(job, chunk);
                         return;
                     }
-                    case "preset":
-                        job.preset = event;
-                        break;
                     case "stage":
                         if (event.stage === job.stage) {
                             return;
@@ -3048,7 +3044,6 @@ export function createGenerationJobs(options: {
             watermarks: new Map(),
             retired: new Set(),
             attachStamps: new Map(),
-            preset: null,
             stage: null,
             timing: timings ? createJobTiming(timingClock) : null,
             retry: null,
@@ -3408,7 +3403,6 @@ export function createGenerationJobs(options: {
         }
         const snapshot = () => {
             const events: GenerationEvent[] = freshRecords(job);
-            if (job.preset) events.push(job.preset);
             if (!job.ended && job.stage !== null) events.push({ type: "stage", epoch: job.epoch, stage: job.stage });
             if (!job.ended && job.retry !== null) events.push({ type: "retry", epoch: job.epoch, retry: job.retry });
             const current = currentReply(job);

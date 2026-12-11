@@ -766,15 +766,14 @@ describe("the presentation stage", () => {
         ]);
     });
 
-    it("replays the current stage on a late attach after the preset and before the current reply", async () => {
-        const { store, create, run, follow, revision, bound } = setup();
+    it("replays the current stage on a late attach before the current reply", async () => {
+        const { store, create, run, follow, revision } = setup();
         let ready!: () => void;
         const started = new Promise<void>((resolve) => {
             ready = resolve;
         });
         run(async (job) => {
             job.emit({ type: "stage", stage: "preparing" });
-            job.emit({ type: "preset", presetId: bound.presetId });
             job.emit({ type: "stage", stage: "memory" });
             job.write(() => ({ chats: [group(revision(), [begin("r", "g1")])] }));
             job.emit({
@@ -794,19 +793,16 @@ describe("the presentation stage", () => {
         await started;
         const owner = await follow(jobId);
         await owner.fence();
-        const snapshot = owner.events.filter(
-            (event) => event.type === "preset" || event.type === "stage" || event.type === "accepted",
-        );
-        expect(snapshot.map((event) => event.type)).toEqual(["preset", "stage", "accepted"]);
-        expect(snapshot[0]).toEqual({ type: "preset", epoch: store.epoch(), presetId: bound.presetId });
-        expect(snapshot[1]).toEqual({ type: "stage", epoch: store.epoch(), stage: "generating" });
-        expect(snapshot[2]).toMatchObject({ type: "accepted", messageId: "r", text: "one two", seq: 1 });
+        const snapshot = owner.events.filter((event) => event.type === "stage" || event.type === "accepted");
+        expect(snapshot).toEqual([
+            { type: "stage", epoch: store.epoch(), stage: "generating" },
+            expect.objectContaining({ type: "accepted", messageId: "r", text: "one two", seq: 1 }),
+        ]);
     });
 
     it("omits the stage from the snapshot when the job ended before its owner attached", async () => {
-        const { store, create, run, follow, revision, bound } = setup();
+        const { store, create, run, follow, revision } = setup();
         const outcome = run(async (job) => {
-            job.emit({ type: "preset", presetId: bound.presetId });
             job.emit({ type: "stage", stage: "finishing" });
             job.emit({ type: "done", revision: revision() });
         });

@@ -54,7 +54,6 @@ vi.mock("./jobChannel", () => ({
     rememberJobStreaming: stubs.rememberJobStreaming,
     endJobChannel: stubs.endJobChannel,
 }));
-vi.mock("../storage/presets.svelte", () => ({ changeToPreset: vi.fn() }));
 vi.mock("../diagnostics/collector", async () =>
     (await import("../diagnostics/tests/collectorMock")).createCollectorMock(),
 );

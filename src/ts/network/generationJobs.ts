@@ -1002,7 +1002,7 @@ function chatViewQuery(view: JobChatView): string {
  * its role; later role events replace it. `initiallyViewing` guards a handed-off boot/reconnect
  * until that event, without forcing a viewer query (the server may have handed it back).
  * On every attach the server sends the job
- * chat and the records it changed (fresh), the chosen preset, the current reply with its text,
+ * chat and the records it changed (fresh), the current reply with its text,
  * and the result if the job ended. `chatView` says which view of the job chat the tab holds: it is
  * read once as the follow starts (in the caller's tick, together with the `chatRevision` the caller
  * sampled, not after authentication) for the socket's query, and again for every chat `resync`
@@ -1347,8 +1347,7 @@ function runRecovery(transport: ChannelTransport, recovery: Recovery) {
  * (`resyncReply`). Whole copies and windows are remembered on the channel for a later callback's
  * barrier.
  * Creation and the first `accepted` seed `preparing` only without a known stage; `stage` replaces
- * it in `src/ts/process/jobStages.ts` until release. A `preset` event is a job-local `presetChain`
- * pick: neither the tab's selection nor the chat's binding changes.
+ * it in `src/ts/process/jobStages.ts` until release.
  */
 export function applyGenerationEvent(
     jobId: string,
@@ -1526,10 +1525,6 @@ export function applyGenerationEvent(
             return;
         case "retry":
             setJobRetry(jobId, event.retry);
-            return;
-        case "preset":
-            // A `presetChain` pick is the job's own: neither the tab's selection nor the chat's binding
-            // changes.
             return;
         case "done":
         case "error":
