@@ -7,6 +7,7 @@ import { MAX_CANDIDATES_BYTES_PER_MESSAGE } from "../../../shared/rerollCandidat
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
 import { createGenerationLock } from "../jobs/generationLock.ts";
 import { chat, createCharacter, group, kinds, registerChatStoreHooks, stores, tempDir } from "./chatStoreHarness.ts";
+import { installSnapshot } from "./stagedRestore.ts";
 import { api, deferred, job, patchProviders, providerState, readChat, seedCharacter } from "./promptRunnerHarness.ts";
 
 registerChatStoreHooks();
@@ -135,6 +136,43 @@ describe("durable in-place reroll recovery", () => {
         expect(chat(h.store, "k")).toEqual(during);
         expect(reply(h.reopen())).toEqual(h.original);
     });
+
+    it.each(["blank", "partial"] as const)(
+        "applies unfinished reroll journals during snapshot restore when the message is %s",
+        async (phase) => {
+            const h = durableAttempt();
+            h.begin();
+            if (phase === "partial") {
+                h.write([{ op: "setText", id: "r", text: "Half streamed", generation: { id: "g", seq: 2 } }], true);
+                expect(reply(h.store).data).toBe("Half streamed");
+            }
+            h.write([
+                { op: "meta", merge: { scriptstate: { $shared: "foreign", $last: "foreign", $unrelated: "foreign" } } },
+            ]);
+            h.write([{ op: "meta", merge: { scriptstate: { $shared: "attempt again" } } }], true);
+
+            const snapFile = path.join(tempDir(), `mid-reroll-${phase}.sqlite`);
+            await h.store.backupTo(snapFile);
+            await installSnapshot(h.store, snapFile, kinds);
+
+            expect(reply(h.store)).toEqual(h.original);
+            expect(chat(h.store, "k")!.data.scriptstate).toEqual({
+                $own: "before",
+                $shared: "foreign",
+                $last: "foreign",
+                $unrelated: "foreign",
+            });
+            const db = new DatabaseSync(h.file, { readOnly: true });
+            try {
+                expect(db.prepare("SELECT generationFinal FROM messages WHERE id = 'r'").get()).toEqual({
+                    generationFinal: 1,
+                });
+                expect(db.prepare("SELECT count(*) AS n FROM chatRerollAttempts").get()).toEqual({ n: 0 });
+            } finally {
+                db.close();
+            }
+        },
+    );
 });
 
 describe("candidate eviction at reroll commit", () => {

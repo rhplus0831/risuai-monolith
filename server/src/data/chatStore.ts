@@ -60,6 +60,7 @@ import {
     ResourceValidationError,
     serialize,
     snapshotRows,
+    snapshotTableGroup,
 } from "./resourceStore.ts";
 
 /**
@@ -1691,6 +1692,52 @@ function restoreAttemptVariables(meta: Record<string, unknown>, entries: Iterabl
         changed = true;
     }
     if (changed) meta.scriptstate = variables;
+}
+
+function parseDurableRerollAttempt(raw: string, where: string): DurableRerollAttempt {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(raw);
+    } catch {
+        throw new ResourceValidationError(`${where}: payload is not JSON`);
+    }
+    if (
+        !isPlainObject(parsed) ||
+        !Object.keys(parsed).every((key) => key === "message" || key === "entries") ||
+        typeof parsed.message !== "string" ||
+        !Array.isArray(parsed.entries)
+    ) {
+        throw new ResourceValidationError(`${where}: invalid payload`);
+    }
+    const entries: [string, AttemptEntry][] = [];
+    const seenKeys = new Set<string>();
+    for (const item of parsed.entries) {
+        if (
+            !Array.isArray(item) ||
+            item.length !== 2 ||
+            typeof item[0] !== "string" ||
+            seenKeys.has(item[0]) ||
+            !isPlainObject(item[1])
+        ) {
+            throw new ResourceValidationError(`${where}: invalid payload`);
+        }
+        seenKeys.add(item[0]);
+        const entry = item[1];
+        if (
+            (entry.last !== "job" && entry.last !== "foreign") ||
+            !Object.keys(entry).every((key) => key === "before" || key === "foreign" || key === "last")
+        ) {
+            throw new ResourceValidationError(`${where}: invalid payload`);
+        }
+        if (
+            entry.foreign !== undefined &&
+            (!isPlainObject(entry.foreign) || !Object.keys(entry.foreign).every((key) => key === "value"))
+        ) {
+            throw new ResourceValidationError(`${where}: invalid payload`);
+        }
+        entries.push([item[0], entry as AttemptEntry]);
+    }
+    return { message: parsed.message, entries };
 }
 
 // Separate from candidate bounds: refuse the attempt before clearing a reply we cannot protect.
@@ -4584,7 +4631,9 @@ export function messageSearchSnippet(
  * character of the snapshot, is unique, and has metadata the normalizer accepts; every message
  * belongs to a chat, has a unique id equal to its JSON `chatId`, a distinct integer position, a
  * valid message, and a well-formed fence; every character has exactly one order with a positive
- * unique `seq`, and each order is a duplicate-free permutation of that character's chats. Each row
+ * unique `seq`, and each order is a duplicate-free permutation of that character's chats. When a
+ * snapshot holds `chatRerollAttempts`, each unfinished attempt is validated and applied to its chat's
+ * variables and interrupted message so restored chats start settled with an empty attempt table. Each row
  * goes to `sink` once it passed, chats by seq, messages by chat and position, orders by seq. Throws
  * `ResourceValidationError`. Returns each chat's id by its seq, for the checkpoint and memory tables.
  *
@@ -4600,6 +4649,54 @@ export function walkChatSnapshot(
     sink: ChatSnapshotSink,
     signal?: AbortSignal,
 ): ReadonlyMap<number, string> {
+    const rerollTable = snapshotTableGroup(source, "reroll attempt", {
+        chatRerollAttempts: [["chatSeq", "messageId", "generationId", "payload"]],
+    });
+    const rerollAttempts = new Map<number, { messageId: string; generationId: string; where: string }>();
+    if (rerollTable) {
+        let totalRerollBytes = 0;
+        for (const [row, number] of snapshotRows(
+            source,
+            "SELECT chatSeq, messageId, generationId, typeof(payload) AS payloadType, " +
+                "length(CAST(payload AS BLOB)) AS bytes FROM chatRerollAttempts ORDER BY chatSeq",
+            NOT_A_RESOURCE_DATABASE,
+            signal,
+        )) {
+            const where = `reroll attempt row ${number}`;
+            if (
+                !isPositiveSafeInteger(row.chatSeq) ||
+                rerollAttempts.has(row.chatSeq) ||
+                !isValidResourceId(row.messageId) ||
+                !isValidResourceId(row.generationId) ||
+                row.payloadType !== "text" ||
+                !isNonNegativeSafeInteger(row.bytes)
+            ) {
+                throw new ResourceValidationError(`${where}: invalid metadata`);
+            }
+            if (
+                row.bytes > MAX_REROLL_ROLLBACK_BYTES ||
+                totalRerollBytes + row.bytes > MAX_REROLL_ROLLBACK_TOTAL_BYTES
+            ) {
+                throw new ResourceValidationError(`${where}: payload exceeds recovery budget`);
+            }
+            totalRerollBytes += row.bytes;
+            rerollAttempts.set(row.chatSeq, {
+                messageId: row.messageId,
+                generationId: row.generationId,
+                where,
+            });
+        }
+    }
+    const selectRerollPayload =
+        rerollAttempts.size > 0
+            ? source.prepare("SELECT payload FROM chatRerollAttempts WHERE chatSeq = ?")
+            : undefined;
+    const selectRerollTarget =
+        rerollAttempts.size > 0
+            ? source.prepare("SELECT generationId, generationFinal FROM messages WHERE chatSeq = ? AND id = ?")
+            : undefined;
+    const activeRecoveries = new Map<number, { messageId: string; where: string }>();
+
     const chatKeys = new Set<string>();
     const chatIds = new Map<number, string>();
     const chatsByCharacter = new Map<string, Set<string>>();
@@ -4632,9 +4729,39 @@ export function walkChatSnapshot(
         if (row.schemaVersion !== CHAT_SCHEMA_VERSION) {
             throw new ResourceValidationError(`${where}: unsupported schema version`);
         }
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(String(row.meta));
+        } catch {
+            throw new ResourceValidationError(`${where}: meta is not JSON`);
+        }
+        let revision = row.revision;
+        const attempt = rerollAttempts.get(row.seq);
+        if (attempt) {
+            signal?.throwIfAborted();
+            let rawPayload: { payload: unknown } | undefined;
+            let target: { generationId: unknown; generationFinal: unknown } | undefined;
+            try {
+                rawPayload = selectRerollPayload!.get(row.seq) as { payload: unknown } | undefined;
+                target = selectRerollTarget!.get(row.seq, attempt.messageId) as
+                    { generationId: unknown; generationFinal: unknown } | undefined;
+            } catch {
+                throw new ResourceValidationError(NOT_A_RESOURCE_DATABASE);
+            }
+            if (!rawPayload || typeof rawPayload.payload !== "string") {
+                throw new ResourceValidationError(`${attempt.where}: invalid metadata`);
+            }
+            const saved = parseDurableRerollAttempt(rawPayload.payload, attempt.where);
+            if (target && target.generationId === attempt.generationId && target.generationFinal === 0) {
+                if (isPlainObject(parsed)) {
+                    restoreAttemptVariables(parsed, saved.entries);
+                }
+                revision = nextRevision(revision, 1);
+                activeRecoveries.set(row.seq, { messageId: attempt.messageId, where: attempt.where });
+            }
+        }
         let meta: { text: string; stored: unknown };
         try {
-            const parsed: unknown = JSON.parse(String(row.meta));
             if (
                 isPlainObject(parsed) &&
                 parsed.firstMessageDisabled !== undefined &&
@@ -4661,13 +4788,18 @@ export function walkChatSnapshot(
                 seq: row.seq,
                 characterId: row.characterId,
                 id: row.id,
-                revision: row.revision,
+                revision,
                 schemaVersion: CHAT_SCHEMA_VERSION,
                 meta: meta.text,
                 trashedAt,
             },
             meta.stored as Record<string, unknown>,
         );
+    }
+    for (const [chatSeq, attempt] of rerollAttempts) {
+        if (!chatIds.has(chatSeq)) {
+            throw new ResourceValidationError(`${attempt.where}: no such chat`);
+        }
     }
 
     let currentChat: number | null = null;
@@ -4738,6 +4870,33 @@ export function walkChatSnapshot(
         ) {
             throw new ResourceValidationError(`${where}: invalid generation`);
         }
+        let generationFinal = (row.generationFinal as number | null) ?? null;
+        const recovery = activeRecoveries.get(row.chatSeq);
+        if (recovery && recovery.messageId === row.id) {
+            signal?.throwIfAborted();
+            let rawPayload: { payload: unknown } | undefined;
+            try {
+                rawPayload = selectRerollPayload!.get(row.chatSeq) as { payload: unknown } | undefined;
+            } catch {
+                throw new ResourceValidationError(NOT_A_RESOURCE_DATABASE);
+            }
+            if (!rawPayload || typeof rawPayload.payload !== "string") {
+                throw new ResourceValidationError(`${recovery.where}: invalid metadata`);
+            }
+            const saved = parseDurableRerollAttempt(rawPayload.payload, recovery.where);
+            try {
+                const restored = normalizeMessage(JSON.parse(saved.message));
+                if (restored.chatId !== row.id) {
+                    throw new ResourceValidationError("message.chatId must equal the row id");
+                }
+                data = withCandidateRevision(serialize(restored).text, data);
+                generationFinal = 1;
+            } catch (error) {
+                throw new ResourceValidationError(
+                    `${recovery.where}: ${error instanceof ResourceValidationError ? error.message : "message is not JSON"}`,
+                );
+            }
+        }
         sink.message({
             chatSeq: row.chatSeq,
             id: row.id,
@@ -4745,7 +4904,7 @@ export function walkChatSnapshot(
             data,
             generationId: (row.generationId as string | null) ?? null,
             generationSeq: (row.generationSeq as number | null) ?? null,
-            generationFinal: (row.generationFinal as number | null) ?? null,
+            generationFinal,
             generationHistory: (row.generationHistory as string | null) ?? null,
         });
     }

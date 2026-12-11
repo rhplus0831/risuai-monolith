@@ -23,7 +23,7 @@ import { nextRevision, ResourceValidationError, type ResourceStore } from "./res
 import { MaintenanceError, type MaintenanceGate, type SnapshotManager } from "./snapshots.ts";
 
 type ResourceRow = { kind: string; id: string; data: string };
-type ChatRow = { seq: number; characterId: string; id: string; trashedAt: number | null };
+type ChatRow = { seq: number; characterId: string; id: string };
 type OrderRow = { seq: number; characterId: string; revision: number; ids: string };
 type Repaired = DataHealthRepairResult["repaired"];
 const NEVER_ABORTED = new AbortController().signal;
@@ -115,22 +115,21 @@ export function createDataHealthAdapter(
                 .filter((row) => row.kind === RESOURCE_KIND.characters)
                 .map((row) => [row.id, JSON.parse(row.data) as Record<string, unknown>]),
         );
-        const chats = db.prepare("SELECT seq, characterId, id, trashedAt FROM chats ORDER BY seq").all() as ChatRow[];
+        const chats = db.prepare("SELECT seq, characterId, id FROM chats ORDER BY seq").all() as ChatRow[];
         const orders = db
             .prepare("SELECT seq, characterId, revision, ids FROM chatOrders ORDER BY seq")
             .all() as OrderRow[];
-        const activeChats = new Map<string, string[]>();
+        const characterChats = new Map<string, string[]>();
         for (const chat of chats) {
-            if (chat.trashedAt !== null) continue;
-            const ids = activeChats.get(chat.characterId) ?? [];
+            const ids = characterChats.get(chat.characterId) ?? [];
             ids.push(chat.id);
-            activeChats.set(chat.characterId, ids);
+            characterChats.set(chat.characterId, ids);
         }
-        return { resources, characters, chats, orders, activeChats };
+        return { resources, characters, chats, orders, characterChats };
     }
 
-    function chatOrder(ids: unknown[], active: string[]) {
-        const valid = new Set(active);
+    function chatOrder(ids: unknown[], members: string[]) {
+        const valid = new Set(members);
         const seen = new Set<string>();
         const dangling: unknown[] = [];
         const kept: string[] = [];
@@ -141,7 +140,7 @@ export function createDataHealthAdapter(
                 kept.push(id);
             }
         }
-        const missing = active.filter((id) => !seen.has(id));
+        const missing = members.filter((id) => !seen.has(id));
         return { dangling, missing, ids: [...kept, ...missing] };
     }
 
@@ -269,13 +268,10 @@ export function createDataHealthAdapter(
                 check();
                 const order = db.prepare("SELECT ids FROM chatOrders WHERE characterId = ?").get(id) as
                     { ids: string } | undefined;
-                const active: string[] = [];
-                for (const chat of rows<{ id: string }>(
-                    "SELECT id FROM chats WHERE characterId = ? AND trashedAt IS NULL ORDER BY seq",
-                    id,
-                ))
-                    active.push(chat.id);
-                const checked = chatOrder(order ? JSON.parse(order.ids) : [], active);
+                const members: string[] = [];
+                for (const chat of rows<{ id: string }>("SELECT id FROM chats WHERE characterId = ? ORDER BY seq", id))
+                    members.push(chat.id);
+                const checked = chatOrder(order ? JSON.parse(order.ids) : [], members);
                 for (const chatId of checked.dangling)
                     add(
                         "dangling_chat_order_entry",
@@ -382,7 +378,7 @@ export function createDataHealthAdapter(
         repair(actions) {
             hooks.assertWritable();
             if (!db.isTransaction) throw new Error("Data health repairs require a store transaction");
-            const { resources, characters, chats, orders, activeChats } = state();
+            const { resources, characters, chats, orders, characterChats } = state();
             const repaired: Repaired = {};
             for (const action of actions) {
                 let count = 0;
@@ -408,7 +404,7 @@ export function createDataHealthAdapter(
                     const byCharacter = new Map(orders.map((order) => [order.characterId, order]));
                     for (const id of characters.keys()) {
                         const order = byCharacter.get(id);
-                        const checked = chatOrder(order ? JSON.parse(order.ids) : [], activeChats.get(id) ?? []);
+                        const checked = chatOrder(order ? JSON.parse(order.ids) : [], characterChats.get(id) ?? []);
                         if (!checked.dangling.length && !checked.missing.length) continue;
                         const revision = order ? nextRevision(order.revision, 1) : 1;
                         const ids = JSON.stringify(checked.ids);

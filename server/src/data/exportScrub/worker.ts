@@ -98,10 +98,18 @@ try {
                 walk(data, mappedKeys);
             }
             const needles = ["assets/", "/api/asset/", "/sw/img/", "\\u", "\\/"];
-            for (const [table, column] of [
+            const scanTables: [string, string][] = [
                 ["chats", "meta"],
                 ["messages", "data"],
-            ]) {
+            ];
+            if (
+                archived
+                    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'chatRerollAttempts'")
+                    .get()
+            ) {
+                scanTables.push(["chatRerollAttempts", "payload"]);
+            }
+            for (const [table, column] of scanTables) {
                 const filter = needles.map(() => `instr(${column}, ?) > 0`).join(" OR ");
                 for (const row of archived
                     .prepare(`SELECT ${column} AS data FROM ${table} WHERE ${filter}`)

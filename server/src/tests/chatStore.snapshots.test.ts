@@ -614,6 +614,92 @@ describe("snapshots", () => {
         expect(messageIds(store, "k")).toEqual(["a", "b", "c"]);
         expect(CHAT_TABLES_SQL).toContain("CREATE TABLE chatOrders");
     });
+
+    it("accepts snapshots without chatRerollAttempts, ignores settled attempts, and refuses malformed journals", async () => {
+        const dir = tempDir();
+        const store = fileStore(dir);
+        populate(store);
+        const file = await snapshotOf(dir, store);
+
+        // Older snapshot without chatRerollAttempts still validates and installs cleanly.
+        const withoutJournalTable = tamper(file, "DROP TABLE chatRerollAttempts");
+        expect(store.readSnapshot(withoutJournalTable).messages.map((x) => x.id)).toEqual(["a", "b", "c", "x"]);
+
+        // Settled attempt (target message already generationFinal = 1 or mismatched generationId) leaves row/meta untouched.
+        const staleJournal = tamper(
+            file,
+            `INSERT INTO chatRerollAttempts VALUES (1, 'a', 'wrong-gen', '${JSON.stringify({
+                message: JSON.stringify(m("a", "Should not overwrite")),
+                entries: [["k", { before: "stale", last: "job" }]],
+            })}')`,
+        );
+        const staleRead = store.readSnapshot(staleJournal);
+        expect(JSON.parse(staleRead.messages.find((x) => x.id === "a")!.data).data).toBe("a2");
+        expect(staleRead.chats.find((c) => c.id === "k")!.revision).toBe(
+            chat(store, "k")!.revision.split(":")[2] ? Number(chat(store, "k")!.revision.split(":")[2]) : 1,
+        );
+
+        // Malformed journal tables and rows are rejected with ResourceValidationError before install.
+        const activeAttempt = (messageJson: unknown, entries: unknown = []) =>
+            JSON.stringify({ message: messageJson, entries });
+        const rerollCases: [string, string, string][] = [
+            [
+                "wrong reroll attempt table layout",
+                "DROP TABLE chatRerollAttempts; CREATE TABLE chatRerollAttempts (chatSeq INTEGER PRIMARY KEY, extra TEXT)",
+                "chatRerollAttempts: invalid reroll attempt table columns",
+            ],
+            [
+                "orphan chatSeq in reroll attempt",
+                `INSERT INTO chatRerollAttempts VALUES (999, 'b', 'g1', '${activeAttempt(JSON.stringify(m("b")))}')`,
+                "reroll attempt row 1: no such chat",
+            ],
+            [
+                "non-text reroll payload",
+                `DROP TABLE chatRerollAttempts;
+                 CREATE TABLE chatRerollAttempts (chatSeq INTEGER PRIMARY KEY, messageId TEXT NOT NULL, generationId TEXT NOT NULL, payload ANY);
+                 INSERT INTO chatRerollAttempts VALUES (1, 'b', 'g1', X'0102')`,
+                "reroll attempt row 1: invalid metadata",
+            ],
+            [
+                "malformed JSON reroll payload",
+                "INSERT INTO chatRerollAttempts VALUES (1, 'b', 'g1', '{')",
+                "reroll attempt row 1: payload is not JSON",
+            ],
+            [
+                "unexpected key on reroll payload",
+                `INSERT INTO chatRerollAttempts VALUES (1, 'b', 'g1', '{"message":"{}","entries":[],"extra":1}')`,
+                "reroll attempt row 1: invalid payload",
+            ],
+            [
+                "duplicate entry key in reroll payload",
+                `INSERT INTO chatRerollAttempts VALUES (1, 'b', 'g1', '${activeAttempt(JSON.stringify(m("b")), [
+                    ["$a", { last: "job" }],
+                    ["$a", { last: "job" }],
+                ])}')`,
+                "reroll attempt row 1: invalid payload",
+            ],
+            [
+                "invalid entry shape in reroll payload",
+                `INSERT INTO chatRerollAttempts VALUES (1, 'b', 'g1', '${activeAttempt(JSON.stringify(m("b")), [
+                    ["$a", { last: "other" }],
+                ])}')`,
+                "reroll attempt row 1: invalid payload",
+            ],
+            [
+                "active recovery message not JSON",
+                `INSERT INTO chatRerollAttempts VALUES (1, 'b', 'g1', '${activeAttempt("{")}')`,
+                "reroll attempt row 1: message is not JSON",
+            ],
+            [
+                "active recovery message chatId mismatch",
+                `INSERT INTO chatRerollAttempts VALUES (1, 'b', 'g1', '${activeAttempt(JSON.stringify(m("other")))}')`,
+                "reroll attempt row 1: message.chatId must equal the row id",
+            ],
+        ];
+        for (const [label, sql, message] of rerollCases) {
+            rejects(() => store.readSnapshot(tamper(file, sql)), message);
+        }
+    });
 });
 
 describe("last-message activity", () => {

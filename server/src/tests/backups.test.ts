@@ -1317,3 +1317,134 @@ it.each([false, true])(
         }
     },
 );
+
+it("recovers unfinished reroll journals on snapshot restore and full v2 archive export/import, including journaled assets", async () => {
+    const s = await defaultServer();
+    await s.create("characters", "c", character("c"));
+    const assetKey = "assets/reroll-journal-only.png";
+    const missingJournalKey = "assets/reroll-missing.png";
+    expect((await writeAsset(s, assetKey, "REROLL-ASSET")).status).toBe(200);
+    const originalMessage = {
+        role: "char" as const,
+        chatId: "r",
+        data: `Original reply with ${assetKey} and ${missingJournalKey}`,
+        generationInfo: { model: "old", generationId: "old", context: { report: "Complete report" } },
+        promptInfo: { promptName: "Original", promptText: [{ role: "system", content: "Full prompt" }] },
+    };
+    expect(
+        (
+            await s.json("/api/resources/batch", {
+                chats: [
+                    {
+                        characterId: "c",
+                        chatId: "k",
+                        baseRevision: null,
+                        ops: [
+                            {
+                                op: "create",
+                                chat: {
+                                    name: "Mid reroll",
+                                    message: [originalMessage],
+                                    scriptstate: { $own: "before", $shared: "before", $last: "before" },
+                                },
+                            },
+                        ],
+                    },
+                ],
+            })
+        ).status,
+    ).toBe(200);
+
+    // Seed an active mid-reroll DB state (cleared message, generationFinal = 0, dirty scriptstate, journal row).
+    const db = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"));
+    try {
+        const chatRow = db.prepare("SELECT seq, meta FROM chats WHERE characterId = 'c' AND id = 'k'").get() as {
+            seq: number;
+            meta: string;
+        };
+        const meta = JSON.parse(chatRow.meta) as Record<string, unknown>;
+        meta.scriptstate = {
+            $own: "attempt",
+            $shared: "attempt",
+            $last: "foreign",
+            $new: "attempt",
+            $unrelated: "foreign",
+        };
+        db.prepare("UPDATE chats SET meta = ? WHERE seq = ?").run(JSON.stringify(meta), chatRow.seq);
+        db.prepare(
+            "UPDATE messages SET data = ?, generationId = 'g1', generationSeq = 1, generationFinal = 0 WHERE chatSeq = ? AND id = 'r'",
+        ).run(JSON.stringify({ role: "char", chatId: "r", data: "" }), chatRow.seq);
+        db.prepare(
+            "INSERT INTO chatRerollAttempts (chatSeq, messageId, generationId, payload) VALUES (?, 'r', 'g1', ?)",
+        ).run(
+            chatRow.seq,
+            JSON.stringify({
+                message: JSON.stringify(originalMessage),
+                entries: [
+                    ["$own", { before: "before", last: "job" }],
+                    ["$shared", { before: "before", last: "job" }],
+                    ["$last", { before: "before", foreign: { value: "foreign" }, last: "foreign" }],
+                    ["$new", { last: "job" }],
+                ],
+            }),
+        );
+    } finally {
+        db.close();
+    }
+
+    const snapshot = await s.context.snapshots.snapshotNow({ label: "During reroll" });
+    const exportedBytes = await exportArchive(s, {});
+    const archiveRecords = parseArchive(exportedBytes);
+    expect(archiveRecords.map((record) => record.name)).toContain(assetKey);
+    const exportManifest = JSON.parse(
+        archiveRecords.find((record) => record.name === "manifest.json")!.data.toString("utf8"),
+    ) as BackupArchiveManifest;
+    expect(exportManifest.assets).toContain(assetKey);
+    expect(exportManifest.missing).toContain(missingJournalKey);
+
+    // Delete the asset and clear the live chat state before testing both restore paths.
+    expect((await s.request("/api/remove", { headers: { "file-path": hex(assetKey) } })).status).toBe(200);
+    expect(assetFiles(s)).toEqual([]);
+
+    const restoredSnap = await restore(s, snapshot.id);
+    expect(restoredSnap.status).toBe(200);
+    await s.readEpoch();
+    const afterSnapRead = await s.json("/api/resources/read", { chats: [{ characterId: "c", id: "k" }] });
+    expect(afterSnapRead.status).toBe(200);
+    const snapChat = (
+        (await afterSnapRead.json()) as { chats: { data: { message: unknown[]; scriptstate: unknown } }[] }
+    ).chats[0].data;
+    expect(snapChat.message).toEqual([originalMessage]);
+    expect(snapChat.scriptstate).toEqual({
+        $own: "before",
+        $shared: "before",
+        $last: "foreign",
+        $unrelated: "foreign",
+    });
+    const afterSnapDb = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"), { readOnly: true });
+    try {
+        expect(afterSnapDb.prepare("SELECT generationFinal FROM messages WHERE id = 'r'").get()).toEqual({
+            generationFinal: 1,
+        });
+        expect(afterSnapDb.prepare("SELECT count(*) AS n FROM chatRerollAttempts").get()).toEqual({ n: 0 });
+    } finally {
+        afterSnapDb.close();
+    }
+
+    const imported = await importArchive(s, exportedBytes);
+    expect(imported.status).toBe(200);
+    await s.readEpoch();
+    const afterImportRead = await s.json("/api/resources/read", { chats: [{ characterId: "c", id: "k" }] });
+    expect(afterImportRead.status).toBe(200);
+    const importChat = (
+        (await afterImportRead.json()) as { chats: { data: { message: unknown[]; scriptstate: unknown } }[] }
+    ).chats[0].data;
+    expect(importChat.message).toEqual([originalMessage]);
+    expect(importChat.scriptstate).toEqual({
+        $own: "before",
+        $shared: "before",
+        $last: "foreign",
+        $unrelated: "foreign",
+    });
+    expect(await readAsset(s, assetKey)).toBe("REROLL-ASSET");
+});
