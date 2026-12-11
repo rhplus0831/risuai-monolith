@@ -367,13 +367,15 @@ export function BufferToText(data: Uint8Array) {
     return new TextDecoder().decode(data);
 }
 
+const FORBIDDEN_MULTILANG_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 /** Produces the heading format consumed by parseMultilangString; xx is free text, not an ordinary language. */
 export function encodeMultilangString(data: { [code: string]: string }) {
-    let result = "";
-    if (data.xx) {
-        result = data.xx;
-    }
+    let result = data.xx || "";
     for (const key in data) {
+        if (!Object.hasOwn(data, key) || key === "xx" || FORBIDDEN_MULTILANG_KEYS.has(key) || !data[key]) {
+            continue;
+        }
         result = `${result}\n# \`${key}\`\n${data[key]}`;
     }
     return result;
@@ -381,16 +383,20 @@ export function encodeMultilangString(data: { [code: string]: string }) {
 
 /** Reads # headings with a backtick-quoted code and newline; free text becomes `xx`, overriding any `xx` section. */
 export function parseMultilangString(data: string) {
-    let result: { [code: string]: string } = {};
-    const regex = /# `(.+?)`\n([\s\S]+?)(?=\n# `|$)/g;
-    let m: RegExpExecArray;
-    while ((m = regex.exec(data)) !== null) {
+    const source = typeof data === "string" ? data : "";
+    const result: { [code: string]: string } = {};
+    const regex = /(?:^|\n)# `([^\n`]+)`\n([\s\S]*?)(?=\n# `[^\n`]+`\n|$)/g;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(source)) !== null) {
         if (m.index === regex.lastIndex) {
             regex.lastIndex++;
         }
+        if (FORBIDDEN_MULTILANG_KEYS.has(m[1])) {
+            continue;
+        }
         result[m[1]] = m[2];
     }
-    result.xx = data.replace(regex, "");
+    result.xx = source.replace(regex, "");
     return result;
 }
 

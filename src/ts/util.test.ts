@@ -115,3 +115,47 @@ describe("selectSingleFile", () => {
         }
     });
 });
+
+describe("multilang string codec", () => {
+    it("preserves an empty section before a following language section", () => {
+        expect(util.parseMultilangString("\n# `ko`\n\n# `ja`\nHello")).toEqual({
+            ko: "",
+            ja: "Hello",
+            xx: "",
+        });
+        expect(util.parseMultilangString("# `ko`\n\n# `ja`\nHello")).toEqual({
+            ko: "",
+            ja: "Hello",
+            xx: "",
+        });
+    });
+
+    it("round-trips a non-empty preamble alongside tagged language sections without duplicating xx", () => {
+        const encoded = util.encodeMultilangString({ xx: "Intro", en: "X" });
+        expect(encoded).toBe("Intro\n# `en`\nX");
+        expect(util.parseMultilangString(encoded)).toEqual({
+            xx: "Intro",
+            en: "X",
+        });
+    });
+
+    it("omits empty sections during encoding and returns empty string when all sections are empty", () => {
+        expect(util.encodeMultilangString({ en: "" })).toBe("");
+        expect(util.encodeMultilangString({ xx: "", en: "" })).toBe("");
+        expect(util.encodeMultilangString({ xx: "", en: "Hello", ko: "" })).toBe("\n# `en`\nHello");
+    });
+
+    it("ignores prototype-pollution keys and handles missing or non-string input safely", () => {
+        const malicious = "Intro\n# `__proto__`\npolluted\n# `constructor`\nbad\n# `prototype`\nstillbad\n# `en`\nSafe";
+        const parsed = util.parseMultilangString(malicious);
+
+        expect(Object.hasOwn(parsed, "__proto__")).toBe(false);
+        expect(Object.hasOwn(parsed, "constructor")).toBe(false);
+        expect(Object.hasOwn(parsed, "prototype")).toBe(false);
+        expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+        expect(parsed).toEqual({ en: "Safe", xx: "Intro" });
+
+        expect(util.parseMultilangString(undefined as unknown as string)).toEqual({ xx: "" });
+        expect(util.parseMultilangString(5 as unknown as string)).toEqual({ xx: "" });
+    });
+});
