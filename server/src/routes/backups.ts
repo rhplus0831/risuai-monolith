@@ -85,8 +85,8 @@ function createRestoreQueue() {
  *   verified, and only then, with mutations closed, the safety snapshot taken and the staged store
  *   installed (new epoch). A request that leaves does not cancel it; `restoreSignal` (shutdown) does,
  *   at each of its checks, up to the install.
- * - `POST /api/backups/export` `{ partial?: true | string[] }`: streams an archive of a fresh snapshot
- *   and assets (all files, profiles selected from that snapshot for `true`, or the listed keys).
+ * - `POST /api/backups/export` `{ partial?: boolean }`: streams an archive of a fresh snapshot
+ *   and assets (all files by default, profiles selected from that snapshot for `true`).
  * - `POST /api/backups/import`: an archive as the raw body, spooled to disk (exempt from the global
  *   body limit, capped by `maxImportBytes`), validated completely (its database staged by the runner
  *   in a turn of the restore queue that ends before maintenance), then its missing assets are added
@@ -291,13 +291,13 @@ export function registerBackupRoutes(
     }
 
     /**
-     * POST { partial?: true | string[] } streams a version-2 archive, no epoch required: a fresh
+     * POST { partial?: boolean } streams a version-2 archive, no epoch required: a fresh
      * resources.sqlite snapshot followed by asset records, preceded by manifest.json. A worker removes
      * credentials and rewrites the copy with VACUUM INTO so no deleted credential bytes remain.
      * A disk preflight returns 507 before staging if the copy plus vacuum output cannot fit.
-     * partial: true selects profile assets from that exact snapshot; a list selects explicit keys;
-     * absent partial selects all assets. 400 invalid input or over 100,000 partial assets, 413 when
-     * the database or asset count cannot fit the format. Authenticated before reading the body.
+     * With `partial: true`, the server selects profile assets from that exact snapshot. Passing false
+     * or omitting partial selects all assets. 400 invalid input or over 100,000 partial assets, 413
+     * when the database or asset count cannot fit the format. Authenticated before reading the body.
      * Shutdown or disconnect during the download errors the stream and releases staging once any
      * pending read has settled.
      */
@@ -310,20 +310,9 @@ export function registerBackupRoutes(
         if (!parsed.ok) {
             return parsed.response;
         }
-        const partial = parsed.body.partial;
-        if (
-            partial !== undefined &&
-            partial !== true &&
-            (!Array.isArray(partial) ||
-                partial.length > MAX_PARTIAL_ASSETS ||
-                !partial.every(
-                    (key) =>
-                        typeof key === "string" &&
-                        key.startsWith(ASSET_PREFIX) &&
-                        resolveStorageKey(savePath, key) !== null,
-                ))
-        ) {
-            return c.json({ error: "partial must be a list of asset keys" }, 400);
+        const { partial = false } = parsed.body;
+        if (typeof partial !== "boolean") {
+            return c.json({ error: "partial must be a boolean" }, 400);
         }
 
         // The export's lifetime (preparation and streaming) is tracked, so shutdown waits for it.
@@ -369,7 +358,7 @@ export function registerBackupRoutes(
                 {
                     source: copyFile,
                     output: databaseFile,
-                    partial: partial === true,
+                    partial,
                 },
                 signal,
             );
@@ -379,14 +368,11 @@ export function registerBackupRoutes(
             if (outputBytes > MAX_ARCHIVE_RECORD_BYTES) {
                 throw new ArchiveRejectedError("The resource database is too large for the archive format");
             }
-            const keys =
-                partial === undefined
-                    ? [...new Set([...(await listAssetKeys(assetsPath)), ...referencedKeys])].sort()
-                    : partial === true
-                      ? selectedKeys
-                      : [...new Set(partial as string[])];
+            const keys = partial
+                ? selectedKeys
+                : [...new Set([...(await listAssetKeys(assetsPath)), ...referencedKeys])].sort();
             assetHold!.setKeys(keys);
-            if (partial !== undefined && keys.length > MAX_PARTIAL_ASSETS) {
+            if (partial && keys.length > MAX_PARTIAL_ASSETS) {
                 throw new ResourceValidationError("Too many assets for one partial backup");
             }
             if (keys.length > MAX_ARCHIVE_RECORDS - 2) {
@@ -454,7 +440,7 @@ export function registerBackupRoutes(
         const manifest: BackupArchiveManifest = {
             version: 2,
             createdAt: new Date().toISOString(),
-            partial: partial !== undefined,
+            partial,
             assets: assets.map((asset) => asset.key),
             missing: [...new Set(missing)].sort(),
         };

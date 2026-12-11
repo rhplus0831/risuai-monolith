@@ -864,12 +864,12 @@ export async function restoreBackup(id: string): Promise<string> {
     ).epoch;
 }
 
-/** Starts an archive download: all assets, `true` for profiles selected from its snapshot, or explicit keys. */
-export function exportBackup(partial?: true | string[]): Promise<Response> {
+/** Starts an archive download with all assets by default or profiles from its snapshot when partial is true. */
+export function exportBackup(partial?: boolean): Promise<Response> {
     return send("/api/backups/export", {
         method: "POST",
         headers: jsonHeaders,
-        body: JSON.stringify(partial ? { partial } : {}),
+        body: JSON.stringify({ partial }),
     });
 }
 

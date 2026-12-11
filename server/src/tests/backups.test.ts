@@ -326,35 +326,26 @@ describe("POST /api/backups/export", () => {
         expect(await listBackups(s)).toEqual([]);
     });
 
-    it("exports only the listed keys for a partial backup and reports the missing ones", async () => {
+    it("exports all stored assets and reports missing references with `partial: false`", async () => {
         const s = await defaultServer();
-        await writeAsset(s, "assets/a.png", "A");
-        await writeAsset(s, "assets/b.png", "B");
-        const records = parseArchive(
-            await exportArchive(s, { partial: ["assets/b.png", "assets/missing.png", "assets/b.png"] }),
-        );
-        expect(records.map((r) => r.name)).toEqual(["manifest.json", "resources.sqlite", "assets/b.png"]);
+        await s.create("characters", "alice", character("alice", { image: "assets/missing.png" }));
+        await writeAsset(s, "assets/unreferenced.png", "A");
+
+        const records = parseArchive(await exportArchive(s, { partial: false }));
+        expect(records.map((r) => r.name)).toEqual(["manifest.json", "resources.sqlite", "assets/unreferenced.png"]);
         expect(JSON.parse(records[0].data.toString("utf-8"))).toMatchObject({
-            partial: true,
-            assets: ["assets/b.png"],
+            partial: false,
+            assets: ["assets/unreferenced.png"],
             missing: ["assets/missing.png"],
         });
-        for (const partial of [
-            "x",
-            "true",
-            false,
-            ["database/database.bin"],
-            ["assets/"],
-            [1],
-            ["Assets/x.png"],
-            [null],
-            [true],
-        ]) {
+    });
+
+    it("rejects non-boolean partial values including asset key lists", async () => {
+        const s = await defaultServer();
+        for (const partial of [["assets/a.png"], [], null, 1, "true", "false", {}]) {
             const res = await s.json("/api/backups/export", { partial });
             expect(res.status, JSON.stringify(partial)).toBe(400);
-            expect(await res.json(), JSON.stringify(partial)).toEqual({
-                error: "partial must be a list of asset keys",
-            });
+            expect(await res.json()).toEqual({ error: "partial must be a boolean" });
         }
         expect(readdirSync(tmpDir(s))).toEqual([]);
     });

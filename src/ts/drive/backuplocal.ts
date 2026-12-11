@@ -122,7 +122,7 @@ function tryReadManifest(head: Uint8Array): BackupArchiveManifest | null {
  */
 async function downloadArchive(
     label: string,
-    partial?: true | string[],
+    partial?: boolean,
 ): Promise<{ manifest: BackupArchiveManifest; discarded: string[]; refused: string[] } | null> {
     alertWait(`${label}...`);
     let discarded: string[];
