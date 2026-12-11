@@ -474,6 +474,38 @@ describe("PartialEditController occurrence targeting", () => {
         await vi.waitFor(() => expect(ui.saved).toHaveLength(1));
         expect(ui.saved[0].newData).toBe("EDITNext");
     });
+
+    it("block-delete of paragraph 3 with shared openings preserves paragraphs 1 and 2", async () => {
+        window.getSelection()?.removeAllRanges();
+        const p1 = "She stepped quietly into the old library and checked the shelves.";
+        const p2 = "She stepped quietly into the sunlit garden and counted the roses.";
+        const p3 = "She stepped quietly into the *hidden* cellar and lit a small lantern.";
+        const source = `${p1}\n\n${p2}\n\n${p3}`;
+        const html = `<p>${p1}</p><p>${p2}</p><p>She stepped quietly into the <em>hidden</em> cellar and lit a small lantern.</p>`;
+        const ui = render({ source, html, hovered: (root) => root.querySelectorAll("p")[2]! });
+        await ui.start("delete");
+        expect(ui.query(".partial-delete-modal")).not.toBeNull();
+        ui.confirmDelete();
+        await vi.waitFor(() => expect(ui.saved).toHaveLength(1));
+        expect(ui.saved[0].newData).toBe(`${p1}\n\n${p2}`);
+    });
+
+    it("opens the chooser for two identical emphasis paragraphs and edits the chosen one", async () => {
+        window.getSelection()?.removeAllRanges();
+        const line = "She walked *quietly* into the room.";
+        const source = `${line}\n\n${line}`;
+        const html =
+            "<p>She walked <em>quietly</em> into the room.</p><p>She walked <em>quietly</em> into the room.</p>";
+        const ui = render({ source, html, hovered: (root) => root.querySelectorAll("p")[1]! });
+        await ui.start("edit");
+        expect(ui.query(".partial-edit-modal")).toBeNull();
+        expect(ui.choices()).toEqual([line, line]);
+        await ui.choose(1);
+        ui.type("She ran quickly into the hall.");
+        ui.save();
+        await vi.waitFor(() => expect(ui.saved).toHaveLength(1));
+        expect(ui.saved[0].newData).toBe(`${line}\n\nShe ran quickly into the hall.`);
+    });
 });
 
 describe("retained paragraph edits", () => {

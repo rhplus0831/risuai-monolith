@@ -332,6 +332,231 @@ function bigramSimilarity(a: string, b: string): number {
 }
 
 /**
+ * Strips inline Markdown and HTML markup in linear time for interior anchor comparisons.
+ * Preserves CBS `{{...}}` macros so `computeCbsPrecision` can score literal text around them.
+ */
+function stripInlineMarkup(s: string): string {
+    const len = s.length;
+    if (len === 0) return s;
+
+    const bracketMatch = new Map<number, number>();
+    const parenMatch = new Map<number, number>();
+    const tagMatch = new Map<number, number>();
+
+    if (s.includes("[") && s.includes("]")) {
+        const bracketStack: number[] = [];
+        const parenStack: number[] = [];
+        for (let k = 0; k < len; k++) {
+            const ch = s[k];
+            if (ch === "\\" && k + 1 < len) {
+                k++;
+                continue;
+            }
+            if (ch === "\n") {
+                bracketStack.length = 0;
+                parenStack.length = 0;
+                continue;
+            }
+            if (ch === "[") {
+                bracketStack.push(k);
+            } else if (ch === "]") {
+                const open = bracketStack.pop();
+                if (open !== undefined) bracketMatch.set(open, k);
+            } else if (ch === "(") {
+                parenStack.push(k);
+            } else if (ch === ")") {
+                const open = parenStack.pop();
+                if (open !== undefined) parenMatch.set(open, k);
+            }
+        }
+    }
+
+    if (s.includes("<") && s.includes(">")) {
+        let tagOpen = -1;
+        for (let k = 0; k < len; k++) {
+            const ch = s[k];
+            if (ch === "\n") {
+                tagOpen = -1;
+                continue;
+            }
+            if (ch === "<") {
+                const next = s[k + 1] ?? "";
+                if ((next >= "a" && next <= "z") || (next >= "A" && next <= "Z") || next === "/" || next === "!") {
+                    tagOpen = k;
+                } else {
+                    tagOpen = -1;
+                }
+            } else if (ch === ">" && tagOpen >= 0) {
+                tagMatch.set(tagOpen, k);
+                tagOpen = -1;
+            }
+        }
+    }
+
+    const skipAfterBracket = new Map<number, number>();
+    const out: string[] = [];
+
+    for (let i = 0; i < len; i++) {
+        const jumpTo = skipAfterBracket.get(i);
+        if (jumpTo !== undefined) {
+            i = jumpTo - 1;
+            continue;
+        }
+
+        const ch = s[i];
+
+        if (ch === "\\" && i + 1 < len) {
+            const next = s[i + 1];
+            if ("*_~`[]()\\!".includes(next)) {
+                out.push(next);
+                i++;
+                continue;
+            }
+        }
+
+        if (ch === "!" && s[i + 1] === "[") {
+            const closeBracket = bracketMatch.get(i + 1);
+            if (closeBracket !== undefined && s[closeBracket + 1] === "(") {
+                const closeParen = parenMatch.get(closeBracket + 1);
+                if (closeParen !== undefined) {
+                    skipAfterBracket.set(closeBracket, closeParen + 1);
+                    i++;
+                    continue;
+                }
+            }
+        }
+
+        if (ch === "[") {
+            const closeBracket = bracketMatch.get(i);
+            if (closeBracket !== undefined && s[closeBracket + 1] === "(") {
+                const closeParen = parenMatch.get(closeBracket + 1);
+                if (closeParen !== undefined) {
+                    skipAfterBracket.set(closeBracket, closeParen + 1);
+                    continue;
+                }
+            }
+        }
+
+        if (ch === "<") {
+            const closeTag = tagMatch.get(i);
+            if (closeTag !== undefined) {
+                i = closeTag;
+                continue;
+            }
+        }
+
+        if (ch === "`") {
+            continue;
+        }
+
+        if (ch === "~" && s[i + 1] === "~") {
+            i++;
+            continue;
+        }
+
+        if (ch === "*") {
+            const prev = i > 0 ? s[i - 1] : " ";
+            const next = i + 1 < len ? s[i + 1] : " ";
+            if (prev === " " && next === " ") {
+                out.push(ch);
+            }
+            continue;
+        }
+
+        if (ch === "_") {
+            const prev = i > 0 ? s[i - 1] : "";
+            const next = i + 1 < len ? s[i + 1] : "";
+            const isAlnum = (c: string) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9");
+            if (isAlnum(prev) && isAlnum(next)) {
+                out.push(ch);
+            }
+            continue;
+        }
+
+        out.push(ch);
+    }
+
+    return out.join("");
+}
+
+/**
+ * Measures what fraction of literal non-CBS bigrams in `mdClean` appear in `plClean`.
+ * Used when CBS `{{...}}` macros expand into text whose length differs from the macro syntax.
+ */
+function computeCbsPrecision(
+    mdClean: string,
+    plProfile: BigramProfile,
+    plClean: string,
+): { hasCbs: boolean; precision: number } {
+    if (!mdClean.includes("{{")) {
+        return { hasCbs: false, precision: 0 };
+    }
+
+    const cbsMatch = new Map<number, number>();
+    const stack: number[] = [];
+    for (let k = 0; k < mdClean.length - 1; k++) {
+        if (mdClean[k] === "{" && mdClean[k + 1] === "{") {
+            stack.push(k);
+            k++;
+        } else if (mdClean[k] === "}" && mdClean[k + 1] === "}" && stack.length > 0) {
+            const open = stack.pop()!;
+            cbsMatch.set(open, k + 1);
+            k++;
+        }
+    }
+
+    if (cbsMatch.size === 0) {
+        return { hasCbs: false, precision: 0 };
+    }
+
+    const segments: string[] = [];
+    let segStart = 0;
+    for (let i = 0; i < mdClean.length; i++) {
+        const closeEnd = cbsMatch.get(i);
+        if (closeEnd !== undefined) {
+            if (i > segStart) {
+                segments.push(mdClean.slice(segStart, i));
+            }
+            i = closeEnd;
+            segStart = closeEnd + 1;
+        }
+    }
+    if (segStart < mdClean.length) {
+        segments.push(mdClean.slice(segStart));
+    }
+
+    const counts = new Map<number, number>();
+    let total = 0;
+    for (const seg of segments) {
+        for (let i = 0; i < seg.length - 1; i++) {
+            const k = (seg.charCodeAt(i) << 16) | seg.charCodeAt(i + 1);
+            counts.set(k, (counts.get(k) ?? 0) + 1);
+            total++;
+        }
+    }
+
+    if (total === 0) {
+        let cursor = 0;
+        for (const seg of segments) {
+            const trimmed = seg.trim();
+            if (!trimmed) continue;
+            const found = plClean.indexOf(trimmed, cursor);
+            if (found < 0) return { hasCbs: true, precision: 0 };
+            cursor = found + trimmed.length;
+        }
+        return { hasCbs: true, precision: 1 };
+    }
+
+    let inter = 0;
+    for (const [k, ca] of counts) {
+        const cb = plProfile.counts.get(k);
+        if (cb) inter += Math.min(ca, cb);
+    }
+
+    return { hasCbs: true, precision: inter / total };
+}
+
+/**
  * Find all matching ranges in original markdown for given plain text
  * Tries multiple strategies: exact, anchor, fuzzy, and bigram matching
  */
@@ -429,21 +654,118 @@ export function findAllOriginalRangesFromText(
     if (plN.length >= N * 2) {
         const head = plN.slice(0, N);
         const tail = plN.slice(-N);
+        const MAX_ANCHOR_POSITIONS = 500;
+        const maxSpanLen = Math.max(Math.ceil(plN.length * 2.5), plN.length + 300);
 
-        let headPos = 0;
-        while (results.length < MAX_RESULTS && (headPos = mdN.indexOf(head, headPos)) >= 0) {
-            const tailPos = mdN.indexOf(tail, headPos + head.length);
-            if (tailPos >= 0) {
-                const matchedLen = N * 2;
-                const confidence = Math.min(0.95, 0.7 + (matchedLen / plN.length) * 0.25);
-                if (confidence >= MIN_CONFIDENCE) {
-                    const range = mapBack(headPos, tailPos + N, "anchor", confidence);
-                    results.push(addContext(range));
+        const headPositions: number[] = [];
+        let pos = 0;
+        while (headPositions.length < MAX_ANCHOR_POSITIONS && (pos = mdN.indexOf(head, pos)) >= 0) {
+            headPositions.push(pos);
+            pos += 1;
+        }
+
+        const tailPositions: number[] = [];
+        pos = 0;
+        while (tailPositions.length < MAX_ANCHOR_POSITIONS && (pos = mdN.indexOf(tail, pos)) >= 0) {
+            tailPositions.push(pos);
+            pos += 1;
+        }
+
+        if (headPositions.length > 0 && tailPositions.length > 0) {
+            const plMiddle = plN.slice(N, plN.length - N);
+            const plClean = stripInlineMarkup(plMiddle);
+            const plProfile = buildBigramProfile(plClean);
+            const allowBlankLine = plN.includes("\n");
+
+            interface AnchorCandidate {
+                headPos: number;
+                tailEnd: number;
+                confidence: number;
+                lenDelta: number;
+            }
+
+            const candidates: AnchorCandidate[] = [];
+            let tailStartIdx = 0;
+
+            for (const headPos of headPositions) {
+                const minTailPos = headPos + N;
+                const maxTailPos = headPos + maxSpanLen - N;
+                while (tailStartIdx < tailPositions.length && tailPositions[tailStartIdx] < minTailPos) {
+                    tailStartIdx++;
                 }
-                headPos = tailPos + N;
-            } else {
-                headPos = mdN.indexOf(head, headPos + 1);
-                if (headPos < 0) break;
+
+                for (let j = tailStartIdx; j < tailPositions.length; j++) {
+                    const tailPos = tailPositions[j];
+                    if (tailPos > maxTailPos) break;
+
+                    const tailEnd = tailPos + N;
+                    if (!allowBlankLine && /\n[ \t]*\n/.test(mdN.slice(headPos, tailEnd))) {
+                        continue;
+                    }
+
+                    const mdMiddle = mdN.slice(headPos + N, tailPos);
+                    const mdClean = stripInlineMarkup(mdMiddle);
+                    const sim = bigramSimilarity(mdClean, plClean);
+
+                    let accepted = false;
+                    let effectiveSim = sim;
+
+                    if (plMiddle.length < 2) {
+                        if (sim >= 0.7) {
+                            accepted = true;
+                        } else {
+                            const cbs = computeCbsPrecision(mdClean, plProfile, plClean);
+                            if (cbs.hasCbs && cbs.precision >= 0.8) {
+                                accepted = true;
+                                effectiveSim = Math.max(sim, cbs.precision * 0.9);
+                            }
+                        }
+                    } else {
+                        const mdProfile = buildBigramProfile(mdClean);
+                        const middleDice = diceFromProfiles(mdProfile, plProfile);
+                        if (sim >= 0.65 && middleDice >= 0.5) {
+                            accepted = true;
+                        } else {
+                            const cbs = computeCbsPrecision(mdClean, plProfile, plClean);
+                            if (cbs.hasCbs && cbs.precision >= 0.8) {
+                                accepted = true;
+                                effectiveSim = Math.max(sim, cbs.precision * 0.9);
+                            }
+                        }
+                    }
+
+                    if (!accepted) continue;
+
+                    const confidence = Math.min(0.94, Math.max(0.7, 0.7 + effectiveSim * 0.24));
+                    if (confidence >= MIN_CONFIDENCE) {
+                        candidates.push({
+                            headPos,
+                            tailEnd,
+                            confidence,
+                            lenDelta: Math.abs(tailEnd - headPos - plN.length),
+                        });
+                    }
+                }
+            }
+
+            candidates.sort((a, b) => {
+                if (Math.abs(a.confidence - b.confidence) > CONFIDENCE_EPSILON) {
+                    return b.confidence - a.confidence;
+                }
+                if (a.lenDelta !== b.lenDelta) {
+                    return a.lenDelta - b.lenDelta;
+                }
+                return a.headPos - b.headPos;
+            });
+
+            const acceptedSpans: { start: number; end: number }[] = [];
+            for (const cand of candidates) {
+                if (results.length >= MAX_RESULTS) break;
+                const overlaps = acceptedSpans.some((s) => cand.headPos < s.end && s.start < cand.tailEnd);
+                if (overlaps) continue;
+                acceptedSpans.push({ start: cand.headPos, end: cand.tailEnd });
+                const range = mapBack(cand.headPos, cand.tailEnd, "anchor", cand.confidence);
+                results.push(addContext(range));
             }
         }
     }
@@ -463,12 +785,13 @@ export function findAllOriginalRangesFromText(
     if (plN.length <= FUZZY_MAX) {
         const step = Math.max(1, Math.min(8, Math.floor(plN.length / 20)));
         const threshold = Math.max(5, Math.floor(plN.length * 0.15));
+        const maxDist = Math.min(CUTOFF, threshold);
         const uniqueCandidates = new Map<number, number>();
 
         for (let i = 0; i + plN.length <= mdN.length; i += step) {
             const seg = mdN.slice(i, i + plN.length);
-            const d = fastEditDistance(plN, seg, CUTOFF);
-            if (d <= threshold) {
+            const d = fastEditDistance(plN, seg, maxDist);
+            if (d <= maxDist) {
                 uniqueCandidates.set(i, d);
 
                 const confidence = 1 - d / threshold;
@@ -479,7 +802,7 @@ export function findAllOriginalRangesFromText(
         }
 
         const refinedPositions = new Set<number>();
-        for (const [candPos, candDist] of Array.from(uniqueCandidates.entries())) {
+        for (const [candPos] of Array.from(uniqueCandidates.entries())) {
             const refineStart = Math.max(0, candPos - Math.floor(step / 2));
             const refineEnd = Math.min(mdN.length - plN.length, candPos + Math.floor(step / 2));
 
@@ -488,10 +811,10 @@ export function findAllOriginalRangesFromText(
                 refinedPositions.add(i);
 
                 const seg = mdN.slice(i, i + plN.length);
-                const d = fastEditDistance(plN, seg, CUTOFF);
-                if (d <= threshold) {
+                const d = fastEditDistance(plN, seg, maxDist);
+                if (d <= maxDist) {
                     const existing = uniqueCandidates.get(i);
-                    if (!existing || d < existing) {
+                    if (existing === undefined || d < existing) {
                         uniqueCandidates.set(i, d);
                     }
                 }
