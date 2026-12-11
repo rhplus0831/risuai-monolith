@@ -298,6 +298,8 @@ export function registerBackupRoutes(
      * partial: true selects profile assets from that exact snapshot; a list selects explicit keys;
      * absent partial selects all assets. 400 invalid input or over 100,000 partial assets, 413 when
      * the database or asset count cannot fit the format. Authenticated before reading the body.
+     * Shutdown or disconnect during the download errors the stream and releases staging once any
+     * pending read has settled.
      */
     app.post("/api/backups/export", limiter, async (c) => {
         const denied = await auth.checkAuth(c);
@@ -422,7 +424,6 @@ export function registerBackupRoutes(
         const finalize = () =>
             (finalized ??= (async () => {
                 await prepared.catch(() => {});
-                signal.removeEventListener("abort", onAbort);
                 if (reservation) {
                     await reservation.cleanup();
                 } else if (staging) {
@@ -471,22 +472,10 @@ export function registerBackupRoutes(
                 await finalize();
             }
         }
-        // A client that leaves may never cancel the stream (the adapter can stop pulling with the
-        // generator suspended at a `yield`), so the request-signal abort returns the generator: its
-        // `finally` finalizes once the step it is in settles, and `finalize` covers one that never
-        // started (it has no `finally` to run).
-        const iterator = records();
-        function onAbort() {
-            void iterator
-                .return(undefined)
-                .catch(() => {})
-                .finally(finalize);
-        }
-        signal.addEventListener("abort", onAbort, { once: true });
 
         c.header("Content-Type", "application/octet-stream");
         c.header("Cache-Control", "no-store");
-        return c.body(iteratorStream(iterator, finalize), 200);
+        return c.body(iteratorStream(records(), finalize, { signal }), 200);
     });
 
     /**

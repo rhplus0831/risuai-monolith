@@ -76,6 +76,9 @@ Realm bodies capped at 4 KiB).
   with `runExportScrubWorker` (disconnect or shutdown terminates and awaits the worker before staging removal): it
   deletes `llmSecrets` and blanks `secrets` credential leaves, keeping readable fields. Server snapshots keep both
   records.
+- During a version-2 download, shutdown or disconnect makes `iteratorStream` error the response so the
+  [client](backup-sync-hub.md#files) aborts the partial file. Cleanup waits for any pending read, even if the client
+  stops pulling without cancelling the stream.
 - For a full export, `exportScrub/worker.ts` scans `chats`, `messages`, and any `chatRerollAttempts.payload` rows so
   `manifest.missing` and archived assets cover referenced files.
 - Snapshots and v2 archives copy every resource row and chat, so they keep `characterVersions` snapshots and

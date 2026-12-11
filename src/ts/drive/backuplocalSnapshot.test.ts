@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { normalizeCharacter } from "../../../shared/characters.ts";
 
-// The partial backup against the real export route: the client sends no key list, so
+// File backups against the real export route. For partial backups, the client sends no key list, so
 // a profile image another writer commits while the client waits for its flush is selected from the
 // snapshot the server archives, and a referenced image the server lacks is reported under the
 // client's label. The flush is a stub that stands in for the save cycle (it lets the test commit
@@ -19,6 +19,7 @@ const SERVER_TESTS = "../../../server/src/tests/";
 
 type TestClient = {
     epoch: string;
+    context: { beginShutdown(): void };
     request(url: string, init?: RequestInit): Promise<Response>;
     create(kind: string, id: string, data: unknown): Promise<string>;
     put(kind: string, id: string, body: unknown): Promise<Response>;
@@ -38,7 +39,12 @@ const mocks = vi.hoisted(() => ({
     })),
     authFetch: vi.fn(),
     inventory: { current: null as any },
-    writer: { chunks: [] as Uint8Array[] },
+    writer: {
+        chunks: [] as Uint8Array[],
+        onChunk: vi.fn<(chunk: Uint8Array) => void>(),
+        abort: vi.fn(async () => {}),
+        close: vi.fn(async () => {}),
+    },
     alerts: {
         alertError: vi.fn(),
         alertNormal: vi.fn(),
@@ -69,14 +75,15 @@ vi.mock("../storage/serverAuth", () => ({
 vi.mock("../globalApi.svelte", async () =>
     (await import("../tests/globalApiMock")).createGlobalApiMock({
         LocalWriter: class {
-            writer = { abort: async () => undefined };
+            writer = { abort: mocks.writer.abort };
             async init() {
                 return true;
             }
             async write(data: Uint8Array) {
                 mocks.writer.chunks.push(new Uint8Array(data));
+                mocks.writer.onChunk(data);
             }
-            async close() {}
+            close = mocks.writer.close;
         },
     }),
 );
@@ -86,7 +93,7 @@ vi.mock("src/lang", () => ({
 }));
 
 import { setResourceEpoch } from "../storage/resourceClient";
-import { SavePartialLocalBackup } from "./backuplocal";
+import { SaveLocalBackup, SavePartialLocalBackup } from "./backuplocal";
 
 const alice = (image: string) => normalizeCharacter({ chaId: "alice", name: "Alice", type: "character", image });
 
@@ -152,10 +159,27 @@ afterEach(async () => {
     mocks.flush.mockReset().mockResolvedValue({ discarded: [], refused: [] });
     mocks.authFetch.mockReset();
     mocks.writer.chunks.length = 0;
+    mocks.writer.onChunk.mockReset();
     mocks.inventory.current = null;
     vi.clearAllMocks();
     await server?.close();
     server = null;
+});
+
+it("aborts the file and reports failure when shutdown interrupts a backup after its manifest", async () => {
+    await setup("assets/alice.png");
+    await writeAsset(server!, "assets/alice.png");
+    mocks.writer.onChunk.mockImplementation((chunk) => {
+        if (Buffer.from(chunk).includes("resources.sqlite")) server!.context.beginShutdown();
+    });
+
+    await SaveLocalBackup();
+
+    expect(mocks.alerts.alertNormal).not.toHaveBeenCalled();
+    expect(mocks.alerts.alertMd).not.toHaveBeenCalled();
+    expect(mocks.alerts.alertError).toHaveBeenCalledWith(expect.stringContaining("Backup failed"));
+    expect(mocks.writer.abort).toHaveBeenCalledOnce();
+    expect(mocks.writer.close).not.toHaveBeenCalled();
 });
 
 describe("SavePartialLocalBackup over the real export route", () => {

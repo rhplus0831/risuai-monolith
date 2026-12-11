@@ -78,33 +78,62 @@ async function* handleRecord(name: string, handle: FileHandle, size: number): As
 }
 
 /**
- * A pull-based stream over an async iterator; cancelling it (client gone) finishes the iterator, so
- * a file it holds open is closed, and then runs `finalize` (a generator that never started has no
- * `finally` to run).
+ * A pull-based stream over an async iterator. Cancellation and signal abort both return the iterator
+ * before finalizing, so an open file closes after any pending read. A generator that never started
+ * has no `finally` to run. Aborting also errors the response immediately, even between pulls: a
+ * caller still reading must see an interrupted download as a failure.
  */
 export function iteratorStream(
     iterator: AsyncGenerator<Uint8Array>,
     finalize: () => Promise<void> = async () => {},
-    /** Called first on a cancel, so an iterator inside a step can see it and stop that step early. */
-    onCancel: () => void = () => {},
+    {
+        signal,
+        onCancel,
+    }: {
+        signal?: AbortSignal;
+        /** Called first on a cancel, so an iterator inside a step can see it and stop that step early. */
+        onCancel?: () => void;
+    } = {},
 ): ReadableStream<Uint8Array> {
+    let detach: (() => void) | undefined;
+    const stop = async () => {
+        try {
+            await iterator.return(undefined);
+        } finally {
+            await finalize();
+        }
+    };
     return new ReadableStream<Uint8Array>({
+        start(controller) {
+            if (!signal) return;
+            const abort = () => {
+                controller.error(signal.reason);
+                // The adapter may stop pulling without cancelling the stream.
+                void stop().catch(() => {});
+            };
+            if (signal.aborted) return abort();
+            signal.addEventListener("abort", abort, { once: true });
+            detach = () => signal.removeEventListener("abort", abort);
+        },
         async pull(controller) {
             try {
                 const { value, done } = await iterator.next();
+                if (signal?.aborted) return;
                 if (done) {
+                    detach?.();
                     controller.close();
                 } else {
                     controller.enqueue(value);
                 }
             } catch (error) {
+                detach?.();
                 controller.error(error);
             }
         },
-        async cancel() {
-            onCancel();
-            await iterator.return(undefined);
-            await finalize();
+        cancel() {
+            detach?.();
+            onCancel?.();
+            return stop();
         },
     });
 }

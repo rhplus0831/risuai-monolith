@@ -357,10 +357,7 @@ function answerLines(
     );
     c.header("Content-Type", "application/x-ndjson");
     c.header("Cache-Control", "no-store");
-    return c.body(
-        iteratorStream(iterator, finalize, () => cancelled.abort()),
-        200,
-    );
+    return c.body(iteratorStream(iterator, finalize, { onCancel: () => cancelled.abort() }), 200);
 }
 
 /** The route's answer to a refusal before the stream started; maintenance is a 503, any other error the app's 500. */
