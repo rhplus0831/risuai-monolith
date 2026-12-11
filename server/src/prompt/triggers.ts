@@ -5,6 +5,7 @@ import type { OpenAIChat } from "../../../shared/openai.ts";
 import type { RequestArgs } from "../../../shared/llm/request.ts";
 import {
     displayAllowList,
+    isRunTriggerTarget,
     requestAllowList,
     type GlobalLoreChange,
     type triggerEffect,
@@ -900,6 +901,8 @@ export function createTriggerRuntime(host: TriggerHost) {
                         break;
                     }
                     case "v2RunTrigger": {
+                        // An unnamed manual run would select every manual trigger, including the caller.
+                        if (!isRunTriggerTarget(effect.target)) break;
                         if (arg.recursiveCount < 10 || trigger.lowLevelAccess) {
                             arg.recursiveCount++;
                             const r = await runTrigger(char, "manual", {

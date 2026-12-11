@@ -203,6 +203,11 @@ export type triggerV2RunTrigger = {
     indent: number;
 };
 
+/** Run Trigger needs a name. Preserve the exact spelling for lookup, including surrounding spaces. */
+export function isRunTriggerTarget(name: unknown): boolean {
+    return typeof name === "string" && name.trim().length > 0;
+}
+
 export type triggerV2ConsoleLog = {
     type: "v2ConsoleLog";
     sourceType: "var" | "value";

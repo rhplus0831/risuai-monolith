@@ -174,12 +174,14 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   owner/list replacement or editor destruction.
 - The v2 effect form captures the owner, trigger and effect identities and the affected block before detaching.
   `saveEffectEdit` resolves them again and keeps the draft instead of saving when any changed.
+- `isRunTriggerTarget` requires a nonblank name for `v2RunTrigger` Save and dispatch. Named calls match exactly.
 - Regex deletion captures owner and row identity before confirmation and resolves that row again before removal;
   `RegexList.svelte` imports call `importRegex([])`, abort on cancel or changed owner/`recordValueIdentity`, and append
   to the current list.
 - `TriggerV2List.svelte` blocks `deleteEffect` and `copyEffect` on `v2EndIndent` and `v2Header` (and `copyEffect` on
   `v2Else`), rejects standalone structural markers at `clipboard.value[0]` in `pasteEffect` while allowing valid effect
-  pastes onto `v2EndIndent`, and clamps `selectedEffectIndex` to `-1` when the effect list becomes empty.
+  pastes onto `v2EndIndent`, and clamps `selectedEffectIndex` to `-1` when the effect list becomes empty. Paste and
+  palette insert on `v2Else` preserve its pairing with the If by inserting first in the Else body.
 - `regexScriptCacheKey` shares `parseFlagActions` with execution. It expands the input pattern when `ableFlag` is on and
   an action is `cbs`, including comma-separated blocks such as `<cbs,no_end_nl>`. Its `onPattern` passes the same
   expanded patterns to the shared `editprocess` cache key (`sharedScriptKey` in `server/src/prompt/scripts.ts`). The

@@ -27,6 +27,115 @@ function click(node: HTMLButtonElement) {
     flushSync();
 }
 
+function openTriggerEditor(...triggers: triggerscript[]) {
+    vi.useFakeTimers();
+    installFlatDatabase({ characters: [] });
+    const header: triggerscript = {
+        comment: "",
+        type: "manual",
+        conditions: [],
+        effect: [{ type: "v2Header", code: "", indent: 0 }],
+    };
+    const props = reactiveProps({ value: [header, ...triggers] });
+    target = document.createElement("div");
+    document.body.append(target);
+    instance = mount(TriggerV2List, { target, props });
+    flushSync();
+    click(button(language.edit)!);
+    return props;
+}
+
+it("requires a named Run Trigger target and saves the selected name verbatim", () => {
+    const props = openTriggerEditor(
+        { comment: "Caller", type: "manual", conditions: [], effect: [] },
+        { comment: "", type: "manual", conditions: [], effect: [] },
+        { comment: "  ", type: "manual", conditions: [], effect: [] },
+        { comment: " Child ", type: "input", conditions: [], effect: [] },
+    );
+    const add = button("...")!;
+    click(add);
+    click(add);
+    click(button(language.triggerDesc.v2RunTrigger)!);
+    const select = document.querySelector<HTMLSelectElement>("select")!;
+    const save = button("Save")!;
+    expect(save.disabled).toBe(true);
+    click(save);
+    expect(props.value[1].effect).toEqual([]);
+    expect([...select.options].filter((option) => !option.disabled).map((option) => option.value)).toEqual([
+        "Caller",
+        " Child ",
+    ]);
+    // happy-dom doesn't match :checked on options. Svelte reads it on change.
+    const query = select.querySelector.bind(select);
+    const checked = vi
+        .spyOn(select, "querySelector")
+        .mockImplementation((selector) =>
+            selector === ":checked" ? select.options[select.selectedIndex] : query(selector),
+        );
+    select.value = " Child ";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    checked.mockRestore();
+    expect(save.disabled).toBe(false);
+    click(save);
+    expect(props.value[1].effect).toEqual([{ type: "v2RunTrigger", target: " Child ", indent: 0 }]);
+});
+
+it("keeps a blank Run Trigger target inert when an unnamed trigger receives a name", () => {
+    const props = openTriggerEditor(
+        { comment: "", type: "manual", conditions: [], effect: [] },
+        {
+            comment: "Caller",
+            type: "manual",
+            conditions: [],
+            effect: [{ type: "v2RunTrigger", target: "", indent: 0 }],
+        },
+    );
+    const name = document.querySelector<HTMLInputElement>("input")!;
+    name.value = "Reset";
+    name.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    expect(props.value[1].comment).toBe("Reset");
+    expect(props.value[2].effect[0]).toMatchObject({ target: "" });
+});
+
+it.each(["paste", "palette"])(
+    "inserts at the start of a nested Else body by %s, keeping the If and Else paired",
+    (action) => {
+        const original: triggerscript["effect"] = [
+            { type: "v2Loop", indent: 0 },
+            { type: "v2If", condition: "=", targetType: "value", target: "1", source: "x", indent: 1 },
+            { type: "v2EndIndent", indent: 2 },
+            { type: "v2Else", indent: 1 },
+            { type: "v2Comment", value: "Else body", indent: 2 },
+            { type: "v2EndIndent", indent: 2 },
+            { type: "v2EndIndent", indent: 1, endOfLoop: true },
+            { type: "v2Comment", value: "After", indent: 0 },
+        ];
+        const props = openTriggerEditor({ comment: "Branch", type: "input", conditions: [], effect: original });
+        const rows = document.querySelectorAll<HTMLButtonElement>("button.text-purple-500");
+        if (action === "paste") {
+            const menu = (row: HTMLButtonElement, label: string) => {
+                row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+                flushSync();
+                click(button(label)!);
+            };
+            menu(rows[7], language.copy);
+            menu(rows[3], language.paste);
+        } else {
+            click(rows[3]);
+            click(rows[3]);
+            click(button(language.triggerDesc.v2Comment)!);
+            click(button("Save")!);
+        }
+        expect(props.value[1].effect).toEqual([
+            ...original.slice(0, 4),
+            { type: "v2Comment", value: action === "paste" ? "After" : "", indent: 2 },
+            ...original.slice(4),
+        ]);
+    },
+);
+
 it.each([
     ["input", false],
     ["input", true],

@@ -16,6 +16,7 @@
         type triggerEffect,
         type triggerscript,
         displayAllowList,
+        isRunTriggerTarget,
         requestAllowList,
         type triggerV2IfAdvanced,
     } from "../../../../shared/triggers.ts";
@@ -172,6 +173,7 @@
     let isEffectDragging = $state(false);
     let effectDragOverIndex = $state(-1);
     let editTrigger: triggerEffectV2 = $state(null as triggerEffectV2);
+    const missingRunTarget = $derived(editTrigger?.type === "v2RunTrigger" && !isRunTriggerTarget(editTrigger.target));
     let addElse = $state(false);
     type EffectEditTarget = {
         owner: unknown;
@@ -257,6 +259,8 @@
         const effects = value[selectedIndex].effect;
         // Capture row identities and the live baseline before detaching the form.
         editTrigger = draftSnapshot(effects[selectedEffectIndex]) as triggerEffectV2;
+        // Bind malformed imported targets to the placeholder so the select can't pick a name for them.
+        if (editTrigger.type === "v2RunTrigger" && !isRunTriggerTarget(editTrigger.target)) editTrigger.target = "";
         const end = effects.findIndex(
             (entry, index) =>
                 index > selectedEffectIndex && entry.type === "v2EndIndent" && entry.indent === editTrigger.indent + 1,
@@ -290,13 +294,20 @@
         return { target, trigger, triggerIndex, index, end };
     }
 
+    /** Else must immediately follow the If's closing marker. Insert at the start of its body. */
+    function effectInsertIndex(effects: triggerEffect[], index: number) {
+        return effects[index]?.type === "v2Else" ? index + 1 : index;
+    }
+
     function saveEffectEdit() {
+        if (missingRunTarget) return;
         const resolved = resolveEffectTarget();
         if (!resolved) {
             effectDraft.preserve(true);
             return;
         }
-        const { target, trigger, triggerIndex, index, end } = resolved;
+        const { target, trigger, triggerIndex, end } = resolved;
+        const index = target.mode === "insert" ? effectInsertIndex(trigger.effect, resolved.index) : resolved.index;
         const edited = draftSnapshot(editTrigger);
         let replacement: triggerEffect[];
         if (target.mode === "replace") {
@@ -1870,7 +1881,8 @@
             return;
         }
 
-        let insertIndex = selectedEffectIndex === -1 ? value[selectedIndex].effect.length : selectedEffectIndex;
+        const effects = value[selectedIndex].effect;
+        let insertIndex = selectedEffectIndex === -1 ? effects.length : effectInsertIndex(effects, selectedEffectIndex);
         const targetIndent = getInsertIndent(insertIndex);
 
         const isBlock =
@@ -1886,14 +1898,14 @@
             for (const effect of clipboard.value) {
                 const clonedEffect = safeStructuredClone(effect) as triggerEffectV2;
                 clonedEffect.indent = (effect as triggerEffectV2).indent + indentDifference;
-                value[selectedIndex].effect.splice(insertIndex, 0, clonedEffect);
+                effects.splice(insertIndex, 0, clonedEffect);
                 insertIndex += 1;
             }
         } else {
             for (const effect of clipboard.value) {
                 const clonedEffect = safeStructuredClone(effect) as triggerEffectV2;
                 clonedEffect.indent = targetIndent;
-                value[selectedIndex].effect.splice(insertIndex, 0, clonedEffect);
+                effects.splice(insertIndex, 0, clonedEffect);
                 insertIndex += 1;
             }
         }
@@ -2881,6 +2893,8 @@
                                                 return;
                                             const comment = e.currentTarget.value;
                                             const prev = value[selectedIndex].comment;
+                                            value[selectedIndex].comment = comment;
+                                            if (!isRunTriggerTarget(prev) || !isRunTriggerTarget(comment)) return;
                                             for (let i = 1; i < value.length; i++) {
                                                 if (!value[i] || !value[i].effect) continue;
                                                 for (let j = 0; j < value[i].effect.length; j++) {
@@ -2894,7 +2908,6 @@
                                                     }
                                                 }
                                             }
-                                            value[selectedIndex].comment = comment;
                                         }}
                                     />
                                 </div>
@@ -3393,13 +3406,10 @@
                         {:else if editTrigger.type === "v2RunTrigger"}
                             <span class="block text-textcolor">{language.triggerInputLabels.trigger}</span>
                             <SelectInput bind:value={editTrigger.target}>
+                                <OptionInput value="" disabled>{language.select}</OptionInput>
                                 {#each value as trigger, i}
-                                    {#if i === 0}
-                                        <!-- Header, skip the first trigger -->
-                                    {:else}
-                                        <OptionInput value={trigger.comment}
-                                            >{trigger.comment || "Unnamed Trigger"}</OptionInput
-                                        >
+                                    {#if i > 0 && isRunTriggerTarget(trigger.comment)}
+                                        <OptionInput value={trigger.comment}>{trigger.comment}</OptionInput>
                                     {/if}
                                 {/each}
                             </SelectInput>
@@ -4337,7 +4347,7 @@
                             <span>{language.noConfig}</span>
                         {/if}
 
-                        <Button className="mt-4" onclick={saveEffectEdit}>Save</Button>
+                        <Button className="mt-4" disabled={missingRunTarget} onclick={saveEffectEdit}>Save</Button>
 
                         {#if menuMode === 3}
                             <Button

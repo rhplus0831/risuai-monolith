@@ -560,6 +560,29 @@ describe("triggerlua", () => {
 });
 
 describe("recursion and the effect limit", () => {
+    it.each(["", undefined, "  "])(
+        "skips a blank Run Trigger target %j without consuming the last nested call",
+        async (target) => {
+            const h = harness({
+                triggers: [
+                    trig([
+                        setVar("visits", "+=", "1"),
+                        ef("v2RunTrigger", { target }),
+                        ef("v2RunTrigger", { target: " Child " }),
+                    ]),
+                    trig([setVar("reset", "=", "yes")], { comment: "Reset" }),
+                    trig([setVar("child", "=", "yes")], { comment: " Child ", type: "input" }),
+                    lua("code"),
+                ],
+                char: { lowLevelAccess: false },
+                moduleTriggers: [trig([setVar("module", "=", "yes")], { comment: "Other" })],
+            });
+            const result = await h.run("manual", { recursiveCount: 9 });
+            expect(result?.chat.scriptstate).toEqual({ $visits: "1", $child: "yes" });
+            expect(h.luaRuns.map((run) => run.mode)).toEqual([" Child ", "go"]);
+        },
+    );
+
     it("v2RunTrigger nests a manual run sharing the chat, the prompts, stop, display data, and the temporary variables, ten levels deep without lowLevelAccess", async () => {
         const h = harness({
             triggers: [
