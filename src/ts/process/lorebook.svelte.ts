@@ -64,6 +64,7 @@ function appendLocalLore(entries: loreBook[]) {
 }
 
 /**
+ * New entries use bookVersion 2 so re-import keeps literal legacy tags in authored prompts.
  * Adds an empty entry: `type` 0 to the selected character's `globalLore`, written in place and not
  * fenced by a running job; 1 to the selected chat's local lore (`appendLocalLore`, refused during a job
  * there); any other value adds nothing.
@@ -76,6 +77,7 @@ export function addLorebook(type: number) {
             comment: `New Lore ${char.globalLore.length + 1}`,
             content: "",
             mode: "normal",
+            bookVersion: 2,
             insertorder: 100,
             alwaysActive: false,
             secondkey: "",
@@ -88,6 +90,7 @@ export function addLorebook(type: number) {
                 comment: `New Lore ${(selectedChat()?.localLore?.length ?? 0) + 1}`,
                 content: "",
                 mode: "normal",
+                bookVersion: 2,
                 insertorder: 100,
                 alwaysActive: false,
                 secondkey: "",
@@ -107,6 +110,7 @@ export function addLorebookFolder(type: number) {
             comment: `New Folder`,
             content: "",
             mode: "folder",
+            bookVersion: 2,
             insertorder: 100,
             alwaysActive: false,
             secondkey: "",
@@ -119,6 +123,7 @@ export function addLorebookFolder(type: number) {
                 comment: `New Folder`,
                 content: "",
                 mode: "folder",
+                bookVersion: 2,
                 insertorder: 100,
                 alwaysActive: false,
                 secondkey: "",

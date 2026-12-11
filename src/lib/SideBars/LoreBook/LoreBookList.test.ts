@@ -187,6 +187,15 @@ afterEach(async () => {
     target.remove();
 });
 
+it("marks an entry added inside a folder as current lore", () => {
+    install({ alpha: [folder("F", "fkey")] });
+    selectCharacter("alpha");
+    render({ submenu: 0 });
+    open(rows()[0]).querySelector<HTMLButtonElement>("button:has(.lucide-plus)")!.click();
+    flushSync();
+    expect(globalLore("alpha")[1]).toMatchObject({ mode: "normal", bookVersion: 2, folder: "fkey" });
+});
+
 describe("LoreBookList token counts", () => {
     beforeEach(() => {
         vi.useFakeTimers();

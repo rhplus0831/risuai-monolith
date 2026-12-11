@@ -434,6 +434,42 @@ describe("exportLoreBook", () => {
         return { ...booted, download, language, exported };
     }
 
+    it.each(["local", "global"] as const)(
+        "preserves literal prompt text on a new %s lorebook round trip",
+        async (mode) => {
+            const { lorebook, chat, ref, characterStore, download, exported } = await exporting();
+            const content = "Literal <user> and <char> tags\n@@end";
+            const type = mode === "local" ? 1 : 0;
+            lorebook.addLorebook(type);
+            lorebook.addLorebookFolder(type);
+            const character = characterStore.selectedCharacter()!;
+            if (mode === "local") {
+                const [entry, folder] = chat.findChat(ref)!.localLore;
+                chat.setChatMeta(ref, { localLore: [{ ...entry, content }, folder] });
+            } else {
+                character.globalLore[0].content = content;
+            }
+
+            await lorebook.exportLoreBook(mode);
+            expect(exported().data[1]).toMatchObject({ mode: "folder", bookVersion: 2 });
+            const [name, data] = download.mock.calls[0];
+            vi.spyOn(await import("../util"), "selectSingleFile").mockResolvedValueOnce({
+                name,
+                data: data as Uint8Array,
+            });
+            if (mode === "local") chat.setChatMeta(ref, { localLore: [] });
+            else character.globalLore = [];
+            await lorebook.importLoreBook(mode);
+
+            const imported = mode === "local" ? chat.findChat(ref)!.localLore : character.globalLore;
+            expect(imported).toMatchObject([
+                { mode: "normal", content, bookVersion: 2 },
+                { mode: "folder", bookVersion: 2 },
+            ]);
+            expect(alerts.error).not.toHaveBeenCalled();
+        },
+    );
+
     it("exports the selected chat's lorebook, and refuses with a notice while that chat is still loading", async () => {
         const { lorebook, chat, ref, chaId, sync, download, exported, language } = await exporting();
         chat.setChatMeta(ref, { localLore: [lore("local", "l", "Local")] });

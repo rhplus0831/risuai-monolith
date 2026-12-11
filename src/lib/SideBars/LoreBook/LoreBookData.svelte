@@ -367,6 +367,7 @@
                                 comment: "",
                                 content: "",
                                 mode: "normal",
+                                bookVersion: 2,
                                 insertorder: 100,
                                 alwaysActive: true,
                                 secondkey: "",

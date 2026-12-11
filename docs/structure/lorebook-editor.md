@@ -58,6 +58,8 @@
 - The editor ignores `lorePlus` so entries keep their activation fields. Cards and snapshots still carry the flag.
 - A malformed entry refuses the whole lorebook import, including every file selected together in the module editor. The
   import checks string content, keys and comment before writing. Missing keys and comments default to empty text.
+- The character, chat and module editors set `bookVersion` 2 when creating entries, including entries inside folders.
+  This preserves literal `<user>`, `<char>` and `@@end` text through export and re-import.
 - V2/V3 card writers carry each lore entry's `bookVersion` in `extensions.risu_bookVersion`; `convertCharbook` restores
   numeric versions before creation's legacy text migration. Missing or nonnumeric versions retain that migration.
 - Whole-list writes of `localLore` or `loreOverrides` must honor the [lore fence](chat-store.md#whole-chat-writers).

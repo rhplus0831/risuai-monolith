@@ -48,6 +48,7 @@ import ModuleMenu from "./ModuleMenu.svelte";
 import AssetInput from "src/lib/ChatScreens/AssetInput.svelte";
 import { language } from "src/lang";
 import { alertError } from "src/ts/alert";
+import { downloadFile } from "src/ts/globalApi.svelte";
 import type { RisuModule } from "src/ts/process/modules";
 import type { ClientCharacter } from "src/ts/storage/characterStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -557,6 +558,28 @@ it.each(["regex", "lorebook", "assets"] as const)(
         }
     },
 );
+
+it("preserves literal prompt text on a new module lorebook round trip", async () => {
+    const { module } = render("module", []);
+    click(button(language.loreBook)!);
+    const action = (icon: string) => click(target.querySelector<HTMLButtonElement>(`button:has(.lucide-${icon})`)!);
+    action("plus");
+    action("folder-plus");
+    expect(module.lorebook![1]).toMatchObject({ mode: "folder", bookVersion: 2 });
+    const content = "Literal <user> and <char> tags\n@@end";
+    module.lorebook![0].content = content;
+    action("download");
+    await tick();
+    const [name, data] = vi.mocked(downloadFile).mock.calls.at(-1)!;
+    module.lorebook = [];
+    io.selectMultipleFile.mockResolvedValueOnce([{ name, data: data as Uint8Array }]);
+    action("hard-drive-upload");
+    await tick();
+    expect(plain(module.lorebook)).toMatchObject([
+        { mode: "normal", content, bookVersion: 2 },
+        { mode: "folder", bookVersion: 2 },
+    ]);
+});
 
 it("validates all selected lore files before appending upgraded module entries in picker order", async () => {
     const { module } = render("module", []);
