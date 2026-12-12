@@ -78,9 +78,41 @@
         secondkey: "",
         selective: false,
     });
+    const isGroupKey = (key: unknown): key is string => typeof key === "string" && key !== "";
+    // Match in owner order, before grouping for display. Keep live positions for late binding reads.
+    const ownerIndex = $derived.by(() => {
+        const positions = new Map<loreBook, number>();
+        const first = new Map<string, loreBook>();
+        const duplicates = new Set<string>();
+        const byFolder = new Map<string, loreBook[]>();
+        for (const [index, book] of ownerLore().entries()) {
+            positions.set(book, index);
+            const { id, folder } = book;
+            if (id) {
+                if (!first.has(id)) first.set(id, book);
+                else if (first.get(id) !== book) duplicates.add(id);
+            }
+            if (isGroupKey(folder)) {
+                const members = byFolder.get(folder) ?? [];
+                members.push(book);
+                byFolder.set(folder, members);
+            }
+        }
+        return { positions, first, duplicates, byFolder };
+    });
+    const draftPositions = $derived.by(() => {
+        const first = new Map<string, number>();
+        for (const [index, override] of draft.value.entries()) {
+            const id = override.entry.id;
+            if (id && !first.has(id)) first.set(id, index);
+        }
+        return first;
+    });
     function holdsOriginal(book: loreBook) {
         try {
-            return keyOf(currentChatRef()) === mountedKey && ownerLore().includes(book);
+            if (keyOf(currentChatRef()) !== mountedKey) return false;
+            const index = ownerIndex.positions.get(book);
+            return index !== undefined && ownerLore()[index] === book;
         } catch (error) {
             if (error instanceof DetachedWrapperError) return false;
             throw error;
@@ -88,7 +120,11 @@
     }
     const liveOriginal = (book: loreBook) => (holdsOriginal(book) ? book : goneEntry());
     function liveOverride(target: ChatLoreOverride): ChatLoreOverride {
-        return keyOf(currentChatRef()) === mountedKey && draft.key === mountedKey && draft.value.includes(target)
+        const index = draftPositions.get(target.entry.id);
+        return keyOf(currentChatRef()) === mountedKey &&
+            draft.key === mountedKey &&
+            index !== undefined &&
+            draft.value[index] === target
             ? target
             : { entry: { ...goneEntry(), id: "" }, off: false };
     }
@@ -97,11 +133,11 @@
     }
     function overrideFor(book: loreBook): ChatLoreOverride | undefined {
         if (!holdsOriginal(book) || draft.key !== mountedKey || !book.id) return;
-        if (ownerLore().find((entry) => entry.id === book.id) !== book) return;
-        return draft.value.find((override) => override.entry.id === book.id);
+        if (ownerIndex.first.get(book.id) !== book) return;
+        const index = draftPositions.get(book.id);
+        return index === undefined ? undefined : draft.value[index];
     }
 
-    const isGroupKey = (key: unknown): key is string => typeof key === "string" && key !== "";
     type Node = { book: loreBook; children: Node[] };
     // Show every owner entry once, including dangling folders and cycles. Owner order decides
     // override matching before this presentation grouping ever runs.
@@ -115,8 +151,8 @@
             // Only a non-empty string key groups entries, as in mergeOwnerLore: a keyless folder holds none.
             if (book.mode === "folder" && isGroupKey(book.key) && !expandedKeys.has(book.key)) {
                 expandedKeys.add(book.key);
-                for (const child of lore) {
-                    if (!shown.has(child) && child.folder === book.key) children.push(node(child));
+                for (const child of ownerIndex.byFolder.get(book.key) ?? []) {
+                    if (!shown.has(child)) children.push(node(child));
                 }
             }
             return { book, children };
@@ -136,7 +172,6 @@
      * nothing changes (the key set ends cycles), the membership rule of `mergeOwnerLore`.
      */
     function membersOf(keys: unknown[]): Set<loreBook> {
-        const lore = ownerLore();
         const seen = new Set<string>();
         const pending: string[] = [];
         const add = (key: unknown) => {
@@ -148,9 +183,9 @@
         keys.forEach(add);
         const members = new Set<loreBook>();
         while (pending.length > 0) {
-            const key = pending.pop();
-            for (const book of lore) {
-                if (members.has(book) || book.folder !== key) continue;
+            const key = pending.pop()!;
+            for (const book of ownerIndex.byFolder.get(key) ?? []) {
+                if (members.has(book)) continue;
                 members.add(book);
                 if (book.mode === "folder") add(book.key);
             }
@@ -185,12 +220,15 @@
     const offIds = $derived(
         ownerSettled ? offOverrideIds(ownerLore(), selectedChat()?.loreOverrides ?? []) : new Set<string>(),
     );
+    const linkedIds = $derived(
+        new Set(
+            selectedChat()
+                ?.localLore?.filter((entry) => entry.mode === "child")
+                .map((entry) => entry.id),
+        ),
+    );
     function hasOffLink(override: ChatLoreOverride | undefined) {
-        return (
-            !!override &&
-            offIds.has(override.entry.id) &&
-            !!selectedChat()?.localLore?.some((entry) => entry.mode === "child" && entry.id === override.entry.id)
-        );
+        return !!override && offIds.has(override.entry.id) && linkedIds.has(override.entry.id);
     }
     function refuseFenced(ref: ChatRef) {
         if (!loreWriteFenced(ref)) return false;
@@ -209,16 +247,16 @@
         if (owner !== "head" && owner !== "ready") return;
         return holdsOriginal(book) ? ref : undefined;
     }
-    function pin(book: loreBook, off: boolean) {
+    function pin(book: loreBook, off: boolean, additions = draft.value) {
         const ref = writableRef(book);
         if (!ref || refuseFenced(ref) || overrideFor(book)) return;
-        if (!book.id || ownerLore().some((entry) => entry !== book && entry.id === book.id)) {
+        if (!book.id || ownerIndex.duplicates.has(book.id)) {
             // An entry is overridden by its own id; a snapshot's entry cannot be given one.
             if (ownerFrozen()) return;
             book.id = v4();
         }
         const entry = JSON.parse(JSON.stringify($state.snapshot(book))) as ChatLoreOverride["entry"];
-        draft.value.push({ entry, off });
+        additions.push({ entry, off });
     }
     function setRowState(book: loreBook, next: EntryState | FolderState) {
         const ref = writableRef(book);
@@ -253,24 +291,26 @@
             liveOverride(override).off = next === "off";
         }
     }
-    /** The entries inside a folder, nested folders' included, that are not off in this chat, in owner order. */
+    /** The entries inside a folder, nested folders' included, that are not off in this chat. */
     function entriesOn(folder: loreBook): loreBook[] {
         if (!holdsOriginal(folder)) return [];
-        const members = membersOf([folder.key]);
-        return ownerLore().filter(
-            (book) => members.has(book) && book.mode !== "folder" && overrideFor(book)?.off !== true,
-        );
+        return [...membersOf([folder.key])].filter((book) => book.mode !== "folder" && overrideFor(book)?.off !== true);
     }
     /** Turns each entry inside the folder off on its own; folder states, the folder's own included, stay. */
     function turnOffAll(folder: loreBook) {
         const ref = writableRef(folder);
         if (!ref || refuseFenced(ref)) return;
-        for (const book of entriesOn(folder)) {
+        // Stage new copies in owner order so each push needn't rebuild the draft index.
+        const additions: ChatLoreOverride[] = [];
+        const entries = new Set(entriesOn(folder));
+        for (const book of ownerLore()) {
+            if (!entries.has(book)) continue;
             const override = overrideFor(book);
             // An existing copy keeps its edits, as a single row's Off does.
             if (override) liveOverride(override).off = true;
-            else pin(book, true);
+            else pin(book, true, additions);
         }
+        for (const copy of additions) draft.value.push(copy);
     }
     function releaseAll(folder: loreBook) {
         const ref = writableRef(folder);

@@ -31,6 +31,7 @@ import { loadLoreBookV3Prompt } from "src/ts/process/lorebook.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
+import * as versions from "src/ts/storage/characterVersions.svelte";
 import { noteRemoteCharacterVersion, resetCharacterVersions } from "src/ts/storage/characterVersions.svelte";
 import {
     acceptRemoteChat,
@@ -309,6 +310,42 @@ afterEach(async () => {
     target.remove();
     vi.clearAllTimers();
     vi.useRealTimers();
+});
+
+it("bounds owner lore reads across visible overrides and a closed folder when pinning an entry", () => {
+    const books = Array.from({ length: 40 }, (_, i) =>
+        entry(`Entry ${i}`, { id: String(i), folder: i < 20 ? "f" : undefined }),
+    );
+    install({
+        globalLore: [entry("Folder", { mode: "folder", key: "f", id: "f" }), ...books],
+        overrides: books.slice(0, 30).map((book) => ({ entry: book, off: false })),
+    });
+    let reads = 0;
+    const globalLore = new Proxy(originals(), {
+        get(list, key, receiver) {
+            if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+            return Reflect.get(list, key, receiver);
+        },
+    });
+    const state = vi.spyOn(versions, "effectiveCharacterState").mockReturnValue({
+        state: "head",
+        character: { ...selectedCharacter()!, globalLore },
+    });
+    try {
+        render();
+        const mounted = reads;
+        expect(indicator("Folder")).toBe(strings.changed(20));
+        reads = 0;
+        setState("Entry 39", strings.off);
+        expect(pressed("Entry 39")).toBe(strings.off);
+        expect(indicator("Folder")).toBe(strings.changed(20));
+        const bound = globalLore.length * 16;
+        expect(mounted).toBeGreaterThanOrEqual(globalLore.length);
+        expect(mounted).toBeLessThan(bound);
+        expect(reads).toBeLessThan(bound);
+    } finally {
+        state.mockRestore();
+    }
 });
 
 it.each(["missing", "duplicate"] as const)(
