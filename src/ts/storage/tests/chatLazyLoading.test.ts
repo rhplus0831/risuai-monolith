@@ -46,8 +46,8 @@ vi.mock("../serverAuth", async () =>
         },
     }),
 );
-vi.mock("../../process/modules", async () => (await import("./chatStoreDependencyMocks")).createModulesMock());
-vi.mock("../../parser/parser.svelte", async () => (await import("./chatStoreDependencyMocks")).createParserMock());
+vi.mock("../../process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
+vi.mock("../../parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 vi.mock("../../plugins/plugins.svelte", async () =>
     (await import("../../plugins/tests/pluginsMock")).createPluginLoaderMock(),

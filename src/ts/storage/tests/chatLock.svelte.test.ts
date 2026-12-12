@@ -8,8 +8,8 @@ import { StoreBackedServer } from "./storeBackedServer";
 // way `Chat.svelte` does; the module is imported once (a reset module graph would get its own Svelte
 // runtime instance, and the effect would not see the module's state).
 
-vi.mock("../../process/modules", async () => (await import("./chatStoreDependencyMocks")).createModulesMock());
-vi.mock("../../parser/parser.svelte", async () => (await import("./chatStoreDependencyMocks")).createParserMock());
+vi.mock("../../process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
+vi.mock("../../parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 
 import * as chat from "../chatStore.svelte";

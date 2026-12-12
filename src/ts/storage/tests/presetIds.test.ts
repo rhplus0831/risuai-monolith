@@ -30,16 +30,9 @@ vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).crea
 
 // `stores.svelte` wires module updates into a module-level effect, and the real parser module
 // reaches the request pipeline. Neither is exercised.
-vi.mock("../../process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
+vi.mock("../../process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
 
-vi.mock("../../parser/parser.svelte", () => ({
-    risuChatParser: vi.fn((text: string) => text),
-}));
+vi.mock("../../parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 
 import { alertError, alertNormal } from "../../alert";
 import { downloadFile } from "../../globalApi.svelte";

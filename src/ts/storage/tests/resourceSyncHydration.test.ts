@@ -30,8 +30,8 @@ vi.mock("../../alert", async () =>
     }),
 );
 vi.mock("src/lang", async () => (await import("./resourceSyncHydrationHarness")).createHydrationLanguageMock());
-vi.mock("../../process/modules", async () => (await import("./chatStoreDependencyMocks")).createModulesMock());
-vi.mock("../../parser/parser.svelte", async () => (await import("./chatStoreDependencyMocks")).createParserMock());
+vi.mock("../../process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
+vi.mock("../../parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 
 const boot = setupResourceSyncHydrationTests(server);

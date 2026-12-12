@@ -16,8 +16,8 @@ vi.mock("src/ts/alert", async () =>
         alertError: mocks.alertError,
     }),
 );
-vi.mock("src/ts/process/modules", async () => (await import("./chatStoreDependencyMocks")).createModulesMock());
-vi.mock("src/ts/parser/parser.svelte", async () => (await import("./chatStoreDependencyMocks")).createParserMock());
+vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
+vi.mock("src/ts/parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
 import { language } from "src/lang";
