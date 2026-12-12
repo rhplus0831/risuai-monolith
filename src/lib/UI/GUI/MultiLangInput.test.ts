@@ -173,6 +173,21 @@ describe("MultiLangInput", () => {
         expect(view.write).not.toHaveBeenCalled();
     });
 
+    it("edits only the new character's language after switching away from a selected translation", () => {
+        const view = renderMultiLang("\n# `en`\nFirst\n# `ko`\n안녕");
+        view.tabButtons()[1].click();
+        flushSync();
+        expect(view.textarea().value).toBe("안녕");
+
+        view.state.popupEditorContext = "char-b";
+        view.state.value = "\n# `ja`\nこんにちは";
+        flushSync();
+        expect(view.textarea().value).toBe("こんにちは");
+        expect(view.write).not.toHaveBeenCalled();
+        typeText(view.textarea(), "こんばんは");
+        expect(view.state.value).toBe("\n# `ja`\nこんばんは");
+    });
+
     it("clears non-final ko while keeping ja, prunes empty draft on tab switch, and writes empty string when clearing the sole language", () => {
         const multi = renderMultiLang("\n# `ko`\n안녕\n# `ja`\nこんにちは", "char-multi");
         expect(multi.textarea().value).toBe("안녕");

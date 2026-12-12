@@ -86,6 +86,27 @@ describe("GUI rendering without a browser session", () => {
         ]);
     });
 
+    it("resets a clicked translation when the next notes have the same default language", async () => {
+        const props = reactiveProps({ value: "\n# `en`\nFirst\n# `ko`\n번역" });
+        const view = renderGui(MultiLangDisplay, props);
+        await tick();
+        const prose = view.getBySelector(".prose");
+        expect(prose.textContent).toBe("First");
+        view.target.querySelectorAll("button")[1].click();
+        await tick();
+        expect(prose.textContent).toBe("번역");
+        props.value = "\n# `en`\nNext";
+        await tick();
+        expect(prose.textContent).toBe("Next");
+    });
+
+    it.each(["", "\n# `en`\n  "])("shows available notes when English is missing or blank (%j)", async (prefix) => {
+        const view = renderGui(MultiLangDisplay, { value: prefix + "\n# `ko`\n안녕" });
+        await tick();
+        expect(view.getBySelector(".prose").textContent).toBe("안녕");
+        expect(view.target.querySelectorAll("button")).toHaveLength(1);
+    });
+
     it("inverts multilingual prose in dark mode and removes the inversion in light mode", async () => {
         const originalScheme = get(ColorSchemeTypeStore);
         try {

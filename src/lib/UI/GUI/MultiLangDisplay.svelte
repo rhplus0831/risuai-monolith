@@ -14,24 +14,21 @@
 
     let userLang = $derived(settings.ui.language);
 
-    let defaultLang = $derived.by(() => {
-        if (valueObject[userLang] !== undefined) return userLang;
-        if (valueObject["en"] !== undefined) return "en";
-        return "xx";
-    });
-
-    let selectedLang = $state("");
-    $effect.pre(() => {
-        selectedLang = defaultLang;
+    const languages = $derived(Object.keys(valueObject).filter((lang) => valueObject[lang].trim()));
+    // A tab click overrides this choice only until the notes or UI language change.
+    let selectedLang = $derived.by(() => {
+        if (languages.includes(userLang)) return userLang;
+        if (languages.includes("en")) return "en";
+        if (languages.includes("xx")) return "xx";
+        return languages[0] ?? "xx";
     });
 
     let sortedLangs = $derived.by(() => {
-        const keys = Object.keys(valueObject);
-        const prioritized = keys.find((k) => k === userLang);
-        if (!prioritized) return { priority: null, rest: keys };
+        const prioritized = languages.find((k) => k === userLang);
+        if (!prioritized) return { priority: null, rest: languages };
         return {
             priority: prioritized,
-            rest: keys.filter((k) => k !== prioritized),
+            rest: languages.filter((k) => k !== prioritized),
         };
     });
 </script>
@@ -39,7 +36,7 @@
 <div class="flex flex-col">
     <div class="flex flex-wrap max-w-fit p-1 gap-2 items-center">
         {#if sortedLangs.priority}
-            {#if sortedLangs.priority !== "xx" || Object.keys(valueObject).length === 1}
+            {#if sortedLangs.priority !== "xx" || languages.length === 1}
                 <button
                     class="bg-bgcolor py-2 rounded-lg px-4"
                     class:ring-1={selectedLang === sortedLangs.priority}
@@ -54,7 +51,7 @@
             {/if}
         {/if}
         {#each sortedLangs.rest as lang}
-            {#if lang !== "xx" || Object.keys(valueObject).length === 1}
+            {#if lang !== "xx" || languages.length === 1}
                 <button
                     class="bg-bgcolor py-2 rounded-lg px-4"
                     class:ring-1={selectedLang === lang}

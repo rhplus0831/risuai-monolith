@@ -140,6 +140,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   Adopting a distinct outside value resets the displayed draft and its comparison baseline.
 - `src/lib/UI/GUI/CheckInput.svelte` reads an absent value as false without writing through its setter on mount; user
   changes still write and notify once per change.
+- `src/lib/UI/GUI/MultiLangDisplay.svelte` skips blank translations. A new value or UI language resets the choice to the
+  UI language, English, the free text (`xx`), or the first available translation, in that order.
 - `src/lib/UI/GUI/MultiLangInput.svelte` commits to `value` only on user text input, resyncs on `value` and
   `popupEditorContext` changes (promoting plain `xx` without mutating `value` and resetting `addingLang`), preserves
   non-empty `xx` preambles, prunes other empty draft tabs on switch, filters existing languages out of `+` with an
