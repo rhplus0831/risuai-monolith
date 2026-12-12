@@ -278,8 +278,9 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
     not the changed count; a missing JWT answers 400, not 401 (server-wide). The viewer (`src/lib/Others/RequestLogs/`)
     keeps a list row's old summary after re-expanding it loads a fresh detail, until the list reloads.
   - Structured failures: a memory request failure surfaced by prompt assembly is `assembly` with no `requestId`. An
-    [OpenAI Responses stream error](llm-requests.md#limitations) is answer text, so it has no failure code. `APP_PATH`
-    (`server/src/diagnostics/log.ts`) would accept a `node_modules/*/shared/*.ts` frame.
+    [OpenAI Responses stream error](llm-requests.md#limitations) fails the stream. Its provider code depends on
+    `providerCodeOf` recognizing an error in the captured response. `APP_PATH` (`server/src/diagnostics/log.ts`) would
+    accept a `node_modules/*/shared/*.ts` frame.
   - Journal: the journal has no `script` event for a swallowed Lua or trigger failure. See `createDiagnosticsJournal`
     for the stray-entry trust rules and `startServer` in `server/src/main.ts` for the caught startup fault boundary. One
     failed state write can count two failures.

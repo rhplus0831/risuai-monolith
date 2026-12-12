@@ -411,10 +411,10 @@ The `writeModelRoot` comment owns the no-op, refusal and partial-application rul
 
 ### Limitations
 
-- An overload error event inside an Anthropic stream becomes redacted `Error:<message>` answer text (an OpenAI Responses
-  error event becomes the answer too; an OpenAI Chat `error` event fails the stream). There is no in-stream retry;
-  `outer.ts` `requestChatDataOuter` owns the retry policy and honors `antiServerOverloads`. Decision:
-  `server/src/llm/anthropic.ts`, the stream error comment.
+- An overload error event inside an Anthropic stream becomes redacted `Error:<message>` answer text. OpenAI Chat error
+  events and Responses events of type `response.failed`, `response.error` or `error` fail the stream with
+  `ProviderResponseError`. The parsers do not retry these events. In `outer.ts`, `requestChatDataOuter` honors
+  `antiServerOverloads` for retryable server failures. See the stream error comment in `server/src/llm/anthropic.ts`.
 - `requestClaude` sends Claude Messages requests that offer tools buffered and bypasses batching. See the
   `server/src/llm/anthropic.ts` header for the parser constraint and the request's `httpArg` for the follow-ups. The
   upstream RisuAI version reviewed for this decision shares the limitation. Decision: owner, 2026-11-08.

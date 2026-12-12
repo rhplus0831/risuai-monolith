@@ -67,8 +67,8 @@ export type RequestContext = {
     /** `strongBan` (once in the client's `src/ts/tokenizer.ts`), its cache on the server. */
     strongBan: (text: string, bias: { [key: number]: number }) => Promise<{ [key: number]: number }>;
     /**
-     * `risuChatParser(text)` (with `{ chatRef }` when given), evaluated in the client's tab in call
-     * order with the request's preset and persona.
+     * A job runs `risuChatParser` on the server. For a tab request the `cbs` callback runs
+     * `risuChatParserScoped` in the requesting tab with the request's preset and persona.
      */
     parseCbs: (text: string, chatRef?: { chaId: string; chatId: string } | null) => Promise<string>;
     tools: {
