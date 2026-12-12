@@ -1,4 +1,4 @@
-import { debugLog } from "../diagnostics/debugLog";
+import { convertSillyTavernPrompts } from "./sillyTavern";
 import { settings } from "../storage/settingsViews.svelte";
 import { tokenizeAccurate } from "../tokenizer";
 import { presetTemplate } from "../storage/database.svelte";
@@ -6,7 +6,7 @@ import { newPresetId, normalizePreset } from "../../../shared/presets.ts";
 import { addModelPreset } from "../storage/collectionStore.svelte";
 import { alertError, alertNormal } from "../alert";
 import type { OobaChatCompletionRequestParams } from "../model/ooba";
-import type { PromptItem, PromptRole } from "../../../shared/prompt.ts";
+import type { PromptItem } from "../../../shared/prompt.ts";
 
 /**
  * Tab-side prompt-template token estimates and SillyTavern preset conversion. Token estimates
@@ -49,16 +49,6 @@ export async function tokenizePreset(prompts: PromptItem[], consti: boolean = fa
     }
     const counts = await Promise.all(strings.map((text) => tokenizeAccurate(text, consti)));
     return counts.reduce((sum, count) => sum + count, 0);
-}
-
-function normalizeImportedPromptRole(role: unknown): PromptRole {
-    if (role === "user" || role === "bot" || role === "system") {
-        return role;
-    }
-    if (role === "assistant" || role === "char") {
-        return "bot";
-    }
-    return "system";
 }
 
 /** Recognizes supported SillyTavern JSON shapes; malformed or unknown input returns `NOTSUPPORTED`. */
@@ -109,102 +99,9 @@ type InstData = {
     name: string;
 };
 
-/** Converts the first SillyTavern prompt order into enabled prompt items, normalizing roles and optional prefill. */
-export function stChatConvert(pre: any) {
-    //ST preset
-    let promptTemplate = [];
-
-    function findPrompt(identifier: number) {
-        return pre.prompts.find((p: any) => p.identifier === identifier);
-    }
-
-    for (const prompt of pre?.prompt_order?.[0]?.order ?? []) {
-        if (!prompt?.enabled) {
-            continue;
-        }
-        const p = findPrompt(prompt?.identifier ?? "");
-        if (p) {
-            switch (p.identifier) {
-                case "main": {
-                    promptTemplate.push({
-                        type: "plain",
-                        type2: "main",
-                        text: p.content ?? "",
-                        role: normalizeImportedPromptRole(p.role),
-                    });
-                    break;
-                }
-                case "jailbreak":
-                case "nsfw": {
-                    promptTemplate.push({
-                        type: "jailbreak",
-                        type2: "normal",
-                        text: p.content ?? "",
-                        role: normalizeImportedPromptRole(p.role),
-                    });
-                    break;
-                }
-                case "dialogueExamples":
-                case "charPersonality":
-                case "scenario": {
-                    break; //ignore
-                }
-                case "chatHistory": {
-                    promptTemplate.push({
-                        type: "chat",
-                        rangeEnd: "end",
-                        rangeStart: 0,
-                    });
-                    break;
-                }
-                case "worldInfoBefore": {
-                    promptTemplate.push({
-                        type: "lorebook",
-                    });
-                    break;
-                }
-                case "worldInfoAfter": {
-                    break;
-                }
-                case "charDescription": {
-                    promptTemplate.push({
-                        type: "description",
-                    });
-                    break;
-                }
-                case "personaDescription": {
-                    promptTemplate.push({
-                        type: "persona",
-                    });
-                    break;
-                }
-                default: {
-                    debugLog(p);
-                    promptTemplate.push({
-                        type: "plain",
-                        type2: "normal",
-                        text: p.content ?? "",
-                        role: normalizeImportedPromptRole(p.role),
-                    });
-                }
-            }
-        } else {
-            debugLog("Prompt not found", prompt);
-        }
-    }
-    if (pre?.assistant_prefill) {
-        promptTemplate.push({
-            type: "postEverything",
-        });
-        promptTemplate.push({
-            type: "plain",
-            type2: "main",
-            text: `{{#if {{prefill_supported}}}}${pre?.assistant_prefill}{{/if}}`,
-            role: "bot",
-        });
-    }
-
-    return promptTemplate;
+/** The Playground converts an STCHAT file without a usable order to an empty template. */
+export function stChatConvert(pre: unknown) {
+    return convertSillyTavernPrompts(pre) ?? [];
 }
 
 /** Backend-specific sampler keys copied when enabled by an imported preset. */

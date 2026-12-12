@@ -224,7 +224,9 @@ Pages live in `src/lib/Setting/Pages/`.
 - When the named chat disappears or enters the Trash, `botpreset.svelte` and `listedPersona.svelte` close. If a pick
   reaches `pickBinding` first, it refuses an inactive target and leaves both the binding and tab selection alone.
 - The share receiver in `src/ts/characterCards.ts` consumes a cached preset only after `importPreset` returns its new
-  id. See the `importPreset` contract for cancelled and refused files. A SillyTavern file lacking `presence_penalty`
+  id. See the `importPreset` contract for cancelled and refused files.
+- The preset list and Playground share [SillyTavern prompt conversion](chat-pipeline.md#prompt-and-templates). Both
+  prefer the global order, falling back to the first usable order. In the preset list, a file lacking `presence_penalty`
   produces `NaN` during conversion. `normalizePreset` supplies the `PRESET_DEFAULTS.PresensePenalty` value.
 - Memory preset Select, Create, and Import call `selectMemoryPreset` in `MemorySettings.svelte`. Import captures its
   target before the file chooser. If that chat disappears, the newly imported preset stays in the list and the default

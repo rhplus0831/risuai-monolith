@@ -1,4 +1,4 @@
-import { debugLog } from "../diagnostics/debugLog";
+import { convertSillyTavernPrompts } from "../process/sillyTavern";
 import { language } from "../../lang";
 import { encode as encodeMsgpack, decode as decodeMsgpack } from "msgpackr/index-no-eval";
 import * as fflate from "fflate";
@@ -241,105 +241,15 @@ export async function importPreset(
         return addPreset(normalizePreset(pr));
     }
 
-    if (Array.isArray(pre?.prompt_order?.[0]?.order) && Array.isArray(pre?.prompts)) {
-        //ST preset
+    const stPrompts = convertSillyTavernPrompts(pre);
+    if (stPrompts) {
         const pr = safeStructuredClone(presetTemplate);
-        pr.promptTemplate = [];
-
-        function findPrompt(identifier: number) {
-            return pre.prompts.find((p: any) => p.identifier === identifier);
-        }
+        pr.promptTemplate = stPrompts;
         pr.temperature = (pre.temperature ?? 0.8) * 100;
         pr.frequencyPenalty = (pre.frequency_penalty ?? 0.7) * 100;
         pr.PresensePenalty = pre.presence_penalty * 0.7 * 100;
         pr.top_p = pre.top_p ?? 1;
 
-        for (const prompt of pre.prompt_order[0].order) {
-            if (!prompt?.enabled) {
-                continue;
-            }
-            const p = findPrompt(prompt?.identifier ?? "");
-            if (p) {
-                switch (p.identifier) {
-                    case "main": {
-                        pr.promptTemplate.push({
-                            type: "plain",
-                            type2: "main",
-                            text: p.content ?? "",
-                            role: p.role ?? "system",
-                        });
-                        break;
-                    }
-                    case "jailbreak":
-                    case "nsfw": {
-                        pr.promptTemplate.push({
-                            type: "jailbreak",
-                            type2: "normal",
-                            text: p.content ?? "",
-                            role: p.role ?? "system",
-                        });
-                        break;
-                    }
-                    case "dialogueExamples":
-                    case "charPersonality":
-                    case "scenario": {
-                        break; //ignore
-                    }
-                    case "chatHistory": {
-                        pr.promptTemplate.push({
-                            type: "chat",
-                            rangeEnd: "end",
-                            rangeStart: 0,
-                        });
-                        break;
-                    }
-                    case "worldInfoBefore": {
-                        pr.promptTemplate.push({
-                            type: "lorebook",
-                        });
-                        break;
-                    }
-                    case "worldInfoAfter": {
-                        break;
-                    }
-                    case "charDescription": {
-                        pr.promptTemplate.push({
-                            type: "description",
-                        });
-                        break;
-                    }
-                    case "personaDescription": {
-                        pr.promptTemplate.push({
-                            type: "persona",
-                        });
-                        break;
-                    }
-                    default: {
-                        debugLog(p);
-                        pr.promptTemplate.push({
-                            type: "plain",
-                            type2: "normal",
-                            text: p.content ?? "",
-                            role: p.role ?? "system",
-                        });
-                    }
-                }
-            } else {
-                debugLog("Prompt not found", prompt);
-            }
-        }
-        if (pre?.assistant_prefill) {
-            pr.promptTemplate.push({
-                type: "postEverything",
-            });
-            pr.promptTemplate.push({
-                type: "plain",
-                type2: "main",
-                text: `{{#if {{prefill_supported}}}}${pre?.assistant_prefill}{{/if}}`,
-                role: "bot",
-            });
-        }
-        pr.promptTemplate = normalizePromptTemplate(pr.promptTemplate);
         pr.name = "Imported ST Preset";
         return addPreset(normalizePreset(pr));
     }

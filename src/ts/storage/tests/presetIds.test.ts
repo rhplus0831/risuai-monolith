@@ -45,6 +45,7 @@ vi.mock("../../parser/parser.svelte", () => ({
 }));
 
 import { alertError, alertNormal } from "../../alert";
+import { detectPromptJSONType, promptConvertion } from "../../process/prompt";
 import { decodeRPack, encodeRPack } from "../../rpack/rpack_js";
 import { decryptBuffer } from "../../util";
 import type { botPreset, Database } from "../database.svelte";
@@ -684,6 +685,40 @@ describe("importPreset through addPreset", () => {
         selectPreset("");
     });
 
+    it.each([100001, "100001"])(
+        "the preset list and Playground use SillyTavern's global order (%j) and its enabled flags",
+        async (character_id) => {
+            bootWith();
+            const content = JSON.stringify({
+                chat_completion_source: "openai",
+                prompts: [
+                    { identifier: "main", content: "Default" },
+                    { identifier: "custom", content: "Custom", role: "assistant" },
+                    { identifier: "chatHistory" },
+                ],
+                prompt_order: [
+                    { character_id: 100000, order: [{ identifier: "main", enabled: true }] },
+                    {
+                        character_id,
+                        order: [
+                            { identifier: "chatHistory", enabled: true },
+                            { identifier: "main", enabled: false },
+                            { identifier: "custom", enabled: true },
+                        ],
+                    },
+                    { character_id: 7, order: [] },
+                ],
+            });
+            await importPreset({ name: "st.json", data: new TextEncoder().encode(content) });
+            promptConvertion([{ name: "st.json", content, type: detectPromptJSONType(content) }]);
+            const expected = [
+                { type: "chat", rangeStart: 0, rangeEnd: "end" },
+                { type: "plain", type2: "normal", text: "Custom", role: "bot" },
+            ];
+            expect(settings.presets.slice(1).map((preset) => preset.promptTemplate)).toEqual([expected, expected]);
+        },
+    );
+
     it("an ST preset without presence_penalty gets the field's default, not NaN, and is selected nowhere", async () => {
         bootWith();
         const selected = selection.presetId;
@@ -698,6 +733,7 @@ describe("importPreset through addPreset", () => {
         expect(imported.PresensePenalty).toBe(PRESET_DEFAULTS.PresensePenalty);
         expect(Number.isFinite(imported.PresensePenalty)).toBe(true);
         expect(imported.name).toBe("Imported ST Preset");
+        expect(imported.promptTemplate).toEqual([{ type: "plain", type2: "main", text: "hello", role: "system" }]);
         expect(selection.presetId).toBe(selected);
         expect(selectedPresetIndex()).toBe(0);
     });

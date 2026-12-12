@@ -38,6 +38,8 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 ### Prompt and templates
 
 - `src/ts/process/prompt.ts`: `tokenizePreset` and the SillyTavern preset import (`promptConvertion`).
+- `src/ts/process/sillyTavern.ts`: `convertSillyTavernPrompts` selects and converts the chat-completion order for both
+  the [Playground](media-aux.md#playground) and the [preset list](settings-i18n.md#preset-lists).
 - `shared/prompt/chatTemplate.ts`: Jinja rendering (`renderChatTemplate`). `shared/prompt/chatTemplateMetadata.ts` holds
   the template strings and effects (`chatTemplates`, `templateEffect`) without importing Jinja.
 - `src/ts/process/templates/chatTemplate.ts`: the tab's instruct-template adapter (`applyChatTemplate`). It loads Jinja
