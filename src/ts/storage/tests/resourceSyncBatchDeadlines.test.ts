@@ -354,6 +354,34 @@ it.each([
     expect(stored).toEqual(priorDispatch ? ["original", "newer text"] : ["newer text"]);
 });
 
+it("sets the mixed batch deadline from the UTF-8 bytes of the record, chats and reorder", async () => {
+    const { batch, fake, chat, settings, sync } = await boot();
+    // Commit the whole batch but lose the answer so the real request deadline expires.
+    batch.mockImplementationOnce(async (init) => {
+        await fake.fetch(batchPath, init);
+        return unanswered(init.signal);
+    });
+    // Each part adds enough UTF-8 bytes to affect the timer even after millisecond rounding.
+    const theme = "테마".repeat(32);
+    const note = "메모 ☀️".repeat(32);
+    const id = "새".repeat(64);
+    const order = ["j", id, "k"];
+    settings.ui.theme = theme;
+    chat.setChatMeta(refJ, { note });
+    chat.createChat("c", { id, name: "New", note: "", localLore: [], message: [] });
+    chat.reorderChats("c", order);
+
+    await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+    expect(batch).toHaveBeenCalledOnce();
+    expect(fake.record("ui", "main")!.data.theme).toBe(theme);
+    expect(fake.chat("c", "j")!.data.note).toBe(note);
+    expect(fake.chat("c", id)!.data.name).toBe("New");
+    expect(fake.order("c")!.ids).toEqual(order);
+    const [first] = batch.mock.calls[0];
+    await expectBaseDeadline(first);
+    await expect(settleFlush(sync.flushResources())).resolves.toEqual({ discarded: [], refused: [] });
+});
+
 it("extends a batch carrying a retried reorder and resets its allowance on an answer", async () => {
     const { batch, fake, chat, settings, sync } = await boot();
     const delayedAnswer = async (init: RequestInit) => {
