@@ -227,11 +227,17 @@ export const dateTimeFormat = (main: string, time = 0) => {
     if (main.length > 300) {
         return "";
     }
-    return main
+    // Invalid timestamps must still fail numeric-only formats so the matcher keeps the call literal.
+    if (Number.isNaN(date.getTime())) throw new RangeError("Invalid time value");
+    const replaceName = (token: string, options: Intl.DateTimeFormatOptions) => {
+        if (main.includes(token)) main = main.replaceAll(token, Intl.DateTimeFormat("en", options).format(date));
+    };
+    main = main
         .replace(/YYYY/g, date.getFullYear().toString())
-        .replace(/YY/g, date.getFullYear().toString().substring(2))
-        .replace(/MMMM/g, Intl.DateTimeFormat("en", { month: "long" }).format(date))
-        .replace(/MMM/g, Intl.DateTimeFormat("en", { month: "short" }).format(date))
+        .replace(/YY/g, date.getFullYear().toString().substring(2));
+    replaceName("MMMM", { month: "long" });
+    replaceName("MMM", { month: "short" });
+    main = main
         .replace(/MM/g, (date.getMonth() + 1).toString().padStart(2, "0"))
         .replace(
             /DDDD/g,
@@ -239,9 +245,10 @@ export const dateTimeFormat = (main: string, time = 0) => {
                 (date.getTime() - new Date(date.getFullYear(), 0, 0).getTime()) / (1000 * 60 * 60 * 24),
             ).toString(),
         )
-        .replace(/DD/g, date.getDate().toString().padStart(2, "0"))
-        .replace(/dddd/g, Intl.DateTimeFormat("en", { weekday: "long" }).format(date))
-        .replace(/ddd/g, Intl.DateTimeFormat("en", { weekday: "short" }).format(date))
+        .replace(/DD/g, date.getDate().toString().padStart(2, "0"));
+    replaceName("dddd", { weekday: "long" });
+    replaceName("ddd", { weekday: "short" });
+    return main
         .replace(/HH/g, date.getHours().toString().padStart(2, "0"))
         .replace(/hh/g, (date.getHours() % 12 || 12).toString().padStart(2, "0"))
         .replace(/mm/g, date.getMinutes().toString().padStart(2, "0"))

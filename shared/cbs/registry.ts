@@ -332,8 +332,6 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "userhistory",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
             const chat = contextChat(matcherArg);
             return makeArray(
                 chat.message
@@ -353,8 +351,6 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "charhistory",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
             const chat = contextChat(matcherArg);
             return makeArray(
                 chat.message
@@ -396,13 +392,11 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "authornote",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
             const chat = contextChat(matcherArg);
             if (chat?.note) {
                 return risuChatParser(chat.note, matcherArg);
             }
-            const template = db.promptTemplate;
+            const template = getDatabase().promptTemplate;
             if (template) {
                 for (const v of template) {
                     if (v.type === "authornote" && v.defaultText) {
@@ -434,8 +428,6 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "firstmsgindex",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
             const chat = contextChat(matcherArg);
             return chat.fmIndex!.toString();
         },
@@ -464,8 +456,6 @@ export function registerCBS(arg: CBSRegisterArg) {
                 return "[Cannot get time]";
             }
 
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
             const chat = contextChat(matcherArg);
             const message = chat.message[matcherArg.chatID];
             if (!message.time) {
@@ -488,8 +478,6 @@ export function registerCBS(arg: CBSRegisterArg) {
             if (matcherArg.chatID === -1) {
                 return "[Cannot get time]";
             }
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
             const chat = contextChat(matcherArg);
             const message = chat.message[matcherArg.chatID];
             if (!message.time) {
@@ -506,8 +494,6 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "messageunixtimearray",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
             const chat = contextChat(matcherArg);
             return makeArray(
                 chat.message.map((f) => {
@@ -566,8 +552,6 @@ export function registerCBS(arg: CBSRegisterArg) {
             if (matcherArg.chatID === -1) {
                 return "[Cannot get time]";
             }
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
             const chat = contextChat(matcherArg);
 
             let pointer = matcherArg.chatID;
@@ -622,8 +606,6 @@ export function registerCBS(arg: CBSRegisterArg) {
             if (matcherArg.tokenizeAccurate) {
                 return `00:00:00`;
             }
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
             const chat = contextChat(matcherArg);
             const messages = chat.message;
             if (messages.length === 0) {
@@ -699,8 +681,6 @@ export function registerCBS(arg: CBSRegisterArg) {
                 return "char";
             }
             if (matcherArg.chatID !== -1) {
-                const db = getDatabase();
-                const selchar = contextChar(matcherArg);
                 return contextChat(matcherArg).message[matcherArg.chatID].role;
             }
             return matcherArg.role ?? "null";
@@ -1227,8 +1207,6 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "previouschatlog",
         callback: (str, matcherArg, args, vars) => {
-            const db = getDatabase();
-            const selchar = contextChar(matcherArg);
             const chat = contextChat(matcherArg);
             return chat?.message[Number(args[0])]?.data ?? "Out of range";
         },
