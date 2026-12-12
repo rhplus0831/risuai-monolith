@@ -365,6 +365,8 @@
   [`StoreBackedServer`](resource-sync.md#tests). The `resourceSyncChats*.test.ts` suites use the same server fixture.
 - `src/ts/storage/tests/editChat.ts` holds the test-only async copy editor `editChat`: pin, full load, baseline,
   `applyChatResult`.
+- `chatStoreDependencyMocks.ts` supplies the typed parser, module and server adapters to the chat and sync suites.
+  `chatStore.messages.test.ts` observes subscribers to missing IDs after tail and middle insertions.
 - `src/ts/storage/tests/chatStoreMock.ts` provides the empty store for UI tests through `createChatStoreMock`.
 - In the same directory, `chatWindowFixture.ts` serves indexed slices and whole reads. Use the real store fixture for
   anchored refreshes.

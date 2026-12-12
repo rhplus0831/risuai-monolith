@@ -386,22 +386,23 @@ See [test-harness](test-harness.md) for test rules and slow cases. For the docum
   process behavior requires manual verification.
 - `util/changedChecks.test.ts` (node) covers `typeCheckTargets`, `ownersLine`, `typeCheckVerdict`, and the default base
   (`resolveBase`) over temporary git repositories.
-- `util/typeCheckCache.test.ts` (node) uses temporary git repositories for inputs and a compiler stub for the
-  changed-file CLI. The stub can change an ignored input mid-run to check cache admission. One case runs the real `tsc`
-  to check that an edited installed declaration reruns `tsc util`. To exercise real compiler output, run `pnpm check`
-  twice and check that a type error in each of a `.svelte`, a `server/`, an `e2e/`, and a `util/` file is reported.
+- `util/typeCheckCache.test.ts` (node) exercises the changed-file CLI in temporary git repositories. It runs the real
+  `tsc` for untracked inputs and edited installed declarations. A compiler stub changes an ignored input mid-run to
+  check cache admission. To exercise real compiler output, run `pnpm check` twice and check that a type error in each of
+  a `.svelte`, a `server/`, an `e2e/`, and a `util/` file is reported.
 - `util/{docsBudget,docsFind,docsRead,docsOwner,docsContracts,docsLedger,docsDue,guideReads}.test.ts` (node) run the
   documentation scripts through exported functions over temporary fixtures; `docsDue` uses temporary git repositories to
   check ownership, commit counts, and verification records. `docsContracts.test.ts` also checks CLI output and exit
-  status when malformed and valid scripts share a directory.
+  status when malformed and valid scripts share a directory. `docsBudget.test.ts` checks `check:docs` and report mode
+  through the CLI, including output streams and exit status.
 - `docsFind.test.ts` and `docsRead.test.ts` check the output, stderr, and exit status of `findCommand` and
   `readCommand`, which the CLIs only print.
 - See the [assets guide](assets.md#tests) for the focused command for `e2e/storedFileSrc.spec.ts` and the related
   browser probes.
 - Not tested: the worker's default `/sw/*` response, default push title and body, and the userscript. Verify those
   manually.
-- Not tested: CLI exit codes and output streams of the documentation scripts other than `docs:contracts`, `docs:find`,
-  and `docs:read`.
+- Not tested: CLI exit codes and output streams of the documentation scripts other than `check:docs`, `docs:contracts`,
+  `docs:find`, and `docs:read`.
 - Not tested: the dev runner's process handling (process groups, the lock, the readiness wait); verify it manually when
   changing that code.
 - Not tested: `util/heap/snapshot.mjs` `loadSnapshot`/`parseSnapshot` and `dominators` in isolation; heap measurements

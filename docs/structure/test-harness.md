@@ -238,6 +238,7 @@ file's own handles as `overrides`. A partial mock over `importOriginal` needs no
 - `src/ts/plugins/tests/pluginsMock.ts` pairs `pluginFixture` for installed v3 plugins with `createPluginLoaderMock` for
   tests that need `loadPlugins` and `pluginsStarted` to resolve without starting sandboxes.
 - `src/ts/storage/tests/serverAuthMock.ts` `createServerAuthMock` controls auth and its fetch boundary.
+  `createServerAuthMockForFetch` calls the dispatch hook before forwarding to an in-memory server.
 - `src/ts/storage/tests/resourceClientMock.ts` `createResourceClientMock(overrides)`,
   `src/ts/storage/tests/chatStoreMock.ts` `createChatStoreMock(overrides)`, and `src/ts/tests/globalApiMock.ts`
   `createGlobalApiMock(overrides)` cover whole-module replacements.
@@ -305,7 +306,6 @@ case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
 | `scriptWorker.test.ts` "...10 s give-up", "...shortened give-up..."  | 10 s / 1 s limits  | `server/src/scripts/`                                                |
 | `luaRuntime.test.ts` "pins the address..."                           | real 10 s deadline | `server/src/lua/egress.ts`                                           |
 | `manualTriggers.test.ts` "ends the job with an error past..."        | production limit   | `server/src/{prompt/triggers.ts,jobs/}`                              |
-| `promptRunner.test.ts` "writes the checkpoint 3 s..."                | real 3 s timer     | `server/src/prompt/runner.ts` (`CHECKPOINT_INTERVAL_MS`)             |
 | `cbsLimits.test.ts` "the stuck...", "a non-adv...", "an ordinary..." | fresh Node process | `shared/cbs/`, `server/src/jobs/cbsHost.ts`                          |
 | `shutdown.test.ts` (the whole file)                                  | fresh Node process | `server/src/main.ts`, `server/src/app.ts` (`beginShutdown`)          |
 | `sharedImports.test.ts` "imports every shared/..."                   | fresh Node process | `shared/`                                                            |

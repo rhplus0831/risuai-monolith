@@ -296,9 +296,10 @@
 - Settings-report redaction: `pnpm --silent test:agent src/ts/storage/tests/snapshots.test.ts` (`buildSettingsReport`).
 - Snapshot flush and refusal notes: `pnpm --silent test:agent src/lib/Setting/Pages/Storage/storageController.test.ts`.
 - `e2e/backupRoundTrip.spec.ts` downloads a native backup through the app's worker and restores it from Settings.
-- Not tested: terms-dialog rendering, `RealmMain` leaving on decline, and `tabExportRequest` including the open chat as
-  `selectedChat`. The compatibility script does not run upstream's `LoadLocalBackup` or asset writes.
-  `e2e/terminalNotice.spec.ts` simulates epoch changes to cover the reload notice.
+- `backuplocal.test.ts` checks the export request's `selectedChat` alongside the tab's preset and persona.
+- Not tested: terms-dialog rendering and `RealmMain` leaving on decline. The compatibility script does not run
+  upstream's `LoadLocalBackup` or asset writes. `e2e/terminalNotice.spec.ts` simulates epoch changes to cover the reload
+  notice.
 - Not tested: `importDatabase.ts` `convertPresets` rethrowing an unexpected error rather than treating it as a
   `ResourceValidationError`; `upstreamImportSettings.test.ts` exercises validation refusals.
 

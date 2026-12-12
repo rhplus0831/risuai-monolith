@@ -310,21 +310,18 @@
 - `pnpm --silent test:agent server/src/tests/assetLifecycle.test.ts` checks asset roots with a real history store. See
   [checkpoint tests](server-resources.md#tests) for shared page boundaries.
 - `pnpm --silent test:agent server/src/tests/chatHistoryRoutes.test.ts` exercises download, restore, inlay remapping,
-  replacement checks, caps, tracking and cleanup via `createResourceTestClient`. A spy can hold the file worker.
+  replacement checks, caps, tracking and cleanup via `createResourceTestClient`. A spy can hold the file worker. The
+  route tests round-trip a fact on its own and check rollback when a memory write fails.
 - `pnpm --silent test:agent server/src/tests/chatHistoryFile.test.ts` checks the export/import round trip, tampered
   files and asset sweeping after import. The suite covers missing and invalid `facts` lists.
 - `server/src/tests/normalizeSections.test.ts` checks normalizers, `src/ts/storage/tests/settingWrappers.test.ts` checks
   the size field's commit, and `server/src/tests/upstreamExport.test.ts` checks omission from upstream exports.
 - `pnpm --silent test:agent src/ts/checkpoints/chatHistory.test.ts` covers client restore, memo consent, download
-  handoff, failures and timeouts. `src/lib/SideBars/SideChatList.test.ts` covers history and trash actions.
-  `src/ts/charactersImportChat.test.ts` covers v2 import without folders.
+  handoff, wait ownership, failures and timeouts. `src/lib/SideBars/SideChatList.test.ts` covers history and trash
+  actions. `src/ts/charactersImportChat.test.ts` covers v2 import without folders.
 - `pnpm --silent test:agent src/lib/Setting/Pages/Storage/StorageChatHistory.test.ts src/lib/Others/ChatHistoryDialog.test.ts`
   uses `createChatHistoryMock` in `src/ts/checkpoints/tests/chatHistoryMock.ts` to control panel and dialog requests.
 - `pnpm --silent test:agent --e2e e2e/chatHistoryAndTrash.spec.ts` recovers a permanently deleted chat from its capture.
-
-### Not tested
-
-The history suites lack a round trip with nonempty `facts` through capture, download and restore.
 
 ## Known Hazards
 

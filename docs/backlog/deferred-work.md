@@ -268,7 +268,7 @@ Not planned (the plan's Outside this plan list). Plan: `git show d94043203:docs/
 - Show what differs between a capture and the chat as it is now.
 - A history entry in the trash view, a phone layout of its own, and history for plugins.
 - Carry the history in a version-2 backup archive.
-- Capture memory runs and event revisions: the restore route (`POST /api/chat-history/restore`) creates the new chat with the captured pages, events and threads only.
+- Capture memory runs and event revisions: the restore route (`POST /api/chat-history/restore`) creates the new chat with the captured pages, events, facts and threads only.
 - Merge an imported history file into an existing history instead of replacing it.
 - Read one large chat for a before-loss capture over several turns: the timed pass examines in a worker, but the `beforeChatLoss` capture still examines the whole chat inside the resource store's open write transaction (`server/src/data/chatHistoryLoss.ts`).
 - A chat history line in the storage usage report.

@@ -381,6 +381,7 @@ deferred hydrations replay on release.
 - `mutationStoresHarness.ts` loads all chats through the test-only `StoreBackedServer.readAllWithChats` (`chats=1`). For
   summary boot see `resourceSyncLazyChats.test.ts`, `resourceSyncAbsentSingleton.test.ts` and
   `resourceSyncFeedPatches.test.ts`.
+- `resourceSyncLifecycle.ts` retains the stop callback of each booted adapter for cleanup across module resets.
 - `resourceSyncChatsHarness.ts` boots with generation locking, captures boot batches and isolates unload listeners.
 - `resourceSyncHydrationHarness.ts` drives job patches and chunks with controllable animation frames.
 - `resourceSyncScheduling.test.ts` controls `hasIdleRefresh` and refresh timers.

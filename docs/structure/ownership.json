@@ -440,7 +440,7 @@
       "guide": "assets"
     },
     {
-      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness},chatLazyLoading.test,chatLock.svelte.test,chatWindowClient.test,chatWindowFixture,expectNoChatWork,observeMessagePositions,networkDeltaClient.test}.ts",
+      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness,DependencyMocks},chatLazyLoading.test,chatLock.svelte.test,chatWindowClient.test,chatWindowFixture,expectNoChatWork,observeMessagePositions,networkDeltaClient.test}.ts",
       "guide": "chat-store"
     },
     {
@@ -455,7 +455,7 @@
       "match": "src/ts/storage/tests/resourceSync{FeedPatches,LazyChats,Live{,.?*},Notices}.test.ts",
       "guide": "live-updates"
     },
-    { "match": "src/ts/storage/tests/resourceSync*{.test,Harness}.ts", "guide": "resource-sync" },
+    { "match": "src/ts/storage/tests/resourceSync*{.test,Harness,Lifecycle}.ts", "guide": "resource-sync" },
     { "match": "src/ts/storage/tests/{fakeResourceServer,serverKinds,storeBackedServer}.ts", "guide": "resource-sync" },
     { "match": "src/ts/storage/tests/settingWrappers.test.ts", "guide": "settings-i18n" },
     { "match": "src/ts/storage/tests/{projectionHarness.svelte.ts,resourceClientMock.ts}", "guide": "test-harness" },

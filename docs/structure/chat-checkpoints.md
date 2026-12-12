@@ -112,8 +112,9 @@
   checkpoint service and controls load admission, commit, and lost answers; its policy routes are real too.
 - `src/lib/Others/ChatCheckpointsDialog.test.ts` mocks the checkpoint client to check dialog actions.
 - `e2e/multiClient.spec.ts` exercises recovery after another client trashes and permanently deletes a chat.
+- `chatCheckpoints.test.ts` checks that a discarded reorder stops a checkpoint save before dispatch.
 - Not tested: the client's two-round gone-anchor repair after a checkpoint load (`resourceSyncChats.test.ts` exercises
-  it for another cause); checkpoint preparation after a conflicting reorder is reported by `markOrderDiscarded`.
+  it for another cause).
 
 ## Known Hazards
 

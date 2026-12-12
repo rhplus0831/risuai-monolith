@@ -32,20 +32,19 @@ Words the entries use:
 - [Assets](#assets): 1
 - [CBS rendering](#cbs-rendering): 3
 - [Characters and modules](#characters-and-modules): 5
-- [Chat history](#chat-history): 1
 - [Chat screen](#chat-screen): 4
 - [Client chat store](#client-chat-store): 2
 - [Client job channel](#client-job-channel): 1
 - [Draft recovery](#draft-recovery): 1
 - [Embeddings](#embeddings): 2
-- [Guides and backlog docs](#guides-and-backlog-docs): 8
+- [Guides and backlog docs](#guides-and-backlog-docs): 7
 - [LLM credentials](#llm-credentials): 1
 - [LLM requests](#llm-requests): 1
 - [Lorebook editor](#lorebook-editor): 1
 - [Media and playgrounds](#media-and-playgrounds): 1
 - [Memory](#memory): 1
 - [OOC session](#ooc-session): 1
-- [Persistence](#persistence): 2
+- [Persistence](#persistence): 1
 - [Plugin data access](#plugin-data-access): 2
 - [Plugin sandbox](#plugin-sandbox): 1
 - [Plugin storage](#plugin-storage): 2
@@ -56,7 +55,7 @@ Words the entries use:
 - [Server resources](#server-resources): 1
 - [Settings and i18n](#settings-and-i18n): 4
 - [Structured Memory](#structured-memory): 9
-- [Test tooling](#test-tooling): 4
+- [Test tooling](#test-tooling): 2
 - [UI and theming](#ui-and-theming): 2
 
 ## Assets
@@ -167,20 +166,6 @@ so the helper consumes that share (`:763–765,887–918`). Read only.
 **Why it matters:** retrying a locally added module can create a duplicate.
 
 **Suggested handling:** describe the truthy return rule and point to `characterURLImport` for each caller's decision.
-
-## Chat history
-
-### A capture download can clear another operation's status
-
-`saveCaptureFile` calls `alertClear()` in `finally` even when the request fails before streaming
-(`src/ts/checkpoints/chatHistory.svelte.ts:553–574`). `streamToFile` already clears its own status by identity
-(`src/ts/drive/streamToFile.ts:73`). Without that identity, `src/ts/alertQueue.ts:268–273` clears any current status.
-Traced in code only.
-
-**Why it matters:** a newer wait message and its Cancel button can disappear.
-
-**Suggested handling:** remove the extra clear. Replace the mock expectations in `src/ts/checkpoints/chatHistory.test.ts:162,198`
-with a check that a status installed during the pending download survives its failure.
 
 ## Chat screen
 
@@ -380,19 +365,6 @@ Read the implementation and both 35-chat cases in `getDatabaseDetached.test.ts:6
 
 **Suggested handling:** update both references to describe loading only missing or partial chats on the requested page.
 
-### Chat history restore documentation and tests overlook facts
-
-`docs/backlog/deferred-work.md:271` lists only pages, events and threads. Captures include facts
-(`server/src/data/chatHistoryStore.ts:110`), which `restoreCapture` restores with the other records
-(`server/src/data/chatHistoryCapture.ts:242–258,515`). By inspection the history tests lack a restore with
-nonempty facts (`server/src/tests/chatHistoryRoutes.test.ts:1592–1610`, `memoryFixtures.ts:13–52`).
-The assertion against redundant reads omits `memory_facts` (`server/src/tests/chatHistoryStore.test.ts:459`).
-
-**Why it matters:** readers may expect facts to disappear, and tests can miss lost facts or redundant reads.
-
-**Suggested handling:** list facts, keep runs and original event revisions deferred, round-trip a nonempty
-fact and include `memory_facts` in the read check.
-
 ### Nineteen links still point to the former CBS guide
 
 A scan with `util/docsBudget.mjs` link helpers found 19 relative links to the missing
@@ -513,18 +485,6 @@ fields can differ on the pinned card (`shared/characterVersions.ts:29–49`). Tr
 
 **Suggested handling:** compare pinned and unpinned chats on one character. Decide whether to resolve each pin
 or document that datasets always use the current card.
-
-### Storage test comments misstate the collection count and setup order
-
-`src/ts/storage/tests/presetSchema.test.ts:645` says fifteen collections. Its assertion at `:1085–1088` and
-`shared/sections.ts:330–353` give 22. `src/ts/storage/tests/installFlatDatabase.ts:106–110` describes chat assembly
-before installation. Lines 117–132 capture chats and order first, install the records, then call `assembleChats`.
-Read only.
-
-**Why it matters:** fixture authors can misunderstand which fields are still available during setup.
-
-**Suggested handling:** reference `COLLECTION_KIND` without repeating its size and distinguish capturing chat data
-from installing it.
 
 ## Plugin data access
 
@@ -829,32 +789,6 @@ Traced in code without a two-tab run.
 before overwriting a changed title. Test two renames separated by a panel refresh.
 
 ## Test tooling
-
-### Message position tests miss a reactive insertion
-
-Removing `notifyMissing` at `src/ts/storage/messagePositions.ts:27` leaves 38 tests passing. The fixture at
-`src/ts/storage/tests/chatStore.messages.test.ts:755` covers the tail path. A temporary subscriber test observed
-only `[-1]` with the notification removed and `[-1, 1]` with the unmodified implementation.
-
-**Why it matters:** a regression in a middle insertion could leave consumers using a stale missing index.
-
-**Suggested handling:** subscribe to a missing ID, insert it after the first row of a longer chat and assert
-the subscriber receives the new index. Check that the test fails without the notification.
-
-### `--e2e-since` selects no spec for Suggestion and Structured Memory Pages changes
-
-`util/agentE2e.mjs` selects a spec when its text names a changed file. `e2e/perChatSends.spec.ts` turns on
-`useAutoSuggestions` (`:262`) and asserts the per-chat suggestion requests and stored `suggestMessages`, and
-`e2e/structuredMemoryUi.spec.ts` drives the Pages tab, but neither names `src/lib/ChatScreens/Suggestion.svelte`,
-`src/lib/Others/StructuredMemory/PagesTab.svelte`, `src/ts/process/structuredMemory.svelte.ts` or
-`server/src/routes/structuredMemory.ts`, so `pnpm --silent test:agent --e2e --e2e-since=<rev>` answers "no spec is
-selected" for a change to them. Run: `perChatSends.spec.ts`, named by hand, failed on a Suggestion regression that the
-`--e2e-since` selection skipped.
-
-**Why it matters:** a session that runs only `--e2e-since` skips the browser specs that cover its change.
-
-**Suggested handling:** name the covered files where the selector reads them (the specs' text), then check that
-`--e2e-since` selects those specs.
 
 ### The boot cache check expects a removed TTS key
 

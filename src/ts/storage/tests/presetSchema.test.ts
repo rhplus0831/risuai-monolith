@@ -642,7 +642,7 @@ describe("ids", () => {
     });
 });
 
-// The partition: the five sections, the fifteen collections with their two selection fields, the
+// The partition: the sections, the collections with their two selection fields, the
 // forwarded root keys (the whole former root, served by the client forwarding layer and never
 // stored; the root preset keys have two owners, the prompt and the model preset, and the profile
 // fields a third), the dropped fields, and the `ITEM_RECORD_FIELDS` collections cover `keyof Database`

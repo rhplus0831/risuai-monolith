@@ -104,10 +104,9 @@ type FixtureCharacter = { chaId: string; chats?: FixtureChat[]; chatPage?: numbe
 
 /**
  * `installFlatDatabase` for a fixture whose characters carry their chats in the legacy shape
- * (`chats`, `chatPage`): the records hold no chats, so each character's chats are held in the chat
- * module as boot assembles them (`assembleChats`, every chat loaded, in the fixture's order),
- * before the installation strips them off the character objects. The chat selection is not made
- * here (`initializeChats` or `selectChat`).
+ * (`chats`, `chatPage`). Capture chats and order before installation strips them from the character
+ * objects, then call `assembleChats` with every chat loaded in fixture order. The caller makes the
+ * selection with `initializeChats` or `selectChat`.
  */
 export function installFlatDatabaseWithChats(raw: object, presetId = "fixture-preset"): string {
     const fields = raw as Record<string, unknown>;

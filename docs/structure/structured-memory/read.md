@@ -247,7 +247,6 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
   `pnpm --silent test:agent memory/structured memoryJobs memoryTasks promptRunner assemble structuredMemoryRoutes normalizeCollections memoryStore shared/contextReport.test.ts shared/tests/chatMemory.test.ts shared/structuredMemory.test.ts`.
 - Focused tab:
   `pnpm --silent test:agent structuredMemory StructuredMemory LogTab MemoryReceiptLine ContextMeter.memory ChatMemoryPanel Chat.interactions DefaultChatScreen.controls CharConfig.emotions src/ts/process/chatStatus.test.ts`.
-  The [slow-test table](../test-harness.md#slow-test-table) lists a shared-file case in `promptRunner.test.ts`.
 - `pnpm --silent test:agent --e2e e2e/structuredMemoryUi.spec.ts` checks slot selection and omissions in Preview, the
   meter and Pages, including a failed embedding in Preview and the meter.
 

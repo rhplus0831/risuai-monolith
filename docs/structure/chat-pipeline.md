@@ -359,7 +359,7 @@ lore.
 - Server:
   `pnpm --silent test:agent server/src/tests/{promptRunner*,assemble*,promptTail,lore,chatTemplate,postProcess}.test.ts`.
   See [memory](memory.md) for memory jobs.
-- `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/{promptRunner*,lore}.test.ts`
+- `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/lore.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).
 - `e2e`: `e2e/perChatSends.spec.ts`, `e2e/rerollCandidates.spec.ts`, `e2e/chatLoreOverrides.spec.ts`,
   `e2e/chatBinding.spec.ts`.
