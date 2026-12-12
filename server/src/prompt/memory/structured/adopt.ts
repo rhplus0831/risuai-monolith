@@ -43,12 +43,14 @@ export type HypaV3Adoption<M> = {
     newId: () => string;
 };
 
-const SENTENCE_END = /[\r\n。！？]|[.!?…]+["'”’)\]}»」』）］】》〉]*(?=\s|$)/;
+// Only the final mark in a run needs to match. The title includes everything before it.
+const SENTENCE_END = /[\r\n。！？]|[.!?…]["'”’)\]}»」』）］】》〉]*(?=\s|$)/;
 
 /** A clamp can drop a trailing lead surrogate, which a sentence can be all of, so the title stays non-blank. */
 function firstSentence(text: string): string {
     const trimmed = text.trim();
-    const end = SENTENCE_END.exec(trimmed);
+    // A boundary beyond the title limit cannot change the clamped prefix.
+    const end = SENTENCE_END.exec(trimmed.slice(0, STRUCTURED_MEMORY_LIMITS.eventTitleChars));
     const sentence = end ? trimmed.slice(0, end.index + end[0].length).trim() : trimmed;
     return clampText(sentence, STRUCTURED_MEMORY_LIMITS.eventTitleChars).trim() || sentence;
 }

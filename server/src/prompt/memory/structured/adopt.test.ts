@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
 import {
     ADOPTED_WRITER_RUN,
@@ -19,6 +19,22 @@ function adopt(data: unknown, messages: Message[] = []) {
     return adoptedEvents({ data, messages, hashOf, newId: () => `adopted-${++id}` });
 }
 
+it("limits sentence matching to the title even when a long punctuation run continues the same word", () => {
+    const limit = STRUCTURED_MEMORY_LIMITS.eventTitleChars;
+    const text = "Wait" + ".!?…".repeat(limit) + "still here.";
+    const search = vi.spyOn(RegExp.prototype, "exec");
+    let longest = 0;
+    let event;
+    try {
+        [event] = adopt({ summaries: [{ text }] });
+        for (const [input] of search.mock.calls) longest = Math.max(longest, input.length);
+    } finally {
+        search.mockRestore();
+    }
+    expect(event).toMatchObject({ title: text.slice(0, limit), summary: text });
+    expect(longest).toBeLessThanOrEqual(limit);
+});
+
 it("preserves whole summary text and stored order while deriving bounded first-sentence titles and pins", () => {
     const long = `  At 3.5 miles, we stopped. ${"More detail. ".repeat(100)}\n`;
     const limit = STRUCTURED_MEMORY_LIMITS.eventTitleChars;
@@ -26,6 +42,8 @@ it("preserves whole summary text and stored order while deriving bounded first-s
         { text: long, title: "At 3.5 miles, we stopped.", isImportant: true },
         { text: `${"L".repeat(limit + 12)}. Next sentence.`, title: "L".repeat(limit), isImportant: false },
         { text: "First line\nSecond line.", title: "First line" },
+        { text: "“Wait...!?” Next sentence.", title: "“Wait...!?”" },
+        { text: "This...continues. Next sentence.", title: "This...continues." },
         { text: "出発。到着", title: "出発。" },
         { text: "出発！到着", title: "出発！" },
         { text: "出発？到着", title: "出発？" },
