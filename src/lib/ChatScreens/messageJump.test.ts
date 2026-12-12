@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { runMessageJump, type MessageJumpDeps, type MessageJumpTarget } from "./messageJump";
 
 type Hooks = Partial<Record<"tick" | "whenRendered" | "settleImages", () => void>>;
@@ -24,7 +24,6 @@ function screen(ids: string[], options: { loadPages?: number; folded?: number } 
         setLoadPagesCalls: [] as number[],
         scrolled: [] as string[],
         rung: [] as string[],
-        isCurrentCalls: 0,
     };
     const hooks: Hooks = {};
     const container = document.createElement("div");
@@ -52,10 +51,7 @@ function screen(ids: string[], options: { loadPages?: number; folded?: number } 
         stop = resolve;
     });
     const deps: MessageJumpDeps = {
-        isCurrent: () => {
-            state.isCurrentCalls += 1;
-            return state.current;
-        },
+        isCurrent: () => state.current,
         stopped,
         messages: () => state.messages,
         foldedIndex: () => state.folded,
@@ -136,8 +132,6 @@ describe("runMessageJump", () => {
         expect(state.clearFoldCalls).toBe(0);
         expect(state.scrolled).toEqual(["7:m7", "10:m10", "10:m10"]);
         expect(state.rung).toEqual(["10:m10"]);
-        // After preparation, at the start of the round, and after each of the four render waits.
-        expect(state.isCurrentCalls).toBe(6);
     });
 
     it("answers gone for an id the chat does not hold, without touching the window", async () => {
@@ -148,15 +142,18 @@ describe("runMessageJump", () => {
         expect(state.scrolled).toEqual([]);
     });
 
-    it("stops once the jump lost the screen after an await, without scrolling", async () => {
+    it.each([
+        { wait: "whenRendered", scrolled: [] },
+        { wait: "settleImages", scrolled: ["7:m7"] },
+    ] as const)("stops scrolling when the jump loses the screen during $wait", async ({ wait, scrolled }) => {
         const { state, deps, hooks } = screen(ids(50));
-        hooks.whenRendered = () => {
+        hooks[wait] = () => {
             state.current = false;
         };
         await expect(runMessageJump("m10", deps)).resolves.toBe("stopped");
         expect(state.setLoadPagesCalls).toEqual([11]);
         expect(state.windowEnds).toEqual([15]);
-        expect(state.scrolled).toEqual([]);
+        expect(state.scrolled).toEqual(scrolled);
         expect(state.rung).toEqual([]);
     });
 
@@ -240,14 +237,11 @@ describe("runMessageJump", () => {
         expect(state.setLoadPagesCalls).toEqual([11]);
         expect(state.windowEnds).toEqual(Array(5).fill(15));
         expect(state.scrolled).toEqual([]);
-        // Preparation, then the start of each round and both waits before looking up the row.
-        expect(state.isCurrentCalls).toBe(1 + 5 * 3);
+        expect(state.rung).toEqual([]);
     });
 
     it("does not scroll a stale row: the final lookups are by the current index and id", async () => {
         const { state, deps, hooks } = screen(ids(50));
-        const scrollTo = vi.fn(deps.scrollTo);
-        deps.scrollTo = scrollTo;
         // The final tick inserts an older message: the last scroll and the ring use the shifted row.
         let ticks = 0;
         hooks.tick = () => {
@@ -257,7 +251,6 @@ describe("runMessageJump", () => {
         await expect(runMessageJump("m10", deps)).resolves.toBe("done");
         expect(state.scrolled).toEqual(["7:m7", "10:m10", "11:m10"]);
         expect(state.rung).toEqual(["11:m10"]);
-        expect(scrollTo).toHaveBeenCalledTimes(3);
     });
 
     it("opens the start of the chat and scrolls to the greeting without mounting the whole history", async () => {
