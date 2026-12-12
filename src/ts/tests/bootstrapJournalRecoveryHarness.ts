@@ -94,14 +94,15 @@ export const ops = (kind?: string) =>
 
 export async function hideUnsent() {
     // A synchronous transport failure leaves the pending batch undispatched, with its before values.
-    vi.stubGlobal(
-        "fetch",
-        vi.fn(() => {
-            throw new TypeError("Page closed before keepalive dispatch");
-        }),
-    );
-    window.dispatchEvent(new Event("pagehide"));
-    await drain();
+    const keepalive = vi.spyOn(globalThis, "fetch").mockImplementation(() => {
+        throw new TypeError("Page closed before keepalive dispatch");
+    });
+    try {
+        window.dispatchEvent(new Event("pagehide"));
+        await drain();
+    } finally {
+        keepalive.mockRestore();
+    }
     return page!.journal.readOwn();
 }
 

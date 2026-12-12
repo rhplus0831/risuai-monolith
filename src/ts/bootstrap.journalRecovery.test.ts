@@ -585,6 +585,11 @@ describe("boot recovery ownership and isolation", () => {
         const liveRows = await live.readOwn();
         const createdAt = (await orphan.readOwn())[0].createdAt;
         await orphan.close();
+        // Keep the revision and length valid so only membership rules out replaying the order.
+        const retained = { id: "retained", name: "Kept", note: "", localLore: [], message: [] };
+        server.chatBatch([
+            { characterId: "c", chatId: retained.id, baseRevision: null, ops: [{ op: "create", chat: retained }] },
+        ]);
         const page = await openPage();
         expect(await page.journal.start()).toBe(true);
         expect(
@@ -601,7 +606,7 @@ describe("boot recovery ownership and isolation", () => {
                     scope: "order",
                     target: "c",
                     version: page.journal.nextVersion(),
-                    layers: { latest: { ids: ["chat"], baseRevision: "order-base" } },
+                    layers: { latest: { ids: ["chat"], baseRevision: server.order("c")!.revision } },
                 },
             ]),
         ).toEqual(["written", "written"]);
@@ -629,16 +634,12 @@ describe("boot recovery ownership and isolation", () => {
                 ...(body.chatOrders ?? []),
             ]);
         expect(chatWork).toEqual([]);
+        const drafts = chatRows.map(({ scope, target, layers }) => expect.objectContaining({ scope, target, layers }));
+        expect(page.recoveryDrafts.entries).toEqual(expect.arrayContaining(drafts));
+        expect(page.recoveryDrafts.entries).toHaveLength(2);
+        expect(await page.journal.listDrafts()).toEqual(expect.arrayContaining(drafts));
         expect(await page.journal.readOwn()).toEqual([]);
         expect(await live.readOwn()).toEqual(liveRows);
-        expect(page.recoveryDrafts.entries).toHaveLength(2);
-        expect(page.recoveryDrafts.entries).toEqual(
-            expect.arrayContaining(
-                chatRows.map((row) =>
-                    expect.objectContaining({ scope: row.scope, target: row.target, layers: row.layers }),
-                ),
-            ),
-        );
     });
 
     it("lists other epochs, refused records and malformed records as durable drafts without replay", async () => {
