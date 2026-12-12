@@ -2,6 +2,10 @@ import { afterAll, afterEach, vi } from "vitest";
 import { installSelectiveModuleReset } from "./vitest.resetModules.ts";
 import { testNetwork } from "./vitest.testNetwork.ts";
 
+// Keep server journals under each fixture's save directory. Tests can set their own overrides after setup.
+delete process.env.RISU_DIAGNOSTICS_DIR;
+delete process.env.RISU_DIAGNOSTICS_MAX_BYTES;
+
 // Test-only shim for happy-dom's `Node.prototype.nodeName`.
 //
 // happy-dom's base getter (happy-dom/lib/nodes/node/Node.js) returns "" and relies on

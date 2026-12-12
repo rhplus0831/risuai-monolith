@@ -817,6 +817,9 @@ try {
     }
 
     phase = "loading the server modules";
+    // This process hosts the copy. Keep its journal under the temporary save too.
+    delete process.env.RISU_DIAGNOSTICS_DIR;
+    delete process.env.RISU_DIAGNOSTICS_MAX_BYTES;
     const installed = await installPrototypeMeters();
     const { createServerContext } = await import(pathToFileURL(path.join(ROOT, "server/src/app.ts")).href);
     phase = "building the server context";

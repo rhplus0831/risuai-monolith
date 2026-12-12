@@ -409,6 +409,8 @@ async function measureBoot() {
     const {
         RISU_HOST,
         RISU_SAVE_DIR,
+        RISU_DIAGNOSTICS_DIR,
+        RISU_DIAGNOSTICS_MAX_BYTES,
         RISU_AGENT_DEV_AUTH_BYPASS,
         RISU_PASSWORD_SHA256,
         NODE_OPTIONS,
