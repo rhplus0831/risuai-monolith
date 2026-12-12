@@ -97,7 +97,6 @@ async function openCharacter(c, chaId) {
     }
     await c.page.locator(`[data-char-id="${chaId}"]`).first().waitFor({ timeout: 60_000 });
     await c.page.locator(`[data-char-id="${chaId}"]`).first().click();
-    await c.page.waitForTimeout(1000);
     await c.page.getByRole("button", { name: "Character", exact: true }).first().click();
     await description(c.page).waitFor({ timeout: 15_000 });
 }
@@ -108,17 +107,19 @@ async function openImageSettings(c) {
         await c.page.locator("button:has(svg.lucide-list)").first().click();
     }
     await c.settingsButton.click();
-    await c.page.waitForTimeout(500);
     await menu(c.page, "Image Generation").click();
     await width(c.page).waitFor({ timeout: 15_000 });
 }
 
 try {
-    const A = await client("A");
-    await A.open();
+    // The first UI save can be stored before its tab clears the draft journal. Keep that journal
+    // separate so the seed's new UI revision cannot turn the pending save into a recovery draft.
+    const setup = await client("setup");
+    await setup.open();
+    const ui = await readInitialUi(api);
+    await setup.page.context().close();
 
     // Seed through the routes: setup done, the legacy GUI, NovelAI images, one character with a chat.
-    const ui = await readInitialUi(api);
     epoch = ui.epoch ?? epoch;
     const media = await single("memoryTranslateMedia");
     const order = await single("characterOrder");
@@ -172,6 +173,7 @@ try {
     );
 
     // Open: A and B both show the character's editor.
+    const A = await client("A");
     await A.open();
     await openCharacter(A, chaId);
     const B = await client("B");
