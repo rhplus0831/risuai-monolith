@@ -2260,14 +2260,18 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         services,
         listTools: (ctx) => (jobTools ? jobTools.list(ctx) : Promise.resolve(null)),
         async withChatReadView(run) {
-            const previous = chatReadView;
             fence();
+            // Display runs already own a fixed transcript and can only write their variable overlay.
+            if (deps.frozen) return run();
+            const previous = chatReadView;
             refreshAll();
             const stored = scopeChat(scope) ?? lastChat;
+            // Refreshes and reduceChatOps replace message lists and edited rows. Capture the roots
+            // because queued note and scriptstate writes replace fields on the live chat in place.
             chatReadView = stored
                 ? {
-                      stored: structuredClone(stored),
-                      chat: structuredClone(working?.chat ?? liveChat()),
+                      stored: { ...stored },
+                      chat: { ...(working?.chat ?? liveChat()) },
                       revision: scope.chatRevision,
                   }
                 : null;

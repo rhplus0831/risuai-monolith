@@ -368,7 +368,7 @@ describe("Lua and command history during a reroll", () => {
         ]);
     });
 
-    function runSetupFor(h: ReturnType<typeof history>) {
+    function runSetupFor(h: ReturnType<typeof history>, frozen = false) {
         return createRunSetup(
             h.job,
             {
@@ -388,8 +388,31 @@ describe("Lua and command history during a reroll", () => {
             createJobRunState(h.job, pool.createBudget()),
             h.scope,
             { runCharacterId: "c", engineCharacterId: "c" },
+            { frozen },
         );
     }
+
+    it.each([
+        { mode: "editRequest", reroll: false, expected: "4:Previous reply." },
+        { mode: "editRequest", reroll: true, expected: "3:First comment." },
+        { mode: "editDisplay", reroll: false, expected: "4:Previous reply." },
+    ])("reads $mode history (reroll $reroll) without deep-cloning the chat", async ({ mode, reroll, expected }) => {
+        const run = runSetupFor(history(reroll), mode === "editDisplay");
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        try {
+            const outcome = await run.runLua(
+                `listenEdit("${mode}", function(id)
+                    return getChatLength(id) .. ":" .. getChatData(id, 1)
+                end)`,
+                { mode, lowLevelAccess: false, data: "[]" },
+            );
+            expect(outcome.error).toBeUndefined();
+            expect(outcome.res).toBe(expected);
+            expect(clone.mock.calls.filter(([value]) => (value as Chat)?.id === "k")).toHaveLength(0);
+        } finally {
+            clone.mockRestore();
+        }
+    });
 
     async function command(h: ReturnType<typeof history>, line: string) {
         const run = runSetupFor(h);

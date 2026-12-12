@@ -220,6 +220,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   (`setFullChatMain`) fails closed without a read view or when the stored chat differs from the view. Queued variable
   and note setters update the view immediately; their flush advances its revision only across the job's own write, never
   an external edit.
+- A live Lua read view shares the scope's message lists, rows and nested metadata. Replace these on edits to preserve
+  the view across awaits. Frozen display runs read the target's fixed transcript directly.
 - A trigger effect or Lua function that changes a character writes one field of the run's character; never the selected
   index or the whole working copy.
 - While the job's chat is pinned to a character version snapshot, `patchCharacter` in `server/src/lua/bindings.ts`
