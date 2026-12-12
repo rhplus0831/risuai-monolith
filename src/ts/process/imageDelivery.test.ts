@@ -222,6 +222,22 @@ describe("generated image delivery", () => {
         }
     });
 
+    it.each([
+        ["dalle", { error: { message: "prompt refused" } }, '{"error":{"message":"prompt refused"}}'],
+        ["wavespeed", { message: "unknown model" }, 'Submit task failed 400: {"message":"unknown model"}'],
+        ["dalle", "request failed", "request failed"],
+        ["wavespeed", "request failed", "Submit task failed 400: request failed"],
+    ] as const)("alerts the %s error body %j without changing the displayed image", async (provider, data, message) => {
+        settings.memoryTranslateMedia.sdProvider = provider;
+        deps.auxFetchJson.mockResolvedValueOnce({ ok: false, status: 400, data });
+        const before = get(CharEmotion);
+
+        await expect(stableDiff(char, "describe the garden")).resolves.toBe(false);
+        expect(deps.alert).toHaveBeenCalledExactlyOnceWith(message);
+        expect(deps.auxFetchJson).toHaveBeenCalledOnce();
+        expect(get(CharEmotion)).toBe(before);
+    });
+
     it("answers the imggen job callback true only after Imagen has reached the real display store", async () => {
         const jobId = "image-delivery-job";
         jobs.push(jobId);

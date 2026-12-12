@@ -203,6 +203,11 @@ async function fetchAuxiliaryImageJson(op: string, url: string, init: Parameters
     }
 }
 
+/** auxFetchJson returns parsed JSON or the original text on failure. */
+function imageErrorText(data: unknown): string {
+    return typeof data === "string" ? data : JSON.stringify(data);
+}
+
 async function generateAIImageForProvider(
     genPrompt: string,
     currentChar: character,
@@ -623,7 +628,7 @@ async function generateAIImageForProvider(
             img = `data:image/png;base64,${img}`;
             return deliverGeneratedImage(img, currentChar, returnSdData, signal);
         } else {
-            alertError(Buffer.from(da.data).toString());
+            alertError(imageErrorText(da.data));
             return false;
         }
     }
@@ -1040,7 +1045,7 @@ async function generateAIImageForProvider(
                  * */
                 requestId = requestResponse.data.data.id;
             } else {
-                alertError(`Submit task failed ${requestResponse.status}: ${requestResponse.data}`);
+                alertError(`Submit task failed ${requestResponse.status}: ${imageErrorText(requestResponse.data)}`);
                 return false;
             }
 
