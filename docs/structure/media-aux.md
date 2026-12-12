@@ -134,6 +134,8 @@ aux-model selector, and playground tools.
   supplied value.
 - Keep `sayTTS`'s hook and cancellation contract for both buffered playback paths. `stopTTS` has tab-wide scope across
   [concurrent chats](chat-pipeline.md#limitations).
+- `sayTTS` skips blank text after quote filtering and preprocessing. OpenAI `pcm` stays raw in the cache and audio
+  hooks. If the final MIME type is `audio/pcm`, `decodeOpenAIPcm` reads mono 24 kHz signed 16-bit little-endian samples.
 - Hugging Face TTS trims model-id whitespace and trailing slashes for both the request URL and synthesis cache key.
 - Keyed answers pass the server's credential-echo checks. Exact string echoes include short credentials.
   `Redactor.carries` in `server/src/llm/redact.ts` checks substrings for credentials of at least six characters. Binary

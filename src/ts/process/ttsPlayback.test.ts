@@ -88,6 +88,10 @@ class AudioContextMock {
     destination = {};
     close = vi.fn(async () => undefined);
     decodeAudioData = decode;
+    createBuffer = vi.fn((_channels: number, length: number, _sampleRate: number) => {
+        const samples = new Float32Array(length);
+        return { getChannelData: (_channel: number) => samples };
+    });
     gain = { gain: { value: 1 }, connect: vi.fn() };
     createGain = vi.fn(() => this.gain);
     constructor() {
@@ -175,6 +179,48 @@ afterEach(() => {
 });
 
 describe("sayTTS and stopTTS", () => {
+    it("skips empty quoted speech and sends only the quoted text when present", async () => {
+        const speaker = { ...character("elevenlab"), ttsReadOnlyQuoted: true };
+        await sayTTS(speaker, "Only narration.");
+        await sayTTS(speaker, '"" 「  」');
+        expect(deps.auxFetch).not.toHaveBeenCalled();
+        expect(sources).toHaveLength(0);
+        expect(deps.alert).not.toHaveBeenCalled();
+
+        await sayTTS(speaker, 'She said "Hello" and 「goodbye」.');
+        expect(deps.auxFetch).toHaveBeenCalledOnce();
+        expect(elevenCalls()[0][2].body.text).toBe("Hellogoodbye");
+    });
+
+    it("plays OpenAI PCM as signed little-endian mono samples and honors a replacement codec on replay", async () => {
+        const speaker = character("openai");
+        speaker.oaiTTSConfig = { enabled: true, format: "pcm" };
+        const pcm = new Uint8Array([0, 128, 0, 0, 0, 64, 255, 127]);
+        deps.globalFetch.mockResolvedValueOnce({ ok: true, data: pcm });
+        await sayTTS(speaker, "Hello");
+        expect(deps.globalFetch.mock.calls[0][1].body.response_format).toBe("pcm");
+        expect(decode).not.toHaveBeenCalled();
+        expect(contexts[0].createBuffer).toHaveBeenCalledExactlyOnceWith(1, 4, 24000);
+        const buffer = contexts[0].createBuffer.mock.results[0].value;
+        expect(Array.from(buffer.getChannelData(0))).toEqual([-1, 0, 0.5, 32767 / 32768]);
+        expect(sources[0].buffer).toBe(buffer);
+        expect(sources[0].start).toHaveBeenCalledOnce();
+
+        const replacement = new Uint8Array([1, 2, 3]).buffer;
+        const post = vi.fn((_ctx: AfterTTSContext) => ({ audio: replacement, mimeType: "audio/wav" }));
+        registerTTSPostprocessor(post);
+        try {
+            await sayTTS(speaker, "Hello");
+            expect(deps.globalFetch).toHaveBeenCalledOnce();
+            expect(post.mock.calls[0][0].mimeType).toBe("audio/pcm");
+            expect(new Uint8Array(post.mock.calls[0][0].audio)).toEqual(pcm);
+            expect(decode).toHaveBeenCalledExactlyOnceWith(replacement);
+            expect(deps.alert).not.toHaveBeenCalled();
+        } finally {
+            unregisterTTSPostprocessor(post);
+        }
+    });
+
     it("reuses synthesis while running hooks and decoding fresh, detachable buffers on every playback", async () => {
         const seen: number[][] = [];
         const post: TTSHookFn<AfterTTSContext, AfterTTSResult> = (ctx) => {

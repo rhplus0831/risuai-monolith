@@ -286,6 +286,17 @@ function retireSpeech(playback: SpeechPlayback) {
     void playback.context.close().catch(() => {});
 }
 
+/** OpenAI's pcm format has no file header for decodeAudioData. */
+function decodeOpenAIPcm(context: AudioContext, audio: ArrayBuffer): AudioBuffer {
+    const samples = new DataView(audio);
+    const buffer = context.createBuffer(1, Math.floor(samples.byteLength / 2), 24000);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < channel.length; i++) {
+        channel[i] = samples.getInt16(i * 2, true) / 32768;
+    }
+    return buffer;
+}
+
 /**
  * Both buffered playback paths share cancellation and context cleanup. `playAudio`,
  * the GPT-SoVITS gain path, and VITS all arrive here with their final bytes. VITS's
@@ -297,12 +308,15 @@ function retireSpeech(playback: SpeechPlayback) {
  * A cancelled or failed decode closes its unused context; rejection after Stop closed
  * the decoding context is suppressed so cancellation produces no alert.
  */
-async function playProcessedAudio(audio: ArrayBuffer, ctx: TTSPlaybackContext, volume = 1) {
+async function playProcessedAudio(audio: ArrayBuffer, ctx: TTSPlaybackContext, mimeType?: string, volume = 1) {
     if (ctx.generation !== stopGeneration || ctx.signal?.aborted) return;
     const context = new AudioContext();
     pendingContexts.add(context);
     try {
-        const decoded = await context.decodeAudioData(audio);
+        const decoded =
+            ctx.ttsMode === "openai" && mimeType === "audio/pcm"
+                ? decodeOpenAIPcm(context, audio)
+                : await context.decodeAudioData(audio);
         const source = context.createBufferSource();
         source.buffer = decoded;
         if (volume !== 1) {
@@ -393,7 +407,7 @@ async function playAudio(audio: ArrayBuffer, mimeType: string, ctx: TTSPlaybackC
     const processed = await runPostprocessorPipeline(audio, mimeType, ctx);
     if (processed.skip) return;
 
-    await playProcessedAudio(processed.audio, ctx);
+    await playProcessedAudio(processed.audio, ctx, processed.mimeType);
 }
 
 /**
@@ -456,6 +470,7 @@ export async function sayTTS(character: ClientCharacter, text: string, abortSign
             return;
         }
         text = beforeResult.ctx.text;
+        if (!text.trim()) return;
         const hookCtx = { ttsMode: character.ttsMode ?? "", characterId: character.chaId, generation, signal };
 
         if (character.ttsMode === "webspeech") {
@@ -506,7 +521,7 @@ export async function sayTTS(character: ClientCharacter, text: string, abortSign
             synthesisCharacter.ttsMode === "gptsovits" ? synthesisCharacter.gptSoVitsConfig.volume : undefined;
         if (volume !== undefined && volume !== 1) {
             const processed = await runPostprocessorPipeline(audio.bytes.slice().buffer, audio.mimeType, hookCtx);
-            if (!processed.skip) await playProcessedAudio(processed.audio, hookCtx, volume);
+            if (!processed.skip) await playProcessedAudio(processed.audio, hookCtx, processed.mimeType, volume);
         } else {
             await playAudio(audio.bytes.slice().buffer, audio.mimeType, hookCtx);
         }
@@ -675,9 +690,6 @@ async function synthesize(
             break;
         }
         case "novelai": {
-            if (text === "") {
-                break;
-            }
             const encodedText = encodeURIComponent(text);
             const encodedSeed = encodeURIComponent(character.naittsConfig.voice);
 
