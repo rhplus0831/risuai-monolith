@@ -71,6 +71,32 @@ afterEach(async () => {
 });
 
 describe("composer ownership", () => {
+    it("leaves another tab's live hand-off alone until that tab closes", async () => {
+        const sender = await start();
+        const reader = await start();
+        const pending = { ...send, requestId: "request", requestEpoch: "epoch" };
+        await sender.putComposerSend(chatKey, pending);
+        expect(await reader.readComposerSend(chatKey)).toBeNull();
+        expect(await reader.listComposerValues()).toEqual([pending]);
+        expect(await sender.readComposerSend(chatKey)).toEqual(pending);
+        await sender.close();
+        expect(await reader.readComposerSend(chatKey)).toEqual(pending);
+    });
+
+    it.each([undefined, { requestId: "request", requestEpoch: "epoch" }])(
+        "releases a failed send only for the matching tab, even with unchanged identity %j",
+        async (retained) => {
+            const sender = await start();
+            const reader = await start();
+            const pending = { ...send, ...retained };
+            await sender.putComposerSend(chatKey, pending);
+            await reader.updateComposerRequest(chatKey, pending, retained);
+            expect(await reader.readComposerSend(chatKey)).toBeNull();
+            await sender.updateComposerRequest(chatKey, pending, retained);
+            expect(await reader.readComposerSend(chatKey)).toEqual(pending);
+        },
+    );
+
     it.each([
         { writerId: "tab-a", writerVersion: 2 },
         { writerId: "tab-b", writerVersion: 1 },

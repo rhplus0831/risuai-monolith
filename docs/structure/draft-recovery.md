@@ -50,6 +50,9 @@
   editable row's observed writer id and version (`ComposerMatch`), so one tab never deletes another tab's newer draft.
   Read `checkComposerValue` and the composer method comments for compatibility and atomic swaps; composer timing and
   guarded restore are in [chat pipeline](chat-pipeline.md#composer-and-drafts).
+- A new hand-off carries its tab's `sendOwner`. `readComposerSend` hides another tab's hand-off while that tab holds its
+  owner lock. A failed send releases the marker on settlement, even when the request id stays the same. Older rows
+  remain readable, and the read-only inlay claim listing includes active sends.
 - The `draftJournal.ts` header names the row formats and what a draft-send hand-off preserves. `checkComposerValue`
   validates the `sent: "draft"` marker with its `userMessageId`.
 - Before another send replaces a hand-off that was never placed back, the journal moves its whole snapshot, in the same

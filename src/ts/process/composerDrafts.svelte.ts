@@ -39,13 +39,13 @@ import {
  *   the caller passes one (an ordinary Send; Continue passes none), its request id and the current
  *   epoch. A draft send marks which box was sent and retains the whole raw composer. Typing or clearing
  *   during the send writes only the draft row.
- * - `settleSend` with `landed` false updates the request identity of both rows, for hidden or unmounted
+ * - `settleSend` with `landed` false updates matching rows, including a displaced send, for hidden or unmounted
  *   chats too (`updateComposerRequest` in `src/ts/storage/draftJournal.ts`: a known end clears its
  *   request id from the matching attempt, an uncertain end adds it to a matching row that has none, and
  *   a row with another request id is left alone). That hand-off stays until `placeSend` or `restore`
  *   replaces it; a landed send's is removed.
  * - Active send ids are module-level (`sending`) and outlive the screen, so a remount never restores a
- *   send still running.
+ *   send still running. The journal omits hand-offs still owned by other live tabs.
  * - `restore` applies a journal read only to the same still-empty, unchanged composer; a draft typed
  *   during a send wins over the hand-off. The caller's `RestoreChecks` decide the rest: a landed send is
  *   dropped, an unknown load outcome keeps the draft and its message id, a missing inlay is dropped and a

@@ -1944,6 +1944,7 @@ describe("draft box journal compatibility", () => {
                 format: 1,
                 type: "composer",
                 chatKey: key,
+                ...(sending ? { sendOwner: journal.tabId } : {}),
                 createdAt: T0,
                 updatedAt: T0,
                 value,

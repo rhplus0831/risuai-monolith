@@ -18,6 +18,8 @@ import { isJournalEligible } from "./journalEligibility";
  * composer, so typing during that send never replaces what was sent. Composer writes keep
  * `createdAt` while the row is live; a write after expiry starts a new entry. A landed send deletes
  * only a hand-off still carrying its id and drops that id from the draft, keeping the draft's text.
+ * A new hand-off records the sending tab. Other tabs leave it alone during automatic restore until
+ * the attempt settles or its owner lock becomes available. Older hand-offs have no owner.
  * A displaced hand-off moves unchanged to a recovery draft key, where draft eviction and expiry apply.
  * `listComposerValues` reads all unexpired editable, hand-off, and displaced composer values without
  * mutating rows or writer fences, and includes this page's fallback hand-offs and recovery drafts.
@@ -66,8 +68,8 @@ import { isJournalEligible } from "./journalEligibility";
  *   `risu-journal-owner:<tabId>` for the page's life (`start`). A refused lock (a duplicated tab copied
  *   the id) mints a new id. Rows of a tab whose owner lock can be taken under `risu-journal-recover`
  *   are a closed tab's: `adoptOrphans` re-keys them to this tab in one transaction while holding that
- *   lock. No IndexedDB, no Web Locks, or no usable `sessionStorage`: the journal is off and every call
- *   answers as if empty. Startup's seed read and orphan transactions use the open deadline; expiry
+ *   lock. Without IndexedDB, Web Locks or usable `sessionStorage`, only page-local hand-offs and
+ *   displaced sends remain. Startup's seed read and orphan transactions use the open deadline; expiry
  *   aborts the transaction and reports `journalFailed` `timeout`. A failed start releases ownership.
  *   Closing drains calls within the same bound, aborts remaining transactions, closes the connection,
  *   and releases ownership. A hand-off the journal could not write can still be offered as a recovery
@@ -218,6 +220,7 @@ export type ComposerEntry = Omit<RowBase, "format"> & {
     type: "composer";
     chatKey: string;
     updatedAt: number;
+    sendOwner?: string;
     value: ComposerValue;
 };
 
@@ -371,7 +374,10 @@ export function checkJournalRow(value: unknown): JournalRow | null {
                 ? (value as JournalRow)
                 : null;
         case "composer":
-            return isString(value.chatKey) && isTime(value.updatedAt) && checkComposerValue(value.value)
+            return isString(value.chatKey) &&
+                isTime(value.updatedAt) &&
+                (value.sendOwner === undefined || isString(value.sendOwner)) &&
+                checkComposerValue(value.value)
                 ? (value as JournalRow)
                 : null;
         default:
@@ -537,7 +543,10 @@ export interface DraftJournal {
     readChatDraftRetry(id: string): Promise<{ version: number; retry?: ChatDraftRetry } | null>;
     saveChatDraftRetry(id: string, version: number, retry: ChatDraftRetry): Promise<boolean>;
     listDrafts(): Promise<DraftEntry[]>;
-    /** Whether the draft is gone: true once deleted or already absent; false on a failure or while off. */
+    /**
+     * True once deleted or already absent, false on failure. While off, only a displaced send
+     * held on this page can be deleted and return true.
+     */
     removeDraft(id: string): Promise<boolean>;
     /** Restores this recovery into the empty composer only while its mounted owner accepts placement. */
     restoreComposerDraft(
@@ -549,6 +558,7 @@ export interface DraftJournal {
     readComposer(chatKey: string): Promise<ComposerValue | null>;
     /** All unexpired composer-related values, including memory fallbacks; null means the read failed. */
     listComposerValues(): Promise<ComposerValue[] | null>;
+    /** Omits another live tab's in-flight send. The sending page also checks its own active sends. */
     readComposerSend(chatKey: string): Promise<ComposerSend | null>;
     /**
      * Writes the chat's draft. With `takeOver`, a written draft also deletes the hand-off still carrying
@@ -563,7 +573,8 @@ export interface DraftJournal {
         expected?: ComposerMatch,
     ): Promise<WriteOutcome>;
     /**
-     * Updates both rows in one write transaction, checking message id and any stored request id.
+     * Checks the hand-off, editable draft and displaced recovery row in one write transaction,
+     * matching the message id, any stored request id and any sending tab. Releases matching ownership.
      * Clears a known attempt's identity or adds retained identity only to a matching row without it;
      * absent, expired, unreadable and newer-attempt rows stay untouched. Composer fields and createdAt
      * survive; ordinary write budgets and failure reporting still apply.
@@ -574,9 +585,9 @@ export interface DraftJournal {
         retained?: { requestId: string; requestEpoch: string },
     ): Promise<void>;
     /**
-     * The send landed: deletes its hand-off and drops its ids from a draft still carrying them (text
-     * typed again during the send stays), in one transaction. A matching legacy sending hand-off in
-     * the draft row is deleted too.
+     * A landed send deletes its matching hand-off and displaced recovery row in one transaction.
+     * The editable draft loses the send's ids but keeps text typed again during the send.
+     * A matching legacy sending hand-off in the draft row is deleted too.
      */
     settleComposerSend(chatKey: string, userMessageId: string): Promise<void>;
     /** Deletes only the observed editable row, additionally checking `userMessageId` when supplied. */
@@ -2075,6 +2086,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             if (row) {
                 // Removing the sending marker makes this move smaller than its source, even at the budget limit.
                 const editable = { ...row, updatedAt: now(), value };
+                delete editable.sendOwner;
                 editable.size = sizeOf(editable);
                 store.put(editable, composerKey(chatKey));
                 store.delete(key);
@@ -2090,9 +2102,20 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
     function readComposerRow(key: string): Promise<ComposerValue | null> {
         return afterStart(null, async () => {
             try {
-                return await withDatabase("readonly", async (store) => {
-                    const row = checkJournalRow(await requestValue(store.get(key)));
-                    return row?.type === "composer" && !isExpired(row.createdAt, now()) ? row.value : null;
+                const read = () =>
+                    withDatabase("readonly", async (store) => {
+                        const row = checkJournalRow(await requestValue(store.get(key)));
+                        return row?.type === "composer" && !isExpired(row.createdAt, now()) ? row : null;
+                    });
+                const row = await read();
+                const owner = row?.sendOwner;
+                if (!owner || owner === tabId) return row?.value ?? null;
+                // Only probe outside IndexedDB. The owner may have settled or another send may have
+                // replaced this row between our read and the lock grant.
+                return await locks!.request(ownerLockName(owner), { ifAvailable: true }, async (lock) => {
+                    if (!lock) return null;
+                    const current = await read();
+                    return current?.sendOwner === owner ? current.value : null;
                 });
             } catch (error) {
                 reportFailure(error, "readFailed");
@@ -2208,6 +2231,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                 skip,
                 consumed,
                 movedId && draftKey(movedId),
+                tabId!,
             );
             if (result === "written" && consumed) store.delete(editable);
             if (fallback && !previous.durable) {
@@ -2254,12 +2278,11 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         }
         const update: ComposerUpdate = (row, time) => {
             if (!row || isExpired(row.createdAt, time) || row.value.userMessageId !== userMessageId) return;
+            if (row.sendOwner && row.sendOwner !== tabId) return;
             if (row.value.requestId !== undefined && row.value.requestId !== requestId) return;
-            if (identity) {
-                if (row.value.requestId !== undefined) return;
-                return { ...row.value, ...identity };
-            }
-            if (row.value.requestId === undefined) return;
+            if (identity && row.value.requestId === undefined) return { ...row.value, ...identity };
+            // Even a retained request or a send without a request id has now stopped running.
+            if (identity || row.value.requestId === undefined) return row.sendOwner ? row.value : undefined;
             const { requestId: previousId, requestEpoch: previousEpoch, ...value } = row.value;
             return value;
         };
@@ -2322,7 +2345,13 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         });
     }
 
-    function composerRow(chatKey: string, copy: ComposerValue, createdAt: number, updatedAt: number): ComposerEntry {
+    function composerRow(
+        chatKey: string,
+        copy: ComposerValue,
+        createdAt: number,
+        updatedAt: number,
+        sendOwner?: string,
+    ): ComposerEntry {
         const { draft, sent, ...ordinary } = copy;
         const row: ComposerEntry = {
             format: draft || sent ? COMPOSER_DRAFT_FORMAT : JOURNAL_FORMAT,
@@ -2330,6 +2359,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             chatKey,
             createdAt,
             updatedAt,
+            ...(sendOwner ? { sendOwner } : {}),
             value: { ...ordinary, ...(draft ? { draft } : {}), ...(sent ? { sent } : {}) },
             size: 0,
         };
@@ -2351,6 +2381,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         skip: (reason: SyncReason) => void,
         replaced: ComposerEntry | null = null,
         protectedDraft?: string,
+        sendOwner?: string,
     ): Promise<WriteOutcome> {
         const raw: unknown = await requestValue(store.get(key));
         const existing = checkJournalRow(raw);
@@ -2366,7 +2397,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             return "skipped";
         }
         const createdAt = existing && !isExpired(existing.createdAt, time) ? existing.createdAt : time;
-        const row = composerRow(chatKey, copy, createdAt, time);
+        const row = composerRow(chatKey, copy, createdAt, time, sendOwner);
         if (row.size > MAX_JOURNAL_ENTRY_BYTES) {
             skip("tooLarge");
             return "skipped";
