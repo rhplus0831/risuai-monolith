@@ -2,7 +2,7 @@
     import { getModelInfoForMode } from "src/ts/model/modellist";
     import { selectedCharacter, characterList } from "src/ts/storage/characterStore.svelte";
     import { effectiveCharacter, resolvedEffectiveCharacterNow } from "src/ts/storage/characterVersions.svelte";
-    import { settings, activePreset, activePersona, currentPersonaRecord } from "src/ts/storage/settingsViews.svelte";
+    import { settings, activePersona, currentPersonaRecord } from "src/ts/storage/settingsViews.svelte";
     import Suggestion from "./Suggestion.svelte";
     import {
         CameraIcon,
@@ -32,7 +32,6 @@
     } from "@lucide/svelte";
     import {
         PlaygroundStore,
-        DynamicGUI as MobileGUI,
         createSimpleCharacter,
         hypaV3ModalOpen,
         memoPanelOpen,
@@ -3352,14 +3351,5 @@
     .chat-process-stage-4 {
         border-top: 0.4rem solid #8b5cf6;
         border-left: 0.4rem solid #8b5cf6;
-    }
-
-    @keyframes spin {
-        0% {
-            transform: rotate(0deg);
-        }
-        100% {
-            transform: rotate(360deg);
-        }
     }
 </style>
