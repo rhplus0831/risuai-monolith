@@ -33,6 +33,7 @@
     const DEFAULT_BAND_RATIO = 0.15;
     const FULL_DP_LIMIT = 100;
     const BANDED_DP_LIMIT = 1000;
+    const MAX_WORD_EDITS = 512;
 
     // Types
     // -----------------------------------------------------------------------------
@@ -250,13 +251,13 @@
             onClose();
             return;
         }
-        diffStyle;
         isFlatText;
         expandedRanges = [];
         void recomputeDiff(firstCards, secondCards);
     });
 
     $effect(() => {
+        diffStyle;
         showOnlyChanges;
         contextRadius;
         expandedRanges = [];
@@ -264,6 +265,16 @@
 
     // Style helpers (classnames)
     // -----------------------------------------------------------------------------
+    // Both styles use the same word tokens. Line shows each modification as a removal and an addition.
+    function lineCounts(counts: DiffCounts): DiffCounts {
+        if (diffStyle === "intraline") return counts;
+        return {
+            modifiedCount: 0,
+            addedCount: counts.addedCount + counts.modifiedCount,
+            removedCount: counts.removedCount + counts.modifiedCount,
+        };
+    }
+
     const pillBase = "px-2 py-1 text-xs cursor-pointer select-none";
     const pillActive = "text-black bg-white";
     const pillInactive = "text-textcolor2 bg-transparent";
@@ -455,25 +466,21 @@
         const runId = ++diffRunId;
 
         if (isFlatText) {
-            const r = await computeDiffFlat(renderRaw(firstCards), renderRaw(secondCards), diffStyle);
+            const r = await computeDiffFlat(renderRaw(firstCards), renderRaw(secondCards));
             if (runId !== diffRunId) return;
             diffResult = r;
             cardDiffResult = null;
             return;
         }
 
-        const cr = await computeCardViewDiff(firstCards, secondCards, diffStyle);
+        const cr = await computeCardViewDiff(firstCards, secondCards);
         if (runId !== diffRunId) return;
         cardDiffResult = cr;
         diffResult = null;
     }
 
-    async function computeCardViewDiff(
-        prompt1: PromptCard[],
-        prompt2: PromptCard[],
-        style: DiffStyle,
-    ): Promise<CardDiffResult> {
-        const summary = await computeDiffCardLine(prompt1, prompt2, style);
+    async function computeCardViewDiff(prompt1: PromptCard[], prompt2: PromptCard[]): Promise<CardDiffResult> {
+        const summary = await computeDiffCardLine(prompt1, prompt2);
         const out: CardBodyDiff[] = [];
 
         let modifiedCount = 0;
@@ -496,7 +503,7 @@
             }
             if (part.k === "add") {
                 const cardLines = cardsToLines([part.card]);
-                const bodyLines = await computeDiffLineByLine([], cardLines, style);
+                const bodyLines = await computeDiffLineByLine([], cardLines);
                 out.push({ k: "add", bodyLines });
 
                 modifiedCount += bodyLines.counts.modifiedCount;
@@ -506,7 +513,7 @@
             }
             if (part.k === "remove") {
                 const cardLines = cardsToLines([part.card]);
-                const bodyLines = await computeDiffLineByLine(cardLines, [], style);
+                const bodyLines = await computeDiffLineByLine(cardLines, []);
                 out.push({ k: "remove", bodyLines });
 
                 modifiedCount += bodyLines.counts.modifiedCount;
@@ -517,7 +524,7 @@
             if (part.k === "modify") {
                 const leftLines = cardsToLines([part.left]);
                 const rightLines = cardsToLines([part.right]);
-                const bodyLines = await computeDiffLineByLine(leftLines, rightLines, style);
+                const bodyLines = await computeDiffLineByLine(leftLines, rightLines);
 
                 out.push({ k: "modify", left: part.left, right: part.right, bodyLines });
 
@@ -534,11 +541,7 @@
         };
     }
 
-    async function computeDiffCardLine(
-        prompt1: PromptCard[],
-        prompt2: PromptCard[],
-        style: DiffStyle,
-    ): Promise<CardDiffSummary> {
+    async function computeDiffCardLine(prompt1: PromptCard[], prompt2: PromptCard[]): Promise<CardDiffSummary> {
         const diff = await loadDiffModule();
         const arrayDiffs = diff.diffArrays(prompt1, prompt2, {
             comparator: (x, y) =>
@@ -614,11 +617,7 @@
         return { parts, counts: { modifiedCount, addedCount, removedCount } };
     }
 
-    async function computeDiffLineByLine(
-        prompt1: PromptLine[],
-        prompt2: PromptLine[],
-        style: DiffStyle,
-    ): Promise<DiffResult> {
+    async function computeDiffLineByLine(prompt1: PromptLine[], prompt2: PromptLine[]): Promise<DiffResult> {
         const diff = await loadDiffModule();
         const arrayDiffs = diff.diffArrays(prompt1, prompt2, {
             comparator: (x, y) => x.text === y.text && x.lineRole === y.lineRole,
@@ -649,12 +648,7 @@
                             const tokens = await diffIntralineTokens(left.text, right.text);
                             parts.push({ k: "modify", src: "linebyline", left, right, tokens });
 
-                            if (style === "intraline") {
-                                modifiedCount++;
-                            } else {
-                                removedCount++;
-                                addedCount++;
-                            }
+                            modifiedCount++;
                         }
                         for (let j = n; j < leftLines.length; j++) {
                             parts.push({ k: "remove", src: "linebyline", line: leftLines[j] });
@@ -684,12 +678,7 @@
                                 const tokens = await diffIntralineTokens(left.text, right.text);
                                 parts.push({ k: "modify", src: "linebyline", left, right, tokens });
 
-                                if (style === "intraline") {
-                                    modifiedCount++;
-                                } else {
-                                    removedCount++;
-                                    addedCount++;
-                                }
+                                modifiedCount++;
                             } else if (left && !right) {
                                 parts.push({ k: "remove", src: "linebyline", line: left });
                                 removedCount++;
@@ -728,7 +717,7 @@
         return { parts, counts: { modifiedCount, addedCount, removedCount } };
     }
 
-    async function computeDiffFlat(prompt1: string, prompt2: string, style: DiffStyle): Promise<DiffResult> {
+    async function computeDiffFlat(prompt1: string, prompt2: string): Promise<DiffResult> {
         const diff = await loadDiffModule();
         const lineDiffs = diff.diffLines(prompt1, prompt2);
 
@@ -744,24 +733,10 @@
                 const nextPart = lineDiffs[i + 1];
 
                 if (nextPart?.added) {
-                    if (style === "intraline") {
-                        const tokens = await diffIntralineTokens(linePart.value, nextPart.value);
-                        parts.push({
-                            k: "modify",
-                            src: "flattext",
-                            left: linePart.value,
-                            right: nextPart.value,
-                            tokens,
-                        });
-                        modifiedCount++;
-                        i++;
-                        continue;
-                    }
                     const tokens = await diffIntralineTokens(linePart.value, nextPart.value);
                     parts.push({ k: "modify", src: "flattext", left: linePart.value, right: nextPart.value, tokens });
 
-                    removedCount++;
-                    addedCount++;
+                    modifiedCount++;
                     i++;
                     continue;
                 }
@@ -785,7 +760,14 @@
 
     async function diffIntralineTokens(string1: string, string2: string): Promise<WordToken[]> {
         const diff = await loadDiffModule();
-        const charDiffs = diff.diffWordsWithSpace(string1, string2);
+        const charDiffs = diff.diffWordsWithSpace(string1, string2, { maxEditLength: MAX_WORD_EDITS });
+        // Keep both complete sides when a line or Legacy block exceeds the word search budget.
+        if (!charDiffs) {
+            return [
+                { t: "remove", v: string1 },
+                { t: "add", v: string2 },
+            ];
+        }
 
         return charDiffs.map((charPart) => {
             if (charPart.added) return { t: "add", v: charPart.value };
@@ -1344,7 +1326,8 @@
     </div>
 {/snippet}
 
-{#snippet renderCounts(counts: DiffCounts)}
+{#snippet renderCounts(changes: DiffCounts)}
+    {@const counts = lineCounts(changes)}
     <div class="flex flex-wrap gap-3 text-xs text-textcolor2 mb-3">
         <span class="inline-flex items-center gap-2">
             <span class="inline-block w-1 h-4 rounded-sm bg-blue-500"></span>
@@ -1587,8 +1570,8 @@
 {/snippet}
 
 {#snippet renderCardStatus(cardPart: CardBodyDiff)}
-    {@const c = cardPart.bodyLines?.counts ?? { modifiedCount: 0, addedCount: 0, removedCount: 0 }}
-    {@const cardChangeCount = (c.modifiedCount ?? 0) + (c.addedCount ?? 0) + (c.removedCount ?? 0)}
+    {@const c = lineCounts(cardPart.bodyLines.counts)}
+    {@const cardChangeCount = c.modifiedCount + c.addedCount + c.removedCount}
 
     {@const statusLabel =
         cardPart.k === "modify"
@@ -1616,7 +1599,7 @@
             {cardChangeCount} change{cardChangeCount === 1 ? "" : "s"}
         </span>
         <span class="text-[11px] text-textcolor2">
-            ~{c.modifiedCount ?? 0} / +{c.addedCount ?? 0} / -{c.removedCount ?? 0}
+            ~{c.modifiedCount} / +{c.addedCount} / -{c.removedCount}
         </span>
     </div>
 {/snippet}

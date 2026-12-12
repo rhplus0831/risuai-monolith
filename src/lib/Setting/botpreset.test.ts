@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, tick, unmount } from "svelte";
+import { wordsWithSpaceDiff } from "diff";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // `botpreset.svelte` lists either preset kind. The model list selects, adds, copies, and removes
@@ -96,6 +97,7 @@ afterEach(() => {
     }
     document.body.innerHTML = "";
     localStorage.clear();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
 });
 
@@ -253,6 +255,32 @@ describe("prompt template comparison", () => {
         flushSync();
         await vi.waitFor(() => expect(text()).toContain("system"));
         expect(text()).toContain("user");
+    });
+
+    it("bounds word edits in Card and Legacy and reuses them across diff styles", async () => {
+        const words = vi.spyOn(wordsWithSpaceDiff, "diff");
+        const left = "가".repeat(320) + " shared";
+        const right = "나".repeat(320) + " shared";
+        const { modal, text } = await compare([{ ...plain, text: left }], [{ ...plain, text: right }]);
+        expect.soft(words.mock.results[0]?.value).toBeUndefined();
+        expect.soft(text()).toContain(left);
+        expect(text()).toContain(right);
+        expect(text()).toContain("~1 / +0 / -0");
+
+        modal()!.querySelector<HTMLInputElement>('input[value="line"]')!.click();
+        flushSync();
+        await vi.dynamicImportSettled();
+        expect(text()).toContain("~0 / +1 / -1");
+        expect.soft(words).toHaveBeenCalledTimes(1);
+
+        const legacy = [...modal()!.querySelectorAll("label")].find((label) => label.textContent?.trim() === "Legacy");
+        legacy!.querySelector("input")!.click();
+        flushSync();
+        await vi.dynamicImportSettled();
+        expect(words).toHaveBeenCalledTimes(2);
+        expect(words.mock.results[1].value).toBeUndefined();
+        expect(text()).toContain(left);
+        expect(text()).toContain(right);
     });
 
     it("counts an added Cache item and shows its name, role and depth", async () => {

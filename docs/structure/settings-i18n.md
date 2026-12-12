@@ -208,7 +208,9 @@ Pages live in `src/lib/Setting/Pages/`.
   including when opened inline under Others.
 - `botpreset.svelte` passes both preset ids to `src/lib/Others/PromptDiffModal.svelte`. The comparison follows the
   chosen records across reorders and closes if either disappears. An absent or null template contributes zero cards.
-  `getPromptCards` includes prompt roles and Cache items. Preferences are in [State](#state).
+  `getPromptCards` includes prompt roles and Cache items. Line and Intraline share word comparisons. Above
+  `MAX_WORD_EDITS`, the comparison highlights the entire changed line or Legacy block on both sides. Preferences are in
+  [State](#state).
 - `src/lib/Setting/OocToggleEditor.svelte` edits a forced-toggle map through `definitionsText`, `value`, and `onchange`.
   `PromptSettings` supplies its own definitions and map inside the OOC session toggles accordion, with `oocForcedCount`
   for the badge. The [OOC panel](ui-theming.md#dialogs-popovers-and-portals) supplies the chat's map.
