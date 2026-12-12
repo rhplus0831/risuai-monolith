@@ -2,6 +2,7 @@ import { ASSET_LEASE_MS } from "../../../../shared/assetLifecycle.ts";
 import { activePreset } from "../../storage/settingsViews.svelte";
 import { v4 } from "uuid";
 import { getImageType } from "src/ts/media";
+import { language } from "src/lang";
 import { getModelInfoForMode, LLMFlags, LLMFormat } from "src/ts/model/modellist";
 import { asBuffer } from "../../util";
 import { assetMimeType } from "../../../../shared/assetMime.ts";
@@ -26,9 +27,10 @@ import { missingAssets, readAsset, writeAsset } from "../../storage/assetClient"
  * `{{inlayeddata::id}}`) live on the server: metadata in the `inlays` resource (id = inlay id), media
  * bytes in the `assets` namespace under a content-hash name, so writing the same bytes twice (Lua
  * `getCharacterImageMain` on every call) stores one file. Blobs are deleted by the server sweep only
- * once unreferenced past the grace period, never here. Every media write checks server presence
- * (`missingAssets`) before deciding whether to upload.
- * Every media write also rewrites metadata, even if unchanged, so reuse advances the revision checked by sweep.
+ * once unreferenced past the grace period, never here. `writeMedia` checks server presence
+ * (`missingAssets`) before uploading and rewrites metadata even on reuse to advance the revision
+ * checked by sweep. Browser-local import uses `repairInlayMedia` to restore matching bytes directly
+ * under an existing key, leaving metadata unchanged.
  * Unsent composer, send, and journal owners renew claims while referenced. Creation adds only a one-lease
  * provisional window; metadata writes are never chat-commit proof. Deletion suspends renewal without
  * forgetting owners, so recreation resumes it. Async sources refresh before each half-lease renewal.
@@ -265,15 +267,21 @@ function scheduleClaims() {
         claimTimer = undefined;
     }
     if (claimTimer !== undefined || !needed) return;
-    claimTimer = setTimeout(() => {
-        claimTimer = undefined;
-        void (async () => {
+    // Polls and metadata responses also call scheduleClaims. Keep this timer registered through
+    // the last response so the next tick sees every renewed claim at least half a lease old.
+    const timer = setTimeout(async () => {
+        try {
             await pollClaimSources();
             trimProvisionalClaims();
             await renewClaims([...claimCounts.keys(), ...provisionalClaims.keys()]);
-            scheduleClaims();
-        })();
+        } finally {
+            if (claimTimer === timer) {
+                claimTimer = undefined;
+                scheduleClaims();
+            }
+        }
     }, ASSET_LEASE_MS / 2);
+    claimTimer = timer;
     (claimTimer as { unref?: () => void })?.unref?.();
 }
 
@@ -1134,13 +1142,13 @@ export async function reencodeImage(img: Uint8Array) {
     } finally {
         URL.revokeObjectURL(url);
     }
-    let drawHeight = imgObj.height;
-    let drawWidth = imgObj.width;
-    canvas.width = drawWidth;
-    canvas.height = drawHeight;
+    canvas.width = imgObj.width;
+    canvas.height = imgObj.height;
     const ctx = canvas.getContext("2d");
-    ctx.drawImage(imgObj, 0, 0, drawWidth, drawHeight);
-    const b64 = canvas.toDataURL("image/png").split(",")[1];
-    const b = Buffer.from(b64, "base64");
-    return b;
+    if (!ctx) throw new Error(language.pngEncodingFailed);
+    ctx.drawImage(imgObj, 0, 0, canvas.width, canvas.height);
+    // Over the browser's canvas limit, toDataURL can return "data:," without throwing.
+    const png = Buffer.from(canvas.toDataURL("image/png").split(",")[1] ?? "", "base64");
+    if (getImageType(png) !== "PNG") throw new Error(language.pngEncodingFailed);
+    return png;
 }

@@ -157,6 +157,28 @@ describe("unsent inlay claim owners", () => {
     beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] }));
     afterEach(() => vi.clearAllTimers());
 
+    test("renews every owned id a half lease after the last response, even with a polled source", async () => {
+        await write("fast");
+        await write("late");
+        I.holdInlayClaims("composer", ["fast", "late"]);
+        I.setInlayClaimSource("confirmations", async () => []);
+        const response = deferred<void>();
+        server.current = {
+            fetch: async (path: string, init?: RequestInit) => {
+                const record = await fake.fetch(path, init);
+                if (path.endsWith("/late")) await response.promise;
+                return record;
+            },
+        };
+
+        await halfLease();
+        expect([reads("fast"), reads("late")]).toEqual([1, 1]);
+        await vi.advanceTimersByTimeAsync(1);
+        response.resolve();
+        await halfLease();
+        expect([reads("fast"), reads("late")]).toEqual([2, 2]);
+    });
+
     test("renews other inlays during a stalled metadata read and retries the stalled claim after its deadline", async () => {
         await write("stalled");
         await write("independent");
@@ -865,10 +887,37 @@ describe("one-shot decode URLs", () => {
         });
     });
 
+    test.each(["data:,", "data:image/png;base64,AQID"])(
+        "reencodeImage rejects a failed canvas encoding (%s)",
+        async (url) => {
+            const img = makeImage(8, 4, true);
+            img.decode = vi.fn(async () => {});
+            stubImage(img);
+            const encode = vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(url);
+            try {
+                await expect(I.reencodeImage(new Uint8Array([0xff, 0xd8]))).rejects.toThrow(/PNG/);
+                expect(revoke).toHaveBeenCalledWith("blob:decode-1");
+            } finally {
+                encode.mockRestore();
+            }
+        },
+    );
+
+    test("reencodeImage rejects a missing canvas context before drawing", async () => {
+        const img = makeImage(8, 4, true);
+        img.decode = vi.fn(async () => {});
+        stubImage(img);
+        const canvas = origCreateElement("canvas");
+        canvas.getContext = () => null;
+        vi.mocked(document.createElement).mockReturnValueOnce(canvas);
+        await expect(I.reencodeImage(new Uint8Array([0xff, 0xd8]))).rejects.toThrow(/PNG/);
+    });
+
     test("reencodeImage revokes its URL after the decode, before drawing, and also when the decode fails", async () => {
+        const png = Buffer.from("89504e470d0a1a0a", "hex");
         const toDataURL = vi
             .spyOn(HTMLCanvasElement.prototype, "toDataURL")
-            .mockReturnValue(`data:image/png;base64,${Buffer.from("png").toString("base64")}`);
+            .mockReturnValue(`data:image/png;base64,${png.toString("base64")}`);
         try {
             // Both made before the stub replaces `Image`.
             const img = makeImage(8, 4, true);
@@ -878,7 +927,7 @@ describe("one-shot decode URLs", () => {
             });
             stubImage(img);
             const out = await I.reencodeImage(new Uint8Array([0xff, 0xd8]));
-            expect(Buffer.from(out).toString()).toBe("png");
+            expect(Buffer.from(out)).toEqual(png);
             expect(revoke).toHaveBeenCalledWith("blob:decode-1");
             expect(revoke.mock.invocationCallOrder[0]).toBeLessThan(fakeCtx.drawImage.mock.invocationCallOrder[0]);
 

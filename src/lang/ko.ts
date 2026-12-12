@@ -1116,6 +1116,7 @@ export const languageKorean = {
     userIcon: "사용자 아이콘",
     successExport: "성공적으로 내보내어 다운로드 폴더에 저장했습니다.",
     exportMissingAssets: "내보내기는 완료되었지만, 누락되거나 비어 있는 에셋 {count}개는 빈 에셋으로 저장되었습니다.",
+    pngEncodingFailed: "이미지를 PNG로 변환할 수 없습니다. 더 작은 이미지로 다시 시도해 주세요.",
     exportReencodedImages: "이미지 {count}개를 압축해 내보냈습니다. 원본은 앱에 그대로 있습니다.",
     jsonExportTooLarge:
         "에셋 전체 크기가 64 MiB를 초과하여 JSON 카드로 내보낼 수 없습니다. 대신 CharX 형식으로 내보내 주세요.",
