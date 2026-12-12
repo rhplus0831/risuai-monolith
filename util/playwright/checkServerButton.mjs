@@ -8,7 +8,15 @@
 import { randomUUID } from "node:crypto";
 import { chatBindingFixture } from "./modelProfiles.mjs";
 import { chromium } from "playwright-core";
-import { chromePath, isolateContext, openCharacterChat, startStack, unexpectedEgress } from "./stack.mjs";
+import { readInitialUi, waitForApp } from "./tests/smoke.mjs";
+import {
+    chromePath,
+    clearSafeBootAttempts,
+    isolateContext,
+    openCharacterChat,
+    startStack,
+    unexpectedEgress,
+} from "./stack.mjs";
 
 const results = [];
 const check = (name, ok, detail) => {
@@ -48,6 +56,7 @@ try {
     const run = async () => {
         const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
         // Only the app and the local mocks: anything else is refused and counted (`stack.mjs`).
+        await clearSafeBootAttempts(context);
         const blocked = await isolateContext(context);
         const page = await context.newPage();
         const pageErrors = [];
@@ -78,20 +87,7 @@ try {
         const open = async () => {
             auth = null;
             await page.goto(base);
-            for (let i = 0; i < 240; i++) {
-                const input = page.locator("input:visible").first();
-                const ok = page.getByRole("button", { name: "OK", exact: true });
-                if ((await ok.count()) > 0 && (await input.count()) > 0) {
-                    await input.fill(password);
-                    await ok.first().click();
-                }
-                if (auth && (await ok.count()) === 0) {
-                    await page.waitForTimeout(2500);
-                    return;
-                }
-                await page.waitForTimeout(500);
-            }
-            throw new Error("the app did not load");
+            await waitForApp(page, password);
         };
         const api = async (p, init = {}) => {
             const r = await fetch(base + p, {
@@ -103,7 +99,7 @@ try {
         await open();
         const label = "server";
         // Seed a character whose greeting carries the button and whose Lua handles it.
-        const ui = (await api("/api/resources/ui/main")).body;
+        const ui = await readInitialUi(api);
         epoch = ui.epoch ?? epoch;
         const order = (await api("/api/resources/characterOrder/main")).body;
         const presets = (await api("/api/resources/presets/main")).body;
