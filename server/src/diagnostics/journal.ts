@@ -115,9 +115,9 @@ export type DiagnosticsJournal = DiagnosticsRecorder & {
     /** Publishes `state.json` before it returns (the boot state: nothing is served yet). */
     writeStateSync(): void;
     /**
-     * A fault that ends the process: raises the fence, then appends what is still queued and the fault's
-     * event, and publishes the state, all before it returns. Both fatal paths in `server/src/main.ts`
-     * call this: the uncaught-exception monitor and the HTTP server's error handler.
+     * Raise the fence, append the queued events and the fatal event, then publish the state before
+     * returning. Both the uncaught-exception monitor in `installFatalDiagnostics` and the HTTP
+     * server's error handler in `server/src/main.ts` use this synchronous path.
      */
     recordFatal(input: DiagnosticEventInput): void;
     /** Waits for earlier queued appends to finish, without guaranteeing their retention; immediate past the fence. */

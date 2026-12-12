@@ -36,9 +36,10 @@
 // Checks the stored avatars, their decoded dimensions/sources, and the baseline's lack of any
 // thumbnail request. This measures cold browser loads, not thumbnail generation time.
 //
-// Env: `RISU_DIST` (another build), `FILESRC_MODES` (comma-separated, default `sw,no-sw`),
-// `FILESRC_STEPS` (comma-separated `files,thumb`, default both; `thumb` alone skips the old seed),
-// `DEBUG` (server output). `PORT` defaults to 6265.
+// Set `RISU_DIST` to use a different build. The thumbnail step needs the current named catalog
+// groups and THUMBNAIL_VERSION. Use `FILESRC_STEPS=files` for older builds that lack either.
+// `FILESRC_STEPS` defaults to `files,thumb`. Using `thumb` alone skips the gallery seed.
+// `FILESRC_MODES` defaults to `sw,no-sw`, and `PORT` to 6265. Set `DEBUG` to see server output.
 //
 // Usage: pnpm build && node util/playwright/measureFileSources.mjs
 import { createHash, randomBytes, randomUUID } from "node:crypto";

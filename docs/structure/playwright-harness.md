@@ -93,7 +93,8 @@ Run these `util/playwright/` scripts separately from the gate. Use disposable da
   timing the next scroll. The bottom trim check requires more than `CHAT_ROW_CAP` mounted rows.
 - `measureFileSources.mjs` opens the full character catalog for the thumbnail check. It verifies versioned 256-pixel
   requests from the service worker or, without one, the page. The latter displays blob URLs. The original-size
-  comparison removes both the width and version parameters.
+  comparison removes both the width and version parameters. When pointing `RISU_DIST` at a build with older catalog
+  markup or a different thumbnail version, use `FILESRC_STEPS=files` to measure the gallery alone.
 - `measureBoot.mjs` supplies `buildBootFixture` and `seedBootFixture` and compares every record of `BOOT_CACHED_KINDS`
   to a plain read. Both it and the dev check `checkBootCache.mjs` use `BOOT_RESOURCE_KINDS` for that read, excluding
   `characterVersions`. The [boot cache](resource-sync.md#boot-cache) stores whole characters. The dev check verifies

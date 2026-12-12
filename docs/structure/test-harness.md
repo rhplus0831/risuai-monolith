@@ -294,6 +294,8 @@ Vitest guard routing is in `vitest.setup.ts` and `vitest.testNetwork.ts`. For br
   scope keeps concurrent attempts separate across module resets and stops pending polls at teardown. A predicate's I/O
   can finish later. Its late result cannot schedule another tick. The helper also loads in plain Node without Vitest.
   See `server/src/tests/waitFor.test.ts`.
+- Vitest's built-in `--retry` can reuse a signal already aborted by a timed-out attempt. In that case polling can
+  continue through asynchronous teardown and stops when cleanup finishes. The wrapper retries in a fresh process.
 
 ### Slow tests
 
