@@ -13,8 +13,8 @@ export { DIAGNOSTICS_PATH, DIAGNOSTICS_REPORT_PATH };
  * The server's diagnostics for the app's Diagnostics panel: JWT, the shared limiter. The app's
  * admission middleware refuses both during shutdown and makes every answer `no-store`.
  *
- * - `GET /api/diagnostics` answers `{ events, state }`: the journal's ring (the last 300 events,
- *   oldest first, refilled from the day files at creation, so a restart keeps them) and its state
+ * - `GET /api/diagnostics` answers `{ events, state }`: the journal's ring (up to 300 recent events,
+ *   including up to 30 HTTP 4xx samples, oldest first, refilled from day files at creation) and its state
  *   (`state.json`'s fields, built now). Both are in memory and
  *   content-free, so the answer works during a maintenance and when the folder cannot be written;
  *   nothing is written by a read.

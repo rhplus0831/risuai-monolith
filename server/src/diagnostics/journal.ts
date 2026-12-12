@@ -46,6 +46,10 @@ export const DIAGNOSTICS_MAX_BYTES = 64 * 1024 * 1024;
 export const MAX_QUEUED_WRITE_BYTES = 8 * 1024 * 1024;
 
 const RING_SIZE = 300;
+const CLIENT_ERRORS_IN_RING = 30;
+const CLIENT_ERRORS_PER_MINUTE = 12;
+const isClientError = (event: DiagnosticEvent) =>
+    event.kind === "http" && typeof event.status === "number" && event.status >= 400 && event.status < 500;
 const RECENT_JOB_FAILURES = 20;
 const STATE_INTERVAL_MS = 10 * 60_000;
 const STATE_DELAY_MS = 5_000;
@@ -98,7 +102,7 @@ export type DiagnosticsStateSources = {
 
 /** The server's checked event journal, state publications, reports, and explicit support copies. */
 export type DiagnosticsJournal = DiagnosticsRecorder & {
-    /** The ring (the last 300 events, the previous process's included), oldest first, as copies. */
+    /** Up to 300 recent events, including at most 30 HTTP 4xx samples, oldest first, as copies. */
     recent(): DiagnosticEvent[];
     /** The state `state.json` would hold now. */
     state(): DiagnosticsState;
@@ -238,6 +242,9 @@ class RefusedPathError extends Error {
  *   when it alone passes the cap (the next event starts it again). Only `YYYY-MM-DD.jsonl` regular
  *   files are counted and deleted; anything else in the folder is left alone. The cap is enforced at
  *   creation and after every queued append.
+ * - HTTP 4xx responses share a rolling sample budget across routes and at most 30 ring slots.
+ *   Once writes would exceed half the day-file budget, keep the sample in memory and skip the append.
+ *   Sampling does not count as a dropped write or a gap in a job's events.
  * - Creation refills the ring (300 events) and the recent job failures (20) from the ends of the
  *   newest day files (`restore`, at most `restoreBytes`, 4 MiB by default), so the previous process's
  *   last events and failures stay visible; the server's `lifecycle` `boot` event marks where this
@@ -325,6 +332,7 @@ export function createDiagnosticsJournal(options: {
     const maxQueuedBytes = options.maxQueuedBytes ?? MAX_QUEUED_WRITE_BYTES;
     const processStartedAt = Date.now() - Math.round(process.uptime() * 1000);
     const ring: DiagnosticEvent[] = [];
+    const clientErrorTimes: number[] = [];
     const jobFailures: DiagnosticEvent[] = [];
     /** Day file name → its bytes. */
     const files = new Map<string, number>();
@@ -769,12 +777,9 @@ export function createDiagnosticsJournal(options: {
         if (!(budget > 0)) {
             return;
         }
-        /** Newest file first; each file's events in file order. */
-        const read: DiagnosticEvent[][] = [];
-        let events = 0;
-        let failures = 0;
+        let clientErrors = 0;
         for (const name of [...files.keys()].sort().reverse()) {
-            if (budget <= 0 || (events >= RING_SIZE && failures >= RECENT_JOB_FAILURES)) {
+            if (budget <= 0 || (ring.length >= RING_SIZE && jobFailures.length >= RECENT_JOB_FAILURES)) {
                 break;
             }
             const tail = Math.min(budget, files.get(name) ?? 0);
@@ -796,13 +801,19 @@ export function createDiagnosticsJournal(options: {
                 },
                 tail,
             );
-            read.push(found);
-            events += found.length;
-            failures += found.filter(isJobFailureEvent).length;
+            // Keep the newest samples across day boundaries, including files from before sampling.
+            for (const event of found.reverse()) {
+                if (jobFailures.length < RECENT_JOB_FAILURES && isJobFailureEvent(event)) jobFailures.push(event);
+                if (ring.length >= RING_SIZE) continue;
+                if (isClientError(event)) {
+                    if (clientErrors >= CLIENT_ERRORS_IN_RING) continue;
+                    clientErrors++;
+                }
+                ring.push(event);
+            }
         }
-        const restored = read.reverse().flat();
-        ring.push(...restored.slice(-RING_SIZE));
-        jobFailures.push(...restored.filter(isJobFailureEvent).slice(-RECENT_JOB_FAILURES));
+        ring.reverse();
+        jobFailures.reverse();
     }
 
     /**
@@ -1442,11 +1453,21 @@ export function createDiagnosticsJournal(options: {
         }
     }
 
-    /** Keeps an accepted event in the ring and the job failures; null when the projection refuses it. */
+    /** Keeps an accepted event in the ring and the job failures; null for rejected or unsampled input. */
     function remember(input: DiagnosticEventInput): DiagnosticEvent | null {
         const event = projectDiagnosticEvent({ ...input, at: now() });
         if (!event) {
             return null;
+        }
+        if (isClientError(event)) {
+            // Even misses share this budget. Varying the method, route or status cannot create new slots.
+            if (clientErrorTimes.length === CLIENT_ERRORS_PER_MINUTE) {
+                if (event.at - clientErrorTimes[0] < 60_000) return null;
+                clientErrorTimes.shift();
+            }
+            clientErrorTimes.push(event.at);
+            const samples = ring.filter(isClientError);
+            if (samples.length >= CLIENT_ERRORS_IN_RING) ring.splice(ring.indexOf(samples[0]), 1);
         }
         ring.push(event);
         if (ring.length > RING_SIZE) {
@@ -1483,6 +1504,9 @@ export function createDiagnosticsJournal(options: {
                     return;
                 }
                 const line = `${JSON.stringify(event)}\n`;
+                // Include queued work and a possible separator after an incomplete last line.
+                if (isClientError(event) && eventBytes + queuedBytes + Buffer.byteLength(line) + 1 > maxBytes / 2)
+                    return;
                 if (terminal) {
                     appendSync(dayFileOf(event), line);
                 } else {

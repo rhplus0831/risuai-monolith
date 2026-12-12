@@ -80,7 +80,7 @@ const writingFs: JournalFs = {
 const notRoot = posix && process.getuid?.() !== 0;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** An `http` line is 91 bytes with the test clock; a `runtime` one with a job id and 8 frames 291. */
-const HTTP_LINE: DiagnosticEventInput = { kind: "http", method: "GET", route: "/*", status: 404, durationMs: 1 };
+const HTTP_LINE: DiagnosticEventInput = { kind: "http", method: "GET", route: "/*", status: 503, durationMs: 1 };
 const BIG_LINE: DiagnosticEventInput = {
     kind: "runtime",
     origin: "dispose",
@@ -147,6 +147,61 @@ describe("the journal's folder and events", () => {
         expect(readdirSync(events)).toEqual([]);
         expect(journal.recent()).toEqual([]);
         expect(journal.stats()).toEqual({ eventBytes: 0, writeFailures: 0, dropped: 0 });
+    });
+
+    it("samples client errors across routes before the ring and disk, leaving other events independent", async () => {
+        const { events, journal } = openJournal();
+        journal.record(boot);
+        for (let i = 0; i < 12; i++) journal.record({ ...HTTP_LINE, status: 404, durationMs: i });
+        const another = { ...HTTP_LINE, status: 400, method: "POST", route: "/api/diagnostics/report" };
+        journal.record(another);
+        journal.record(HTTP_LINE);
+        journal.record(failure());
+        clock += 59_999;
+        journal.record(another);
+        clock++;
+        journal.record(another);
+        await journal.settled();
+        const recent = journal.recent();
+        expect(recent).toHaveLength(16);
+        expect(recent[0]).toMatchObject(boot);
+        expect(recent.slice(-3)).toMatchObject([HTTP_LINE, failure(), { ...another, at: clock }]);
+        expect(lines(path.join(events, dayFile(clock)))).toEqual(recent);
+        expect(journal.stats().dropped).toBe(0);
+    });
+
+    it("retains other events beside the newest 30 client errors, including after a restart", async () => {
+        const { dir, journal } = openJournal();
+        journal.record(boot);
+        for (let i = 0; i < 32; i++) {
+            clock += 60_000;
+            journal.record({ ...HTTP_LINE, status: 404, durationMs: i });
+        }
+        await journal.settled();
+        await journal.finish();
+        const recent = journal.recent();
+        expect(recent).toHaveLength(31);
+        expect(recent[0]).toMatchObject(boot);
+        expect(recent[1]).toMatchObject({ status: 404, durationMs: 2 });
+        expect(recent.at(-1)).toMatchObject({ status: 404, durationMs: 31 });
+        const reopened = openJournal({ dir }).journal;
+        expect(reopened.recent()).toEqual(recent);
+        expect(reopened.eventsFor(() => true, DAY_ONE).events).toHaveLength(33);
+    });
+
+    it("keeps a client error sample in memory when writing it would consume reserved day-file space", async () => {
+        const { events, journal } = openJournal({ maxBytes: 360 });
+        journal.record(boot);
+        clock += DAY_MS;
+        for (const status of [400, 401, 402, 403]) journal.record({ ...HTTP_LINE, status });
+        await journal.settled();
+        expect(journal.recent().map((event) => event.status)).toEqual([undefined, 400, 401, 402, 403]);
+        expect(lines(path.join(events, dayFile(DAY_ONE)))).toEqual([{ at: DAY_ONE, ...boot }]);
+        expect(lines(path.join(events, dayFile(clock))).map((event) => event.status)).toEqual([400]);
+        journal.record(HTTP_LINE);
+        await journal.settled();
+        expect(lines(path.join(events, dayFile(clock))).map((event) => event.status)).toEqual([400, 503]);
+        expect(journal.stats()).toEqual({ eventBytes: totalSize(events), writeFailures: 0, dropped: 0 });
     });
 
     it("keeps the last 300 events in the ring and the last 20 job failures (an owner's abort is not one), as copies", () => {
@@ -710,7 +765,7 @@ describe("state.json", () => {
         // A publication a timer queued, or a timer that must not have queued one.
         const landed = () => writer.settled("diagnostics:state");
         const written = () => (existsSync(path.join(dir, "state.json")) ? readState(dir).writtenAt : null);
-        journal.record(HTTP_LINE);
+        journal.record({ ...HTTP_LINE, status: 404 });
         journal.record(failure("aborted"));
         vi.advanceTimersByTime(10_000);
         await landed();
@@ -835,7 +890,7 @@ describe("queued journal writes", () => {
         };
         const { events, journal } = openJournal({ fs, maxBytes: 200 });
         const file = path.join(events, dayFile(clock));
-        for (const status of [400, 401, 402, 403]) journal.record({ ...HTTP_LINE, status });
+        for (const status of [500, 501, 502, 503]) journal.record({ ...HTTP_LINE, status });
         const settled = journal.settled();
         try {
             await writeEntered.promise;
@@ -844,12 +899,12 @@ describe("queued journal writes", () => {
             await pruneEntered.promise;
             await vi.advanceTimersByTimeAsync(0);
             expect(crossedPrune).toBe(false);
-            expect(lines(file).map((event) => event.status)).toEqual([400, 401, 402]);
+            expect(lines(file).map((event) => event.status)).toEqual([500, 501, 502]);
             pruning = false;
             // The next append sees a fresh file after the over-cap day's deletion.
             releasePrune.resolve();
             await settled;
-            expect(lines(file)).toEqual([{ at: DAY_ONE, ...HTTP_LINE, status: 403 }]);
+            expect(lines(file)).toEqual([{ at: DAY_ONE, ...HTTP_LINE, status: 503 }]);
             expect(journal.stats().eventBytes).toBe(statSync(file).size);
         } finally {
             releaseWrite.resolve();

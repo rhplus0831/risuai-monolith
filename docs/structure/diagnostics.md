@@ -151,6 +151,10 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
 - `GET /api/diagnostics` builds state on demand and reads the ring even when the folder cannot be written. The ring can
   hold events restored from the last process ahead of the new `boot` marker. The previous state is a separate file on
   disk. See `restore` and `keepPreviousState` in `server/src/diagnostics/journal.ts`.
+- The server journal samples up to 12 HTTP 4xx responses per rolling minute across all routes, including misses. The
+  ring keeps at most 30 of these samples among its 300 events, including on restart. If the day files and queued writes
+  would exceed half the disk budget, the journal skips the sample's disk write and keeps it in the ring. Other events
+  use the full budget. The `dropped` count still measures queue overflow.
 - The files in `shared/` are authoritative for existing support copies. `sharedAt` on a request row is a viewer mark.
   `reconcileShares` in `server/src/diagnostics/journal.ts` keeps only a target's newest copy at creation and after a
   share.
