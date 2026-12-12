@@ -31,18 +31,60 @@ vi.mock("node:crypto", async (importOriginal) => {
 
 const { run } = createAdapterRuns(ids);
 
-// The clock is fake (the waits), the I/O real: `settle` gives the request real turns, with no
-// wall-clock bound, until the condition holds.
-async function settle(done: () => boolean) {
-    while (!done()) {
-        await new Promise((resolve) => setImmediate(resolve));
+const activeRequests = new Set<AbortController>();
+
+/** The scripted transport returns each reply synchronously. Once it has answered a follow-up,
+ * drain its response handlers at the current fake time before checking the retry boundary. */
+function followUpClock<S extends { followUps: number }>(state: S, controller = new AbortController()) {
+    activeRequests.add(controller);
+    let release!: () => void;
+    const firstResponse = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    controller.signal.addEventListener("abort", release, { once: true });
+    function answered() {
+        release();
+        return ++state.followUps;
     }
+    async function waiting() {
+        await firstResponse;
+        controller.signal.throwIfAborted();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(vi.getTimerCount(), "expected a retry wait after the scripted response").toBeGreaterThan(0);
+        return state.followUps;
+    }
+    function track<T>(pending: Promise<T>) {
+        const finish = () => {
+            activeRequests.delete(controller);
+            controller.signal.removeEventListener("abort", release);
+            release();
+        };
+        void pending.then(finish, finish);
+        return { state, pending, waiting };
+    }
+    return { controller, answered, track };
+}
+
+async function expectRetryDelays(waiting: () => Promise<number>) {
+    for (const [followUps, delay] of [
+        [1, 1000],
+        [2, 2000],
+        [3, 4000],
+    ]) {
+        expect(await waiting()).toBe(followUps);
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(await waiting()).toBe(followUps);
+        await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(vi.getTimerCount()).toBe(0);
 }
 
 beforeEach(() => {
     vi.useFakeTimers({ now: new Date("2026-10-01T12:00:00Z"), toFake: ["Date"] });
 });
 afterEach(() => {
+    for (const controller of activeRequests) controller.abort();
+    activeRequests.clear();
     vi.useRealTimers();
     vi.restoreAllMocks();
 });
@@ -214,13 +256,10 @@ describe("the Gemini retries after a tool call (crosscheck row 3)", () => {
     beforeEach(() => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     });
-    afterEach(() => {
-        vi.useRealTimers();
-    });
 
     /** A tool round trip whose follow-up request fails `failures` times, then answers. */
     function roundTrip(streaming: boolean, failures: number, controller?: AbortController) {
-        const state = { followUps: 0, ended: false };
+        const clock = followUpClock({ followUps: 0 }, controller);
         const pending = run({
             settings: {
                 preset: { aiModel: "gemini-2.5-flash" },
@@ -229,28 +268,20 @@ describe("the Gemini retries after a tool call (crosscheck row 3)", () => {
             arg: { ...prompt(), useStreaming: streaming },
             tools: [ROLL_DICE],
             toolAnswer: [{ type: "text", text: "4" }],
-            controller,
+            controller: clock.controller,
             upstream: (call) => {
                 if (!JSON.stringify(call.body).includes("functionResponse")) {
                     const first = { candidates: [{ content: { parts: [FUNCTION_CALL] } }] };
                     return streaming ? sse([first]) : json(first);
                 }
-                state.followUps += 1;
-                if (state.followUps <= failures) {
+                if (clock.answered() <= failures) {
                     return busy();
                 }
                 const answer = { candidates: [{ content: { parts: [{ text: "rolled a 4" }] } }] };
                 return streaming ? sse([answer]) : json(answer);
             },
-        }).finally(() => {
-            state.ended = true;
         });
-        /** Runs until the next wait is armed (or the request ended): the follow-ups sent so far. */
-        const waiting = async () => {
-            await settle(() => state.ended || vi.getTimerCount() > 0);
-            return state.followUps;
-        };
-        return { state, pending, waiting };
+        return clock.track(pending);
     }
 
     for (const streaming of [false, true]) {
@@ -258,18 +289,7 @@ describe("the Gemini retries after a tool call (crosscheck row 3)", () => {
 
         it(`waits 1, 2, then 4 s before each retry (${label})`, async () => {
             const { pending, waiting } = roundTrip(streaming, 3);
-            expect(await waiting()).toBe(1);
-            await vi.advanceTimersByTimeAsync(999);
-            expect(await waiting()).toBe(1);
-            await vi.advanceTimersByTimeAsync(1);
-            expect(await waiting()).toBe(2);
-            await vi.advanceTimersByTimeAsync(1999);
-            expect(await waiting()).toBe(2);
-            await vi.advanceTimersByTimeAsync(1);
-            expect(await waiting()).toBe(3);
-            await vi.advanceTimersByTimeAsync(3999);
-            expect(await waiting()).toBe(3);
-            await vi.advanceTimersByTimeAsync(1);
+            await expectRetryDelays(waiting);
             const recorded = await pending;
             expect(recorded.calls).toHaveLength(5);
             expect(recorded.alerts).toEqual([]);
@@ -292,7 +312,7 @@ describe("the Gemini retries after a tool call (crosscheck row 3)", () => {
 
 describe("the OpenAI and Responses retries after a tool call (crosscheck side finding)", () => {
     // The same backoff as the Gemini loops, in the four OpenAI loops: the Chat and the Responses
-    // adapter, buffered and streaming. Fake clock for the waits, real I/O turns through `settle`.
+    // adapter, buffered and streaming.
     const busy = () => json({ error: { message: "Rate limit reached", type: "rate_limit_error" } }, 429);
     const CHAT_CALL = { id: "call_1", type: "function", function: { name: "rollDice", arguments: '{"sides":6}' } };
     const RESPONSES_CALL = { type: "function_call", call_id: "fc_1", name: "rollDice", arguments: '{"sides":6}' };
@@ -300,14 +320,11 @@ describe("the OpenAI and Responses retries after a tool call (crosscheck side fi
     beforeEach(() => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     });
-    afterEach(() => {
-        vi.useRealTimers();
-    });
 
     it("retries streaming tool replies without Content-Type and fails with the last body when retries are exhausted", async () => {
-        let followUps = 0;
-        let ended = false;
+        const clock = followUpClock({ followUps: 0 });
         const pending = run({
+            controller: clock.controller,
             settings: { providers: { useStreaming: true, requestRetrys: 2 } },
             arg: { ...prompt(), useStreaming: true },
             tools: [ROLL_DICE],
@@ -319,31 +336,22 @@ describe("the OpenAI and Responses retries after a tool call (crosscheck side fi
                         "[DONE]",
                     ]);
                 }
-                followUps += 1;
-                return { status: 200, body: `Missing Content-Type on tool attempt ${followUps}` };
+                return { status: 200, body: `Missing Content-Type on tool attempt ${clock.answered()}` };
             },
-        })
-            .then(
-                (result) => ({ result }),
-                (error: unknown) => ({ error }),
-            )
-            .finally(() => {
-                ended = true;
-            });
+        });
+        const { state, waiting } = clock.track(pending);
 
         for (const [attempt, delay] of [
             [1, 1000],
             [2, 2000],
         ]) {
-            await settle(() => ended || vi.getTimerCount() > 0);
-            expect(followUps).toBe(attempt);
+            expect(await waiting()).toBe(attempt);
             await vi.advanceTimersByTimeAsync(delay);
         }
 
-        await settle(() => ended || vi.getTimerCount() > 0);
         expect(vi.getTimerCount()).toBe(0);
-        expect(await pending).toEqual({ error: new Error("Missing Content-Type on tool attempt 3") });
-        expect(followUps).toBe(3);
+        await expect(pending).rejects.toEqual(new Error("Missing Content-Type on tool attempt 3"));
+        expect(state.followUps).toBe(3);
     });
 
     /** A tool round trip whose follow-up request fails `failures` times, then answers. */
@@ -354,7 +362,7 @@ describe("the OpenAI and Responses retries after a tool call (crosscheck side fi
         controller?: AbortController,
         failResponse: () => ReturnType<typeof json> = busy,
     ) {
-        const state = { followUps: 0, ended: false };
+        const clock = followUpClock({ followUps: 0 }, controller);
         const pending = run({
             settings: {
                 preset: format === "responses" ? { customAPIFormat: LLMFormat.OpenAIResponseAPI } : {},
@@ -363,7 +371,7 @@ describe("the OpenAI and Responses retries after a tool call (crosscheck side fi
             arg: { ...prompt(), useStreaming: streaming },
             tools: [ROLL_DICE],
             toolAnswer: [{ type: "text", text: "4" }],
-            controller,
+            controller: clock.controller,
             upstream: (call) => {
                 const body = JSON.stringify(call.body);
                 const followUp =
@@ -377,8 +385,7 @@ describe("the OpenAI and Responses retries after a tool call (crosscheck side fi
                     const first = { status: "completed", output: [RESPONSES_CALL] };
                     return streaming ? sse([{ type: "response.completed", response: first }, "[DONE]"]) : json(first);
                 }
-                state.followUps += 1;
-                if (state.followUps <= failures) {
+                if (clock.answered() <= failures) {
                     return failResponse();
                 }
                 if (format === "chat") {
@@ -392,15 +399,8 @@ describe("the OpenAI and Responses retries after a tool call (crosscheck side fi
                 };
                 return streaming ? sse([{ type: "response.completed", response: answer }, "[DONE]"]) : json(answer);
             },
-        }).finally(() => {
-            state.ended = true;
         });
-        /** Runs until the next wait is armed (or the request ended): the follow-ups sent so far. */
-        const waiting = async () => {
-            await settle(() => state.ended || vi.getTimerCount() > 0);
-            return state.followUps;
-        };
-        return { state, pending, waiting };
+        return clock.track(pending);
     }
 
     for (const format of ["chat", "responses"] as const) {
@@ -409,18 +409,7 @@ describe("the OpenAI and Responses retries after a tool call (crosscheck side fi
 
             it(`waits 1, 2, then 4 s before each retry (${label})`, async () => {
                 const { pending, waiting } = roundTrip(format, streaming, 3);
-                expect(await waiting()).toBe(1);
-                await vi.advanceTimersByTimeAsync(999);
-                expect(await waiting()).toBe(1);
-                await vi.advanceTimersByTimeAsync(1);
-                expect(await waiting()).toBe(2);
-                await vi.advanceTimersByTimeAsync(1999);
-                expect(await waiting()).toBe(2);
-                await vi.advanceTimersByTimeAsync(1);
-                expect(await waiting()).toBe(3);
-                await vi.advanceTimersByTimeAsync(3999);
-                expect(await waiting()).toBe(3);
-                await vi.advanceTimersByTimeAsync(1);
+                await expectRetryDelays(waiting);
                 const recorded = await pending;
                 expect(recorded.calls).toHaveLength(5);
                 expect(recorded.alerts).toEqual([]);
@@ -540,12 +529,12 @@ function runToolFollowUpOuter(
     const state = {
         outerAttempts: 0,
         followUps: 0,
-        ended: false,
         upstreamCalls: [] as unknown[],
         allToolCalls: [] as unknown[],
     };
     const reportRetry = vi.fn();
-    const controller = options.controller ?? new AbortController();
+    const clock = followUpClock(state, options.controller);
+    const { controller } = clock;
     const providers = normalizeProviders({
         requestRetrys: options.requestRetrys,
         antiServerOverloads: options.antiServerOverloads ?? false,
@@ -579,7 +568,7 @@ function runToolFollowUpOuter(
                 upstream: (call) => {
                     state.upstreamCalls.push(call.body);
                     if (JSON.stringify(call.body).includes(followUpMarker)) {
-                        state.followUps += 1;
+                        clock.answered();
                     }
                     return options.upstream(call, state.followUps);
                 },
@@ -587,16 +576,8 @@ function runToolFollowUpOuter(
             state.allToolCalls.push(...recorded.toolCalls);
             return recorded.result as requestDataResponse;
         },
-    }).finally(() => {
-        state.ended = true;
     });
-
-    const waiting = async () => {
-        await settle(() => state.ended || vi.getTimerCount() > 0);
-        return state.followUps;
-    };
-
-    return { state, reportRetry, pending, waiting };
+    return { ...clock.track(pending), reportRetry };
 }
 
 const ANTHROPIC_TOOL_1 = { type: "tool_use", id: "tool-1", name: "rollDice", input: { sides: 6 } };
@@ -657,9 +638,6 @@ describe.each([
         beforeEach(() => {
             vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         });
-        afterEach(() => {
-            vi.useRealTimers();
-        });
 
         it("returns noRetry on single-round buffered follow-up exhaustion without outer re-send", async () => {
             const { state, reportRetry, pending, waiting } = runToolFollowUpOuter(provider, {
@@ -684,7 +662,7 @@ describe.each([
         it("recovers across a two-round tool chain without re-running tools", async () => {
             let round1Calls = 0;
             let round2Calls = 0;
-            const { state, reportRetry, pending } = runToolFollowUpOuter(provider, {
+            const { state, reportRetry, pending, waiting } = runToolFollowUpOuter(provider, {
                 requestRetrys: 1,
                 upstream: (call) => {
                     const body = JSON.stringify(call.body);
@@ -696,9 +674,9 @@ describe.each([
                 },
             });
 
-            await settle(() => state.ended || vi.getTimerCount() > 0);
+            expect(await waiting()).toBe(1);
             await vi.advanceTimersByTimeAsync(1000);
-            await settle(() => state.ended || vi.getTimerCount() > 0);
+            expect(await waiting()).toBe(3);
             await vi.advanceTimersByTimeAsync(1000);
 
             expect(await pending).toEqual({ type: "success", result: expectedMultiRound });
@@ -714,7 +692,7 @@ describe.each([
 
         it("stops with noRetry on Round 2 exhaustion without re-running earlier rounds", async () => {
             let round1Calls = 0;
-            const { state, reportRetry, pending } = runToolFollowUpOuter(provider, {
+            const { state, reportRetry, pending, waiting } = runToolFollowUpOuter(provider, {
                 requestRetrys: 1,
                 upstream: (call) => {
                     const body = JSON.stringify(call.body);
@@ -726,9 +704,9 @@ describe.each([
                 },
             });
 
-            await settle(() => state.ended || vi.getTimerCount() > 0);
+            expect(await waiting()).toBe(1);
             await vi.advanceTimersByTimeAsync(1000);
-            await settle(() => state.ended || vi.getTimerCount() > 0);
+            expect(await waiting()).toBe(3);
             await vi.advanceTimersByTimeAsync(1000);
 
             expect(await pending).toMatchObject({ type: "fail", noRetry: true });
@@ -747,9 +725,6 @@ describe.each([
 describe("Anthropic buffered tool follow-up status matrix and abort", () => {
     beforeEach(() => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    });
-    afterEach(() => {
-        vi.useRealTimers();
     });
 
     const transientStatuses = [
@@ -783,18 +758,7 @@ describe("Anthropic buffered tool follow-up status matrix and abort", () => {
                 },
             });
 
-            expect(await waiting()).toBe(1);
-            await vi.advanceTimersByTimeAsync(999);
-            expect(await waiting()).toBe(1);
-            await vi.advanceTimersByTimeAsync(1);
-            expect(await waiting()).toBe(2);
-            await vi.advanceTimersByTimeAsync(1999);
-            expect(await waiting()).toBe(2);
-            await vi.advanceTimersByTimeAsync(1);
-            expect(await waiting()).toBe(3);
-            await vi.advanceTimersByTimeAsync(3999);
-            expect(await waiting()).toBe(3);
-            await vi.advanceTimersByTimeAsync(1);
+            await expectRetryDelays(waiting);
 
             expect(await pending).toEqual({ type: "success", result: "rolled a 4" });
             expect(state.outerAttempts).toBe(1);
