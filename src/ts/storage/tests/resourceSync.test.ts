@@ -829,6 +829,29 @@ describe("restore (412) and errors", () => {
         expect(alerts.error).toHaveBeenCalledTimes(1);
     });
 
+    it("reuses a confirmed refusal across unrelated writes but releases a new edit", async () => {
+        const { fake, sync, settings } = await boot();
+        fake.failNext = {
+            status: 400,
+            body: { error: "ops[0]: ui main: invalid theme" },
+            times: 1,
+            match: (path) => path === "/api/resources/batch",
+        };
+        settings.ui.theme = "kept refusal";
+        await expect(sync.flushResources()).rejects.toMatchObject({ status: 400 });
+        const serialize = vi.spyOn(JSON, "stringify");
+        for (const name of ["A", "AB", "ABC"]) settings.presets[0].name = name;
+        await vi.advanceTimersByTimeAsync(1200);
+        await expect(sync.flushResources()).rejects.toMatchObject({ status: 400 });
+        expect(sync.refusedItems()).toHaveLength(1);
+        expect(fake.data("presets", "main")[0].name).toBe("ABC");
+        expect(serialize.mock.calls.filter(([value]) => value?.theme === "kept refusal").length).toBe(0);
+        settings.ui.theme = "corrected";
+        expect(sync.refusedItems()).toHaveLength(0);
+        await sync.flushResources();
+        expect(fake.data("ui", "main").theme).toBe("corrected");
+    });
+
     it("quarantines a record the server refuses as invalid by its content, alerts once, and keeps saving the others", async () => {
         const { fake, sync, settings } = await boot();
         const themeBefore = fake.data("ui", "main").theme;

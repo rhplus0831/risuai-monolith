@@ -455,7 +455,12 @@ const inDoubt = new InDoubtRecords();
 /** Dirty record keys → the generation of their latest mark. */
 const dirty = new Map<string, number>();
 /** Refused content, keyed by the same kind + NUL + id as dirty/persisted; edits release it. */
-const quarantinedRecords = new Map<string, { text: string | null; error: ResourceRequestError }>();
+type RecordRefusal = {
+    text: string | null;
+    error: ResourceRequestError;
+    verified?: { generation: number; record: unknown };
+};
+const quarantinedRecords = new Map<string, RecordRefusal>();
 let refusalVersion = $state(0);
 const recordAlerts = new Set<string>();
 
@@ -2547,6 +2552,27 @@ function projectRecord(kind: string, id: string): string | undefined {
     return COLLECTIONS.includes(kind as Collection) ? projectCollection(kind as Collection) : undefined;
 }
 
+/**
+ * As for journal projections, local marks and raw replacements invalidate a collection comparison.
+ * Confirm equality after the refusal arrives, since the record may have changed in flight.
+ * Characters can be patched in place without a mark and keep their normal field-stamped projection.
+ */
+function refusalText(key: string, kind: string, id: string, refusal: RecordRefusal): string | null {
+    if (kind === RESOURCE_KIND.characters) return projectRecord(kind, id) ?? null;
+    const generation = dirty.get(key);
+    const record = recordData(kind as RecordKind);
+    if (
+        generation !== undefined &&
+        refusal.verified?.generation === generation &&
+        Object.is(refusal.verified.record, record)
+    ) {
+        return refusal.text;
+    }
+    const text = projectRecord(kind, id) ?? null;
+    if (generation !== undefined && text === refusal.text) refusal.verified = { generation, record };
+    return text;
+}
+
 function recordQuarantine(key: string, projected?: string | null): ResourceRequestError | null {
     const refused = quarantinedRecords.get(key);
     if (!refused) {
@@ -2555,7 +2581,7 @@ function recordQuarantine(key: string, projected?: string | null): ResourceReque
     const separator = key.indexOf("\u0000");
     const kind = key.slice(0, separator);
     const id = key.slice(separator + 1);
-    const text = projected === undefined ? (projectRecord(kind, id) ?? null) : projected;
+    const text = projected === undefined ? refusalText(key, kind, id, refused) : projected;
     if (text === refused.text) {
         if (text !== null) {
             // The refused text stays held: the cache keeps that string, not an equal copy.
@@ -2711,7 +2737,7 @@ function refusedRecords(): Extract<RefusedItem, { kind: "record" }>[] {
     const items: Extract<RefusedItem, { kind: "record" }>[] = [];
     for (const [key, refused] of quarantinedRecords) {
         const [resourceKind, id] = key.split("\u0000");
-        const text = projectRecord(resourceKind, id) ?? null;
+        const text = refusalText(key, resourceKind, id, refused);
         if (text === refused.text && text !== (persisted.get(key)?.text ?? null)) {
             items.push({ kind: "record", key, reason: refused.error.message, resourceKind, id });
         }
@@ -3059,7 +3085,7 @@ function collectOperations(): {
     }
     for (const collection of COLLECTIONS) {
         const key = collectionKey(collection);
-        if (!captured.has(key)) {
+        if (!captured.has(key) || recordQuarantine(key)) {
             continue;
         }
         const projection = journalProjection(key, collection, SINGLETON_RESOURCE_ID);
