@@ -224,3 +224,61 @@ describe("ParseMarkdown render lifetime", () => {
         expect(inlays.getInlayMedia).toHaveBeenCalledTimes(0);
     });
 });
+
+describe("message tag scans", () => {
+    const render = (data: string, metadata = { reusable: true, hasStyles: false, blockedImports: [] }) =>
+        ParseMarkdown(data, null, "notrim", -1, {}, null, undefined, { metadata });
+
+    it("visits unmatched thought markers without walking each suffix again", async () => {
+        const source = "<Thoughts>".repeat(24) + "still streaming";
+        const slices = vi.spyOn(String.prototype, "slice");
+        const html = await render(source);
+        const reads = slices.mock.contexts.filter((value) => value === source).length;
+        slices.mockRestore();
+        expect(html).toContain(source);
+        expect(reads).toBeLessThan(3 * source.length);
+    });
+
+    it("collapses only outer matched thoughts, even under an unmatched opener", async () => {
+        const html = await render(
+            "<Thoughts>pending<Thoughts>a<Thoughts>b</Thoughts>c</Thoughts><Thoughts>d</Thoughts>",
+        );
+        expect(html).toContain("<Thoughts>pending<details>");
+        expect(html).toContain("</summary>a<Thoughts>b</Thoughts>c</details><details>");
+        expect(html).toContain("</summary>d</details>");
+    });
+
+    it.each([
+        ["style", "<style>"],
+        ["tool_call", "<tool_call>"],
+        ["pre-hljs-placeholder", '<pre-hljs-placeholder lang="js">'],
+    ])("leaves unfinished %s tags without an unbounded regex spanning both delimiters", async (tag, opener) => {
+        const source = opener.repeat(8) + "pending";
+        const metadata = { reusable: true, hasStyles: false, blockedImports: [] };
+        // One regex execution can hide a whole suffix search per opener. Observe the patterns used on
+        // this tiny input instead of measuring elapsed time or feeding the renderer a large message.
+        const exec = vi.spyOn(RegExp.prototype, "exec");
+        const html = await render(source, metadata);
+        const spanning = exec.mock.contexts
+            .filter(
+                (pattern, i): pattern is RegExp =>
+                    pattern instanceof RegExp &&
+                    exec.mock.calls[i][0]?.includes(source) &&
+                    pattern.source.includes(tag),
+            )
+            .map((pattern) => pattern.source)
+            .filter((source) => /(?:\.|\[\\s\\S\])[+*]\?/.test(source));
+        exec.mockRestore();
+        expect(html).toContain(tag === "tool_call" ? "&lt;tool_call&gt;".repeat(8) + "pending" : source);
+        if (tag === "style") expect(metadata).toMatchObject({ hasStyles: true, reusable: false });
+        expect(spanning).toEqual([]);
+    });
+
+    it("keeps repeated fences and tool names in order and preserves trailing text", async () => {
+        const fence = "```unknown\nline 1\nline 2\n```\n\n";
+        const tool = "<tool_call>id\uf100Harbor\uf100arg</tool_call>";
+        const html = await render(fence + tool + fence + "done");
+        const code = "<pre><code>line 1\nline 2\n</code></pre>";
+        expect(html.split(code)).toEqual(["", expect.stringContaining("Harbor"), expect.stringContaining("done")]);
+    });
+});

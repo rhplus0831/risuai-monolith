@@ -340,34 +340,42 @@ function cacheFence(key: string, html: string) {
     fenceHighlightBytes += bytes;
 }
 
+/** A missing closing marker rules out every later opener too. Keep the nonempty body rule. */
+function* markedBodies(text: string, opening: RegExp, closing: string) {
+    for (let match; (match = opening.exec(text));) {
+        const from = opening.lastIndex;
+        const to = text.indexOf(closing, from + 1);
+        if (to === -1) return;
+        opening.lastIndex = to + closing.length;
+        yield { match, body: text.slice(from, to), end: opening.lastIndex };
+    }
+}
+
 async function renderHighlightableMarkdown(data: string, signal?: AbortSignal, metadata?: MarkdownRenderMetadata) {
     const math = loadMath(data);
     if (math) await math;
     if (metadata && data.includes("$$") && !katex) metadata.reusable = false;
     signal?.throwIfAborted();
-    let rendered = renderMarkdown(mdHighlight, data, metadata);
-    const highlightPlaceholders = rendered.match(/<pre-hljs-placeholder lang="(.+?)">(.+?)<\/pre-hljs-placeholder>/gms);
-    if (!highlightPlaceholders) {
-        return rendered;
-    }
-
+    const rendered = renderMarkdown(mdHighlight, data, metadata);
+    const opening = /<pre-hljs-placeholder lang="([^"\r\n]+)">/g;
     const replacements = new Map<string, string>();
-    for (const placeholder of new Set(highlightPlaceholders)) {
+    let output = "";
+    let from = 0;
+    for (const { match, body: code, end } of markedBodies(rendered, opening, "</pre-hljs-placeholder>")) {
+        output += rendered.slice(from, match.index);
+        from = end;
+        const placeholder = rendered.slice(match.index, end);
         const key = language.error + "\0" + placeholder;
-        const cached = fenceHighlights.get(key);
+        const cached = replacements.get(placeholder) ?? fenceHighlights.get(key);
         if (cached !== undefined) {
-            replacements.set(placeholder, cached);
+            output += cached;
             continue;
         }
         signal?.throwIfAborted();
         try {
             const hljs = await loadHighlight();
             signal?.throwIfAborted();
-            let lang = placeholder.match(/lang="(.+?)"/)?.[1];
-            const code = placeholder.match(/<pre-hljs-placeholder lang=".+?">(.+?)<\/pre-hljs-placeholder>/ms)?.[1];
-            if (!lang || !code) {
-                continue;
-            }
+            let lang = match[1];
             //import language if not already loaded
             //we do not refactor this to a function because we want to keep vite to only import the languages that are needed
             let languageModule: typeof import("highlight.js/lib/languages/*") | null = null;
@@ -557,15 +565,12 @@ async function renderHighlightableMarkdown(data: string, signal?: AbortSignal, m
         } catch (error) {
             if (signal?.aborted) throw error;
             if (metadata) metadata.reusable = false;
+            replacements.set(placeholder, placeholder);
         }
+        output += replacements.get(placeholder)!;
     }
     signal?.throwIfAborted();
-    if (metadata && [...new Set(highlightPlaceholders)].some((placeholder) => !replacements.has(placeholder)))
-        metadata.reusable = false;
-    return rendered.replace(
-        /<pre-hljs-placeholder lang="(.+?)">(.+?)<\/pre-hljs-placeholder>/gms,
-        (placeholder) => replacements.get(placeholder) ?? placeholder,
-    );
+    return output + rendered.slice(from);
 }
 
 /** The asset macros `parseAdditionalAssets` expands, `{{type::name}}`; a global regex, so `exec` keeps state. */
@@ -1132,28 +1137,39 @@ export interface simpleCharacterArgument {
 }
 
 function parseThoughtsAndTools(data: string) {
-    let result = "",
-        i = 0;
-    while (i < data.length) {
-        if (data.slice(i, i + 10) === "<Thoughts>") {
-            let j = i + 10,
-                depth = 1;
-            while (j < data.length && depth > 0) {
-                if (data.slice(j, j + 10) === "<Thoughts>") depth++;
-                if (data.slice(j, j + 11) === "</Thoughts>") depth--;
-                j++;
-            }
-            if (depth === 0) {
-                result += `<details><summary>${language.cot}</summary>${data.substring(i + 10, j - 1)}</details>`;
-                i = j + 10;
-                continue;
-            }
+    // A complete outer block keeps its nested markup. An incomplete one leaves
+    // complete children visible, even while the rest of a message is streaming.
+    const stack: number[] = [];
+    const blocks: { start: number; close: number }[] = [];
+    for (const tag of data.matchAll(/<\/?Thoughts>/g)) {
+        if (tag[0] === "<Thoughts>") {
+            stack.push(tag.index);
+            continue;
         }
-        result += data[i++];
+        const start = stack.pop();
+        if (start === undefined) continue;
+        while (blocks.length && blocks.at(-1)!.start > start) blocks.pop();
+        blocks.push({ start, close: tag.index });
     }
-    return result.replace(/<tool_call>(.+?)<\/tool_call>/gms, (full, txt: string) => {
-        return `<div class="x-risu-tool-call">🛠️ ${language.toolCalled.replace("{{tool}}", txt.split("\uf100")?.[1] ?? "unknown")}</div>\n\n`;
-    });
+
+    let result = "";
+    let from = 0;
+    for (const { start, close } of blocks) {
+        const thought = data.slice(start + "<Thoughts>".length, close);
+        result += data.slice(from, start) + `<details><summary>${language.cot}</summary>${thought}</details>`;
+        from = close + "</Thoughts>".length;
+    }
+    data = result + data.slice(from);
+    result = "";
+    from = 0;
+    for (const { match, body, end } of markedBodies(data, /<tool_call>/g, "</tool_call>")) {
+        const name = body.split("\uf100", 2)[1] ?? "unknown";
+        result +=
+            data.slice(from, match.index) +
+            `<div class="x-risu-tool-call">🛠️ ${language.toolCalled.replace("{{tool}}", name)}</div>\n\n`;
+        from = end;
+    }
+    return result + data.slice(from);
 }
 
 /**
@@ -1499,13 +1515,51 @@ $effect.root(() => {
     });
 });
 
+/**
+ * Search each body once, including when a stream hasn't delivered the closing tag yet.
+ * The encoder handles ordinary styles. Proofs also inspect encoded styles and conservatively
+ * leave unquoted '<' in the remainder for the caller to reject.
+ */
+function replaceStyleBlocks(
+    text: string,
+    mode: "encode" | "inspect",
+    replace: (encoded: boolean, attributes: string, body: string) => string,
+) {
+    const opening = mode === "encode" ? /<style(?=[\s>])/gi : /<(risu-)?style(?=[\s>])/gi;
+    const styleEnd = /<\/style\s*>/gi;
+    const encodedEnd = /<\/risu-style\s*>/gi;
+    let from = 0;
+    let result = "";
+    for (let match; (match = opening.exec(text));) {
+        const encoded = !!match[1];
+        const attributes = opening.lastIndex;
+        let end = attributes;
+        for (; end < text.length && text[end] !== ">"; end++) {
+            const char = text[end];
+            if (mode === "inspect" && char === "<") return result + text.slice(from);
+            if (char === '"' || char === "'") {
+                end = text.indexOf(char, end + 1);
+                if (end === -1) return result + text.slice(from);
+            }
+        }
+        const closing = encoded ? encodedEnd : styleEnd;
+        closing.lastIndex = end + 1;
+        const close = closing.exec(text);
+        if (!close) break;
+        result +=
+            text.slice(from, match.index) +
+            replace(encoded, text.slice(attributes, end), text.slice(end + 1, close.index));
+        opening.lastIndex = from = closing.lastIndex;
+    }
+    return result + text.slice(from);
+}
+
 /** Proves every body a later trim can CBS-parse; malformed style-like markup is not a proof. */
 function stylesAreHistoryFree(html: string): boolean {
     if (!/<\/?(?:risu-)?style/i.test(html)) return true;
-    const bodies = /<(style|risu-style)\b(?:[^"'<>]|"[^"]*"|'[^']*')*>([\s\S]*?)<\/\1\s*>/gi;
     let proven = true;
-    const rest = html.replace(bodies, (_whole, tag: string, body: string) => {
-        if (tag.toLowerCase() === "risu-style") {
+    const rest = replaceStyleBlocks(html, "inspect", (encoded, _attributes, body) => {
+        if (encoded) {
             if (!/^(?:[a-f\d]{2})*$/i.test(body)) proven = false;
             body = Buffer.from(body, "hex").toString("utf-8");
         }
@@ -1528,7 +1582,7 @@ function noteRenderText(text: string, metadata?: MarkdownRenderMetadata) {
     metadata.hasStyles ||= /<\/?(?:risu-)?style|@import\b/i.test(text);
     if (/blob:/i.test(text)) metadata.reusable = false;
     // Repaired or incomplete markup is not a reusable-style proof. Admission still inspects the DOM.
-    const rest = text.replace(/<(style|risu-style)(\s(?:[^<>"']|"[^"]*"|'[^']*')*)?>[\s\S]*?<\/\1\s*>/gi, "");
+    const rest = replaceStyleBlocks(text, "inspect", () => "");
     if (/<\/?(?:risu-)?style/i.test(rest)) metadata.reusable = false;
 }
 
@@ -1746,9 +1800,8 @@ export function parseMarkdownSafe(
     return sanitizeExportHtml(renderMarkdown(md, data), arg);
 }
 
-const styleRegex = /<style(\s(?:[^>"']|"[^"]*"|'[^']*')*)?>(.*?)<\/style\s*>/gis;
 function encodeStyle(txt: string) {
-    return txt.replaceAll(styleRegex, (_match, attributes: string = "", content: string) => {
+    return replaceStyleBlocks(txt, "encode", (_encoded, attributes, content) => {
         return "<risu-style" + attributes + ">" + Buffer.from(content).toString("hex") + "</risu-style>";
     });
 }
