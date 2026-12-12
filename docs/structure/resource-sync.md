@@ -378,10 +378,14 @@ deferred hydrations replay on release.
 - `src/ts/storage/tests/serverKinds.ts` fills missing server records through `materialize(fake)`.
 - `src/ts/storage/tests/storeBackedServer.ts` uses the real SQLite store in memory. `streamingForChat` can supply
   whole-read lock lists. By default they are absent as on an older server.
-- `mutationStoresHarness.ts` loads all chats through the test-only `StoreBackedServer.readAllWithChats` (`chats=1`). For
-  summary boot see `resourceSyncLazyChats.test.ts`, `resourceSyncAbsentSingleton.test.ts` and
-  `resourceSyncFeedPatches.test.ts`.
-- `resourceSyncLifecycle.ts` retains the stop callback of each booted adapter for cleanup across module resets.
+- `mutationStoresHarness.ts` loads all chats through the test-only `StoreBackedServer.readAllWithChats` (`chats=1`). If
+  sync startup or the first flush fails, `bootMutations` stops that adapter and closes its server. For summary boot see
+  `resourceSyncLazyChats.test.ts`, `resourceSyncAbsentSingleton.test.ts` and `resourceSyncFeedPatches.test.ts`.
+- `resourceSyncLifecycle.ts` tracks each adapter across module resets. In `bootMutations` suites, call
+  `mutationSync.stopAll()` in `afterEach` before restoring timers or closing the server. The `onTestFinished` hook
+  covers interrupted teardown.
+- [`createServerAuthMockForFetch`](test-harness.md#mock-factories) runs `beforeDispatch` before forwarding a request.
+  Override `authFetch` directly to simulate slow signing, as in `resourceSyncBatchDeadlines.test.ts`.
 - `resourceSyncChatsHarness.ts` boots with generation locking, captures boot batches and isolates unload listeners.
 - `resourceSyncHydrationHarness.ts` drives job patches and chunks with controllable animation frames.
 - `resourceSyncScheduling.test.ts` controls `hasIdleRefresh` and refresh timers.

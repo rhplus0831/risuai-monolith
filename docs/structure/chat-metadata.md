@@ -167,6 +167,9 @@ Chats and summaries carry `bindedPersona`, `promptPresetId`, `modelPresetId` and
 ## Tests
 
 - Chat bindings and toggles: `pnpm --silent test:agent chatBinding chatToggles togglePresets togglePresetValues`.
+- `src/ts/storage/tests/chatBindingHarness.ts` builds chats with the requested binding fields. Its `bindingPersistence`
+  checks for at most one chat group per commit and exposes both the queued operations and the stored summary. See the
+  [shared save cycle](chat-store.md#tests).
 - For copies, imports and validation run
   `pnpm --silent test:agent chatSettingsCopy charactersImportChat shared/chatMemos.test.ts server/src/tests/chats.test.ts`.
 - For partial reads and checkpoint composition run `pnpm --silent test:agent chatWindowClient chatCheckpoints`.

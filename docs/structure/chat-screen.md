@@ -225,6 +225,9 @@ message jumps, navigation, greeting controls and screenshot export.
 - `DefaultChatScreen.controls.test.ts` and `DefaultChatScreen.foreignProgress.test.ts` mock the screen's children. The
   controls and `DefaultChatScreen.drafts.test.ts` suites cover sends from a detached window. `tests/ChatsStub.svelte`
   supplies the transcript's follow, reveal, and hold interfaces.
+- `installScreenJournal` in `src/lib/ChatScreens/tests/draftBrowser.ts` gives screenshot and foreign-progress cases
+  fresh journals. [`mountComposer`](chat-pipeline.md#tests) closes the journal on reload and keeps IndexedDB, Web Locks
+  and simulated time.
 - `screenshotExport.test.ts` fakes canvases (happy-dom has no 2D context), counting sizes, draws, and releases.
 - `DefaultChatScreen.screenshot.test.ts` uses `tests/ChatsStub.svelte` to supply newest-first `.risu-chat` rows and
   mocks the export plan and capture.

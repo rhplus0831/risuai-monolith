@@ -390,6 +390,9 @@ launch-queue files. It passes the cached response's `Blob` to the card, preset a
 - `createCharacterCatalogMock` (`src/ts/tests/characterCatalogMock.ts`) stubs the `characters.ts` catalog actions for
   the catalog component tests.
 - `src/ts/tests/lowLevelAccessDialog.ts` provides the expected choices and answers for card and module imports.
+- `createImportParserMock` in `src/ts/tests/importMocks.ts` leaves chat text unchanged, returns an empty hash and
+  records Markdown calls. `captureCardAssets` intercepts `saveAsset` on the freshly imported API and collects bytes in
+  save order for `characterCardsImport.test.ts` and `characterCardsRoundTrip.test.ts`.
 - `StoreBackedServer` connects the client save adapter to the real server store.
 - `createResourceTestClient` exercises the real import routes and lets tests lower limits.
 - `importFixtures.ts` supplies PNG, CharX and V2/V3 cards and checks PNG CRCs. Codec tests use real RPack.

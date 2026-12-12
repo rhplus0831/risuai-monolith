@@ -249,9 +249,11 @@
 
 ## Tests
 
-- Focused:
-  `pnpm --silent test:agent draftJournal journalEligibility journalRecovery resourceSyncJournal RecoveryDrafts`. No
-  `slow`; `e2e`: `e2e/multiClient.spec.ts`, an edit of a chat another tab deleted becomes a draft.
+- Run
+  `pnpm --silent test:agent draftJournal journalEligibility journalRecovery resourceSyncJournal RecoveryDrafts bootstrap.restoreSnapshot`.
+  No cases are tagged `slow`.
+- `e2e/multiClient.spec.ts` checks recovery drafts for edits to a chat another tab deleted and for overlapping edits to
+  one message.
 - `src/ts/storage/tests/fakeLockManager.ts` models callback turns, `ifAvailable` and waiting-request signals.
   `src/ts/storage/tests/draftJournal.test.ts` and `draftJournal.durability.test.ts` use it with `fake-indexeddb`, an
   injected clock and fake timers. Include `src/ts/process/composerDrafts.test.ts` for hand-offs and inlay claims.
@@ -259,10 +261,12 @@
   `fake-indexeddb`, the lock fake, fake timers, captured lifecycle listeners, and a transaction-completion barrier for
   adapter journal writes.
 - `src/ts/storage/tests/recoveryBootServer.ts` adds the real boot route to [`StoreBackedServer`](resource-sync.md#tests)
-  and can switch the fallback read. `src/ts/tests/bootstrapJournalRecoveryHarness.ts` serves
-  `src/ts/bootstrap.journalRecovery.test.ts` and `src/ts/bootstrap.journalRecovery.chats.test.ts`: it loads twice on one
-  IndexedDB factory and simulates reload by stopping sync, closing the journal, removing listeners, and resetting the
-  module graph.
+  and can force a fallback read.
+- `src/ts/tests/bootstrapPage.ts` supplies a browser per case. Closing a page stops sync, closes the journal and removes
+  listeners. The caller resets modules for a reload while keeping IndexedDB, the lock manager and simulated time.
+- `src/ts/tests/bootstrapJournalRecoveryHarness.ts` checks the same tab ID and durable rows on reopen in
+  `src/ts/bootstrap.journalRecovery.test.ts` and `src/ts/bootstrap.journalRecovery.chats.test.ts`.
+  `src/ts/bootstrap.restoreSnapshot.test.ts` switches servers and checks that old-epoch work becomes export-only drafts.
 - Manual crash coverage: `util/playwright/checkDurableDrafts.mjs` uses a persistent Chrome profile to exercise a kill
   before dispatch, after server commit with the answer held, and during an uncommitted journal transaction.
 - Not tested in a browser: pending writes across a back/forward cache return. `runBfcache` navigates after a flush.
