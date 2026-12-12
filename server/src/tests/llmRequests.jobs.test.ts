@@ -1122,6 +1122,39 @@ describe("a job's plugin provider model (runInJob)", () => {
     }
     type Streamed = { result: ReadableStream<StreamResponseChunk> };
 
+    it("isolates merged prompt fields from the next attempt without deep-cloning the input", async () => {
+        const records = pluginRecords();
+        const { registry } = harness(records, () => chat("never"));
+        const { spec } = providerSpec(records, {
+            formated: ["a", "b"].map((content) => ({
+                role: "user",
+                content,
+                thoughts: [content],
+                multimodals: [{ type: "image", base64: content }],
+            })),
+        });
+        spec.loaded.db.pluginModels![0].flags.push(LLMFlags.requiresAlternateRole);
+        const original = structuredClone(spec.arg.formated);
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        spec.channel.callback = async (_name, payload) => {
+            const prompt = (payload as ProviderCall["payload"]).argument.prompt_chat as typeof original;
+            expect(prompt).toMatchObject([
+                { content: "a\nb", thoughts: ["a", "b"], multimodals: [{ base64: "a" }, { base64: "b" }] },
+            ]);
+            prompt[0].multimodals![0].base64 = "changed";
+            return { outcome: "answered", value: { success: true, content: "ok" } };
+        };
+        try {
+            for (let i = 0; i < 2; i++) {
+                expect(await registry.runInJob(spec)).toMatchObject({ type: "success" });
+                expect(spec.arg.formated).toEqual(original);
+            }
+            expect(clone.mock.calls.filter(([input]) => input === spec.arg.formated).length).toBe(0);
+        } finally {
+            await registry.dispose();
+        }
+    });
+
     it("calls the provider in the tab with the prompt and the parameters built here (no provider request, no credential), for 30 minutes and cancelled with the request, and takes a text answer as the model's", async () => {
         const { registry, http, pending, call, calls } = await startProvider(pluginRecords());
         expect(http).toHaveLength(0);

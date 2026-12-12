@@ -55,12 +55,6 @@ import { sleep } from "./util.ts";
 /** The shared cumulative stream snapshot shape exposed by the server adapters. */
 export type { StreamResponseChunk };
 
-/** A tool's name and serialized arguments. */
-export type ToolCall = {
-    name: string;
-    arguments: string;
-};
-
 /** The client's `RequestDataArgumentExtended`, built from the request body and the context. */
 export interface RequestDataArgumentExtended extends RequestArgs {
     ctx: RequestContext;
@@ -77,8 +71,6 @@ export interface RequestDataArgumentExtended extends RequestArgs {
     vertexCredential?: { clientEmail: string; privateKey: string; projectId?: string };
     additionalOutput?: string;
     saveSignatures?: boolean;
-    // The client fields the adapters read but the body does not carry.
-    escape?: boolean;
 }
 
 /**
@@ -535,7 +527,6 @@ export async function requestChatDataMain(
         return { type: "fail", result: resolved.result, noRetry: true };
     }
     const { db, profile, aiModel } = resolved;
-    const getModelInfo = ctx.getModelInfo;
     const tools = ctx.tools;
     const offeredNames = new Set(arg.tools?.map((tool) => tool.name));
     ctx = {
@@ -550,9 +541,6 @@ export async function requestChatDataMain(
                 return tools.call(name, args);
             },
         },
-        // Dynamic and plugin descriptors keep the context's resolution rules. Clone the result
-        // before adapters change its format, internal id, or flags, including a captured plugin model.
-        getModelInfo: (id) => structuredClone(getModelInfo(id, db)),
     };
     const targ: RequestDataArgumentExtended = {
         ...arg,
@@ -576,7 +564,16 @@ export async function requestChatDataMain(
         };
     }
 
-    const intercepted = applyRequestInterceptions(structuredClone(arg.formated), db.requestInterceptions, model);
+    // Role merging appends media and thoughts. Isolate the mutable fields for this attempt while
+    // sharing immutable strings, including the inlay payloads, with the outer retry loop.
+    const prompt = arg.formated.map((message) => {
+        const copy = { ...message };
+        if (Array.isArray(message.multimodals)) copy.multimodals = message.multimodals.map((media) => ({ ...media }));
+        if (Array.isArray(message.thoughts)) copy.thoughts = message.thoughts.slice();
+        if (Array.isArray(message.attr)) copy.attr = message.attr.slice();
+        return copy;
+    });
+    const intercepted = applyRequestInterceptions(prompt, db.requestInterceptions, model);
     targ.formated = intercepted.formated;
     targ.maxTokens = arg.maxTokens ?? db.maxResponse;
     targ.bias = arg.bias;
