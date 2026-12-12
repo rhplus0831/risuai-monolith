@@ -105,7 +105,10 @@ export type JobCbsOptions = {
  * The host carries `options.limits`, so its evaluator is bounded (`shared/cbs/limits.ts`). The
  * default variables are parsed once per source text, not per missing variable.
  */
-export function createJobCbsHost(scope: JobScope, options: JobCbsOptions): CbsHost {
+export function createJobCbsHost(
+    scope: JobScope,
+    options: JobCbsOptions,
+): CbsHost & { findCharacterById: (id: string) => character } {
     const db = scope.db;
     const tracker = options.tracker;
     // History macros serialize whole messages: candidate payloads never enter the CBS database.

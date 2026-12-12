@@ -27,7 +27,6 @@ import {
     chatWindow,
     ensureFullChatLoaded,
     currentChatRef,
-    withCompatChats,
 } from "../storage/chatStore.svelte";
 import { chatDisplayIds } from "../storage/chatBinding.svelte";
 import { isFrozenAssetList, isRecordWrapper, wrapperFieldStamp } from "../storage/records.svelte";
@@ -86,11 +85,10 @@ import { checkCssStatementStrings, replaceStyleBlocks, withoutBackgroundUrls } f
  *
  * - `risuChatParser` is the shared evaluator (`shared/cbs/evaluator.ts`) with the client host (`clientCbsHost`):
  *   the live records through `cbsDatabase`, the selected character (untracked), `CurrentTriggerIdStore`, `window`
- *   for the viewport, `navigator.language`, `findCharacterbyId` in the legacy shape, and `CLIENT_CBS_LIMITS`. A
- *   parse for a chat pinned to a character version sees that chat's owner under its snapshot's card
- *   (`withParseOwner`), as the server's job database has it; a character it looks up by id stays the head. One
- *   evaluator serves the tab; a parse for a chat with display ids gets a scoped one (`risuChatParserScoped`, the 16
- *   last-created scopes kept, in creation order: a hit does not renew one). Each evaluator has its own budget.
+ *   for the viewport, `navigator.language` and `CLIENT_CBS_LIMITS`. A parse for a chat pinned to a character
+ *   version sees that chat's owner under its snapshot's card (`withParseOwner`), as the server's job database
+ *   has it. One evaluator serves the tab. A parse for a chat with display ids gets a scoped one
+ *   (`risuChatParserScoped`, the 16 last-created scopes kept in creation order). Each evaluator has its own budget.
  * - A parse that reaches its budget throws `CbsLimitError` to its caller. `risuChatParserForDisplay` turns it into
  *   the limit message; style restoration (`decodeStyleContent`) turns it, like any failure of a style's CBS or CSS
  *   parse, into its CSS error fallback. Successful CSS scoping is cached by the exact text after CBS evaluation.
@@ -2058,37 +2056,38 @@ function clientCbsHost(): CbsHost {
         getTriggerId: () => get(CurrentTriggerIdStore),
         getViewport: () => ({ width: window.innerWidth, height: window.innerHeight }),
         getBrowserLanguage: () => navigator.language,
-        // The shared evaluator reads the legacy shape (a character carrying its chats).
-        findCharacterById: (id) => withCompatChats(findCharacterbyId(id)) as character,
     };
 }
 
 /** `CbsParseArg` as the client passes it: `chara` may be a chat-free client character. */
-export type ClientCbsParseArg = Omit<CbsParseArg, "chara"> & {
+export type ClientCbsParseArg = Omit<CbsParseArg, "chara" | "getChatCoordinates"> & {
     chara?: CbsParseArg["chara"] | AnyClientCharacter | null;
     /** Keeps CBS results as text while preserving the owner's GUI template markup. */
     renderMode?: "gui";
 };
 
-/** The argument the shared evaluator gets: a character in the legacy shape it reads (`withCompatChats`). */
+/** The supplied character contributes card fields. Only the host's context character supplies chats. */
 function sharedParseArg(arg: ClientCbsParseArg): CbsParseArg {
     const { chara } = arg;
-    if (typeof chara === "string") return { ...arg, chara };
-    return { ...arg, chara: chara?.type === "character" ? (withCompatChats(chara) as character) : undefined };
+    return { ...arg, chara: typeof chara === "string" || chara?.type === "character" ? chara : undefined };
 }
 
-/** Only CBS-bearing text subscribes to optimistic transcript coordinates. */
-function withChatCoordinates(arg: ClientCbsParseArg): ClientCbsParseArg {
-    const coordinates = chatCoordinates(arg.chatRef ?? untrack(() => currentChatRef()));
-    return {
-        ...arg,
-        absoluteChatIndex:
-            arg.absoluteChatIndex ??
-            (arg.chatID !== undefined && arg.chatID >= 0 && coordinates
-                ? coordinates.startIndex + arg.chatID
-                : undefined),
-        totalMessages: arg.totalMessages ?? coordinates?.totalMessages,
+/** Coordinate-sensitive calls in one parse share a single optimistic transcript snapshot. */
+function withChatCoordinates(arg: ClientCbsParseArg): CbsParseArg {
+    const input = sharedParseArg(arg);
+    let snapshot: Pick<CbsParseArg, "absoluteChatIndex" | "totalMessages"> | undefined;
+    input.getChatCoordinates = () => {
+        if (snapshot) return snapshot;
+        const coordinates = chatCoordinates(input.chatRef ?? untrack(() => currentChatRef()));
+        return (snapshot = {
+            absoluteChatIndex:
+                input.chatID !== undefined && input.chatID >= 0 && coordinates
+                    ? coordinates.startIndex + input.chatID
+                    : undefined,
+            totalMessages: coordinates?.totalMessages,
+        });
     };
+    return input;
 }
 
 /**
@@ -2096,7 +2095,7 @@ function withChatCoordinates(arg: ClientCbsParseArg): ClientCbsParseArg {
  * (`chatDisplayIds`: each bound record that exists, else the tab's selection) for its preset fields
  * and persona, not the settings views, which follow the selected chat: a caller that captured its
  * chat before an await parses for that chat.
- * Coordinates are attached only to non-plain CBS text, so plain parses gain no transcript dependency.
+ * Only macros using a missing whole-chat coordinate subscribe to the optimistic transcript through it.
  */
 export function risuChatParser(da: string, arg: ClientCbsParseArg = {}): string {
     if (arg.chatRef) {
@@ -2111,7 +2110,7 @@ export function risuChatParser(da: string, arg: ClientCbsParseArg = {}): string 
 function parseClientCbs(evaluator: ClientCbsEvaluator, text: string, arg: ClientCbsParseArg): string {
     if (isCbsPlainText(text)) return evaluator.risuChatParser(text, sharedParseArg(arg));
     return withParseOwner(arg, () => {
-        const input = sharedParseArg(withChatCoordinates(arg));
+        const input = withChatCoordinates(arg);
         if (arg.renderMode === "gui") {
             return parseGuiHtml(text, (source) => evaluator.risuChatParser(source, input), CLIENT_CBS_LIMITS);
         }
@@ -2122,7 +2121,6 @@ function parseClientCbs(evaluator: ClientCbsEvaluator, text: string, arg: Client
 /** Uses the same bound preset, persona, character and chat reads as the eventual display parse. */
 export function isDisplayCbsHistoryFree(text: string, arg: ClientCbsParseArg = {}): boolean {
     if (isCbsPlainText(text)) return true;
-    arg = withChatCoordinates(arg);
     const ref = arg.chatRef ?? untrack(() => currentChatRef());
     const hasNewer = !!chatWindow(ref)?.hasNewer;
     return withParseOwner(arg, () => {

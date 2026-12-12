@@ -1,4 +1,3 @@
-import type { character } from "../database.ts";
 import type { CbsParseArg } from "./evaluator.ts";
 import { defaultCBSRegisterArg, registerCBS } from "./registry.ts";
 import type { CBSRegisterArg } from "./types.ts";
@@ -16,9 +15,7 @@ import type { CBSRegisterArg } from "./types.ts";
  */
 
 /** Only the reads needed to prove recursive fields; callbacks are never executed by the proof. */
-export type CbsHistoryHost = Pick<CBSRegisterArg, "getDatabase" | "getPersonaPrompt" | "getSelectedCharID"> & {
-    findCharacterById: (id: string) => character;
-};
+export type CbsHistoryHost = Pick<CBSRegisterArg, "getDatabase" | "getPersonaPrompt" | "getSelectedCharID">;
 
 const normalize = (name: string) => name.toLocaleLowerCase().replace(/[\s_-]/g, "");
 // This is deliberately a positive list. A new registry entry must be reviewed before it can avoid hydration.

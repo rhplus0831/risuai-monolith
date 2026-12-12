@@ -78,15 +78,6 @@ export function createNodeCbsHost(db: Database, options: NodeCbsHostOptions): Cb
             );
         });
     };
-    const findCharacterById = (id: string): character => {
-        for (const char of db.characters) {
-            if (char.type !== "group" && char.chaId === id) {
-                return char;
-            }
-        }
-        return { name: "Unknown Character", chats: [], chatPage: 0 } as unknown as character;
-    };
-
     return {
         getDatabase: () => db,
         getUserName: (ref) => boundPersona(ref)?.name ?? db.username ?? "User",
@@ -127,7 +118,6 @@ export function createNodeCbsHost(db: Database, options: NodeCbsHostOptions): Cb
         getTriggerId: () => options.triggerId?.() ?? null,
         getViewport: () => options.viewport ?? { width: 0, height: 0 },
         getBrowserLanguage: () => options.browserLanguage ?? "en",
-        findCharacterById,
     };
 }
 

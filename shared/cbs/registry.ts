@@ -3,7 +3,7 @@ import { LLMFlags, LLMFormat, type LLMModel } from "../llm.ts";
 import { greetingText } from "../greetings.ts";
 import { mergeOwnerLore } from "../lore/overrides.ts";
 import { replaceAllBound } from "./limits.ts";
-import type { CBSRegisterArg, matcherArg } from "./types.ts";
+import type { CbsCharacter, CBSRegisterArg, matcherArg } from "./types.ts";
 
 export type { CBSRegisterArg, CbsConditions, matcherArg, RegisterCallback } from "./types.ts";
 
@@ -132,9 +132,9 @@ export function registerCBS(arg: CBSRegisterArg) {
                 : db.characters?.[getSelectedCharID()]
         ) as character | groupChat;
     };
-    const activeCharacter = (record: character | groupChat | undefined): character | undefined =>
+    const activeCharacter = (record: CbsCharacter | groupChat | undefined): CbsCharacter | undefined =>
         record?.type === "character" ? record : undefined;
-    const fieldCharacter = (arg: matcherArg): character | undefined =>
+    const fieldCharacter = (arg: matcherArg): CbsCharacter | undefined =>
         activeCharacter(typeof arg.chara === "object" && arg.chara ? arg.chara : contextChar(arg));
     /** The chat a parse runs for: its `chatRef`, or the selected character's selected chat. */
     const contextChat = (matcherArg: matcherArg): Chat => {
@@ -146,6 +146,8 @@ export function registerCBS(arg: CBSRegisterArg) {
                 : character?.chats?.[character.chatPage]
         ) as Chat;
     };
+
+    const totalMessages = (arg: matcherArg) => arg.totalMessages ?? arg.getChatCoordinates?.().totalMessages;
 
     // Basic character/user variables
     registerFunction({
@@ -418,7 +420,11 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "chatindex",
         callback: (str, matcherArg, args, vars) => {
-            return (matcherArg.absoluteChatIndex ?? matcherArg.chatID).toString();
+            return (
+                matcherArg.absoluteChatIndex ??
+                matcherArg.getChatCoordinates?.().absoluteChatIndex ??
+                matcherArg.chatID
+            ).toString();
         },
         alias: ["chat_index"],
         description:
@@ -758,7 +764,8 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "lastmessageid",
         callback: (str, matcherArg, args, vars) => {
-            if (matcherArg.totalMessages !== undefined) return (matcherArg.totalMessages - 1).toString();
+            const total = totalMessages(matcherArg);
+            if (total !== undefined) return (total - 1).toString();
             const db = getDatabase();
             const selchar = contextChar(matcherArg);
             if (!selchar) {
@@ -2234,7 +2241,7 @@ export function registerCBS(arg: CBSRegisterArg) {
             const db = getDatabase();
             const selchar = contextChar(matcherArg);
             const selChat = contextChat(matcherArg);
-            const cid = matcherArg.totalMessages ?? selChat.message.length;
+            const cid = totalMessages(matcherArg) ?? selChat.message.length;
             const hashRand = pickHashRand(cid, selchar.chaId + (selChat.id ?? ""));
             return randomPickImpl(str, matcherArg, args, hashRand);
         },
@@ -2298,7 +2305,7 @@ export function registerCBS(arg: CBSRegisterArg) {
                 const db = getDatabase();
                 const selchar = contextChar(matcherArg);
                 const selChat = contextChat(matcherArg);
-                const cid = (matcherArg.totalMessages ?? selChat.message.length) + i * 15;
+                const cid = (totalMessages(matcherArg) ?? selChat.message.length) + i * 15;
                 const hashRand = pickHashRand(cid, selchar.chaId + (selChat.id ?? ""));
                 total += Math.floor(hashRand * sides) + 1;
             }

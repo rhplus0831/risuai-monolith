@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createNodeCbsHost } from "../../../../../server/src/tests/cbsHost";
 import type { Database } from "../../../../../shared/database";
+import * as chatStore from "../../../storage/chatStore.svelte";
 import { chatWindowFixture } from "../../../storage/tests/chatWindowFixture";
 import { settings, activePreset } from "../../../storage/settingsViews.svelte";
 import { createCbsEvaluator } from "../../../../../shared/cbs/evaluator";
@@ -141,6 +142,34 @@ describe("the client wrapper answers the host-parity cases", () => {
 });
 
 const windowRef = { chaId: "char-sel", chatId: "chat-sel-1" };
+
+test("only CBS calls that need whole-chat coordinates subscribe to them, including nested calls", () => {
+    const reads = vi.spyOn(chatStore, "chatCoordinates");
+    const arg = { chatID: 1, chatRef: windowRef };
+    expect(risuChatParser("{{upper::abc}}", arg)).toBe("ABC");
+    expect(risuChatParser("{{#func f}}{{upper::xyz}}{{/func}}{{call::f}}", arg)).toBe("XYZ");
+    expect(
+        risuChatParser("{{chatindex}}|{{lastmessageid}}", { ...arg, absoluteChatIndex: 20, totalMessages: 22 }),
+    ).toBe("20|21");
+    expect(reads).not.toHaveBeenCalled();
+    reads.mockClear();
+    activePreset.mainPrompt = "{{#func f}}{{lastmessageid}}{{/func}}{{call::f}}";
+    const expected = chatStore.findChat(windowRef)!.message.length - 1;
+    expect(risuChatParser("{{mainprompt}}|{{chatindex}}|{{lastmessageid}}", arg)).toBe(`${expected}|1|${expected}`);
+    expect(reads).toHaveBeenCalledExactlyOnceWith(windowRef);
+});
+
+test("reading card fields never requests its compatibility view of held chats", () => {
+    const readChats = vi.fn(() => []);
+    const chara = Object.create(characterList()[0], {
+        desc: { value: "Card description" },
+        chats: { get: readChats },
+    });
+    expect(risuChatParser("{{description}}", { chara })).toBe("Card description");
+    expect(isDisplayCbsHistoryFree("{{description}}", { chara })).toBe(true);
+    expect(risuChatParser("plain", { chara })).toBe("plain");
+    expect(readChats).not.toHaveBeenCalled();
+});
 
 test("window offsets and older-page prepends preserve whole-chat indices and seeded choices without hydration", async () => {
     const database = structuredClone(parity.database) as Database;

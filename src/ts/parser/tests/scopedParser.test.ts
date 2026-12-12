@@ -26,6 +26,7 @@ vi.mock(import("../../globalApi.svelte"), async () =>
     (await import("../../tests/globalApiMock")).createGlobalApiMock({ getFileSrc: vi.fn(() => Promise.resolve("")) }),
 );
 
+import * as cbsLimits from "../../../../shared/cbs/limits";
 import { ParseMarkdown, risuChatParser, risuChatParserScoped } from "../parser.svelte";
 import { getChatVarOf, setChatVarOf } from "../chatVar.svelte";
 import { getFileSrc } from "../../globalApi.svelte";
@@ -117,6 +118,15 @@ const scope = { presetId: "p-ctx", modelPresetId: "p-ctx", personaId: "u-ctx" };
 const input = "{{user}}|{{persona}}|{{model}}|{{maxcontext}}|{{char}}";
 
 describe("risuChatParserScoped", () => {
+    it("charges plain text in clock-sized batches in both client entry points", () => {
+        const charge = vi.spyOn(cbsLimits, "spendCbsWork");
+        const text = "plain text".repeat(900);
+        expect(risuChatParser(text)).toBe(text);
+        expect(risuChatParserScoped(text, {}, scope)).toBe(text);
+        expect(charge).toHaveBeenCalledTimes(6);
+        expect(charge.mock.calls.reduce((n, [, units]) => n + units, 0)).toBe(2 * text.length);
+    });
+
     it("reads the context's preset fields and persona while the plain parser reads the selection", () => {
         expect(risuChatParser(input)).toBe("Sel Persona|the selected persona|sel-model|2222|Cara");
         expect(risuChatParserScoped(input, {}, scope)).toBe("Ctx Persona|the context persona|ctx-model|1111|Cara");

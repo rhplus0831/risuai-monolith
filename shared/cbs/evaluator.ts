@@ -1,4 +1,4 @@
-import type { character, groupChat } from "../database.ts";
+import type { groupChat } from "../database.ts";
 import {
     CbsLimitError,
     checkCbsClock,
@@ -42,15 +42,12 @@ import type { CBSRegisterArg, CbsConditions, CbsDatabase, RegisterCallback, matc
 
 /**
  * `CBSRegisterArg` (`types.ts`) without the parts the evaluator supplies itself (`registerFunction`,
- * `risuChatParser`, `makeArray`, `parseArray`, `parseDict`, `dateTimeFormat`, `spend`), plus optional limits
- * and the legacy character-lookup callback.
+ * `risuChatParser`, `makeArray`, `parseArray`, `parseDict`, `dateTimeFormat`, `spend`), plus optional limits.
  */
 export type CbsHost = Omit<
     CBSRegisterArg,
     "registerFunction" | "risuChatParser" | "makeArray" | "parseArray" | "parseDict" | "dateTimeFormat" | "spend"
 > & {
-    /** A character by `chaId`; the client answers a blank "Unknown Character" when there is none. */
-    findCharacterById: (id: string) => character;
     /** Limits on evaluation; the client and server both supply them. */
     limits?: CbsLimits;
 };
@@ -59,8 +56,9 @@ export type CbsParseArg = {
     chatID?: number;
     absoluteChatIndex?: number;
     totalMessages?: number;
+    getChatCoordinates?: matcherArg["getChatCoordinates"];
     db?: CbsDatabase;
-    chara?: string | character | groupChat;
+    chara?: matcherArg["chara"] | groupChat;
     rmVar?: boolean;
     var?: { [key: string]: string };
     tokenizeAccurate?: boolean;
@@ -762,7 +760,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
     const db = arg.db ?? ev.host.getDatabase();
     const aChara = arg.chara;
     // The client starts it as `null`; `matcherArg.chara` is typed for the values it ends with.
-    let chara = null as unknown as character | string;
+    let chara = null as unknown as matcherArg["chara"];
 
     if (aChara && (typeof aChara === "string" || aChara.type === "character")) {
         chara = aChara;
@@ -825,6 +823,7 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
         chatID: chatID,
         absoluteChatIndex: arg.absoluteChatIndex,
         totalMessages: arg.totalMessages,
+        getChatCoordinates: arg.getChatCoordinates,
         chara: chara,
         rmVar: arg.rmVar ?? false,
         db: db,

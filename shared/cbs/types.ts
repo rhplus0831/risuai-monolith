@@ -32,18 +32,23 @@ export type CbsConditions = {
     chatRole?: string;
 };
 
+/** A supplied character provides card fields. Transcript readers use the host database. */
+export type CbsCharacter = Omit<character, "chats" | "chatPage">;
+
 export type matcherArg = {
     chatID: number;
     /** Whole-chat coordinates; chatID remains the offset in the held message array. */
     absoluteChatIndex?: number;
     totalMessages?: number;
+    /** Lazy fallback for omitted coordinates, shared with recursive parses. */
+    getChatCoordinates?: () => { absoluteChatIndex?: number; totalMessages?: number };
     /**
      * The chat this parse runs for (a send, a trigger, a Lua hook), by id; without it the selected
      * character's selected chat. Chat variables and chat/history macros read this chat.
      */
     chatRef?: { chaId: string; chatId: string } | null;
     db: CbsDatabase;
-    chara: character | string;
+    chara: CbsCharacter | string;
     rmVar: boolean;
     var?: { [key: string]: string } | null;
     tokenizeAccurate?: boolean;

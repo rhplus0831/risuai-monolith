@@ -62,11 +62,6 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
             chats: [],
             chatPage: 0,
         })) as unknown as ChatStoreModule["withChatsCopy"],
-        withCompatChats: vi.fn((char: object) => ({
-            ...char,
-            chats: [],
-            chatPage: 0,
-        })) as unknown as ChatStoreModule["withCompatChats"],
         chatCount: vi.fn(() => 0),
         characterLastChattedAt: vi.fn(() => 0),
         chatList: vi.fn(() => []),

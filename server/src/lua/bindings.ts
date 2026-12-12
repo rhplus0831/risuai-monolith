@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { CbsEvaluator, CbsHost } from "../../../shared/cbs/evaluator.ts";
+import type { CbsEvaluator } from "../../../shared/cbs/evaluator.ts";
 import { CbsLimitError, type CbsUsage } from "../../../shared/cbs/limits.ts";
 import type { GlobalLoreChange } from "../../../shared/triggers.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
@@ -689,7 +689,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         return true;
     };
 
-    const cbsHost: CbsHost = createJobCbsHost(scope, {
+    const cbsHost = createJobCbsHost(scope, {
         tracker: deps.tracker,
         rootDir: deps.rootDir,
         setChatVar: (key, value) => setChatVar(key, value),

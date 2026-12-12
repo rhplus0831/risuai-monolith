@@ -1827,21 +1827,6 @@ export function withChatsCopy<T extends { chaId: string; lastInteraction?: unkno
     };
 }
 
-/**
- * A character in the legacy shape the shared CBS evaluator reads: a live
- * record already answers `chats`/`chatPage` (the facade view), any other object with a `chaId` gets
- * a shallow copy carrying the same view: its loaded chats (read-only by contract) and the selected
- * chat's index among them (`compatChatPage`). The shared readers find a chat by its ref's id or as
- * `chats[chatPage]`; an unloaded chat is not found, never another one.
- */
-export function withCompatChats<T extends object>(char: T): T & { chats: readonly Chat[]; chatPage: number } {
-    const fields = char as { chaId?: unknown; chats?: unknown };
-    if (Array.isArray(fields.chats) || typeof fields.chaId !== "string") {
-        return char as T & { chats: readonly Chat[]; chatPage: number };
-    }
-    return { ...char, chats: chatsOf(fields.chaId, true), chatPage: compatChatPage(fields.chaId) };
-}
-
 /** The selected chat's index among a character's loaded chats (the facade view's `chatPage`); -1 when it is not loaded. */
 function compatChatPage(chaId: string): number {
     const id = selectedChatId(chaId);

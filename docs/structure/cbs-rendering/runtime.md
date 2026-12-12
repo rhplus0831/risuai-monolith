@@ -54,9 +54,10 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
   it. The parse tracks the pin and the snapshot's arrival.
 - Other characters, and reads outside a parse, stay the stored records. `getChatVar`, `getChatVarOf` and
   `globalToggleDefinitions` take the character's defaults from the same card.
-- `matcherArg.chatID` is the row's offset in the held message array. The tab also passes the whole-chat coordinates
-  `absoluteChatIndex` and `totalMessages` (`withChatCoordinates` in `parser.svelte.ts`), and `chatindex`,
-  `lastmessageid`, `pick` and `rollp` answer from them. The server host passes neither and reads its complete chat.
+- A supplied `chara` provides card fields. Transcript readers use the database's context character and its chats.
+- `matcherArg.chatID` is the row's offset in the held message array. `chatindex`, `lastmessageid`, `pick` and `rollp`
+  use `absoluteChatIndex` and `totalMessages`. The tab reads missing coordinates once on demand (`withChatCoordinates`
+  in `parser.svelte.ts`), including across recursive calls. The server host reads its complete chat.
 
 ## State
 
@@ -100,9 +101,9 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
 1. Add an entry in `shared/cbs/registry.ts:registerCBS`: name, callback, aliases, precise `description`. Use only
    injected helpers (a new host read is a new `CBSRegisterArg` field in `shared/cbs/types.ts`, wired in
    `parser.svelte.ts` and `server/src/jobs/cbsHost.ts`). The file is strict-checked by the server `tsc`.
-2. A function that reads the row index or the chat length reads `absoluteChatIndex` or `totalMessages` first, as
-   `chatindex` does. Add it to `safeNames` in `shared/cbs/historyProof.ts` only if it reads nothing but its arguments
-   and its own row; otherwise a windowed chat loads its history before evaluating it.
+2. Read explicit coordinates and the lazy `getChatCoordinates` fallback as `chatindex` and `lastmessageid` do. Add a
+   function to `safeNames` in `shared/cbs/historyProof.ts` only if it reads just its arguments and its own row. Other
+   functions cause a windowed chat to load its history before evaluation.
 3. Add a test under `src/ts/parser/tests/cbs/` using the `cbs` helper from `lib.ts`.
 4. Confirm it appears in Playground → CBS docs.
 
