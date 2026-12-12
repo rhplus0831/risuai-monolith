@@ -5,6 +5,7 @@ import * as tokenizer from "src/ts/tokenizer";
 import { requestChatData, type requestDataResponse } from "src/ts/process/request/request";
 import { selectTokenizer } from "../../../shared/tokenizerChoice.ts";
 import { activeMainProfile, activeSubProfile, settings } from "src/ts/storage/settingsViews.svelte";
+import { addModelProfile, setSubModelSlot } from "src/ts/storage/collectionStore.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { auxRequestRefusal, setPluginOffHere } from "src/ts/plugins/devicePlugins";
 import { pluginFixture } from "src/ts/plugins/tests/pluginsMock";
@@ -68,6 +69,23 @@ afterEach(async () => {
     target.remove();
     vi.restoreAllMocks();
     vi.useRealTimers();
+});
+
+it("shows the initial greeting and follows model changes with no saved dialogue", async () => {
+    const preset = installFlatDatabase({ language: "en", aiModel: "gpt4o-chatgpt" });
+    const supported = activeSubProfile.id;
+    const unsupported = addModelProfile({ name: "Unsupported", modelId: "horde:::auto" });
+    const notice = "It seems your current model doesn't support me responding";
+    await openIris();
+    expect(target.textContent).toContain("Hello there. I've been waiting for you.");
+    expect(target.textContent).not.toContain(notice);
+
+    setSubModelSlot(preset, unsupported);
+    flushSync();
+    expect(target.textContent).toContain(notice);
+    setSubModelSlot(preset, supported);
+    flushSync();
+    expect(target.textContent).not.toContain(notice);
 });
 
 it.each(["while open", "while closed", "after reopening"])("rolls back a turn refused %s", async (when) => {
