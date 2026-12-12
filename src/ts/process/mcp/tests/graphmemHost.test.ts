@@ -134,6 +134,18 @@ beforeEach(() => {
 });
 
 describe("the tab's graph memory host without a request (`callTool`: the selected chat)", () => {
+    it("returns the highest ranked entries for large graphs on the selected chat", async () => {
+        const { GraphMemClient } = await import("../graphmem");
+        const client = new GraphMemClient();
+        const entries = Array.from({ length: 25 }, (_, i) => entry("a".repeat(10 + i), String(i)));
+        for (const memory of entries) await client.callTool("writeMemory", memory);
+        const read = JSON.parse(text(await client.callTool("readMemory", { query: ["who"] })));
+        // With no letter e in the query the longest names rank first.
+        expect(read[0].entries).toHaveLength(20);
+        expect(read[0].entries).toEqual(entries.slice(-20).reverse());
+        expect(graphOf(B1)).toEqual([entry("PresetB", "from preset PresetB"), ...entries]);
+    });
+
     it("embeds only the query when a dense graph's connected names were all found by the first search", async () => {
         const { GraphMemClient } = await import("../graphmem");
         const client = new GraphMemClient();

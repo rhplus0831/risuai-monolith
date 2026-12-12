@@ -1,5 +1,7 @@
 import type { MCPTool, RPCToolCallContent } from "./risuaccess/host.ts";
 
+const MAX_ENTRIES_PER_TERM = 20;
+
 type GraphIndex = {
     name: string;
     summary: string;
@@ -53,7 +55,7 @@ export const GRAPHMEM_TOOLS: MCPTool[] = [
     },
     {
         name: "readMemory",
-        description: "Read a memory entry from the graph database.",
+        description: `Read up to ${MAX_ENTRIES_PER_TERM} ranked memory entries per query term. Query an exact name to include that entry.`,
         inputSchema: {
             type: "object",
             properties: {
@@ -156,35 +158,40 @@ async function readMemory(host: GraphMemHost, args: any): Promise<RPCToolCallCon
 
     const search = await host.search([...graph.keys()]);
 
-    let results: {
-        queryTerm: string;
-        entries: GraphIndex[];
-    }[] = [];
-    for (let i = 0; i < query.length; i++) {
-        let currentEntries: GraphIndex[] = [];
+    const results = [];
+    for (const queryTerm of query) {
+        const entries: GraphIndex[] = [];
         const foundNames = new Set<string>();
-        let toSearch: string[] = [query[i]];
-        // Stops once nothing new was found: a later depth would search nothing (a huge depth is no loop).
-        for (let depth = 0; depth < search_depth && toSearch.length > 0; depth++) {
-            const newEntries: GraphIndex[] = [];
+        let toSearch: string[] = [queryTerm];
+        let truncated = false;
+        // Each host ranks the entire graph. Share the per-term limit across all connection depths.
+        levels: for (let depth = 0; depth < search_depth && toSearch.length > 0; depth++) {
+            const start = entries.length;
             for (const searchTerm of toSearch) {
                 if (foundNames.has(searchTerm)) {
                     continue;
                 }
-                const searched = await search(searchTerm);
-                for (const name of searched) {
+                for (const name of await search(searchTerm)) {
                     const found = graph.get(name);
-                    if (found && !foundNames.has(found.name)) {
-                        foundNames.add(found.name);
-                        newEntries.push(found);
+                    if (found && !foundNames.has(name)) {
+                        foundNames.add(name);
+                        entries.push(found);
+                        if (entries.length === MAX_ENTRIES_PER_TERM && graph.size > entries.length) {
+                            truncated = true;
+                            break levels;
+                        }
                     }
                 }
             }
-            currentEntries = currentEntries.concat(newEntries);
-            toSearch = [...new Set(newEntries.flatMap((e) => e.connections))];
+            toSearch = [...new Set(entries.slice(start).flatMap((e) => e.connections))];
         }
 
-        results.push({ queryTerm: query[i], entries: currentEntries });
+        // An exact name can rank below the cutoff with dot-product embeddings.
+        const exact = graph.get(queryTerm);
+        if (truncated && exact && !foundNames.has(queryTerm)) {
+            entries[entries.length - 1] = exact;
+        }
+        results.push({ queryTerm, entries, ...(truncated && { truncated }) });
     }
 
     return [{ type: "text", text: JSON.stringify(results, null, 2) }];

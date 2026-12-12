@@ -874,6 +874,29 @@ describe("internal:aiaccess on the server", () => {
 });
 
 describe("internal:graphmem on the server", () => {
+    it("bounds ranked entries per term, including exact names, and stops expanding a full result", async () => {
+        const embeddings = fakeEmbeddings();
+        const s = setup({ embeddings: embeddings.service });
+        const entries = Array.from({ length: 64 }, (_, i) => ({
+            name: `n${i}`,
+            summary: `memory ${i}`,
+            connections: ["extra"],
+        }));
+        const stored = JSON.stringify(entries);
+        s.bindings.services.setChatVar("graphmem_graph", stored, s.ctx);
+        const query = ["first", "second", "n63"];
+        const read = JSON.parse(s.text(await s.tool("readMemory", { query, search_depth: 1e12 })));
+        expect(read.map((result: { entries: unknown[] }) => result.entries.length)).toEqual([20, 20, 20]);
+        // Embeddings tie in this fixture. Keep ranked order, including the last entry when asked for by name.
+        expect(read).toEqual([
+            { queryTerm: "first", truncated: true, entries: entries.slice(0, 20) },
+            { queryTerm: "second", truncated: true, entries: entries.slice(0, 20) },
+            { queryTerm: "n63", truncated: true, entries: [...entries.slice(0, 19), entries[63]] },
+        ]);
+        expect(embeddings.embedded.flat()).toEqual([...entries.map((entry) => entry.name), ...query]);
+        expect(s.bindings.services.getChatVar("graphmem_graph")).toBe(stored);
+    });
+
     it("reads the last stored entry for each name and removes older duplicates on the next write", async () => {
         const embeddings = fakeEmbeddings();
         const s = setup({ embeddings: embeddings.service });

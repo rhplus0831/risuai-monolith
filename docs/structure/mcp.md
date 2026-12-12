@@ -196,7 +196,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   Aborting a tab request closes its RisuAccess confirmation and stops any pending character or module write.
 - GraphMem keys entries by exact name. `writeMemory` replaces the summary and connections (empty if omitted). Both hosts
   read the last entry for a repeated name in older graphs, in the first occurrence's position. Reads leave storage
-  alone. The next write saves one entry per name.
+  alone. The next write saves one entry per name. `readMemory` returns up to 20 ranked entries per term across all
+  connection depths. A limited result sets `truncated: true` and includes any exact name match within those 20.
 - `FileSystemClient` (`internal:fs`) gates destructive operations behind app confirmation (`alertConfirm` via
   `language.mcpAccessPrompt`, injectable via constructor `confirm`): `fs_delete_file`, `fs_move_file` (one confirmation
   at entry via unconfirmed internal copy/delete), and overwriting existing targets in `fs_write_file`/`fs_copy_file`.
