@@ -33,6 +33,7 @@ import {
     CHAT_CARD,
     LORE_BUDGET,
     contextAssembly,
+    selectOnlyJob,
     fixed,
 } from "./assembleHarness.ts";
 
@@ -528,6 +529,7 @@ describe("assemblePrompt final token recheck", () => {
             setLastMemory() {},
             memoryTrim: { enabled: () => false, confirm: async () => "trim" },
             memory: { embeddings: { db: {} } } as AssemblyHost["memory"],
+            memoryJob: selectOnlyJob,
             writeMemory() {},
             endMemoryProgress() {},
             stage() {},

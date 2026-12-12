@@ -41,8 +41,8 @@
 
 ### The read path
 
-`structuredMemoryStep` reads before the [writer hand-off](writer.md#the-writer-task), including previews and
-service-free sends. Without `memoryJob.structuredMemory`, history stays raw and the report omits memory. `loadJobScope`
+`structuredMemoryStep` reads the job's records through `memoryJob.structuredMemory` before the
+[writer hand-off](writer.md#the-writer-task), including previews and sends without background tasks. `loadJobScope`
 applies the chat's preset through `chatHypaV3Preset` in `shared/chatMemory.ts`, which documents fallback.
 
 1. `selectMemory` [reconciles](lifecycle.md#reconciliation-and-repairs) readable events with stored messages before

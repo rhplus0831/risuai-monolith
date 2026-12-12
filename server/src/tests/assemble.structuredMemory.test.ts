@@ -47,14 +47,7 @@ describe("the context report", () => {
                 gapConfirmTokens?: number;
             },
         ) {
-            const records = options.records ?? {
-                events: [],
-                threads: [],
-                pages: [],
-                stage: [],
-                runs: [],
-                paused: false,
-            };
+            const records = options.records ?? selectOnlyJob.structuredMemory.records();
             const preset = createHypaV3Preset(
                 "Structured",
                 {
@@ -72,43 +65,47 @@ describe("the context report", () => {
             );
             const confirmGap = vi.fn(async () => "continue" as const);
             const recordGap = vi.fn(async () => 0);
+            const vectorInput: AssemblyMemoryJob["vectorInput"] = (sourceGeneration) => ({
+                sourceGeneration,
+                chatRef: { chaId: "counter", chatId: "k" },
+                epoch: "epoch",
+                admittedRevision: "revision",
+                speakerId: "counter",
+                binding: { presetId: null, modelPresetId: null, personaId: null },
+                effective: { presetId: "preset", modelPresetId: "model", fromChain: false },
+                maxContext: options.maxContext ?? 400,
+                maxResponse: 10,
+                settingsFingerprint: "settings",
+                tokenPolicy: {
+                    chatAdditionalTokens: 3,
+                    useName: "noName",
+                    mainModel: resolveModelInfo("gpt4o"),
+                    supportsInlayImage: false,
+                    tokenizer: {
+                        aiModel: "gpt4o",
+                        currentPluginProvider: "",
+                        model: resolveModelInfo("gpt4o"),
+                        pluginTokenizer: "",
+                        customTokenizer: "",
+                        googleClaudeTokenizing: false,
+                        useTokenizerCaching: false,
+                    },
+                },
+            });
             const job: AssemblyMemoryJob = {
                 ...selectOnlyJob,
                 preview: options.preview ?? false,
                 input: !options.preview,
                 sourceGeneration: () => 1,
+                vectorInput,
                 confirmGap,
                 structuredMemory: {
                     records: () => records,
                     recordGap,
                     taskInput: (sourceGeneration, confirmedBefore) => ({
+                        ...vectorInput(sourceGeneration),
                         kind: "structuredMemory",
                         confirmedBefore,
-                        sourceGeneration,
-                        chatRef: { chaId: "counter", chatId: "k" },
-                        epoch: "epoch",
-                        admittedRevision: "revision",
-                        speakerId: "counter",
-                        binding: { presetId: null, modelPresetId: null, personaId: null },
-                        effective: { presetId: "preset", modelPresetId: "model", fromChain: false },
-                        maxContext: options.maxContext ?? 400,
-                        maxResponse: 10,
-                        settingsFingerprint: "settings",
-                        tokenPolicy: {
-                            chatAdditionalTokens: 3,
-                            useName: "noName",
-                            mainModel: resolveModelInfo("gpt4o"),
-                            supportsInlayImage: false,
-                            tokenizer: {
-                                aiModel: "gpt4o",
-                                currentPluginProvider: "",
-                                model: resolveModelInfo("gpt4o"),
-                                pluginTokenizer: "",
-                                customTokenizer: "",
-                                googleClaudeTokenizing: false,
-                                useTokenizerCaching: false,
-                            },
-                        },
                     }),
                 },
             };
@@ -601,7 +598,7 @@ describe("the context report", () => {
                         },
                     ],
                 });
-                assembly.host.memoryJob!.structuredMemory!.records = () => readMemoryRecords(store, "counter", "k");
+                assembly.host.memoryJob.structuredMemory.records = () => readMemoryRecords(store, "counter", "k");
                 const result = await assembly.run();
                 expect(result.generationInfo.memory).toMatchObject({
                     state: "notAutomatic",
@@ -668,9 +665,9 @@ describe("the context report", () => {
                 maxContext: 150,
                 settings: { threadReminderTurns: 1 },
             });
-            const job = assembly.host.memoryJob!;
+            const job = assembly.host.memoryJob;
             job.confirmGap = async () => "generate";
-            job.structuredMemory!.records = () => records;
+            job.structuredMemory.records = () => records;
             assembly.recordGap.mockImplementation(async () => {
                 records = anchored(
                     stored(
@@ -1416,7 +1413,7 @@ describe("the context report", () => {
             ]);
         });
 
-        it("keeps raw history ahead of every legacy flag and is configured with all of them off", async () => {
+        it("selects Structured Memory without a task service ahead of every legacy flag and with all of them off", async () => {
             const messages = [
                 { chatId: "u1", data: "User one", role: "user" as const },
                 { chatId: "a1", data: "Reply one", role: "char" as const },
@@ -1441,7 +1438,8 @@ describe("the context report", () => {
                     summaries: [{ text: "Stored memory card", chatMemos: ["u1", "a1"], isImportant: false }],
                 };
                 chat.supaMemoryData = "Stored Supa card";
-                const { texts } = await run();
+                const { texts, report } = await run();
+                expect(report.memory).toMatchObject({ kind: "structuredMemory", confirmedThrough: "a1" });
                 for (const message of messages) expect(texts, String(legacy)).toContain(message.data);
                 expect(texts.join("\n")).not.toContain("Stored memory card");
                 expect(texts.join("\n")).not.toContain("Stored Supa card");

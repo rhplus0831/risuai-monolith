@@ -222,7 +222,17 @@ export function contextAssembly(options: Options) {
         tokenScope: "counting",
         getModelInfo: (id) => resolveModelInfo(id),
         fence() {},
-        ...(options.memoryJob ? { memoryJob: options.memoryJob } : {}),
+        memoryJob: options.memoryJob ?? {
+            ...selectOnlyJob,
+            preview: false,
+            input: true,
+            tasks: false,
+            readSource: () => ({
+                messages: chat.message,
+                fmIndex: chat.fmIndex,
+                greeting: chat.firstMessageDisabled ? undefined : character.firstMessage,
+            }),
+        },
     };
     /** Runs the assembly and returns the prompt with its report, which must also parse as stored. */
     const run = async (input: { continue?: boolean; continueMessageId?: string } = {}) => {
@@ -277,6 +287,9 @@ export const selectOnlyJob: AssemblyMemoryJob = {
     input: false,
     tasks: true,
     sourceGeneration: () => undefined,
+    vectorInput: () => {
+        throw new Error("A preview schedules no vector warming");
+    },
     readSource: () => null,
     blockingReason: () => null,
     confirmGap: async () => {
@@ -288,6 +301,13 @@ export const selectOnlyJob: AssemblyMemoryJob = {
     },
     openRun: () => ({ update() {}, close() {}, registerStop: () => null }),
     taskInput: () => null,
+    structuredMemory: {
+        records: () => ({ events: [], threads: [], pages: [], stage: [], runs: [], paused: false }),
+        taskInput: () => null,
+        recordGap: async () => {
+            throw new Error("A preview records no gap");
+        },
+    },
 };
 /** Five 20-character messages after the greeting (23 tokens each). */
 export const fiveMessages = Array.from({ length: 5 }, (_, i) => ({

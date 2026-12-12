@@ -224,12 +224,8 @@ export type AssemblyHost = {
     getModelInfo(id: string): LLMModel;
     /** Raises after an abort or a latched failure (after every await). */
     fence(): void;
-    /**
-     * The job's side of the memory steps (`hypaV3Step`, `structuredMemoryStep`). Absent: HypaV3
-     * summarizes inside the job without progress, source validation, or a task input, and Structured
-     * Memory leaves the raw history as it is.
-     */
-    memoryJob?: AssemblyMemoryJob;
+    /** The job's memory services, including when background tasks are disabled. */
+    memoryJob: AssemblyMemoryJob;
 };
 
 /** The source snapshot is hashed only for an in-job validation or an actual hand-off. */
@@ -250,7 +246,7 @@ export type AssemblyMemoryJob = {
     /** The source generation of the chat snapshot `chat()` returned last, read with it. */
     sourceGeneration(): number | undefined;
     /** Captures a cache-only input without needing a writer window or confirmation ceiling. */
-    vectorInput?(sourceGeneration: number): MemoryTaskBase;
+    vectorInput(sourceGeneration: number): MemoryTaskBase;
     /**
      * The chat as stored now with its owner's stored greeting (a source validation's read), or null
      * when the chat or the owner is gone. Synchronous.
@@ -270,8 +266,8 @@ export type AssemblyMemoryJob = {
     taskInput(
         part: Pick<CapturedHypaV3Input, "history" | "sources" | "historyStart" | "currentTokens" | "sourceGeneration">,
     ): CapturedHypaV3Input | null;
-    /** The Structured Memory step's side of the job; absent, the raw history stays and no report says so. */
-    structuredMemory?: {
+    /** The Structured Memory step's side of the job. */
+    structuredMemory: {
         /** The chat's records as stored now, read once (`readMemoryRecords`). Synchronous. */
         records(): MemoryRecords;
         /** The job's writer input for the chat snapshot of `sourceGeneration`, or null without a service. */
@@ -609,8 +605,6 @@ function writerNotice(
 }
 
 type StructuredMemoryStepResult =
-    /** No job's side to read from: the raw history stays, and no report says otherwise. */
-    | { type: "raw" }
     | { type: "error"; error: string }
     | { type: "alert"; error: string; code: GenerationErrorCode }
     | {
@@ -623,9 +617,8 @@ type StructuredMemoryStepResult =
       };
 
 /**
- * The Structured Memory step of a job. With `memoryJob.structuredMemory`, every job reads the same way
- * (`selectMemory`), so a preview and a service-free send get the prompt a send would; a missing preset is
- * thrown as in `hypaV3Step`, and a preview marks nothing and asks nothing.
+ * Every job reads Structured Memory with `selectMemory`, including previews and sends without
+ * background tasks. A missing preset is thrown as in `hypaV3Step`. A preview marks and asks nothing.
  *
  * An input job whose trim dropped more than `gapConfirmTokens` asks whether to record the gap now, when
  * a yes could do something: history cited by a stale or retracted event counts as recorded, so a gap
@@ -668,10 +661,7 @@ async function structuredMemoryStep(
     },
 ): Promise<StructuredMemoryStepResult> {
     const job = host.memoryJob;
-    const writer = job?.structuredMemory;
-    if (!job || !writer) {
-        return { type: "raw" };
-    }
+    const writer = job.structuredMemory;
     const memory = host.memory;
     const { chats, historyStart, messages, sourceGeneration, continueMessageId, maxContextTokens, tokenizer } = arg;
     const { settings } = getCurrentHypaV3Preset(memory);
@@ -699,7 +689,7 @@ async function structuredMemoryStep(
             ? writer.taskInput(sourceGeneration, ceiling)
             : null;
     const vectorInput =
-        job.tasks && job.input && sourceGeneration !== undefined ? job.vectorInput?.(sourceGeneration) : undefined;
+        job.tasks && job.input && sourceGeneration !== undefined ? job.vectorInput(sourceGeneration) : undefined;
     const cadence = writerCadence(host.db);
     const greeting = writerGreeting(host.owner, { ...host.chat(), message: messages });
 
@@ -823,7 +813,7 @@ async function hypaV3Step(
 
     // The task input, captured before the step changes anything.
     const input =
-        job?.tasks && job.input && arg.sources && arg.sourceGeneration !== undefined
+        job.tasks && job.input && arg.sources && arg.sourceGeneration !== undefined
             ? job.taskInput({
                   history: chats,
                   sources: arg.sources,
@@ -833,9 +823,9 @@ async function hypaV3Step(
               })
             : null;
     // Why an input job's summaries must run inside it; a task refuses such a chat (`memoryTasks.ts`).
-    const blockingReason = job?.tasks && !job.preview && job.input ? job.blockingReason() : null;
+    const blockingReason = job.tasks && !job.preview && job.input ? job.blockingReason() : null;
     const sources = arg.sources;
-    const beginValidation = job && sources ? () => createHypaV3SourceValidator(sources(), job.readSource()) : undefined;
+    const beginValidation = sources ? () => createHypaV3SourceValidator(sources(), job.readSource()) : undefined;
 
     const part = async <T>(run: () => Promise<T>): Promise<T> => {
         try {
@@ -852,7 +842,7 @@ async function hypaV3Step(
     // legacy lookup can match an example's missing memo for the greeting's), the response budget
     // stays reserved, as the task's preparation keeps it, and the summaries the tasks make ahead of
     // need wait until the original rules would summarize their messages; without one, as before.
-    const prepareOptions: HypaV3PrepareOptions | undefined = job?.tasks
+    const prepareOptions: HypaV3PrepareOptions | undefined = job.tasks
         ? { responseCorrection: false, deferStored: true }
         : undefined;
     const prepare = async (room: HypaV3Room) =>
@@ -870,10 +860,6 @@ async function hypaV3Step(
         const selectionHost: MemoryHost = {
             ...memory,
             progress: (payload) => {
-                if (!job) {
-                    memory.progress(payload);
-                    return;
-                }
                 if (payload.open) {
                     run ??= job.openRun("selection", null);
                     run.update({ text: payload.subMsg });
@@ -994,7 +980,7 @@ async function hypaV3Step(
         if (!outcome.ok) {
             return { ok: false as const, error: outcome.result.error };
         }
-        const prepared = job?.preview
+        const prepared = job.preview
             ? { ...outcome.prepared, settings: { ...outcome.prepared.settings, enableSimilarityCorrection: false } }
             : outcome.prepared;
         const execution = emptyHypaV3Execution(prepared);
@@ -1031,10 +1017,10 @@ async function hypaV3Step(
 
     /** Summarizing inside the job: today's composition, each summary saved as it is made. */
     const blocking = async (reason: MemoryBlockingReason | null): Promise<HypaV3StepResult> => {
-        const lease = job?.tasks ? await job.acquireWriter() : null;
+        const lease = job.tasks ? await job.acquireWriter() : null;
         let run: AssemblyMemoryRun | null = null;
         try {
-            run = job?.openRun("blocking", reason) ?? null;
+            run = job.openRun("blocking", reason);
             // A lease holder reads the memory a task wrote before the lease.
             const outcome = await prepare(lease ? storedRoom() : arg.room);
             if (!outcome.ok) {
@@ -1045,13 +1031,13 @@ async function hypaV3Step(
             // The plan counts the full memory budget, which the summaries selected may not fill, so with
             // the response budget kept a plan that reaches the protected tail over the context runs its
             // windows and the selection trims the rest with the real card, as an initial run does.
-            const trimTail = job?.tasks === true && plan.stopReason === "cannotSummarizeFurther";
+            const trimTail = job.tasks && plan.stopReason === "cannotSummarizeFurther";
             // The experimental implementation reports a planning error before summarizing anything.
             if (plan.error !== undefined && !trimTail && prepared.implementation === "experimental") {
                 return failed(plan.error);
             }
             const execution = await part(() => executeHypaV3Plan(memory, prepared, plan, hooks(run)));
-            run?.close();
+            run.close();
             switch (execution.endReason) {
                 case "providerFailed":
                     return failed(execution.error);
@@ -1083,12 +1069,12 @@ async function hypaV3Step(
     };
 
     /** The approved summarization of the gap: sequential, stoppable, then a trimmed selection. */
-    const initial = async (memoryJob: AssemblyMemoryJob, correction: string | undefined) => {
-        const lease = await memoryJob.acquireWriter();
+    const initial = async (correction: string | undefined) => {
+        const lease = await job.acquireWriter();
         let run: AssemblyMemoryRun | null = null;
         let control: MemoryControl | null = null;
         try {
-            run = memoryJob.openRun("initial", "gap");
+            run = job.openRun("initial", "gap");
             // Prepared and planned again on the memory stored now, not the gap measurement's.
             const room = storedRoom();
             const outcome = await prepare(room);
@@ -1120,7 +1106,7 @@ async function hypaV3Step(
             );
             control = null;
             if (stopped) {
-                memoryJob.markStopped();
+                job.markStopped();
             }
             switch (execution.endReason) {
                 case "providerFailed":
@@ -1155,7 +1141,7 @@ async function hypaV3Step(
     };
 
     /** Stored summaries only; the gap question for an input job. */
-    const selectOnlyStep = async (memoryJob: AssemblyMemoryJob): Promise<HypaV3StepResult> => {
+    const selectOnlyStep = async (): Promise<HypaV3StepResult> => {
         const result = await selectOnly(arg.room);
         if (!result.ok) {
             return failed(result.error);
@@ -1165,25 +1151,22 @@ async function hypaV3Step(
             return failed(selection.error);
         }
         const gap = selection.trim?.gap;
-        if (canSummarize && memoryJob.input && gap && gap.tokens > prepared.settings.gapConfirmTokens) {
+        if (canSummarize && job.input && gap && gap.tokens > prepared.settings.gapConfirmTokens) {
             const planned = await part(() => planHypaV3Summaries(prepared));
-            const choice = await memoryJob.confirmGap({ gapTokens: gap.tokens, plannedCalls: planned.llmCalls });
+            const choice = await job.confirmGap({ gapTokens: gap.tokens, plannedCalls: planned.llmCalls });
             memory.fence();
             if (choice === "generate") {
-                return initial(memoryJob, selection.correction);
+                return initial(selection.correction);
             }
         }
         writeSelection(prepared.snapshot, selection.memory);
         return finish(prepared, execution, selection, true, await dueFrom(prepared));
     };
 
-    if (!job?.tasks) {
+    if (!job.tasks) {
         return blocking(null);
     }
-    if (job.preview) {
-        return selectOnlyStep(job);
-    }
-    return blockingReason ? blocking(blockingReason) : selectOnlyStep(job);
+    return blockingReason ? blocking(blockingReason) : selectOnlyStep();
 }
 
 /**
@@ -1239,7 +1222,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     host.runCurrentChatFunction();
     let currentChat = host.chat();
     // The source generation of the snapshot the history is built from (a memory task's input).
-    let currentChatGeneration = host.memoryJob?.sourceGeneration();
+    let currentChatGeneration = host.memoryJob.sourceGeneration();
     const maxContextTokens = db.maxContext;
 
     const stage1Start = Date.now();
@@ -1814,7 +1797,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     host.fence();
     if (triggerResult) {
         const stored = host.chat();
-        currentChatGeneration = stored ? host.memoryJob?.sourceGeneration() : undefined;
+        currentChatGeneration = stored ? host.memoryJob.sourceGeneration() : undefined;
         currentChat = stored ?? triggerResult.chat;
         ms = makeMs(currentChat);
         currentTokens += triggerResult.tokens;
@@ -2063,25 +2046,23 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 if (step.type === "alert") {
                     return { type: "alert", error: step.error, code: step.code };
                 }
-                if (step.type === "selected") {
-                    const { selected } = step;
-                    chats = selected.chats;
-                    currentTokens = selected.currentTokens;
-                    for (const entry of selected.protectedEntries) {
-                        protectedEntries.add(entry);
-                    }
-                    memoryVolatile = selected.volatile;
-                    memoryTask = step.memoryTask;
-                    memoryVectorWarm = step.memoryVectorWarm;
-                    memoryReceipt = step.receipt;
-                    memoryRun = {
-                        kind: "structuredMemory",
-                        coverage: selected.coverage,
-                        budget: selected.budget.maximum,
-                        budgetReduced: selected.budget.reduced,
-                        manifest: step.manifest,
-                    };
+                const { selected } = step;
+                chats = selected.chats;
+                currentTokens = selected.currentTokens;
+                for (const entry of selected.protectedEntries) {
+                    protectedEntries.add(entry);
                 }
+                memoryVolatile = selected.volatile;
+                memoryTask = step.memoryTask;
+                memoryVectorWarm = step.memoryVectorWarm;
+                memoryReceipt = step.receipt;
+                memoryRun = {
+                    kind: "structuredMemory",
+                    coverage: selected.coverage,
+                    budget: selected.budget.maximum,
+                    budgetReduced: selected.budget.reduced,
+                    manifest: step.manifest,
+                };
             } else if (memoryAlgorithm === "hanuraiMemory") {
                 const hn = await hanuraiMemory(memory, chats, {
                     currentTokens,
@@ -2099,7 +2080,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 currentTokens = hn.tokens;
                 memoryRun = { kind: "hanurai", coverage: "unknown" };
             } else if (memoryAlgorithm === "hypaMemoryV2") {
-                if (host.memoryJob?.preview) {
+                if (host.memoryJob.preview) {
                     // A preview keeps local history and never creates summaries or embeddings.
                     const latestUser = chats.findLast((chat) => sourceOf.get(chat)?.user && !blankEntry(chat));
                     while (currentTokens > maxContextTokens && chats.length > 2 && chats[0] !== latestUser) {
@@ -2152,7 +2133,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             } else if (memoryAlgorithm === "hypaMemoryV3") {
                 const job = host.memoryJob;
                 const sources =
-                    job && !(job.preview && job.tasks) ? hypaV3Sources(chats, historyStart, greetingSource, ms) : null;
+                    job.preview && job.tasks ? null : hypaV3Sources(chats, historyStart, greetingSource, ms);
                 const step = await hypaV3Step(host, {
                     chats,
                     currentTokens,
