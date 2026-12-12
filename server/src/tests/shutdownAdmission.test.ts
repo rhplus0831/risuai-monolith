@@ -82,7 +82,9 @@ describe("shutdown admission for resource requests", () => {
             unref() {},
             async terminate() {},
             postMessage: vi.fn((call: TokenizerWorkerCall) => {
-                void reply.promise.then(() => port.emit("message", { id: call.id, value: Uint32Array.of(1) }));
+                void reply.promise.then(() =>
+                    port.emit("message", { id: call.id, value: call.op === "count" ? 1 : Uint32Array.of(1) }),
+                );
             }),
         });
         const tokenizers = workerHost.createWorkerTokenizers({
@@ -152,11 +154,11 @@ describe("shutdown admission for resource requests", () => {
                     duplex: "half",
                 } as RequestInit),
             );
-            const encode = tokenizers.encode;
-            const occupying = encode("cl100k_base", "held encode").catch(() => {});
+            const occupying = tokenizers.encode("cl100k_base", "held encode").catch(() => {});
             const queued = deferred();
-            vi.spyOn(tokenizers, "encode").mockImplementation((...args) => {
-                const result = encode(...args);
+            const count = tokenizers.count;
+            vi.spyOn(tokenizers, "count").mockImplementation((...args) => {
+                const result = count(...args);
                 queued.resolve();
                 return result;
             });
