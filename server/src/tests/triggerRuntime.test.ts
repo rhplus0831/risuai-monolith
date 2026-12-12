@@ -60,9 +60,11 @@ describe("trigger stage chat copies", () => {
                     expect(
                         clone.mock.calls.filter(([value]) => value === h.live),
                         label,
-                    ).toHaveLength(1);
+                    ).toHaveLength(0);
                     expect(result?.chat, label).not.toBe(h.live);
-                    expect(result?.chat.message[0], label).not.toBe(h.live.message[0]);
+                    expect(result?.chat.message, label).not.toBe(h.live.message);
+                    expect(result?.chat.message[0], label).toBe(h.live.message[0]);
+                    expect(result?.chat.scriptstate, label).toBe(h.live.scriptstate);
                 }
             } finally {
                 clone.mockRestore();

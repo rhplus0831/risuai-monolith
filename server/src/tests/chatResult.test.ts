@@ -300,6 +300,19 @@ describe("applyTriggerChat", () => {
         expect(ids.every((id) => isValidResourceId(id))).toBe(true);
     });
 
+    it("re-keys a second occurrence without changing the shared row in the result or baseline", () => {
+        const s = setup();
+        const base = s.baseline();
+        const first = base.chat.message[0];
+        const result = { ...base.chat, message: [...base.chat.message, first] };
+        s.apply(base, result);
+        expect(s.ids().slice(0, 3)).toEqual(["m1", "m2", "m3"]);
+        expect(new Set(s.ids()).size).toBe(4);
+        expect(s.texts().at(-1)).toBe("char:greeting");
+        expect(first.chatId).toBe("m1");
+        expect(result.message.at(-1)).toBe(first);
+    });
+
     it("sets the changed chat fields, unsets the removed ones, and removes a dropped map's entries, never `message` or `id`", () => {
         const s = setup();
         const base = s.baseline();

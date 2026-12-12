@@ -54,7 +54,7 @@ export type TriggerMode = "start" | "manual" | "output" | "input" | "display" | 
 export type AdditionalSysPrompt = { start: string; historyend: string; promptend: string };
 
 export type TriggerArg = {
-    /** The chat the run starts from: copied (shallowly in display mode), never edited. */
+    /** The chat the run starts from: shallowly copied, never edited. */
     chat: Chat;
     /** Number of `v2RunTrigger` and `/trigger` steps from the initial run. */
     recursiveCount?: number;
@@ -223,6 +223,14 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
         }, ms);
         signal.addEventListener("abort", onAbort, { once: true });
     });
+}
+
+/**
+ * Native and Lua effects can splice the list but must replace changed rows and nested metadata.
+ * Sharing unchanged values keeps the baseline intact and lets applyTriggerChat skip them by identity.
+ */
+export function triggerChatCopy(source: Chat): Chat {
+    return { ...source, message: [...source.message] };
 }
 
 /**
@@ -543,12 +551,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
             return null;
         }
 
-        // The trigger's working copy. A display run copies only the chat and its message list (it runs
-        // for every rendered message); its effects replace messages instead of editing them in place.
-        // Never edit nested metadata in place in a display run: the live scope keeps its objects across refreshes.
-        let chat = (
-            arg.displayMode ? { ...arg.chat, message: [...arg.chat.message] } : structuredClone(arg.chat)
-        ) as Chat;
+        let chat = triggerChatCopy(arg.chat);
 
         // The run owns the map (a nested run shares it) and returns it.
         arg.tempVars ??= {};

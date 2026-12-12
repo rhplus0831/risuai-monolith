@@ -29,7 +29,9 @@ export type ChatBaseline = { chat: Chat; revision: string };
 
 const nonMetaKeys = new Set(["message", "id", "isStreaming", "activeStreamingDisplayOptimizationMode"]);
 
-const json = (value: unknown) => JSON.stringify(value);
+// Unchanged rows and metadata are shared with the trigger baseline. A replacement
+// can still have the same stored value, including an edit that was undone.
+const sameValue = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
     if (typeof value !== "object" || value === null) {
@@ -88,39 +90,31 @@ export function applyTriggerChat(
     const currentMessages = new Map(current.message.map((message) => [message.chatId!, message]));
     const currentIds = new Set(currentMessages.keys());
 
-    const next = structuredClone(result);
-    next.message ??= [];
     const baseMessages = new Map(baseline.chat.message.map((message) => [message.chatId!, message]));
-    const taken = new Set<string>();
-    for (const message of next.message) {
-        if (!isValidResourceId(message.chatId) || taken.has(message.chatId!)) {
-            message.chatId = randomUUID();
+    const resultIds = new Set<string>();
+    const messages = (result.message ?? []).map((message) => {
+        const id = message.chatId;
+        // Copy only the occurrence that needs a new id. Even two slots of the result may share a row.
+        if (!isValidResourceId(id) || resultIds.has(id) || (!baseMessages.has(id) && currentIds.has(id))) {
+            message = { ...message, chatId: randomUUID() };
         }
-        taken.add(message.chatId!);
-    }
-    for (const message of next.message) {
-        // A new message may not reuse an id the chat already has.
-        if (!baseMessages.has(message.chatId!) && currentIds.has(message.chatId!)) {
-            message.chatId = randomUUID();
-        }
-    }
-    const resultIds = new Set(next.message.map((message) => message.chatId!));
+        resultIds.add(message.chatId!);
+        return message;
+    });
     const removed = baseline.chat.message
         .map((message) => message.chatId!)
         .filter(
             (id) =>
-                !resultIds.has(id) &&
-                currentIds.has(id) &&
-                json(currentMessages.get(id)) === json(baseMessages.get(id)),
+                !resultIds.has(id) && currentIds.has(id) && sameValue(currentMessages.get(id), baseMessages.get(id)),
         );
     const noReply = !!options.generation?.reroll && removed.includes(options.generation.messageId);
     if (noReply) removed.splice(removed.indexOf(options.generation!.messageId), 1);
-    const changedMessages = next.message.filter((message) => {
+    const changedMessages = messages.filter((message) => {
         const before = baseMessages.get(message.chatId!);
-        return before !== undefined && json(before) !== json(message);
+        return before !== undefined && !sameValue(before, message);
     });
     const survivorsBefore = baseline.chat.message.map((message) => message.chatId!).filter((id) => resultIds.has(id));
-    const survivorsAfter = next.message.map((message) => message.chatId!).filter((id) => baseMessages.has(id));
+    const survivorsAfter = messages.map((message) => message.chatId!).filter((id) => baseMessages.has(id));
     const reordered = survivorsBefore.some((id, index) => survivorsAfter[index] !== id);
 
     const write = (ops: ChatOp[]) => {
@@ -157,7 +151,7 @@ export function applyTriggerChat(
         const unchanged = scope.chatRevision === baseline.revision;
         const generating = lock.chatHolders(scope.characterId, scope.chatId).size > 0;
         if (unchanged && !generating) {
-            write([{ op: "replace", chat: next }]);
+            write([{ op: "replace", chat: { ...result, message: messages } }]);
             return;
         }
         console.warn(
@@ -172,7 +166,7 @@ export function applyTriggerChat(
     const present = new Set([...currentIds].filter((id) => !removed.includes(id)));
     for (const message of changedMessages) {
         const before = baseMessages.get(message.chatId!)!;
-        const stored = current.message.find((entry) => entry.chatId === message.chatId);
+        const stored = currentMessages.get(message.chatId!);
         if (!stored || !present.has(message.chatId!)) {
             continue;
         }
@@ -180,7 +174,7 @@ export function applyTriggerChat(
         const beforeFields = before as unknown as Record<string, unknown>;
         const afterFields = message as unknown as Record<string, unknown>;
         for (const key of new Set([...Object.keys(beforeFields), ...Object.keys(afterFields)])) {
-            if (json(beforeFields[key]) !== json(afterFields[key]) && json(merged[key]) === json(beforeFields[key])) {
+            if (!sameValue(beforeFields[key], afterFields[key]) && sameValue(merged[key], beforeFields[key])) {
                 if (Object.hasOwn(afterFields, key)) {
                     merged[key] = afterFields[key];
                 } else {
@@ -196,7 +190,7 @@ export function applyTriggerChat(
     }
     // New messages after their predecessor as the chat holds it, counting the ones inserted before.
     let previous: string | null = null;
-    for (const message of next.message) {
+    for (const message of messages) {
         const id = message.chatId!;
         if (!baseMessages.has(id)) {
             const anchor = historyInsertionAnchor(current, scope.rerollHistoryMessageId, previous, present);
@@ -213,7 +207,7 @@ export function applyTriggerChat(
     const merge: Record<string, Record<string, unknown>> = Object.create(null);
     const mergeUnset: Record<string, string[]> = Object.create(null);
     const baseFields = baseline.chat as unknown as Record<string, unknown>;
-    const nextFields = next as unknown as Record<string, unknown>;
+    const nextFields = result as unknown as Record<string, unknown>;
     const currentFields = current as unknown as Record<string, unknown>;
     for (const key of new Set([...Object.keys(baseFields), ...Object.keys(nextFields)])) {
         if (nonMetaKeys.has(key)) {
@@ -221,6 +215,7 @@ export function applyTriggerChat(
         }
         const before = baseFields[key];
         const after = nextFields[key];
+        if (before === after) continue;
         const stored = currentFields[key];
         if (
             CHAT_META_MERGE_KEYS.includes(key) &&
@@ -236,8 +231,8 @@ export function applyTriggerChat(
                 const value = copy[id];
                 if (
                     value !== undefined &&
-                    (!Object.hasOwn(was, id) || json(was[id]) !== json(value)) &&
-                    json(currentMap[id]) === json(was[id])
+                    (!Object.hasOwn(was, id) || !sameValue(was[id], value)) &&
+                    sameValue(currentMap[id], was[id])
                 ) {
                     entries[id] = value;
                 }
@@ -246,7 +241,7 @@ export function applyTriggerChat(
                 (id) =>
                     (!Object.hasOwn(copy, id) || copy[id] === undefined) &&
                     Object.hasOwn(currentMap, id) &&
-                    json(currentMap[id]) === json(was[id]),
+                    sameValue(currentMap[id], was[id]),
             );
             if (Object.keys(entries).length > 0) {
                 merge[key] = entries;
@@ -256,7 +251,7 @@ export function applyTriggerChat(
             }
             continue;
         }
-        if (json(before) === json(after) || json(stored) !== json(before)) {
+        if (sameValue(before, after) || !sameValue(stored, before)) {
             continue;
         }
         if (Object.hasOwn(nextFields, key) && nextFields[key] !== undefined) {

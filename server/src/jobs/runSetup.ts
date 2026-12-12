@@ -20,6 +20,7 @@ import {
     createTriggerRuntime,
     MAX_TRIGGER_DEPTH,
     type TriggerArg,
+    triggerChatCopy,
     TriggerEffectLimitError,
     type TriggerMode,
     type TriggerResult,
@@ -435,7 +436,7 @@ export function createRunSetup(
                 baseline.chat = structuredClone(scopeHistoryChat(scope)!) as Chat;
                 baseline.revision = scope.chatRevision;
             }
-            return structuredClone(baseline.chat);
+            return triggerChatCopy(baseline.chat);
         };
         let result: TriggerResult | null | undefined;
         let threw = false;
