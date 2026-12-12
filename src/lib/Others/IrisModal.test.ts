@@ -1,8 +1,9 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { alertError } from "src/ts/alert";
+import * as tokenizer from "src/ts/tokenizer";
 import { requestChatData, type requestDataResponse } from "src/ts/process/request/request";
-import { settings } from "src/ts/storage/settingsViews.svelte";
+import { activeMainProfile, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { auxRequestRefusal, setPluginOffHere } from "src/ts/plugins/devicePlugins";
 import { pluginFixture } from "src/ts/plugins/tests/pluginsMock";
@@ -14,7 +15,7 @@ vi.mock("src/ts/iris", () => ({ getIrisSystemPrompt: async () => "Iris prompt" }
 vi.mock("src/ts/process/mcp/risuaccess", () => ({
     RisuAccessClient: class {
         async getToolList() {
-            return [];
+            return [{ name: "help" }];
         }
     },
 }));
@@ -54,6 +55,7 @@ function enterPrompt(text: string) {
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.clearAllMocks();
+    vi.spyOn(tokenizer, "countTokensInScope").mockImplementation(async (text) => text.length);
     installFlatDatabase({ language: "en", aiModel: "gpt4o-chatgpt", irisDialogue: [greeting] });
     target = document.createElement("div");
     document.body.append(target);
@@ -63,6 +65,7 @@ afterEach(async () => {
     await closeIris();
     await setPluginOffHere("notes", false);
     target.remove();
+    vi.restoreAllMocks();
     vi.useRealTimers();
 });
 
@@ -70,7 +73,7 @@ it.each(["while open", "while closed", "after reopening"])("rolls back a turn re
     let respond!: (result: requestDataResponse) => void;
     vi.mocked(requestChatData).mockReturnValueOnce(new Promise((resolve) => (respond = resolve)));
     await openIris();
-    enterPrompt("First question");
+    enterPrompt("  First question  ");
     sendButton().click();
     await vi.runAllTimersAsync();
     flushSync();
@@ -88,10 +91,10 @@ it.each(["while open", "while closed", "after reopening"])("rolls back a turn re
     await vi.runAllTimersAsync();
     flushSync();
     expect(alertError).toHaveBeenCalledWith("Failed to get response from LLM: Provider refused");
-    if (modal) {
-        expect(input().disabled).toBe(false);
-        expect(target.textContent).not.toContain("First question");
-    }
+    if (!modal) await openIris();
+    expect(input().value).toBe("  First question  ");
+    expect(input().disabled).toBe(false);
+    expect(target.textContent).not.toContain("First question");
     await closeIris();
     await openIris();
 
@@ -100,6 +103,70 @@ it.each(["while open", "while closed", "after reopening"])("rolls back a turn re
     expect(target.textContent).not.toContain("First question");
     enterPrompt("Second question");
     expect(sendButton().disabled).toBe(false);
+});
+
+it("strips narration and template markers in Iris replies while keeping literal questions", async () => {
+    vi.mocked(requestChatData).mockResolvedValueOnce({ type: "success", result: "(smiles) A name.{{meta}}" });
+    await openIris();
+    const question = "What does {{char}} mean (in CBS)?";
+    enterPrompt(question);
+    sendButton().click();
+    await vi.runAllTimersAsync();
+    flushSync();
+
+    expect(vi.mocked(requestChatData).mock.calls[0][0].formated.at(-1)?.content).toBe(question);
+    expect(settings.ui.irisDialogue).toEqual([
+        greeting,
+        { speaker: "You", text: question },
+        { speaker: "Iris", text: "A name." },
+    ]);
+    expect(target.textContent).toContain("A name.");
+    expect(target.textContent).not.toContain("smiles");
+});
+
+it.each([110, 100])("keeps only complete recent turns in the request with a %i-token context", async (maxContext) => {
+    const recent = [
+        { speaker: "You", text: "Recent?" },
+        { speaker: "Iris", text: "A." },
+        { speaker: "Iris", text: "B." },
+    ];
+    const earlier = { speaker: "You", text: "Older?".repeat(30) };
+    const saved = [greeting, ...Array(40).fill(earlier), { speaker: "Iris", text: "Old." }, ...recent];
+    installFlatDatabase({
+        language: "en",
+        aiModel: "gpt4o",
+        subModel: "gpt4o-chatgpt",
+        irisDialogue: saved,
+        maxContext,
+        maxResponse: 30,
+    });
+    activeMainProfile.maxContext = 20000;
+    vi.mocked(requestChatData).mockResolvedValueOnce({ type: "success", result: "Answer." });
+    await openIris();
+    enterPrompt("Latest?");
+    sendButton().click();
+    await vi.runAllTimersAsync();
+    flushSync();
+
+    // At one token per character the recent turn costs 26 including framing. The prompt,
+    // tools, question and reply reserve leave 35 or 25 tokens.
+    expect(vi.mocked(requestChatData).mock.calls[0][0].formated).toEqual([
+        { role: "system", content: "Iris prompt" },
+        ...(maxContext === 110
+            ? [
+                  { role: "user", content: "Recent?" },
+                  { role: "assistant", content: "A." },
+                  { role: "assistant", content: "B." },
+              ]
+            : []),
+        { role: "user", content: "Latest?" },
+    ]);
+    expect(vi.mocked(tokenizer.countTokensInScope).mock.calls.map(([text]) => text)).not.toContain(greeting.text);
+    expect(settings.ui.irisDialogue).toEqual([
+        ...saved,
+        { speaker: "You", text: "Latest?" },
+        { speaker: "Iris", text: "Answer." },
+    ]);
 });
 
 it("accepts input when saved dialogue ends with an older unanswered prompt", async () => {

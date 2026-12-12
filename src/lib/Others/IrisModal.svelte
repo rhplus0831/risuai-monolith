@@ -1,10 +1,20 @@
 <script module lang="ts">
     // Keep one request across modal mounts so reopening cannot start a second turn.
     let pendingReply = $state.raw<Promise<boolean> | null>(null);
+    let retryQuestion = $state("");
 </script>
 
 <script lang="ts">
-    import { resolveModelSlot, settings } from "src/ts/storage/settingsViews.svelte";
+    import {
+        activeModelPreset,
+        activePersona,
+        activePreset,
+        resolveModelSlot,
+        settings,
+        type PresetScope,
+    } from "src/ts/storage/settingsViews.svelte";
+    import { PRESET_DEFAULTS } from "../../../shared/presets.ts";
+    import { countTokensInScope, tabTokenScope } from "src/ts/tokenizer";
     import { fade, fly } from "svelte/transition";
     import { onMount } from "svelte";
     import IrisImage from "../../etc/Airisu.webp";
@@ -91,8 +101,8 @@
     let userInput = $state("");
     let userInputEl = $state<HTMLInputElement | null>(null);
 
+    const resolved = $derived(resolveModelSlot("otherAx"));
     let isUnsupportedModel = $derived.by(() => {
-        const resolved = resolveModelSlot("otherAx");
         if (resolved.kind === "refused") {
             return true;
         }
@@ -169,19 +179,17 @@
             .filter((s) => s.length > 0);
     }
 
-    function trimDialogueMeta(text: string): string {
-        //
-        return text
-            .replace(/|\(.*?\)|\{\{.*?\}\}/g, "")
-            .replace(/<.*?>(.*?)<\/.*?>/g, "")
-            .trim();
+    function trimDialogueMeta({ speaker, text }: DialogueLine): string {
+        // The question can itself be about a {{marker}}.
+        if (speaker === "Iris") text = text.replace(/\(.*?\)|\{\{.*?\}\}/g, "");
+        return text.replace(/<.*?>(.*?)<\/.*?>/g, "").trim();
     }
 
     /** Push a new line and immediately advance to it.
      *  Iris lines are split into individual sentences. */
     function pushDialogue(line: DialogueLine) {
-        line.text = trimDialogueMeta(line.text);
-        const sentences = line.speaker !== "You" ? splitSentences(line.text) : [line.text];
+        const plain = trimDialogueMeta(line);
+        const sentences = line.speaker === "You" ? [plain] : splitSentences(plain);
 
         const wasAtEnd = currentIndex === dialogue.length - 1;
 
@@ -209,11 +217,12 @@
             alertError(refusal);
             return;
         }
+        const question = userInput;
         pushDialogue({ speaker: "You", text: trimmed });
         userInput = "";
 
         // Persist both lines together once the provider has replied.
-        const reply: Promise<boolean> = requestLLM()
+        const reply: Promise<boolean> = requestLLM(() => pendingReply === reply)
             .then(
                 (text) => {
                     if (pendingReply !== reply) return false;
@@ -223,6 +232,7 @@
                 },
                 (error: unknown) => {
                     if (pendingReply !== reply) return false;
+                    retryQuestion = question;
                     dialogue.pop();
                     currentIndex = dialogue.length - 1;
                     finishTyping();
@@ -279,15 +289,52 @@
         );
     }
 
-    async function requestLLM() {
-        const history = dialogue
+    // Keep the question intact. Work backwards in batches so long saved logs need only
+    // recent token counts, and never start in the middle of a multi-sentence reply.
+    async function requestHistory(lines: DialogueLine[], system: string, tools: string, scope: PresetScope) {
+        const context = resolved.kind === "profile" ? resolved.profile.maxContext : PRESET_DEFAULTS.maxContext;
+        const overhead = resolved.modelId?.startsWith("gpt") ? 5 : 3;
+        const tokenScope = tabTokenScope(scope);
+        const count = (text: string) => countTokensInScope(text, tokenScope);
+        let remaining = context - activePreset.maxResponse - 2 * overhead;
+        let cursor = lines.length - 1;
+        let start = cursor;
+        const fixed = await Promise.all([count(system), count(tools), count(lines[cursor].text)]);
+        for (const tokens of fixed) remaining -= tokens;
+        while (cursor > 0 && remaining > 0) {
+            const batch = lines.slice(Math.max(0, cursor - 32), cursor);
+            // An old line the tokenizer refuses ends the usable history.
+            const counts = await Promise.all(batch.map((line) => count(line.text).catch(() => Infinity)));
+            for (let i = batch.length - 1; i >= 0; i--) {
+                remaining -= counts[i] + overhead;
+                if (remaining < 0) break;
+                cursor--;
+                if (cursor === 0 || batch[i].speaker === "You") start = cursor;
+            }
+        }
+        return lines
+            .slice(start)
             .filter((line) => line.speaker === "You" || line.speaker === "Iris")
             .map<OpenAIChat>((line) => ({ role: line.speaker === "You" ? "user" : "assistant", content: line.text }));
+    }
+
+    async function requestLLM(current: () => boolean) {
+        const system = await getIrisSystemPrompt();
+        const tools = await new RisuAccessClient().getToolList();
+        if (!current()) return "";
+        const requestIds = {
+            presetId: activePreset.id ?? "",
+            modelPresetId: activeModelPreset.id ?? "",
+            personaId: activePersona.id ?? "",
+        };
+        const history = await requestHistory(dialogue, system, JSON.stringify(tools), requestIds);
+        if (!current()) return "";
         const res = await requestChatData(
             {
-                formated: [{ role: "system", content: await getIrisSystemPrompt() }, ...history],
+                formated: [{ role: "system", content: system }, ...history],
+                requestIds,
                 bias: {},
-                tools: await new RisuAccessClient().getToolList(),
+                tools,
             },
             "otherAx",
         );
@@ -318,7 +365,13 @@
     });
 
     $effect(() => {
-        if (atEnd && !waitingForReply && userInputEl) userInputEl.focus();
+        if (atEnd && !waitingForReply && userInputEl) {
+            if (retryQuestion) {
+                userInput = retryQuestion;
+                retryQuestion = "";
+            }
+            userInputEl.focus();
+        }
     });
 
     $effect(() => {
@@ -337,6 +390,7 @@
 
     function resetDialogue() {
         pendingReply = null;
+        retryQuestion = "";
         dialogue = introDialogue[settings.ui.language] ?? introDialogue.en;
         currentIndex = 0;
         saveDialogue();

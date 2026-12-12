@@ -114,8 +114,11 @@
   `src/ts/network/serverUpdateNotice.ts`.
 - `chatFold.svelte.ts` owns the transient fold target and synchronous derived index. Its module header describes when
   the target clears and why reads stay scoped to the selected chat.
-- Iris persists dialogue in `settings.ui.irisDialogue`, the server-saved UI record. The `IrisModal` header points to the
-  boot import for older browser-local dialogue.
+- Iris persists the full dialogue in `settings.ui.irisDialogue`, the server-saved UI record. The `IrisModal` header
+  points to the boot import for older browser-local dialogue. For each request, `requestHistory` keeps the latest
+  question and fits recent turns into the auxiliary profile's context after reserving the system prompt, tools and
+  response. Counts use the [main tokenizer](tokenizers.md#invariants), so the estimate can differ from the provider's. A
+  failed request restores the question in the input, even if the modal closed while waiting.
 
 ## Coupling
 
@@ -167,7 +170,7 @@
 ## Tests
 
 - Vitest:
-  `pnpm --silent test:agent src/ts/alert{Queue,Terminal,CardExport,BrowserLog}.test.ts src/lib/Others/{AlertToast,AlertComp,ReloadNotice.drafts}.test.ts src/ts/{sourcemap,util,globalApiDisclosure}.test.ts src/ts/util/koreanSearch.test.ts`.
+  `pnpm --silent test:agent src/ts/alert{Queue,Terminal,CardExport,BrowserLog}.test.ts src/lib/Others/{AlertToast,AlertComp,IrisModal,ReloadNotice.drafts}.test.ts src/ts/{sourcemap,util,globalApiDisclosure}.test.ts src/ts/util/koreanSearch.test.ts`.
 - `AppendableBuffer` is covered by `src/ts/globalApiRetention.test.ts` in the [assets test command](assets.md#tests).
 - `src/ts/tests/alertMock.ts` provides `createAlertMock` for helper and answer stubs.
 - `src/ts/tests/globalApiMock.ts` provides `createGlobalApiMock` for facade stubs and `globalFetchFromResponse` for an
