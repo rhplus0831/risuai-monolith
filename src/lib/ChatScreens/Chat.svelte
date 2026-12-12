@@ -165,6 +165,7 @@
         chatSelectionVersion,
         currentChatRef,
         ensureChatLoaded,
+        ensureChatWindowLoaded,
         ensureFullChatLoaded,
         findChat,
         isActiveChat,
@@ -172,6 +173,7 @@
         isMessageLocked,
         isMessageStreamed,
         isStreamingMessage,
+        loadChatWindow,
         mergeChatMeta,
         patchMessage,
         pinChat,
@@ -688,6 +690,56 @@
             current.ref.chaId === target.ref.chaId &&
             current.ref.chatId === target.ref.chatId
         );
+    }
+
+    /** Load the source at the cut before opening it. A copied message ID can also match the branch itself. */
+    async function openBranchSource(chatId: string, point: string) {
+        const branch = displayedChat;
+        if (!branch || !chatId || !point || branch.chatId === chatId) return;
+        const { chaId } = branch;
+        const source = { chaId, chatId };
+        const owner = chatOwnerToken(chaId);
+        const version = chatSelectionVersion(chaId);
+        const marker = msgDisplay;
+        const isCurrent = () => {
+            const current = currentChatRef();
+            return (
+                !popupEditorsDestroyed &&
+                marker === msgDisplay &&
+                current?.chaId === chaId &&
+                current.chatId === branch.chatId &&
+                chatOwnerToken(chaId) === owner &&
+                chatSelectionVersion(chaId) === version
+            );
+        };
+        if (!isCurrent()) return;
+        if (!isActiveChat(source)) {
+            alertNormal(language.messageSearch.chatGone);
+            return;
+        }
+        const unavailable = language.chatLoadFailed.replace("{0}", language.chatUnavailable);
+        const release = pinChat(source);
+        try {
+            const held = await ensureChatWindowLoaded(source);
+            if (!isCurrent() || !isActiveChat(source)) return;
+            if (!held) return alertError(unavailable);
+            if (chatWindow(source) && messagePositionOf(source, point) === -1) {
+                const loaded = await loadChatWindow(source, { messageId: point }, false, isCurrent);
+                if (!isCurrent() || !isActiveChat(source)) return;
+                if (!loaded) return alertError(unavailable);
+            }
+            if (messagePositionOf(source, point) === -1) {
+                alertNormal(language.messageSearch.messageGone);
+                return;
+            }
+            changeChatTo(chatId);
+            const opened = currentChatRef();
+            if (opened?.chaId === chaId && opened.chatId === chatId) foldChatToMessage(point);
+        } catch {
+            if (isCurrent()) alertError(unavailable);
+        } finally {
+            release();
+        }
     }
 
     /**
@@ -2084,15 +2136,14 @@
                 {@const type = parts[1]}
 
                 {#if type === "branchedfrom"}
+                    <!-- The title can contain ::. The message ID precedes the closing field. -->
+                    {@const pointIndex = Math.max(4, parts.length - 2)}
                     <button
                         class="text-blue-500 hover:underline"
-                        onclick={() => {
-                            changeChatTo(parts[2] ?? "");
-                            foldChatToMessage(parts[4]);
-                        }}
+                        onclick={() => openBranchSource(parts[2] ?? "", parts[pointIndex] ?? "")}
                     >
                         {@render lucideIcon("git-branch", 20, "inline-block mr-1")}
-                        {language.branchedText.replace("{}", parts[3] ?? "")}
+                        {language.branchedText.replace("{}", () => parts.slice(3, pointIndex).join("::"))}
                     </button>
                 {/if}
             {:else}
@@ -2446,7 +2497,7 @@
                 if (chatOwnerToken(target.ref.chaId) !== ownerToken || !isActiveChat(target.ref)) return;
                 currentChat = await ensureFullChatLoaded(target.ref);
             } catch {
-                alertError(language.chatUnavailable);
+                alertError(language.chatLoadFailed.replace("{0}", language.chatUnavailable));
                 return;
             } finally {
                 release();

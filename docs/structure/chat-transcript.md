@@ -88,6 +88,8 @@
 - Branching pins and loads the full source before copying through the target message. SupaMemory and legacy HypaMemory
   resume at a message ID. The branch keeps only cursors through the cut, including the greeting and chat-start markers.
   The source chat keeps its original summaries.
+- The branch marker opens its active source at the cut. `openBranchSource` loads a window around that message if
+  necessary, rechecks the selection after each read, and folds only the opened source with the cut in view.
 - While the held window lacks the newest rows (`chatWindow(...).hasNewer`), `Chats` gives no row the reroll controls
   (`rerollRowId`), since the tail is not loaded.
 - Adding a bookmark pins the target chat across the name prompt. Before writing, `Chat.svelte` rechecks the chat owner

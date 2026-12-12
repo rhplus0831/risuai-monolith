@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 import * as chatStore from "src/ts/storage/chatStore.svelte";
+import * as serverAuth from "src/ts/storage/serverAuth";
+import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { flushSync, mount, unmount, type Component, type ComponentProps } from "svelte";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { ArrowLeft, ArrowRight, Copy, Eye, GitBranch, Languages, Pencil, TrashIcon } from "@lucide/svelte";
 import MarkdownIt from "markdown-it";
-import type { StreamingDisplayOptimizationMode } from "../../../shared/database.ts";
+import type { Chat as ChatRecord, StreamingDisplayOptimizationMode } from "../../../shared/database.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 
 vi.mock("src/ts/alert", async (importOriginal) => {
@@ -693,6 +695,103 @@ it("keeps the row action icons' Lucide markup and the buttons' click behavior", 
     expect(unReroll).toHaveBeenCalledOnce();
     expect(onReroll).toHaveBeenCalledOnce();
     expect(onToggleFirstMessageDisabled).toHaveBeenCalledOnce();
+});
+
+it.each([
+    "windowed",
+    "delimited name",
+    "trashed",
+    "deleted",
+    "changed selection",
+    "missing point",
+    "declined read",
+] as const)("the branch link folds only the loaded source at its branch point (%s)", async (state) => {
+    const source = { chaId: ref.chaId, chatId: "source" };
+    const branch = JSON.parse(JSON.stringify(findChat(ref)!)) as ChatRecord;
+    const old = {
+        ...branch,
+        id: source.chatId,
+        name: state === "delimited name" ? "Story::Chapter 2" : "Source",
+        message: [
+            ...(state === "missing point" ? [] : branch.message),
+            ...Array.from({ length: 100 }, (_, i) => ({
+                role: "user" as const,
+                chatId: `later-${i}`,
+                data: "Later",
+            })),
+        ],
+    };
+    const server = await StoreBackedServer.create();
+    onTestFinished(() => {
+        server.close();
+        globalApi.chatFoldedState.data = null;
+    });
+    const kind = server.kind("characters");
+    server.store.applyChanges({
+        ops: [{ kind, id: ref.chaId, baseRevision: null, data: { chaId: ref.chaId, name: "Owner" } }],
+        chats: [
+            {
+                characterId: ref.chaId,
+                chatId: source.chatId,
+                baseRevision: null,
+                ops: [{ op: "create", chat: old }],
+            },
+        ],
+    });
+    const boot = server.store.readKinds([kind], { chatSummaries: true });
+    const summary = boot.chatSummaries![0];
+    const branchRecord = {
+        characterId: ref.chaId,
+        id: ref.chatId,
+        revision: summary.revision,
+        trashedAt: null,
+        data: branch,
+    };
+    const listed =
+        state === "deleted"
+            ? [branchRecord]
+            : [branchRecord, { ...summary, trashedAt: state === "trashed" ? 1 : null }];
+    const orders = [{ characterId: ref.chaId, revision: summary.revision, ids: listed.map((entry) => entry.id) }];
+    chatStore.forgetCharacter(ref.chaId, { discard: true });
+    chatStore.seedChats(listed, orders);
+    chatStore.assembleChats(characterList(), listed, orders);
+    selectChat(ref.chaId, ref.chatId);
+    globalApi.chatFoldedState.data = null;
+    const gate = deferred<void>();
+    vi.spyOn(serverAuth, "authFetch").mockImplementation(async (path, init) => {
+        await gate.promise;
+        return server.fetch(path, init);
+    });
+    await render("off", {
+        isComment: true,
+        message: `{{specialcomment::branchedfrom::source::${old.name}::message::}}`,
+    });
+    if (state === "declined read") vi.spyOn(chatStore, "loadChatWindow").mockResolvedValue(false);
+    vi.mocked(alertError).mockClear();
+    vi.mocked(alertNormal).mockClear();
+    const link = target.querySelector<HTMLButtonElement>("button:has(svg.lucide-git-branch)")!;
+    const title = link.textContent?.trim();
+    link.click();
+    if (state === "changed selection") selectCharacter(null);
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    if (state === "windowed" || state === "delimited name") {
+        expect(chatStore.currentChatRef()).toEqual(source);
+        expect(globalApi.chatFoldedStateMessageIndex.index).toBe(0);
+        expect(chatStore.chatWindow(source)?.hasNewer).toBe(true);
+        expect(title).toBe(language.branchedText.replace("{}", old.name));
+    } else {
+        expect(globalApi.chatFoldedState.data).toBeNull();
+        if (state === "changed selection") expect(chatStore.currentChatRef()).toBeNull();
+        if (state === "missing point") expect(alertNormal).toHaveBeenCalledWith(language.messageSearch.messageGone);
+        if (state === "declined read") {
+            expect(alertError).toHaveBeenCalledOnce();
+            expect(alertNormal).not.toHaveBeenCalled();
+        }
+        if (state === "trashed" || state === "deleted") expect(chatStore.currentChatRef()).toEqual(ref);
+    }
+    expect(chatStore.hasChatPin(source)).toBe(false);
 });
 
 it("keeps the branch link's Lucide icon and its inline classes in order", async () => {
