@@ -48,6 +48,12 @@ beforeEach(() => {
 });
 
 describe("applyEdittransRegex", () => {
+    it("skips malformed stored rows before parsing flags and applies unnamed rules", () => {
+        const unnamed = { type: "edittrans", in: "old", out: "new" };
+        const scripts = [null, { ...unnamed, ableFlag: true, flag: 1 }, unnamed] as unknown as customscript[];
+        expect(apply("old", scripts)).toBe("new");
+    });
+
     it("applies preset scripts of the edittrans type only", () => {
         expect(
             apply("hello world", [

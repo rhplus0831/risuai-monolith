@@ -49,6 +49,7 @@ import { convertCharacterToModule, convertModuleToCharacter } from "../interchan
 import { exportCharacterCard, importCharacterProcess } from "../characterCards";
 import type { RisuModule } from "../../../shared/modules.ts";
 import { personaLinksModule, personaModuleIdSet } from "../../../shared/personas.ts";
+import { readRegexRows } from "../../../shared/scripts/regexRows.ts";
 import {
     decodeModuleMain,
     MODULE_FILE_HEADER_BYTES,
@@ -732,12 +733,16 @@ export async function importModule() {
             }
             return;
         }
-        if (importData.type === "regex" && importData.data) {
-            const regexs: customscript[] = importData.data;
+        if (importData.type === "regex") {
+            const regex = readRegexRows(importData.data);
+            if (!regex) {
+                alertError(language.errors.noData);
+                return;
+            }
             const importModule = {
                 name: importData.name || "Imported Regex",
                 description: importData.description || "Converted from risu regex",
-                regex: regexs,
+                regex,
                 id: v4(),
             };
             await addImportedModule(importModule, { announce: false });

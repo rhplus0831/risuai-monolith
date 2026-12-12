@@ -13,6 +13,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 
 - `shared/scripts/regex.ts`: the worker's regex engine. See `runRegexScripts` for flags, order, directives and the CBS
   skip rule, `RegexScriptRun` for host calls, and `regexScriptCacheKey` / `createScriptCache` for cache behavior.
+- `shared/scripts/regexRows.ts` validates regex JSON files (`readRegexRows`) and the fields used by the editor and both
+  runtimes (`hasRegexFields`).
 - `shared/triggers.ts`: persisted trigger types (`triggerscript`, `triggerEffect`) and the v2 layout, documented on
   `triggerscript`. `server/src/prompt/triggers.ts` executes triggers (`createTriggerRuntime`).
 - `server/src/scripts/workerPool.ts`: the script worker pool (`createScriptWorkerPool`, `createLuaBudget`,
@@ -129,6 +131,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `customscript.type` is a string in `shared/database.ts`. The active sources are `presetRegex` in the bound prompt
   preset, `customscript` on the character and `regex` on the enabled modules. Legacy `globalscript` remains the default
   `exportRegex` source. Characters own `triggerscript` and modules own `trigger`.
+- `importRegex` and the regex JSON branch of `importModule` reject a malformed file as a whole. They give missing or
+  null comments a blank name. For stored rows, `RegexList.svelte` keeps malformed entries removable and shows unnamed
+  scripts without changing them. `runScriptTail` and `applyEdittransRegex` skip rows missing valid execution fields.
 - Runtime variables live under `chat.scriptstate["$" + key]`. See `chatVarText` in `server/src/lua/bindings.ts` for
   Lua's stored values and [reroll in place](server-generation.md#reroll-in-place) for variable restore and rollback. V2
   display and request setters write to temporary variables (`createTriggerRuntime`).

@@ -12,6 +12,7 @@ import {
     type RegexScriptEffect,
     type RegexScriptMode,
 } from "../../../shared/scripts/regex.ts";
+import { hasRegexFields } from "../../../shared/scripts/regexRows.ts";
 import { jobModules } from "../jobs/cbsHost.ts";
 import { GenerationRunnerError, type RunningJob } from "../jobs/generationJobs.ts";
 import type { MessageGuard } from "../jobs/generationLock.ts";
@@ -263,7 +264,7 @@ export async function runScriptTail(
     const scripts = (scope.db.presetRegex ?? [])
         .concat(char.customscript ?? [])
         .concat(moduleRegexScripts(setup))
-        .filter((script) => script.type === mode);
+        .filter((script) => script?.type === mode && hasRegexFields(script));
     // editprocess has no Lua hook or dynamic asset step, and the plugin and input CBS already ran.
     const sharedCache = mode === "editprocess" && scripts.length > 0 ? deps.sharedCache : undefined;
     const patterns: string[] = [];

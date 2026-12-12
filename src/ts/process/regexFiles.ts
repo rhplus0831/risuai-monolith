@@ -4,6 +4,7 @@ import { alertError, alertNormal } from "../alert";
 import { downloadFile } from "../globalApi.svelte";
 import { type customscript } from "../storage/database.svelte";
 import { selectSingleFile } from "../util";
+import { readRegexRows } from "../../../shared/scripts/regexRows.ts";
 
 /**
  * Regex script file import and export for the character, module, and preset editors. The shared
@@ -27,8 +28,7 @@ export function exportRegex(s?: customscript[]) {
 
 /**
  * Appends a file's scripts to the supplied list in place and returns it (a new list if omitted).
- * A file without `{ type: "regex", data }` alerts and returns the list unchanged. The payload is
- * not validated as an array of scripts; parse or iteration failures alert through the same catch.
+ * A malformed file alerts and leaves the list unchanged, including when only the last row is invalid.
  */
 export async function importRegex(o?: customscript[]): Promise<customscript[]> {
     o = o ?? [];
@@ -42,18 +42,14 @@ export async function importRegex(o?: customscript[]): Promise<customscript[]> {
     }
     try {
         const imported = JSON.parse(Buffer.from(filedata).toString("utf-8"));
-        if (imported.type === "regex" && imported.data) {
-            const datas: customscript[] = imported.data;
-            const script = o;
-            for (const data of datas) {
-                script.push(data);
-            }
+        const scripts = imported?.type === "regex" ? readRegexRows(imported.data) : null;
+        if (!scripts) {
+            alertError(language.errors.noData);
             return o;
-        } else {
-            alertError("File invaid or corrupted");
         }
-    } catch (error) {
-        alertError(error);
+        for (const script of scripts) o.push(script);
+    } catch {
+        alertError(language.errors.noData);
     }
     return o;
 }

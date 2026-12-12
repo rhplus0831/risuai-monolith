@@ -1,6 +1,7 @@
 import { auxFetchJson } from "../network/auxFetch";
 import { auxSecretSet } from "../storage/auxSecrets";
 import { resolveDeepLXTarget } from "../../../shared/auxTargets.ts";
+import { hasRegexFields } from "../../../shared/scripts/regexRows.ts";
 import { getModelInfoForMode } from "../model/modellist";
 import { type AnyClientCharacter } from "../storage/characterStore.svelte";
 import {
@@ -1432,7 +1433,7 @@ export function applyEdittransRegex(
     let orderChanged = false;
 
     for (const script of scripts) {
-        if (script.type !== "edittrans") {
+        if (script?.type !== "edittrans" || !hasRegexFields(script)) {
             continue;
         }
         if (!script.in) {

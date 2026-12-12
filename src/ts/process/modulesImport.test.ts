@@ -391,6 +391,17 @@ describe("importModule adds the module through addModule", () => {
         expect(module).toMatchObject({ name: "Rules", regex: [regex("Rule")] });
     });
 
+    it("a regex file with a broken row reports noData and creates no module", async () => {
+        const { modules, list, sync, record } = await boot();
+        const before = list();
+        picker.file = { name: "regex.json", data: encode({ type: "regex", data: [regex("Valid"), null] }) };
+        await modules.importModule();
+        expect(alerts.error).toHaveBeenCalledWith(language.errors.noData);
+        expect(list()).toEqual(before);
+        await sync.flushResources();
+        expect(record("modules")).toEqual(before);
+    });
+
     it("a module JSON without a name reports noData and adds nothing", async () => {
         const { modules, list, sync, record } = await boot();
         const before = list();

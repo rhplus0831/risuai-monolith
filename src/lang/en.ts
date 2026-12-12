@@ -1353,6 +1353,8 @@ export const languageEnglish = {
     sayNothing: "Input 'say nothing' when no string inputed",
     sayNothingConfirm: "Send '*says nothing*'?\n\nThe message box is empty.",
     regexScript: "Regex Script",
+    unnamedRegexScript: "Unnamed Script",
+    invalidRegexScript: "Invalid regex script",
     type: "Type",
     editInput: "Modify Input",
     editOutput: "Modify Output",

@@ -80,6 +80,13 @@ function fixture(scripts: customscript[]) {
 }
 
 describe("shared editprocess results", () => {
+    it("skips malformed stored rows before keying or executing the remaining scripts", async () => {
+        const unnamed = { type: "editprocess", in: "old", out: "new" };
+        const f = fixture([null, { ...unnamed, ableFlag: true, flag: 1 }, unnamed] as unknown as customscript[]);
+        expect(await f.send("old")).toBe("new");
+        expect(f.runScripts.mock.calls[0][0].scripts).toEqual([unnamed]);
+    });
+
     it("stores a changed plain-text parse result and reuses it in a later job", async () => {
         const f = fixture([script({ out: "rewritten" })]);
 

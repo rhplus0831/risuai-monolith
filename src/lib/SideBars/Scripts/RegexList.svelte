@@ -4,7 +4,10 @@
     import Sortable from "sortablejs";
     import { sleep, sortableOptions } from "src/ts/util";
     import { onDestroy, onMount } from "svelte";
-    import { DownloadIcon, HardDriveUploadIcon, PlusIcon } from "@lucide/svelte";
+    import { DownloadIcon, HardDriveUploadIcon, PlusIcon, XIcon } from "@lucide/svelte";
+    import { language } from "src/lang";
+    import { alertConfirm } from "src/ts/alert";
+    import { hasRegexFields } from "../../../../shared/scripts/regexRows.ts";
     import { exportRegex, importRegex } from "src/ts/process/regexFiles";
     import { recordValueIdentity } from "src/ts/storage/records.svelte";
 
@@ -65,6 +68,33 @@
         }
     };
 
+    // Legacy lists can contain primitives. Only object rows have a backing record identity.
+    function rowIdentity(row: unknown) {
+        return row !== null && typeof row === "object" ? recordValueIdentity(row) : row;
+    }
+
+    function removeAt(index: number) {
+        if (index < 0) return;
+        value.splice(index, 1);
+        value = value;
+    }
+
+    async function removeInvalid(index: number) {
+        const owner = popupEditorContext;
+        const list = recordValueIdentity(value);
+        const row = rowIdentity(value[index]);
+        if (!(await alertConfirm(language.removeConfirm + language.invalidRegexScript))) return;
+        if (
+            destroyed ||
+            !Object.is(owner, popupEditorContext) ||
+            list !== recordValueIdentity(value) ||
+            !Object.is(row, rowIdentity(value[index])) ||
+            hasRegexFields(value[index])
+        )
+            return;
+        removeAt(index);
+    }
+
     onMount(createStb);
 
     onDestroy(() => {
@@ -86,20 +116,24 @@
             <div class="text-textcolor2">No Scripts</div>
         {/if}
         {#each value as customscript, i}
-            <RegexData
-                idx={i}
-                bind:value={value[i]}
-                {popupEditorContext}
-                {onOpen}
-                {onClose}
-                onRemove={(row) => {
-                    if (destroyed) return;
-                    const index = value.findIndex((script) => recordValueIdentity(script) === row);
-                    if (index < 0) return;
-                    value.splice(index, 1);
-                    value = value;
-                }}
-            />
+            {#if hasRegexFields(customscript)}
+                <RegexData
+                    idx={i}
+                    bind:value={value[i]}
+                    {popupEditorContext}
+                    {onOpen}
+                    {onClose}
+                    onRemove={(row) => {
+                        if (destroyed) return;
+                        removeAt(value.findIndex((script) => rowIdentity(script) === row));
+                    }}
+                />
+            {:else}
+                <div data-risu-idx={i} class="flex items-center justify-between text-textcolor2">
+                    <span>{language.invalidRegexScript}</span>
+                    <button aria-label={language.remove} onclick={() => removeInvalid(i)}><XIcon /></button>
+                </div>
+            {/if}
         {/each}
     </div>
 {/key}

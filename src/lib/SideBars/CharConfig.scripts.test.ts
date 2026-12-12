@@ -33,6 +33,8 @@ vi.mock("src/lib/UI/GUI/TextAreaInput.svelte", () => ({ default: () => {} }));
 vi.mock("src/lib/UI/GUI/MultiLangInput.svelte", () => ({ default: () => {} }));
 
 import CharConfig from "./CharConfig.svelte";
+import { language } from "src/lang";
+import { alertError } from "src/ts/alert";
 import { CharConfigSubMenu } from "src/ts/stores.svelte";
 import { characterSnapshot, findCharacter } from "src/ts/storage/characterStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
@@ -85,6 +87,23 @@ afterEach(async () => {
     instance = null;
     target?.remove();
     target = null;
+});
+
+it("rejects a malformed regex file without writing any scripts to the character", async () => {
+    setupCharacter();
+    const writes = vi.fn();
+    setCharacterWriteListener({ character: writes, membership: vi.fn() });
+    io.selectSingleFile.mockResolvedValueOnce({
+        name: "scripts.json",
+        data: new TextEncoder().encode(JSON.stringify({ type: "regex", data: [regex("prefix"), null] })),
+    });
+    target!.querySelector<HTMLButtonElement>("button:has(.lucide-hard-drive-upload)")!.click();
+    await tick();
+    await tick();
+    flushSync();
+    expect(alertError).toHaveBeenCalledWith(language.errors.noData);
+    expect(writes).not.toHaveBeenCalled();
+    expect(findCharacter("c1")?.customscript).toEqual([regex("initial")]);
 });
 
 it("treats cancelling regex import as a no-op even when a concurrent update lands while the picker is open", async () => {

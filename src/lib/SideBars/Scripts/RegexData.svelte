@@ -58,12 +58,17 @@
         return cachedPopupEditorContext;
     });
 
+    // Display legacy rows without writing defaults into their backing records.
+    const comment = $derived(typeof value.comment === "string" ? value.comment : "");
+    const name = $derived(comment || language.unnamedRegexScript);
+    const currentFlag = $derived(value.flag ?? "g");
+
     // Keep each action block intact, including comma-separated actions and order metadata.
-    const flagTokens = (): string[] => value.flag.match(/<.+?>|[\s\S]/g) ?? [];
+    const flagTokens = (): string[] => currentFlag.match(/<.+?>|[\s\S]/g) ?? [];
 
     const toggleFlag = (flag: string) => {
         const tokens = flagTokens();
-        value.flag = tokens.includes(flag) ? tokens.filter((token) => token !== flag).join("") : value.flag + flag;
+        value.flag = tokens.includes(flag) ? tokens.filter((token) => token !== flag).join("") : currentFlag + flag;
     };
 
     const getOrder = (flag: string) => {
@@ -75,10 +80,10 @@
     };
 
     const changeOrder = (order: number) => {
-        if (value.flag.includes("<order")) {
-            value.flag = value.flag.replace(/<order (-?\d+)>/, `<order ${order}>`);
+        if (currentFlag.includes("<order")) {
+            value.flag = currentFlag.replace(/<order (-?\d+)>/, `<order ${order}>`);
         } else {
-            value.flag += `<order ${order}>`;
+            value.flag = currentFlag + `<order ${order}>`;
         }
     };
 
@@ -117,13 +122,13 @@
                 }
             }}
         >
-            <span>{value.comment.length === 0 ? "Unnamed Script" : value.comment}</span>
+            <span>{name}</span>
         </button>
         <button
             class="valuer"
             onclick={async () => {
                 const context = rowPopupEditorContext;
-                const d = await alertConfirm(language.removeConfirm + value.comment);
+                const d = await alertConfirm(language.removeConfirm + name);
                 if (d && !destroyed && context === rowPopupEditorContext) {
                     if (!open) {
                         onClose();
@@ -140,7 +145,7 @@
             <span class="text-textcolor mt-6">{language.name}</span>
             <TextInput
                 size="sm"
-                bind:value={value.comment}
+                bind:value={() => comment, (next) => (value.comment = next)}
                 onchange={(e) => {
                     $ReloadGUIPointer += 1;
                 }}
@@ -197,7 +202,7 @@
 
                     <span class="text-textcolor mt-3">Order Flag</span>
                     <NumberInput
-                        value={getOrder(value.flag)}
+                        value={getOrder(currentFlag)}
                         onChange={(e) => {
                             changeOrder(parseInt(e.currentTarget.value));
                         }}

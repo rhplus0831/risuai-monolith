@@ -480,6 +480,22 @@ const lore = (name: string) => ({
     selective: false,
 });
 
+it("rejects a malformed regex file without replacing the module's scripts", async () => {
+    const { module } = render("module", []);
+    module.regex = [regex("kept")];
+    click(button(language.regexScript)!);
+    io.selectSingleFile.mockResolvedValueOnce({
+        name: "scripts.json",
+        data: new TextEncoder().encode(JSON.stringify({ type: "regex", data: [regex("prefix"), null] })),
+    });
+    click(target.querySelector<HTMLButtonElement>("button:has(.lucide-hard-drive-upload)")!);
+    await tick();
+    await tick();
+    flushSync();
+    expect(alertError).toHaveBeenCalledWith(language.errors.noData);
+    expect(module.regex).toEqual([regex("kept")]);
+});
+
 it.each(["regex", "lorebook", "assets"] as const)(
     "%s picker imports succeed for the original module and cancel after a switch, replacement or removal",
     async (kind) => {
