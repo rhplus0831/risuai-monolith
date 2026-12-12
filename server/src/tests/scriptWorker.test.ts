@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -20,6 +19,7 @@ import {
     type ScriptWorkerPool,
 } from "../scripts/workerPool.ts";
 import { allowListenerOrigin, createTestServer } from "./testSupport.ts";
+import { runNode } from "./plainNode.ts";
 import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 
 /**
@@ -113,19 +113,6 @@ afterEach(() => {
     process.off("unhandledRejection", onUnhandled);
     expect(unhandled).toEqual([]);
 });
-
-/** Runs a script with plain `node` (no flags, no `NODE_OPTIONS`) and returns its exit and output. */
-async function runNode(args: string[], cwd: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
-    const env = { ...process.env };
-    delete env.NODE_OPTIONS;
-    const child = spawn(process.execPath, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
-    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
-    const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
-    return { code, stdout, stderr };
-}
 
 describe("the shared pool", () => {
     // Only the worker's own hook can stop a run here: neither grace ends a run in any case.
@@ -1738,7 +1725,7 @@ describe("pool lifecycle", () => {
     it(
         "lets a plain Node process that never disposes the pool exit on its own",
         { tags: ["slow"], timeout: 30_000 },
-        async () => {
+        async (context) => {
             const dir = mkdtempSync(path.join(os.tmpdir(), "risu-pool-exit-"));
             try {
                 const script = path.join(dir, "exit.mjs");
@@ -1751,11 +1738,11 @@ const lua = await pool.runLua({ code: "function probe(id) return 'ran' end", mod
 console.log(JSON.stringify({ regex, lua: lua.res }));
 `,
                 );
-                const [result, ms] = await timed(() => runNode([script], REPO_ROOT));
+                const result = await runNode([script], REPO_ROOT, context, { timeoutMs: 15_000 });
+                expect(result.timedOut, "the pool kept Node alive").toBe(false);
                 expect(result.stderr).toBe("");
                 expect(result.code).toBe(0);
                 expect(JSON.parse(result.stdout.trim())).toEqual({ regex: { value: true }, lua: "ran" });
-                expect(ms).toBeLessThan(15_000);
             } finally {
                 rmSync(dir, { recursive: true, force: true });
             }
