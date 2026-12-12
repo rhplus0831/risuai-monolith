@@ -90,7 +90,8 @@ a circular import.
 - See `deadlineRead` for the adapter's bound across `readRefs` continuations and the adoption fence on owner
   replacement. `watchForRestore` has its own 5 s bound. `authFetch` checks for abort before dispatch.
 - Reads outside the adapter pick their own bound with `readWithDeadline` in `readDeadline.ts`, for example 120 s per
-  boot read, the [browser-local import](persistence.md#browser-local-import)'s verification reads and the
+  boot read after the shared sign-in check finishes (including any password prompt), the
+  [browser-local import](persistence.md#browser-local-import)'s verification reads and the
   [plugin-permission refresh](plugin-sandbox.md#permission-list). Chat loads have [their own](chat-store.md#limitations)
   bound. Some callers that need a save first, such as the browser-local import, bound their wait with
   `waitForResourceFlush` while the shared save continues.

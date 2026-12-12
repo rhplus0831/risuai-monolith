@@ -26,6 +26,7 @@ import {
     SINGLETON_RESOURCE_ID,
 } from "../../shared/resources.ts";
 import { readWithDeadline } from "./storage/readDeadline";
+import { ensureAuth } from "./storage/serverAuth";
 import { readBoot, readKinds } from "./storage/resourceClient";
 import { indexedDbBootCacheStore, loadBootSnapshot, scheduleBootCacheCommit } from "./storage/bootCache";
 import { appVer } from "./storage/database.svelte";
@@ -90,14 +91,8 @@ export async function loadData() {
             const { snapshot, commit: commitBootCache } = await loadBootSnapshot({
                 store: indexedDbBootCacheStore(appVer),
                 appVer,
-                readBoot: (request) =>
-                    readWithDeadline(BOOT_READ_DEADLINE_MS, "The boot read timed out", (signal) =>
-                        readBoot(request, { signal }),
-                    ),
-                readKinds: () =>
-                    readWithDeadline(BOOT_READ_DEADLINE_MS, "The boot read timed out", (signal) =>
-                        readKinds(BOOT_RESOURCE_KINDS, { chatSummaries: true, signal }),
-                    ),
+                readBoot: (request) => bootRead((signal) => readBoot(request, { signal })),
+                readKinds: () => bootRead((signal) => readKinds(BOOT_RESOURCE_KINDS, { chatSummaries: true, signal })),
                 report: recordClientEvent,
             });
             // What the server holds, recorded before normalization changes anything, so the first save
@@ -359,6 +354,13 @@ export function watchRemoteRecords() {
 const SW_INIT_RELOAD_KEY = "risu.serviceWorker.initReload";
 /** The bound of each boot read (the boot route, then the plain fallback read): `readWithDeadline`. */
 const BOOT_READ_DEADLINE_MS = 120_000;
+
+async function bootRead<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    // Sign-in has its own network deadlines. The user can leave the password prompt open indefinitely.
+    await ensureAuth();
+    return readWithDeadline(BOOT_READ_DEADLINE_MS, "The boot read timed out", read);
+}
+
 let swCapabilityProbe = 0;
 let swControllerListenerInstalled = false;
 

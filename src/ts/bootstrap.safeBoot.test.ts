@@ -219,6 +219,58 @@ describe("loadData locale loading", () => {
     });
 });
 
+describe("boot read deadlines", () => {
+    it.each([true, false])("waits for sign-in before starting the read clock (cache available: %s)", async (cached) => {
+        const current = await app();
+        const cache = await import("./storage/bootCache");
+        vi.spyOn(cache, "indexedDbBootCacheStore").mockReturnValue({
+            async load() {
+                if (!cached) throw new Error("No cache");
+                return { meta: null, records: [], items: new Map() };
+            },
+            async write() {
+                return "skipped" as const;
+            },
+            async clear() {
+                return "skipped" as const;
+            },
+        });
+        const auth = await import("./storage/serverAuth");
+        const prompt = deferred();
+        const signedIn = deferred();
+        const waitForSignIn = () => {
+            prompt.resolve();
+            return signedIn.promise;
+        };
+        vi.mocked(auth.ensureAuth).mockImplementationOnce(waitForSignIn);
+        const signals: AbortSignal[] = [];
+        vi.spyOn(auth, "authFetch").mockImplementation(async (path, init) => {
+            // Like authFetch, join the shared sign-in and honor a signal that expired during it.
+            await waitForSignIn();
+            signals.push(init!.signal!);
+            init!.signal!.throwIfAborted();
+            // Simulate a stalled cache-assisted read. Its fallback has its own full allowance.
+            if (path === "/api/resources/boot") return new Promise<never>(() => {});
+            return mocks.server!.fetch(path, init);
+        });
+        const loading = current.loadData();
+        await prompt.promise;
+        await vi.advanceTimersByTimeAsync(300_000);
+        signedIn.resolve();
+        await vi.advanceTimersByTimeAsync(119_999);
+        expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+        if (cached) {
+            expect(get(current.stores.loadedStore)).toBe(false);
+            await vi.advanceTimersByTimeAsync(1);
+        }
+        await loading;
+        await vi.dynamicImportSettled();
+        expect(signals.map((signal) => signal.aborted)).toEqual(cached ? [true, false] : [false]);
+        expect(mocks.alertError).not.toHaveBeenCalled();
+        expect(get(current.stores.loadedStore)).toBe(true);
+    });
+});
+
 describe("loadData with safe boot", () => {
     it("counts the attempt before the theme runs and clears it once the loaded page stayed up 10 s", async () => {
         const current = await app();
