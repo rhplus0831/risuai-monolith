@@ -30,8 +30,6 @@ import {
     type RunSetup,
 } from "./runSetup.ts";
 
-export type { GenerationRunnerDeps } from "./runSetup.ts";
-
 /**
  * The generation runner dispatches memory commands to the writer, pending page flush, test run,
  * chapter, thread review, compaction preview, or rebuild handler. Lua buttons, forms, and manual triggers run here.

@@ -388,11 +388,6 @@ export type MemoryStopResult = { ok: true } | { ok: false; status: 404 | 409 | 4
 /** A normal return without a terminal becomes an error; a registry abort takes precedence. */
 export type GenerationRunner = (job: RunningJob) => Promise<void>;
 
-/** Without a runner (`options.runner`), a job ends with this error. */
-export const unavailableRunner: GenerationRunner = async () => {
-    throw new GenerationRunnerError(501, "Server generation is not available yet");
-};
-
 /** Admission or identity replay; null replay status comes from a retained disk receipt without its outcome payload. */
 export type CreateResult =
     | ({ ok: true } & GenerationCreated)
@@ -658,8 +653,6 @@ function keptTerminal(terminal: GenerationTerminalEvent): GenerationTerminalEven
         return { ...terminal, message: cutUtf8(terminal.message, MAX_KEPT_MESSAGE_BYTES) };
     }
     const { result: _result, ...rest } = terminal;
-    // Retained outcomes cannot carry request samples from an older in-process emitter.
-    delete (rest as Record<string, unknown>).alternatives;
     return rest;
 }
 
@@ -1070,7 +1063,7 @@ export function createGenerationJobs(options: {
     lock: GenerationLock;
     /** The JWT check for the socket handshake. */
     authorize: (token: string | undefined) => Promise<boolean>;
-    runner?: GenerationRunner;
+    runner: GenerationRunner;
     /** Runs after a send, continue or reroll job ends done. A throw is only logged. */
     onChatJobDone?: (characterId: string, chatId: string, kind: GenerationKind) => void;
     /** Runs once on every end, including a forced end with a pending runner; a throw is only logged. */
@@ -1126,7 +1119,7 @@ export function createGenerationJobs(options: {
     const clock = options.now ?? (() => Date.now());
     const timings = options.timings;
     const timingClock = options.timingClock ?? (() => performance.now());
-    const runner = options.runner ?? unavailableRunner;
+    const runner = options.runner;
     const hub = options.hub ?? createChannelHub({ now: clock });
     const jobs = new Map<string, Job>();
     const liveness = new WeakMap<WebSocket, { lastFrameAt: number; timer: ReturnType<typeof setTimeout> | null }>();
@@ -1166,8 +1159,6 @@ export function createGenerationJobs(options: {
         const view = socketViews.get(ws);
         return view?.kind === "tail" ? view : null;
     };
-    /** Optional advertised protocol numbers, recorded and logged without enforcing a floor. */
-    const socketFlags = new WeakMap<WebSocket, { proto: number | null }>();
     /** Chat → its running job. */
     const chatSlots = new Map<string, string>();
     const wsServer = new WebSocketServer({ noServer: true });
@@ -3445,7 +3436,6 @@ export function createGenerationJobs(options: {
         if (metaFields) fieldMetadata.add(ws);
         if (receipts) recordReceipts.add(ws);
         socketViews.set(ws, chatView);
-        socketFlags.set(ws, { proto });
         console.debug(`[Generation socket] proto=${proto ?? "none"}`);
         const owner = (!!ticket || !viewer) && clientId === job.ownerClientId;
         (owner ? job.sockets : job.viewers).add(ws);
