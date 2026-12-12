@@ -90,6 +90,7 @@ export async function hashAssetFile(
 /** Bounded results and one background reader; foreground checks can reuse a newer identical-file verification. */
 export class AssetVerification {
     private readonly entries = new Map<string, Verification>();
+    private readonly batches = new Set<Map<string, Verification>>();
     private readonly pending = new Map<string, { expectedHex: string; generation: number }>();
     private readonly awaited = new Map<string, { generation: number; users: number }>();
     private readonly hasher: AssetHasher;
@@ -103,8 +104,29 @@ export class AssetVerification {
         this.maxEntries = options.maxEntries ?? 65536;
     }
 
+    /** Retain the preflight results of one bounded import through FIFO eviction. Explicit changes still invalidate them. */
+    retainBatch(limit: number) {
+        const batch = new Map<string, Verification>();
+        this.batches.add(batch);
+        return {
+            retain: (fullPath: string) => {
+                const file = path.resolve(fullPath);
+                const entry = this.entries.get(file);
+                if (entry && batch.size < limit) batch.set(file, entry);
+            },
+            release: () => this.batches.delete(batch),
+        };
+    }
+
     lookupVerification(fullPath: string, stat: AssetStat): "verified" | "mismatch" | "unknown" {
-        const entry = this.entries.get(path.resolve(fullPath));
+        const file = path.resolve(fullPath);
+        let entry = this.entries.get(file);
+        if (!entry) {
+            for (const batch of this.batches) {
+                entry = batch.get(file);
+                if (entry) break;
+            }
+        }
         return entry && sameFile(entry, stat) ? (entry.ok ? "verified" : "mismatch") : "unknown";
     }
 
@@ -125,6 +147,7 @@ export class AssetVerification {
     }
 
     private bumpGeneration(file: string): void {
+        for (const batch of this.batches) batch.delete(file);
         // Keep counters only while an asynchronous result can still be used.
         const pending = this.pending.get(file);
         if (pending) {

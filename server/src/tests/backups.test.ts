@@ -10,7 +10,7 @@ import type { WorkerOptions } from "node:worker_threads";
 import sharp from "sharp";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BackupArchiveManifest } from "../../../shared/resources.ts";
-import { assetVerification } from "../http/assetVerification.ts";
+import { AssetVerification, assetVerification } from "../http/assetVerification.ts";
 import { MAX_ARCHIVE_RECORDS } from "../data/archive.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
@@ -650,6 +650,42 @@ describe("POST /api/backups/import", () => {
             (await target.put("characters", "q", { baseRevision: null, data: character("q") }, oldEpoch)).status,
         ).toBe(412);
         expect((await target.put("characters", "q", { baseRevision: null, data: character("q") })).status).toBe(200);
+    });
+
+    it("keeps unchanged preflight verifications through cache eviction and rechecks changed files under maintenance", async () => {
+        const hashes: string[] = [];
+        const small = new AssetVerification({ maxEntries: 2 });
+        const runner = testRestoreRunner();
+        const files = ["one", "two", "three", "four"];
+        const keys = files.map((text) => `assets/${createHash("sha256").update(text).digest("hex")}.png`);
+        const s = await defaultServer({
+            restore: {
+                runner: async (input, options) => {
+                    const result = await runner(input, options);
+                    await fs.writeFile(path.join(s.savePath, keys[3]), "damaged after preflight");
+                    return result;
+                },
+            },
+        });
+        vi.spyOn(assetVerification, "retainBatch").mockImplementation((limit) => small.retainBatch(limit));
+        vi.spyOn(assetVerification, "verifyFiles").mockImplementation((entries, options) =>
+            small.verifyFiles(entries, {
+                ...options,
+                hasher: async (handle) => {
+                    const text = await handle.readFile("utf8");
+                    if (s.context.snapshots.gate.active) hashes.push(text);
+                    return createHash("sha256").update(text).digest("hex");
+                },
+            }),
+        );
+        for (const [i, key] of keys.entries()) seedSweepAsset(s, key, files[i]);
+        const archive = archiveOf(await databaseBytes(s), Object.fromEntries(keys.map((key, i) => [key, files[i]])));
+        const response = await importArchive(s, archive);
+        expect(await response.json()).toMatchObject({ assetsWritten: 1, assetsSkipped: 3 });
+        expect(await readAsset(s, keys[3])).toBe("four");
+        expect(hashes).toEqual(["damaged after preflight"]);
+        const first = path.join(s.savePath, keys[0]);
+        expect(small.lookupVerification(first, await fs.stat(first, { bigint: true }))).toBe("unknown");
     });
 
     it("verifies added and repaired content while copying each archive record once", async () => {

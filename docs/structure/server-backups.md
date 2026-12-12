@@ -89,7 +89,9 @@ Realm bodies capped at 4 KiB).
 - An archive can supply mismatching bytes for a missing content-named asset. `restoreValidated` links the file and
   records the failed verification. Repair of an existing asset requires matching bytes. The importer hashes content
   while copying each named asset and reuses the digest only when the staged file's identity, size, mtime and ctime still
-  match at install.
+  match at install. Preflight retains at most `MAX_ARCHIVE_RECORDS` verification results through cache eviction until
+  the import ends. Install still checks each target's current file identity. Writes and removals invalidate retained
+  results.
 - Both exports acquire a shared sweep hold under `snapshots.exclusive` before copying the store, narrow it to named
   assets after selection, and release it during finalization. Upstream keeps the hold across prepare, staging and
   download. The [asset mark](assets.md#asset-mark) treats these holds as roots.

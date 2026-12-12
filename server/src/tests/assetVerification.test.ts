@@ -31,6 +31,24 @@ async function file(bytes: string) {
 }
 
 describe("asset verification queue", () => {
+    it("limits retained entries and invalidates them on replacement or explicit forgetting", async () => {
+        const cache = new AssetVerification({ maxEntries: 1 });
+        const batch = cache.retainBatch(2);
+        const files = await Promise.all(["one", "two", "three", "four"].map(file));
+        for (const { fullPath, stat } of files) {
+            cache.recordVerification(fullPath, stat, true);
+            batch.retain(fullPath);
+        }
+        const states = () => files.map(({ fullPath, stat }) => cache.lookupVerification(fullPath, stat));
+        expect(states()).toEqual(["verified", "verified", "unknown", "verified"]);
+        cache.forgetVerification(files[0].fullPath);
+        cache.recordVerification(files[1].fullPath, files[1].stat, false);
+        expect(states()).toEqual(["unknown", "mismatch", "unknown", "unknown"]);
+        cache.recordVerification(files[3].fullPath, files[3].stat, true);
+        expect(states()).toEqual(["unknown", "unknown", "unknown", "verified"]);
+        batch.release();
+    });
+
     it("hashes one file at a time and records a result for every accepted file", async () => {
         const files = await Promise.all([file("first"), file("second"), file("third")]);
         const started = files.map(() => deferred<string>());

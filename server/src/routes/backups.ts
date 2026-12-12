@@ -512,6 +512,7 @@ export function registerBackupRoutes(
     ): Promise<Response> {
         let staging: string | null = null;
         let handle: FileHandle | null = null;
+        const preflight = assetVerification.retainBatch(MAX_ARCHIVE_RECORDS);
         try {
             const declaredLength = c.req.header("content-length");
             if (
@@ -532,7 +533,10 @@ export function registerBackupRoutes(
             const chargedAssets = new Set<number>();
             let remainingChargedAssetBytes = 0;
             for (const [index, asset] of plan.assets.entries()) {
-                if ((await assetCopyDecision(asset.target)).action !== "keep") {
+                const { action, expectedHex } = await assetCopyDecision(asset.target);
+                // Install repeats the fresh-file check in archive order, even beyond the shared cache's capacity.
+                if (expectedHex !== null) preflight.retain(asset.target);
+                if (action !== "keep") {
                     chargedAssets.add(index);
                     remainingChargedAssetBytes += asset.record.length;
                 }
@@ -599,6 +603,7 @@ export function registerBackupRoutes(
             recordSafely(diagnostics, { kind: "lifecycle", phase: "import" });
             return c.json(result);
         } finally {
+            preflight.release();
             await handle?.close().catch(() => {});
             if (staging) {
                 await cleanupStaging(staging);
