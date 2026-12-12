@@ -1,27 +1,11 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { findCommand } from "./docsFind.mjs";
 import { readCommand } from "./docsRead.mjs";
 import { shellWords } from "./guideReads.mjs";
+import { createTempTree } from "./tests/tempTree.ts";
 
-const roots: string[] = [];
-afterEach(() => {
-    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-function tree(files: Record<string, string>) {
-    const root = mkdtempSync(path.join(os.tmpdir(), "risu-docs-find-"));
-    roots.push(root);
-    for (const [rel, text] of Object.entries(files)) {
-        const file = path.join(root, rel);
-        mkdirSync(path.dirname(file), { recursive: true });
-        writeFileSync(file, text);
-    }
-    return root;
-}
+const tree = (files: Record<string, string>) => createTempTree("risu-docs-find-", files);
 
 describe("docs:find", () => {
     it("ranks sections by non-overlapping literal hits in their own text", () => {

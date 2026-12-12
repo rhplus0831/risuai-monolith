@@ -1,9 +1,8 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { formatReport, scanTranscripts, shellWords } from "./guideReads.mjs";
+import { createTempTree } from "./tests/tempTree.ts";
 
 const GUIDE_TEXT = [
     "# Example",
@@ -18,21 +17,7 @@ const GUIDE_TEXT = [
     "Flow text.",
 ].join("\n");
 const TIMESTAMP = "2026-01-02T03:04:05Z";
-const roots: string[] = [];
-afterEach(() => {
-    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-function tree(files: Record<string, string>) {
-    const root = mkdtempSync(path.join(os.tmpdir(), "risu-guide-reads-"));
-    roots.push(root);
-    for (const [rel, text] of Object.entries(files)) {
-        const file = path.join(root, rel);
-        mkdirSync(path.dirname(file), { recursive: true });
-        writeFileSync(file, text);
-    }
-    return root;
-}
+const tree = (files: Record<string, string>) => createTempTree("risu-guide-reads-", files);
 
 function tool(id: string, name: "Read" | "Bash", input: Record<string, unknown>) {
     return { type: "tool_use", id, name, input };

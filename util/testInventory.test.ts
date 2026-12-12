@@ -1,9 +1,8 @@
 // @vitest-environment node
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
     checkFileBudgets,
     checkInventory,
@@ -14,6 +13,7 @@ import {
     readSlowTable,
     readVitestConfig,
 } from "./testInventory.mjs";
+import { createTempTree } from "./tests/tempTree.ts";
 
 // Built by concatenation: Vitest reads a module tag anywhere in a file's text, so the literal marker
 // here would tag this file `slow`.
@@ -71,20 +71,7 @@ const CLEAN: Record<string, string> = {
     ]),
 };
 
-const roots: string[] = [];
-afterEach(() => {
-    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-function tree(files: Record<string, string>) {
-    const root = mkdtempSync(path.join(os.tmpdir(), "risu-test-inventory-"));
-    roots.push(root);
-    for (const [rel, text] of Object.entries(files)) {
-        mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
-        writeFileSync(path.join(root, rel), text);
-    }
-    return root;
-}
+const tree = (files: Record<string, string>) => createTempTree("risu-test-inventory-", files);
 
 function runInventory(root: string, ...args: string[]) {
     const script = "util/testInventory.mjs";

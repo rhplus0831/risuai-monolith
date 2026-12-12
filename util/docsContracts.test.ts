@@ -1,26 +1,12 @@
 // @vitest-environment node
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { contractCounts, fileContracts, formatFile, sourceFiles } from "./docsContracts.mjs";
+import { createTempTree } from "./tests/tempTree.ts";
 
-const roots: string[] = [];
-afterEach(() => {
-    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-function tree(files: Record<string, string>) {
-    const root = mkdtempSync(path.join(os.tmpdir(), "risu-docs-contracts-"));
-    roots.push(root);
-    for (const [rel, text] of Object.entries(files)) {
-        const file = path.join(root, rel);
-        mkdirSync(path.dirname(file), { recursive: true });
-        writeFileSync(file, text);
-    }
-    return root;
-}
+const tree = (files: Record<string, string>) => createTempTree("risu-docs-contracts-", files);
 
 describe("docs:contracts", () => {
     it("reports malformed scripts on stderr and still prints valid sibling contracts", () => {

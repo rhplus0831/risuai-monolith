@@ -1,8 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
     guideNames,
     outline,
@@ -12,6 +9,7 @@ import {
     sectionText,
     sectionTexts,
 } from "./docsRead.mjs";
+import { createTempTree } from "./tests/tempTree.ts";
 
 const TEXT = [
     "# Guide",
@@ -41,21 +39,7 @@ const TEXT = [
 /** Two headings one prefix names, so arguments joined into that prefix are one ambiguous query. */
 const PATHS = "# Guide\n## Read path\nOne.\n## Read paths\nTwo.\n";
 
-const roots: string[] = [];
-afterEach(() => {
-    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-function tree(files: Record<string, string>) {
-    const root = mkdtempSync(path.join(os.tmpdir(), "risu-docs-read-"));
-    roots.push(root);
-    for (const [rel, text] of Object.entries(files)) {
-        const file = path.join(root, rel);
-        mkdirSync(path.dirname(file), { recursive: true });
-        writeFileSync(file, text);
-    }
-    return root;
-}
+const tree = (files: Record<string, string>) => createTempTree("risu-docs-read-", files);
 
 describe("docs:read", () => {
     it("lists every heading with its own bytes and, for a heading with subsections, the total", () => {

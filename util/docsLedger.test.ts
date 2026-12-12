@@ -1,8 +1,7 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
     MAX_SOURCE_BYTES,
     formatLedger,
@@ -14,23 +13,10 @@ import {
     resolveNamed,
     staleIdentifiers,
 } from "./docsLedger.mjs";
+import { createTempTree } from "./tests/tempTree.ts";
 
 const GUIDE = "docs/structure/example.md";
-const roots: string[] = [];
-afterEach(() => {
-    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-function tree(files: Record<string, string>) {
-    const root = mkdtempSync(path.join(os.tmpdir(), "risu-docs-ledger-"));
-    roots.push(root);
-    for (const [rel, text] of Object.entries(files)) {
-        const file = path.join(root, rel);
-        mkdirSync(path.dirname(file), { recursive: true });
-        writeFileSync(file, text);
-    }
-    return root;
-}
+const tree = (files: Record<string, string>) => createTempTree("risu-docs-ledger-", files);
 
 describe("docs:ledger", () => {
     it("checks Files and Flows including subsections, excluding other sections", () => {

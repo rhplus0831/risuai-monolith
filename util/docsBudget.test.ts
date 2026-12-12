@@ -1,9 +1,8 @@
 // @vitest-environment node
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
     checkDocs,
     expandBraces,
@@ -22,6 +21,7 @@ import {
     nearTarget,
     PAREN_DEPTH_BUDGET,
 } from "./docsBudget.mjs";
+import { createTempTree } from "./tests/tempTree.ts";
 
 const GUIDE = "docs/structure/example.md";
 const SECTIONS = ["Scope", "Files", "Flows", "State", "Coupling", "Invariants", "Recipes", "Tests", "Known Hazards"];
@@ -48,20 +48,8 @@ function guideAtSize(bytes: number, perSection = 4_000) {
     return text.replace("# Guide\n\n", `# Guide\n\n${fillBytes(bytes - Buffer.byteLength(text) - 2)}\n\n`);
 }
 
-const roots: string[] = [];
-afterEach(() => {
-    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
 function tree(files: Record<string, string> = {}) {
-    const root = mkdtempSync(path.join(os.tmpdir(), "risu-docs-budget-"));
-    roots.push(root);
-    for (const [rel, text] of Object.entries({ "STRUCTURE.md": "# STRUCTURE\n", [GUIDE]: guide(), ...files })) {
-        const file = path.join(root, rel);
-        mkdirSync(path.dirname(file), { recursive: true });
-        writeFileSync(file, text);
-    }
-    return root;
+    return createTempTree("risu-docs-budget-", { "STRUCTURE.md": "# STRUCTURE\n", [GUIDE]: guide(), ...files });
 }
 
 const finding = (file: string, line: number, rule: string) => expect.objectContaining({ path: file, line, rule });
