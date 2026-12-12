@@ -155,7 +155,9 @@ export function observeMemoryRows(kinds = ["pages", "events", "threads", "runs"]
             ...args: unknown[]
         ) {
             const value = Reflect.apply(original, this, args);
-            const kind = /\bFROM\s+memory_(\w+)\b/i.exec(this.sourceSQL)?.[1];
+            const kind =
+                /\bFROM\s+memory_(\w+)\b/i.exec(this.sourceSQL)?.[1] ??
+                /\b(?:FROM|JOIN)\s+(messages|resources)\b/i.exec(this.sourceSQL)?.[1];
             if (!kind || !Object.hasOwn(metadata, kind)) return value;
             const sql = this.sourceSQL;
             const count = (row: Record<string, unknown> | undefined) => {

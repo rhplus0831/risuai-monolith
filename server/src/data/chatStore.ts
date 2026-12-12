@@ -2093,6 +2093,9 @@ export function createChatTables(
             position: number;
             data: string;
         }[];
+    const selectNamedPositions = db.prepare(
+        "SELECT m.id, m.position FROM json_each(?) r CROSS JOIN messages m ON m.chatSeq = ? AND m.id = r.value ORDER BY m.position",
+    );
     const resetFrom = db.prepare(
         "SELECT 1 FROM messages WHERE chatSeq = ? AND position >= ? AND json_extract(data, '$.disabled') = 'allBefore' LIMIT 1",
     );
@@ -4092,6 +4095,27 @@ export function createChatTables(
             if (!row || messageIds.length === 0) return found;
             for (const { id, data } of namedMessages(row.seq, messageIds)) found.set(id, readMessage(data));
             return found;
+        },
+
+        /** Absolute transcript indexes for the named ids. Count each intervening range once, skipping deletion gaps. */
+        readMessageIndexes(characterId: string, chatId: string, messageIds: ReadonlySet<string>): Map<string, number> {
+            const indexes = new Map<string, number>();
+            const chat = selectChatRevision.get(characterId, chatId) as Pick<ChatRow, "seq"> | undefined;
+            if (!chat || !messageIds.size) return indexes;
+            const rows = selectNamedPositions.iterate(JSON.stringify([...messageIds]), chat.seq) as Iterable<{
+                id: string;
+                position: number;
+            }>;
+            let previous = -1;
+            let index = 0;
+            for (const { id, position } of rows) {
+                if (position > previous + 1) {
+                    index += (countBetween.get(chat.seq, previous, position) as { count: number }).count;
+                }
+                indexes.set(id, index++);
+                previous = position;
+            }
+            return indexes;
         },
 
         /**

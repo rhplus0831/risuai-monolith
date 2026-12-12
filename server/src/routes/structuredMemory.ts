@@ -493,6 +493,21 @@ function firstSourceIndex(
     return first;
 }
 
+type PositionRequest = { hit: { sourceIndex: number | null }; sources: unknown };
+
+/** Recording indexes survive prefix deletions. Resolve just this round's citations against today's chat. */
+function resolveSourceIndexes(store: ResourceStore, characterId: string, chatId: string, pending: PositionRequest[]) {
+    const ids = new Set<string>();
+    for (const { sources } of pending) {
+        for (const source of Array.isArray(sources) ? sources : []) {
+            if (isPlainObject(source) && typeof source.messageId === "string") ids.add(source.messageId);
+        }
+    }
+    if (!ids.size) return;
+    const indexes = store.readMessageIndexes(characterId, chatId, ids);
+    for (const { hit, sources } of pending) hit.sourceIndex = firstSourceIndex(sources, indexes);
+}
+
 /** Per-code-point lowercase, with each resulting code unit mapped to its original code point's start. */
 function lowerFindText(value: string): { text: string; offsets: number[] } {
     let text = "";
@@ -737,7 +752,7 @@ function findEventHits(
     id: string,
     event: unknown,
     query: { q: string } | { page: string },
-    positions?: ReadonlyMap<string, number>,
+    pending: PositionRequest[],
 ): StructuredMemoryFindHit[] {
     if (!isPlainObject(event)) {
         return [];
@@ -761,18 +776,22 @@ function findEventHits(
         }
         excerpt ??= findExcerpt(event.title, query.q);
     }
-    return excerpt === null
-        ? []
-        : [
-              {
-                  kind: "event",
-                  id,
-                  title: findTextWindow(event.title),
-                  sourceIndex: firstSourceIndex(event.sources, positions, event.greeting),
-                  excerpt,
-                  ...(mention ? { mention } : {}),
-              },
-          ];
+    if (excerpt === null) return [];
+    const hit = {
+        kind: "event" as const,
+        id,
+        title: findTextWindow(event.title),
+        sourceIndex:
+            "page" in query
+                ? storedMemoryGreeting(event.greeting)
+                    ? -1
+                    : null
+                : firstSourceIndex(event.sources, undefined, event.greeting),
+        excerpt,
+        ...(mention ? { mention } : {}),
+    };
+    if ("page" in query && hit.sourceIndex === null) pending.push({ hit, sources: event.sources });
+    return [hit];
 }
 
 /** The id of the record `edit` addresses. */
@@ -1498,11 +1517,7 @@ export function registerStructuredMemoryRoutes(
             const listed = store.memory
                 .readKinds(characterId, chatId, ["events"])!
                 .events.filter(({ status }) => status !== "retracted");
-            const positions = new Map<string, number>();
-            const chat = store.readChatSource(characterId, chatId).data as Chat;
-            chat.message.forEach(({ chatId: messageId }, index) => {
-                if (messageId !== undefined) positions.set(messageId, index);
-            });
+            const pending: PositionRequest[] = [];
             const round = roundOf(listed, cursor, packageRoundBytes);
             const { relationshipShiftsPerEvent, labelChars, factChars } = STRUCTURED_MEMORY_LIMITS;
             const events: StructuredMemoryRelationshipEvent[] = [];
@@ -1519,17 +1534,20 @@ export function registerStructuredMemoryRoutes(
                         note: findTextWindow(note, 0, factChars),
                     }));
                 if (shifts.length === 0) continue;
-                events.push({
+                const hit = {
                     id,
                     title: findTextWindow(event.title),
-                    sourceIndex: firstSourceIndex(event.sources, positions, event.greeting),
+                    sourceIndex: storedMemoryGreeting(event.greeting) ? -1 : null,
                     storyTime: isPlainObject(event.storyTime)
                         ? findTextWindow(event.storyTime.text, 0, labelChars)
                         : "",
                     grade: Number.isSafeInteger(event.grade) ? event.grade! : null,
                     shifts,
-                });
+                };
+                events.push(hit);
+                if (hit.sourceIndex === null) pending.push({ hit, sources: event.sources });
             }
+            resolveSourceIndexes(store, characterId, chatId, pending);
             return { revision, events, next: round.next } satisfies StructuredMemoryRelationshipsRound;
         });
     });
@@ -1632,14 +1650,7 @@ export function registerStructuredMemoryRoutes(
                 ...contents.threads.map(({ id, bytes }) => ({ kind: "threads", id, bytes }) as const),
                 ...contents.facts.map(({ id, bytes }) => ({ kind: "facts", id, bytes }) as const),
             ];
-            // Recording indexes survive prefix deletions; page recency follows the messages still here.
-            const positions = "page" in query ? new Map<string, number>() : undefined;
-            if (positions) {
-                const chat = store.readChatSource(characterId, chatId).data as Chat;
-                chat.message.forEach(({ chatId: messageId }, index) => {
-                    if (messageId !== undefined) positions.set(messageId, index);
-                });
-            }
+            const pending: PositionRequest[] = [];
             const round = roundOf(listed, cursor, packageRoundBytes);
             let next = round.next;
             const hits: StructuredMemoryFindHit[] = [];
@@ -1655,7 +1666,7 @@ export function registerStructuredMemoryRoutes(
                               : []
                           : kind === "pages" && "q" in query
                             ? findPageHits(id, record, query.q, pageTitles!)
-                            : findEventHits(id, record, query, positions)),
+                            : findEventHits(id, record, query, pending)),
                 );
                 if (hits.length >= MEMORY_FIND_HITS_MAX) {
                     const following = cursor + index + 1;
@@ -1663,6 +1674,7 @@ export function registerStructuredMemoryRoutes(
                     break;
                 }
             }
+            resolveSourceIndexes(store, characterId, chatId, pending);
             return { revision, hits, next } satisfies StructuredMemoryFindRound;
         });
     });

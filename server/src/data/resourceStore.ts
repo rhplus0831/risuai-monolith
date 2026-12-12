@@ -4235,6 +4235,12 @@ export function createResourceStore(options: {
             return chatTables.readMessagesById(characterId, chatId, messageIds);
         },
 
+        /** The current indexes of named messages without their bodies. */
+        readMessageIndexes(characterId: string, chatId: string, messageIds: ReadonlySet<string>): Map<string, number> {
+            assertOpen();
+            return chatTables.readMessageIndexes(characterId, chatId, messageIds);
+        },
+
         /** Stored evidence by relative transcript index, or null for a missing chat or a rejected reset. */
         readMessageEvidence(
             characterId: string,

@@ -873,12 +873,14 @@ it("keeps the newest page relationships after prefix deletion before applying th
         return response;
     });
     setResourceEpoch(s.epoch);
+    const observed = observeMemoryRows(["messages"]);
     try {
         const result = await findStructuredMemory({ chaId: characterId, chatId }, { page: "p" });
         if (result.outcome !== "ok") throw new Error(JSON.stringify(result));
         expect(roundHits.find(({ id }) => id === "old")!.sourceIndex).toBe(0);
         expect(roundHits.find(({ id }) => id === "missing")!.sourceIndex).toBeNull();
         expect(pageLookupFetch.mock.calls.length).toBeGreaterThan(1);
+        expect(observed.bodies.messages).toBe(0);
         expect(result.value.more).toBe(true);
         expect(result.value.hits.map(({ id }) => id)).toEqual(newer.map(({ chatId }) => chatId).reverse());
         expect(result.value.hits.slice(0, 5).map(({ id }) => id)).toEqual([
@@ -892,6 +894,7 @@ it("keeps the newest page relationships after prefix deletion before applying th
         expect(newest.kind === "event" && newest.mention?.shifts[0].direction).toBe("friendly");
         expect(memorySnapshot(s, chatId)).toEqual(before);
     } finally {
+        observed.restore();
         setResourceEpoch("");
         pageLookupFetch.mockReset();
     }
