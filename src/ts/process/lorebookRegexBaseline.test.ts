@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { bootMutations } from "../storage/tests/mutationStoresHarness";
+import type { StoreBackedServer } from "../storage/tests/storeBackedServer";
 
 // Baseline capture (`server/src/tests/fixtures/baseline/README.md`, "Defects pinned here"): the
 // lore regex key defect of `loadLoreBookV3Prompt` (now `shared/lore/activation.ts` `searchMatch`,
@@ -16,14 +17,15 @@ import { bootMutations } from "../storage/tests/mutationStoresHarness";
 // capture everywhere else.
 
 const { server, alerts } = vi.hoisted(() => ({
-    server: { current: null as any },
+    server: { current: null as StoreBackedServer | null },
     alerts: { error: vi.fn(), normal: vi.fn(), normalWait: vi.fn(async () => undefined) },
 }));
 
-vi.mock("../storage/serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("../storage/serverAuth", async () =>
+    (await import("../storage/tests/serverAuthMock")).createServerAuthMockForFetch((path, init) =>
+        server.current!.fetch(path, init),
+    ),
+);
 vi.mock("../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: alerts.error,
@@ -37,18 +39,17 @@ vi.mock("src/lang", () => ({
     language: { resourceReloaded: "reloaded", resourceRestored: "restored" },
     changeLanguage: vi.fn(),
 }));
-vi.mock("./modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-    getModuleMcps: vi.fn(() => []),
-}));
+vi.mock("./modules", async () =>
+    (await import("../tests/bootMocks")).createBootMock("modules", {
+        getModuleLorebooks: vi.fn(() => []),
+        getModuleAssets: vi.fn(() => []),
+        getModuleMcps: vi.fn(() => []),
+    }),
+);
 // The fixture lore has no CBS: the parser is the identity, as the capture's expansion of it was.
-vi.mock("../parser/parser.svelte", () => ({
-    hasher: vi.fn(async () => ""),
-    risuChatParser: vi.fn((text: string) => text),
-}));
+vi.mock("../parser/parser.svelte", async () =>
+    (await import("../tests/bootMocks")).createBootMock("parser", { hasher: vi.fn(async () => "") }),
+);
 vi.mock("../tokenizer", () => ({ tokenize: vi.fn(async () => 0) }));
 vi.mock("../globalApi.svelte", async () => (await import("../tests/globalApiMock")).createGlobalApiMock());
 
@@ -74,9 +75,8 @@ let deltas: Record<string, Delta> = {};
 
 async function boot() {
     vi.resetModules();
-    const booted = await bootMutations((fake) => {
-        server.current = fake;
-    });
+    const booted = await bootMutations((fake) => (server.current = fake));
+    stopSync = booted.sync.stopResourceSync;
     const { characterStore, activePersona } = booted;
     activePersona.name = "User";
     const lorebook = await import("./lorebook.svelte");
@@ -104,13 +104,17 @@ beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
+let stopSync: (() => void) | undefined;
 afterEach(() => {
+    stopSync?.();
+    stopSync = undefined;
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     server.current?.close();
+    server.current = null;
 });
 
 describe("baseline: lore regex keys (fixed)", () => {

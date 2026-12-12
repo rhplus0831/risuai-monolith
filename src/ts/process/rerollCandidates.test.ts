@@ -6,9 +6,9 @@ import type { StoreBackedServer } from "../storage/tests/storeBackedServer";
 
 const io = vi.hoisted(() => ({ server: null as StoreBackedServer | null }));
 vi.mock("../storage/serverAuth", async () =>
-    (await import("../storage/tests/serverAuthMock")).createServerAuthMock({
-        authFetch: (path, init) => io.server!.fetch(path, init),
-    }),
+    (await import("../storage/tests/serverAuthMock")).createServerAuthMockForFetch((path, init) =>
+        io.server!.fetch(path, init),
+    ),
 );
 vi.mock("../alert", async () => (await import("../tests/alertMock")).createAlertMock());
 vi.mock("../globalApi.svelte", async () => (await import("../tests/globalApiMock")).createGlobalApiMock());

@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { bootMutations } from "../storage/tests/mutationStoresHarness";
+import type { StoreBackedServer } from "../storage/tests/storeBackedServer";
 
 // `loadLoreBookV3Prompt` is the client wrapper of the shared activation
 // (`shared/lore/activation.ts`), over the real store (`storeBackedServer.ts`), the real chat
@@ -11,7 +12,7 @@ import { bootMutations } from "../storage/tests/mutationStoresHarness";
 // current preview.
 
 const { server, alerts, hooks } = vi.hoisted(() => ({
-    server: { current: null as any },
+    server: { current: null as StoreBackedServer | null },
     alerts: { error: vi.fn(), normal: vi.fn(), normalWait: vi.fn(async () => undefined) },
     /** What `risuChatParser` and `tokenize` do in the current test, and what `tokenize` was asked to count. */
     hooks: {
@@ -20,10 +21,11 @@ const { server, alerts, hooks } = vi.hoisted(() => ({
     },
 }));
 
-vi.mock("../storage/serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("../storage/serverAuth", async () =>
+    (await import("../storage/tests/serverAuthMock")).createServerAuthMockForFetch((path, init) =>
+        server.current!.fetch(path, init),
+    ),
+);
 vi.mock("../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: alerts.error,
@@ -32,18 +34,19 @@ vi.mock("../alert", async () =>
         alertConfirm: vi.fn(async () => true),
     }),
 );
-vi.mock("../parser/parser.svelte", () => ({
-    hasher: vi.fn(async () => ""),
-    risuChatParser: vi.fn((text: string) => hooks.parse(text)),
-    parseMarkdownSafe: vi.fn(),
-}));
+vi.mock("../parser/parser.svelte", async () =>
+    (await import("../tests/bootMocks")).createBootMock("parser", {
+        hasher: vi.fn(async () => ""),
+        risuChatParser: vi.fn((text: string) => hooks.parse(text)),
+    }),
+);
 vi.mock("../translator/translator", () => ({ translateHTML: vi.fn() }));
 vi.mock("./inlayScreen", () => ({ updateInlayScreen: vi.fn() }));
-vi.mock("./files/inlays", () => ({
-    reencodeImage: vi.fn(async (img: Uint8Array) => img),
-    getInlayAsset: vi.fn(),
-    writeInlayImage: vi.fn(),
-}));
+vi.mock("./files/inlays", async () =>
+    (await import("../tests/bootMocks")).createBootMock("inlays", {
+        reencodeImage: vi.fn(async (img: Uint8Array) => img),
+    }),
+);
 vi.mock("../tokenizer", () => ({
     tokenize: vi.fn(async (text: string) => {
         hooks.tokenized.push(text);
@@ -76,18 +79,12 @@ const module = (id: string, key: string) => ({
 });
 
 /** Boots the harness with a character `Lore` and its chat `l1` (one user message `m1`), and loads the wrapper. */
-async function boot(
-    messages = [message("m1", "user", "nothing")],
-    characterFields: Record<string, unknown> = {},
-    seed: (fake: any) => void = () => {},
-) {
+async function boot(messages = [message("m1", "user", "nothing")], characterFields: Record<string, unknown> = {}) {
     vi.resetModules();
     hooks.parse = (text) => text;
     hooks.tokenized = [];
-    const booted = await bootMutations((fake) => {
-        server.current = fake;
-        seed(fake);
-    });
+    const booted = await bootMutations((fake) => (server.current = fake));
+    stopSync = booted.sync.stopResourceSync;
     const { characterStore, selectionModule, activePersona } = booted;
     activePersona.name = "User";
     const chaId = characterStore.addCharacter({
@@ -122,13 +119,17 @@ beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
+let stopSync: (() => void) | undefined;
 afterEach(() => {
+    stopSync?.();
+    stopSync = undefined;
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     server.current?.close();
+    server.current = null;
 });
 
 describe("loadLoreBookV3Prompt (the client wrapper)", () => {
@@ -440,8 +441,8 @@ describe("adding chat lorebook entries during a job in the chat", () => {
 
 // The export of the chat lorebook while the selected chat is still loading.
 describe("exportLoreBook", () => {
-    async function exporting(seed?: (fake: any) => void) {
-        const booted = await boot(undefined, undefined, seed);
+    async function exporting() {
+        const booted = await boot();
         const globalApi = await import("../globalApi.svelte");
         const download = vi.spyOn(globalApi, "downloadFile").mockResolvedValue(undefined as any);
         const { language } = await import("src/lang");
