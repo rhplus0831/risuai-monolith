@@ -40,7 +40,6 @@
     let outputText = $state("");
     let fileB64 = $state("");
     let vttB64 = $state("");
-    let vobj: TranscribeObj[] = $state([]);
     let mode = $state("llm");
     let sourceLang = $state("auto");
     let running = $state(false);
@@ -130,7 +129,6 @@
         outputText = "";
         fileB64 = "";
         vttB64 = "";
-        vobj = [];
     }
 
     function reset() {
@@ -251,11 +249,12 @@
 
         const media = { type: mediaType, base64: fileB64 } as const;
         let time = "";
+        let duration: number | undefined;
 
         if (prompt.includes("{{slot::time}}")) {
-            const duration = await probeDuration(run, fileB64);
+            duration = await probeDuration(run, fileB64);
             if (!isRunActive(run)) return;
-            time = isNaN(duration) ? "unknown" : `${Math.floor(duration / 60)}:${Math.floor(duration % 60)}`;
+            time = Number.isFinite(duration) ? `${Math.floor(duration / 60)}:${Math.floor(duration % 60)}` : "unknown";
         }
 
         const v = await requestChatData(
@@ -289,8 +288,7 @@
             latest = match[3].trim();
         }
 
-        vobj = convertTransToObj(latest);
-        outputText = makeWebVtt(vobj);
+        outputText = makeWebVtt(parseLlmCues(latest), duration);
         vttB64 = `data:text/vtt;base64,${Buffer.from(outputText).toString("base64")}`;
 
         const audio = new Audio(sendSound);
@@ -410,7 +408,6 @@
         outputText = latest;
         vttB64 = `data:text/vtt;base64,${Buffer.from(outputText).toString("base64")}`;
         fileB64 = `data:audio/wav;base64,${Buffer.from(fileBuffer).toString("base64")}`;
-        vobj = convertWebVTTtoObj(outputText);
 
         const audio = new Audio(sendSound);
         audio.play().catch(() => {});
@@ -475,10 +472,7 @@
             if (!isRunActive(run)) return;
             const { chunks } = Array.isArray(result) ? result[0] : result;
 
-            transcription = "WEBVTT\n\n";
-            for (const chunk of chunks) {
-                transcription += `${chunk.timestamp[0]} --> ${chunk.timestamp[1]}\n${chunk.text}\n\n`;
-            }
+            transcription = makeWebVtt(chunks, audioBuffer.length / audioBuffer.sampleRate);
         } finally {
             run.inferenceActive = false;
             await retirePipeline(run);
@@ -487,66 +481,43 @@
         return transcription;
     }
 
-    type TranscribeObj = {
-        start: string;
-        end: string;
+    type Cue = {
+        timestamp: [number | null, number | null];
         text: string;
     };
 
-    function convertTransToObj(r: string) {
-        const lines = r
-            .split("\n")
-            .map((v) => v.trim())
-            .filter((v) => v);
-        const obj: TranscribeObj[] = [];
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i];
-            if (line.startsWith("[")) {
-                let [time, ...text] = line.split("]");
-                time = time.slice(1);
-                if (obj.length > 0) {
-                    obj[obj.length - 1].end = time + ".000";
-                }
-                obj.push({
-                    start: time + ".000",
-                    end: "",
-                    text: text.join(" "),
-                });
-            }
+    function parseLlmCues(transcript: string) {
+        const cues: Cue[] = [];
+        for (const line of transcript.split("\n")) {
+            const match = line.trim().match(/^\[(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/);
+            if (!match) continue;
+            const [, hours = "0", minutes, seconds, text] = match;
+            const start = Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
+            if (Number.isFinite(start)) cues.push({ timestamp: [start, null], text });
         }
-        //rediculously long line
-        obj[obj.length - 1].end = "99:99.000";
-        return obj;
+        if (!cues.length) throw new Error(language.errors.emptyText);
+        return cues;
     }
 
-    function convertWebVTTtoObj(r: string) {
-        const chunks = r
-            .split("\n\n")
-            .map((v) => v.trim())
-            .filter((v) => v);
-        const obj: TranscribeObj[] = [];
-        for (const chunk of chunks) {
-            if (chunk.startsWith("WEBVTT")) {
-                continue;
-            }
-            const [time, ...text] = chunk.split("\n");
-            const [start, end] = time.split(" --> ");
-            obj.push({
-                start: start,
-                end: end,
-                text: text.join("\n"),
-            });
-        }
-        return obj;
+    function cueTime(ms: number) {
+        const hours = Math.floor(ms / 3_600_000);
+        const minutes = Math.floor(ms / 60_000) % 60;
+        const seconds = Math.floor(ms / 1000) % 60;
+        const time = [hours, minutes, seconds].map((v) => String(v).padStart(2, "0")).join(":");
+        return `${time}.${String(ms % 1000).padStart(3, "0")}`;
     }
 
-    function makeWebVtt(obj: TranscribeObj[]) {
+    function makeWebVtt(cues: Cue[], duration?: number) {
         let vtt = "WEBVTT\n\n";
-
-        for (const line of obj) {
-            vtt += `${line.start} --> ${line.end}\n${line.text}\n\n`;
+        let previousEnd = 0;
+        for (const [i, { timestamp, text }] of cues.entries()) {
+            const start = timestamp[0] == null ? previousEnd : Math.max(0, Math.round(timestamp[0] * 1000));
+            const endSeconds = timestamp[1] ?? cues[i + 1]?.timestamp[0] ?? duration;
+            // A custom prompt may omit the duration probe, and some media report no finite duration.
+            const end = Number.isFinite(endSeconds) ? Math.max(start + 1, Math.round(endSeconds * 1000)) : start + 5000;
+            vtt += `${cueTime(start)} --> ${cueTime(end)}\n${text}\n\n`;
+            previousEnd = end;
         }
-
         return vtt;
     }
 

@@ -127,8 +127,11 @@ dimensions in manual mode. Cancelling the picker preserves the current image and
 - VITS model import uses `registerOnnxModel` in `src/ts/process/transformers.ts` and the
   [asset queue](assets.md#asset-queues). See `MAX_ONNX_MEMBER_BYTES` for the batch framing allowance.
 - In `PlaygroundSubtitle.svelte`, `transcribeLocally` decodes the original file to 16 kHz mono PCM and lets Transformers
-  merge overlapping Whisper windows. Only the OpenAI video path re-encodes audio as MP3. `runWhisperMode` passes the
-  decoded buffer's sample rate to the encoder so the audio stays in sync with the original video.
+  merge overlapping Whisper windows. It passes the source language code or `null` for Auto. Only the OpenAI video path
+  re-encodes audio as MP3. `runWhisperMode` passes the decoded buffer's sample rate to the encoder so the audio stays in
+  sync with the original video. A failed Whisper HTTP response stops the run before translation.
+- `makeWebVtt` formats local Whisper cues before translation and LLM cues before preview. A missing end uses the next
+  start or media duration. Without a finite duration, the final LLM cue lasts five seconds.
 
 ## Invariants
 
@@ -200,7 +203,7 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - `imageDelivery.test.ts` replaces provider requests and prompt generation and controls image loading.
 - `auxFetchJson` abort: [network tests](network-jobs.md#tests).
 - Playground: `pnpm --silent test:agent src/lib/Playground` (single and bulk translation direction, inlay explorer
-  previews, Whisper windowing, MP3 headers, subtitle cleanup and abort).
+  previews, Whisper windowing and errors, MP3 headers, subtitle preview, downloads, cleanup and abort).
 - Not tested: full provider request-body coverage, real audio decoding, Stop-menu visibility, and interactions in this
   guide's playground tools beyond image-preview retry, inlay preview and deletion, and the translation and subtitle
   paths above.

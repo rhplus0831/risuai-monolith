@@ -3,6 +3,8 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
+import { alertSelect } from "src/ts/alert";
+import * as globalApi from "src/ts/globalApi.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import type { requestDataResponse, StreamResponseChunk } from "src/ts/process/request/request";
 
@@ -153,6 +155,21 @@ function clickButton(label: string) {
     flushSync();
 }
 
+async function expectSubtitles(vtt: string, srt: string) {
+    const track = target.querySelector("track")!.getAttribute("src")!;
+    const preview = Buffer.from(track.split(",")[1], "base64").toString();
+    expect.soft(preview.trim()).toBe(vtt);
+
+    const download = vi.spyOn(globalApi, "downloadFile").mockResolvedValue(undefined);
+    for (const choice of ["0", "1"]) {
+        vi.mocked(alertSelect).mockResolvedValueOnce(choice);
+        clickButton(language.download);
+        await flush();
+    }
+    expect(download).toHaveBeenCalledWith("subtitle.vtt", preview);
+    expect(download).toHaveBeenCalledWith("subtitle.srt", srt);
+}
+
 async function flush(ms = 0) {
     await vi.advanceTimersByTimeAsync(ms);
     flushSync();
@@ -236,6 +253,61 @@ afterEach(async () => {
 });
 
 describe("PlaygroundSubtitle", () => {
+    it("keeps bracketed LLM captions and ends the final cue at the measured duration in preview and downloads", async () => {
+        nextVideoDuration = 65.125;
+        deps.selectFileByDom.mockResolvedValueOnce([makeFile("clip.mp4")]);
+        deps.requestChatData.mockResolvedValueOnce(
+            streamingResponse(["```webvtt\n[00:05] [Music]\n[01:00] Hello [again]!\n```"]).response,
+        );
+
+        mountSubtitle();
+        clickButton(language.run);
+        await flush();
+
+        await expectSubtitles(
+            "WEBVTT\n\n00:00:05.000 --> 00:01:00.000\n[Music]\n\n00:01:00.000 --> 00:01:05.125\nHello [again]!",
+            "1\n00:00:05,000 --> 00:01:00,000\n[Music]\n\n2\n00:01:00,000 --> 00:01:05,125\nHello [again]!",
+        );
+    });
+
+    it("gives the final LLM cue a valid end when duration is unknown", async () => {
+        nextVideoDuration = Number.NaN;
+        deps.selectFileByDom.mockResolvedValueOnce([makeFile("clip.mp4")]);
+        deps.requestChatData.mockResolvedValueOnce(streamingResponse(["```webvtt\n[59:59] Hello\n```"]).response);
+
+        mountSubtitle();
+        clickButton(language.run);
+        await flush();
+
+        expect(target.querySelector("pre")?.textContent).toContain("00:59:59.000 --> 01:00:04.000");
+    });
+
+    it("formats local Whisper seconds and fills missing ends before translation", async () => {
+        nextDecodeAudio = async (rate) => fakeAudioBuffer(rate, 3.5 * rate, 1);
+        deps.selectFileByDom.mockResolvedValueOnce([makeFile("clip.mp4")]);
+        deps.pipeline.mockResolvedValueOnce(async () => ({
+            chunks: [
+                { timestamp: [0, 0.875], text: "Hi" },
+                { timestamp: [1.25, null], text: "There" },
+                { timestamp: [2, null], text: "Bye" },
+            ],
+        }));
+        deps.requestChatData.mockImplementationOnce(async ({ formated }) => {
+            const transcript = formated[0].content.split("```")[1];
+            return streamingResponse(["```" + transcript + "```"]).response;
+        });
+
+        mountSubtitle();
+        await selectMode("whisperLocal");
+        clickButton(language.run);
+        await flush(30);
+
+        await expectSubtitles(
+            "WEBVTT\n\n00:00:00.000 --> 00:00:00.875\nHi\n\n00:00:01.250 --> 00:00:02.000\nThere\n\n00:00:02.000 --> 00:00:03.500\nBye",
+            "1\n00:00:00,000 --> 00:00:00,875\nHi\n\n2\n00:00:01,250 --> 00:00:02,000\nThere\n\n3\n00:00:02,000 --> 00:00:03,500\nBye",
+        );
+    });
+
     it("sends uppercase MP4 files to the chat model as video", async () => {
         deps.selectFileByDom.mockResolvedValueOnce([makeFile("clip.MP4")]);
         deps.requestChatData.mockResolvedValueOnce(streamingResponse(["```webvtt\n[00:00] Hello\n```"]).response);
@@ -410,7 +482,9 @@ describe("PlaygroundSubtitle", () => {
         );
         deps.pipeline.mockResolvedValueOnce(transcriberSuccess);
         deps.selectFileByDom.mockResolvedValueOnce([makeFile("clip.mp4")]);
-        const { response } = streamingResponse(["```webvtt\nWEBVTT\n\n0 --> 1\nTranslated local\n```"]);
+        const { response } = streamingResponse([
+            "```webvtt\nWEBVTT\n\n00:00:00.000 --> 00:00:01.000\nTranslated local\n```",
+        ]);
         deps.requestChatData.mockResolvedValueOnce(response);
 
         mountSubtitle();
