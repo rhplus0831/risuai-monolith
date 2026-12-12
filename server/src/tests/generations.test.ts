@@ -1,9 +1,6 @@
 // @vitest-environment node
-import type http from "node:http";
-import { serve } from "@hono/node-server";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket as WsClient } from "ws";
-import type { ChatOp } from "../../../shared/chats.ts";
 import type { EventFeedFrame } from "../../../shared/events.ts";
 import {
     type CallbackResult,
@@ -15,7 +12,29 @@ import {
 } from "../../../shared/jobs.ts";
 import type { ResourceReadKindsResult, ResourceReadRefsResult } from "../../../shared/resources.ts";
 import type { MemoryControl, RunningJob } from "../jobs/generationJobs.ts";
-import { allowListenerOrigin, createSigner, createTestServer, json, sleep, waitFor } from "./testSupport.ts";
+import { json, sleep, waitFor } from "./testSupport.ts";
+import {
+    base,
+    bound,
+    checkpoint,
+    closeServer,
+    context,
+    create,
+    createOk,
+    epoch,
+    follow,
+    type Followed,
+    group,
+    listen,
+    m,
+    ref,
+    request,
+    revision,
+    server,
+    signer,
+    step,
+    waitForRunners,
+} from "./generationSocketHarness.ts";
 
 /** A promise with its settle functions (`Promise.withResolvers` is newer than the server's `lib`). */
 function withResolvers<T>() {
@@ -28,233 +47,16 @@ function withResolvers<T>() {
     return { promise, resolve, reject };
 }
 
-// The generation job routes and the owner socket (`server/src/routes/generations.ts`,
-// `generationJobs.handleUpgrade`) on a real listening server, with a fake runner driven by the test,
-// beside the live-update socket on the same upgrade dispatcher. The registry's in-process contracts
-// are in `generationJobs*.test.ts`; the client transport in `src/ts/network/generationJobs.test.ts`.
-
-type Step = (job: RunningJob) => void | Promise<void>;
-const ref = { characterId: "c", chatId: "k" };
-const m = (id: string, data = "", role: "user" | "char" = "user") => ({ role, data, chatId: id });
-const group = (baseRevision: string | null, ops: ChatOp[]) => ({ ...ref, baseRevision, ops });
-const checkpoint = (seq: number, text: string, final = false, generationId = "g1"): ChatOp => ({
-    op: "setText",
-    id: "r",
-    text,
-    generation: { id: generationId, seq, final },
-});
-
 describe("generation jobs over HTTP and WebSocket", () => {
-    let server: ReturnType<typeof createTestServer>;
-    let node: http.Server | undefined;
-    let base = "";
-    let epoch = "";
-    let signer: Awaited<ReturnType<typeof createSigner>>;
-    /** The chat's binding: the default records' ids, which every job names. */
-    let bound = { presetId: "", modelPresetId: "", personaId: "" };
-    /** The steps the current test hands the runner, in order; the runner waits for each. */
-    let steps: Step[] = [];
-    let wake: (() => void) | null = null;
-    let runners: Promise<void>[] = [];
-
-    /**
-     * Runs the test's steps as they arrive, until one returns `"end"` or the job is aborted. A job's
-     * abort wakes its own run, so a job a test leaves running ends at teardown instead of waiting out
-     * the abort grace.
-     */
-    const runner = async (job: RunningJob) => {
-        const run = (async () => {
-            let wakeSelf: (() => void) | null = null;
-            const onAbort = () => wakeSelf?.();
-            job.signal.addEventListener("abort", onAbort);
-            try {
-                for (;;) {
-                    if (steps.length === 0) {
-                        if (job.signal.aborted) {
-                            return;
-                        }
-                        await new Promise<void>((resolve) => {
-                            wake = resolve;
-                            wakeSelf = resolve;
-                        });
-                        wakeSelf = null;
-                        continue;
-                    }
-                    const step = steps.shift()!;
-                    if ((await step(job)) === ("end" as never)) {
-                        return;
-                    }
-                }
-            } finally {
-                job.signal.removeEventListener("abort", onAbort);
-            }
-        })();
-        runners.push(run);
-        await run;
-    };
-    const step = (fn: Step) => {
-        steps.push(fn);
-        wake?.();
-        wake = null;
-    };
-
-    async function closeServer() {
-        steps = [];
-        wake = null;
-        runners = [];
-        await server?.close();
-        if (node) {
-            node.closeAllConnections();
-            await new Promise((resolve) => node?.close(resolve));
-            node = undefined;
-        }
-    }
-
     beforeAll(async () => {
-        vi.spyOn(console, "log").mockImplementation(() => {});
-        vi.spyOn(console, "error").mockImplementation(() => {});
-        // One boot, login, and seed before the first test: its cold cost (module code, the first
-        // ECDSA key, SQLite, the sockets) stays out of every test's timeout.
-        await listen();
-        await closeServer();
-    }, 60_000);
-    afterAll(() => {
-        vi.restoreAllMocks();
-    });
-    afterEach(async () => {
-        await closeServer();
-        vi.useRealTimers();
-    });
-
-    async function listen() {
-        server = createTestServer({ password: "pw", generationRunner: runner });
-        const started = serve({ fetch: server.app.fetch, port: 0, hostname: "127.0.0.1" }) as http.Server;
-        node = started;
-        await new Promise<void>((resolve) => started.once("listening", () => resolve()));
-        allowListenerOrigin(started);
-        server.context.attachWebSocket(started);
-        server.context.attachWebSocket(started);
-        const { port } = started.address() as { port: number };
-        base = `http://127.0.0.1:${port}`;
-        signer = await createSigner();
-        await fetch(`${base}/api/login`, json({ password: "pw", publicKey: signer.publicJwk }));
-        epoch = ((await (await request("/api/resources/ui")).json()) as { epoch: string }).epoch;
-        const firstId = async (kind: string) =>
-            ((await (await request(`/api/resources/${kind}/main`)).json()) as { data: { id: string }[] }).data[0].id;
-        bound = {
-            presetId: await firstId("presets"),
-            modelPresetId: await firstId("modelPresets"),
-            personaId: await firstId("personas"),
-        };
-        const seeded = await request("/api/resources/batch", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-                ops: [{ kind: "characters", id: "c", baseRevision: null, data: { chaId: "c", name: "C" } }],
-                chats: [
-                    group(null, [
-                        {
-                            op: "create",
-                            chat: {
-                                name: "K",
-                                modelPresetId: bound.modelPresetId,
-                                promptPresetId: bound.presetId,
-                                bindedPersona: bound.personaId,
-                                message: [m("u", "hi"), m("r", "", "char")],
-                            } as never,
-                        },
-                    ]),
-                ],
-            }),
-        });
-        expect(seeded.status).toBe(200);
-    }
-
-    async function request(url: string, init: RequestInit = {}, options: { epoch?: string | null; jwt?: string } = {}) {
-        const headers: Record<string, string> = {
-            "risu-auth": options.jwt ?? (await signer.jwt()),
-            ...((init.headers as Record<string, string>) ?? {}),
-        };
-        const value = options.epoch === undefined ? epoch : options.epoch;
-        if (value !== null) {
-            headers["x-resource-epoch"] = value;
+        // Keep the first boot, ECDSA key and SQLite setup outside the test timeout.
+        try {
+            await listen();
+        } finally {
+            await closeServer();
         }
-        return fetch(`${base}${url}`, { ...init, headers });
-    }
-    const revision = async () => {
-        const res = await request("/api/resources/read", json({ chats: [{ characterId: "c", id: "k" }] }));
-        return (
-            (await res.json()) as {
-                chats: { revision: string; data: { message: { chatId: string; data: string }[] } }[];
-            }
-        ).chats[0];
-    };
-    const context = async (input = "") => ({
-        characterId: "c",
-        chatId: "k",
-        ...bound,
-        input,
-        chatRevision: (await revision()).revision,
-    });
-    const create = async (body: Record<string, unknown>, options: { epoch?: string | null } = {}) => {
-        const res = await request("/api/generations", json(body), options);
-        return { status: res.status, body: (await res.json()) as Record<string, unknown> };
-    };
-    const createOk = async (kind = "send", clientId = "tab") => {
-        // A command job carries what it runs; the route refuses `command` on any other kind.
-        const command = kind === "command" ? { command: { type: "button", data: "" } } : {};
-        const res = await create({ kind, context: await context(), clientId, ...command });
-        expect(res.status).toBe(200);
-        return res.body.jobId as string;
-    };
+    }, 60_000);
 
-    type Followed = { events: GenerationEvent[]; closed: Promise<number>; ws: WsClient; fence(): Promise<void> };
-    /**
-     * Opens the owner socket. It closes itself at the terminal (`done` or `error`) unless `keepOpen`;
-     * `fence` resolves once every frame the server sent before it is in `events`.
-     */
-    async function follow(
-        jobId: string,
-        options: { clientId?: string; token?: string; attach?: number; keepOpen?: boolean; ticket?: string } = {},
-    ): Promise<Followed> {
-        const token = options.token ?? (await signer.jwt());
-        const query =
-            `?risu-auth=${encodeURIComponent(token)}&clientId=${encodeURIComponent(options.clientId ?? "tab")}` +
-            (options.attach === undefined ? "" : `&attach=${options.attach}`) +
-            (options.ticket ? `&ticket=${options.ticket}` : "");
-        const ws = new WsClient(`${base.replace("http", "ws")}/api/generations/${jobId}/ws${query}`);
-        const events: GenerationEvent[] = [];
-        const opened = new Promise<void>((resolve) => ws.once("open", () => resolve()));
-        const closed = new Promise<number>((resolve) => ws.once("close", (code) => resolve(code)));
-        ws.on("message", (data) => {
-            const event = JSON.parse(String(data)) as GenerationEvent;
-            if (event.type !== "ping") {
-                events.push(event);
-            }
-            if (!options.keepOpen && (event.type === "done" || event.type === "error")) {
-                ws.close();
-            }
-        });
-        ws.on("error", () => {});
-        // Attached (the snapshot is on its way) or refused: emits after this cannot race the handshake.
-        await Promise.race([opened, closed]);
-        // The server answers a ping after the frames it sent before reading it, the attach batch included.
-        const fence = () =>
-            new Promise<void>((resolve, reject) => {
-                if (ws.readyState !== WsClient.OPEN) {
-                    reject(new Error("fence: the socket is not open"));
-                    return;
-                }
-                const closed = () => reject(new Error("fence: the socket closed before the pong"));
-                ws.once("close", closed);
-                ws.once("pong", () => {
-                    ws.off("close", closed);
-                    resolve();
-                });
-                ws.ping();
-            });
-        return { events, closed, ws, fence };
-    }
     const types = (events: GenerationEvent[]) => events.map((event) => event.type);
     const until = (followed: Followed, count: number) => waitFor(() => followed.events.length >= count);
     /** The stored text of message `id` as a `chatPatch` carries it (undefined when the patch lacks the row). */
@@ -439,7 +241,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
                 const worker = await transfer(id);
                 const stopped = await request(`/api/generations/${id}?clientId=${stopper}`, { method: "DELETE" });
                 expect(stopped.status).toBe(200);
-                await Promise.all(runners);
+                await waitForRunners();
                 await creator.fence();
                 await worker.fence();
                 for (const [clientId, socket] of [
@@ -530,8 +332,8 @@ describe("generation jobs over HTTP and WebSocket", () => {
             const firstJob = await running();
             const named = (await (await lookup()).json()) as { jobId: string };
             firstJob.emit({ type: "done", revision: firstJob.context.chatRevision });
-            step(() => "end" as never);
-            await Promise.all(runners);
+            step(() => "end");
+            await waitForRunners();
             const replacement = await createOk();
             const nextJob = await running();
             expect(named.jobId).toBe(first);
@@ -543,8 +345,8 @@ describe("generation jobs over HTTP and WebSocket", () => {
 
             // The confirmed job can finish while the dialog is open; the late stop aborts nothing.
             nextJob.emit({ type: "done", revision: nextJob.context.chatRevision });
-            step(() => "end" as never);
-            await Promise.all(runners);
+            step(() => "end");
+            await waitForRunners();
             const idle = await stop(replacement);
             expect(idle.status).toBe(404);
             expect(await idle.json()).toEqual({ error: "idle" });
@@ -693,7 +495,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
                 step((job) => {
                     job.emit({ type: "done", revision: ctx.chatRevision });
                     observed.resolve(job.context);
-                    return "end" as never;
+                    return "end";
                 });
                 const accepted = await create({ kind, context: ctx, clientId: "tab" });
                 expect(accepted.status, `${kind}: ${JSON.stringify(original)}`).toBe(200);
@@ -776,7 +578,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
             });
         }
         const observed = withResolvers<string | undefined>();
-        steps.push((job) => {
+        step((job) => {
             observed.resolve(job.context.oocExchangeId);
             job.emit({ type: "done", revision: ctx.chatRevision });
         });
@@ -872,7 +674,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
         expect(await nonFinite.json()).toMatchObject({ error: expect.stringContaining("completionHoldMs") });
 
         const observed = withResolvers<RunningJob["context"]>();
-        steps.push((job) => {
+        step((job) => {
             observed.resolve(job.context);
             job.emit({ type: "done", revision: body.context.chatRevision });
         });
@@ -998,7 +800,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
                 { covers: [{ messageId: "r", generationId: "g1", seq: 2 }] },
             );
             job.emit({ type: "done", revision: applied.chats[0].revision, messageId: "r" });
-            return "end" as never;
+            return "end";
         });
         const code = await owner.closed;
         expect(code).not.toBe(4001);
@@ -1135,7 +937,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
         expect(received).toEqual([{ answer: 42 }]);
         step((job) => {
             job.emit({ type: "done", revision: null });
-            return "end" as never;
+            return "end";
         });
         await d.closed;
     });
@@ -1242,7 +1044,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
         // records, and the terminal event.
         step((job) => {
             job.emit({ type: "done", revision: null, messageId: "r" });
-            return "end" as never;
+            return "end";
         });
         await sleep(50);
         events = await snapshot();
@@ -1285,7 +1087,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
             job.write(() => ({
                 chats: [group(job.context.chatRevision, [checkpoint(seq + 1, `t${seq} stopped`, true)])],
             }));
-            return "end" as never;
+            return "end" as const;
         });
         await until(owner, 5);
         // The locked reply is refused for a client meanwhile, with reason generating.
@@ -1375,7 +1177,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
             job.registerMemoryControl!("run-3");
             job.emit({ type: "accepted", jobId: job.id, revision: job.context.chatRevision, text: "" });
             job.emit({ type: "done", revision: job.context.chatRevision });
-            return "end" as never;
+            return "end";
         });
         await waitFor(
             async () =>
@@ -1457,7 +1259,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
             outcome.second = await job.channel.callback("editoutput", { text: "u" });
             job.emit({ type: "accepted", jobId: job.id, revision: job.context.chatRevision, text: "" });
             job.emit({ type: "done", revision: job.context.chatRevision });
-            return "end" as never;
+            return "end" as const;
         });
 
         // The password is not a JWT: refused before the body, on this route as on the others.
@@ -1503,7 +1305,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
         step((job) => {
             job.emit({ type: "accepted", jobId: job.id, revision: job.context.chatRevision, text: "" });
             job.emit({ type: "done", revision: job.context.chatRevision });
-            return "end" as never;
+            return "end";
         });
         await owner.closed;
         expect(types(owner.events)).toEqual(["handoff", "chatPatch", "accepted", "done"]);
@@ -1559,7 +1361,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
         step((job) => {
             received.resolve(job.command);
             job.emit({ type: "done", revision: job.context.chatRevision });
-            return "end" as never;
+            return "end";
         });
         expect((await create({ ...body, command })).status).toBe(200);
         expect(await received.promise).toEqual(command);
@@ -1574,7 +1376,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
         step((job) => {
             received.resolve(job.command);
             job.emit({ type: "done", revision: job.context.chatRevision });
-            return "end" as never;
+            return "end";
         });
         expect((await create({ ...body, command: { type: "memoryFlush" } })).status).toBe(200);
         expect(await received.promise).toEqual({ type: "memoryFlush" });
@@ -1771,7 +1573,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
         // gets the chat whole.
         step((job) => {
             job.emit({ type: "done", revision: null });
-            return "end" as never;
+            return "end";
         });
         await owner.closed;
         expect(types(owner.events.slice(5))).toEqual(["chatPatch", "done"]);
@@ -1833,7 +1635,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
         // A resync of another client's socket, or after the end, is ignored.
         step((job) => {
             job.emit({ type: "done", revision: null, messageId: "r" });
-            return "end" as never;
+            return "end";
         });
         await owner.closed;
         expect(types(owner.events.slice(8))).toEqual(["done"]);
@@ -1852,7 +1654,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
         expect(commander.events[4]).not.toHaveProperty("messageId");
         step((job) => {
             job.emit({ type: "done", revision: null });
-            return "end" as never;
+            return "end";
         });
         await commander.closed;
     });
@@ -1955,7 +1757,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
             await checkReads(hello.streaming[0].streaming);
             // Ending without a final write releases ownership while the stored chat stays put.
             job.emit({ type: "done", revision: stored.revision });
-            step(() => "end" as never);
+            step(() => "end");
             expect(await readHello()).toMatchObject({ type: "hello", epoch, streaming: [] });
             await checkReads([]);
         } finally {
@@ -1965,7 +1767,9 @@ describe("generation jobs over HTTP and WebSocket", () => {
     });
 
     it("dispatches upgrades by path: an unknown path is destroyed, the live-update socket works beside the generation socket, and shutdown removes the listener", async () => {
-        await listen();
+        const listener = await listen();
+        // Registering the same server twice must leave just one upgrade dispatcher.
+        server.context.attachWebSocket(listener);
         const unknown = await new Promise<string>((resolve) => {
             const ws = new WebSocket(`${base.replace("http", "ws")}/nowhere/ws`);
             ws.onopen = () => resolve("open");
