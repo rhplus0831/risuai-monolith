@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { alertWait } from "src/ts/alert";
 import { feedConnected } from "src/ts/network/eventFeed";
+import { holdGenerationPluginWork } from "src/ts/network/generationJobs";
 import { hostMode, noteHostCommand } from "src/ts/network/remoteHost";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { safeBootOff } from "src/ts/safeBoot";
@@ -182,9 +183,13 @@ it("exposes data-busy while a local send or resource save is active", () => {
     expect(lock.getAttribute("data-busy")).toBe("false");
 });
 
-it("stays busy until the final page-close hold releases", () => {
-    const first = holdUnloadWarning();
-    const second = holdUnloadWarning();
+it.each([
+    ["page-close", holdUnloadWarning],
+    ["generation plugin work", holdGenerationPluginWork],
+] as const)("stays busy until the final %s hold releases", (_, hold) => {
+    expect(hostScreen().dataset.busy).toBe("false");
+    const first = hold();
+    const second = hold();
     try {
         first();
         flushSync();

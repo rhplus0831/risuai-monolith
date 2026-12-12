@@ -48,10 +48,16 @@ beforeAll(async () => {
     ({ default: App } = await import("../../App.svelte"));
 });
 
-function install(memos?: Chat["memos"]) {
+function install(memos?: Chat["memos"], otherMemos?: Chat["memos"]) {
     installFlatDatabaseWithChats({
         characters: [
-            { chaId: "c", type: "character", name: "Mira", firstMessage: "", chats: [chat("k", memos), chat("other")] },
+            {
+                chaId: "c",
+                type: "character",
+                name: "Mira",
+                firstMessage: "",
+                chats: [chat("k", memos), chat("other", otherMemos)],
+            },
         ],
     });
     selection.selectCharacter("c");
@@ -340,14 +346,7 @@ it("keeps a refused save in the editor and shows its error", async () => {
     expect(chatStore.findChat(ref)?.memos?.original.text).toBe("Corrected memo");
 });
 
-it("deletes a card only after confirmation and preserves the other cards", async () => {
-    install({ original, other });
-    open();
-    click(button(labels.delete));
-    expect(alertConfirm).toHaveBeenCalledWith(labels.confirmDelete);
-    await settle();
-    expect(merge).not.toHaveBeenCalled();
-    expect(dialog()?.textContent).toContain(other.text);
+function requestDelete() {
     let answer!: (yes: boolean) => void;
     vi.mocked(alertConfirm).mockReturnValueOnce(
         new Promise<boolean>((resolve) => {
@@ -356,6 +355,19 @@ it("deletes a card only after confirmation and preserves the other cards", async
     );
     click(button(labels.delete));
     expect(merge).not.toHaveBeenCalled();
+    expect(alertConfirm).toHaveBeenCalledWith(labels.confirmDelete);
+    return answer;
+}
+
+it("deletes a card only after confirmation and preserves the other cards", async () => {
+    install({ original, other });
+    open();
+    click(button(labels.delete));
+    expect(alertConfirm).toHaveBeenCalledWith(labels.confirmDelete);
+    await settle();
+    expect(merge).not.toHaveBeenCalled();
+    expect(dialog()?.textContent).toContain(other.text);
+    const answer = requestDelete();
     answer(true);
     await settle();
     expect(merge).toHaveBeenCalledExactlyOnceWith(ref, "memos", {}, ["other"]);
@@ -549,14 +561,22 @@ it("yields Escape to alerts, terminal notices and binding layers, then closes be
     }
 });
 
-it("closes when the selected chat changes instead of showing the next chat's memos", async () => {
-    install({ original });
+it("closes on a chat switch and ignores a late deletion confirmation for the previous panel", async () => {
+    // Both chats have the same memo ID, so neither may receive the pending deletion.
+    install({ original }, { original: other });
     await openApp();
     expect(dialog()?.textContent).toContain(original.text);
+    const answer = requestDelete();
     chatStore.selectChat("c", "other");
     flushSync();
     expect(get(memoPanelOpen)).toBe(false);
     expect(dialog()).toBeNull();
+
+    answer(true);
+    await settle();
+    expect(chatStore.findChat(ref)?.memos).toEqual({ original });
+    expect(chatStore.findChat({ chaId: "c", chatId: "other" })?.memos).toEqual({ original: other });
+    expect(merge).not.toHaveBeenCalled();
 });
 
 it("App waits for the selected chat to load and keeps the panel closed after switching to a loading chat", async () => {

@@ -58,3 +58,15 @@ it("captures only the resizing pointer and leaves window touch scrolling alone",
     send("pointermove", 0, 0);
     expect(get(ViewBoxsize)).toEqual({ width: 230, height: 70 });
 });
+
+it("ends a drag on lost capture and lets a different pointer resize", () => {
+    const { send } = mountPortrait("touch");
+    send("pointerdown", 40, 40);
+    send("lostpointercapture", 40, 40);
+    send("pointermove", 10, 10);
+    expect(get(ViewBoxsize)).toEqual({ width: 200, height: 100 });
+
+    send("pointerdown", 30, 30, 2);
+    send("pointermove", 10, 40, 2);
+    expect(get(ViewBoxsize)).toEqual({ width: 220, height: 110 });
+});

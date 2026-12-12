@@ -418,7 +418,28 @@ describe("the rows", () => {
 });
 
 describe("the panel", () => {
-    it("resumes an interrupted search on reopen, keeps finished results, and searches again for another scope", async () => {
+    it("aborts an active request on close and shows only fresh results on reopen", async () => {
+        render();
+        search("needle");
+        flushSync();
+        expect(panel()!.textContent).toContain(language.messageSearch.searching);
+        expect(calls[0].signal?.aborted).toBe(false);
+        closeMessageSearch();
+        flushSync();
+        expect(calls[0].signal?.aborted).toBe(true);
+        await answer(0, page([hit("stale")], null));
+
+        openMessageSearch({ kind: "all" });
+        flushSync();
+        expect(field().value).toBe("needle");
+        expect(calls).toHaveLength(2);
+        expect(calls[1]).toMatchObject({ query: "needle", scope: { kind: "all" }, cursor: undefined });
+        expect(rows()).toHaveLength(0);
+        await answer(1, page([hit("fresh")], null));
+        expect(rows().map((row) => row.textContent)).toEqual([expect.stringContaining("hello fresh")]);
+    });
+
+    it("cancels a pending debounce on close, keeps finished results and searches again for another scope", async () => {
         render();
         search("needle");
         type("needle ");
