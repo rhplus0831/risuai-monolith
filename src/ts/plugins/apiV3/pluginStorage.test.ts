@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 
 // Cold storage was removed. v3 `pluginStorage` used to keep its values in cold
 // storage behind a `pluginCustomStorage._coldplugin` key -> uuid map; it now keeps
@@ -20,15 +21,7 @@ const { captured } = vi.hoisted(() => ({
     captured: { api: null as CapturedApi | null },
 }));
 
-vi.mock("./factory", () => ({
-    SandboxHost: class {
-        constructor(apiFactory: CapturedApi) {
-            captured.api = apiFactory;
-        }
-        run() {}
-        dispose() {}
-    },
-}));
+vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
@@ -48,10 +41,12 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import type { RisuPlugin } from "../../../../shared/plugins.ts";
-import { createPluginInstanceRecord, executePluginV3, makeRisuaiAPIV3 } from "./v3.svelte";
+import { createPluginInstanceRecord, executePluginV3, loadV3Plugins, makeRisuaiAPIV3 } from "./v3.svelte";
 import { captureFixedTarget } from "./pluginContext";
 import * as pluginStorageStore from "src/ts/storage/pluginStorageStore.svelte";
 import { MutationValidationError } from "src/ts/storage/mutationValidation";
+
+unloadGuestsAfterEach(loadV3Plugins);
 
 /** The `pluginStorage` record (the legacy `pluginCustomStorage`), through its view. */
 const stored = () => settings.pluginStorage as Record<string, any> | undefined;

@@ -1,27 +1,21 @@
 // @vitest-environment happy-dom
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 
 // The plugin `setDatabase` host setter over the settings records. A forwarded key of
 // `allowedDbKeys` (`temperature`, `maxContext`, ...) lands in the preset this client has selected.
 // When the object also carries `plugins`, the install prompt is awaited before anything is
 // assigned, and every field lands in the presets selected when the call started, whatever the
-// user selects while the prompt is open. The plugin holds a current `dbWrite` grant, so the setter
-// writes without asking for it.
+// user selects while the prompt is open. The fixture grants the plugin both reads and writes
+// so only the installation confirmation waits for an answer.
 
 const captured = vi.hoisted(() => ({
     api: null as null | Record<string, any>,
     confirm: [] as ((v: boolean) => void)[],
 }));
 
-vi.mock("./factory", () => ({
-    SandboxHost: class {
-        constructor(api: Record<string, any>) {
-            captured.api = api;
-        }
-        run() {}
-    },
-}));
+vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
@@ -49,20 +43,21 @@ import { MutationTargetGoneError } from "src/ts/storage/mutationValidation";
 import * as resourceClient from "src/ts/storage/resourceClient";
 import * as records from "src/ts/storage/records.svelte";
 import * as characterOrder from "src/ts/storage/characterOrder";
-import { executePluginV3 } from "./v3.svelte";
+import { loadV3Plugins, executePluginV3 } from "./v3.svelte";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { seedPluginPermissions } from "./permissionStore";
 
-/** Seeds the permission record with a current `dbWrite` grant, plus `extra` grants. */
-const seedGrants = (extra: { grants?: Record<string, true>; lastGrantTime?: Record<string, number> } = {}) =>
+unloadGuestsAfterEach(loadV3Plugins);
+
+const seedGrants = () =>
     seedPluginPermissions({
         id: "main",
         revision: "00000000-0000-4000-8000-000000000000:1:1",
         data: {
-            grants: { "host-setter-script_dbWrite": true, ...extra.grants },
+            grants: { "host-setter-script_dbWrite": true, "host-setter-script_db": true },
             lastGrantTime: {
                 "host-setter-test_dbWrite_lastGrantTime": Number.MAX_SAFE_INTEGER,
-                ...extra.lastGrantTime,
+                "host-setter-test_db_lastGrantTime": Number.MAX_SAFE_INTEGER,
             },
         },
     });
@@ -99,9 +94,8 @@ beforeEach(async () => {
             normalizeModelProfile({ id: "m-b", name: "B", maxContext: 5000 }),
         ],
     });
-    if (!captured.api) {
-        await executePluginV3({ name: "host-setter-test", script: "", version: "3.0" } as any);
-    }
+    captured.api = null;
+    await executePluginV3({ name: "host-setter-test", script: "", version: "3.0" } as any);
     expect(captured.api?.setDatabase).toBeTypeOf("function");
 });
 
@@ -208,10 +202,6 @@ describe("the plugin setDatabase host setter", () => {
             type: "character",
         }));
         installFlatDatabase({ characters });
-        seedGrants({
-            grants: { "host-setter-script_db": true },
-            lastGrantTime: { "host-setter-test_db_lastGrantTime": Number.MAX_SAFE_INTEGER },
-        });
         const snapshot = await captured.api!.getDatabase(["characters"], { chats: "summaries" });
         const incoming = snapshot.characters
             .reverse()
@@ -459,10 +449,6 @@ describe("the plugin setDatabase host setter", () => {
             });
             assembleChats([character], summaries, orders);
             seedChats(summaries, orders);
-            seedGrants({
-                grants: { "host-setter-script_db": true },
-                lastGrantTime: { "host-setter-test_db_lastGrantTime": Number.MAX_SAFE_INTEGER },
-            });
             const readCharacter = (await captured.api!.getDatabase(["characters"], { chats: "summaries" }))
                 .characters[0];
             pending = captured.api!.setDatabaseLite({

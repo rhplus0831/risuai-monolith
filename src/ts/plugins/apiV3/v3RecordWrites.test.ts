@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 
 await vi.hoisted(async () => {
     const { Buffer: BufferPolyfill } = await import("buffer");
@@ -14,14 +15,7 @@ const captured = vi.hoisted(() => ({
     chunks: [] as { key: string; value: string }[],
 }));
 
-vi.mock("./factory", () => ({
-    SandboxHost: class {
-        constructor(api: Record<string, any>) {
-            captured.api = api;
-        }
-        run() {}
-    },
-}));
+vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
 vi.mock("src/ts/globalApi.svelte", async () =>
     (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
         saveAsset: vi.fn(() => new Promise<string>((resolve) => (captured.asset = resolve))),
@@ -60,7 +54,9 @@ import { selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { activeMainProfile, activePreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { DEFAULT_MODEL_PROFILE_ID, normalizeModelProfile } from "../../../../shared/presets";
-import { executePluginV3 } from "./v3.svelte";
+import { loadV3Plugins, executePluginV3 } from "./v3.svelte";
+
+unloadGuestsAfterEach(loadV3Plugins);
 
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 const personaA = { id: "a", name: "A", icon: "", personaPrompt: "", note: "" };
@@ -88,9 +84,8 @@ beforeEach(async () => {
     });
     notified = [];
     setRecordWriteListener((kind) => notified.push(kind));
-    if (!captured.api) {
-        await executePluginV3({ name: "host-record-test", script: "", version: "3.0" } as any);
-    }
+    captured.api = null;
+    await executePluginV3({ name: "host-record-test", script: "", version: "3.0" } as any);
 });
 
 afterEach(() => {

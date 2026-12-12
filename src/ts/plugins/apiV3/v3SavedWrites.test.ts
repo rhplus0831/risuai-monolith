@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, plain, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, plain, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
 
 // The plugin host API against the real save adapter and the real server store
 // (`storeBackedServer.ts`), with no deep `pluginCustomStorage` watcher (`pluginStorage` is written
@@ -43,16 +43,9 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
     risuChatParser: vi.fn((text: string) => text),
 }));
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
-vi.mock("./factory", () => ({
-    SandboxHost: class {
-        constructor(apiFactory: CapturedApi) {
-            captured.api = apiFactory;
-        }
-        run() {}
-        dispose() {}
-        terminate() {}
-    },
-}));
+vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
+
+let unloadGuests: (() => Promise<void>) | undefined;
 
 /**
  * Boots the harness (a fresh module graph), then loads the host API on that graph and captures the
@@ -64,6 +57,7 @@ async function boot() {
         server.current = fake;
     });
     const v3: typeof import("./v3.svelte") = await import("./v3.svelte");
+    unloadGuests = () => v3.loadV3Plugins([]);
     captured.api = null;
     await v3.executePluginV3({ name: "plug", script: "", version: "3.0" } as any);
     expect(captured.api).not.toBeNull();
@@ -103,13 +97,21 @@ beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
-afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-    vi.unstubAllGlobals();
-    server.current?.close();
+afterEach(async () => {
+    try {
+        await unloadGuests?.();
+    } finally {
+        unloadGuests = undefined;
+        captured.api = null;
+        mutationSync.stopAll();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        vi.clearAllMocks();
+        vi.unstubAllGlobals();
+        server.current?.close();
+        server.current = null;
+    }
 });
 
 describe("plugin storage writes sent without the watcher", () => {

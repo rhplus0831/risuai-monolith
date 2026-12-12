@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
+import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 import type { ChatGroup, ChatOrderChange } from "../../../../shared/chats";
 import type { Chat } from "../../../../shared/database";
 import type { ResourceBatchOp } from "../../../../shared/resources";
@@ -75,15 +76,7 @@ vi.mock("src/ts/storage/resourceClient", async () =>
     }),
 );
 
-vi.mock("./factory", () => ({
-    SandboxHost: class {
-        constructor(apiFactory: CapturedApi) {
-            captured.api = apiFactory;
-        }
-        run() {}
-        dispose() {}
-    },
-}));
+vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
@@ -105,7 +98,7 @@ import { reconcileSelection, settings } from "src/ts/storage/settingsViews.svelt
 import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { editChatSync } from "src/ts/storage/chatEdits";
 import { addCharacter, characterList, removeCharacter, updateCharacter } from "src/ts/storage/characterStore.svelte";
-import { executePluginV3, resetPluginPermissions } from "./v3.svelte";
+import { loadV3Plugins, executePluginV3, resetPluginPermissions } from "./v3.svelte";
 import { capturePluginContext, invokeHook, PluginTargetGoneError } from "./pluginContext";
 import { pluginHooks } from "../pluginHooks";
 import { alertConfirm, alertToast } from "src/ts/alert";
@@ -116,6 +109,8 @@ import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import { advanceUntil, settleFlush } from "src/ts/storage/tests/flushRetry";
 import { applyBatchText } from "src/ts/storage/resourceClient";
 import * as sync from "src/ts/storage/resourceSync.svelte";
+
+unloadGuestsAfterEach(loadV3Plugins);
 
 const refK = { chaId: "c", chatId: "k" };
 const refKD = { chaId: "d", chatId: "kd" };
