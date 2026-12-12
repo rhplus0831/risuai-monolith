@@ -68,7 +68,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const cacheDir = join(root, "node_modules", ".cache", "agent-test");
 const vitestBin = join(root, "node_modules", "vitest", "vitest.mjs");
 const playwrightCli = join(root, "node_modules", "@playwright", "test", "cli.js");
-const reporter = "./util/agentTestReporter.ts";
+const reporter = join(root, "util", "agentTestReporter.ts");
 /**
  * Held (listened on) by the e2e run in progress: a machine-wide lock that every checkout and worktree
  * sees, released by the kernel when the process ends.
@@ -493,7 +493,7 @@ async function rerunFailedFiles(full) {
         // overrides a project-level shard that already selected this file in the original run.
         const lines = filters.filter((arg) => {
             const match = /^(.*):\d+$/.exec(arg);
-            return match && resolve(root, match[1]) === resolve(root, file);
+            return match && resolve(root, match[1]) === resolve(full.report.root ?? root, file);
         });
         const targets = lines.length ? lines : [file];
         const alone = await run(

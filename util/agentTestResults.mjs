@@ -2,7 +2,7 @@
 // wrapper (`util/agentTest.mjs`): the summary line, and the rerun of failed files alone.
 //
 // With RESULTS_FILE_ENV set, the reporter writes a results file next to its output:
-//   { reason, durationMs, unhandledErrors, slowLines, files: [FileResult] }
+//   { root, reason, durationMs, unhandledErrors, slowLines, files: [FileResult] }
 // where FileResult is { file, passed, failed, skipped, pending, errors, failures: [{ id, name, message }], passedTasks? }
 // (`errors` counts module and suite errors; `failures` names each failed test, suite, or module as its
 // FAIL line does). When a full run fails only in a few files, the wrapper runs each of those files
@@ -115,8 +115,9 @@ function withoutSummary(stdout) {
     return text === "" ? "" : `${text}\n\n`;
 }
 
-// A sibling can pass while a failed test or suite is skipped. IDs distinguish duplicate titles,
-// and titles distinguish different tests collected at the same position on retry.
+// A module may have failed before collecting any tests. Otherwise the same number of rows
+// must be present and each failed task must have an unambiguous passing result.
+const collected = (file) => file.passed + file.failed + file.skipped + file.pending;
 const recovered = (rerun, original, alone) =>
     rerun.code === 0 &&
     rerun.report?.reason === "passed" &&
@@ -125,8 +126,9 @@ const recovered = (rerun, original, alone) =>
     alone.errors === 0 &&
     alone.pending === 0 &&
     alone.passed > 0 &&
+    (collected(original) === 0 || collected(original) === collected(alone)) &&
     original.failures.length === original.failed + original.errors &&
-    original.failures.every(({ id, name }) => alone.passedTasks?.[id] === name);
+    original.failures.every(({ id, name }) => id != null && alone.passedTasks?.[id] === name);
 
 /**
  * The run's final output after `reruns` ({ file, code, stdout, report }, one per planned file): a file

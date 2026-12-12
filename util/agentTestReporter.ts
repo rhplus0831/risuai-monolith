@@ -48,18 +48,37 @@ interface FileResult {
     pending: number;
     /** Module and suite errors. */
     errors: number;
-    failures: { id: string; name: string; message: string }[];
+    failures: { id: string | null; name: string; message: string }[];
     /** Vitest task ID to display name, only on the file being retried. */
     passedTasks?: Record<string, string>;
 }
 
 // Vitest task IDs are positional. Conditional registration can shift a same-named sibling into
 // a failed test's position. Use the declaration as well when Vitest can locate it.
-type TaskIdentity = Pick<TestModule | TestCase | TestSuite, "id" | "location">;
+type ReportedTask = TestModule | TestCase | TestSuite;
 
-function taskKey(task: TaskIdentity) {
+function taskKey(task: ReportedTask) {
     const { id, location } = task;
     return location ? `${id}@${location.line}:${location.column}` : id;
+}
+
+// Parameterized rows can share both their declaration and their full title. If one disappears
+// or they change order, the retry cannot tell which input passed. Only scan siblings on failure.
+function failureKey(task: ReportedTask) {
+    if (task.type !== "module") {
+        const children = task.module.children;
+        const peers = task.type === "test" ? children.allTests() : children.allSuites();
+        for (const peer of peers) {
+            if (
+                peer.id !== task.id &&
+                peer.fullName === task.fullName &&
+                peer.location?.line === task.location?.line &&
+                peer.location?.column === task.location?.column
+            )
+                return null;
+        }
+    }
+    return taskKey(task);
 }
 
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -125,8 +144,8 @@ export default class AgentTestReporter implements Reporter {
             files.push(result);
             if (process.env[RERUN_FILE_ENV] === file) result.passedTasks = {};
             const { passedTasks } = result;
-            const fail = (name: string, errors: ReadonlyArray<ErrorLike>, task: TaskIdentity) => {
-                result.failures.push({ id: taskKey(task), name, message: firstLine(errors) });
+            const fail = (name: string, errors: ReadonlyArray<ErrorLike>, task: ReportedTask) => {
+                result.failures.push({ id: failureKey(task), name, message: firstLine(errors) });
                 this.printFailure(`FAIL ${name}`, errors, task.id);
             };
             const errors = module.errors();
@@ -184,7 +203,14 @@ export default class AgentTestReporter implements Reporter {
         if (resultsFile) {
             writeFileSync(
                 resultsFile,
-                JSON.stringify({ reason, durationMs, unhandledErrors: unhandledErrors.length, slowLines, files }),
+                JSON.stringify({
+                    root: this.root,
+                    reason,
+                    durationMs,
+                    unhandledErrors: unhandledErrors.length,
+                    slowLines,
+                    files,
+                }),
             );
         }
     }

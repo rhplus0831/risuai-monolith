@@ -137,6 +137,7 @@ describe("mergeRerun", () => {
             0,
         ],
         ["different name at same position", clean("b", 1, "different").report, 0],
+        ["changed number of rows", clean("b", 2, "slow").report, 0],
     ] as const)("preserves the original failure when a retry is inconclusive (%s)", (_, retry, code) => {
         const run = report([file("b", { failed: 1 }, ["slow"])]);
         const merged = mergeRerun(run, [{ file: "b", code, stdout: "", report: retry }], 100);

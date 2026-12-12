@@ -225,27 +225,46 @@ describe("the rerun of failed files alone", () => {
         }
     });
 
-    it("does not accept a different declaration inheriting the failed task's title and ID", () => {
-        const { wrapper, write } = project("vitest");
-        write(
-            "same.test.ts",
-            retryFixture +
-                `
-            if (!retry) it("same", () => { throw new Error("original declaration"); });
+    it.each([
+        [
+            "another declaration",
+            `
+            if (!retry) it("same", () => { throw new Error("original"); });
             it("same", () => {});
+            if (retry) it("replacement", () => {});
         `,
-        );
+        ],
+        [
+            "a different row",
+            `
+            it.each(retry ? [true, true] : [false, true])("same", ok => {
+                if (!ok) throw new Error("original");
+            });
+        `,
+        ],
+    ])("keeps the original failure when %s inherits its title and ID", (_, cases) => {
+        const { wrapper, write } = project("vitest");
+        write("same.test.ts", retryFixture + cases);
         const result = wrapper(["same.test.ts", "--no-lock", "--maxWorkers=1"]);
         expect(result.status).toBe(1);
-        expect(result.stdout).toContain("original declaration");
+        expect(result.stdout).toContain("original");
         expect(result.stdout).not.toContain("FLAKY");
     });
 
-    it("retries just the selected line without running an unrelated failing sibling", () => {
-        const { wrapper, write } = project("vitest");
+    it.each([".", "nested"])("retries just the selected line under root %s", (directory) => {
+        const { root, wrapper, write } = project("vitest");
         const first = retryFixture + 'it("excluded", () => { throw new Error("excluded sibling"); });\n';
-        write("line.test.ts", first + 'it("target", () => { if (!retry) throw new Error("first attempt"); });');
-        const result = wrapper([`line.test.ts:${first.split("\n").length}`, "--no-lock", "--maxWorkers=1"]);
+        const file = path.join(directory, "line.test.ts");
+        write(file, first + 'it("target", () => { if (!retry) throw new Error("first attempt"); });');
+        const result = wrapper([
+            "--root",
+            directory,
+            "--config",
+            path.join(root, "vitest.config.ts"),
+            `${file}:${first.split("\n").length}`,
+            "--no-lock",
+            "--maxWorkers=1",
+        ]);
         expect(result.status).toBe(0);
         expect(result.stdout).toContain("line.test.ts > target");
         expect(result.stdout).toContain("FLAKY 1 test");
