@@ -1361,6 +1361,25 @@ describe("setter targets across dbWrite consent", () => {
         expect(chatStore.findChat({ chaId: "c", chatId: "j" })?.note).toBe("");
     });
 
+    it("ignores an indexed write when its target is trashed during consent", async () => {
+        const api = await makeApi();
+        const copy = await api.getChatFromIndex(0, 0);
+        const consent = holdConsent();
+        const pending = api.setChatToIndex(0, 0, { ...copy, note: "Written to K" });
+        await consent.shown();
+        try {
+            chatStore.installChatTrashState(refK, REVISION.replace(/:1$/, ":2"), 80);
+            expect(chatStore.activeChatList("c").map(({ id }) => id)).toEqual(["j"]);
+            expect(chatStore.findChat(refK)?.note).toBe("");
+        } finally {
+            consent.grant();
+        }
+        await pending;
+        expect(chatStore.findChat(refK)?.note).toBe("");
+        expect(chatStore.findChat(refJ)?.note).toBe("");
+        expect(warnings()).toEqual([]);
+    });
+
     it.each(["setDatabase", "setDatabaseLite"])(
         "%s keeps both selected presets and does not recreate a character deleted during consent",
         async (setter) => {
@@ -1618,29 +1637,6 @@ describe("plugin access to active chats", () => {
             total: 3,
         });
         expect((await api.getChar()).chats.map((row: Chat) => row.id)).toEqual(["omitted", "right", "left"]);
-    });
-
-    it("ignores an indexed write when its target is trashed during consent", async () => {
-        vi.spyOn(permissionStore, "hasPermissionGrant").mockReturnValue(false);
-        vi.spyOn(permissionStore, "getLastGrantTime").mockReturnValue(undefined);
-        const api = await makeApi();
-        let consent!: (yes: boolean) => void;
-        const shown = new Promise<void>((resolve) => {
-            vi.mocked(alertConfirm).mockImplementationOnce(
-                () =>
-                    new Promise<boolean>((grant) => {
-                        consent = grant;
-                        resolve();
-                    }),
-            );
-        });
-        const write = api.setChatToIndex(0, 0, { note: "outdated" });
-        await shown;
-        chatStore.installChatTrashState(refK, REVISION, 80);
-        consent(true);
-        await write;
-        expect(chatStore.findChat(refK)?.note).toBe("");
-        expect(chatStore.findChat({ chaId: "c", chatId: "j" })?.note).toBe("");
     });
 });
 
