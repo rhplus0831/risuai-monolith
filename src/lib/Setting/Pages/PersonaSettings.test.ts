@@ -38,13 +38,8 @@ vi.mock("src/ts/persona", async () => {
     };
 });
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
-vi.mock("src/ts/process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
-vi.mock("src/ts/parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text) }));
+vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
+vi.mock("src/ts/parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 
 import { language } from "src/lang";
 import { alertConfirm, alertSelect } from "src/ts/alert";

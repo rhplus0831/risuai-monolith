@@ -29,13 +29,8 @@ vi.mock("src/ts/alert", async () =>
 // `stores.svelte.ts` wires module updates into a module-level effect, `database.svelte.ts` (reached
 // through `process/scripts`) re-exports asset helpers, and the page's file helpers and codec reach
 // `util.ts`; nothing under test needs them.
-vi.mock("src/ts/process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
-vi.mock("src/ts/parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text) }));
+vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
+vi.mock("src/ts/parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/util", async (original) => ({
     selectSingleFile: vi.fn(),

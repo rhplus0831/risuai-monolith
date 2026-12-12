@@ -24,7 +24,7 @@ vi.mock("src/ts/globalApi.svelte", async () =>
 );
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("src/ts/process/modules", () => ({ moduleUpdate: vi.fn() }));
-vi.mock("src/ts/parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text) }));
+vi.mock("src/ts/parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 vi.mock("src/ts/process/chatStatus.svelte", async () => {
     const { writable } = await import("svelte/store");
     return {
