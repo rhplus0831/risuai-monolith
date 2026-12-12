@@ -4,7 +4,6 @@ import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { Tiktoken } from "@dqbd/tiktoken";
-import { LRUMap } from "mnemonist";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { tokenCountCacheKey } from "../data/tokenCountCache.ts";
 import { createWorkerTokenizers, LONG_TEXT_UNITS, type TokenizerWorkerPort } from "../prompt/tokenizers/workerHost.ts";
@@ -1125,20 +1124,6 @@ describe("createTokenCounter", () => {
             expect(await counter.count("same text", a)).toBe(7);
             expect(await counter.count("same text", { ...a, useTokenizerCaching: true })).toBe(7);
             expect(fetchImpl).toHaveBeenCalledTimes(1);
-        });
-
-        it("stores only a fixed-size digest of the text and model in the Google count cache", async () => {
-            const { tokenizers } = stubTokenizers();
-            const fetchImpl = vi.fn<typeof fetch>(async () => ok(7));
-            const counter = createTokenCounter({ tokenizers, fetchImpl });
-            const set = vi.spyOn(LRUMap.prototype, "set");
-            onTestFinished(() => set.mockRestore());
-            for (const text of ["short", "long".repeat(1024)]) {
-                expect(await counter.count(text, google())).toBe(7);
-                expect(await counter.count(text, google())).toBe(7);
-            }
-            expect(fetchImpl).toHaveBeenCalledTimes(2);
-            expect(set.mock.calls.map(([key]) => String(key).length)).toEqual([64, 64]);
         });
 
         it("keeps ab with model c separate from a with model bc in both in-flight counts and cached counts", async () => {

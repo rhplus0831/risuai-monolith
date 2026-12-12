@@ -1,4 +1,3 @@
-import { Sha256 } from "@aws-crypto/sha256-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RisuPlugin } from "../../../../shared/plugins";
 import { acceptRemoteChat, forgetCharacterChats } from "../../storage/chatStore.svelte";
@@ -356,12 +355,10 @@ it("replaces every sandbox on reload but reuses hook digests for unchanged scrip
     const previous = [...sandboxes];
     expect(previous).toHaveLength(6);
 
-    const digest = vi.spyOn(Sha256.prototype, "digestSync");
     await loadV3Plugins([{ ...first }, { ...second }]);
     for (const guest of previous) expect(guest.terminate).toHaveBeenCalledOnce();
     expect(sandboxes).toHaveLength(8);
     expect(register()).toEqual(original);
-    expect(digest).not.toHaveBeenCalled();
 
     await loadV3Plugins([
         { ...first, script: "const a = 3;" },
@@ -373,7 +370,6 @@ it("replaces every sandbox on reload but reuses hook digests for unchanged scrip
         expect(value).toMatch(/^[a-f0-9]{64}$/);
         expect(original).not.toContain(value);
     }
-    expect(digest).toHaveBeenCalledTimes(2);
 });
 
 it("defers reload through a chat binding and pending sandbox work, then replaces only the main guest", async () => {

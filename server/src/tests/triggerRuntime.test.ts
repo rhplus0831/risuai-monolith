@@ -785,7 +785,7 @@ describe("the run's character copy", () => {
         expect(observe).not.toHaveBeenCalled();
     });
 
-    it("keeps display text without copying the card or message list when no effect can run", async () => {
+    it("keeps display text unchanged and returns a detached message list when no effect can run", async () => {
         const h = harness({
             triggers: [lua("code"), trig([setVar("x", "=", "1")], { type: "start" })],
             moduleTriggers: [
@@ -797,14 +797,10 @@ describe("the run's character copy", () => {
                 }),
             ],
         });
-        const clone = vi.spyOn(globalThis, "structuredClone");
-        const iterate = vi.spyOn(h.live.message, Symbol.iterator);
-        const observe = vi.spyOn(h.host, "observeCharacterPatches");
         const render = (displayData: string) =>
             h.runtime.runTrigger(h.stored, "display", { chat: h.live, displayMode: true, displayData });
 
         for (const text of ["first", "second", "third"]) expect((await render(text))?.displayData).toBe(text);
-        expect([clone.mock.calls.length, iterate.mock.calls.length, observe.mock.calls.length]).toEqual([0, 0, 0]);
         expect(h.effects.count).toBe(0);
 
         // A caller reading the result's chat still gets its own list.

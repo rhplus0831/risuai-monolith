@@ -188,65 +188,60 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-it.each([true, false])(
-    "translates HTML with the exported chat's preset, snapshot note and bindings (saved=%s)",
-    async (saved) => {
-        prepareExport("llm", saved);
+it.each([
+    ["saved bound", true, true, "export" as const, ids, "Pat"],
+    [
+        "unsaved unbound",
+        false,
+        false,
+        exported,
+        { presetId: "default", modelPresetId: "default", personaId: "user" },
+        "User",
+    ],
+] as const)(
+    "translates HTML with the exported chat's preset, snapshot note, callbacks, and bindings (%s)",
+    async (_, saved, bound, target, expectedContext, personaName) => {
+        prepareExport("llm", saved, bound);
+        if (!bound) {
+            selectCharacter("other-owner");
+            selectChat("other-owner", "different");
+        }
         const read = vi.spyOn(LLMCacheStorage, "getItem").mockResolvedValue(null);
         const write = vi.spyOn(LLMCacheStorage, "setItem").mockResolvedValue("");
 
-        await exportChat("export");
+        await exportChat(target);
 
         expect(alertError).not.toHaveBeenCalled();
-        const requests = llmRequests.map(({ arg, context }) => [arg.formated[0].content.trim(), context]);
-        expect(requests).toMatchObject([
-            ["Export snapshot note <p>Reply</p>", ids],
-            ["Export snapshot note <p>Greeting</p>", ids],
+        expect(llmRequests.map(({ arg, context }) => [arg.formated[0].content.trim(), context])).toMatchObject([
+            ["Export snapshot note <p>Reply</p>", expectedContext],
+            ["Export snapshot note <p>Greeting</p>", expectedContext],
         ]);
-        checkCallbacks(ids.personaId, "Pat");
-        selectChat("owner", "export");
-        const keys = ["Reply", "Greeting"].map((text) => llmTranslationCacheKey(parseMarkdownSafe(text)));
-        expect(read.mock.calls.map(([key]) => key)).toEqual(keys);
-        expect(write.mock.calls.map(([key]) => key)).toEqual(keys);
-        const html = String(vi.mocked(downloadFile).mock.calls[0][1]);
-        expect(html).toContain("Translated for ×××");
-        expect(html).not.toContain("Pat");
+        for (const { arg, context, tools } of llmRequests) {
+            expect.soft(context.selectedCharacterId).toBe(exported.chaId);
+            expect([arg, context]).not.toContainEqual(expect.objectContaining({ chatRef: expect.anything() }));
+            expect(arg).not.toHaveProperty("requestIds");
+            expect(context).not.toHaveProperty("owner");
+            expect.soft(tools.map(({ name }) => name)).toEqual(["tool-export"]);
+        }
+        expect.soft(callbackAnswers.filter((answer) => answer.callbackId === "tool")).toMatchObject(
+            Array(2).fill({
+                outcome: "answered",
+                value: [{ type: "text", text: `export:export:${expectedContext.personaId}` }],
+            }),
+        );
+        expect
+            .soft(callbackAnswers.filter((answer) => answer.callbackId === "parse"))
+            .toMatchObject(Array(2).fill({ outcome: "answered", value: `Snapshot / ${personaName}` }));
+        if (bound) {
+            selectChat("owner", "export");
+            const keys = ["Reply", "Greeting"].map((text) => llmTranslationCacheKey(parseMarkdownSafe(text)));
+            expect([read.mock.calls.map(([k]) => k), write.mock.calls.map(([k]) => k)]).toEqual([keys, keys]);
+            const html = String(vi.mocked(downloadFile).mock.calls[0][1]);
+            expect(html).toContain("Translated for ×××");
+            expect(html).not.toContain("Pat");
+        }
     },
 );
-
-function checkCallbacks(personaId: string, name: string) {
-    expect(llmRequests).toHaveLength(2);
-    for (const { arg, context, tools } of llmRequests) {
-        expect.soft(context.selectedCharacterId).toBe(exported.chaId);
-        expect(arg).not.toHaveProperty("chatRef");
-        expect(arg).not.toHaveProperty("requestIds");
-        expect(context).not.toHaveProperty("chatRef");
-        expect(context).not.toHaveProperty("owner");
-        expect.soft(tools.map(({ name }) => name)).toEqual(["tool-export"]);
-    }
-    expect
-        .soft(callbackAnswers.filter((answer) => answer.callbackId === "tool"))
-        .toMatchObject(
-            Array(2).fill({ outcome: "answered", value: [{ type: "text", text: `export:export:${personaId}` }] }),
-        );
-    expect
-        .soft(callbackAnswers.filter((answer) => answer.callbackId === "parse"))
-        .toMatchObject(Array(2).fill({ outcome: "answered", value: `Snapshot / ${name}` }));
-}
-
-it("keeps tool and CBS callbacks on the unsaved export with tab defaults for unbound fields", async () => {
-    prepareExport("llm", false, false);
-    selectCharacter("other-owner");
-    selectChat("other-owner", "different");
-    vi.spyOn(LLMCacheStorage, "getItem").mockResolvedValue(null);
-    vi.spyOn(LLMCacheStorage, "setItem").mockResolvedValue("");
-    await exportChat(exported);
-    expect(alertError).not.toHaveBeenCalled();
-    expect(llmRequests.map(({ context }) => context)).toMatchObject(
-        Array(2).fill({ presetId: "default", modelPresetId: "default", personaId: "user" }),
-    );
-    checkCallbacks("user", "User");
-});
 
 it("sends combined paragraphs to the exported chat owner's display scripts", async () => {
     prepareExport("google");

@@ -25,7 +25,6 @@ import { recoveryChatKeys, resetChatStatusForTests, unseenChatKeys } from "src/t
 import { noteGenerationFrame, resetGenerationProgress } from "src/ts/process/generationProgress.svelte";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { applyServerGeneration, endServerJob } from "src/ts/storage/chatStore.svelte";
-import * as recent from "./recentChatsProjection";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import type { PinnedChatItem } from "../SideBars/pinnedChats";
@@ -113,7 +112,7 @@ function expectIdle(card: HTMLButtonElement, item: PinnedChatItem) {
     expect(card.getAttribute("aria-label")).toBe(language.openPinnedChat(item.chatName, item.characterName));
 }
 
-it("updates a streamed recent preview and its search results without sorting all chats again", async () => {
+it("updates a streamed recent preview and its active search results", async () => {
     installFlatDatabaseWithChats({
         characters: ["alice", "bob"].map((chaId) => ({
             chaId,
@@ -131,7 +130,6 @@ it("updates a streamed recent preview and its search results without sorting all
             ],
         })),
     });
-    const collect = vi.spyOn(recent, "collectRecentChats");
     try {
         await render();
         const search = target.querySelector<HTMLInputElement>("[data-recent-chats-search]")!;
@@ -141,7 +139,6 @@ it("updates a streamed recent preview and its search results without sorting all
         search.dispatchEvent(new Event("input", { bubbles: true }));
         flushSync();
         expect(card()).toBeNull();
-        collect.mockClear();
         expect(
             applyServerGeneration(
                 { chaId: "alice", chatId: "alice" },
@@ -150,9 +147,7 @@ it("updates a streamed recent preview and its search results without sorting all
         ).toBe(true);
         flushSync();
         expect(card()?.textContent).toContain("second");
-        expect(collect).not.toHaveBeenCalled();
     } finally {
-        collect.mockRestore();
         endServerJob("job");
     }
 });

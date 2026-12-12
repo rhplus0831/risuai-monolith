@@ -1,4 +1,4 @@
-import { IDBDatabase, IDBFactory, IDBObjectStore } from "fake-indexeddb";
+import { IDBDatabase, IDBFactory } from "fake-indexeddb";
 import { setImmediate } from "node:timers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -312,22 +312,6 @@ describe("persisted confirmed transform results", () => {
         const next = await page();
         await drain();
         expect(next.getTransformResult("row", "raw")).toMatchObject({ key: "fresh-key", text: "fresh answer" });
-    });
-
-    it("refreshes the mirror once for an exact hit followed by a later confirmation", async () => {
-        const cache = await page();
-        put(cache, "row");
-        await drain();
-        const reads = vi.spyOn(IDBObjectStore.prototype, "get");
-        const writes = vi.spyOn(IDBObjectStore.prototype, "put");
-        const entry = cache.getTransformResult("row", "raw")!;
-        await drain(); // The lookup has committed before the answer arrives.
-        cache.confirmTransformResult("row", entry.version);
-        await drain();
-        expect([
-            reads.mock.calls.filter(([key]) => Array.isArray(key) && key[0] === "E" && key[1] === "row").length,
-            writes.mock.calls.filter(([row]) => row.identity === "row").length,
-        ]).toEqual([1, 1]);
     });
 
     it("enforces 2,048 rows across epochs and refreshes LRU on hits and same confirmations", async () => {

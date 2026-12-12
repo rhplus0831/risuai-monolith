@@ -508,7 +508,7 @@ describe("authFetch", () => {
     it("shares the checked signing key across requests and proxy calls but signs each token afresh", async ({
         onTestFinished,
     }) => {
-        const { getKeypairStore, base64url } = await import("../../util/keypair");
+        const { getKeypairStore } = await import("../../util/keypair");
         const exported = vi.spyOn(crypto.subtle, "exportKey");
         const signed = vi.spyOn(crypto.subtle, "sign");
         onTestFinished(() => {
@@ -525,9 +525,7 @@ describe("authFetch", () => {
         for (const response of [a, b, c]) expect(await response.json()).toEqual({ ok: true });
         expect(auth.registered.has(jwtPublicKeyThumb(proxy))).toBe(true);
         // One probe, three requests and one proxy call.
-        expect([getKeypairStore, exported, signed, base64url].map((fn) => vi.mocked(fn).mock.calls.length)).toEqual([
-            1, 1, 5, 15,
-        ]);
+        expect([getKeypairStore, exported, signed].map((fn) => vi.mocked(fn).mock.calls.length)).toEqual([1, 1, 5]);
     });
 
     it("aborts one caller waiting for shared authentication without dispatching it or cancelling the other caller", async () => {

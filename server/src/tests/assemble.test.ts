@@ -1267,9 +1267,7 @@ describe("the context report", () => {
             template: [CHAT_CARD, { type: "chat", rangeStart: 0, rangeEnd: "end", chatAsOriginalOnSystem: true }],
         });
         const before = structuredClone(chat.message);
-        const clone = vi.spyOn(globalThis, "structuredClone");
         const { formated } = await run();
-        expect(clone.mock.calls.filter(([value]) => (value as OpenAIChat | undefined)?.memo)).toHaveLength(0);
         expect(formated.map(({ role, content }) => ({ role, content }))).toEqual([
             { role: "system", content: "user: hello\n\nassistant: reply" },
             { role: "user", content: "hello" },

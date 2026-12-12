@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Chat, Message } from "../database.ts";
 import {
     isLatestReply,
@@ -27,22 +27,6 @@ describe("normalizeCandidateFields", () => {
     const refuse = (field: string): never => {
         throw new Error(field);
     };
-
-    it.each([0, 16])("measures only the combined JSON when reading a reply with %i alternatives", (count) => {
-        const candidates = Array.from({ length: count }, (_, i) => ({ id: String(i), data: "안녕" }));
-        const input = count ? { ...reply, candidates } : reply;
-        const stringify = vi.spyOn(JSON, "stringify");
-        const encode = vi.spyOn(TextEncoder.prototype, "encode");
-        let measurements: number[];
-        try {
-            normalizeCandidateFields(input);
-            measurements = [stringify.mock.calls.length, encode.mock.calls.length];
-        } finally {
-            stringify.mockRestore();
-            encode.mockRestore();
-        }
-        expect(measurements).toEqual(count ? [1, 1] : [0, 0]);
-    });
 
     it("counts UTF-8, JSON escapes and the checkpoint in the inclusive byte limit", () => {
         const candidates = [

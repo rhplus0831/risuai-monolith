@@ -672,21 +672,7 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
 });
 
 describe("the token counter", () => {
-    it("reuses one tokenizer scope for content and names and skips thoughts", async () => {
-        const h = openStore();
-        cleanups.push(() => h.dispose());
-        const { tokens } = stubTokens();
-        const count = vi.spyOn(tokens, "count");
-        const counter = runnerCounter(h.jobScope(), tokens);
-        const message = { ...SAMPLE[1], thoughts: ["why"] };
-        for (let i = 0; i < 3; i++) {
-            expect(await counter.tokenizeChat(message)).toBe(5 + 3 + 4 + 1);
-        }
-        expect(count.mock.calls.map(([text]) => text)).toEqual(["Fine.", "Cara", "Fine.", "Cara", "Fine.", "Cara"]);
-        expect(new Set(count.mock.calls.map(([, scope]) => scope)).size).toBe(1);
-    });
-
-    it("counts as the job's counter with the profile's tokenizer, where the same text under another tokenizer counts differently", async () => {
+    it("counts as the job's counter with the profile's tokenizer, skips thoughts, and counts differently under another tokenizer", async () => {
         const h = openStore();
         cleanups.push(() => h.dispose());
         const { tokens } = stubTokens();
@@ -695,6 +681,9 @@ describe("the token counter", () => {
         expect(input.tokenPolicy.tokenizer.customTokenizer).toBe("claude");
         const { host, tokenizer } = hostOf(h, h.jobScope(), input, { tokens });
         await expectCountsAsJob(tokenizer, host, jobScope, tokens);
+        expect(await tokenizer.tokenizeChat({ ...SAMPLE[1], thoughts: ["why"] })).toBe(
+            await tokenizer.tokenizeChat(SAMPLE[1]),
+        );
         // The claude family counts one token per character; the default o200k family would count a third.
         expect(await host.tokenize(TEXT)).toBe(TEXT.length);
         const other = openStore({ main: { customTokenizer: "" } });

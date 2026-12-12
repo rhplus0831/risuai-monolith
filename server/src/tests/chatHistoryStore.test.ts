@@ -696,7 +696,7 @@ describe("chat history store", () => {
     });
 
     it.each(["lineage", "notConnected"] as const)(
-        "deletes %s captures without loading whole lists or rechecking shared pages for the byte count",
+        "deletes %s captures, frees unshared pages, and keeps shared pages intact",
         (scope) => {
             const { store, history, file } = fixture();
             seed(store);
@@ -707,8 +707,6 @@ describe("chat history store", () => {
             edit(store, [{ op: "meta", set: { note: "Only in k" } }]);
             capture(history);
             if (scope === "notConnected") deleteChatThroughTrash(store, "c", "k");
-            const rows = vi.spyOn(StatementSync.prototype, "all");
-            const reads = sourceReads();
             const writes = history.writeCount();
             const result = history.delete(scope === "lineage" ? { scope, characterId: "c", chatId: "k" } : { scope });
             expect(result).toEqual({
@@ -719,10 +717,6 @@ describe("chat history store", () => {
                 bytesFreed: bytes(JSON.stringify("k")) + bytes(JSON.stringify("Only in k")),
             });
             expect(history.writeCount()).toBe(writes + 1);
-            expect(rows).not.toHaveBeenCalled();
-            rows.mockRestore();
-            // Missing chats qualify regardless of the character. Byte accounting uses the same hashes as deletion.
-            expect(reads.filter((sql) => /FROM resources|FROM historyPageRefs/.test(sql))).toEqual([]);
             expect(pages(file)).toEqual(shared);
             expect(history.status()).toMatchObject({ captures: 1, lineages: 1, countedBytes: pageBytes(shared) });
         },

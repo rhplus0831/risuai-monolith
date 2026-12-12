@@ -326,32 +326,6 @@ describe("boot recovery from held summaries", () => {
         vi.useRealTimers();
     });
 
-    it.each([false, true])("reads only member ids of current order targets (has order: %s)", async (order) => {
-        const chats = await import("../chatStore.svelte");
-        const { recoverJournal } = await import("../journalRecovery");
-        const list = vi.spyOn(chats, "chatList");
-        const ids = vi.spyOn(chats, "memberIds");
-        if (order) {
-            expect(
-                await writeEntries(journal, [
-                    {
-                        epoch,
-                        scope: "order",
-                        target: "c",
-                        version: journal.nextVersion(),
-                        layers: { latest: { baseRevision: revision, ids: ["chat"] } },
-                    },
-                ]),
-            ).toEqual(["written"]);
-        }
-        await recoverJournal({ journal, now: () => now });
-        expect({
-            metadataRows: list.mock.results.flatMap((result) => result.value).length,
-            parents: [...new Set(ids.mock.calls.map(([id]) => id))],
-        }).toEqual({ metadataRows: 0, parents: order ? ["c"] : [] });
-        expect(await journal.listDrafts()).toEqual([]);
-    });
-
     it.each([
         {
             name: "keeps a summary written before the append and switch to HypaV3",

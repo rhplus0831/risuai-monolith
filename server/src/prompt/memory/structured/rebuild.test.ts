@@ -1695,241 +1695,171 @@ it("groups older turns by maxTurns and readable UTF-8 tokens while keeping recen
     }
 });
 
-it("drops converted legacy relationships sections and history on swap while keeping unconverted, locked, and note relationships", () => {
-    const baseAda: MemoryPage = {
-        ...memoryRecords(["ada"]).pages[0],
-        type: "character",
-        sections: [{ heading: "identity", body: "Courier", provenance: [], sources: [], locked: false, updatedAt: 1 }],
-    };
-    const stagedIdentity = {
-        heading: "identity",
-        body: "Rebuilt courier",
-        provenance: ["s1"],
-        sources: [],
-        locked: false,
-        updatedAt: 10,
-    };
-    const legacyHistory = {
-        id: "h-legacy",
-        heading: "relationships",
-        before: { body: "- Ben: Old", provenance: [], sources: [] },
-        kind: "change" as const,
-        highlighted: false,
-        at: 2,
-    };
-
-    // Converted userCorrected, pinned, and suppressed legacy relationships (including empty staged relationships)
-    // drop the legacy section and its stale legacy history row so restored records remain valid.
-    for (const mark of [{ userCorrected: true as const }, { pinned: true as const }, { suppressed: true as const }]) {
-        const liveAda: MemoryPage = {
-            ...baseAda,
-            sections: [
-                ...baseAda.sections,
-                {
-                    heading: "relationships",
-                    body: "- Ben: Marked legacy",
-                    provenance: ["e1"],
-                    sources: [],
-                    locked: false,
-                    updatedAt: 3,
-                    ...mark,
-                },
-            ],
-            history: [legacyHistory],
-        };
-        for (const stagedRelationships of [
-            [],
-            [
-                {
-                    id: "r-new",
-                    target: { kind: "name" as const, name: "Ben" },
-                    standing: "Converted ally",
-                    locked: false,
-                    updatedAt: 10,
-                    provenance: ["s1"],
-                    sources: [],
-                },
-            ],
-        ]) {
-            const stagedAda: MemoryPage = {
-                ...liveAda,
-                sections: [stagedIdentity, liveAda.sections[1]],
-                relationships: stagedRelationships,
-                history: [
-                    legacyHistory,
-                    ...(stagedRelationships.length > 0
-                        ? [
-                              {
-                                  id: "h-new-rel",
-                                  heading: "relationships",
-                                  before: null,
-                                  relationshipId: "r-new",
-                                  relationshipBefore: null,
-                                  kind: "create" as const,
-                                  highlighted: false,
-                                  at: 10,
-                              },
-                          ]
-                        : []),
-                ],
-            };
-            const swapped = rebuildChanges(
-                "rebuild",
-                { pages: [liveAda], threads: [], events: [event("e1", ["u1", "a1"])] },
-                { pages: [stagedAda], threads: [], events: [event("s1", ["u1", "a1"])] },
-            )!;
-            const swappedAda = swapped.pages!.find(({ id }) => id === "ada")!;
-            expect(swappedAda.sections.map(({ heading }) => heading)).toEqual(["identity"]);
-            expect(swappedAda.relationships).toEqual(stagedRelationships);
-            expect(
-                swappedAda.history.some(
-                    ({ heading, relationshipId }) => heading === "relationships" && !relationshipId,
-                ),
-            ).toBe(false);
-            expect(parseRestoredRecords({ pages: swapped.pages!, events: [], threads: [] })).not.toBeNull();
-        }
-    }
-
-    // Unconverted legacy relationships section and its history survive intact when staged stays legacy.
-    const liveUnconverted: MemoryPage = {
-        ...baseAda,
+function legacyRelPage(
+    id: string,
+    type: "character" | "note",
+    relSection: Partial<MemoryPage["sections"][number]> & { body: string },
+    extra: Partial<MemoryPage> = {},
+): MemoryPage {
+    const leadHeading = type === "character" ? "identity" : "extra";
+    return {
+        ...memoryRecords([id]).pages[0],
+        type,
         sections: [
-            ...baseAda.sections,
-            {
-                heading: "relationships",
-                body: "- Ben: Kept legacy",
-                provenance: ["e1"],
-                sources: [],
-                locked: false,
-                userCorrected: true,
-                updatedAt: 3,
-            },
-        ],
-        history: [legacyHistory],
-    };
-    const swappedUnconverted = rebuildChanges(
-        "rebuild",
-        { pages: [liveUnconverted], threads: [], events: [event("e1", ["u1", "a1"])] },
-        {
-            pages: [{ ...baseAda, sections: [stagedIdentity], history: [] }],
-            threads: [],
-            events: [event("s1", ["u1", "a1"])],
-        },
-    )!;
-    const keptLegacyAda = swappedUnconverted.pages!.find(({ id }) => id === "ada")!;
-    expect(keptLegacyAda.relationships).toBeUndefined();
-    expect(keptLegacyAda.sections.find(({ heading }) => heading === "relationships")?.body).toBe("- Ben: Kept legacy");
-    expect(keptLegacyAda.history.map(({ id }) => id)).toEqual(["h-legacy"]);
-    expect(parseRestoredRecords({ pages: swappedUnconverted.pages!, events: [], threads: [] })).not.toBeNull();
-
-    // Locked legacy relationships cannot be replaced by synthetic staged relationships or their history.
-    const liveLocked: MemoryPage = {
-        ...baseAda,
-        sections: [
-            ...baseAda.sections,
-            {
-                heading: "relationships",
-                body: "- Ben: Locked legacy",
-                provenance: ["e1"],
-                sources: [],
-                locked: true,
-                updatedAt: 4,
-            },
-        ],
-        history: [legacyHistory],
-    };
-    const syntheticStaged: MemoryPage = {
-        ...baseAda,
-        sections: [stagedIdentity],
-        relationships: [
-            {
-                id: "r-syn",
-                target: { kind: "name", name: "Stranger" },
-                standing: "Synthetic",
-                locked: false,
-                updatedAt: 10,
-                provenance: ["s1"],
-                sources: [],
-            },
+            { heading: leadHeading, body: "Initial", provenance: ["e1"], sources: [], locked: false, updatedAt: 1 },
+            { heading: "relationships", provenance: ["e1"], sources: [], locked: false, updatedAt: 3, ...relSection },
         ],
         history: [
             {
-                id: "h-syn",
+                id: "h-legacy",
                 heading: "relationships",
-                before: null,
-                relationshipId: "r-syn",
-                relationshipBefore: null,
-                kind: "create",
-                highlighted: false,
-                at: 10,
-            },
-        ],
-    };
-    const swappedLocked = rebuildChanges(
-        "rebuild",
-        { pages: [liveLocked], threads: [], events: [event("e1", ["u1", "a1"])] },
-        { pages: [syntheticStaged], threads: [], events: [event("s1", ["u1", "a1"])] },
-    )!;
-    const lockedAda = swappedLocked.pages!.find(({ id }) => id === "ada")!;
-    expect(lockedAda).not.toHaveProperty("relationships");
-    expect(lockedAda.sections.find(({ heading }) => heading === "relationships")?.body).toBe("- Ben: Locked legacy");
-    expect(lockedAda.history.map(({ id }) => id)).toEqual(["h-legacy"]);
-    expect(parseRestoredRecords({ pages: swappedLocked.pages!, events: [], threads: [] })).not.toBeNull();
-
-    // A note page with a "relationships" heading is unaffected by character relationship conversion rules.
-    const liveNote: MemoryPage = {
-        ...memoryRecords(["note-rel"]).pages[0],
-        type: "note",
-        sections: [
-            {
-                heading: "relationships",
-                body: "Freeform note section",
-                provenance: ["e1"],
-                sources: [],
-                locked: false,
-                pinned: true,
-                updatedAt: 2,
-            },
-            { heading: "extra", body: "Old extra", provenance: ["e1"], sources: [], locked: false, updatedAt: 2 },
-        ],
-        history: [
-            {
-                id: "h-note-rel",
-                heading: "relationships",
-                before: null,
-                kind: "create",
+                before: { body: "- Ben: Old", provenance: [], sources: [] },
+                kind: "change" as const,
                 highlighted: false,
                 at: 2,
             },
         ],
+        ...extra,
     };
-    const stagedNote: MemoryPage = {
-        ...liveNote,
-        sections: [
-            { heading: "extra", body: "New extra", provenance: ["s1"], sources: [], locked: false, updatedAt: 10 },
-        ],
-        history: [
-            {
-                id: "h-note-staged",
-                heading: "relationships",
-                before: null,
-                kind: "create",
-                highlighted: false,
-                at: 10,
-            },
-        ],
-    };
-    const swappedNote = rebuildChanges(
-        "rebuild",
-        { pages: [liveNote], threads: [], events: [event("e1", ["u1", "a1"])] },
-        { pages: [stagedNote], threads: [], events: [event("s1", ["u1", "a1"])] },
-    )!;
-    const noteResult = swappedNote.pages!.find(({ id }) => id === "note-rel")!;
-    expect(noteResult.relationships).toBeUndefined();
-    expect(noteResult.sections.find(({ heading }) => heading === "relationships")?.body).toBe("Freeform note section");
-    expect(noteResult.history.map(({ id }) => id)).toEqual(["h-note-rel"]);
-    expect(parseRestoredRecords({ pages: swappedNote.pages!, events: [], threads: [] })).not.toBeNull();
+}
+
+const stagedRel = (id: string, name: string, standing: string) => ({
+    id,
+    target: { kind: "name" as const, name },
+    standing,
+    locked: false,
+    updatedAt: 10,
+    provenance: ["s1"],
+    sources: [],
 });
+
+const stagedRelHistory = (id: string, relationshipId: string) => ({
+    id,
+    heading: "relationships",
+    before: null,
+    relationshipId,
+    relationshipBefore: null,
+    kind: "create" as const,
+    highlighted: false,
+    at: 10,
+});
+
+it.each([
+    {
+        name: "drops converted marked legacy relationships and stale legacy history on swap",
+        run() {
+            for (const mark of [
+                { userCorrected: true as const },
+                { pinned: true as const },
+                { suppressed: true as const },
+            ]) {
+                const live = legacyRelPage("ada", "character", { body: "- Ben: Marked legacy", ...mark });
+                for (const relationships of [[], [stagedRel("r-new", "Ben", "Converted ally")]]) {
+                    const staged: MemoryPage = {
+                        ...live,
+                        sections: [{ ...live.sections[0], body: "Rebuilt", updatedAt: 10 }, live.sections[1]],
+                        relationships,
+                        history: [
+                            ...live.history,
+                            ...(relationships.length > 0 ? [stagedRelHistory("h-new-rel", "r-new")] : []),
+                        ],
+                    };
+                    const swapped = rebuildChanges(
+                        "rebuild",
+                        { pages: [live], threads: [], events: [event("e1", ["u1", "a1"])] },
+                        { pages: [staged], threads: [], events: [event("s1", ["u1", "a1"])] },
+                    )!;
+                    const result = swapped.pages!.find(({ id }) => id === "ada")!;
+                    expect(result.sections.map(({ heading }) => heading)).toEqual(["identity"]);
+                    expect(result.relationships).toEqual(relationships);
+                    expect(
+                        result.history.some(
+                            ({ heading, relationshipId }) => heading === "relationships" && !relationshipId,
+                        ),
+                    ).toBe(false);
+                    expect(parseRestoredRecords({ pages: swapped.pages!, events: [], threads: [] })).not.toBeNull();
+                }
+            }
+        },
+    },
+    {
+        name: "keeps unconverted legacy relationships intact when staged stays legacy",
+        run() {
+            const live = legacyRelPage("ada", "character", { body: "- Ben: Kept legacy", userCorrected: true });
+            const staged: MemoryPage = {
+                ...live,
+                sections: [{ ...live.sections[0], body: "Rebuilt", updatedAt: 10 }],
+                history: [],
+            };
+            const swapped = rebuildChanges(
+                "rebuild",
+                { pages: [live], threads: [], events: [event("e1", ["u1", "a1"])] },
+                { pages: [staged], threads: [], events: [event("s1", ["u1", "a1"])] },
+            )!;
+            const result = swapped.pages!.find(({ id }) => id === "ada")!;
+            expect(result.relationships).toBeUndefined();
+            expect(result.sections.find(({ heading }) => heading === "relationships")?.body).toBe("- Ben: Kept legacy");
+            expect(result.history.map(({ id }) => id)).toEqual(["h-legacy"]);
+            expect(parseRestoredRecords({ pages: swapped.pages!, events: [], threads: [] })).not.toBeNull();
+        },
+    },
+    {
+        name: "protects locked legacy relationships from synthetic staged relationships",
+        run() {
+            const live = legacyRelPage("ada", "character", { body: "- Ben: Locked legacy", locked: true });
+            const staged: MemoryPage = {
+                ...live,
+                sections: [{ ...live.sections[0], body: "Rebuilt", updatedAt: 10 }],
+                relationships: [stagedRel("r-syn", "Stranger", "Synthetic")],
+                history: [stagedRelHistory("h-syn", "r-syn")],
+            };
+            const swapped = rebuildChanges(
+                "rebuild",
+                { pages: [live], threads: [], events: [event("e1", ["u1", "a1"])] },
+                { pages: [staged], threads: [], events: [event("s1", ["u1", "a1"])] },
+            )!;
+            const result = swapped.pages!.find(({ id }) => id === "ada")!;
+            expect(result).not.toHaveProperty("relationships");
+            expect(result.sections.find(({ heading }) => heading === "relationships")?.body).toBe(
+                "- Ben: Locked legacy",
+            );
+            expect(result.history.map(({ id }) => id)).toEqual(["h-legacy"]);
+            expect(parseRestoredRecords({ pages: swapped.pages!, events: [], threads: [] })).not.toBeNull();
+        },
+    },
+    {
+        name: "leaves note page relationships headings unaffected by character conversion rules",
+        run() {
+            const live = legacyRelPage("note-rel", "note", { body: "Freeform note section", pinned: true });
+            const staged: MemoryPage = {
+                ...live,
+                sections: [{ ...live.sections[0], body: "New extra", provenance: ["s1"], updatedAt: 10 }],
+                history: [
+                    {
+                        id: "h-note-staged",
+                        heading: "relationships",
+                        before: null,
+                        kind: "create",
+                        highlighted: false,
+                        at: 10,
+                    },
+                ],
+            };
+            const swapped = rebuildChanges(
+                "rebuild",
+                { pages: [live], threads: [], events: [event("e1", ["u1", "a1"])] },
+                { pages: [staged], threads: [], events: [event("s1", ["u1", "a1"])] },
+            )!;
+            const result = swapped.pages!.find(({ id }) => id === "note-rel")!;
+            expect(result.relationships).toBeUndefined();
+            expect(result.sections.find(({ heading }) => heading === "relationships")?.body).toBe(
+                "Freeform note section",
+            );
+            expect(result.history.map(({ id }) => id)).toEqual(["h-legacy"]);
+            expect(parseRestoredRecords({ pages: swapped.pages!, events: [], threads: [] })).not.toBeNull();
+        },
+    },
+])("legacy relationship swap: $name", ({ run }) => run());
 
 it("preserves unmarked target page ids across marked, reshaped, and chained relationship targets through seed, patch, and swap", () => {
     const unmarkedSection = (heading: string, body: string) => ({

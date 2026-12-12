@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
-import { StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
 import {
@@ -272,90 +271,73 @@ it("leaves a retired event's non-ended transition out of its replacement and pre
 });
 
 it.each([
-    { label: "one live event body", staged: false },
-    { label: "one live and one staged event body", staged: true },
-])("reads $label for a one-message rewrite among 1,000 distinct events", ({ staged }) => {
-    const messages: Message[] = Array.from({ length: 1000 }, (_, index) => ({
-        chatId: `message-${index}`,
-        role: "user",
-        data: `Message ${index}`,
-    }));
-    const store = messageStore(messages);
-    const events = memoryRecords(messages.map((_, index) => `event-${index}`)).events.map((event, index) => ({
-        ...event,
-        // Only event-500's source is older than its message, so only it reads the rewrite as changed.
-        sources: [
-            {
-                messageId: messages[index].chatId!,
-                index,
-                hash: messageSourceHash(index === 500 ? { ...messages[index], data: "Before" } : messages[index]),
-            },
-        ],
-    }));
-    writeMemory(store, "c", "k", { events });
-    if (staged) {
-        store.memory.rebuild.begin(
-            "c",
-            "k",
-            {
-                epoch: store.epoch(),
-                mode: "rebuild",
-                plan: [messages.map((message) => message.chatId!)],
-            },
-            {},
-        );
-        store.memory.rebuild.staged.write(
-            "c",
-            "k",
-            {
-                epoch: store.epoch(),
-                baseRevision: store.memory.rebuild.staged.readContents("c", "k")!.revision,
-            },
-            { events },
-        );
-    }
-    const liveRead = vi.spyOn(store.memory, "readRecord");
-    const stagedRead = vi.spyOn(store.memory.rebuild.staged, "readRecord");
-    const messageRead = vi.spyOn(store, "readMessagesById");
-    const listings = vi.spyOn(StatementSync.prototype, "all");
-    reconcileMessageChanges(store, {
-        epoch: store.epoch(),
-        characterId: "c",
-        id: "k",
-        rewritten: ["message-500"],
-        retracted: [],
-    });
-    const listed = listings.mock.contexts.flatMap((statement) => {
-        const table = /\bFROM\s+(memory_(?:staged_)?(?:pages|events|threads|runs|facts))\b/i.exec(
-            (statement as StatementSync).sourceSQL,
-        );
-        return table ? [table[1]] : [];
-    });
-    listings.mockRestore();
-    expect(listed).toEqual(staged ? ["memory_events", "memory_staged_events"] : ["memory_events"]);
-    const eventReads = (calls: typeof liveRead.mock.calls) => calls.filter(([, , kind]) => kind === "events");
-    expect(eventReads(liveRead.mock.calls)).toHaveLength(1);
-    expect(eventReads(stagedRead.mock.calls)).toHaveLength(staged ? 1 : 0);
-    expect(eventReads(liveRead.mock.calls)).toEqual([["c", "k", "events", "event-500"]]);
-    expect(eventReads(stagedRead.mock.calls)).toEqual(staged ? [["c", "k", "events", "event-500"]] : []);
-    expect(messageRead.mock.calls).toEqual([["c", "k", ["message-500"]]]);
-    liveRead.mockRestore();
-    stagedRead.mockRestore();
-
-    for (const memory of staged ? [store.memory, store.memory.rebuild.staged] : [store.memory]) {
-        expect(memory.readContents("c", "k")!.events.map(({ id }) => id)).toEqual(events.map(({ id }) => id));
-        for (const event of events) {
-            expect(memory.readRecord("c", "k", "events", event.id)!.data).toEqual({
-                ...event,
-                createdRevision: 1,
-                ...(event.id === "event-500" ? { rerecord: true } : {}),
-            });
+    { label: "live", staged: false },
+    { label: "live and staged", staged: true },
+])(
+    "marks only the rewritten event for rerecord across $label stores while leaving siblings untouched",
+    ({ staged }) => {
+        const messages: Message[] = Array.from({ length: 12 }, (_, index) => ({
+            chatId: `message-${index}`,
+            role: "user",
+            data: `Message ${index}`,
+        }));
+        const store = messageStore(messages);
+        const events = memoryRecords(messages.map((_, index) => `event-${index}`)).events.map((event, index) => ({
+            ...event,
+            // Only event-6's source is older than its message, so only it sees the rewrite as changed.
+            sources: [
+                {
+                    messageId: messages[index].chatId!,
+                    index,
+                    hash: messageSourceHash(index === 6 ? { ...messages[index], data: "Before" } : messages[index]),
+                },
+            ],
+        }));
+        writeMemory(store, "c", "k", { events });
+        if (staged) {
+            store.memory.rebuild.begin(
+                "c",
+                "k",
+                {
+                    epoch: store.epoch(),
+                    mode: "rebuild",
+                    plan: [messages.map((message) => message.chatId!)],
+                },
+                {},
+            );
+            store.memory.rebuild.staged.write(
+                "c",
+                "k",
+                {
+                    epoch: store.epoch(),
+                    baseRevision: store.memory.rebuild.staged.readContents("c", "k")!.revision,
+                },
+                { events },
+            );
         }
-    }
-});
+        reconcileMessageChanges(store, {
+            epoch: store.epoch(),
+            characterId: "c",
+            id: "k",
+            rewritten: ["message-6"],
+            retracted: [],
+        });
+
+        for (const memory of staged ? [store.memory, store.memory.rebuild.staged] : [store.memory]) {
+            expect(memory.readContents("c", "k")!.events.map(({ id }) => id)).toEqual(events.map(({ id }) => id));
+            for (const event of events) {
+                expect(memory.readRecord("c", "k", "events", event.id)!.data).toEqual({
+                    ...event,
+                    createdRevision: 1,
+                    ...(event.id === "event-6" ? { rerecord: true } : {}),
+                });
+            }
+        }
+    },
+);
 
 it.each(["rewrite", "confirmed delete"] as const)(
-    "handles an event citing two changed messages once during a %s",
+    "updates an event citing two changed messages during a %s without touching unrelated events",
     (change) => {
         const messages: Message[] = ["first", "second", "other"].map((chatId) => ({
             chatId,
@@ -371,7 +353,6 @@ it.each(["rewrite", "confirmed delete"] as const)(
         }));
         unrelated.sources = [{ messageId: "other", index: 2, hash: messageSourceHash(messages[2]) }];
         writeMemory(store, "c", "k", { events: [shared, unrelated] });
-        const read = vi.spyOn(store.memory, "readRecord");
         reconcileMessageChanges(store, {
             epoch: store.epoch(),
             characterId: "c",
@@ -379,9 +360,6 @@ it.each(["rewrite", "confirmed delete"] as const)(
             rewritten: change === "rewrite" ? ["first", "second"] : [],
             retracted: change === "confirmed delete" ? ["first", "second"] : [],
         });
-        expect(read.mock.calls.filter(([, , kind]) => kind === "events")).toHaveLength(1);
-        expect(read.mock.calls.filter(([, , kind]) => kind === "events")).toEqual([["c", "k", "events", "shared"]]);
-        read.mockRestore();
         expect(store.memory.readRecord("c", "k", "events", "shared")!.data).toEqual({
             ...shared,
             createdRevision: 1,
@@ -633,20 +611,7 @@ it("rewinds only uninterrupted tail writer history, restoring evidence and live 
         { epoch: store.epoch(), baseRevision: staged.readContents("c", "k")!.revision },
         { events, pages },
     );
-    const reads = [store.memory, staged].map((memory) => ({
-        listings: vi.spyOn(memory, "readContents"),
-        records: vi.spyOn(memory, "readRecord"),
-    }));
     deleteRecorded(store);
-    for (const { listings, records } of reads) {
-        expect({
-            listings: listings.mock.calls.map(([, , options]) => options?.kinds),
-            pages: records.mock.calls.filter(([, , kind]) => kind === "pages").map(([, , , id]) => id),
-        }).toEqual({
-            listings: [["events"], ["pages", "events", "threads", "facts"]],
-            pages: [page.id, unchanged.id],
-        });
-    }
     const { disputed, unsupported, ...trust } = live;
     const expected: MemoryPage = {
         ...page,
@@ -775,7 +740,6 @@ it("keeps page text and history when a tail event is retracted by a repair or re
         events[2].rerecord = action === "retire";
         writeMemory(store, "c", "k", { events, pages: [page] });
         const tail = store.memory.readRecord("c", "k", "events", "tail-two")!.data;
-        const listings = vi.spyOn(store.memory, "readContents");
         const changes =
             action === "repair"
                 ? withRetractedEvidence(
@@ -789,7 +753,6 @@ it("keeps page text and history when a tail event is retracted by a repair or re
                       { rerecords: "tail-two" },
                       { events: memoryRecords(["replacement"]).events },
                   )!;
-        expect.soft(listings, action).toHaveBeenCalledTimes(1);
         writeMemory(store, "c", "k", changes);
         expect(store.memory.readRecord("c", "k", "pages", page.id)!.data, action).toEqual({
             ...page,

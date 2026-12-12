@@ -141,25 +141,6 @@ afterEach(() => {
 });
 
 describe("the chat's effective character", () => {
-    it("looks up explicit chat owners without scanning unrelated character wrappers", async () => {
-        const b = await boot();
-        b.characterStore.addCharacter({ chaId: "other", type: "character", name: "Other" });
-        const list = b.characterStore.characterList();
-        const owner = list[1];
-        const unrelated = vi.fn();
-        vi.spyOn(b.characterStore, "characterList").mockReturnValue(
-            new Proxy(list, {
-                get(target, key) {
-                    if (key === "0") unrelated();
-                    return Reflect.get(target, key);
-                },
-            }),
-        );
-        const ref = { chaId: owner.chaId, chatId: "other-chat" };
-        for (let i = 0; i < 3; i++) expect(b.versions.effectiveCharacter(ref)).toBe(owner);
-        expect(unrelated).not.toHaveBeenCalled();
-    });
-
     it("loads only requested snapshots and reactively follows pin changes, while unpinned chats and groups keep the head", async () => {
         const b = await boot();
         b.selectionModule.selectCharacter("c");

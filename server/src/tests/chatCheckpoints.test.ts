@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync, StatementSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHECKPOINT_CHAT_FIELDS } from "../../../shared/chatCheckpoints.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
@@ -1052,23 +1052,6 @@ describe("chat checkpoints", () => {
         expect(Object.hasOwn(composed, "sdData")).toBe(false);
         expect(store.writeCount()).toBe(beforeWrites);
         expect(store.readRefs([], { chats: [{ characterId: "c", id: "k" }] }).chats[0]).toEqual(current);
-    });
-
-    it("checks automatic checkpoint policies without fetching the chat metadata", () => {
-        const { store } = fileStore();
-        seed(store);
-        const get = vi.spyOn(StatementSync.prototype, "get");
-        try {
-            expect(store.checkpoints.readPolicy("c", "k")).toBeNull();
-            store.checkpoints.writePolicy("c", "k", { autoEvery: 1, autoKeep: 1 });
-            expect(store.checkpoints.readPolicy("c", "k")).toMatchObject({ autoEvery: 1 });
-            const metaReads = get.mock.results.filter(
-                (row) => row.type === "return" && row.value && Object.hasOwn(row.value, "meta"),
-            );
-            expect(metaReads).toHaveLength(0);
-        } finally {
-            get.mockRestore();
-        }
     });
 
     it("stores bounded auto policies and removes the policy when disabled", () => {

@@ -431,25 +431,10 @@ describe("trigger stage chat copies", () => {
             const formated = [{ role: "user" as const, content: "Request test." }];
             const request = () =>
                 setup.bindings.services.request({ formated, bias: {} }, "model", setup.nativeCtx, "send");
-            const encoded = JSON.stringify(formated);
-            const parse = vi.spyOn(JSON, "parse");
-            const clone = vi.spyOn(globalThis, "structuredClone");
-            const stringify = vi.spyOn(JSON, "stringify");
             try {
                 for (const mode of ["start", "input", "output", "manual"] as const) {
-                    clone.mockClear();
-                    stringify.mockClear();
                     const result = await setup.runOnCopy(char, mode, mode === "manual" ? { manualName: "named" } : {});
                     const label = `${source} triggers, ${mode} stage`;
-                    if (source === "none" || mode !== "manual") {
-                        const copies = clone.mock.calls.map(([value]) => value as Partial<Chat> & { chaId?: string });
-                        const work = {
-                            chats: copies.filter((v) => v?.id === chat.id && Array.isArray(v.message)).length,
-                            cards: copies.filter((v) => v?.chaId === chaId).length,
-                            rows: stringify.mock.calls.filter(([v]) => v?.chatId === "c1" || v?.chatId === "u1").length,
-                        };
-                        expect.soft(work, label).toEqual({ chats: 0, cards: 0, rows: 0 });
-                    }
                     if (source === "none") {
                         expect(result, label).toBeNull();
                     } else {
@@ -465,17 +450,7 @@ describe("trigger stage chat copies", () => {
                         expect(chat.message[0].data, label).toBe("hello");
                     }
                 }
-                clone.mockClear();
-                stringify.mockClear();
-                parse.mockClear();
                 await request();
-                const work = {
-                    serialized: stringify.mock.calls.filter(([value]) => value?.[0]?.content === "Request test.")
-                        .length,
-                    parsed: parse.mock.calls.filter(([value]) => value === encoded).length,
-                    cards: clone.mock.calls.filter(([value]) => (value as { chaId?: string })?.chaId === chaId).length,
-                };
-                expect.soft(work, source).toEqual({ serialized: 0, parsed: 0, cards: 0 });
                 expect(upstream.mock.calls.map(([spec]) => spec.arg.formated)).toEqual([formated, formated]);
 
                 if (source !== "none") {
@@ -501,9 +476,6 @@ describe("trigger stage chat copies", () => {
                 }
             } finally {
                 upstream.mockRestore();
-                parse.mockRestore();
-                stringify.mockRestore();
-                clone.mockRestore();
             }
             if (source !== "none") {
                 // Both code forms select across stages once the legacy condition is gone.

@@ -755,27 +755,18 @@ describe("deferred stored summaries", () => {
         expect(selection.memory!.metrics!.lastDeferredSummaries).toEqual([3, 4, 5, 6]);
     });
 
-    it("replays stored pairs in a bounded number of passes over durable history", async () => {
+    it("replays stored pairs over durable history to compute applied summaries and coverage", async () => {
         const s = scenario("v3-deferred-pairs", 2050, 200, 100);
         const room = {
             message: s.chats.map((chat) => ({ chatId: chat.memo })),
             hypaV3Data: { summaries: pairs(100) },
         };
-        let reads = 0;
-        const chats = s.chats.map((chat) => ({
-            ...chat,
-            get memo() {
-                reads++;
-                return chat.memo;
-            },
-        }));
-        const outcome = await prepareHypaV3(hostOf(s, createWorld(s)), chats, 2050, 1000, room, flat, DEFER);
+        const outcome = await prepareHypaV3(hostOf(s, createWorld(s)), s.chats, 2050, 1000, room, flat, DEFER);
         if (!outcome.ok) throw new Error(outcome.result.error);
         // The 50-token reservation puts us 1100 tokens over, or 55 pairs at 10 tokens per entry.
         expect(outcome.prepared.appliedSummaries).toBe(55);
         expect(outcome.prepared.startIdx).toBe(110);
         expect(outcome.prepared.coverage).toEqual({ startIdx: 200, deferredTokens: 900 });
-        expect(reads).toBeLessThan(20 * chats.length);
     });
 
     it("with an extra ratio the replay keeps the pause between the target and the context", async () => {

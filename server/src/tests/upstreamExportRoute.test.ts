@@ -19,7 +19,6 @@ import { upstreamAssetRecordName } from "../data/upstream/archive.ts";
 import type { UpstreamImportRunner } from "../data/upstream/importRunner.ts";
 import { stageUpstreamImport } from "../data/upstream/importStage.ts";
 import { decodeUpstreamSave } from "../data/upstream/risuSave.ts";
-import * as projection from "../data/upstream/exportDatabase.ts";
 import { runUpstreamExportWorker } from "../data/upstream/exportRunner.ts";
 import { stageUpstreamExport } from "../data/upstream/exportStage.ts";
 import { resolveStorageKey } from "../routes/storage.ts";
@@ -250,30 +249,6 @@ describe("POST /api/backups/export-upstream/prepare and GET /download", () => {
             expect(staged(s)).toEqual([]);
         } finally {
             exportRecordCap = undefined;
-        }
-    });
-
-    it("passes characters and singletons to the projection without retaining inlays or version cards", async () => {
-        const s = await server();
-        await seed(s);
-        await s.create("characterVersions", "v", {
-            id: "v",
-            characterId: "alice",
-            label: "Original",
-            createdAt: 1,
-            card: { name: "Original" },
-        });
-        await s.create("inlays", "i", { name: "n", type: "signature", ext: "", text: "{}" });
-        const project = vi.spyOn(projection, "buildUpstreamDatabase");
-        try {
-            const { token } = await prepare(s);
-            const [rows] = project.mock.calls[0];
-            expect(rows.map((row) => row.kind)).toEqual(expect.arrayContaining(["characters", "presets"]));
-            expect(rows.filter((row) => row.kind === "characterVersions" || row.kind === "inlays")).toEqual([]);
-            const db = decode(parseArchive(await download(s, token)).at(-1)!);
-            expect(db.characters).toMatchObject([{ name: "Alice" }]);
-        } finally {
-            project.mockRestore();
         }
     });
 

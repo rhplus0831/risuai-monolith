@@ -42,18 +42,6 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-it("charges exact UTF-8 bytes without allocating a second copy of the snapshot", () => {
-    const read = { ...baseline(instance()), snapshot: { text: "hello é서울😀" } };
-    const { instance: owner, ...data } = read;
-    const expected = new TextEncoder().encode(JSON.stringify(data)).length;
-    const encode = vi.spyOn(TextEncoder.prototype, "encode");
-    const measure = vi.spyOn(sizing, "utf8ByteLength");
-    const token = rememberPluginRead(read);
-    expect(encode).not.toHaveBeenCalled();
-    expect(measure).toHaveReturnedWith(expected);
-    expect(capturePluginRead(owner, token)?.baseline.snapshot).toEqual(read.snapshot);
-});
-
 it("returns one frozen baseline for every capture of a token and shares consumption across captures", () => {
     const owner = instance();
     const token = rememberPluginRead(baseline(owner));

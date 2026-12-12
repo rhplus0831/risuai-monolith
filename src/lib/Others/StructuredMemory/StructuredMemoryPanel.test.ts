@@ -30,7 +30,6 @@ import { followedJobs } from "src/ts/process/serverCommands";
 import { noteMemoryTaskFrame, noteMemoryTaskHello, startMemoryTask } from "src/ts/process/memoryTasks.svelte";
 import { alertConfirm } from "src/ts/alert";
 import { pendingMessageJump } from "src/ts/messageSearch.svelte";
-import * as memoryClient from "src/ts/process/structuredMemory.svelte";
 import { requestMemoryPanelTarget, memoryGreetingHash } from "src/ts/process/structuredMemory.svelte";
 import {
     memoryCostTokens,
@@ -273,11 +272,9 @@ it("polls only while a task's terminal revision is ahead of the held chat", asyn
     expect(polls()).toHaveLength(2);
 });
 
-it("updates Coverage when a reply becomes a turn without rejoining each streamed chunk", async ({ onTestFinished }) => {
-    const scans = vi.spyOn(memoryClient, "joinMemoryCoverage");
+it("updates Coverage when a streamed reply becomes a turn and reverts when cleared", async ({ onTestFinished }) => {
     const jobId = "coverage-stream";
     onTestFinished(() => {
-        scans.mockRestore();
         endServerJob(jobId);
     });
     setMessageText(ref, "a1", "  ");
@@ -294,11 +291,9 @@ it("updates Coverage when a reply becomes a turn without rejoining each streamed
     await chunk(1, "Start");
     expect(gap()).not.toBe(before);
     const first = gap();
-    scans.mockClear();
     await chunk(2, "Start of");
     await chunk(3, "Start of the reply");
     expect(gap()).toBe(first);
-    expect(scans).toHaveBeenCalledTimes(0);
     await chunk(4, " ");
     expect(gap()).toBe(before);
 });

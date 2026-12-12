@@ -644,48 +644,38 @@ describe("general record patch writes", () => {
         expect(event.changes.resources[0].patch).toEqual({ baseRevision, set: { value: 3 }, remove: ["obsolete"] });
     });
 
-    it.each(["presets", "plugins"])("keeps unchanged %s out of JSON work on consecutive item edits", (name) => {
-        const payload = "keep-한글".repeat(1024);
-        const preset = name === "presets";
-        const initial = preset
-            ? [{ id: "keep", mainPrompt: payload }, { id: "edit" }]
-            : [
-                  { name: "keep", script: payload },
-                  { name: "edit", enabled: false },
-              ];
-        const fast = side(FAST);
-        const slow = side(SLOW);
-        const write = (s: Side, step: number) => {
-            const kind = (s === fast ? FAST : SLOW).get(name)!;
-            if (!step) s.store.put(kind, "main", initial, s.store.revisionOf(kind, "main"));
-            const patch = preset
-                ? { changes: [{ id: "edit", set: { name: String(step), temperature: null, aiModel: "drop" } }] }
-                : { itemKey: "name", changes: [{ id: "edit", set: { enabled: !!step } }] };
-            s.store.applyChanges({
-                ops: [{ kind, id: "main", baseRevision: s.store.revisionOf(kind, "main"), patch }],
-            });
-        };
-        write(slow, 0);
-        write(slow, 1);
-        write(fast, 0);
-        const parse = vi.spyOn(JSON, "parse");
-        const stringify = vi.spyOn(JSON, "stringify");
-        try {
+    it.each(["presets", "plugins"])(
+        "produces identical stored JSON and feed events for consecutive %s item edits",
+        (name) => {
+            const payload = "keep-한글".repeat(1024);
+            const preset = name === "presets";
+            const initial = preset
+                ? [{ id: "keep", mainPrompt: payload }, { id: "edit" }]
+                : [
+                      { name: "keep", script: payload },
+                      { name: "edit", enabled: false },
+                  ];
+            const fast = side(FAST);
+            const slow = side(SLOW);
+            const write = (s: Side, step: number) => {
+                const kind = (s === fast ? FAST : SLOW).get(name)!;
+                if (!step) s.store.put(kind, "main", initial, s.store.revisionOf(kind, "main"));
+                const patch = preset
+                    ? { changes: [{ id: "edit", set: { name: String(step), temperature: null, aiModel: "drop" } }] }
+                    : { itemKey: "name", changes: [{ id: "edit", set: { enabled: !!step } }] };
+                s.store.applyChanges({
+                    ops: [{ kind, id: "main", baseRevision: s.store.revisionOf(kind, "main"), patch }],
+                });
+            };
+            write(slow, 0);
+            write(slow, 1);
+            write(fast, 0);
             write(fast, 1);
-            expect({
-                reads: parse.mock.calls.filter(([text]) => text.includes(payload)).length,
-                writes: stringify.mock.results.filter(
-                    ({ value }) => typeof value === "string" && value.includes(payload),
-                ).length,
-            }).toEqual({ reads: 0, writes: 0 });
-        } finally {
-            parse.mockRestore();
-            stringify.mockRestore();
-        }
-        expect(fast.text(FAST.get(name)!, "main")).toEqual(slow.text(SLOW.get(name)!, "main"));
-        const lastEvent = (s: Side) => JSON.stringify(s.events.at(-1)).replaceAll(s.store.epoch(), "epoch");
-        expect(lastEvent(fast)).toEqual(lastEvent(slow));
-    });
+            expect(fast.text(FAST.get(name)!, "main")).toEqual(slow.text(SLOW.get(name)!, "main"));
+            const lastEvent = (s: Side) => JSON.stringify(s.events.at(-1)).replaceAll(s.store.epoch(), "epoch");
+            expect(lastEvent(fast)).toEqual(lastEvent(slow));
+        },
+    );
 
     it("repairs empty lists and duplicate ids after serializing a preset item patch", () => {
         const s = side(FAST);

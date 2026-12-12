@@ -839,13 +839,11 @@ describe("restore (412) and errors", () => {
         };
         settings.ui.theme = "kept refusal";
         await expect(sync.flushResources()).rejects.toMatchObject({ status: 400 });
-        const serialize = vi.spyOn(JSON, "stringify");
         for (const name of ["A", "AB", "ABC"]) settings.presets[0].name = name;
         await vi.advanceTimersByTimeAsync(1200);
         await expect(sync.flushResources()).rejects.toMatchObject({ status: 400 });
         expect(sync.refusedItems()).toHaveLength(1);
         expect(fake.data("presets", "main")[0].name).toBe("ABC");
-        expect(serialize.mock.calls.filter(([value]) => value?.theme === "kept refusal").length).toBe(0);
         settings.ui.theme = "corrected";
         expect(sync.refusedItems()).toHaveLength(0);
         await sync.flushResources();

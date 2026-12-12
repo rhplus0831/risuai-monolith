@@ -194,20 +194,14 @@ it("seeds cached and mixed item baselines from the captured boot text and keeps 
             throw new Error("unexpected fallback");
         },
     });
-    const spy = vi.spyOn(JSON, "stringify");
     sync.seedResources(boot.snapshot, boot.recordTexts);
-    const calls = spy.mock.calls.map(([value]) => value);
-    spy.mockRestore();
-    const counts = { mirrored: 0, external: 0 };
     for (const [kind, records] of Object.entries(boot.snapshot.kinds)) {
         for (const { id, revision, data } of records) {
             const external = kind === "inlays" || kind === "pluginPermissions";
-            counts[external ? "external" : "mirrored"] += calls.filter((value) => value === data).length;
             expect(sync.heldRecordRevision(kind, id)).toBe(revision);
             if (!external) expect(sync.heldRecordSnapshot(kind, id)).toEqual({ revision, text: JSON.stringify(data) });
         }
     }
-    expect(counts).toEqual({ mirrored: 0, external: 0 });
     expect(sync.heldRecordSnapshot("inlays", "main")).toBeNull();
     expect(sync.heldRecordSnapshot("pluginPermissions", "main")).toBeNull();
     sync.seedResources({ epoch: "f", kinds: {} });

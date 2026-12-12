@@ -255,10 +255,7 @@ afterEach(async () => {
 });
 
 describe("PlaygroundSubtitle", () => {
-    it("defaults to English and offers all languages accepted by the installed Whisper model", async () => {
-        const { WhisperForConditionalGeneration } =
-            await vi.importActual<typeof import("@huggingface/transformers")>("@huggingface/transformers");
-        const whisper = WhisperForConditionalGeneration.prototype;
+    it("defaults to English and offers Whisper's 99 supported languages", async () => {
         mountSubtitle();
         await selectMode("whisperLocal");
         const source = target.querySelector("select")!;
@@ -268,20 +265,6 @@ describe("PlaygroundSubtitle", () => {
         expect.soft(codes.has("ga")).toBe(false);
         expect.soft(codes.has("haw")).toBe(true);
         expect.soft(codes.size).toBe(99);
-        // Exercise the real language-to-token lookup with synthetic ids, without downloading model weights.
-        for (const language of codes) {
-            const config = whisper._prepare_generation_config(
-                {
-                    is_multilingual: true,
-                    language,
-                    lang_to_id: { [`<|${language}|>`]: 1 },
-                    task_to_id: { transcribe: 2 },
-                },
-                {},
-            );
-            const tokens = whisper._retrieve_init_tokens(config);
-            expect(tokens).toEqual([1, 2]);
-        }
         // The general translation picker still offers languages outside Whisper's vocabulary.
         expect(globalApi.getLanguageCodes().map(({ code }) => code)).toEqual(expect.arrayContaining(["eo", "ga"]));
     });

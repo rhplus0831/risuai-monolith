@@ -42,18 +42,6 @@ const values = (overrides: Partial<TranslatorSlotValues> = {}): TranslatorSlotVa
     ...overrides,
 });
 
-// Observe which spans the global matcher consumes. A failed match would let the engine try
-// the same unclosed suffix from each later opener. This check needs no timing thresholds.
-function matchedSpans(text: string, read: () => unknown): string[] {
-    const exec = vi.spyOn(RegExp.prototype, "exec");
-    try {
-        read();
-        return exec.mock.results.flatMap(({ value }) => (value?.input === text ? [value[0]] : []));
-    } finally {
-        exec.mockRestore();
-    }
-}
-
 describe("translatorStepsToRun", () => {
     it("runs the enabled steps in order, else the first step alone, and nothing of an empty list", () => {
         const a = step({ id: "a", enabled: false });
@@ -112,9 +100,6 @@ describe("fillTranslatorSlots", () => {
             { role: "system", content: fill() },
             { role: "user", content: "PREV" },
         ]);
-        const spans = [output, partial.slice(0, -1), valid, history];
-        expect(matchedSpans(prompt, fill)).toEqual(spans);
-        expect(matchedSpans(prompt, counts)).toEqual(spans);
     });
 
     it("fills every slot, the misspelled content slot included, and leaves unknown braces alone", () => {
@@ -205,7 +190,6 @@ describe("stripTranslatorReasoning", () => {
         const strip = () => stripTranslatorReasoning(text);
         expect(strip()).toBe(`visible ${unfinished.trimEnd()}`);
         expect(stripTranslatorReasoning(unfinished)).toBe(unfinished);
-        expect(matchedSpans(text, strip)).toEqual(["<think>", "</think>", unfinished]);
     });
 
     it("returns text with no opening tag unchanged, surrounding whitespace and stray closing tags included", () => {

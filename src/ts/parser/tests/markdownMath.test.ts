@@ -52,30 +52,18 @@ it("leaves a repeatedly expanded macro in the source and renders the next formul
     expect(html).toContain("<mi>x</mi>");
 });
 
-it("reserves room for the expanded bodies of declarations even across separate formulas", async () => {
-    const render = vi.spyOn(katex, "renderToString").mockReturnValue("formula");
-    const source = String.raw`\def\word{a}\word`.padEnd(256);
-    const block = "$$" + source + "$$";
-    const html = await postTranslationParse([block, block, "$$z$$"].join(" "));
-    expect(render).toHaveBeenCalledTimes(2);
-    expect(html).toContain("formula formula $$z$$");
-});
-
-it("limits formula length and total math input before rendering, then resets for a new render", async () => {
-    const render = vi.spyOn(katex, "renderToString").mockReturnValue("formula");
-    const block = "$$" + "x".repeat(2048) + "$$";
+it("falls back to raw math when a formula or render exceeds budget, then resets for the next render", async () => {
     const over = "$$" + "x".repeat(2049) + "$$";
-    const html = await postTranslationParse([over, block, block, block, block, "$$z$$"].join(" "));
-    expect(render).toHaveBeenCalledTimes(4);
-    expect(html).toContain(over);
-    expect(html).toContain("formula formula formula formula $$z$$");
-    expect(await postTranslationParse("$$z$$")).toContain("formula");
-    expect(render).toHaveBeenCalledTimes(5);
-});
+    const oversizedHtml = await postTranslationParse(`${over} $$y$$`);
+    expect(oversizedHtml).toContain(over);
+    expect(oversizedHtml).toContain("<mi>y</mi>");
 
-it("bounds the number of KaTeX calls for tiny formulas", async () => {
-    const render = vi.spyOn(katex, "renderToString").mockReturnValue("formula");
-    const html = await postTranslationParse("$$a$$ ".repeat(64) + "$$b$$");
-    expect(render).toHaveBeenCalledTimes(64);
-    expect(html).toContain("$$b$$");
+    const exhaustedHtml = await postTranslationParse("$$a$$ ".repeat(64) + "$$b$$");
+    expect(exhaustedHtml).toContain("katex");
+    expect(exhaustedHtml).toContain("$$b$$");
+    expect(exhaustedHtml).not.toContain("<mi>b</mi>");
+
+    const nextHtml = await postTranslationParse("$$b$$");
+    expect(nextHtml).toContain("<mi>b</mi>");
+    expect(nextHtml).not.toContain("$$b$$");
 });

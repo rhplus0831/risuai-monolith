@@ -9,6 +9,8 @@ const full = "a".repeat(limits.valueChars);
 const at = (index: number) => ({ index: String(index), indexType: "value" });
 const editChar = (index: number) =>
     out("v2SetCharAt", "text", { source: "A🙂Z", sourceType: "value", ...at(index), ...v("B") });
+const editRow = (index: number, value = "X") =>
+    out("v2SetCharAt", "text", { source: "row", sourceType: "var", ...at(index), ...v(value) });
 const append = out("v2ConcatString", "x", { source1: "x", source1Type: "var", source2: "!", source2Type: "value" });
 const split = (source: string, delimiter: string) =>
     out("v2SplitString", "parts", { source, sourceType: "value", delimiter, delimiterType: "value" });
@@ -24,91 +26,85 @@ const lore = (content: string) => ({
 });
 
 describe("trigger value limits", () => {
-    it("preserves code point indexing, appends beyond the string and keeps bounded sparse array writes", async () => {
-        const h = harness({
-            limits,
-            triggers: [
-                trig([
-                    editChar(1),
-                    editChar(6),
-                    setVar("a", "=", "[]"),
-                    ef("v2SetArrayVar", { var: "a", ...at(3), ...v("four") }),
-                    split("abcd", ""),
-                ]),
+    it.each([
+        {
+            name: "code point indexing, append beyond string, and bounded sparse array/split writes",
+            effects: [
+                editChar(1),
+                editChar(6),
+                setVar("a", "=", "[]"),
+                ef("v2SetArrayVar", { var: "a", ...at(3), ...v("four") }),
+                split("abcd", ""),
             ],
-        });
-        await h.run();
-        expect(h.varWrites).toEqual([
-            ["text", "ABZ"],
-            ["text", "A🙂ZB"],
-            ["a", "[]"],
-            ["a", '[null,null,null,"four"]'],
-            ["parts", '["a","b","c","d"]'],
-        ]);
-    });
-
-    it("joins local array elements after replacing one element without changing the array", async () => {
-        const edit = (index: number) =>
-            out("v2SetCharAt", "text", { source: "row", sourceType: "var", ...at(index), ...v("X") });
-        const h = harness({
-            limits,
+            expected: [
+                ["text", "ABZ"],
+                ["text", "A🙂ZB"],
+                ["a", "[]"],
+                ["a", '[null,null,null,"four"]'],
+                ["parts", '["a","b","c","d"]'],
+            ],
+        },
+        {
+            name: "local array element replacement and join without changing the array",
             chat: { scriptstate: { $rows: '[["A","B","C","D"]]' } },
-            triggers: [
-                trig([
-                    ef("v2DeclareLocalVar", { var: "row", ...v("") }),
-                    out("v2GetArrayVar", "row", { var: "rows", ...at(0) }),
-                    edit(1),
-                    edit(6),
-                    edit(-1),
-                ]),
+            effects: [
+                ef("v2DeclareLocalVar", { var: "row", ...v("") }),
+                out("v2GetArrayVar", "row", { var: "rows", ...at(0) }),
+                editRow(1),
+                editRow(6),
+                editRow(-1),
             ],
-        });
+            expected: [
+                ["text", "AXCD"],
+                ["text", "ABCDX"],
+                ["text", "ABCD"],
+            ],
+        },
+        {
+            name: "join conversions for nulls and nested elements from a dictionary",
+            effects: [
+                ef("v2DeclareLocalVar", { var: "row", ...v("") }),
+                out("v2GetDictVar", "row", {
+                    var: '{"a":[null,123,["a","b"],false]}',
+                    varType: "value",
+                    key: "a",
+                    keyType: "value",
+                }),
+                editRow(1),
+            ],
+            expected: [["text", "Xa,bfalse"]],
+        },
+    ])("preserves bounded $name", async ({ chat, effects, expected }) => {
+        const h = harness({ limits, chat, triggers: [trig(effects)] });
         await h.run();
-        expect(h.varWrites).toEqual([
-            ["text", "AXCD"],
-            ["text", "ABCDX"],
-            ["text", "ABCD"],
-        ]);
+        expect(h.varWrites).toEqual(expected);
     });
 
-    it("preserves join conversions for nulls and nested elements from a dictionary", async () => {
-        const h = harness({
-            limits,
-            triggers: [
-                trig([
-                    ef("v2DeclareLocalVar", { var: "row", ...v("") }),
-                    out("v2GetDictVar", "row", {
-                        var: '{"a":[null,123,["a","b"],false]}',
-                        varType: "value",
-                        key: "a",
-                        keyType: "value",
-                    }),
-                    out("v2SetCharAt", "text", { source: "row", sourceType: "var", ...at(1), ...v("X") }),
-                ]),
-            ],
-        });
-        await h.run();
-        expect(h.varWrites).toEqual([["text", "Xa,bfalse"]]);
-    });
-
-    it("limits character edits on an extracted array before saving the joined text", async () => {
-        const h = harness({
-            limits,
+    it.each([
+        {
+            name: "character edit overflow on an extracted array",
             chat: { scriptstate: { $rows: '[[null,"A","B"]]' } },
-            triggers: [
-                trig([
-                    ef("v2DeclareLocalVar", { var: "row", ...v("") }),
-                    out("v2GetArrayVar", "row", { var: "rows", ...at(0) }),
-                    out("v2SetCharAt", "text", { source: "row", sourceType: "var", ...at(0), ...v(full) }),
-                ]),
+            effects: [
+                ef("v2DeclareLocalVar", { var: "row", ...v("") }),
+                out("v2GetArrayVar", "row", { var: "rows", ...at(0) }),
+                editRow(0, full),
             ],
-        });
-        await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);
-        expect(h.varWrites).toEqual([]);
-    });
-
-    it("rejects a character index past the text limit without writing the output", async () => {
-        const h = harness({ limits, triggers: [trig([editChar(limits.valueChars)])] });
+        },
+        { name: "character index past the text limit", effects: [editChar(limits.valueChars)] },
+        {
+            name: "refused array join",
+            effects: [
+                out("v2JoinArrayVar", "x", {
+                    var: "[1,2,3]",
+                    varType: "value",
+                    delimiter: full,
+                    delimiterType: "value",
+                }),
+            ],
+        },
+        { name: "serialized split result overflow", effects: [split(full, "-")] },
+    ])("rejects $name without writing the output", async ({ chat, effects }) => {
+        const h = harness({ limits, chat, triggers: [trig(effects)] });
         await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);
         expect(h.varWrites).toEqual([]);
     });
@@ -151,38 +147,24 @@ describe("trigger value limits", () => {
         expect(h.varWrites).toEqual([["a", data]]);
     });
 
-    it("does not replace a refused join with empty text", async () => {
-        const join = out("v2JoinArrayVar", "x", {
-            var: "[1,2,3]",
-            varType: "value",
-            delimiter: full,
-            delimiterType: "value",
-        });
-        const h = harness({ limits, triggers: [trig([join])] });
-        await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);
-        expect(h.varWrites).toEqual([]);
-    });
-
-    it("accepts a full chat variable and refuses a longer concatenation before saving", async () => {
-        const h = harness({ limits, triggers: [trig([setVar("x", "=", full), append])] });
-        await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);
-        expect(h.varWrites).toEqual([["x", full]]);
-    });
-
-    it("also checks local declarations and ordinary variable writes", async () => {
-        for (const effect of [ef("v2DeclareLocalVar", { var: "x", ...v(full + "!") }), setVar("x", "=", full + "!")]) {
-            const h = harness({ limits, triggers: [trig([effect])] });
-            await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);
-            expect(h.varWrites).toEqual([]);
-        }
-    });
-
-    it.each(["display", "request"] as const)("keeps the previous %s temporary on overflow", async (type) => {
-        const tempVars = { x: full };
-        const h = harness({ limits, triggers: [trig([append], { type })] });
-        await expect(h.run(type, { displayMode: true, tempVars })).rejects.toThrow(TriggerEffectLimitError);
-        expect(tempVars).toEqual({ x: full });
-        expect(h.varWrites).toEqual([]);
+    it.each([
+        { name: "chat concatenation past limit", effects: [setVar("x", "=", full), append], writes: [["x", full]] },
+        {
+            name: "oversized local declaration",
+            effects: [ef("v2DeclareLocalVar", { var: "x", ...v(full + "!") })],
+            writes: [],
+        },
+        { name: "oversized chat variable write", effects: [setVar("x", "=", full + "!")], writes: [] },
+        { name: "display temporary overflow", type: "display" as const, effects: [append], writes: [] },
+        { name: "request temporary overflow", type: "request" as const, effects: [append], writes: [] },
+    ])("enforces variable caps on $name", async ({ type, effects, writes }) => {
+        const tempVars = type ? { x: full } : undefined;
+        const h = harness({ limits, triggers: [trig(effects, type ? { type } : {})] });
+        await expect(h.run(type, type ? { displayMode: true, tempVars } : undefined)).rejects.toThrow(
+            TriggerEffectLimitError,
+        );
+        if (tempVars) expect(tempVars).toEqual({ x: full });
+        expect(h.varWrites).toEqual(writes);
     });
 
     it.each([
@@ -195,83 +177,92 @@ describe("trigger value limits", () => {
         expect(tempVars.parts).toBe("original");
     });
 
-    it("checks the serialized split result, even when the parts fit", async () => {
-        const h = harness({ limits, triggers: [trig([split(full, "-")])] });
-        await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);
-        expect(h.varWrites).toEqual([]);
-    });
-
-    it("rejects an oversized new lore entry before publishing a patch", async () => {
-        const h = harness({ limits, triggers: [trig([ef("v2CreateLorebook", lore(full + "!"))])] });
-        await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);
-        expect(h.characterPatches).toEqual([]);
-    });
-
-    it("keeps an imported zero order when filling lore slots and defaults only an absent order", async () => {
-        const entry = { comment: "Book", key: "key", content: "old", mode: "normal" };
-        const globalLore = upgradeLorebook([{ ...entry, insertorder: 0 }, entry]);
-        const edit = (index: number) =>
-            ef("v2ModifyLorebookByIndex", {
-                ...at(index),
-                ...lore("{{slot}} updated"),
-                name: "{{slot}}",
-                key: "{{slot}}",
-                insertOrder: "{{slot}}",
-            });
-        const h = harness({ char: { globalLore }, triggers: [trig([edit(0), edit(1)])] });
-        await h.run();
-        expect(h.stored.globalLore).toMatchObject([
-            { content: "old updated", insertorder: 0 },
-            { content: "old updated", insertorder: 100 },
-        ]);
-    });
-
-    it("accepts lore expanded to the exact limit without charging removed slots", async () => {
-        const h = harness({
-            limits,
-            triggers: [
-                trig([
-                    ef("v2CreateLorebook", lore(full.slice(1))),
-                    ef("v2ModifyLorebookByIndex", { ...at(0), ...lore("{{slot}}a") }),
+    it.each<{
+        name: string;
+        char?: Parameters<typeof harness>[0]["char"];
+        valueChars?: number;
+        effects: Parameters<typeof trig>[0];
+        expected: Record<string, unknown>[];
+    }>([
+        {
+            name: "imported zero order kept and absent order defaulted",
+            char: {
+                globalLore: upgradeLorebook([
+                    { comment: "Book", key: "key", content: "old", mode: "normal", insertorder: 0 },
+                    { comment: "Book", key: "key", content: "old", mode: "normal" },
                 ]),
+            },
+            effects: [0, 1].map((index) =>
+                ef("v2ModifyLorebookByIndex", {
+                    ...at(index),
+                    ...lore("{{slot}} updated"),
+                    name: "{{slot}}",
+                    key: "{{slot}}",
+                    insertOrder: "{{slot}}",
+                }),
+            ),
+            expected: [
+                { content: "old updated", insertorder: 0 },
+                { content: "old updated", insertorder: 100 },
             ],
+        },
+        {
+            name: "exact-limit expansion without charging removed slots",
+            valueChars: limits.valueChars,
+            effects: [
+                ef("v2CreateLorebook", lore(full.slice(1))),
+                ef("v2ModifyLorebookByIndex", { ...at(0), ...lore("{{slot}}a") }),
+            ],
+            expected: [{ content: full }],
+        },
+        ...[limits.valueChars, 500].map((valueChars) => {
+            const text = "$$ $& $` $'".padEnd(limits.valueChars / 2, "a");
+            return {
+                name: `literal replacement tokens under ${valueChars}-char limit`,
+                valueChars,
+                effects: [
+                    ef("v2CreateLorebook", { ...lore(text), name: text, key: text }),
+                    ef("v2ModifyLorebookByIndex", {
+                        ...at(0),
+                        ...lore("{{slot}}{{slot}}"),
+                        name: "[{{slot}}]",
+                        key: "{{slot}}",
+                    }),
+                ],
+                expected: [{ comment: `[${text}]`, key: text, content: text + text }],
+            };
+        }),
+    ])("expands lore slots with $name", async ({ char, valueChars, effects, expected }) => {
+        const h = harness({
+            char,
+            limits: valueChars ? { ...limits, valueChars } : undefined,
+            triggers: [trig(effects)],
         });
         await h.run();
-        expect(h.stored.globalLore[0].content).toBe(full);
+        expect(h.stored.globalLore).toMatchObject(expected);
     });
 
-    it.each([limits.valueChars, 500])(
-        "inserts stored lore literally under a %i-character limit",
-        async (valueChars) => {
-            const text = "$$ $& $` $'".padEnd(limits.valueChars / 2, "a");
-            const h = harness({
-                limits: { ...limits, valueChars },
-                triggers: [
-                    trig([
-                        ef("v2CreateLorebook", { ...lore(text), name: text, key: text }),
-                        ef("v2ModifyLorebookByIndex", {
-                            ...at(0),
-                            ...lore("{{slot}}{{slot}}"),
-                            name: "[{{slot}}]",
-                            key: "{{slot}}",
-                        }),
-                    ]),
-                ],
-            });
-            await h.run();
-            expect(h.stored.globalLore[0]).toMatchObject({ comment: `[${text}]`, key: text, content: text + text });
+    it.each([
+        {
+            name: "oversized new lore entry",
+            effects: [ef("v2CreateLorebook", lore(full + "!"))],
+            patches: 0,
+            content: undefined,
         },
-    );
-
-    it("checks expanded lore fields before publishing a patch and preserves earlier edits", async () => {
-        const initial = "a".repeat(24);
-        const modify = (content: string) => ef("v2ModifyLorebookByIndex", { ...at(0), ...lore(content) });
-        const h = harness({
-            limits,
-            triggers: [trig([ef("v2CreateLorebook", lore(initial)), modify("{{slot}}!"), modify("{{slot}}{{slot}}")])],
-        });
+        {
+            name: "oversized expanded lore field while preserving earlier edits",
+            effects: [
+                ef("v2CreateLorebook", lore("a".repeat(24))),
+                ef("v2ModifyLorebookByIndex", { ...at(0), ...lore("{{slot}}!") }),
+                ef("v2ModifyLorebookByIndex", { ...at(0), ...lore("{{slot}}{{slot}}") }),
+            ],
+            patches: 2,
+            content: "a".repeat(24) + "!",
+        },
+    ])("rejects $name before publishing a patch", async ({ effects, patches, content }) => {
+        const h = harness({ limits, triggers: [trig(effects)] });
         await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);
-        expect(h.characterPatches).toHaveLength(2);
-        expect(h.stored.globalLore[0].content).toBe(initial + "!");
+        expect(h.characterPatches).toHaveLength(patches);
+        expect(h.stored.globalLore[0]?.content).toBe(content);
     });
 });

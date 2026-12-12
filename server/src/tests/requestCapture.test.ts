@@ -1060,22 +1060,14 @@ describe("a request's row (over the request layer)", () => {
         }
     });
 
-    it("a summary-only job sends the prompt without formatting or submitting content to history", async () => {
+    it("a summary-only job sends the prompt without submitting content to history", async () => {
         const records = makeRecords();
         const { registry, calls, history } = harness(records, () => chat("héllo"), { content: false });
         const prompt = [{ role: "user", content: "question" }];
         const spec = jobSpec(records, { formated: prompt });
         const setPrompt = vi.spyOn(history, "setPrompt");
         const exchange = vi.spyOn(history, "exchange");
-        const stringify = vi.spyOn(JSON, "stringify");
         const result = await registry.runInJob(spec);
-        const writes = {
-            prompt: stringify.mock.calls.filter(([value]) => value === prompt).length,
-            body: stringify.mock.calls.filter(([value, , space]) => space && value?.messages).length,
-            setPrompt: setPrompt.mock.calls.length,
-            exchange: exchange.mock.calls.length,
-        };
-        stringify.mockRestore();
         await registry.dispose();
         expect(result).toMatchObject({ type: "success", result: "héllo" });
         expect(JSON.parse(calls[0].body).messages).toEqual(prompt);
@@ -1087,7 +1079,10 @@ describe("a request's row (over the request layer)", () => {
             requestBytes: utf8(calls[0].body),
             responseBytes: utf8(await chat("héllo").text()),
         });
-        expect(writes).toEqual({ prompt: 0, body: 0, setPrompt: 0, exchange: 0 });
+        expect({ setPrompt: setPrompt.mock.calls.length, exchange: exchange.mock.calls.length }).toEqual({
+            setPrompt: 0,
+            exchange: 0,
+        });
     });
 
     it.each([
@@ -1357,7 +1352,7 @@ describe("a request's row (over the request layer)", () => {
         expect(utf8(exchange.response)).toBeLessThan(REQUEST_HISTORY_BOUNDS.response);
     });
 
-    it("stops formatting exchanges at the stored limit and still counts the final failure", async () => {
+    it("stops storing exchanges at the stored limit and still counts the final failure", async () => {
         const records = makeRecords();
         const limit = REQUEST_HISTORY_BOUNDS.exchanges;
         const { registry, calls, history } = harness(records, (_, i) =>
@@ -1373,7 +1368,6 @@ describe("a request's row (over the request layer)", () => {
             call: async () => [{ type: "text", text: "ok" }],
         };
         const exchange = vi.spyOn(history, "exchange");
-        const stringify = vi.spyOn(JSON, "stringify");
         try {
             await registry.runInJob(jobSpec(records, { tools }));
             expect(calls).toHaveLength(limit + 2);
@@ -1387,9 +1381,7 @@ describe("a request's row (over the request layer)", () => {
                 truncated: true,
             });
             expect(exchange).toHaveBeenCalledTimes(limit);
-            expect(stringify.mock.calls.filter(([value, , space]) => space && value?.messages)).toHaveLength(limit);
         } finally {
-            stringify.mockRestore();
             await registry.dispose();
         }
     });

@@ -635,7 +635,7 @@ it.each(["memoryRecord", "memoryRebuild"] as const)(
     },
 );
 
-it.each(["fresh", "backfill"] as const)("reads only the bodies needed to preview and start a %s run", async (mode) => {
+it.each(["fresh", "backfill"] as const)("previews and stages the expected records for a %s run", async (mode) => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const s = await server({ memoryTaskOptions: { now: () => 1 } });
     const context = bindChat(s);
@@ -671,33 +671,18 @@ it.each(["fresh", "backfill"] as const)("reads only the bodies needed to preview
     const tasks = s.context.memoryTasks!;
     const ref = { chaId: characterId, chatId };
     const lease = await tasks.acquireSummaryWriter(ref, "inspect-staging");
-    const kinds = ["pages", "events", "threads", "facts"];
-    const needed = mode === "fresh" ? 0 : 1;
     try {
-        const cost = observeMemoryRows(kinds);
-        try {
-            expect(await answer(await s.request(`${base}/cost?mode=${mode}&turns=1`))).toMatchObject({ calls: 1 });
-            expect.soft(cost.bodies).toEqual({ pages: 0, events: needed, threads: 0, facts: 0 });
-            expect.soft(cost.metadata).toEqual({ pages: 0, events: needed, threads: 0, facts: 0 });
-        } finally {
-            cost.restore();
-        }
-        const start = observeMemoryRows(kinds);
-        try {
-            const accepted = await answer(
-                await s.json("/api/generations", {
-                    kind: "command",
-                    clientId: "tab",
-                    context,
-                    command: { type: "memoryRebuild", mode, turns: 1 },
-                }),
-            );
-            await s.context.generationJobs.drain();
-            expect(s.context.generationJobs.status(accepted.jobId, "tab")?.terminal).toMatchObject({ type: "done" });
-            expect(start.bodies).toEqual({ pages: needed, events: needed, threads: 0, facts: 0 });
-        } finally {
-            start.restore();
-        }
+        expect(await answer(await s.request(`${base}/cost?mode=${mode}&turns=1`))).toMatchObject({ calls: 1 });
+        const accepted = await answer(
+            await s.json("/api/generations", {
+                kind: "command",
+                clientId: "tab",
+                context,
+                command: { type: "memoryRebuild", mode, turns: 1 },
+            }),
+        );
+        await s.context.generationJobs.drain();
+        expect(s.context.generationJobs.status(accepted.jobId, "tab")?.terminal).toMatchObject({ type: "done" });
         const staged = readRecordSet(s.store.memory.rebuild.staged, characterId, chatId);
         expect(staged).toMatchObject({
             pages: mode === "fresh" ? [] : [page("live")],

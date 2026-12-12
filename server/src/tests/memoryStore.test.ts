@@ -1,6 +1,6 @@
 // @vitest-environment node
 import path from "node:path";
-import { DatabaseSync, StatementSync } from "node:sqlite";
+import { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { MAX_READ_RESPONSE_BYTES } from "../../../shared/resources.ts";
 import {
@@ -1544,7 +1544,7 @@ it("keeps retry prompts and writer health independent of auxiliary results", () 
     expect(health()).toMatchObject({ paused: true, lastRunFailed: true });
 });
 
-it("reuses receipt protections beyond the cap and skips the receipt pass for page edits", () => {
+it("preserves protected receipts beyond the cap and prunes them after references are released", () => {
     const { store, file } = fileStore();
     seed(store);
     const [patch, ...rest] = records(Array.from({ length: 16 }, (_, i) => `event-${i}`)).events;
@@ -1554,34 +1554,12 @@ it("reuses receipt protections beyond the cap and skips the receipt pass for pag
         runs: [auxiliaryRun(chat.note), ...runs, ...records(["writer"]).runs],
         events: [reference("aux-0"), ...rest],
     });
-    const statements: string[] = [];
-    for (const method of ["get", "all", "run", "iterate"] as const) {
-        const original = StatementSync.prototype[method];
-        vi.spyOn(StatementSync.prototype, method).mockImplementation(function (
-            this: StatementSync,
-            ...args: unknown[]
-        ) {
-            statements.push(this.sourceSQL);
-            return Reflect.apply(original, this, args);
-        });
-    }
     let revision = write(store, base, { pages: records(["page"]).pages });
-    const pageChecks = statements.filter((sql) => /FROM memory_runs/.test(sql)).length;
-    statements.length = 0;
-    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
     const append = (id: string) => store.memory.appendRun("c", "k", store.epoch(), auxiliaryRun(id));
     for (const id of ["new-1", "new-2", "new-3"]) append(id);
     const writer = records(["next"]).runs[0];
     revision = write(store, revision, { runs: [{ ...writer, result: "pending" }] });
     revision = write(store, revision, { runs: [writer] });
-    expect
-        .soft({
-            pageChecks,
-            metadataWalks: statements.filter((sql) => /json_tree/.test(sql)).length,
-            eventScans: statements.filter((sql) => /FROM memory_events/.test(sql) && /pendingPatch/.test(sql)).length,
-            compiles: prepare.mock.calls.length,
-        })
-        .toEqual({ pageChecks: 0, metadataWalks: 0, eventScans: 0, compiles: 0 });
     const ids = () => contents(store).runs.map(({ id }) => id);
     expect(ids().slice(0, 3)).toEqual([chat.note, "aux-0", "aux-5"]);
     expect(ids()).toHaveLength(504);

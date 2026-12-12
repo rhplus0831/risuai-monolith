@@ -486,7 +486,7 @@ async function saveFirstPageFact() {
     await settle();
 }
 
-it("shows the first saved fact once in both Manage and Read without a refresh", async () => {
+it("shows the first saved fact once in Manage and Read and keeps it when adding a non-selected sibling chat", async () => {
     serveFactsAndPages([]);
     await saveFirstPageFact();
 
@@ -500,6 +500,11 @@ it("shows the first saved fact once in both Manage and Read without a refresh", 
     );
     expect(reads("facts")).toHaveLength(1);
     expect(reads("records/pages/ada")).toHaveLength(1);
+    createChat("c", { message: [], note: "", name: "Other", localLore: [] }, { select: false });
+    await settle();
+    expect(currentChatRef()).toEqual(ref);
+    expect(rows()).toEqual(["New watchtower signal"]);
+    expect(reads("facts")).toHaveLength(1);
 });
 
 it.each(["refresh", "newer contents"])("rereads the page after %s during a fact edit", async (change) => {
@@ -524,17 +529,6 @@ it.each(["refresh", "newer contents"])("rereads the page after %s during a fact 
     await settle();
     expect(reads("records/pages/ada")).toHaveLength(2);
     expect(query("[data-memory-section-body]")?.textContent).toBe(state.pages[0].sections[0].body);
-});
-
-it("keeps a saved fact visible when adding a different chat without selecting it", async () => {
-    serveFactsAndPages([]);
-    await saveFirstPageFact();
-    expect(query("[data-memory-page-fact-item] p")?.textContent).toBe("New watchtower signal");
-    createChat("c", { message: [], note: "", name: "Other", localLore: [] }, { select: false });
-    await settle();
-    expect(currentChatRef()).toEqual(ref);
-    expect(query("[data-memory-page-fact-item] p")?.textContent).toBe("New watchtower signal");
-    expect(reads("facts")).toHaveLength(1);
 });
 
 it("ignores a late facts response when a refresh replaces the first saved fact", async () => {

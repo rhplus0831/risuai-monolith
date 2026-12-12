@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { StatementSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { TaskCanceledError, TaskRateLimiter } from "../../../shared/taskRateLimiter.ts";
 import { createVectorCache, type VectorCache } from "../data/vectorCache.ts";
@@ -713,7 +713,7 @@ describe("custom embedding spaces and cache admission", () => {
     });
 
     it.each(["addText", "loadCachedDocuments", "addTexts"] as const)(
-        "%s shares decoded vectors across jobs and batches both reads and overdue touches",
+        "%s isolates cached vectors across jobs and refreshes used_at only after a minute",
         async (method) => {
             const dir = mkdtempSync(path.join(os.tmpdir(), "risu-embeddings-"));
             dirs.push(dir);
@@ -726,20 +726,9 @@ describe("custom embedding spaces and cache admission", () => {
             const shared = createVectorCache({ file, now: () => now });
             caches.push(shared);
             const calls: Call[] = [];
-            const counts = { reads: 0, touches: 0 };
-            const spies = (["get", "all", "iterate", "run"] as const).map((name) => {
-                const original = StatementSync.prototype[name];
-                return vi.spyOn(StatementSync.prototype, name).mockImplementation(function (
-                    this: StatementSync,
-                    ...args: unknown[]
-                ) {
-                    if (/FROM vectors/.test(this.sourceSQL)) counts.reads++;
-                    if (/UPDATE vectors/.test(this.sourceSQL)) counts.touches++;
-                    return Reflect.apply(original, this, args);
-                });
-            });
+            const db = new DatabaseSync(file, { readOnly: true });
             try {
-                const passes = [];
+                const usedAts: unknown[] = [];
                 for (now of [61_000, 121_000, 121_001]) {
                     const job = env({ cache: shared, db: { hypaModel: "ada" }, fetch: fakeFetch({ calls }) });
                     const processor = method === "addTexts" ? new HypaProcessorV2(job) : new HypaProcesser(job);
@@ -754,17 +743,12 @@ describe("custom embedding spaces and cache admission", () => {
                     expect(loaded.map(({ content }) => content)).toEqual(texts);
                     expect(loaded.map(({ embedding }) => embedding)).toEqual(texts.map(vector));
                     loaded[0].embedding[0] = -1;
-                    passes.push({ ...counts });
-                    counts.reads = counts.touches = 0;
+                    usedAts.push(db.prepare("SELECT DISTINCT used_at FROM vectors").all());
                 }
                 expect(calls).toEqual([]);
-                expect(passes).toEqual([
-                    { reads: 2, touches: 2 },
-                    { reads: 0, touches: 0 },
-                    { reads: 0, touches: 2 },
-                ]);
+                expect(usedAts).toEqual([[{ used_at: 61_000 }], [{ used_at: 61_000 }], [{ used_at: 121_001 }]]);
             } finally {
-                spies.forEach((spy) => spy.mockRestore());
+                db.close();
             }
         },
     );

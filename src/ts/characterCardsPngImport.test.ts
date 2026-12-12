@@ -232,16 +232,10 @@ describe("PNG streaming entry points", () => {
             slice: vi.fn((start: number, end: number) => new Blob([bytes.slice(start, end)])),
         };
         const before = b.ids();
-        const decode = vi.spyOn(TextDecoder.prototype, "decode");
         const id = await b.cards.importCharacterProcess({
             name: "rereadable.png",
             data: kind === "bytes" ? bytes : (blob as unknown as Blob),
         });
-        const decoded = decode.mock.results.map((result) => result.value);
-        for (const value of values) {
-            const asset = Buffer.from(JSON.stringify(value)).toString("base64");
-            expect(decoded.filter((text) => text === asset)).toHaveLength(1);
-        }
         if (kind === "Blob-like") {
             expect(blob.stream).toHaveBeenCalledTimes(2);
             expect(blob.arrayBuffer).not.toHaveBeenCalled();

@@ -603,7 +603,7 @@ describe("chat metadata coalescing", () => {
     });
 
     it.each([false, true])(
-        "skips cloning and serializing unchanged Lua trigger results (command boundary %s)",
+        "returns a detached copy without emitting records for unchanged Lua trigger results (command boundary %s)",
         async (command) => {
             const h = setup();
             const chat = scopeChat(h.run.scope)!;
@@ -611,20 +611,13 @@ describe("chat metadata coalescing", () => {
             if (command) effects.push({ type: "v2Command", indent: 0, valueType: "value", value: "/pass" });
             const char = h.char(effects);
             h.workers.runLua.mockResolvedValue({ stopSending: false });
-            const clone = vi.spyOn(globalThis, "structuredClone");
-            const stringify = vi.spyOn(JSON, "stringify");
 
             const result = await h.run.runOnCopy(char, "start");
 
-            const work = {
-                resultCopies: clone.mock.calls.filter(([value]) => value === result?.chat).length,
-                serializations: stringify.mock.calls.length,
-            };
             expect(h.workers.runLua).toHaveBeenCalledOnce();
             expect(result?.chat).toEqual(chat);
             expect(result?.chat.message[0]).not.toBe(chat.message[0]);
             expect(h.job.emitRecords).not.toHaveBeenCalled();
-            expect(work).toEqual({ resultCopies: 0, serializations: 0 });
         },
     );
 

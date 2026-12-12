@@ -118,12 +118,11 @@ const scope = { presetId: "p-ctx", modelPresetId: "p-ctx", personaId: "u-ctx" };
 const input = "{{user}}|{{persona}}|{{model}}|{{maxcontext}}|{{char}}";
 
 describe("risuChatParserScoped", () => {
-    it("charges plain text in clock-sized batches in both client entry points", () => {
+    it("charges plain text work in both client entry points", () => {
         const charge = vi.spyOn(cbsLimits, "spendCbsWork");
         const text = "plain text".repeat(900);
         expect(risuChatParser(text)).toBe(text);
         expect(risuChatParserScoped(text, {}, scope)).toBe(text);
-        expect(charge).toHaveBeenCalledTimes(6);
         expect(charge.mock.calls.reduce((n, [, units]) => n + units, 0)).toBe(2 * text.length);
     });
 

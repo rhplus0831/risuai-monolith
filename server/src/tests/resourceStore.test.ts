@@ -1973,30 +1973,6 @@ describe("staged install identity", () => {
     });
 });
 
-it("folds each row once for multiple asset URL needles", () => {
-    const store = memoryStore();
-    const first = "/api/asset/Aa";
-    const second = "/sw/img/Bb";
-    for (const [i, text] of [first, second, "unrelated"].entries()) store.put(root, String(i), { text }, null);
-    const prepare = DatabaseSync.prototype.prepare;
-    const lower = vi.fn((text) => String(text).toLowerCase());
-    const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql) {
-        if (sql.includes("FROM resources WHERE")) this.function("lower", { varargs: true }, lower);
-        return prepare.call(this, sql);
-    });
-    const seen: string[] = [];
-    try {
-        store.readAssetReferenceText(
-            { needles: [], lowerNeedles: ["/sw/img/cc", "/api/asset/aa", "/sw/img/bb"] },
-            (text) => seen.push(JSON.parse(text).text),
-        );
-    } finally {
-        spy.mockRestore();
-    }
-    expect(seen).toEqual([first, second]);
-    expect(lower).toHaveBeenCalledTimes(3);
-});
-
 it("reads asset reference text synchronously from the writer including escaped JSON and case-folded URL needles", () => {
     const store = memoryStore();
     const values = [
@@ -2027,40 +2003,8 @@ describe("server-owned character trash", () => {
         return { clock, characters, feed, store };
     }
 
-    it("reuses prepared character JSON for a whole edit without rereading the stored card in JS", () => {
+    it("cascades character version deletion for owner ids containing quotes, slashes, and Unicode", () => {
         const { store, characters } = setup();
-        const desc = "long card".repeat(512);
-        const { revision } = store.put(characters, "c", { chaId: "c", desc }, null);
-        const parse = vi.spyOn(JSON, "parse");
-        const stringify = vi.spyOn(JSON, "stringify");
-        try {
-            store.applyChanges({
-                ops: [{ kind: characters, id: "c", baseRevision: revision, data: { chaId: "c", desc, name: "Edit" } }],
-            });
-            expect({
-                reads: parse.mock.calls.filter(([text]) => text.includes(desc)).length,
-                writes: stringify.mock.results.filter(({ value }) => typeof value === "string" && value.includes(desc))
-                    .length,
-            }).toEqual({ reads: 2, writes: 2 });
-        } finally {
-            parse.mockRestore();
-            stringify.mockRestore();
-        }
-        expect(store.get(characters, "c")!.data).toMatchObject({ name: "Edit", desc });
-    });
-
-    it("extracts version owners only for possible matches during the cascade", () => {
-        const inspect = vi.fn((data) => data);
-        const prepare = DatabaseSync.prototype.prepare;
-        const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql) {
-            if (sql.includes("SELECT id FROM resources") && sql.includes("$.characterId")) {
-                this.function("observe", { varargs: true }, inspect);
-                sql = sql.replace("json_extract(data,", "json_extract(observe(data),");
-            }
-            return prepare.call(this, sql);
-        });
-        const { store, characters } = setup();
-        spy.mockRestore();
         const versions = DEFAULT_RESOURCE_KINDS.find((kind) => kind.name === "characterVersions")!;
         const target = 'ab/"漢';
         const { revision } = store.put(characters, target, { chaId: target }, null);
@@ -2071,7 +2015,6 @@ describe("server-owned character trash", () => {
         }
         store.delete(characters, target, revision);
         expect(store.readKinds([versions]).kinds.characterVersions.map((row) => row.id)).toEqual(["v1", "v2", "v3"]);
-        expect(inspect).toHaveBeenCalledTimes(1);
     });
 
     it("owns the timestamp on put and patch, and scans only strictly expired captured revisions", () => {

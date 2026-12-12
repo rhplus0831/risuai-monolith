@@ -6,16 +6,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("src/ts/storage/database.svelte", () => ({ appVer: "1234.5.67" }));
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock({}));
-vi.mock("src/ts/parser/transformClient", () => ({
-    captureTransform: () => ({ chatRef: untrack(currentChatRef) }),
-    serverProcessScript: vi.fn(async (_char: unknown, data: string) => ({ data, emoChanged: false })),
-}));
-vi.mock("src/ts/process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
+vi.mock("src/ts/parser/transformClient", async () =>
+    (await import("src/ts/tests/bootMocks")).createBootMock("transformClient", {
+        captureTransform: (() => ({
+            chatRef: untrack(currentChatRef),
+        })) as unknown as typeof import("src/ts/parser/transformClient").captureTransform,
+        serverProcessScript: vi.fn(async (_char, data) => ({ data, emoChanged: false })),
+    }),
+);
+vi.mock("src/ts/process/modules", async () =>
+    (await import("src/ts/tests/bootMocks")).createBootMock("modules", {
+        getModuleLorebooks: vi.fn(() => []),
+        getModuleAssets: vi.fn(() => []),
+    }),
+);
 vi.mock("src/ts/alert", async (original) => ({
     ...(await original<typeof import("src/ts/alert")>()),
     alertError: vi.fn(),

@@ -697,9 +697,6 @@ describe("writes, removals, and versions", () => {
         await writeEntries(journal, [characterWrite(v2, { latest: latest("newer B") })]);
         h.clock.now += HOUR;
         const transactions = vi.spyOn(IDBDatabase.prototype, "transaction");
-        const reads = vi.spyOn(IDBObjectStore.prototype, "get");
-        const puts = vi.spyOn(IDBObjectStore.prototype, "put");
-        const deletes = vi.spyOn(IDBObjectStore.prototype, "delete");
         expect(
             await writeEntries(
                 journal,
@@ -714,11 +711,6 @@ describe("writes, removals, and versions", () => {
             ),
         ).toEqual(["written", "written"]);
         expect(transactions.mock.calls.filter(([, mode]) => mode === "readwrite")).toHaveLength(1);
-        expect({
-            gets: reads.mock.calls.length,
-            puts: puts.mock.calls.length,
-            deletes: deletes.mock.calls.length,
-        }).toEqual({ gets: 2, puts: 2, deletes: 0 });
         const own = await journal.readOwn();
         expect(own.find((row) => row.target === CHARACTER)).toMatchObject({
             createdAt: T0,

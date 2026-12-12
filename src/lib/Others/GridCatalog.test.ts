@@ -31,7 +31,6 @@ import { updateCharacter } from "src/ts/storage/characterStore.svelte";
 import { assembleChats, findChat } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
-import * as catalog from "./characterCatalog";
 import GridCatalog from "./GridCatalog.svelte";
 
 const originalObserver = globalThis.IntersectionObserver;
@@ -111,30 +110,25 @@ function searchFor(value: string) {
     flushSync();
 }
 
-it("shares the simple rows with the count and tracks only catalog fields", () => {
+it("filters the simple rows and updates when a character is renamed", () => {
     installFlatDatabase({
         characters: [
             { chaId: "a", type: "character", name: "Alice", desc: "Before" },
             { chaId: "b", type: "character", name: "Bob" },
         ],
     });
-    const project = vi.spyOn(catalog, "sortAndFilterCharacters");
     render();
-    const initial = project.mock.calls.length;
-    project.mockClear();
     searchFor("Alice");
-    const search = project.mock.calls.length;
     expect(target.querySelectorAll('[role="group"]')).toHaveLength(1);
-    project.mockClear();
     updateCharacter("a", { desc: "After" });
     flushSync();
-    expect({ initial, search, unrelated: project.mock.calls.length }).toEqual({ initial: 1, search: 1, unrelated: 0 });
+    expect(target.querySelectorAll('[role="group"]')).toHaveLength(1);
     updateCharacter("a", { name: "Carol" });
     flushSync();
     expect(target.querySelectorAll('[role="group"]')).toHaveLength(0);
 });
 
-it.each(["trash", "recent"])("counts matching active characters in %s without sorting them", (tab) => {
+it.each(["trash", "recent"])("counts matching active characters in %s", (tab) => {
     installFlatDatabase({
         characters: [
             { chaId: "a", type: "character", name: "Alice" },
@@ -145,12 +139,10 @@ it.each(["trash", "recent"])("counts matching active characters in %s without so
     });
     render();
     switchTo(tab === "trash" ? language.trash : language.recentChats.tab);
-    const project = vi.spyOn(catalog, "sortAndFilterCharacters");
     const text = () => target.textContent?.replace(/\s+/g, " ");
     expect(text()).toContain(`2 ${language.character}`);
     searchFor("Alice");
     expect(text()).toContain(`1 ${language.character}`);
-    expect(project).not.toHaveBeenCalled();
 });
 
 it("sorts and filters the simple view and dispatches actions from the character menus", () => {

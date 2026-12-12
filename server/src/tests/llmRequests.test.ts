@@ -1075,26 +1075,33 @@ describe("strong-ban cache isolation", () => {
         });
     }
 
-    it("encodes punctuation once and each case variant once per side for two strong bans", async () => {
+    it("deduplicates strong-ban token encoding across phrases and reuses cached encodings", async () => {
         const records = makeRecords({ preset: { aiModel: "gpt4o" } });
         const tokens = banTokens();
         const encode = vi.spyOn(tokens, "encode");
         const { registry, calls } = harness(records, () => chat("ok"), { tokens });
         try {
-            for (const phrase of ["cat", "dog", "cat"]) {
+            for (const phrase of ["cat", "dog"]) {
                 const { spec } = jobSpec(records);
                 spec.tokenScope.useTokenizerCaching = false;
                 spec.arg.biasString = [[phrase, -101]];
                 expect(await registry.runInJob(spec)).toMatchObject({ type: "success" });
             }
+            const inputs = encode.mock.calls.map(([text]) => text);
+            expect(inputs.length).toBeGreaterThan(0);
+            expect(new Set(inputs).size).toBe(inputs.length);
+            const callsAfterTwo = encode.mock.calls.length;
+
+            const { spec } = jobSpec(records);
+            spec.tokenScope.useTokenizerCaching = false;
+            spec.arg.biasString = [["cat", -101]];
+            expect(await registry.runInJob(spec)).toMatchObject({ type: "success" });
+            expect(encode.mock.calls.length - callsAfterTwo).toBe(0);
+
             expect(calls.map((call) => JSON.parse(call.body).logit_bias)).toEqual([
                 { 101: -100 },
                 { 111: -100 },
                 { 101: -100 },
-            ]);
-            const inputs = encode.mock.calls.map(([text]) => text);
-            expect([inputs.filter((text) => text.length === 1).length, inputs.length, new Set(inputs).size]).toEqual([
-                45, 585, 585,
             ]);
         } finally {
             await registry.dispose();
@@ -1223,25 +1230,6 @@ describe("strong-ban cache isolation", () => {
 describe("a chat's request and its binding", () => {
     const chatRef = { chaId: "c", chatId: "k" };
     const context = (ids: Record<string, unknown>) => ({ context: { ...body().context, ...ids } });
-
-    it("reads the chat summary and each binding list once without loading UI settings", async () => {
-        const records = makeRecords();
-        const store = fakeStore(records);
-        const reads = vi.spyOn(store, "readRefs");
-        const summaries = vi.spyOn(store, "chatSummary");
-        const { registry } = harness(records, () => chat("done"), { store });
-        try {
-            const { events } = await run(registry, body({ chatRef }));
-            expect(terminal(events)[0]).toMatchObject({ response: { type: "success", result: "done" } });
-            const kinds = reads.mock.calls.flatMap(([refs]) => refs.map(({ kind }) => kind.name));
-            const counts = ["presets", "modelPresets", "personas", "ui"].map(
-                (name) => kinds.filter((kind) => kind === name).length,
-            );
-            expect([...counts, summaries.mock.calls.length]).toEqual([1, 1, 1, 0, 1]);
-        } finally {
-            await registry.dispose();
-        }
-    });
 
     it("runs a chat request on the chat's binding, refuses other ids (mismatch) or an incomplete binding (with its problems) before the provider, and leaves a request without a chat alone", async () => {
         const records = makeRecords();

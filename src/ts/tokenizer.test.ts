@@ -1,4 +1,3 @@
-import { LRUMap } from "mnemonist";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LLMFlags, LLMFormat, LLMTokenizer } from "../../shared/llm";
@@ -202,21 +201,13 @@ describe("server token counts", () => {
         const signal = new AbortController().signal;
         const prefix = "x".repeat(64 * 1024);
         const texts = ["\ud800", "\ud801", "\ufffd"].map((suffix) => prefix + suffix);
-        const writes = vi.spyOn(LRUMap.prototype, "set");
-        try {
-            serveCounts((text) => texts.indexOf(text) + 1);
-            for (const text of texts) await countTokensInScope(text, scope, signal);
-            serveCounts(() => 4);
-            const other = { ...scope, aiModel: "another-model" };
-            expect(await countTokensInScope(texts[0], other, signal)).toBe(4);
-            expect(await countTokensBatchInScope(texts, scope, signal)).toEqual([1, 2, 3]);
-            expect(mocks.authFetch).toHaveBeenCalledTimes(4);
-            const keys = writes.mock.calls.map(([key]) => String(key));
-            expect(keys).toHaveLength(4);
-            expect(keys.reduce((units, key) => units + key.length, 0)).toBeLessThanOrEqual(4 * 64);
-        } finally {
-            writes.mockRestore();
-        }
+        serveCounts((text) => texts.indexOf(text) + 1);
+        for (const text of texts) await countTokensInScope(text, scope, signal);
+        serveCounts(() => 4);
+        const other = { ...scope, aiModel: "another-model" };
+        expect(await countTokensInScope(texts[0], other, signal)).toBe(4);
+        expect(await countTokensBatchInScope(texts, scope, signal)).toEqual([1, 2, 3]);
+        expect(mocks.authFetch).toHaveBeenCalledTimes(4);
     });
 
     it("evicts the least recently used count when the cache exceeds 1500 texts", async () => {

@@ -887,6 +887,22 @@ describe("targeted metadata writes", () => {
         expect(chat(store, "k")!.data).not.toHaveProperty("folderId");
     });
 
+    it("carries normalized values through chained meta operations in one group", () => {
+        const store = memoryStore();
+        const base = seed(store).chat;
+        store.applyChanges({
+            chats: [
+                group("k", base, [
+                    { op: "meta", set: { note: "one", pinned: true, folderId: "new" } },
+                    { op: "meta", expectFolderId: "new", unset: ["folderId"] },
+                ]),
+            ],
+        });
+        const saved = chat(store, "k")!.data;
+        expect(saved).toMatchObject({ note: "one", pinned: true });
+        expect(saved).not.toHaveProperty("folderId");
+    });
+
     it("prunes earlier OOC exchanges only when the conditional answer wins", () => {
         const store = memoryStore();
         const base = seed(store).chat;

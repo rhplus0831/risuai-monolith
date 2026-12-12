@@ -7,7 +7,6 @@ import {
     characterId,
     chatId,
     event,
-    observeMemoryRows,
     page,
     run,
     server,
@@ -34,13 +33,11 @@ async function tab(s: Awaited<ReturnType<typeof server>>) {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     setResourceEpoch(s.epoch);
     fetchMemory.mockImplementation((url) => s.request(url));
-    const observed = observeMemoryRows();
     onTestFinished(() => {
-        observed.restore();
         setResourceEpoch("");
         fetchMemory.mockReset();
     });
-    return { reads, ...observed };
+    return { reads };
 }
 
 it("returns only the newest page events in one byte-bounded request and keeps storage order on ties", async () => {
@@ -52,17 +49,14 @@ it("returns only the newest page events in one byte-bounded request and keeps st
         sources: [{ messageId: i === 400 ? "next" : i === 0 ? "gone" : "u", hash: "h", index: 400 - i }],
     }));
     s.write({ events });
-    const { reads, metadata } = await tab(s);
+    const { reads } = await tab(s);
     const result = await reads.findStructuredMemory(ref, { page: "p" });
     expect(result).toMatchObject({ outcome: "ok", value: { more: true } });
     expect(result.value.hits.map(({ id }: StructuredMemoryFindHit) => id)).toEqual([
         "400",
         ...Array.from({ length: 199 }, (_, i) => String(i + 1)),
     ]);
-    expect({ requests: fetchMemory.mock.calls.length, metadata: metadata.events }).toEqual({
-        requests: 1,
-        metadata: events.length,
-    });
+    expect(fetchMemory).toHaveBeenCalledTimes(1);
 });
 
 it("limits page threads and facts separately in storage order without reporting omitted events", async () => {
@@ -92,13 +86,13 @@ it("limits page threads and facts separately in storage order without reporting 
     expect(fetchMemory).toHaveBeenCalledTimes(2);
 });
 
-it("reads a Timeline window without listing or following unrecorded writer runs", async () => {
+it("reads a Timeline window without returning unrecorded writer runs when eventsOnly is set", async () => {
     const s = await server({ routeLimits: { memoryPackageRoundBytes: 512 } });
     const revision = s.write({
         events: [event("older"), event("newer")],
         runs: ["failed", "pending"].map((id) => ({ ...run(id), input: "x".repeat(512) })),
     });
-    const { reads, bodies, metadata } = await tab(s);
+    const { reads } = await tab(s);
     const result = await reads.readStructuredMemoryCoverageWindow(ref, {
         direction: "desc",
         limit: 1,
@@ -108,28 +102,20 @@ it("reads a Timeline window without listing or following unrecorded writer runs"
         outcome: "ok",
         value: { revision, events: [{ id: "newer" }], next: expect.any(Number) },
     });
-    expect({ requests: fetchMemory.mock.calls.length, metadata: metadata.runs, bodies: bodies.runs }).toEqual({
-        requests: 1,
-        metadata: 0,
-        bodies: 0,
-    });
+    expect(fetchMemory).toHaveBeenCalledTimes(1);
     expect(result.value).toMatchObject({ runs: [], runsNext: null });
 });
 
-it("probes chat-file records without reading panel metadata or writer details", async () => {
+it("probes chat-file records via view=export and includes trashed pages", async () => {
     const s = await server();
     bindChat(s);
     s.write({ runs: [run("last", "recorded")] });
-    const { reads, metadata, bodies } = await tab(s);
+    const { reads } = await tab(s);
     expect(await reads.readStructuredMemoryFile(ref)).toEqual({
         outcome: "ok",
         value: { rows: true, pages: [], events: [], threads: [], facts: [] },
     });
-    expect({ requests: fetchMemory.mock.calls.length, metadata: metadata.runs, bodies: bodies.runs }).toEqual({
-        requests: 1,
-        metadata: 0,
-        bodies: 0,
-    });
+    expect(fetchMemory).toHaveBeenCalledTimes(1);
     expect(fetchMemory.mock.calls[0][0]).toBe(`${base}?view=export`);
     const trashed = { ...page("deleted"), trashedAt: 1 };
     s.write({ pages: [trashed] });

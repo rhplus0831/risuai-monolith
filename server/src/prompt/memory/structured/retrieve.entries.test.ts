@@ -1,0 +1,937 @@
+// @vitest-environment node
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
+import {
+    normalizeStructuredMemorySettings,
+    type MemoryEvent,
+    type MemoryFact,
+    type MemoryKnowledge,
+    type MemoryPage,
+    type MemorySection,
+} from "../../../../../shared/structuredMemory.ts";
+import { createVectorCache } from "../../../data/vectorCache.ts";
+import { memoryRecords } from "../../../tests/memoryFixtures.ts";
+import { createEmbeddings } from "../../embeddings.ts";
+import type { MemoryHost } from "../host.ts";
+import { buildMemoryCard } from "./card.ts";
+import type { ReadEntry } from "./lanes.ts";
+import { RETRIEVAL_LIMITS, retrieveLanes, shareRecordEmbeddingAllowance } from "./retrieve.ts";
+
+const event = (id: string, sources = ["old"], fields: Partial<MemoryEvent> = {}): MemoryEvent => ({
+    ...memoryRecords([id], id).events[0],
+    createdRevision: 1,
+    // Deliberately stale stored indices: retrieval must use current message positions.
+    sources: sources.map((messageId) => ({ messageId, index: 999, hash: "stored-hash" })),
+    ...fields,
+});
+const entry = (messageId: string, text = messageId, role: ReadEntry["role"] = "char"): ReadEntry => ({
+    messageId,
+    role,
+    text,
+});
+const section = (heading: string, body: string, updatedAt = 1): MemorySection => ({
+    heading,
+    body,
+    updatedAt,
+    provenance: [],
+    sources: [],
+    locked: false,
+});
+const page = (id: string, fields: Partial<MemoryPage> = {}): MemoryPage => ({
+    ...memoryRecords([id], id).pages[0],
+    sections: [section("currentState", `${id} state`)],
+    ...fields,
+});
+const fact = (pageId: string, text: string, fields: Partial<MemoryKnowledge> = {}): MemoryKnowledge => ({
+    pageId,
+    fact: text,
+    stance: "knows",
+    quote: text,
+    ...fields,
+});
+const memoryFact = (
+    id: string,
+    text: string,
+    holders: MemoryFact["holders"],
+    fields: Partial<MemoryFact> = {},
+): MemoryFact => ({
+    id,
+    fact: text,
+    visibility: "common",
+    holders,
+    quote: text,
+    provenance: ["memory"],
+    sources: [],
+    locked: false,
+    updatedAt: 1,
+    ...fields,
+});
+const pageSettings = () => settings({ laneTargets: { flow: 0, pages: 1000, events: 0, evidence: 0, threads: 0 } });
+type Input = Parameters<typeof retrieveLanes>[1];
+const settings = (fields: Partial<Input["settings"]> = {}) =>
+    normalizeStructuredMemorySettings({
+        flowEvents: 0,
+        laneTargets: { flow: 0, pages: 0, events: 1000, evidence: 0, threads: 0 },
+        ...fields,
+    });
+/** Retrieval with the settings' stored counts as its targets, as a manual split resolves them. */
+function input(fields: Partial<Input> = {}): Input {
+    const base = {
+        events: [event("memory")],
+        threads: [],
+        pages: [],
+        entries: [entry("old"), entry("query", "Continue.", "user"), entry("reply", "All right.")],
+        window: { start: 1, dropped: new Set([0]) },
+        stage: [],
+        settings: settings(),
+        ...fields,
+    };
+    return { ...base, targets: fields.targets ?? base.settings.laneTargets };
+}
+const items = (result: Awaited<ReturnType<typeof retrieveLanes>>, lane: string) =>
+    result.lanes.find((row) => row.lane === lane)!.items;
+async function spentCard({ lanes, storyDate }: Awaited<ReturnType<typeof retrieveLanes>>, maximum: number) {
+    const card = await buildMemoryCard({ tokenizeChat: async () => 1 }, { maximum, lanes, storyDate });
+    if (card.type !== "card") throw new Error("The required lane refused");
+    return card;
+}
+
+/** Real embedding service and SQLite cache; only the provider and cancellation port are scripted. */
+function harness(vector: (text: string) => number[] = () => [1, 0]) {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "structured-read-"));
+    const cache = createVectorCache({ file: path.join(dir, "vectors.sqlite"), now: () => 1000 });
+    onTestFinished(() => {
+        cache.close();
+        rmSync(dir, { recursive: true, force: true });
+    });
+    const calls: string[][] = [];
+    const control: { error?: Error; cancelled?: Error; afterFetch?: () => void } = {};
+    const db = {
+        hypaModel: "custom",
+        hypaCustomSettings: { url: "https://embed.test/v1/", key: 'private"key&x', model: "retrieval-model" },
+        voyageApiKey: "",
+    } as MemoryHost["db"];
+    const unexpectedWorker = async (): Promise<never> => {
+        throw new Error("Unexpected local model call");
+    };
+    const embeddings = createEmbeddings({
+        cache,
+        transformers: {
+            runEmbedding: unexpectedWorker,
+            runSummarizer: unexpectedWorker,
+            runImageCaption: unexpectedWorker,
+            runTextGeneration: unexpectedWorker,
+            dispose: async () => {},
+        },
+        fetchImpl: async (_url, init) => {
+            const body = JSON.parse(String(init?.body)) as { input: string | string[] };
+            const texts = Array.isArray(body.input) ? body.input : [body.input];
+            calls.push(texts);
+            control.afterFetch?.();
+            if (control.error) throw control.error;
+            return new Response(JSON.stringify({ data: texts.map((text) => ({ embedding: vector(text) })) }));
+        },
+    }).forJob({ db, signal: new AbortController().signal, supaMemoryKey: "memory-secret" });
+    const host: Pick<MemoryHost, "db" | "embeddings" | "fence"> = {
+        db,
+        embeddings,
+        fence: () => {
+            if (control.cancelled) throw control.cancelled;
+        },
+    };
+    return { host, calls, control };
+}
+
+describe("structured memory page, entry, and fact retrieval", () => {
+    it("includes an auto character with only a matching inventory entry instead of excluding it as not-relevant", async () => {
+        const h = harness();
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [],
+                settings: pageSettings(),
+                pages: [
+                    page("Ada", {
+                        type: "character",
+                        contextMode: "auto",
+                        sections: [],
+                        entries: [
+                            {
+                                id: "e-key",
+                                slot: "inventory",
+                                label: "Bronze key",
+                                text: "A bronze key",
+                                locked: false,
+                                updatedAt: 1,
+                                provenance: [],
+                                sources: [],
+                            },
+                        ],
+                    }),
+                ],
+                entries: [entry("query", "Where is the bronze key?", "user")],
+                window: { start: 0, dropped: new Set() },
+            }),
+        );
+        expect(items(result, "pages")).toMatchObject([
+            {
+                id: "Ada",
+                line: "[m:Ada] Ada | inventory: - Bronze key: A bronze key",
+                slots: { included: ["inventory"] },
+            },
+        ]);
+        expect(result.excluded).not.toContainEqual({ id: "Ada", kind: "page", lane: "pages", reason: "not-relevant" });
+    });
+
+    it("keeps currentState, matches identity and top entries by similarity, and reports text-free slot omissions", async () => {
+        const h = harness((text) => {
+            const score = text.includes(": inventory - Bronze key:")
+                ? 0.5
+                : text.includes(": goals - Unlock vault:")
+                  ? 0.9
+                  : text.includes(": identity\n")
+                    ? 0.4
+                    : text.includes(": ")
+                      ? 0.4
+                      : 1;
+            return [score, Math.sqrt(1 - score * score)];
+        });
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [],
+                settings: pageSettings(),
+                stage: ["Ada"],
+                pages: [
+                    page("Ada", {
+                        type: "character",
+                        sections: [
+                            section("identity", "A locksmith"),
+                            section("currentState", "Waiting at the gate"),
+                            section("relationships", "- Rowan: distant\n- Rowan: wary"),
+                        ],
+                        entries: [
+                            {
+                                id: "e-inv",
+                                slot: "inventory",
+                                label: "Bronze key",
+                                text: "A bronze key",
+                                locked: false,
+                                updatedAt: 1,
+                                provenance: [],
+                                sources: [],
+                            },
+                            {
+                                id: "e-goal",
+                                slot: "goals",
+                                label: "Unlock vault",
+                                text: "Unlock the vault",
+                                locked: false,
+                                updatedAt: 2,
+                                provenance: [],
+                                sources: [],
+                            },
+                            {
+                                id: "e-hidden",
+                                slot: "openContinuity",
+                                label: "Errand",
+                                text: "A hidden errand",
+                                locked: false,
+                                suppressed: true,
+                                updatedAt: 3,
+                                provenance: [],
+                                sources: [],
+                            },
+                        ],
+                    }),
+                    page("Rowan"),
+                ],
+            }),
+        );
+        const ada = items(result, "pages").find(({ id }) => id === "Ada")!;
+        expect(ada.line).toBe(
+            "[m:Ada] Ada | currentState: Waiting at the gate | goals: - Unlock vault: Unlock the vault | inventory: - Bronze key: A bronze key",
+        );
+        expect(ada.slots).toEqual({
+            included: ["currentState", "goals", "inventory"],
+            omitted: {
+                identity: "not-matched",
+                condition: "empty",
+                abilities: "empty",
+                relationships: "filtered",
+            },
+        });
+    });
+
+    it("ignores legacy stored character knowledge sections while matching note custom knowledge headings", async () => {
+        const h = harness();
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [],
+                settings: pageSettings(),
+                pages: [
+                    page("Ada", {
+                        type: "character",
+                        sections: [
+                            section("currentState", "At the gate"),
+                            section("knowledge", "The vault opens at dawn"),
+                        ],
+                    }),
+                    page("Harbor", { type: "note", sections: [section("knowledge", "The vault opens at dawn")] }),
+                ],
+            }),
+        );
+        expect(items(result, "pages").find(({ id }) => id === "Ada")).toMatchObject({
+            id: "Ada",
+            line: "[m:Ada] Ada | currentState: At the gate",
+            slots: { included: ["currentState"] },
+        });
+        expect(items(result, "pages").find(({ id }) => id === "Harbor")).toMatchObject({
+            id: "Harbor",
+            line: "[m:Harbor] Harbor | knowledge: The vault opens at dawn",
+        });
+    });
+
+    it.each(["disabled", "failed", "unwarmed"] as const)(
+        "marks an extra slot cold with %s embeddings without including it",
+        async (mode) => {
+            const h = harness();
+            if (mode === "unwarmed") {
+                shareRecordEmbeddingAllowance(h.host.embeddings, {});
+                await retrieveLanes(
+                    h.host,
+                    input({ events: Array.from({ length: 100 }, (_, i) => event(`warm-${i}`)) }),
+                );
+            }
+            if (mode === "failed") h.control.error = new Error("Embedding unavailable");
+            const result = await retrieveLanes(
+                h.host,
+                input({
+                    events: [],
+                    settings: pageSettings(),
+                    stage: ["Ada"],
+                    pages: [
+                        page("Ada", {
+                            type: "character",
+                            sections: [section("currentState", "Waiting at the gate")],
+                            entries: [
+                                {
+                                    id: "e-inv",
+                                    slot: "inventory",
+                                    label: "Bronze key",
+                                    text: "A bronze key",
+                                    locked: false,
+                                    updatedAt: 1,
+                                    provenance: [],
+                                    sources: [],
+                                },
+                            ],
+                        }),
+                    ],
+                }),
+                { embeddings: mode !== "disabled" },
+            );
+            expect(items(result, "pages")).toMatchObject([
+                {
+                    id: "Ada",
+                    line: "[m:Ada] Ada | currentState: Waiting at the gate",
+                    slots: { included: ["currentState"], omitted: { inventory: "cold" } },
+                },
+            ]);
+        },
+    );
+
+    it("reports included, empty and filtered slots for always characters while leaving suppressed slots out", async () => {
+        const { host } = harness();
+        const result = await retrieveLanes(
+            host,
+            input({
+                events: [],
+                settings: pageSettings(),
+                pages: [
+                    page("Ada", {
+                        type: "character",
+                        contextMode: "always",
+                        sections: [
+                            section("currentState", "Waiting at the gate"),
+                            section("relationships", "- Rowan: distant\n- Rowan: wary"),
+                            { ...section("knowledge", "A hidden code"), suppressed: true },
+                        ],
+                        entries: [
+                            {
+                                id: "e-inv",
+                                slot: "inventory",
+                                label: "Bronze key",
+                                text: "A bronze key",
+                                locked: false,
+                                updatedAt: 1,
+                                provenance: [],
+                                sources: [],
+                            },
+                            {
+                                id: "e-cond",
+                                slot: "condition",
+                                label: "Status",
+                                text: "   ",
+                                locked: false,
+                                updatedAt: 1,
+                                provenance: [],
+                                sources: [],
+                            },
+                        ],
+                    }),
+                    page("Rowan"),
+                ],
+            }),
+            { embeddings: false },
+        );
+        expect(items(result, "required")).toMatchObject([
+            {
+                id: "Ada",
+                line: "[m:Ada] Ada | currentState: Waiting at the gate | inventory: - Bronze key: A bronze key",
+            },
+        ]);
+        expect(items(result, "required")[0].slots).toEqual({
+            included: ["currentState", "inventory"],
+            omitted: {
+                identity: "empty",
+                condition: "empty",
+                abilities: "empty",
+                relationships: "filtered",
+                goals: "empty",
+                openContinuity: "empty",
+            },
+        });
+    });
+
+    it("keeps scene attendance and every required section stable while filtering character sections in related pages", async () => {
+        const h = harness((text) => (text.includes(": ") ? [0, 1] : [1, 0]));
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [],
+                stage: ["Ada", "Archive"],
+                settings: pageSettings(),
+                pages: [
+                    page("scene", { type: "scene", participants: ["Ada", "Archive"], sections: [] }),
+                    page("Charter", {
+                        type: "character",
+                        contextMode: "always",
+                        sections: [
+                            section("identity", "The complete charter"),
+                            section("currentState", "Still binding"),
+                            { ...section("identity", "Suppressed charter"), suppressed: true },
+                        ],
+                    }),
+                    page("Ada", {
+                        type: "character",
+                        sections: [
+                            section("identity", "Never offered biography"),
+                            section("currentState", "Waiting at the gate"),
+                            section("relationships", "Trusts Ben"),
+                            { ...section("currentState", "Suppressed state"), suppressed: true },
+                        ],
+                        entries: [
+                            {
+                                id: "e-hp",
+                                slot: "condition",
+                                label: "HP",
+                                text: "65/100",
+                                locked: false,
+                                updatedAt: 1,
+                                provenance: [],
+                                sources: [],
+                            },
+                            {
+                                id: "e-goal",
+                                slot: "goals",
+                                label: "Hidden goal",
+                                text: "Never offered goal",
+                                locked: false,
+                                updatedAt: 1,
+                                provenance: [],
+                                sources: [],
+                            },
+                        ],
+                    }),
+                    page("Archive", {
+                        type: "note",
+                        sections: [section("History", "Every old volume"), section("Access", "Open at dawn")],
+                    }),
+                ],
+            }),
+        );
+        expect(items(result, "required").map(({ id }) => id)).toEqual(["scene", "Charter"]);
+        expect(items(result, "required")[0].line).toBe("[m:scene] scene | present: Ada, Archive");
+        const card = await spentCard(result, 10000);
+        expect(card.stable).toContain("identity: The complete charter | currentState: Still binding");
+        expect(card.stable).toContain("[m:scene]");
+        expect(card.volatile).toContain(
+            "[m:Ada] Ada | currentState: Waiting at the gate | relationships: Trusts Ben | condition: - HP: 65/100",
+        );
+        expect(card.volatile).toContain("History: Every old volume | Access: Open at dawn");
+        expect(card.volatile).not.toMatch(/\[m:scene\]|\[m:Charter\]/);
+        expect(card.stable + card.volatile).not.toMatch(
+            /Never offered biography|Never offered goal|Suppressed state|Suppressed charter/,
+        );
+    });
+
+    it("ranks participant, recent name or alias, one-hop and independent semantic page matches in that order", async () => {
+        const h = harness((text) =>
+            text === "Continue." || text.includes("semantic beacon")
+                ? [1, 0]
+                : text.includes("weak beacon")
+                  ? [3, 4]
+                  : [0, 1],
+        );
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [],
+                stage: ["Ada"],
+                settings: pageSettings(),
+                entries: [
+                    entry("old", "Expired"),
+                    ...Array.from({ length: 8 }, (_, i) =>
+                        entry(
+                            `recent-${i}`,
+                            i === 0
+                                ? "BLUE BIRD visits the OldTower and Charter. {{// Ghost }} {{comment: Phantom}}"
+                                : "Continue.",
+                            "user",
+                        ),
+                    ),
+                ],
+                window: { start: 1, dropped: new Set([0]) },
+                pages: [
+                    page("Semantic", {
+                        type: "note",
+                        sections: [section("Clue", "semantic beacon", 999)],
+                        links: ["SemanticChild"],
+                    }),
+                    page("OldTower", { type: "note", sections: [section("State", "weak beacon", 10)] }),
+                    page("Bird", {
+                        type: "note",
+                        aliases: ["Blue Bird"],
+                        sections: [section("State", "semantic beacon", 10)],
+                    }),
+                    page("Recent", {
+                        type: "note",
+                        aliases: ["blue bird"],
+                        sections: [section("History", "old section", 1), section("State", "plain", 11)],
+                    }),
+                    page("Ada", { links: ["Bridge"] }),
+                    page("Bridge", { links: ["SecondHop"] }),
+                    page("SecondHop"),
+                    page("SemanticChild"),
+                    page("Expired"),
+                    page("Ghost"),
+                    page("Phantom"),
+                    page("Charter", { contextMode: "always", links: ["Annex"] }),
+                    page("Annex"),
+                ],
+            }),
+        );
+        expect(items(result, "pages").map(({ id, reason }) => [id, reason])).toEqual([
+            ["Ada", "onStage"],
+            ["Recent", "named"],
+            ["Bird", "named"],
+            ["OldTower", "named"],
+            ["Annex", "linked"],
+            ["Bridge", "linked"],
+            ["Semantic", "similarity"],
+        ]);
+        expect(items(result, "required").map(({ id }) => id)).toEqual(["Charter"]);
+        expect(h.calls.flat()).toContain("Semantic: Clue\nsemantic beacon");
+        expect(result.excluded).toEqual(
+            expect.arrayContaining(
+                ["SecondHop", "SemanticChild", "Expired", "Ghost", "Phantom"].map((id) => ({
+                    id,
+                    kind: "page",
+                    lane: "pages",
+                    reason: "not-relevant",
+                })),
+            ),
+        );
+    });
+
+    it("turns off the pages lane at target zero without embedding its sections or query", async () => {
+        const h = harness();
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [],
+                stage: ["Ada"],
+                pages: [page("scene", { type: "scene", participants: ["Ada"] }), page("Ada")],
+                settings: settings({ laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 } }),
+            }),
+        );
+        expect(items(result, "pages")).toEqual([]);
+        expect(h.calls).toEqual([]);
+        expect(items(result, "required").map(({ id }) => id)).toEqual(["scene"]);
+    });
+
+    it("keeps participant, name and link page matches when the embedding provider fails", async () => {
+        const h = harness();
+        h.control.error = new Error("Embedding unavailable");
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [],
+                stage: ["Ada"],
+                settings: pageSettings(),
+                entries: [entry("query", "Visit Ben", "user")],
+                window: { start: 0, dropped: new Set() },
+                pages: [page("Ada", { links: ["Bridge"] }), page("Ben"), page("Bridge"), page("Unrelated")],
+            }),
+        );
+        expect(result.similarity).toBe("failed");
+        expect(items(result, "pages").map(({ id, reason }) => [id, reason])).toEqual([
+            ["Ada", "onStage"],
+            ["Ben", "named"],
+            ["Bridge", "linked"],
+        ]);
+        const card = await spentCard(result, 10000);
+        expect(card.volatile).toContain("[m:Bridge]");
+        expect(card.volatile).not.toContain("[m:Unrelated]");
+    });
+
+    it("shows on-stage active unsuppressed facts with stance and private holders", async () => {
+        const h = harness((text) => (text.includes(": ") ? [0, 1] : [1, 0]));
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                stage: ["Ada", "Ben"],
+                settings: pageSettings(),
+                pages: [page("Ada", { type: "character" }), page("Ben", { type: "character" }), page("Offstage")],
+                events: [event("stale", ["old"], { status: "stale", knowledge: [fact("Ada", "Stale claim")] })],
+                facts: [
+                    memoryFact("f-gate", "The gate opens", [{ pageId: "Ada", stance: "knows" }]),
+                    memoryFact(
+                        "f-key",
+                        "The key is copper",
+                        [
+                            { pageId: "Ada", stance: "believes" },
+                            { pageId: "Ben", stance: "knows" },
+                        ],
+                        { visibility: "secret" },
+                    ),
+                    memoryFact("f-rain", "Rain is coming", [{ pageId: "Ben", stance: "knows" }]),
+                    memoryFact("f-offstage", "Unseen common fact", [{ pageId: "Offstage", stance: "knows" }]),
+                    memoryFact("f-suppressed", "Suppressed claim", [{ pageId: "Ada", stance: "knows" }], {
+                        suppressed: true,
+                    }),
+                ],
+            }),
+        );
+        const ada = items(result, "pages").find(({ id }) => id === "Ada")!.line;
+        expect(ada).toContain('knows: "The gate opens"');
+        expect(ada.match(/The gate opens/g)).toHaveLength(1);
+        expect(ada).toContain('believes: "The key is copper" (private to Ada, also known to Ben)');
+        expect(ada).not.toContain("Rain is coming");
+        const text = items(result, "pages")
+            .map(({ line }) => line)
+            .join("\n");
+        expect(text).toContain('knows: "Rain is coming"');
+        expect(text).not.toMatch(/Stale claim|Suppressed claim|Unseen common fact/);
+    });
+
+    it("denies unknown secret facts while omitting common or known facts from does not know", async () => {
+        const h = harness((text) => (text.includes(": ") ? [0, 1] : [1, 0]));
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                stage: ["Ada", "Ben"],
+                settings: pageSettings(),
+                pages: [page("Ada", { type: "character" }), page("Ben", { type: "character" }), page("Cara")],
+                events: [],
+                facts: [
+                    memoryFact(
+                        "f-door",
+                        "Hidden door",
+                        [
+                            { pageId: "Ben", stance: "knows" },
+                            { pageId: "Ada", stance: "knows" },
+                        ],
+                        { visibility: "secret" },
+                    ),
+                    memoryFact("f-route", "Shared route", [
+                        { pageId: "Ben", stance: "knows" },
+                        { pageId: "Cara", stance: "knows" },
+                        { pageId: "Ada", stance: "knows" },
+                    ]),
+                    memoryFact("f-news", "Public news", [
+                        { pageId: "Ben", stance: "knows" },
+                        { pageId: "Cara", stance: "knows" },
+                    ]),
+                    memoryFact("f-secret", "Still secret", [{ pageId: "Ben", stance: "knows" }], {
+                        visibility: "secret",
+                    }),
+                ],
+            }),
+        );
+        const ada = items(result, "pages").find(({ id }) => id === "Ada")!.line;
+        expect(ada).toContain('knows: "Hidden door" (private to Ada, also known to Ben)');
+        expect(ada.split("does not know: ")[1]).toBe('"Still secret"');
+        const ben = items(result, "pages").find(({ id }) => id === "Ben")!.line;
+        expect(ben).toContain('"Hidden door" (private to Ben, also known to Ada)');
+        expect(ben).not.toContain("does not know:");
+    });
+
+    it("caps unknown secrets with on-stage holders ahead of newer off-stage holders", async () => {
+        const h = harness((text) => (text.includes(": ") ? [0, 1] : [1, 0]));
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                stage: ["Ada", "Ben"],
+                settings: pageSettings(),
+                pages: [page("Ada", { type: "character" }), page("Ben", { type: "character" }), page("Remote")],
+                events: [],
+                facts: [
+                    memoryFact("f-stage", "Old stage secret", [{ pageId: "Ben", stance: "knows" }], {
+                        visibility: "secret",
+                        updatedAt: 1,
+                    }),
+                    ...Array.from({ length: RETRIEVAL_LIMITS.unawarePerCharacter + 2 }, (_, i) =>
+                        memoryFact(`f-remote-${i}`, `Remote secret ${i}`, [{ pageId: "Remote", stance: "knows" }], {
+                            visibility: "secret",
+                            updatedAt: 10 + i,
+                        }),
+                    ),
+                ],
+            }),
+        );
+        const ada = items(result, "pages").find(({ id }) => id === "Ada")!.line;
+        const denied = ada.split("does not know: ")[1].split("; ");
+        expect(denied).toHaveLength(RETRIEVAL_LIMITS.unawarePerCharacter);
+        expect(denied[0]).toBe('"Old stage secret"');
+        expect(denied.slice(1)).toEqual(expect.arrayContaining(['"Remote secret 7"', '"Remote secret 6"']));
+        expect(items(result, "pages").some(({ id }) => id === "Remote")).toBe(false);
+    });
+
+    it("hides never pages from items, attendance, private labels, sole-holder secrets and link traversal", async () => {
+        const h = harness((text) => (text === "Veiled" ? [1, 0] : [0, 1]));
+        for (const hideScene of [false, true]) {
+            const result = await retrieveLanes(
+                h.host,
+                input({
+                    stage: ["Ada", "Veiled"],
+                    settings: pageSettings(),
+                    entries: [entry("query", "Veiled", "user")],
+                    window: { start: 0, dropped: new Set() },
+                    pages: [
+                        page("scene", {
+                            type: "scene",
+                            participants: ["Ada", "Veiled"],
+                            contextMode: hideScene ? "never" : "auto",
+                            sections: [],
+                        }),
+                        page("Ada", { type: "character", links: ["Veiled"] }),
+                        page("Veiled", { contextMode: "never", links: ["BehindVeil"] }),
+                        page("BehindVeil"),
+                    ],
+                    events: [],
+                    facts: [
+                        memoryFact(
+                            "f-shared",
+                            "Shared secret",
+                            [
+                                { pageId: "Ada", stance: "knows" },
+                                { pageId: "Veiled", stance: "knows" },
+                            ],
+                            { visibility: "secret" },
+                        ),
+                        memoryFact("f-veiled", "Only hidden holder", [{ pageId: "Veiled", stance: "knows" }], {
+                            visibility: "secret",
+                        }),
+                    ],
+                }),
+            );
+            const card = await spentCard(result, 10000);
+            const text = card.stable + card.volatile;
+            expect(text).toContain('knows: "Shared secret" (private to Ada)');
+            expect(text).not.toMatch(/Veiled|BehindVeil|Only hidden holder/);
+            if (hideScene) expect(text).not.toContain("[m:scene]");
+            else expect(text).toContain("present: Ada");
+            expect(result.excluded).toContainEqual({ id: "Veiled", kind: "page", lane: "pages", reason: "never" });
+            if (hideScene)
+                expect(result.excluded).toContainEqual({
+                    id: "scene",
+                    kind: "page",
+                    lane: "required",
+                    reason: "never",
+                });
+            expect(h.calls.flat().join("\n")).not.toContain("Veiled: currentState");
+        }
+    });
+});
+
+it.each(["required", "pages"] as const)(
+    "filters relationship lines by the send's cast in the %s lane",
+    async (lane) => {
+        const h = harness();
+        const ada = page("Ada", {
+            type: "character",
+            contextMode: lane === "required" ? "always" : "auto",
+            sections: [
+                section(
+                    "relationships",
+                    [
+                        "* CAPTAIN  VALE: trusted",
+                        "- Cara: friendly",
+                        "- Dara: wary",
+                        "- Eve: loyal",
+                        "- Rowan: distant",
+                        "- Rowan and Cara: rivals",
+                        "- Ada: self",
+                        "- A stranger: owes a favor",
+                    ].join("\n"),
+                ),
+            ],
+        });
+        const result = await retrieveLanes(
+            h.host,
+            input({
+                events: [],
+                settings:
+                    lane === "required"
+                        ? settings({ laneTargets: { flow: 0, pages: 0, events: 0, evidence: 0, threads: 0 } })
+                        : pageSettings(),
+                entries: [entry("query", "Cara is here", "user")],
+                stage: ["Ada", "Ben"],
+                pages: [
+                    ada,
+                    page("Ben", { aliases: ["Captain\tVale"] }),
+                    page("Cara", { links: ["Dara"] }),
+                    page("Dara"),
+                    page("Eve", { contextMode: "always" }),
+                    page("Rowan"),
+                ],
+            }),
+        );
+        const line = items(result, lane).find(({ id }) => id === "Ada")!.line;
+        expect(line).toContain("* CAPTAIN VALE: trusted");
+        expect(line).toContain("- Cara: friendly");
+        expect(line).toContain("- Dara: wary");
+        expect(line).toContain("- Eve: loyal");
+        expect(line).toContain("- Rowan and Cara: rivals");
+        expect(line).toContain("- A stranger: owes a favor");
+        expect(line).not.toContain("- Rowan: distant");
+        expect(line).not.toContain("- Ada: self");
+        expect(ada.sections[0].body).toContain("- Rowan: distant");
+    },
+);
+
+it("keeps unknown relationship names, matches names at word edges only, and never matches a never page", async () => {
+    const h = harness();
+    const result = await retrieveLanes(
+        h.host,
+        input({
+            events: [],
+            settings: pageSettings(),
+            stage: ["Ada", "Veiled"],
+            pages: [
+                page("Ada", {
+                    type: "character",
+                    sections: [
+                        section(
+                            "relationships",
+                            [
+                                "- A stranger: helpful",
+                                "- Hidden name: trusted",
+                                "- Rowan: distant",
+                                "- Someone: even-tempered",
+                                "- 카라는 적",
+                            ].join("\n"),
+                        ),
+                    ],
+                }),
+                page("Veiled", { aliases: ["Hidden name"], contextMode: "never", links: ["Rowan"] }),
+                page("Rowan"),
+                page("Eve"),
+                page("카라"),
+            ],
+        }),
+    );
+    const line = items(result, "pages").find(({ id }) => id === "Ada")!.line;
+    expect(line).toContain("- A stranger: helpful");
+    expect(line).toContain("- Hidden name: trusted");
+    expect(line).toContain("- Someone: even-tempered");
+    expect(line).not.toContain("- Rowan: distant");
+    expect(line).not.toContain("- 카라는 적");
+});
+
+it("keeps a relationship line containing an ordinary word and filters actual off-cast names", async () => {
+    const h = harness();
+    const result = await retrieveLanes(
+        h.host,
+        input({
+            events: [],
+            settings: pageSettings(),
+            entries: [entry("query", "The evening ended.", "user")],
+            stage: ["Ada"],
+            pages: [
+                page("Ada", {
+                    type: "character",
+                    sections: [
+                        section(
+                            "relationships",
+                            [
+                                "- Keeps to an evening routine",
+                                "- (eVe) is a distant acquaintance",
+                                "- リンには礼儀正しい",
+                            ].join("\n"),
+                        ),
+                    ],
+                }),
+                page("Eve"),
+                page("リン"),
+            ],
+        }),
+    );
+    const line = items(result, "pages").find(({ id }) => id === "Ada")?.line;
+    expect(line).toContain("- Keeps to an evening routine");
+    expect(line).not.toContain("- (eVe) is a distant acquaintance");
+    expect(line).not.toContain("- リンには礼儀正しい");
+});
+
+it("sends a single relationship line whole even when it names an off-cast page", async () => {
+    const h = harness();
+    const result = await retrieveLanes(
+        h.host,
+        input({
+            events: [],
+            settings: pageSettings(),
+            stage: ["Ada"],
+            pages: [
+                page("Ada", { type: "character", sections: [section("relationships", "- Rowan: distant")] }),
+                page("Rowan"),
+            ],
+        }),
+    );
+    expect(items(result, "pages").find(({ id }) => id === "Ada")!.line).toContain("relationships: - Rowan: distant");
+});
+
+it("omits a character page when filtering leaves no relationship lines or other content", async () => {
+    const h = harness();
+    const result = await retrieveLanes(
+        h.host,
+        input({
+            events: [],
+            settings: pageSettings(),
+            stage: ["Ada"],
+            pages: [
+                page("Ada", {
+                    type: "character",
+                    sections: [section("relationships", "- Rowan: distant\n* Rowan: wary")],
+                }),
+                page("Rowan"),
+            ],
+        }),
+    );
+    expect(items(result, "pages").some(({ id }) => id === "Ada")).toBe(false);
+    expect(result.excluded).toContainEqual({ id: "Ada", kind: "page", lane: "pages", reason: "not-relevant" });
+});

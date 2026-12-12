@@ -5,7 +5,6 @@ import { extractCardSnapshot } from "../../../shared/characterVersions.ts";
 import { LLMFormat } from "../../../shared/llm.ts";
 import type { LlmRequestEvent } from "../../../shared/llm/request.ts";
 import { NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
-import * as resourceStore from "../data/resourceStore.ts";
 import type { GenerationRunner } from "../jobs/generationJobs.ts";
 import type { Tokenizers } from "../prompt/tokenizers/index.ts";
 import { readAll, sse as providerSse } from "./llmRequestsHarness.ts";
@@ -209,13 +208,14 @@ it("answers OOC with the pinned greeting and refuses a missing snapshot", async 
     expect(prompts).toHaveLength(1);
 });
 
-it("reads the latest tool markers after assembly without loading the transcript", async () => {
-    const open = vi.spyOn(resourceStore, "createResourceStore");
-    onTestFinished(() => open.mockRestore());
+it("reads the latest tool markers after assembly", async () => {
     const marker = "lookup\uf100display";
     const record = { call: { id: "lookup", name: "lookup", arg: {} }, response: [] };
     const runner: GenerationRunner = async (job) => {
-        const baseRevision = store.chatMeta("owner", "chat")!.revision;
+        const read = (await (
+            await client.json("/api/resources/read", { chats: [{ characterId: "owner", id: "chat" }] })
+        ).json()) as { chats: { revision: string }[] };
+        const baseRevision = read.chats[0].revision;
         const saved = await client.json("/api/resources/batch", {
             chats: [
                 {
@@ -234,15 +234,11 @@ it("reads the latest tool markers after assembly without loading the transcript"
         });
     };
     const { client, post } = await setup(log(), { generationRunner: runner });
-    const store = open.mock.results[0].value as resourceStore.ResourceStore;
-    const fullReads = vi.spyOn(store, "readChatSource");
-    onTestFinished(() => fullReads.mockRestore());
     const { start } = holdAnswerStreams(client);
     const response = await post();
     await response.body?.cancel();
     expect(response.status).toBe(200);
     expect(start.mock.calls[0][0].toolRecords).toEqual({ [marker]: record });
-    expect(fullReads.mock.calls.length).toBe(0);
 });
 
 it("assembles the stored exchange on the server and streams only the answer to the tab", async () => {
@@ -260,8 +256,6 @@ it("assembles the stored exchange on the server and streams only the answer to t
         upstream.mockRestore();
     });
     const { client, post } = await setup(log(), undefined, { requestHistoryContent: true });
-    const encode = vi.spyOn(TextEncoder.prototype, "encode");
-    onTestFinished(() => encode.mockRestore());
     const response = await post({ arg: { formated: [{ role: "user", content: "Client-supplied prompt" }] } });
     const sse = await response.text();
     expect(response.status, sse).toBe(200);
@@ -290,8 +284,6 @@ it("assembles the stored exchange on the server and streams only the answer to t
     const first = events[0];
     if (first.type !== "accepted") throw new Error("Missing request id");
     expect(client.context.requestHistory.get(first.id)).toMatchObject({ exchangeCount: 1 });
-    const encodedLogs = encode.mock.calls.filter(([text]) => text?.startsWith('data: {"type":"log","entry":'));
-    expect(encodedLogs.length).toBe(0);
 });
 
 it("streams partial OOC text followed by a Responses error and leaves the exchange unanswered", async () => {

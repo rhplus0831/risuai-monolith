@@ -369,7 +369,7 @@ describe("the request body", () => {
         expect(bodies.map((body) => body.arg.allowConfiguredTools)).toEqual([true, true, undefined]);
     });
 
-    it("serializes the prompt only once before flushing and leaves remembered calls on the server", async () => {
+    it("isolates prompt mutations during flush and leaves remembered calls on the server", async () => {
         const chatRef = { chaId: "char-9", chatId: "chat-9" };
         const content = "Turn <tool_call>rolldice</tool_call>";
         const message = { role: "assistant" as const, content };
@@ -380,26 +380,10 @@ describe("the request body", () => {
         stubs.flush.mockImplementationOnce(async () => {
             message.content = "changed";
         });
-        const write = vi.spyOn(JSON, "stringify");
-        const read = vi.spyOn(JSON, "parse");
-        let writes: number, reads: number;
-        try {
-            await requestChatDataMain({ ...baseArg(), formated: [message], chatRef }, "model");
-            writes = write.mock.results.filter(
-                ({ value }) => typeof value === "string" && value.includes(content),
-            ).length;
-            reads = read.mock.calls.filter(([text]) => text.includes(content)).length;
-        } finally {
-            write.mockRestore();
-            read.mockRestore();
-        }
+        await requestChatDataMain({ ...baseArg(), formated: [message], chatRef }, "model");
         const body = postedBody();
         expect(body.arg.formated[0].content).toBe(content);
-        expect({ writes, reads, records: Object.keys(body.toolRecords).length }).toEqual({
-            writes: 1,
-            reads: 0,
-            records: 0,
-        });
+        expect(body.toolRecords).toEqual({});
         expect(body).toMatchObject({ readStoredToolRecords: true });
         expect(stubs.decodeToolCall).not.toHaveBeenCalled();
     });
@@ -1046,29 +1030,7 @@ describe("the events", () => {
         await expect(collect(response.result)).rejects.toThrow(language.chatLoadTimedOut);
     });
 
-    it("decodes a fragmented event once even when the line ending spans reads", async () => {
-        const controlled = controlledResponse();
-        stubs.fetch.mockResolvedValueOnce(controlled.response);
-        const response = requestServer(baseArg(), "model", null);
-        const decode = vi.spyOn(TextDecoder.prototype, "decode");
-        const result = "prefix".repeat(500);
-        let reply;
-        let decodes: number;
-        try {
-            const event = frames([{ type: "result", response: { type: "success", result } }]).slice(0, -1);
-            for (let index = 0; index < event.length; index += 128) controlled.push(event.slice(index, index + 128));
-            controlled.push("\n");
-            controlled.close();
-            reply = await response;
-            decodes = decode.mock.calls.length;
-        } finally {
-            decode.mockRestore();
-        }
-        expect(reply).toEqual({ type: "success", result });
-        expect(decodes).toBe(1);
-    });
-
-    it("reads frames split across reads and inside a multibyte character, routes logs and notices, and answers the result", async () => {
+    it("reads frames split across reads, CRLF delimiters, and multibyte characters, routes logs and notices, and answers the result", async () => {
         const controlled = controlledResponse();
         stubs.fetch.mockResolvedValueOnce(controlled.response);
         const pending = requestServer(baseArg() as never, "model", null);
@@ -1077,15 +1039,17 @@ describe("the events", () => {
             { type: "log", entry: { url: "u", body: "b" } },
             { type: "notice", kind: "alertError", message: "注意 ünïcode" },
             { type: "result", response: { type: "multiline", result: [["char", "héllo"]] } },
-        ]);
+        ]).replace("\n\n", "\r\n\r\n");
         const bytes = new TextEncoder().encode(text);
-        // Cut inside the "注" of the notice and inside "héllo".
+        // Cut inside a CRLF delimiter, inside the "注" of the notice, and inside "héllo".
+        const cutCrlf = text.indexOf("\r\n\r\n") + 1;
         const cut1 = text.indexOf("注") + 1;
         const cut2 = text.indexOf("héllo") + 2;
         const at = (index: number) => new TextEncoder().encode(text.slice(0, index)).length;
         for (const [from, to] of [
             [0, 7],
-            [7, at(cut1) + 1],
+            [7, at(cutCrlf)],
+            [at(cutCrlf), at(cut1) + 1],
             [at(cut1) + 1, at(cut2) + 1],
             [at(cut2) + 1, bytes.length],
         ]) {

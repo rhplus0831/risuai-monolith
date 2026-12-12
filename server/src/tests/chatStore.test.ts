@@ -1113,3 +1113,72 @@ describe("revision counters", () => {
         expect(orderOf(reopened)).toEqual({ characterId: "c", revision: orderToken, ids: ["k", "k2"] });
     });
 });
+
+describe("inline metadata schema upgrade", () => {
+    /** Construct the earlier inline layout, including the optional trash column. */
+    function legacyStore(beforeTrash = false) {
+        const dir = tempDir();
+        const store = fileStore(dir);
+        const base = seed(store).chat;
+        const epoch = store.epoch();
+        const saved = chat(store, "k");
+        store.close();
+        const file = path.join(dir, "live.sqlite");
+        const db = new DatabaseSync(file);
+        try {
+            db.exec(`
+            DROP INDEX IF EXISTS chats_active_character_seq;
+            DROP INDEX IF EXISTS chats_trashed;
+            ALTER TABLE chats DROP COLUMN trashedAt;
+            ALTER TABLE chats ADD COLUMN meta TEXT NOT NULL DEFAULT '{}';
+            UPDATE chats SET meta = (SELECT meta FROM chatMetadata WHERE chatSeq = chats.seq);
+            DROP TABLE chatMetadata;
+            PRAGMA user_version = 3;
+        `);
+            if (!beforeTrash)
+                db.exec(`
+            ALTER TABLE chats ADD COLUMN trashedAt INTEGER;
+            CREATE INDEX chats_active_character_seq ON chats (characterId, seq) WHERE trashedAt IS NULL;
+        `);
+        } finally {
+            db.close();
+        }
+        return { dir, file, base, epoch, saved };
+    }
+
+    it.each([true, false])(
+        "upgrades and restores inline metadata without losing chat identity or messages (pre-trash %s)",
+        async (beforeTrash) => {
+            const { dir, file, base, epoch, saved } = legacyStore(beforeTrash);
+            const other = fileStore(dir, "copy.sqlite");
+            await installSnapshot(other, file, kinds);
+            expect(chat(other, "k")?.data).toEqual(saved!.data);
+            const opened = fileStore(dir);
+            expect(opened.epoch()).toBe(epoch);
+            expect(chat(opened, "k")).toEqual(saved);
+            const db = new DatabaseSync(file, { readOnly: true });
+            try {
+                expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+                expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+            } finally {
+                db.close();
+            }
+            opened.applyChanges({ chats: [group("k", base, [{ op: "meta", set: { note: "new" } }])] });
+            expect(chat(opened, "k")?.data.note).toBe("new");
+        },
+    );
+
+    it("rolls back the schema upgrade together with a failed summary rebuild", () => {
+        const { dir, file } = legacyStore();
+        const db = new DatabaseSync(file);
+        try {
+            db.exec("DROP TABLE chatSummaries; UPDATE chats SET meta = 'invalid'");
+            expect(() => fileStore(dir)).toThrow(/summary/);
+            expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+            expect(db.prepare("SELECT meta FROM chats").get()).toEqual({ meta: "invalid" });
+            expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='chatMetadata'").get()).toBeUndefined();
+        } finally {
+            db.close();
+        }
+    });
+});

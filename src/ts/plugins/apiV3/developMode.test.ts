@@ -4,7 +4,6 @@ import { hotReloadPluginFiles } from "./developMode";
 
 vi.mock("../plugins.svelte", () => ({ importPlugin: vi.fn() }));
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
-vi.mock("src/ts/util", () => ({ sleep: (delay: number) => new Promise((resolve) => setTimeout(resolve, delay)) }));
 
 afterEach(() => {
     vi.clearAllTimers();

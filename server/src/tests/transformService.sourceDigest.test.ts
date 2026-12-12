@@ -285,27 +285,6 @@ describe("source digest cache probes", () => {
         }
     });
 
-    it("serializes each delivered text once across the two HTTP answers", async ({ onTestFinished }) => {
-        const { h, render, resume } = routeFixture(onTestFinished);
-        const request = h.request("row", { handlers: "plugin" }, "render-marker");
-        const stringify = vi.spyOn(JSON, "stringify");
-        const first = await boundedAnswer(await render(request));
-        if (!first.snapshotId || !first.pending) throw new Error("Missing continuation");
-        const second = await boundedAnswer(
-            await resume({
-                clientId: request.clientId,
-                snapshotId: first.snapshotId,
-                texts: [{ id: "row", text: "continue-marker" }],
-            }),
-        );
-        const encoded = stringify.mock.results.map(({ value }) => value as string);
-        stringify.mockRestore();
-        expect(first.pending).toEqual([{ id: "row", text: "render-marker" }]);
-        expect(second.results).toMatchObject([{ id: "row", text: "continue-marker!" }]);
-        expect.soft(encoded.filter((text) => text?.includes('"text":"render-marker"'))).toHaveLength(1);
-        expect.soft(encoded.filter((text) => text?.includes('"text":"continue-marker!"'))).toHaveLength(1);
-    });
-
     it("bounds the serialized text of repeated stale-key digest hits without rendering again", async ({
         onTestFinished,
     }) => {

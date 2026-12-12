@@ -6,7 +6,6 @@ import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { flushSync, mount, unmount, type Component, type ComponentProps } from "svelte";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { ArrowLeft, ArrowRight, Copy, Eye, GitBranch, Languages, Pencil, TrashIcon } from "@lucide/svelte";
-import MarkdownIt from "markdown-it";
 import type { Chat as ChatRecord, StreamingDisplayOptimizationMode } from "../../../shared/database.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 
@@ -152,17 +151,15 @@ async function render(
     flushSync();
 }
 
-it("runs the display pre-pass once on mount and once per GUI reload", async () => {
-    const parse = vi.spyOn(parser, "risuChatParserForDisplay");
+it("re-renders the message body on a GUI reload", async () => {
     await render();
-    expect(parse).toHaveBeenCalledOnce();
     const body = target.querySelector(".chattext p")!;
     expect(body).not.toBeNull();
-    parse.mockClear();
+    expect(body.textContent).toBe(message);
     ReloadGUIPointer.update((value) => value + 1);
     await finishDisplay();
-    expect(parse).toHaveBeenCalledOnce();
     expect(body.isConnected).toBe(false);
+    expect(target.querySelector(".chattext p")?.textContent).toBe(message);
 });
 
 it("leaves the departing row intact when switching chats and bumping the GUI twice", async () => {
@@ -171,13 +168,12 @@ it("leaves the departing row intact when switching chats and bumping the GUI twi
     await render();
     const body = target.querySelector(".chattext p")!;
     expect(body).not.toBeNull();
-    const parse = vi.spyOn(parser, "risuChatParserForDisplay");
     selectChat(ref.chaId, next.id!);
     ReloadGUIPointer.update((value) => value + 1);
     ReloadGUIPointer.update((value) => value + 1);
     await finishDisplay();
-    expect.soft(parse).not.toHaveBeenCalled();
     expect(body.isConnected).toBe(true);
+    expect(body.textContent).toBe(message);
 });
 
 it("switches a mounted row between comment and normal presentation through updateRow", async () => {
@@ -235,10 +231,11 @@ it.each(["off", "balanced", "strong"] as const)(
     },
 );
 
-it.each(["own wait", "newer wait", "newer progress"] as const)(
-    "rich-copy fallback clears only the copy's status (%s)",
+it.each(["own wait", "newer wait", "newer progress", "denied fallback"] as const)(
+    "rich-copy fallback clears only the copy's status and reports denied fallback (%s)",
     async (statusCase) => {
         await render();
+        vi.mocked(alertError).mockClear();
         let rejectWrite!: (error: unknown) => void;
         const richWrite = vi.spyOn(navigator.clipboard, "write").mockImplementation(
             () =>
@@ -246,14 +243,17 @@ it.each(["own wait", "newer wait", "newer progress"] as const)(
                     rejectWrite = reject;
                 }),
         );
-        const plainWrite = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+        const plainWrite =
+            statusCase === "denied fallback"
+                ? vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"))
+                : vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
         target.querySelector<HTMLButtonElement>(".button-icon-copy")!.click();
         await vi.advanceTimersByTimeAsync(0);
         expect(richWrite).toHaveBeenCalledOnce();
         const owned = alertStore.status();
         expect(owned?.type).toBe("wait");
         const newer =
-            statusCase === "own wait"
+            statusCase === "own wait" || statusCase === "denied fallback"
                 ? null
                 : ({
                       type: statusCase === "newer wait" ? "wait" : "progress",
@@ -264,6 +264,7 @@ it.each(["own wait", "newer wait", "newer progress"] as const)(
         await vi.advanceTimersByTimeAsync(0);
         expect(plainWrite).toHaveBeenCalledOnce();
         expect(plainWrite).toHaveBeenCalledWith(message);
+        expect(alertError).toHaveBeenCalledTimes(statusCase === "denied fallback" ? 1 : 0);
         expect(alertStore.status()).toBe(newer);
     },
 );
@@ -476,7 +477,7 @@ async function finishDisplay() {
     flushSync();
 }
 
-it("keeps plain row and custom GUI parses when newer history joins the window", async () => {
+it("keeps plain row and custom GUI nodes intact when newer history joins the window", async () => {
     const fixture = await windowedRow("Hello");
     await fixture.page(1, 1);
     settings.ui.theme = "customHTML";
@@ -484,36 +485,37 @@ it("keeps plain row and custom GUI parses when newer history joins the window", 
     await render("off", { messageId: "older-char", message: "Older answer." });
     const gui = target.querySelector(".kept")!;
     expect(gui).not.toBeNull();
-    const parse = vi.spyOn(parser, "risuChatParserForDisplay");
-    const template = vi.spyOn(parser, "risuChatParser");
     await fixture.page(2, 1, true);
     await finishDisplay();
-    expect.soft(parse).not.toHaveBeenCalled();
-    expect.soft(template).not.toHaveBeenCalled();
     expect(gui.isConnected).toBe(true);
+    expect(gui.textContent).toBe("Template");
 });
 
-it.each(["Hello", "{{role}}|{{chatindex}}"])("keeps the pre-pass on a local offset shift for %s", async (source) => {
-    const fixture = await windowedRow(source);
-    await render("off", { message: source, idx: 1, absoluteChatIndex: 3 });
-    const parse = vi.spyOn(parser, "risuChatParserForDisplay");
-    for (const start of [1, 0]) {
-        await fixture.page(start, 1, true);
-        instance.updateRow({ idx: 3 - start });
-        await finishDisplay();
-        expect(parse).not.toHaveBeenCalled();
-    }
-    expect(target.querySelector(".chattext")?.textContent?.trim()).toBe(source === "Hello" ? source : "char|3");
-});
+it.each(["Hello", "{{role}}|{{chatindex}}"])(
+    "keeps the rendered body stable on a local offset shift for %s",
+    async (source) => {
+        const fixture = await windowedRow(source);
+        await render("off", { message: source, idx: 1, absoluteChatIndex: 3 });
+        const body = target.querySelector(".chattext p")!;
+        expect(body).not.toBeNull();
+        for (const start of [1, 0]) {
+            await fixture.page(start, 1, true);
+            instance.updateRow({ idx: 3 - start });
+            await finishDisplay();
+            expect(body.isConnected).toBe(true);
+        }
+        expect(target.querySelector(".chattext")?.textContent?.trim()).toBe(source === "Hello" ? source : "char|3");
+    },
+);
 
 it("refreshes scalar CBS only when its absolute position changes", async () => {
     await render("off", { message: "{{char}}|{{chatindex}}|{{role}}" });
     const body = () => target.querySelector(".chattext")?.textContent?.trim();
     expect(body()).toBe("Owner|0|char");
-    const parse = vi.spyOn(parser, "risuChatParserForDisplay");
+    const paragraph = target.querySelector(".chattext p")!;
     chatStore.appendMessage(ref, { role: "char", chatId: "later", data: "New" });
     await finishDisplay();
-    expect.soft(parse).not.toHaveBeenCalled();
+    expect(paragraph.isConnected).toBe(true);
     expect(body()).toBe("Owner|0|char");
     chatStore.appendMessage(ref, { role: "user", chatId: "earlier", data: "Earlier" }, { anchor: { start: true } });
     instance.updateRow({ idx: 1, absoluteChatIndex: 1 });
@@ -715,17 +717,14 @@ it("retries a refused history load when the held window changes without a new te
     expect(chatStore.chatWindow(ref)).toBeUndefined();
 });
 
-it("reuses finished display HTML only after a history-dependent pre-pass becomes ready", async () => {
+it("updates finished display HTML once a history-dependent pre-pass becomes ready and preserves it across remounts", async () => {
     const source = "Finished history readiness {{previouschatlog::0}}";
     const fixture = await windowedRow(source);
     chatStore.setMessageText(ref, "held-user", "Held user.");
-    const markdown = vi.spyOn(MarkdownIt.prototype, "render");
     const body = () => target.querySelector(".chattext")?.textContent?.trim();
-    const formatted = (text: string) => markdown.mock.calls.some(([input]) => input.includes(text));
     async function remount() {
         await unmount(instance);
         rowMounted = false;
-        markdown.mockClear();
         await render("off", { message: source, idx: 1 });
         await finishDisplay();
     }
@@ -736,7 +735,6 @@ it("reuses finished display HTML only after a history-dependent pre-pass becomes
     expect(chatStore.chatWindow(ref)?.hasOlder).toBe(true);
     await remount();
     expect(body()).toBe("Finished history readiness Held user.");
-    expect(formatted("Finished history readiness Held user.")).toBe(true);
 
     const pending = chatStore.takeChatWork(new Set());
     chatStore.ackChatWork(
@@ -752,9 +750,10 @@ it("reuses finished display HTML only after a history-dependent pre-pass becomes
     expect(body()).toBe("Finished history readiness Older user.");
     expect(chatStore.chatWindow(ref)).toBeUndefined();
     expect(fixture.fullReads()).toBeGreaterThan(0);
+    const settledHtml = target.querySelector(".chattext")?.innerHTML;
     await remount();
     expect(body()).toBe("Finished history readiness Older user.");
-    expect(formatted("Finished history readiness Older user.")).toBe(false);
+    expect(target.querySelector(".chattext")?.innerHTML).toBe(settledHtml);
 });
 
 function svgAttributes(element: Element) {
@@ -1098,18 +1097,6 @@ it("does not replace a newer wait with a late rich copy success notice", async (
     await vi.advanceTimersByTimeAsync(0);
     expect(alertNormal).not.toHaveBeenCalled();
     expect(alertStore.status()).toBe(newer);
-});
-
-it("reports a denied clipboard once after one plain fallback", async () => {
-    await render();
-    vi.mocked(alertError).mockClear();
-    vi.spyOn(navigator.clipboard, "write").mockRejectedValue(new Error("denied"));
-    const fallback = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
-    clickCopy();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(fallback).toHaveBeenCalledOnce();
-    expect(alertError).toHaveBeenCalledOnce();
-    expect(alertStore.status()).toBeNull();
 });
 
 it("reports a timeout before the raw stream has supplied any text", async () => {

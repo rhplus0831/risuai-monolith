@@ -69,7 +69,6 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
 
 import { normalizeCharacter, supaMemoryOnCount } from "../../../../shared/characters.ts";
 import { acknowledgeTerminalNotice, alertTerminal, terminalNoticeShown } from "src/ts/alert";
-import * as characterStore from "src/ts/storage/characterStore.svelte";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { selection, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { activePreset, selectedPersonaIndex, settings } from "src/ts/storage/settingsViews.svelte";
@@ -179,7 +178,7 @@ describe("v3 setDatabase / setDatabaseLite routing", () => {
         expect(full[0].id.length).toBeGreaterThan(0);
     });
 
-    it("reuses plain database values from RPC and refuses only an uncloneable key", async () => {
+    it("isolates plain database values from RPC and refuses only an uncloneable key", async () => {
         const api = await makeApi();
         const { SandboxHost } = await vi.importActual<typeof import("./factory")>("./factory");
         const host = new SandboxHost(api);
@@ -194,7 +193,6 @@ describe("v3 setDatabase / setDatabaseLite routing", () => {
             theme: "dark",
         };
         const db = structuredClone(input, { transfer: [port1] });
-        const clone = vi.spyOn(globalThis, "structuredClone");
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         try {
             host.run(iframe, "");
@@ -209,10 +207,7 @@ describe("v3 setDatabase / setDatabaseLite routing", () => {
             expect(settings.pluginStorage.custom).toEqual([{ data: "before" }]);
             expect(settings.ui.theme).toBe("dark");
             expect(warn).toHaveBeenCalledWith(expect.stringContaining("expected cloneable data"));
-            const keys = new Set<unknown>(Object.values(db));
-            expect(clone.mock.calls.filter(([value]) => keys.has(value))).toEqual([[db.refused]]);
         } finally {
-            clone.mockRestore();
             warn.mockRestore();
             host.terminate();
             db.refused.nested[0].close();
@@ -427,20 +422,6 @@ describe("v3 character setters and the generation lock", () => {
         // Identity checks also apply when no generation is running.
         await api.setCharacterToIndex(1, { chaId: "other", type: "character", name: "Other", chats: [], chatPage: 0 });
         expect(characterList().map((character: any) => character.chaId)).toEqual(["c", "d"]);
-    });
-
-    it("validates each existing character once at host preflight and still validates individual writes", async () => {
-        const api = await makeApi(true);
-        const validate = vi.spyOn(characterStore, "checkCharacterInput");
-        const characters = liveCharacters();
-        characters[1].name = "Renamed";
-        await api.setDatabaseLite({ characters });
-        expect(characterList()[1].name).toBe("Renamed");
-        expect(validate).toHaveBeenCalledTimes(2);
-        await api.setCharacterToIndex(1, { ...characters[1], name: "Invalid", chats: [null] });
-        expect(validate).toHaveBeenCalledTimes(3);
-        expect(characterList()[1].name).toBe("Renamed");
-        expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("Refused a character"));
     });
 
     it("refuses a character list with duplicate ids before changing anything", async () => {

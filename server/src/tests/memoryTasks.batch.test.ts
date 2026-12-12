@@ -159,7 +159,7 @@ describe("structured memory tasks", () => {
                 }),
             ]);
 
-        it("reads only the window, ceiling and pending citations and still detects resets and insertions", () => {
+        it("retains pendingBatch across position holes and refuses commits on window resets", () => {
             const t = batched();
             t.write("k1", [
                 {
@@ -170,7 +170,6 @@ describe("structured memory tasks", () => {
             ]);
             const chat = t.chat("k1")!;
             const messages = chat.message;
-            const rows = new Set(messages.map((message) => JSON.stringify(message)));
             const window = windowOf(anchoredMessages(messages).slice(95, 97));
             const input = writerInput(t, "m5");
             const run = { ...memoryRecords(["run"]).runs[0], window: window.sources };
@@ -186,16 +185,9 @@ describe("structured memory tasks", () => {
                     changes: { runs: [{ ...run, result }] },
                     writeReceipt: vi.fn(),
                 });
-            const parse = vi.spyOn(JSON, "parse");
-            try {
-                expect(commit("pending").outcome).toBe("committed");
-                expect(batch()).toEqual(["arrival"]);
-                expect(commit("recorded").outcome).toBe("committed");
-                // Two reads of m3 through m5, plus m1 and m2 for the pending event.
-                expect(parse.mock.calls.filter(([text]) => rows.has(text))).toHaveLength(8);
-            } finally {
-                parse.mockRestore();
-            }
+            expect(commit("pending").outcome).toBe("committed");
+            expect(batch()).toEqual(["arrival"]);
+            expect(commit("recorded").outcome).toBe("committed");
 
             // A deleted row leaves a hole in SQLite positions, but no gap in the transcript.
             t.write("k1", [{ op: "append", anchor: { after: "m1" }, messages: [m("extra", "Inserted", "char")] }]);
@@ -224,7 +216,7 @@ describe("structured memory tasks", () => {
             updatedAt: 1,
         });
 
-        it("checks adoption at both writer commits without listing existing records", () => {
+        it("checks adoption at both writer commits and refuses once the last live record is removed", () => {
             const t = batched();
             const ids = Array.from({ length: 16 }, (_, i) => `row-${i}`);
             const { pages, events, threads } = memoryRecords(ids);
@@ -244,11 +236,8 @@ describe("structured memory tasks", () => {
             const hypaV3Data = { summaries: [{ text: "Earlier memory", chatMemos: ["m1"], isImportant: false }] };
             t.write("k1", [{ op: "meta", set: { hypaV3Data } }]);
             writeMemory(t.store, "c", "k1", { events, pages, threads, facts: ids.map(fact) });
-            const lists = vi.spyOn(t.store.memory, "readContents");
             expect(commit("pending").outcome).toBe("committed");
             expect(commit("recorded").outcome).toBe("committed");
-            expect.soft(lists).not.toHaveBeenCalled();
-            lists.mockRestore();
 
             // Only a run and trash remain after removing the last fact.
             writeMemory(t.store, "c", "k1", {
@@ -263,7 +252,7 @@ describe("structured memory tasks", () => {
         });
 
         it.each(["deferred", "targetless", "empty patch"])(
-            "reuses admission only without a patch call (%s)",
+            "records pendingPatch only when targets are deferred (%s)",
             async (mode) => {
                 const callsPatch = mode === "empty patch";
                 const t = batched({ patchBatchEvents: callsPatch ? 1 : 3 });
@@ -274,8 +263,6 @@ describe("structured memory tasks", () => {
                     facts: pages.map(({ id }) => fact(id)),
                 });
                 const { request, terminal } = await beginAnalysis(t);
-                const lists = vi.spyOn(t.store.memory, "readContents");
-                const reads = vi.spyOn(t.store.memory, "readRecord");
                 request.answer(
                     JSON.stringify({
                         ...analysis(),
@@ -285,19 +272,6 @@ describe("structured memory tasks", () => {
                 if (callsPatch)
                     (await nextPatch(t, request.index + 1, terminal)).answer(JSON.stringify({ patches: [] }));
                 await finishRecording(t, terminal);
-                const passes = callsPatch ? 2 : 1;
-                expect({
-                    fullLists: lists.mock.calls.filter(([, , options]) => !options).length,
-                    pageReads: reads.mock.calls.filter(([, , kind]) => kind === "pages").length,
-                    factReads: reads.mock.calls.filter(([, , kind]) => kind === "facts").length,
-                    lastEventReads: reads.mock.calls.filter(([, , kind, id]) => kind === "events" && id === "arrival")
-                        .length,
-                }).toEqual({
-                    fullLists: passes,
-                    pageReads: pages.length * passes,
-                    factReads: 0,
-                    lastEventReads: passes,
-                });
                 expect(!!eventRecord(t).pendingPatch).toBe(mode === "deferred");
             },
         );

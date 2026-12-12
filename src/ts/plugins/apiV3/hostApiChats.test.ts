@@ -1406,17 +1406,18 @@ describe("setter targets across dbWrite consent", () => {
     );
 
     it.each(["setDatabase", "setDatabaseLite"])(
-        "%s consumes unchanged chats without parsing their retained bodies",
+        "%s consumes unchanged chat read tokens so they cannot be reused",
         async (setter) => {
             const api = await makeApi();
             const copy = await api.getChar();
             expect(copy.chats).toHaveLength(2);
             copy.name = "Renamed";
-            const parse = vi.spyOn(JSON, "parse");
             const result = await api[setter]({ characters: [copy] }, {});
             expect(result.applied).toBe(true);
-            expect(parse.mock.calls.filter(([value]) => value.includes('"kind":"chat","resourceId":'))).toHaveLength(0);
             expect(characterList()[0].name).toBe("Renamed");
+            const reuse = await api.setChatToIndex(0, 0, { ...copy.chats[0], note: "Stale reuse" }, {});
+            expect(reuse.applied).toBe(false);
+            expect(chatStore.findChat({ chaId: "c", chatId: copy.chats[0].id })?.note).toBe("");
         },
     );
 

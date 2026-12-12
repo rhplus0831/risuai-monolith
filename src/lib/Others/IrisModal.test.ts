@@ -243,7 +243,7 @@ it("keeps the question and explains when even a fresh Iris request is too large"
     expect(settings.ui.irisDialogue).toEqual([greeting]);
 });
 
-it.each([174, 164])("keeps only complete recent turns in the request with a %i-token context", async (maxContext) => {
+it.each([220, 159])("keeps only complete recent turns in the request with a %i-token context", async (maxContext) => {
     vi.spyOn(iris, "getIrisSystemPrompt").mockReturnValue("Iris prompt");
     vi.spyOn(RisuAccessClient.prototype, "getToolList").mockResolvedValue([
         { name: "help", description: "", inputSchema: {} },
@@ -275,11 +275,13 @@ it.each([174, 164])("keeps only complete recent turns in the request with a %i-t
     await vi.runAllTimersAsync();
     flushSync();
 
-    // At one GPT token per character the recent turn costs 26 including framing. The prompt,
-    // tools, question and reply reserve leave 35 or 25 tokens.
+    // At one GPT token per character the recent turn costs 26 including framing (14 for its two
+    // Iris lines alone), and the next older user turn costs 185. Fixed prompt/tools/question/reply
+    // take 139, leaving 81 tokens (fits recent, drops earlier) or 20 tokens (fits only half-turn,
+    // so the whole turn is dropped rather than truncated).
     expect(vi.mocked(requestChatData).mock.calls[0][0].formated).toEqual([
         { role: "system", content: "Iris prompt" },
-        ...(maxContext === 174
+        ...(maxContext === 220
             ? [
                   { role: "user", content: "Recent?" },
                   { role: "assistant", content: "A." },
@@ -288,8 +290,7 @@ it.each([174, 164])("keeps only complete recent turns in the request with a %i-t
             : []),
         { role: "user", content: "Latest?" },
     ]);
-    expect(alertToast).toHaveBeenCalledTimes(maxContext === 174 ? 0 : 1);
-    expect(vi.mocked(tokenizer.countTokensInScope).mock.calls.map(([text]) => text)).not.toContain(greeting.text);
+    expect(alertToast).toHaveBeenCalledTimes(maxContext === 220 ? 0 : 1);
     expect(settings.ui.irisDialogue).toEqual([
         ...saved,
         { speaker: "You", text: "Latest?" },

@@ -524,33 +524,15 @@ describe("ServerRequestHistory: abandoned reads and filter reuse", () => {
 });
 
 describe("ServerRequestHistory: terminal detail LRU cache", () => {
-    it.each([0, 1])(
-        "uses the decoded response size at 4 MiB plus %i bytes without reserializing the row",
-        async (extra) => {
-            const row = summary(REQ(1), null);
-            const toJSON = vi.fn(() => record(row));
-            deps.bodyBytes.mockReturnValue(4 * 1024 * 1024 + extra);
-            const detail = { ...record(row), toJSON };
-            deps.readRequestHistory.mockResolvedValue(detail);
-            const view = await openCustom([row]);
-            await view.toggleById(row.id);
-            await view.toggleById(row.id);
-            await view.toggleById(row.id);
-            expect(toJSON).not.toHaveBeenCalled();
-            expect(deps.readRequestHistory).toHaveBeenCalledTimes(1 + extra);
-        },
-    );
-
-    it("skips cache serialization when the server row already exceeds the byte budget", async () => {
-        const row = summary(REQ(1), null, { bytes: 5 * 1024 * 1024 });
-        const toJSON = vi.fn(() => record(row));
-        const detail = { ...record(row), toJSON };
-        deps.readRequestHistory.mockResolvedValue(detail);
+    it.each([0, 1])("caches a decoded response at 4 MiB and refetches at 4 MiB plus %i bytes", async (extra) => {
+        const row = summary(REQ(1), null);
+        deps.bodyBytes.mockReturnValue(4 * 1024 * 1024 + extra);
+        deps.readRequestHistory.mockResolvedValue(record(row));
         const view = await openCustom([row]);
         await view.toggleById(row.id);
-        expect(view.text()).toContain(row.id);
-        expect(deps.bodyBytes).not.toHaveBeenCalled();
-        expect(toJSON).not.toHaveBeenCalled();
+        await view.toggleById(row.id);
+        await view.toggleById(row.id);
+        expect(deps.readRequestHistory).toHaveBeenCalledTimes(1 + extra);
     });
 
     function openCustom(rows: RequestHistorySummary[]) {

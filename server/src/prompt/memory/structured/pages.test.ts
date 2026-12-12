@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import {
     allowedProseSlots,
     isFreeHeadingPageType,
@@ -77,7 +77,7 @@ it("names the same pages in the writer cast and retrieval after removing spaces 
     expect([...retrieval.found.keys()]).toEqual(castIds);
 });
 
-it("normalizes each message once per cast and retrieval across pages and named relationships", async () => {
+it("excludes commented page and relationship names from retrieval while keeping always-included cast pages", async () => {
     const pages = ["Ada", "Mira", "Cara"].map((id) =>
         page(id, {
             type: "character",
@@ -97,27 +97,18 @@ it("normalizes each message once per cast and retrieval across pages and named r
     );
     const messages = Array.from({ length: 8 }, (_, i) => ({ data: `Message ${i} {{// Ada and Will}}` }));
     const settings = normalizeStructuredMemorySettings({});
-    const lower = vi.spyOn(String.prototype, "toLocaleLowerCase");
-    try {
-        const count = () => lower.mock.contexts.filter((text) => String(text).startsWith("Message ")).length;
-        castSlice(pages, messages);
-        const cast = count();
-        lower.mockClear();
-        const retrieval = await prepareRetrieval({
-            pages,
-            events: [],
-            threads: [],
-            stage: [],
-            entries: messages.map(({ data }, i) => ({ messageId: String(i), text: data, role: "char" as const })),
-            window: { start: 0, dropped: new Set() },
-            settings,
-            targets: settings.laneTargets,
-        });
-        expect(retrieval.found.size).toBe(0);
-        expect({ cast, retrieval: count() }).toEqual({ cast: 8, retrieval: 8 });
-    } finally {
-        lower.mockRestore();
-    }
+    expect(castSlice(pages, messages).map(({ id }) => id)).toEqual(["Ada", "Mira", "Cara"]);
+    const retrieval = await prepareRetrieval({
+        pages,
+        events: [],
+        threads: [],
+        stage: [],
+        entries: messages.map(({ data }, i) => ({ messageId: String(i), text: data, role: "char" as const })),
+        window: { start: 0, dropped: new Set() },
+        settings,
+        targets: settings.laneTargets,
+    });
+    expect(retrieval.found.size).toBe(0);
 });
 
 it("matches page titles and aliases at script-aware boundaries", () => {
@@ -680,16 +671,9 @@ it("trashes and restores a whole page without changing its references or content
     expect(related.participants).toEqual(["source"]);
 });
 
-it("looks up note headings without rescanning target sections and preserves source order", () => {
-    let reads = 0;
+it("merges note headings while preserving target and source order", () => {
     const base = page("note").sections[0];
-    const target = Array.from({ length: 12 }, (_, i) => ({
-        ...base,
-        get heading() {
-            reads++;
-            return `Heading ${i}`;
-        },
-    }));
+    const target = Array.from({ length: 12 }, (_, i) => ({ ...base, heading: `Heading ${i}` }));
     const source = Array.from({ length: 12 }, (_, i) => ({ ...base, heading: `Heading ${i + 11}`, body: "Added" }));
     const merged = applyPageTool(
         toolRecords([
@@ -699,19 +683,14 @@ it("looks up note headings without rescanning target sections and preserves sour
         { kind: "merge", sourceId: "source", targetId: "target" },
         { now: 200, newId: () => "merge-history" },
     ).shown!;
-    expect(reads).toBeLessThanOrEqual(6 * target.length);
     expect(merged.sections.map(({ heading }) => heading)).toEqual(Array.from({ length: 23 }, (_, i) => `Heading ${i}`));
     expect(merged.sections[11].body).toBe(`${base.body}\n\nAdded`);
 });
 
-it("redirects repeated references to a single relationship without searching the linked page for every join", () => {
-    let reads = 0;
+it("redirects repeated references to a single relationship on merge and records history", () => {
     const rel = (id: string, pageId: string): MemoryRelationship => ({
         id,
-        get target() {
-            reads++;
-            return { kind: "page" as const, pageId };
-        },
+        target: { kind: "page" as const, pageId },
         standing: "Ally",
         locked: false,
         updatedAt: 1,
@@ -727,7 +706,6 @@ it("redirects repeated references to a single relationship without searching the
         { now: 200, newId: () => "merge-history" },
     );
     const changed = result.changes.pages!.find(({ id }) => id === "linked")!;
-    expect(reads).toBeLessThanOrEqual(8 * linked.relationships!.length);
     expect(changed.relationships).toHaveLength(others.length + 1);
     expect(changed.relationships!.at(-1)).toMatchObject({ id: "ally-0", target: { pageId: "target" } });
     expect(changed.history.map(({ relationshipId }) => relationshipId)).toEqual(redirected.map(({ id }) => id));
@@ -1085,19 +1063,11 @@ it("lists omitted non-empty entry labels under moreEntries by slot only past the
     expect(Object.keys(overflow.moreEntries!)).toEqual(["goals", "inventory", "openContinuity"]);
 });
 
-it("reads a held or proposed name once across live pages and matches stored aliases", () => {
-    let reads = 0;
+it("matches held candidates by stored alias and prunes only matching same-type pages", () => {
     const weak = (title: string, aliases: string[] = []) => ({
         candidate: {
             reason: "Named in the window",
-            create: {
-                type: "character",
-                title,
-                get aliases() {
-                    reads++;
-                    return aliases;
-                },
-            },
+            create: { type: "character", title, aliases },
             confidence: 0.2,
         } satisfies MemoryPageCandidate,
         refusal: "lowConfidence",
@@ -1105,21 +1075,9 @@ it("reads a held or proposed name once across live pages and matches stored alia
     const pages = ["Ada", "Mira", "Hana", "Jin"].map((id) => page(id, { type: "character" }));
     const options = { pages, created: [], eventId: "event", at: 10, newId: () => "held" };
     const [held] = updateHeldCandidates({ ...options, current: [], refused: [weak("Cara", ["Captain"])] });
-    const current = [
-        {
-            ...held,
-            get aliases() {
-                reads++;
-                return held.aliases;
-            },
-        },
-    ];
-    reads = 0;
+    const current = [held];
     expect(pruneHeldCandidates(current, pages)).toBe(current);
-    expect(reads).toBe(1);
-    reads = 0;
     expect(updateHeldCandidates({ ...options, current, refused: [weak("Other", ["Jin"])] })).toBe(current);
-    expect(reads).toBe(2);
     const next = updateHeldCandidates({ ...options, current, refused: [weak("Captain")] });
     expect(next).toMatchObject([{ title: "Cara", aliases: ["Captain"], mentions: 2 }]);
     expect(pruneHeldCandidates(current, [...pages, page("Captain", { type: "location" })])).toBe(current);

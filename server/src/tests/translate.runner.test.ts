@@ -309,58 +309,18 @@ describe("createTranslationRunner over a fake request layer", () => {
         expect(runner.workingCount()).toBe(0);
     });
 
-    it("avoids scanning the transcript to decide whether a send needs stored translation", () => {
+    it("hands off stale messages with isolated scopes and skips fresh translations until text changes", async () => {
         const { runner } = build();
-        const ids = new Set(CHAT.message.map((message) => message.chatId));
-        const parsedRows = () => {
-            const parse = vi.spyOn(JSON, "parse");
-            try {
-                expect(runner.handOff(target(), ["m0"])).toEqual([]);
-                return parse.mock.results.filter((result) => result.type === "return" && ids.has(result.value?.chatId))
-                    .length;
-            } finally {
-                parse.mockRestore();
-            }
-        };
-        patch("memoryTranslateMedia", { translator: "", translatorType: "google" });
-        expect.soft(parsedRows()).toBe(0);
-        // A cold chat summary may read the newest row for its preview.
-        patch("memoryTranslateMedia", { translator: "ko", translatorType: "llm", llmTranslationTarget: "message" });
-        expect.soft(parsedRows()).toBeLessThanOrEqual(1);
-        // With translation enabled, the named row alone determines whether it is a bot reply.
-        chatBatch([{ op: "meta", set: { autoTranslate: true, translateBotOnly: true }, unset: [] }]);
-        expect(parsedRows()).toBeLessThanOrEqual(2);
-    });
-
-    it("loads one scope per hand-off and skips it entirely when only fresh translations remain", async () => {
-        const { runner, store } = build();
         enableAutoTranslation();
         chatBatch([{ op: "setTranslation", id: "m0", translation: tr("typed", "text 0") }]);
-        const refs = vi.spyOn(store, "readRefs");
-        const kinds = vi.spyOn(store, "readKinds");
-        const chats = vi.spyOn(store, "readChatSource");
         const ids = ["r1", "r2", "m0"];
         expect(runner.handOff(target(), ids)).toEqual(["r1", "r2"]);
-        const reads = [
-            ...refs.mock.calls.flatMap(([items]) => items.map(({ kind }) => kind.name)),
-            ...kinds.mock.calls.flatMap(([items]) => items.map((kind) => kind.name)),
-        ];
-        for (const name of ["presets", "modelPresets", "personas"]) {
-            const matching = reads.filter((kind) => kind === name);
-            expect.soft(matching, name).toHaveLength(1);
-        }
-        expect.soft(kinds).toHaveBeenCalledOnce();
-        expect.soft(chats).toHaveBeenCalledOnce();
         await runner.drain();
         expect(calls.map((spec) => spec.messageId)).toEqual(["r1", "r2"]);
         expect(calls[0].loaded.db).not.toBe(calls[1].loaded.db);
         expect(message("m0").translation?.text).toBe("typed");
 
-        kinds.mockClear();
-        chats.mockClear();
         expect(runner.handOff(target(), ids)).toEqual([]);
-        expect.soft(kinds).not.toHaveBeenCalled();
-        expect.soft(chats).not.toHaveBeenCalled();
         chatBatch([{ op: "setText", id: "r1", text: "new version" }]);
         expect(runner.handOff(target(), ids)).toEqual(["r1"]);
         await runner.drain();

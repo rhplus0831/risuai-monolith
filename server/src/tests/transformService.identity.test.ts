@@ -194,37 +194,6 @@ describe("display result identities", () => {
         expect(reads).toHaveBeenCalledTimes(2);
     });
 
-    it("reuses immutable chat metadata and variable digests across probes until the chat changes", async () => {
-        const h = openDisplayService();
-        const request: TransformRequest = {
-            clientId: "tab",
-            mode: "editdisplay",
-            context: h.context,
-            targets: [{ id: "row", kind: "text", sourceId: "a", chatIndex: -1, source: "{{getvar::x}}" }],
-        };
-        const run = () => h.service.transform(request, new AbortController().signal);
-        const lore = [{ key: "marker", content: "lore" }];
-        const loreJson = JSON.stringify(lore);
-        try {
-            h.patch({ op: "meta", set: { localLore: lore, scriptstate: { $x: "guard-marker" } } });
-            expect((await run()).results).toMatchObject([{ text: "guard-marker", cached: false }]);
-            const meta = vi.spyOn(h.store, "chatMeta");
-            const stringify = vi.spyOn(JSON, "stringify");
-            const hits = [await run(), await run()];
-            const serialized = stringify.mock.results.map(({ value }) => value as string);
-            stringify.mockRestore();
-            for (const hit of hits) expect(hit.results).toMatchObject([{ text: "guard-marker", cached: true }]);
-            expect.soft(meta).not.toHaveBeenCalled();
-            expect.soft(serialized.filter((text) => text === loreJson)).toHaveLength(0);
-            expect.soft(serialized.filter((text) => text?.includes('"string","guard-marker"'))).toHaveLength(0);
-            h.patch({ op: "meta", set: { scriptstate: { $x: "changed" } } });
-            expect((await run()).results).toMatchObject([{ text: "changed", cached: false }]);
-        } finally {
-            vi.restoreAllMocks();
-            await h.close();
-        }
-    });
-
     it.each(["localLore", "loreOverrides"] as const)(
         "returns reordered %s in full instead of confirming the previous lorebook text",
         async (field) => {

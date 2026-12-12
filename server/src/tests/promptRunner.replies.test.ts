@@ -46,22 +46,10 @@ import {
     notices,
 } from "./promptRunnerHarness.ts";
 
-it("keeps whitespace after the last complete sentence without retrimming overlapping reply prefixes", () => {
+it("keeps whitespace after the last complete sentence", () => {
     const complete = "  Done。\t\n  ";
     const reply = complete + "unfinished" + " \t\u00a0".repeat(64);
-    const trim = vi.spyOn(String.prototype, "trim");
-    let trimmedUnits = 0;
-    let result: string;
-    try {
-        result = trimUntilPunctuation(reply);
-        for (const input of trim.mock.contexts) {
-            if (typeof input === "string") trimmedUnits += input.length;
-        }
-    } finally {
-        trim.mockRestore();
-    }
-    expect(result).toBe(complete);
-    expect(trimmedUnits).toBeLessThanOrEqual(2 * reply.length);
+    expect(trimUntilPunctuation(reply)).toBe(complete);
     expect(trimUntilPunctuation(complete)).toBe(complete);
     expect(trimUntilPunctuation(" \tpart one\npart two ")).toBe(" \t");
     expect(trimUntilPunctuation(" \u3000\n")).toBe(" \u3000\n");

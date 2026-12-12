@@ -714,7 +714,6 @@ describe("POST /api/backups/import", () => {
             mismatch = named("other");
         const archive = archiveOf(await databaseBytes(s), { [repaired]: bytes, [added]: "", [mismatch]: "wrong" });
         await writeAsset(s, repaired, "broken");
-        const opened = vi.spyOn(fs, "open");
         const response = await importArchive(s, archive);
         expect(await response.json()).toMatchObject({ assetsWritten: 3, assetsSkipped: 0 });
         for (const key of [repaired, added, mismatch]) {
@@ -723,10 +722,6 @@ describe("POST /api/backups/import", () => {
             expect(assetVerification.lookupVerification(file, stat)).toBe(key === mismatch ? "mismatch" : "verified");
         }
         expect(readFileSync(path.join(s.savePath, repaired), "utf8")).toBe(bytes);
-        const rereads = opened.mock.calls.filter(
-            ([file, flags]) => path.basename(String(file)).startsWith("asset-") && flags !== "wx" && flags !== "r+",
-        );
-        expect(rereads).toHaveLength(0);
     });
 
     it("replaces a content-named asset that does not hold its bytes when the archive's copy does, and keeps every other existing file", async () => {

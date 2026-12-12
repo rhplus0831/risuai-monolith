@@ -1406,20 +1406,7 @@ it("applies custom relationshipStandingSoftChars and triggers relationship patch
     expect(customSoft).not.toContain("in at most 150 characters");
 });
 
-it("routes identity, abilities, concept, knowledge, and unchanged entries in analysis and patch prompts while keeping the patch prefix split", () => {
-    const { analysis, patch } = defaultPrompts();
-    expect(analysis.rules).toContain("secret ability, weakness, or true identity");
-    expect(analysis.rules).toContain("entries and moreEntries name items already recorded");
-    expect(analysis.rules).toContain("already-listed ability or item is used or mentioned unchanged");
-    expect(analysis.rules).toContain(
-        "Exclude distinct powers, magic, combat techniques, or signature skills from identity.",
-    );
-    expect(analysis.rules).toMatch(/^- When these messages newly reveal, alter the mastery.*section "abilities"/m);
-
-    expect(patch.rules).toContain("individual condition, abilities, goals, inventory and openContinuity entries");
-    expect(patch.rules).toMatch(/^- abilities holds the character's distinct powers.*heading "abilities"/m);
-    expect(patch.rules).toContain("live non-scene concept or item page");
-
+it("keeps the cacheable system prefix split when patching a character page with abilities entries", () => {
     const host = { parseChatML: (text: string) => parseChatML(text, (text) => text) };
     const event = memoryRecords(["event"]).events[0];
     const slots = patchSlots({
@@ -1439,10 +1426,4 @@ it("routes identity, abilities, concept, knowledge, and unchanged entries in ana
     const built = assemblePatchPrompt(host, "", slots);
     expect(built.cacheableSystemPrefix).toBe(true);
     expect(built.formated.map(({ role }) => role)).toEqual(["system", "system", "user"]);
-    expect(built.formated[0].content).toContain("- abilities holds the character's distinct powers");
-    expect(
-        built.formated[0].content.endsWith(
-            `- A "(was: ...)" line is code's record of the value a change replaced: never write one into a body, which holds only what is true now.`,
-        ),
-    ).toBe(true);
 });

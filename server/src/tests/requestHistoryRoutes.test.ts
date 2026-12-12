@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync, StatementSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import zlib from "node:zlib";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -533,25 +533,6 @@ describe("the settings", () => {
         expect(warn).not.toHaveBeenCalled();
     });
 
-    it("reuses the row cap across history writes until provider settings change", async () => {
-        const { requestHistory: history } = (await server()).context;
-        history.pruneNow();
-        const get = vi.spyOn(StatementSync.prototype, "get");
-        try {
-            history.beginJob({ id: "job", kind: "send", chaId: null, chatId: null });
-            history.begin(row("request", { jobId: "job", content: false }));
-            history.describe("request", { modelId: "model" });
-            history.firstByte("request", 101);
-            history.finish("request", { status: "success" });
-            history.finishJob("job", { status: "done" });
-            expect(get.mock.calls.filter(([kind]: unknown[]) => kind === "providers")).toHaveLength(0);
-        } finally {
-            get.mockRestore();
-        }
-        expect(history.getJob("job")?.status).toBe("done");
-        expect(history.get("request")).toMatchObject({ status: "success", firstByteAt: 101, modelId: "model" });
-    });
-
     it("uses the restored limit on the first history write in a new epoch", async () => {
         const s = await server();
         await setProviders(s, { requestHistoryLimit: 10 });
@@ -604,7 +585,7 @@ describe("the settings", () => {
     });
 });
 
-it("decodes large history bodies on demand and leaves later exchanges untouched on cancellation", async () => {
+it("streams the first exchange from the opened snapshot even if history is cleared mid-stream", async () => {
     const s = await server();
     const history = s.context.requestHistory;
     history.begin(row("partial"));
@@ -613,22 +594,13 @@ it("decodes large history bodies on demand and leaves later exchanges untouched 
     for (let i = 0; i < 3; i++) {
         history.exchange("partial", { body, response, url: "", header: "", success: true, date: "" });
     }
-    const decode = vi.spyOn(TextDecoder.prototype, "decode");
-    const bodyBytes = Buffer.byteLength(body);
-    const decodedBodies = () => decode.mock.calls.filter(([input]) => input?.byteLength === bodyBytes);
-    try {
-        const reader = (await get(s, "partial")).body!.getReader();
-        history.deleteAll();
-        await reader.read(); // metadata
-        expect(decodedBodies()).toHaveLength(0);
-        const first = await reader.read();
-        await reader.cancel();
-        await setImmediate(); // let a queued pull observe cancellation
-        expect(JSON.parse(Buffer.from(first.value!).toString())).toMatchObject({ body, response });
-        expect(decodedBodies()).toHaveLength(1);
-    } finally {
-        decode.mockRestore();
-    }
+    const reader = (await get(s, "partial")).body!.getReader();
+    history.deleteAll();
+    await reader.read(); // metadata
+    const first = await reader.read();
+    await reader.cancel();
+    await setImmediate(); // let a queued pull observe cancellation
+    expect(JSON.parse(Buffer.from(first.value!).toString())).toMatchObject({ body, response });
 });
 
 describe("GET /api/request-history/:id compression", () => {

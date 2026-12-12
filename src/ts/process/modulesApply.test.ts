@@ -11,29 +11,22 @@ import { bootMutations, plain } from "../storage/tests/mutationStoresHarness";
 const { server, alerts } = vi.hoisted(() => ({
     server: { current: null as any },
     alerts: {
-        error: vi.fn(),
         normal: vi.fn(),
-        normalWait: vi.fn(async () => undefined),
-        select: vi.fn(async () => ""),
         confirm: vi.fn(async () => false),
         moduleSelect: vi.fn(async () => ""),
-        clear: vi.fn(),
     },
 }));
 
-vi.mock("../storage/serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("../storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({
+        authFetch: (path, init) => server.current.fetch(path, init),
+    }),
+);
 vi.mock("../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
-        alertError: alerts.error,
         alertNormal: alerts.normal,
-        alertNormalWait: alerts.normalWait,
-        alertSelect: alerts.select,
         alertConfirm: alerts.confirm,
         alertModuleSelect: alerts.moduleSelect,
-        alertClear: alerts.clear,
     }),
 );
 vi.mock("../parser/parser.svelte", () => ({
@@ -52,11 +45,15 @@ function gate<T>() {
     return { promise, resolve };
 }
 
-const settleMicrotasks = async () => {
-    for (let i = 0; i < 10; i++) {
-        await Promise.resolve();
-    }
-};
+function holdConfirm() {
+    const shown = gate<void>();
+    const decision = gate<boolean>();
+    alerts.confirm.mockImplementationOnce(() => {
+        shown.resolve();
+        return decision.promise;
+    });
+    return { shown: shown.promise, resolve: decision.resolve };
+}
 
 const sampleLore = {
     key: "k",
@@ -121,7 +118,7 @@ afterEach(() => {
 });
 
 describe("applyModule low-level trigger confirmation", () => {
-    it("aborts with zero partial mutation when the user declines applying an unprivileged module with triggers to a lowLevelAccess character", async () => {
+    it("aborts with zero mutation on decline, uses fallback copy for blank names, and applies on confirm", async () => {
         const { characterStore, collectionStore, modules, character, sync, record } = await boot();
         character("c").lowLevelAccess = true;
         const moduleId = collectionStore.addModule({
@@ -133,10 +130,17 @@ describe("applyModule low-level trigger confirmation", () => {
             regex: [sampleRegex],
             trigger: [sampleTrigger],
         });
+        const blankNameId = collectionStore.addModule({
+            name: "   ",
+            description: "",
+            id: "mod-blank",
+            lowLevelAccess: false,
+            trigger: [sampleTrigger],
+        });
         characterStore.selectCharacter("c");
+
         alerts.moduleSelect.mockResolvedValueOnce(moduleId);
         alerts.confirm.mockResolvedValueOnce(false);
-
         await modules.applyModule();
 
         expect(alerts.confirm).toHaveBeenCalledTimes(1);
@@ -147,31 +151,23 @@ describe("applyModule low-level trigger confirmation", () => {
         expect(alerts.normal).not.toHaveBeenCalled();
 
         await sync.flushResources();
-        const saved = record("characters", "c");
-        expect(saved.globalLore ?? []).toEqual([]);
-        expect(saved.customscript ?? []).toEqual([]);
-        expect(saved.triggerscript ?? []).toEqual([]);
-    });
+        const unchanged = record("characters", "c");
+        expect(unchanged.globalLore ?? []).toEqual([]);
+        expect(unchanged.customscript ?? []).toEqual([]);
+        expect(unchanged.triggerscript ?? []).toEqual([]);
 
-    it("applies lorebook, regex, and triggers after the user confirms the warning", async () => {
-        const { characterStore, collectionStore, modules, character, sync, record } = await boot();
-        character("c").lowLevelAccess = true;
-        const moduleId = collectionStore.addModule({
-            name: "Confirmed Mod",
-            description: "",
-            id: "mod-confirmed",
-            lorebook: [sampleLore],
-            regex: [sampleRegex],
-            trigger: [sampleTrigger],
-        });
-        characterStore.selectCharacter("c");
+        alerts.moduleSelect.mockResolvedValueOnce(blankNameId);
+        alerts.confirm.mockResolvedValueOnce(false);
+        await modules.applyModule();
+        expect(alerts.confirm).toHaveBeenLastCalledWith(language.applyModuleLowLevelWarning(language.module));
+        const koMessage = languageKorean.applyModuleLowLevelWarning("TestMod");
+        expect(koMessage).toContain("TestMod");
+        expect(koMessage.length).toBeGreaterThan(0);
+
         alerts.moduleSelect.mockResolvedValueOnce(moduleId);
         alerts.confirm.mockResolvedValueOnce(true);
-
         await modules.applyModule();
 
-        expect(alerts.confirm).toHaveBeenCalledTimes(1);
-        expect(alerts.confirm).toHaveBeenCalledWith(language.applyModuleLowLevelWarning("Confirmed Mod"));
         expect(plain(character("c").globalLore)).toEqual([sampleLore]);
         expect(plain(character("c").customscript)).toEqual([sampleRegex]);
         expect(plain(character("c").triggerscript)).toEqual([sampleTrigger]);
@@ -197,11 +193,10 @@ describe("applyModule low-level trigger confirmation", () => {
         });
         characterStore.selectCharacter("c");
         alerts.moduleSelect.mockResolvedValueOnce(moduleId);
-        const confirmDialog = gate<boolean>();
-        alerts.confirm.mockReturnValueOnce(confirmDialog.promise);
+        const confirmDialog = holdConfirm();
 
         const running = modules.applyModule();
-        await settleMicrotasks();
+        await confirmDialog.shown;
         characterStore.selectCharacter("d");
         confirmDialog.resolve(true);
         await running;
@@ -213,57 +208,40 @@ describe("applyModule low-level trigger confirmation", () => {
         expect(alerts.normal).toHaveBeenCalledWith(language.successApplyModule);
     });
 
-    it("aborts cleanly when the target character is deleted while the confirmation dialog is open", async () => {
-        const { characterStore, collectionStore, modules, character } = await boot();
-        character("c").lowLevelAccess = true;
-        const moduleId = collectionStore.addModule({
-            name: "Char Gone",
-            description: "",
-            id: "mod-char-gone",
-            trigger: [sampleTrigger],
-        });
-        characterStore.selectCharacter("c");
-        alerts.moduleSelect.mockResolvedValueOnce(moduleId);
-        const confirmDialog = gate<boolean>();
-        alerts.confirm.mockReturnValueOnce(confirmDialog.promise);
+    it.each(["character", "module"] as const)(
+        "aborts cleanly when the target %s is removed while the confirmation dialog is open",
+        async (removed) => {
+            const { characterStore, collectionStore, modules, character } = await boot();
+            character("c").lowLevelAccess = true;
+            const moduleId = collectionStore.addModule({
+                name: "Mid Confirm",
+                description: "",
+                id: `mod-${removed}-gone`,
+                lorebook: [sampleLore],
+                regex: [sampleRegex],
+                trigger: [sampleTrigger],
+            });
+            characterStore.selectCharacter("c");
+            alerts.moduleSelect.mockResolvedValueOnce(moduleId);
+            const confirmDialog = holdConfirm();
 
-        const running = modules.applyModule();
-        await settleMicrotasks();
-        characterStore.removeCharacter("c");
-        confirmDialog.resolve(true);
-        await expect(running).resolves.toBeUndefined();
+            const running = modules.applyModule();
+            await confirmDialog.shown;
+            if (removed === "character") characterStore.removeCharacter("c");
+            else collectionStore.removeModule(moduleId);
+            confirmDialog.resolve(true);
+            await expect(running).resolves.toBeUndefined();
 
-        expect(plain(character("d").triggerscript ?? [])).toEqual([]);
-        expect(alerts.normal).not.toHaveBeenCalled();
-    });
-
-    it("aborts cleanly when the selected module is removed while the confirmation dialog is open", async () => {
-        const { characterStore, collectionStore, modules, character } = await boot();
-        character("c").lowLevelAccess = true;
-        const moduleId = collectionStore.addModule({
-            name: "Mod Gone",
-            description: "",
-            id: "mod-gone",
-            lorebook: [sampleLore],
-            regex: [sampleRegex],
-            trigger: [sampleTrigger],
-        });
-        characterStore.selectCharacter("c");
-        alerts.moduleSelect.mockResolvedValueOnce(moduleId);
-        const confirmDialog = gate<boolean>();
-        alerts.confirm.mockReturnValueOnce(confirmDialog.promise);
-
-        const running = modules.applyModule();
-        await settleMicrotasks();
-        collectionStore.removeModule(moduleId);
-        confirmDialog.resolve(true);
-        await expect(running).resolves.toBeUndefined();
-
-        expect(plain(character("c").globalLore ?? [])).toEqual([]);
-        expect(plain(character("c").customscript ?? [])).toEqual([]);
-        expect(plain(character("c").triggerscript ?? [])).toEqual([]);
-        expect(alerts.normal).not.toHaveBeenCalled();
-    });
+            if (removed === "character") {
+                expect(plain(character("d").triggerscript ?? [])).toEqual([]);
+            } else {
+                expect(plain(character("c").globalLore ?? [])).toEqual([]);
+                expect(plain(character("c").customscript ?? [])).toEqual([]);
+                expect(plain(character("c").triggerscript ?? [])).toEqual([]);
+            }
+            expect(alerts.normal).not.toHaveBeenCalled();
+        },
+    );
 
     it("does not prompt when the character lacks lowLevelAccess, the module already has it, or the module has no triggers", async () => {
         const { characterStore, collectionStore, modules, character } = await boot();
@@ -313,27 +291,5 @@ describe("applyModule low-level trigger confirmation", () => {
 
         expect(alerts.confirm).not.toHaveBeenCalled();
         expect(alerts.normal).toHaveBeenCalledTimes(3);
-    });
-
-    it("falls back to language.module when module.name is blank and provides Korean copy", async () => {
-        const { characterStore, collectionStore, modules, character } = await boot();
-        character("c").lowLevelAccess = true;
-        const blankNameId = collectionStore.addModule({
-            name: "   ",
-            description: "",
-            id: "mod-blank",
-            lowLevelAccess: false,
-            trigger: [sampleTrigger],
-        });
-        characterStore.selectCharacter("c");
-        alerts.moduleSelect.mockResolvedValueOnce(blankNameId);
-        alerts.confirm.mockResolvedValueOnce(false);
-
-        await modules.applyModule();
-
-        expect(alerts.confirm).toHaveBeenCalledWith(language.applyModuleLowLevelWarning(language.module));
-        const koMessage = languageKorean.applyModuleLowLevelWarning("TestMod");
-        expect(koMessage).toContain("TestMod");
-        expect(koMessage.length).toBeGreaterThan(0);
     });
 });

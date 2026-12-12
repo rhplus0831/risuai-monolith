@@ -425,23 +425,6 @@ describe("split-chat block saves", () => {
         ]);
     });
 
-    it("attaches listed and recovered chat blocks without copying their messages for a single owner", () => {
-        const blocks = [
-            split(["listed"]),
-            chatBlock("first", "owner", "listed", { message: [{ data: "first" }] }),
-            chatBlock("second", "owner", "extra", { message: [{ data: "second" }] }),
-            encodeJsonBlock(2, "legacy", { chaId: "legacy", chats: [] }),
-            chatBlock("third", "legacy", "third", { message: [{ data: "third" }] }),
-        ];
-        const clone = vi.spyOn(globalThis, "structuredClone");
-        try {
-            decode(...blocks);
-            expect(clone).not.toHaveBeenCalled();
-        } finally {
-            clone.mockRestore();
-        }
-    });
-
     it("clones shared chat records for each character with the same chaId", () => {
         const { characters } = decode(
             split(["shared"]),

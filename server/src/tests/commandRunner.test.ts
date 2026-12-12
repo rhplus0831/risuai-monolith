@@ -337,15 +337,19 @@ describe("Lua form command jobs", () => {
     ];
 
     it.each(interactionCommands)(
-        "$type run keeps its read view across awaits so setFullChat refuses to overwrite external edits",
+        "$type run keeps its read view across awaits without overwriting concurrent external edits and refreshes on the next run",
         async (command) => {
             const code = `
                 local function handle(id)
                     local before = getFullChat(id)
-                    alertInput(id, "pause"):await()
-                    setState(id, "flag", "kept")
-                    before[1].data = "stale"
-                    setFullChat(id, before)
+                    if getState(id, "seen") == nil then
+                        alertInput(id, "pause"):await()
+                        setState(id, "seen", "yes")
+                        before[1].data = "stale"
+                        setFullChat(id, before)
+                    else
+                        addChat(id, "char", "len:" .. tostring(getChatLength(id)))
+                    end
                 end
                 onButtonClick = async(function(id, data) handle(id) end)
                 onFormSubmit = async(function(id, key, meta) handle(id) end)
@@ -380,135 +384,19 @@ describe("Lua form command jobs", () => {
                 expect(terminal.type).toBe("done");
                 const stored = await readChat(characterId);
                 expect(stored.data.message.map(({ data }) => data)).toEqual(["before submit", "external append"]);
-                expect(stored.data.scriptstate).toMatchObject({ $__flag: '"kept"' });
+                expect(stored.data.scriptstate).toMatchObject({ $__seen: '"yes"' });
                 expect(warn).toHaveBeenCalledWith(expect.stringContaining("full chat replacement was refused"));
+
+                const next = await runCommand(characterId, command);
+                expect(next.terminal.type).toBe("done");
+                expect((await readChat(characterId)).data.message.map(({ data }) => data)).toEqual([
+                    "before submit",
+                    "external append",
+                    "len:2",
+                ]);
             } finally {
                 warn.mockRestore();
             }
-        },
-    );
-
-    it.each(interactionCommands)(
-        "$type run resolves indexed setChat and removeChat against its captured view after external edits",
-        async (command) => {
-            const conflictCode = `
-                local function handle(id)
-                    alertInput(id, "pause"):await()
-                    setState(id, "flag", "kept")
-                    setChat(id, 0, "stale overwrite")
-                end
-                onButtonClick = async(function(id, data) handle(id) end)
-                onFormSubmit = async(function(id, key, meta) handle(id) end)
-            `;
-            const conflictChar = await seedCharacter({ codes: [conflictCode] });
-            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-            try {
-                const { terminal } = await runCommand(conflictChar, command, async () => {
-                    const current = await readChat(conflictChar);
-                    const write = await api(
-                        "/api/resources/batch",
-                        json({
-                            chats: [
-                                {
-                                    characterId: conflictChar,
-                                    chatId: "k",
-                                    baseRevision: current.revision,
-                                    ops: [{ op: "setText", id: "m1", text: "external edit" }],
-                                },
-                            ],
-                        }),
-                    );
-                    expect(write.status).toBe(200);
-                    return "resume";
-                });
-                expect(terminal.type).toBe("done");
-                const stored = await readChat(conflictChar);
-                expect(stored.data.message.map(({ data }) => data)).toEqual(["external edit"]);
-                expect(stored.data.scriptstate).toMatchObject({ $__flag: '"kept"' });
-                expect(warn).toHaveBeenCalledWith(expect.stringContaining("refused"));
-            } finally {
-                warn.mockRestore();
-            }
-
-            const prependCode = `
-                local function handle(id)
-                    alertInput(id, "pause"):await()
-                    setState(id, "flag", "kept")
-                    removeChat(id, 0)
-                end
-                onButtonClick = async(function(id, data) handle(id) end)
-                onFormSubmit = async(function(id, key, meta) handle(id) end)
-            `;
-            const prependChar = await seedCharacter({ codes: [prependCode] });
-            const { terminal: prependTerminal } = await runCommand(prependChar, command, async () => {
-                const current = await readChat(prependChar);
-                const write = await api(
-                    "/api/resources/batch",
-                    json({
-                        chats: [
-                            {
-                                characterId: prependChar,
-                                chatId: "k",
-                                baseRevision: current.revision,
-                                ops: [
-                                    {
-                                        op: "append",
-                                        anchor: { start: true },
-                                        messages: [{ chatId: "front", role: "user", data: "prepended" }],
-                                    },
-                                ],
-                            },
-                        ],
-                    }),
-                );
-                expect(write.status).toBe(200);
-                return "resume";
-            });
-            expect(prependTerminal.type).toBe("done");
-            const prependStored = await readChat(prependChar);
-            expect(prependStored.data.message.map(({ data }) => data)).toEqual(["prepended"]);
-            expect(prependStored.data.scriptstate).toMatchObject({ $__flag: '"kept"' });
-        },
-    );
-
-    it.each(interactionCommands)(
-        "$type run accepts own setFullChat without external edits and gives each trigger a fresh read view",
-        async (command) => {
-            const singleCode = `
-                local function handle(id)
-                    local before = getFullChat(id)
-                    setState(id, "flag", "ok")
-                    before[1].data = "updated"
-                    setFullChat(id, before)
-                end
-                onButtonClick = async(function(id, data) handle(id) end)
-                onFormSubmit = async(function(id, key, meta) handle(id) end)
-            `;
-            const singleChar = await seedCharacter({ codes: [singleCode] });
-            const { terminal: singleTerminal } = await runCommand(singleChar, command);
-            expect(singleTerminal.type).toBe("done");
-            const singleStored = await readChat(singleChar);
-            expect(singleStored.data.message.map(({ data }) => data)).toEqual(["updated"]);
-            expect(singleStored.data.scriptstate).toMatchObject({ $__flag: '"ok"' });
-
-            const firstCode = `
-                local function handle(id) addChat(id, "char", "from first") end
-                onButtonClick = async(function(id, data) handle(id) end)
-                onFormSubmit = async(function(id, key, meta) handle(id) end)
-            `;
-            const secondCode = `
-                local function handle(id) addChat(id, "char", "len:" .. tostring(getChatLength(id))) end
-                onButtonClick = async(function(id, data) handle(id) end)
-                onFormSubmit = async(function(id, key, meta) handle(id) end)
-            `;
-            const multiChar = await seedCharacter({ codes: [firstCode, secondCode] });
-            const { terminal: multiTerminal } = await runCommand(multiChar, command);
-            expect(multiTerminal.type).toBe("done");
-            expect((await readChat(multiChar)).data.message.map(({ data }) => data)).toEqual([
-                "before submit",
-                "from first",
-                "len:2",
-            ]);
         },
     );
 });

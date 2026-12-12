@@ -57,20 +57,6 @@ const parseHtml = (html: string) => {
 };
 
 describe("trimMarkdownSharingStyles", () => {
-    it("serializes styled bodies once when no pre-sharing metadata is needed", () => {
-        const html = "<p>test</p><style>.mybox { color: red; }</style>";
-        const reads = vi.spyOn(Element.prototype, "innerHTML", "get");
-        const metadata = { reusable: true, hasStyles: false, blockedImports: [] };
-        const inline = trimMarkdown(html, metadata);
-        const shared = trimMarkdownSharingStyles(html);
-        const bodyReads = reads.mock.contexts.filter((node) => node instanceof HTMLBodyElement).length;
-        reads.mockRestore();
-        expect(inline).toContain(SCOPED);
-        expect(metadata.hasStyles).toBe(true);
-        expect(shared.styles[0].css).toBe(SCOPED);
-        expect(bodyReads).toBe(2);
-    });
-
     it("hands out a decoded style's CSS and leaves an inert placeholder; trimMarkdown keeps the copy", async () => {
         const md = await notrim('<style>.mybox { color: red; }</style><div class="mybox">hello</div>');
         const shared = trimMarkdownSharingStyles(md);

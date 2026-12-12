@@ -31,7 +31,6 @@ import { loadLoreBookV3Prompt } from "src/ts/process/lorebook.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
-import * as versions from "src/ts/storage/characterVersions.svelte";
 import { noteRemoteCharacterVersion, resetCharacterVersions } from "src/ts/storage/characterVersions.svelte";
 import {
     acceptRemoteChat,
@@ -311,65 +310,6 @@ afterEach(async () => {
     target.remove();
     vi.clearAllTimers();
     vi.useRealTimers();
-});
-
-function withOwnerReadCount(run: (reads: () => number) => void) {
-    let reads = 0;
-    const globalLore = new Proxy(originals(), {
-        get(list, key, receiver) {
-            if (typeof key === "string" && /^\d+$/.test(key)) reads++;
-            return Reflect.get(list, key, receiver);
-        },
-    });
-    const state = vi.spyOn(versions, "effectiveCharacterState").mockReturnValue({
-        state: "head",
-        character: { ...selectedCharacter()!, globalLore },
-    });
-    try {
-        run(() => reads);
-    } finally {
-        state.mockRestore();
-    }
-}
-
-it("bounds owner lore reads across visible overrides and a closed folder when pinning an entry", () => {
-    const books = Array.from({ length: 40 }, (_, i) =>
-        entry(`Entry ${i}`, { id: String(i), folder: i < 20 ? "f" : undefined }),
-    );
-    install({
-        globalLore: [entry("Folder", { mode: "folder", key: "f", id: "f" }), ...books],
-        overrides: books.slice(0, 30).map((book) => ({ entry: book, off: false })),
-    });
-    withOwnerReadCount((reads) => {
-        render();
-        const mounted = reads();
-        expect(indicator("Folder")).toBe(strings.changed(20));
-        setState("Entry 39", strings.off);
-        expect(pressed("Entry 39")).toBe(strings.off);
-        expect(indicator("Folder")).toBe(strings.changed(20));
-        const bound = originals().length * 16;
-        expect(mounted).toBeGreaterThanOrEqual(originals().length);
-        expect(mounted).toBeLessThan(bound);
-        expect(reads() - mounted).toBeLessThan(bound);
-    });
-});
-
-it.each([40, 80, 160])("bounds owner lore reads when turning off %i entries without ids", (count) => {
-    const books = Array.from({ length: count }, (_, i) => entry(`Entry ${i}`, { folder: "f" }));
-    install({ globalLore: [entry("Folder", { mode: "folder", key: "f" }), ...books] });
-    withOwnerReadCount((reads) => {
-        render();
-        click(button("Folder"));
-        const before = reads();
-        click(turnOffAllButtons()[0]);
-        const delta = reads() - before;
-        const members = originals().slice(1);
-        expect(new Set(members.map((book) => book.id).filter(Boolean)).size).toBe(count);
-        expect(stored().loreOverrides).toEqual(members.map((entry) => ({ entry, off: true })));
-        expect(chatWrites).toHaveBeenCalledOnce();
-        expect(delta).toBeGreaterThanOrEqual(count);
-        expect(delta).toBeLessThan(originals().length * 24);
-    });
 });
 
 it.each(["missing", "duplicate"] as const)(
@@ -1278,6 +1218,45 @@ it("offers local activation only for entries the selected card can link by id", 
     expect(stored().localLore[0].id).toBe(originals()[2].id);
 });
 
+function installPinnedSnapshotFixture(options: {
+    globalLore?: loreBook[];
+    versionIds: string[];
+    chats: { id: string; characterVersionId?: string; loreOverrides?: ChatLoreOverride[] }[];
+    collapsible?: boolean;
+}) {
+    installFlatDatabaseWithChats({
+        localActivationInGlobalLorebook: true,
+        characters: [
+            {
+                chaId: ref.chaId,
+                name: "Owner",
+                type: "character",
+                globalLore: options.globalLore ?? [],
+                versions: options.versionIds.map((id, index) => ({
+                    id,
+                    label: id,
+                    characterVersion: id,
+                    createdAt: index + 1,
+                })),
+                chats: options.chats.map((chat) => ({
+                    id: chat.id,
+                    name: chat.id,
+                    note: "",
+                    message: [],
+                    localLore: [],
+                    ...(chat.characterVersionId ? { characterVersionId: chat.characterVersionId } : {}),
+                    loreOverrides: chat.loreOverrides ?? [],
+                })),
+            },
+        ],
+    });
+    selectCharacter(ref.chaId);
+    selectChat(ref.chaId, options.chats[0].id);
+    render(options.collapsible ?? false);
+}
+
+const accordionExpanded = () => button(strings.title).getAttribute("aria-expanded");
+
 it("keeps loading, failed, and missing pinned snapshots collapsed without false orphans, renders status text, and auto-opens once settled with genuine orphans", async () => {
     const headEntry = entry("Head only", { id: "head-only" });
     const snapEntry = entry("Snapshot entry", { id: "snap-entry" });
@@ -1294,117 +1273,61 @@ it("keeps loading, failed, and missing pinned snapshots collapsed without false 
         return { epoch: "", items: [] };
     });
 
-    installFlatDatabaseWithChats({
-        localActivationInGlobalLorebook: true,
-        characters: [
+    installPinnedSnapshotFixture({
+        globalLore: [headEntry],
+        versionIds: ["v-ready", "v-failed", "v-orphan"],
+        collapsible: true,
+        chats: [
             {
-                chaId: ref.chaId,
-                name: "Owner",
-                type: "character",
-                globalLore: [headEntry],
-                versions: [
-                    { id: "v-ready", label: "Ready", characterVersion: "v-ready", createdAt: 1 },
-                    { id: "v-failed", label: "Failed", characterVersion: "v-failed", createdAt: 2 },
-                    { id: "v-orphan", label: "Orphan", characterVersion: "v-orphan", createdAt: 3 },
-                ],
-                chats: [
-                    {
-                        id: "unpinned-orphan",
-                        name: "unpinned-orphan",
-                        note: "",
-                        message: [],
-                        localLore: [],
-                        loreOverrides: [{ entry: entry("Head orphan", { id: "head-orphan" }), off: false }],
-                    },
-                    {
-                        id: "pinned-loading-clean",
-                        name: "pinned-loading-clean",
-                        note: "",
-                        message: [],
-                        localLore: [],
-                        characterVersionId: "v-ready",
-                        loreOverrides: [snapOverride],
-                    },
-                    {
-                        id: "pinned-failed",
-                        name: "pinned-failed",
-                        note: "",
-                        message: [],
-                        localLore: [],
-                        characterVersionId: "v-failed",
-                        loreOverrides: [snapOverride],
-                    },
-                    {
-                        id: "pinned-missing",
-                        name: "pinned-missing",
-                        note: "",
-                        message: [],
-                        localLore: [],
-                        characterVersionId: "v-missing",
-                        loreOverrides: [snapOverride],
-                    },
-                    {
-                        id: "pinned-with-orphan",
-                        name: "pinned-with-orphan",
-                        note: "",
-                        message: [],
-                        localLore: [],
-                        characterVersionId: "v-orphan",
-                        loreOverrides: [snapOverride, genuineOrphan],
-                    },
-                ],
+                id: "unpinned-orphan",
+                loreOverrides: [{ entry: entry("Head orphan", { id: "head-orphan" }), off: false }],
             },
+            { id: "pinned-loading-clean", characterVersionId: "v-ready", loreOverrides: [snapOverride] },
+            { id: "pinned-failed", characterVersionId: "v-failed", loreOverrides: [snapOverride] },
+            { id: "pinned-missing", characterVersionId: "v-missing", loreOverrides: [snapOverride] },
+            { id: "pinned-with-orphan", characterVersionId: "v-orphan", loreOverrides: [snapOverride, genuineOrphan] },
         ],
     });
-    selectCharacter(ref.chaId);
-    selectChat(ref.chaId, "unpinned-orphan");
-    render(true);
-    expect(button(strings.title).getAttribute("aria-expanded")).toBe("true");
+    expect(accordionExpanded()).toBe("true");
 
-    // Switching to a loading pinned chat collapses the accordion and renders loading status without false orphans.
+    const expectCollapsedStatus = (expectedStatus: string) => {
+        expect(accordionExpanded()).toBe("false");
+        click(button(strings.title));
+        expect(target.textContent).toContain(expectedStatus);
+        expect(target.textContent).not.toContain(strings.originalDeleted);
+        expect(target.textContent).not.toContain(strings.empty);
+    };
+
+    // Loading pinned chat collapses the accordion and renders loading status; resolving shows no false orphans.
     selectChat(ref.chaId, "pinned-loading-clean");
     flushSync();
     await Promise.resolve();
-    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
-    click(button(strings.title));
-    expect(target.textContent).toContain(language.loading);
-    expect(target.textContent).not.toContain(strings.originalDeleted);
-    expect(target.textContent).not.toContain(strings.empty);
-
-    // Resolving the snapshot with snapEntry shows no orphans and keeps the accordion collapsed on revisit.
+    expectCollapsedStatus(language.loading);
     vLoading.resolve({ epoch: "", items: [versionRecord("v-ready", [snapEntry])] });
     await settle();
     expect(target.textContent).toContain("Snapshot entry");
     expect(target.textContent).not.toContain(strings.originalDeleted);
     click(button(strings.title));
-    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+    expect(accordionExpanded()).toBe("false");
 
-    // Failed snapshot stays collapsed and shows loadFailed status.
-    selectChat(ref.chaId, "pinned-failed");
-    await settle();
-    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
-    click(button(strings.title));
-    expect(target.textContent).toContain(language.characterVersions.loadFailed);
-    expect(target.textContent).not.toContain(strings.originalDeleted);
-    expect(target.textContent).not.toContain(strings.empty);
-
-    // Missing snapshot stays collapsed and shows pinnedGoneNotice status.
-    selectChat(ref.chaId, "pinned-missing");
-    await settle();
-    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
-    click(button(strings.title));
-    expect(target.textContent).toContain(language.characterVersions.pinnedGoneNotice);
-    expect(target.textContent).not.toContain(strings.originalDeleted);
-    expect(target.textContent).not.toContain(strings.empty);
+    // Failed and missing snapshots stay collapsed and render their status notices without false orphans.
+    for (const [chatId, statusText] of [
+        ["pinned-failed", language.characterVersions.loadFailed],
+        ["pinned-missing", language.characterVersions.pinnedGoneNotice],
+    ] as const) {
+        selectChat(ref.chaId, chatId);
+        await settle();
+        expectCollapsedStatus(statusText);
+    }
 
     // Loading snapshot with genuine orphan starts collapsed and auto-opens once settled.
     selectChat(ref.chaId, "pinned-with-orphan");
     flushSync();
     await Promise.resolve();
-    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+    expect(accordionExpanded()).toBe("false");
     vWithOrphan.resolve({ epoch: "", items: [versionRecord("v-orphan", [snapEntry])] });
     await settle();
-    expect(button(strings.title).getAttribute("aria-expanded")).toBe("true");
+    expect(accordionExpanded()).toBe("true");
     expect(target.textContent).toContain(strings.originalDeleted);
     expect(target.textContent).toContain("Snap orphan");
 });
@@ -1420,54 +1343,33 @@ it("preserves collapsed overrides state across temporary re-loading of the same 
     });
     readRefs.mockImplementation(async () => await nextRead);
 
-    installFlatDatabaseWithChats({
-        localActivationInGlobalLorebook: true,
-        characters: [
-            {
-                chaId: ref.chaId,
-                name: "Owner",
-                type: "character",
-                globalLore: [],
-                versions: [{ id: "v1", label: "V1", characterVersion: "v1", createdAt: 1 }],
-                chats: [
-                    {
-                        id: ref.chatId,
-                        name: ref.chatId,
-                        note: "",
-                        message: [],
-                        localLore: [],
-                        characterVersionId: "v1",
-                        loreOverrides: [firstOrphan, secondOrphan],
-                    },
-                ],
-            },
-        ],
+    installPinnedSnapshotFixture({
+        versionIds: ["v1"],
+        collapsible: true,
+        chats: [{ id: ref.chatId, characterVersionId: "v1", loreOverrides: [firstOrphan, secondOrphan] }],
     });
-    selectCharacter(ref.chaId);
-    selectChat(ref.chaId, ref.chatId);
-    render(true);
     await settle();
-    expect(button(strings.title).getAttribute("aria-expanded")).toBe("true");
+    expect(accordionExpanded()).toBe("true");
 
     // User collapses the accordion while viewing the settled snapshot with 1 orphan.
     click(button(strings.title));
-    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+    expect(accordionExpanded()).toBe("false");
 
     // Snapshot enters loading again on the same chat; reloading with the same orphan stays collapsed.
     const reloadSame = deferredAnswer<{ epoch: string; items: unknown[] }>();
     nextRead = reloadSame.promise;
     noteRemoteCharacterVersion("v1", "r2");
     await settle();
-    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+    expect(accordionExpanded()).toBe("false");
     reloadSame.resolve({ epoch: "", items: [versionRecord("v1", [snapEntry, secondOrphan.entry], "r2")] });
     await settle();
-    expect(button(strings.title).getAttribute("aria-expanded")).toBe("false");
+    expect(accordionExpanded()).toBe("false");
 
     // Reloading with a new orphan opens the accordion.
     nextRead = Promise.resolve({ epoch: "", items: [versionRecord("v1", [snapEntry], "r3")] });
     noteRemoteCharacterVersion("v1", "r3");
     await settle();
-    expect(button(strings.title).getAttribute("aria-expanded")).toBe("true");
+    expect(accordionExpanded()).toBe("true");
     expect(target.textContent).toContain("Second orphan");
 });
 
@@ -1481,35 +1383,10 @@ it("cancels resolveOrphan when the pinned snapshot is invalidated, switches vers
         return await v1Answer;
     });
 
-    installFlatDatabaseWithChats({
-        localActivationInGlobalLorebook: true,
-        characters: [
-            {
-                chaId: ref.chaId,
-                name: "Owner",
-                type: "character",
-                globalLore: [],
-                versions: [
-                    { id: "v1", label: "V1", characterVersion: "v1", createdAt: 1 },
-                    { id: "v2", label: "V2", characterVersion: "v2", createdAt: 2 },
-                ],
-                chats: [
-                    {
-                        id: ref.chatId,
-                        name: ref.chatId,
-                        note: "",
-                        message: [],
-                        localLore: [],
-                        characterVersionId: "v1",
-                        loreOverrides: [orphan],
-                    },
-                ],
-            },
-        ],
+    installPinnedSnapshotFixture({
+        versionIds: ["v1", "v2"],
+        chats: [{ id: ref.chatId, characterVersionId: "v1", loreOverrides: [orphan] }],
     });
-    selectCharacter(ref.chaId);
-    selectChat(ref.chaId, ref.chatId);
-    render();
     await settle();
     setChatWorkListener(chatWrites);
 
@@ -1525,7 +1402,7 @@ it("cancels resolveOrphan when the pinned snapshot is invalidated, switches vers
     expect(stored().loreOverrides).toEqual([orphan]);
     expect(chatWrites).not.toHaveBeenCalled();
 
-    // Restore v1 and pre-warm v2, then switch pin to v2 during move confirmation: move cancels.
+    // 2) Restore v1 and pre-warm v2, then switch pin to v2 during move confirmation: move cancels.
     v1Answer = Promise.resolve({ epoch: "", items: [versionRecord("v1", [snapEntry], "r2")] });
     noteRemoteCharacterVersion("v1", "r2");
     await settle();

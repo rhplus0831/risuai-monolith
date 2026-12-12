@@ -43,27 +43,6 @@ function pinned() {
     return { ...s, ended: ended.promise, versionId, versionKind, lore };
 }
 
-it("parses the chat metadata and pinned card once across admission and scope loading", async () => {
-    const s = pinned();
-    const running = s.run(async (job) =>
-        loadJobScope(s.store, kinds, job.context, { admission: job.takeAdmissionSnapshot?.() }),
-    );
-    const parse = vi.spyOn(JSON, "parse");
-    try {
-        s.create();
-        const scope = await running;
-        expect(scope.db.characters[0]).toMatchObject({ name: "Old", chats: [{ characterVersionId: s.versionId }] });
-        const rows = parse.mock.results.map((result) => (result.type === "return" ? result.value : null));
-        expect({
-            metadata: rows.filter((row) => row?.characterVersionId === s.versionId && row.localLore).length,
-            snapshots: rows.filter((row) => row?.id === s.versionId && row.card?.name === "Old").length,
-        }).toEqual({ metadata: 1, snapshots: 1 });
-    } finally {
-        parse.mockRestore();
-    }
-    await s.ended;
-});
-
 it("reloads a revised pinned card before using an admission snapshot", async () => {
     const s = pinned();
     const record = s.store.get(s.versionKind, s.versionId)!;

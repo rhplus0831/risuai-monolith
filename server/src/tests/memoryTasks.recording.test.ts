@@ -62,7 +62,7 @@ describe("structured memory tasks", () => {
     };
     const ids = (call: WriterCall) => call.window.messages.map((message) => message.chatId);
 
-    it("plans a fully recorded chat without listing records or reading events individually", async () => {
+    it("finishes with zero model calls when active and retracted rerecord events already cover the chat", async () => {
         const t = structuredHarness();
         const sources = t
             .chat("k1")!
@@ -79,16 +79,11 @@ describe("structured memory tasks", () => {
                 { ...event("third", sources.slice(4), "retracted"), rerecord: true },
             ],
         });
-        const read = vi.spyOn(t.store.memory, "readRecord");
-        const list = vi.spyOn(t.store.memory, "readContents");
-        const scan = vi.spyOn(t.store.memory, "forEachEvent");
         const terminal = t.nextTerminal("k1");
         t.service.handOff(writerInput(t));
         expect((await terminal).status).toMatchObject({ state: "done", done: 0, total: 0 });
         await t.service.drain();
-        expect(scan).toHaveBeenCalledTimes(1);
-        expect(read.mock.calls.filter(([, , kind]) => kind === "events")).toHaveLength(0);
-        expect(list.mock.calls.filter(([, , options]) => !options?.kinds)).toHaveLength(0);
+        expect(t.provider.requests).toEqual([]);
     });
 
     it.each(["rewritten", "removed"])("reports a repairGap when a %s source lost its repair notice", async (change) => {

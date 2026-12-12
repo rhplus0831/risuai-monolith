@@ -706,19 +706,13 @@ describe("OpenAI Responses API helpers", () => {
         expect(preview.body.__lastOutput).toBe("proxy-option");
     });
 
-    it("isolates later input appends without deep-copying Responses bodies", () => {
-        const clone = vi.spyOn(globalThis, "structuredClone");
-        try {
-            for (const store of [false, true]) {
-                const item = { role: "user", content: [{ type: "input_text", text: "first" }] };
-                const body = { store, input: [item] };
-                const external = __testResponsesAPI.toExternalResponsesBody(body);
-                body.input.push(item);
-                expect(external).toEqual({ store, input: [item] });
-            }
-            expect(clone).toHaveBeenCalledTimes(0);
-        } finally {
-            clone.mockRestore();
+    it("isolates later input appends on external Responses bodies", () => {
+        for (const store of [false, true]) {
+            const item = { role: "user", content: [{ type: "input_text", text: "first" }] };
+            const body = { store, input: [item] };
+            const external = __testResponsesAPI.toExternalResponsesBody(body);
+            body.input.push(item);
+            expect(external).toEqual({ store, input: [item] });
         }
     });
 

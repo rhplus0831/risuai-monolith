@@ -215,6 +215,9 @@ describe.each([
     });
     const audio = { type: "audio" as const, base64: "data:audio/mpeg;base64,BBBB" };
 
+    const okUpstream = () =>
+        format === LLMFormat.OpenAICompatible ? chat("ok") : json({ status: "completed", output_text: "ok" });
+
     it.each([
         { label: "audio alone", text: "", later: false, refuse: true },
         { label: "captioned audio", text: "Describe this", later: false, refuse: false },
@@ -239,39 +242,49 @@ describe.each([
         const { calls, result } = await run({
             settings: { preset, providers: { requestInterceptions: [endRule("user")] } },
             arg: { ...prompt(), formated },
-            upstream: () =>
-                format === LLMFormat.OpenAICompatible ? chat("ok") : json({ status: "completed", output_text: "ok" }),
+            upstream: okUpstream,
         });
         expect(calls).toHaveLength(refuse ? 0 : 1);
-        if (refuse)
-            expect(result).toMatchObject({ type: "fail", result: expect.stringContaining("audio"), noRetry: true });
-        else expect(result).toMatchObject({ type: "success", result: "ok" });
+        expect(result).toMatchObject(
+            refuse
+                ? { type: "fail", result: expect.stringContaining("audio"), noRetry: true }
+                : { type: "success", result: "ok" },
+        );
     });
 
-    it.each(["user", "bot", "system"] as const)("refuses audio alone despite a %s end rule", async (role) => {
-        const { calls, result } = await run({
-            settings: {
-                preset: {
-                    customAPIFormat: format,
-                    // Convert the system rule to a user message and merge it into the attachment turn.
-                    enableCustomFlags: role === "system",
-                    customFlags: [LLMFlags.requiresAlternateRole],
+    it.each([
+        { label: "a user end rule", content: "", endRole: "user" as const },
+        { label: "a bot end rule", content: "", endRole: "bot" as const },
+        { label: "a merged system end rule", content: "", endRole: "system" as const, mergeSystem: true },
+        { label: "whitespace text and a trailing system message", content: " ", trailingSystem: true },
+    ])(
+        "refuses an unsupported audio-only turn with $label",
+        async ({ content, endRole, mergeSystem, trailingSystem }) => {
+            const { calls, result } = await run({
+                settings: {
+                    preset: {
+                        customAPIFormat: format,
+                        ...(mergeSystem
+                            ? { enableCustomFlags: true, customFlags: [LLMFlags.requiresAlternateRole] }
+                            : {}),
+                    },
+                    ...(endRole ? { providers: { requestInterceptions: [endRule(endRole)] } } : {}),
                 },
-                providers: { requestInterceptions: [endRule(role)] },
-            },
-            arg: {
-                ...prompt(),
-                formated: [
-                    { role: "user", content: "What day is it?" },
-                    { role: "assistant", content: "Friday." },
-                    { role: "user", content: "", multimodals: [audio] },
-                ],
-            },
-            upstream: () => chat("unexpected"),
-        });
-        expect(calls).toHaveLength(0);
-        expect(result).toMatchObject({ type: "fail", result: expect.stringContaining("audio"), noRetry: true });
-    });
+                arg: {
+                    ...prompt(),
+                    formated: [
+                        { role: "user", content: "What day is it?" },
+                        { role: "assistant", content: "Friday." },
+                        { role: "user", content, multimodals: [audio] },
+                        ...(trailingSystem ? [{ role: "system" as const, content: "Be brief." }] : []),
+                    ],
+                },
+                upstream: () => chat("unexpected"),
+            });
+            expect(calls).toHaveLength(0);
+            expect(result).toMatchObject({ type: "fail", result: expect.stringContaining("audio"), noRetry: true });
+        },
+    );
 
     it("keeps supported media and the end rule after an earlier audio-only turn", async () => {
         const isChat = format === LLMFormat.OpenAICompatible;
@@ -298,28 +311,6 @@ describe.each([
             isChat ? "messages.1.content" : "input.1.content.0.text",
             "Answer in Korean.",
         );
-    });
-
-    it("refuses an unsupported attachment-only turn instead of answering the preceding conversation", async () => {
-        const { calls, result } = await run({
-            settings: { preset: { customAPIFormat: format } },
-            arg: {
-                ...prompt(),
-                formated: [
-                    { role: "user", content: "roll" },
-                    { role: "assistant", content: "done" },
-                    {
-                        role: "user",
-                        content: " ",
-                        multimodals: [{ type: "audio", base64: "data:audio/mpeg;base64,AAAA" }],
-                    },
-                    { role: "system", content: "Be brief." },
-                ],
-            },
-            upstream: () => chat("unexpected"),
-        });
-        expect(calls).toEqual([]);
-        expect(result).toMatchObject({ type: "fail", result: expect.stringContaining("audio"), noRetry: true });
     });
 
     it("keeps text and images without serializing audio, video or thought signatures", async () => {

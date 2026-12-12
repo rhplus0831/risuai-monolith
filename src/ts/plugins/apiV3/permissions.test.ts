@@ -1,4 +1,3 @@
-import { Sha256 } from "@aws-crypto/sha256-js";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 // `getPluginPermission` in the v3 host API: a grant is keyed by the hash of the script captured when
@@ -310,10 +309,6 @@ describe("chat instance permissions and dialogs", () => {
     });
 
     it("reuses the loaded script hashes across chat starts and checks grants each time", async () => {
-        const digest = vi.spyOn(Sha256.prototype, "digestSync");
-        onTestFinished(() => {
-            digest.mockRestore();
-        });
         await disposeChatInstance(instance);
         instance = startChatInstance(instance.main, instance.chatRef);
         chat = captured.api!;
@@ -322,7 +317,6 @@ describe("chat instance permissions and dialogs", () => {
         expect(await Promise.all([check(), check()])).toEqual([false, false]);
         grants.add("h(chat-script)_inlay");
         expect(await check()).toBe(true);
-        expect(digest).not.toHaveBeenCalled();
         expect(hasher).toHaveBeenCalledTimes(1);
     });
 

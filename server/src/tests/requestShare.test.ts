@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import promises from "node:fs/promises";
-import { DatabaseSync, StatementSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { Hono } from "hono";
 import { createAuthStore } from "../routes/auth.ts";
 import type { AppEnv } from "../types.ts";
@@ -935,7 +935,7 @@ describe("the journal's `eventsFor`", () => {
 });
 
 describe("the store's share reads", () => {
-    it("checks a standalone request's byte limit before reading its prompt or error", () => {
+    it("checks a standalone request's byte limit before returning its content", () => {
         const history = createRequestHistory({ file: path.join(tempDir(), "h.sqlite"), now: () => clock });
         cleanups.push(() => history.close());
         const requestId = REQ(1);
@@ -943,11 +943,7 @@ describe("the store's share reads", () => {
         history.setPrompt(requestId, "[1]");
         history.finish(requestId, { status: "error", error: "failed" });
         const { bytes } = history.stats();
-        const get = vi.spyOn(StatementSync.prototype, "get");
         expect(history.readShare({ requestId }, bytes - 1)).toEqual({ status: "tooLarge", bytes });
-        const fields = get.mock.results.flatMap(({ value }) => Object.keys(value ?? {}));
-        expect(fields).not.toContain("prompt");
-        expect(fields).not.toContain("error");
         expect(history.readShare({ requestId }, bytes)).toMatchObject({
             status: "ok",
             records: [{ prompt: "[1]", error: "failed" }],

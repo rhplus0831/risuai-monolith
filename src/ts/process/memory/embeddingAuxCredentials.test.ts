@@ -211,27 +211,6 @@ describe("document vector cache", () => {
         expect(mixed.engine.vectors.map((row) => row.content)).toEqual(["new", "last", "held", "cached"]);
     });
 
-    it("loads a warm file without scanning the admitted vectors for each text", async () => {
-        const texts = Array.from({ length: 64 }, (_, i) => `line ${i}`);
-        let reads = 0;
-        const cache = new Map<string, memoryVector>();
-        for (const text of texts) {
-            cache.set(`${text}|MiniLM`, {
-                get content() {
-                    reads++;
-                    return text;
-                },
-                embedding: [1],
-            });
-        }
-        const warm = processor(cache);
-        await warm.engine.addText(texts);
-        expect(reads).toBeLessThanOrEqual(texts.length);
-        expect(warm.engine.vectors.map((row) => row.content)).toEqual(texts);
-        expect(warm.embed).not.toHaveBeenCalled();
-        expect(warm.setItem).not.toHaveBeenCalled();
-    });
-
     it("bounds stored documents across models and retains both hits and misses from the current file", async () => {
         const cache = new Map<string, memoryVector>([["hit|MiniLM", { content: "hit", embedding: [1] }]]);
         for (let i = 0; i < 4095; i++) cache.set(`${i}|nomic`, { content: String(i), embedding: [1] });

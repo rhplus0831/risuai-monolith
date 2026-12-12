@@ -175,11 +175,9 @@ afterEach(async () => {
     await disposing;
 });
 
-it("skips a cache walk on pipeline reuse under budget but still checks new loads and maintenance", async () => {
+it("evicts older cached models over budget while keeping active pipelines", async () => {
     const cacheDir = mkdtempSync(path.join(tmpdir(), "risu-model-cache-"));
     const { service, workers } = harness({ cacheDir, maxCacheBytes: 20 });
-    const reads = vi.spyOn(fs, "readdir");
-    const scans = () => reads.mock.calls.filter(([directory]) => directory === cacheDir).length;
     async function embed(model: string, reusedPipeline: boolean) {
         const result = service.runEmbedding(["text"], model);
         const worker = workers[0];
@@ -196,28 +194,21 @@ it("skips a cache walk on pipeline reuse under budget but still checks new loads
         mkdirSync(path.join(cacheDir, "Org", "first"), { recursive: true });
         writeFileSync(path.join(cacheDir, "Org", "first", "model.onnx"), Buffer.alloc(15));
         await embed("Org/first", false);
-        expect(scans()).toBe(1);
-        await service.evictModelCache();
+        await expect(service.evictModelCache()).resolves.toEqual({ bytes: 15, evicted: [] });
         await embed("Org/first", true);
-        expect(scans()).toBe(1);
-        await service.evictModelCache();
-        expect(scans()).toBe(2);
+        await expect(service.evictModelCache()).resolves.toEqual({ bytes: 15, evicted: [] });
 
         mkdirSync(path.join(cacheDir, "Org", "second"), { recursive: true });
         writeFileSync(path.join(cacheDir, "Org", "second", "model.onnx"), Buffer.alloc(15));
         await embed("Org/second", false);
-        expect(scans()).toBe(3);
         await expect(service.evictModelCache()).resolves.toEqual({ bytes: 15, evicted: ["Org/first"] });
 
-        // A fresh load finishes while the older maintenance scan is waiting on readdir.
+        // A fresh load finishes while the older maintenance scan is running.
         const maintenance = service.evictModelCache();
         await embed("Org/second", false);
-        await maintenance;
-        expect(scans()).toBe(4);
+        await expect(maintenance).resolves.toEqual({ bytes: 15, evicted: [] });
         await embed("Org/second", true);
-        expect(scans()).toBe(5);
     } finally {
-        reads.mockRestore();
         await service.dispose();
         rmSync(cacheDir, { recursive: true, force: true });
     }

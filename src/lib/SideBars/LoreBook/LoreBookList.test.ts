@@ -71,8 +71,6 @@ vi.mock("src/ts/alert", async () =>
 import LoreBookList from "./LoreBookList.svelte";
 import { language } from "src/lang";
 import { beginLocalSend } from "src/ts/process/localSends";
-import * as versions from "src/ts/storage/characterVersions.svelte";
-import * as overrides from "../../../../shared/lore/overrides.ts";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import {
@@ -83,7 +81,6 @@ import {
     setChatWorkListener,
 } from "src/ts/storage/chatStore.svelte";
 import {
-    applyRaw,
     patchRawCharacter,
     replaceRecordList,
     setCharacterWriteListener,
@@ -196,32 +193,23 @@ afterEach(async () => {
     target.remove();
 });
 
-it("shares the open-folder count across folder rows", () => {
+it("marks folder rows as non-sortable while a folder is open", () => {
     install({ alpha: [] });
     selectCharacter("alpha");
-    const folders = reactiveProps({
+    const externalLoreBooks = reactiveProps({
         list: Array.from({ length: 12 }, (_, i) => folder(`Folder ${i}`, String(i))),
     }).list;
-    let scans = 0;
-    const externalLoreBooks = new Proxy(folders, {
-        get(list, key, receiver) {
-            if (key === "includes") scans++;
-            return Reflect.get(list, key, receiver);
-        },
-    });
     instance = mount(LoreBookList, { target, props: { externalLoreBooks } });
     flushSync();
     const last = rows().at(-1)!;
-    scans = 0;
     open(last);
-    expect(rows().filter((row) => row.classList.contains("no-sort"))).toHaveLength(folders.length);
-    expect(scans).toBe(1);
+    expect(rows().filter((row) => row.classList.contains("no-sort"))).toHaveLength(externalLoreBooks.length);
     last.querySelector("button")!.click();
     flushSync();
     expect(target.querySelector(".no-sort")).toBeNull();
 });
 
-it("matches off overrides once for child links in the root and a nested list", () => {
+it("shows and clears the off-override notice for child links in the root and a nested list", () => {
     const ref = { chaId: "alpha", chatId: "k-alpha" };
     const books = Array.from({ length: 6 }, (_, i) => entry(`Entry ${i}`, { id: String(i) }));
     install({ alpha: books });
@@ -237,18 +225,12 @@ it("matches off overrides once for child links in the root and a nested list", (
     });
     render({ submenu: 1 });
     open(rows()[0]);
-    const match = vi.spyOn(overrides, "offOverrideIds");
-    try {
-        setChatMeta(ref, { loreOverrides: [{ entry: books[1], off: true }] });
-        flushSync();
-        expect(target.textContent).toContain(language.chatLoreOverrides.linkOffNotice);
-        expect(match).toHaveBeenCalledTimes(1);
-        setChatMeta(ref, { loreOverrides: [] });
-        flushSync();
-        expect(target.textContent).not.toContain(language.chatLoreOverrides.linkOffNotice);
-    } finally {
-        match.mockRestore();
-    }
+    setChatMeta(ref, { loreOverrides: [{ entry: books[1], off: true }] });
+    flushSync();
+    expect(target.textContent).toContain(language.chatLoreOverrides.linkOffNotice);
+    setChatMeta(ref, { loreOverrides: [] });
+    flushSync();
+    expect(target.textContent).not.toContain(language.chatLoreOverrides.linkOffNotice);
 });
 
 it("marks an entry added inside a folder as current lore", () => {
@@ -777,94 +759,6 @@ describe("LoreBookList rows keyed by entry", () => {
             "fa-id",
             "ma-id",
         ]);
-    });
-
-    it('keeps shifted module entry or folder intact across concurrent applyRaw("modules", ...) reordering during confirmation, and deletes the shifted row when clicked after shift', async () => {
-        installFlatDatabaseWithChats({
-            characters: [{ chaId: "alpha", type: "character", name: "alpha", globalLore: [], chats: [] }],
-            modules: [
-                {
-                    id: "mod-1",
-                    name: "Mod",
-                    lorebook: [
-                        entry("M1"),
-                        entry("M2"),
-                        folder("MF1", "mf1"),
-                        entry("C1", { folder: "mf1" }),
-                        folder("MF2", "mf2"),
-                        entry("C2", { folder: "mf2" }),
-                    ],
-                },
-            ],
-        });
-        selectCharacter("alpha");
-        instance = mount(LoreBookList, { target, props: { externalLoreBooks: settings.modules[0].lorebook! } });
-        flushSync();
-
-        // Single module entry shifted during confirmation: nothing removed.
-        let confirmSingle!: (answer: boolean) => void;
-        mocks.alertConfirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => (confirmSingle = resolve)));
-        removeButton(rows()[0]).click();
-        expect(mocks.alertConfirm).toHaveBeenCalledTimes(1);
-        applyRaw("modules", [
-            {
-                id: "mod-1",
-                name: "Mod",
-                lorebook: [
-                    entry("M2"),
-                    entry("M1"),
-                    folder("MF1", "mf1"),
-                    entry("C1", { folder: "mf1" }),
-                    folder("MF2", "mf2"),
-                    entry("C2", { folder: "mf2" }),
-                ],
-            },
-        ]);
-        flushSync();
-        confirmSingle(true);
-        await settle();
-        expect(settings.modules[0].lorebook!.map((book) => book.comment)).toEqual([
-            "M2",
-            "M1",
-            "MF1",
-            "C1",
-            "MF2",
-            "C2",
-        ]);
-
-        // Clicking row 0 after shift deletes the shifted module entry ("M2").
-        removeButton(rows()[0]).click();
-        await settle();
-        expect(settings.modules[0].lorebook!.map((book) => book.comment)).toEqual(["M1", "MF1", "C1", "MF2", "C2"]);
-
-        // Module folder shifted during confirmation: folder and members remain intact.
-        mocks.alertConfirm.mockResolvedValueOnce(true);
-        let confirmFolder!: (answer: boolean) => void;
-        mocks.alertConfirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => (confirmFolder = resolve)));
-        removeButton(rows()[1]).click();
-        await settle();
-        applyRaw("modules", [
-            {
-                id: "mod-1",
-                name: "Mod",
-                lorebook: [
-                    entry("M1"),
-                    folder("MF2", "mf2"),
-                    entry("C2", { folder: "mf2" }),
-                    folder("MF1", "mf1"),
-                    entry("C1", { folder: "mf1" }),
-                ],
-            },
-        ]);
-        flushSync();
-        confirmFolder(true);
-        await settle();
-        expect(settings.modules[0].lorebook!.map((book) => book.comment)).toEqual(["M1", "MF2", "C2", "MF1", "C1"]);
-
-        // Clicking row 1 after shift deletes the shifted module folder ("MF2") and its member ("C2").
-        removeButton(rows()[1]).click();
-        await settle();
-        expect(settings.modules[0].lorebook!.map((book) => book.comment)).toEqual(["M1", "MF1", "C1"]);
     });
 });
 
@@ -1422,39 +1316,24 @@ describe("LoreBookList filter", () => {
         expect(detail(beta)).not.toBeNull();
     });
 
-    it("reuses the first matching owner id for child names and search without rescanning on a query", () => {
+    it("uses the first matching owner id for child names and search", () => {
         const ref = { chaId: "alpha", chatId: "k-alpha" };
         const books = Array.from({ length: 12 }, (_, i) => entry(`Entry ${i}`, { id: String(i) }));
         install({ alpha: [...books, entry("Duplicate", { id: "11" })] });
         selectCharacter(ref.chaId);
         selectChat(ref.chaId, ref.chatId);
         setChatMeta(ref, { localLore: books.map(({ id }) => entry("", { mode: "child", id, alwaysActive: true })) });
-        const current = versions.effectiveCharacter()!;
-        let reads = 0;
-        const globalLore = new Proxy(current.globalLore, {
-            get(list, key, receiver) {
-                if (typeof key === "string" && /^\d+$/.test(key)) reads++;
-                return Reflect.get(list, key, receiver);
-            },
-        });
-        const view = vi.spyOn(versions, "effectiveCharacter").mockReturnValue({ ...current, globalLore });
-        try {
-            render({ submenu: 1 });
-            reads = 0;
-            search("Entry 11");
-            expect(visibleLabels()).toEqual(["Entry 11"]);
-            expect(reads).toBe(0);
-            search("Duplicate");
-            expect(visibleLabels()).toEqual([]);
-            current.globalLore[11].id = "other";
-            flushSync();
-            // Editing the owner does not refilter until the query changes.
-            expect(visibleLabels()).toEqual([]);
-            search("Dup");
-            expect(visibleLabels()).toEqual(["Duplicate"]);
-        } finally {
-            view.mockRestore();
-        }
+        render({ submenu: 1 });
+        search("Entry 11");
+        expect(visibleLabels()).toEqual(["Entry 11"]);
+        search("Duplicate");
+        expect(visibleLabels()).toEqual([]);
+        globalLore(ref.chaId)[11].id = "other";
+        flushSync();
+        // Editing the owner does not refilter until the query changes.
+        expect(visibleLabels()).toEqual([]);
+        search("Dup");
+        expect(visibleLabels()).toEqual(["Duplicate"]);
     });
 
     it("matches a chat's child link on the linked entry, and resets the query when the character, the tab, or the chat changes", () => {

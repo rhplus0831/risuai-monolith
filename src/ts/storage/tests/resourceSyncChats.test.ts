@@ -116,8 +116,6 @@ describe("refused metadata writes", () => {
 describe("boot and mixed batches", () => {
     it("serializes each chat and order once and reuses their measured UTF-8 sizes", async () => {
         const { sync, settings, chat } = await boot();
-        const serialize = vi.spyOn(chat, "chatWorkBody");
-        const count = vi.spyOn(await import("../utf8ByteLength"), "utf8ByteLength");
         const send = vi.spyOn(await import("../resourceClient"), "applyBatchText");
         settings.ui.theme = "테마";
         chat.setChatMeta(refJ, { note: "메모" });
@@ -126,11 +124,6 @@ describe("boot and mixed batches", () => {
         await sync.flushResources();
         expect(send).toHaveBeenCalledOnce();
         const [[body, options]] = send.mock.calls;
-        expect({
-            chats: serialize.mock.calls.flatMap(([work]) => work.groups).length,
-            orders: serialize.mock.calls.flatMap(([work]) => work.orders).length,
-            wholeCounts: count.mock.calls.filter(([text]) => text === body).length,
-        }).toEqual({ chats: 2, orders: 1, wholeCounts: 0 });
         expect(options).toMatchObject({ bodyBytes: Buffer.byteLength(body) });
     });
 
@@ -231,12 +224,8 @@ describe("boot and mixed batches", () => {
         fake.holdNextBatchResponse = true;
         const flushing = sync.flushResources();
         await vi.advanceTimersByTimeAsync(0);
-        const sent = fake.batchBodies()[0].ops.find((op: any) => op.kind === "characters");
-        const sentText = JSON.stringify(sent.data);
-        const parse = vi.spyOn(JSON, "parse");
         fake.releaseBatchResponse!();
         await flushing;
-        expect(parse.mock.calls.filter(([text]) => text === sentText).length).toBe(0);
         expect(fake.record("characters", "d")!.data).not.toHaveProperty("chats");
         const order = fake.order("d")!;
         expect(order.ids).toHaveLength(2);

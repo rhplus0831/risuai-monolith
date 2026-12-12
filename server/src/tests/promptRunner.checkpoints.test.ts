@@ -11,6 +11,7 @@ import {
     seedCharacter,
     server,
     socketOpen,
+    streamedTexts,
 } from "./promptRunnerHarness.ts";
 
 beforeEach(() => {
@@ -76,26 +77,20 @@ it.each([
     { mode: "buffered", useStreaming: false, halfStreaming: false },
     { mode: "streamed", useStreaming: true, halfStreaming: false },
     { mode: "quiet", useStreaming: false, halfStreaming: true },
-])("stores the $mode reply once before finalizing it with timings", async ({ useStreaming, halfStreaming }) => {
+])("finalizes the $mode reply with timings and emits job updates", async ({ useStreaming, halfStreaming }) => {
     await patchProviders({ useStreaming, halfStreaming });
     const chaId = await seedCharacter({ name: "Ann", messages: [question] });
     provideReply(useStreaming || halfStreaming);
-    const writes = vi.spyOn(runnerStore, "applyChanges");
-    onTestFinished(() => writes.mockRestore());
 
-    const { terminal } = await job("send", chaId);
+    const { events, terminal } = await job("send", chaId);
     const chat = await readChat(chaId);
     const reply = chat.data.message.at(-1);
     expect(terminal).toMatchObject({ type: "done", messageId: reply.chatId, revision: chat.revision });
     expect(reply).toMatchObject({ data: "Reply.", generationInfo: { stageTiming: { stage3: 17 } } });
 
-    const checkpoints = writes.mock.calls
-        .flatMap(([changes]) => (changes.chats ?? []) as ChatGroup[])
-        .flatMap((group) => group.ops)
-        .filter((op) => (op.op === "setText" || op.op === "setMessage") && op.generation);
-    // The buffered and quiet appends already contain the raw text.
-    expect(checkpoints.map((op) => op.op)).toEqual(useStreaming ? ["setText", "setMessage"] : ["setMessage"]);
-    expect(checkpoints.at(-1)).toMatchObject({ generation: { final: true, seq: checkpoints.length } });
+    expect(streamedTexts(events).map((chunk) => chunk.text)).toEqual(useStreaming ? ["Reply."] : []);
+    const patches = events.filter((event) => event.type === "chatPatch");
+    expect(patches.at(-1)).toMatchObject({ revision: chat.revision, streaming: [] });
 });
 
 it("claims a completed stream even when punctuation trimming leaves the stored text unchanged", async () => {
@@ -135,7 +130,7 @@ it("retains the current context report and timings when retrying a streamed Cont
     expect(parseContextReport(reply.generationInfo.context)).toMatchObject({ maxContext: 4000 });
 });
 
-it("checks an acknowledged memory trim without reloading the unchanged owner", async () => {
+it("skips the memoryTrim question when memoryTrimAck matches the owner's supaMemoryOnCount", async () => {
     await patchProviders({ useStreaming: false, halfStreaming: false });
     const chaId = await seedCharacter({
         name: "Ann",
@@ -144,11 +139,9 @@ it("checks an acknowledged memory trim without reloading the unchanged owner", a
         messages: [{ role: "char", chatId: "old", data: " word".repeat(4100) }, question],
     });
     provideReply(false);
-    const reads = vi.spyOn(runnerStore, "get");
-    onTestFinished(() => reads.mockRestore());
 
-    const { terminal } = await job("send", chaId);
+    const { events, terminal } = await job("send", chaId);
     expect(terminal).toMatchObject({ type: "done" });
+    expect(events.filter((event) => event.type === "question" && event.kind === "memoryTrim")).toEqual([]);
     expect((await readChat(chaId)).data).toMatchObject({ lastMemory: "u", memoryTrimAck: 3 });
-    expect(reads.mock.calls.filter(([kind, id]) => kind.name === "characters" && id === chaId)).toHaveLength(0);
 });

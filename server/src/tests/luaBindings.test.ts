@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { Hash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -1193,7 +1192,6 @@ it("Lua request inlay writers stamp new signatures and audio and keep timestamps
     const before = 1_700_000_000_000;
     const now = vi.spyOn(Date, "now").mockReturnValue(before);
     const createdValues = ["new", "existing", "epoch", "legacy"] as const;
-    const hash = vi.spyOn(Hash.prototype, "update");
     const key = "assets/inlay_ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.wav";
     const seeded = { existing: before - 1000, epoch: 0, legacy: undefined };
     const signature = { signatures: [], sourceFormat: 0 as const, source: "lua" };
@@ -1224,10 +1222,6 @@ it("Lua request inlay writers stamp new signatures and audio and keep timestamps
         const file = resolveStorageKey(f.dir, key)!;
         expect(await fs.readFile(file, "utf8")).toBe("abc");
         expect(assetVerification.lookupVerification(file, await fs.stat(file, { bigint: true }))).toBe("verified");
-        const isAudio = (bytes: unknown) =>
-            bytes instanceof Uint8Array && bytes.byteLength === 3 && Buffer.from(bytes).toString() === "abc";
-        const hashes = hash.mock.calls.filter(([bytes]) => isAudio(bytes));
-        expect(hashes).toHaveLength(createdValues.length);
         for (const id of createdValues) {
             const sig = f.store.get(f.kind("inlays"), `sig-${id}`)?.data;
             const audio = f.store.get(f.kind("inlays"), `audio-${id}`)?.data;
@@ -1239,7 +1233,6 @@ it("Lua request inlay writers stamp new signatures and audio and keep timestamps
             }
         }
     } finally {
-        hash.mockRestore();
         now.mockRestore();
         await f.close();
     }

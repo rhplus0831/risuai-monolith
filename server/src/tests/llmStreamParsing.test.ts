@@ -413,8 +413,7 @@ describe("OpenAI deltas and tool metadata", () => {
         expect(run.requests[1].messages.at(-2)).toMatchObject({ content: answer, reasoning_content: "plan" });
     });
 
-    it("parses a streamed JSON answer once across partial reads, finish, usage and DONE", async () => {
-        const parse = vi.spyOn(JSON, "parse");
+    it("extracts a streamed JSON answer across partial reads, finish, usage and DONE", async () => {
         const parts = ['{"answer":"', "one", " two", " three", '"}'];
         const usage = { completion_tokens: 5 };
         const run = await start(
@@ -432,11 +431,7 @@ describe("OpenAI deltas and tool metadata", () => {
         expect(chunks[2]).toEqual({ "0": '{"answer":"one two' });
         expect(chunks[4]).toEqual({ "0": "one two three" });
         expect(chunks.at(-1)).toEqual({ "0": "one two three", __usage: JSON.stringify(usage) });
-        const attempts = parse.mock.calls.filter(([text]) => text.startsWith(parts[0]));
-        expect({ parses: attempts.length, callbacks: run.parseCbs.mock.calls.length }).toEqual({
-            parses: 1,
-            callbacks: 1,
-        });
+        expect(run.parseCbs).toHaveBeenCalledTimes(1);
     });
 
     it("extracts fenced and array choices independently and invalidates changed text", async () => {

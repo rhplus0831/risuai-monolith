@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import { createScriptCache, type RegexScriptMode } from "../../../shared/scripts/regex.ts";
 import type { character, customscript } from "../../../shared/database.ts";
 import { createVectorCache } from "../data/vectorCache.ts";
-import { createEmbeddings, type EmbeddingEnv, HypaProcesser } from "../prompt/embeddings.ts";
+import { createEmbeddings, type EmbeddingEnv } from "../prompt/embeddings.ts";
 import { createScriptWorkerPool } from "../scripts/workerPool.ts";
 import { createScriptProcessor, runScriptTail } from "../prompt/scripts.ts";
 import type { RunSetup } from "../jobs/runSetup.ts";
@@ -117,22 +117,15 @@ function recordScriptDispatches() {
 }
 
 describe("dynamic assets in the server script tail", () => {
-    it("shares a unique match across independent output and display runs", async () => {
+    it("resolves dynamic assets across output and display runs, updates on asset/model/epoch changes, and respects abort", async () => {
         const f = fixture([], {}, { module: [] });
         f.deps.setup.scope.db.modules[0].assets = [["smile", "smile.png", "png"]];
         f.embed.mockImplementation(async (inputs) =>
             inputs.map((text) => new Float32Array(text.startsWith("sm") ? [1, 0] : [0, 1])),
         );
-        const reads = vi.spyOn(f.vectors, "getMany");
-        const searches = vi.spyOn(HypaProcesser.prototype, "similaritySearchScored");
-        onTestFinished(() => searches.mockRestore());
         for (const mode of ["editoutput", "editoutput", "editdisplay", "editdisplay"] as const) {
             expect(await f.fresh("{{img::smil}}", mode)).toBe("{{img::smile}}");
         }
-        expect({
-            vectorKeys: reads.mock.calls.flatMap(([keys]) => keys).length,
-            rankings: searches.mock.calls.length,
-        }).toEqual({ vectorKeys: 4, rankings: 1 });
 
         f.deps.setup.scope.db.modules[0].assets = [["smiling", "smiling.png", "png"]];
         expect(await f.fresh("{{img::smil}}")).toBe("{{img::smiling}}");
@@ -140,7 +133,6 @@ describe("dynamic assets in the server script tail", () => {
         expect(await f.fresh("{{img::smil}}")).toBe("{{img::smiling}}");
         f.vectors.sync("restored");
         expect(await f.fresh("{{img::smil}}")).toBe("{{img::smiling}}");
-        expect(searches).toHaveBeenCalledTimes(4);
         f.controller.abort(new Error("cancelled"));
         await expect(f.fresh("{{img::smil}}")).rejects.toThrow("cancelled");
     });

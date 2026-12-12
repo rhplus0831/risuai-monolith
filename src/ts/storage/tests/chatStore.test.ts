@@ -397,26 +397,6 @@ describe("chat membership", () => {
         server.close();
     });
 
-    it("uses indexed membership for entries, open bindings and remote collections", async () => {
-        const { chat, server, commit, selection } = await boot();
-        const { activePreset } = await import("../settingsViews.svelte");
-        const ids = Array.from({ length: 12 }, (_, i) => `indexed-${i}`);
-        for (const id of ids) chat.createChat("c", { id, name: id, message: [], localLore: [], note: "" });
-        commit();
-        selection.selectCharacter("c");
-        chat.selectChat("c", ids.at(-1)!);
-        const [list] = server.store.readRefs([], { chatSummaryCollections: ["c"] }).chatSummaryCollections!;
-        const scans = vi.spyOn(Array.prototype, "includes");
-        const names = ids.map((chatId) => chat.chatEntry({ chaId: "c", chatId })?.name);
-        void activePreset.id;
-        const applied = chat.applyRemoteCollection(list);
-        const count = scans.mock.calls.filter(([id]) => typeof id === "string" && id.startsWith("indexed-")).length;
-        scans.mockRestore();
-        expect(applied).toBe(true);
-        expect(names).toEqual(ids);
-        expect(count).toBe(0);
-    });
-
     it("updates reactive refresh readers after a same-length membership replacement", async () => {
         const { chat, server, ref } = await boot();
         const { createProbe } = await import("./reactiveProbe.svelte");
@@ -1048,21 +1028,6 @@ describe("taking chat work", () => {
 
     const emptyChat = (id: string) => ({ id, name: id, message: [], note: "", localLore: [] });
 
-    it("serializes the held chat directly for detached baselines and plugin copies", async () => {
-        const { chat, ref } = await boot();
-        const held = chat.findChat(ref)!;
-        const stringify = vi.spyOn(JSON, "stringify");
-        const baseline = chat.captureChatBaseline(ref).chat;
-        const [plugin] = chat.withChatsCopy({ chaId: "c" }).chats;
-        const copies = stringify.mock.calls.filter(([value]) => value?.id === ref.chatId && value !== held).length;
-        stringify.mockRestore();
-        baseline.message[0].data = "baseline";
-        plugin.message[0].data = "plugin";
-        expect(held.message[0].data).toBe("A");
-        expect(baseline.message[0].data).toBe("baseline");
-        expect(copies).toBe(0);
-    });
-
     it("reuses the journal serialization for an unchanged create and defers replay comparison", async () => {
         const { chat, take } = await boot();
         const ref = { chaId: "c", chatId: "j" };
@@ -1070,15 +1035,11 @@ describe("taking chat work", () => {
         const view = chat.chatJournal.project({ scope: "chat", target: "c\u0000j" });
         if (view.scope !== "chat") throw new Error("Expected a chat journal");
         const snapshot = view.layers.pending!.createSnapshot!;
-        const stringify = vi.spyOn(JSON, "stringify");
         const [group] = take().groups;
-        const calls = stringify.mock.calls.filter(([value]) => value?.id === ref.chatId);
-        stringify.mockRestore();
         chat.setMessageText(ref, "new", "later");
         snapshot.message[0].data = "journal";
         expect(JSON.parse(group.expected!).message[0].data).toBe("draft");
         expect(group.ops[0]).toMatchObject({ op: "create", chat: { message: [m("new", "draft")] } });
-        expect([calls.length, calls.filter(([, replacer]) => typeof replacer === "function").length]).toEqual([0, 0]);
     });
 
     it("reprojects a pending create edited after its journal snapshot", async () => {

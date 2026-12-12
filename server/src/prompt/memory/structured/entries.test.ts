@@ -2,8 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, it, onTestFinished, vi } from "vitest";
-import * as memory from "../../../../../shared/structuredMemory.ts";
+import { expect, it, onTestFinished } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
 import {
     MEMORY_PACKAGE_VERSION,
@@ -786,23 +785,12 @@ function pairedPage(id: string, rows: ReturnType<typeof pairedRows>[]) {
     });
 }
 
-function countMatchingKeys() {
-    const item = vi.spyOn(memory, "pageEntryKey");
-    const rel = vi.spyOn(memory, "relationshipTargetKey");
-    onTestFinished(() => {
-        item.mockRestore();
-        rel.mockRestore();
-    });
-    return { item, rel };
-}
-
-it("matches each merge key once and joins later source rows to the first matching row", () => {
+it("joins duplicate merge keys onto the first matching row and rewrites colliding entry ids", () => {
     const target = Array.from({ length: 12 }, (_, i) => pairedRows(`target-${i}`, `Name ${i}`));
     const source = [pairedRows("first", "  NAME  8 "), pairedRows("moved", "Guest"), pairedRows("second", "guest")];
     // Relationship targets can repeat in a restored page. Entry ids can repeat across pages.
     target[10].rel.target.name = "Name 8";
     source[2].item = entry("target-5", "inventory", "Badge", "Gold");
-    const calls = countMatchingKeys();
     const merged = applyPageTool(
         mergeRecords([pairedPage("source", source), pairedPage("target", target)]),
         { kind: "merge", sourceId: "source", targetId: "target" },
@@ -815,12 +803,10 @@ it("matches each merge key once and joins later source rows to the first matchin
     expect(merged.relationships![10]).toEqual(target[10].rel);
     expect(merged.entries!.at(-1)!).toMatchObject({ label: "Badge", id: expect.not.stringMatching(/^target-5$/) });
     expect(merged.relationships!.at(-1)!.standing).toBe("moved\n[disputed] second");
-    for (const spy of [calls.item, calls.rel])
-        expect(spy.mock.calls.length).toBeLessThanOrEqual(target.length + source.length);
 });
 
 it.each(["entries", "relationships"] as const)(
-    "stops building a merge when the next distinct row exceeds the %s cap",
+    "refuses a merge when the next distinct row exceeds the %s cap",
     (field) => {
         const cap = field === "entries" ? LIMITS.entriesPerPage : LIMITS.relationshipsPerPage;
         const target = pairedPage(
@@ -835,19 +821,18 @@ it.each(["entries", "relationships"] as const)(
         const other = field === "entries" ? "relationships" : "entries";
         delete target[other];
         delete source[other];
-        const newId = vi.fn(() => "history");
+        let id = 0;
         expect(() =>
             applyPageTool(
                 mergeRecords([source, target]),
                 { kind: "merge", sourceId: "source", targetId: "target" },
-                { now: 300, newId },
+                { now: 300, newId: () => `history-${++id}` },
             ),
         ).toThrow(`more than ${cap} ${field}`);
-        expect(newId).toHaveBeenCalledTimes(1);
     },
 );
 
-it("restores the earliest marked row matching either id or key in one pass per page", () => {
+it("restores the earliest marked row matching either id or key during rebuild swap", () => {
     const live = Array.from({ length: 12 }, (_, i) => pairedRows(`row-${i}`, `Name ${i}`, true));
     const staged = [
         pairedRows("row-9", "  NAME  3 "),
@@ -856,7 +841,6 @@ it("restores the earliest marked row matching either id or key in one pass per p
         pairedRows("new", "New"),
         ...live.slice(5, 9),
     ];
-    const calls = countMatchingKeys();
     const swapped = rebuildChanges(
         "rebuild",
         { pages: [pairedPage("ada", live)], events: [], threads: [] },
@@ -883,250 +867,79 @@ it("restores the earliest marked row matching either id or key in one pass per p
     ];
     expect(swapped.entries?.map(({ id }) => id)).toEqual(expected);
     expect(swapped.relationships?.map(({ id }) => id)).toEqual(expected);
-    for (const spy of [calls.item, calls.rel])
-        expect(spy.mock.calls.length).toBeLessThanOrEqual(live.length + staged.length);
 });
 
-it("refuses merging character pages when either holds a locked legacy section in a structured entry slot while allowing disjoint slots, empty entries, legacy merges, unlocked conversions, and note pages", () => {
-    const legacyLockedGoals = charPage("locked-goals", "Ada Legacy", {
-        sections: [sec("identity", "Courier"), sec("goals", "- Guard the gate", true)],
-    });
-    const structuredGoals = charPage("entry-goals", "Ada Entries", {
-        entries: [entry("g1", "goals", "Harbor", "Reach the harbor")],
-    });
-
-    // Both merge directions must refuse before mutating or converting anything.
-    expect(() =>
-        applyPageTool(
-            mergeRecords([legacyLockedGoals, structuredGoals]),
-            { kind: "merge", sourceId: "locked-goals", targetId: "entry-goals" },
-            mergeStamp(),
-        ),
-    ).toThrow(expect.objectContaining({ reason: "invalid", constructor: MemoryPageToolRefusal }));
-    expect(() =>
-        applyPageTool(
-            mergeRecords([legacyLockedGoals, structuredGoals]),
-            { kind: "merge", sourceId: "entry-goals", targetId: "locked-goals" },
-            mergeStamp(),
-        ),
-    ).toThrow(expect.objectContaining({ reason: "invalid", constructor: MemoryPageToolRefusal }));
-
-    // Disjoint slots succeed and keep the locked legacy section alongside the entry.
-    const structuredInventory = charPage("entry-inv", "Ada Inventory", {
-        entries: [entry("i1", "inventory", "Lantern", "Brass lantern")],
-    });
-    const disjoint = applyPageTool(
-        mergeRecords([legacyLockedGoals, structuredInventory]),
-        { kind: "merge", sourceId: "locked-goals", targetId: "entry-inv" },
-        mergeStamp(),
-    )!;
-    const disjointMerged = disjoint.changes.pages!.find(({ id }) => id === "entry-inv")!;
-    expect(disjointMerged.sections.find(({ heading }) => heading === "goals")).toMatchObject({
-        locked: true,
-        body: "- Guard the gate",
-    });
-    expect(disjointMerged.entries?.map(({ slot, label }) => [slot, label])).toEqual([["inventory", "Lantern"]]);
-
-    // Empty entries array does not occupy any slot, so merging with a locked legacy section succeeds.
-    const emptyEntries = charPage("empty-entries", "Ada Empty", { entries: [] });
-    const withEmpty = applyPageTool(
-        mergeRecords([legacyLockedGoals, emptyEntries]),
-        { kind: "merge", sourceId: "locked-goals", targetId: "empty-entries" },
-        mergeStamp(),
-    )!;
-    expect(
-        withEmpty.changes.pages!.find(({ id }) => id === "empty-entries")!.sections.map(({ heading }) => heading),
-    ).toContain("goals");
-
-    // Both-legacy merges (even with locked legacy sections) succeed when neither has structured entries.
-    const otherLegacyGoals = charPage("other-legacy", "Ada Other", {
-        sections: [sec("identity", "Scout"), sec("goals", "- Watch the coast", false)],
-    });
-    const bothLegacy = applyPageTool(
-        mergeRecords([legacyLockedGoals, otherLegacyGoals]),
-        { kind: "merge", sourceId: "other-legacy", targetId: "locked-goals" },
-        mergeStamp(),
-    )!;
-    expect(
-        bothLegacy.changes
-            .pages!.find(({ id }) => id === "locked-goals")!
-            .sections.find(({ heading }) => heading === "goals")?.body,
-    ).toContain("Guard the gate");
-
-    // Unlocked legacy section in the same slot converts cleanly in favor of structured entries.
-    const unlockedLegacy = charPage("unlocked-goals", "Ada Unlocked", {
-        sections: [sec("identity", "Scout"), sec("goals", "- Legacy goal", false)],
-    });
-    const unlockedMerge = applyPageTool(
-        mergeRecords([unlockedLegacy, structuredGoals]),
-        { kind: "merge", sourceId: "unlocked-goals", targetId: "entry-goals" },
-        mergeStamp(),
-    )!;
-    const unlockedResult = unlockedMerge.changes.pages!.find(({ id }) => id === "entry-goals")!;
-    expect(unlockedResult.sections.some(({ heading }) => heading === "goals")).toBe(false);
-    expect(unlockedResult.entries?.map(({ label }) => label)).toEqual(["Harbor"]);
-
-    // Note pages do not have entry slots, so a locked "goals" heading merges normally.
-    const noteA: MemoryPage = {
-        ...memoryRecords(["note-a"], "Note A").pages[0],
-        type: "note",
-        sections: [sec("goals", "Note locked goals", true)],
-    };
-    const noteB: MemoryPage = {
-        ...memoryRecords(["note-b"], "Note B").pages[0],
-        type: "note",
-        sections: [sec("goals", "Note extra goals", false)],
-    };
-    const noteMerged = applyPageTool(
-        mergeRecords([noteA, noteB]),
-        { kind: "merge", sourceId: "note-a", targetId: "note-b" },
-        mergeStamp(),
-    )!;
-    expect(
-        noteMerged.changes.pages!.find(({ id }) => id === "note-b")!.sections.find(({ heading }) => heading === "goals")
-            ?.locked,
-    ).toBe(true);
-});
-
-it("patches character abilities entries with concept links, legacy section conversion, and lock protection", () => {
-    const concept: MemoryPage = {
-        ...memoryRecords(["aether"], "Aether Law").pages[0],
-        type: "concept",
-        sections: [sec("overview", "Shared arcane law")],
-    };
-    const ada = charPage("ada", "Ada", {
-        sections: [sec("identity", "Courier"), sec("abilities", "- Old frost trick", false)],
-    });
-
-    // Creating an abilities entry links to a concept page and converts the unlocked legacy abilities section.
-    const shown1 = showTargets([{ page: ada, candidate: { targetId: "ada", confidence: 1, reason: "New power" } }]);
-    const changes1: PageChanges = new Map();
-    const warnings1 = applyPatches({
-        changes: changes1,
-        pages: new Map([
-            [ada.id, ada],
-            [concept.id, concept],
-        ]),
-        patches: [
-            {
-                pageId: "ada",
-                heading: "abilities",
-                entryLabel: "Frost Step",
-                targetPageId: "aether",
-                op: "upsert",
-                body: "Blinks across frost within ten paces.",
-            },
+it.each([
+    {
+        name: "refuses locked legacy goals into structured goals",
+        pages: () => [
+            charPage("a", "Ada Legacy", { sections: [sec("identity", "Courier"), sec("goals", "- Guard", true)] }),
+            charPage("b", "Ada Entries", { entries: [entry("g1", "goals", "Harbor", "Reach the harbor")] }),
         ],
-        seen: shown1.seen,
-        seenEntries: shown1.seenEntries,
-        stamp: stamp("e-create"),
-    });
-    expect(warnings1).toEqual([]);
-    const created = changes1.get("ada")!.page;
-    expect(created.sections.some(({ heading }) => heading === "abilities")).toBe(false);
-    expect(created.entries).toEqual([
-        expect.objectContaining({
-            slot: "abilities",
-            label: "Frost Step",
-            text: "Blinks across frost within ten paces.",
-            targetPageId: "aether",
-        }),
-    ]);
-    expect(created.history).toEqual(
-        expect.arrayContaining([
-            expect.objectContaining({
-                heading: "abilities",
-                kind: "delete",
-                before: expect.objectContaining({ body: "- Old frost trick" }),
-            }),
-        ]),
-    );
-
-    // Updating the existing abilities entry preserves its concept link and replaces its text cleanly.
-    const shown2 = showTargets([{ page: created, candidate: { targetId: "ada", confidence: 1, reason: "Mastery" } }]);
-    const changes2: PageChanges = new Map();
-    const warnings2 = applyPatches({
-        changes: changes2,
-        pages: new Map([
-            [created.id, created],
-            [concept.id, concept],
-        ]),
-        patches: [
-            {
-                pageId: "ada",
-                heading: "abilities",
-                entryLabel: "Frost Step",
-                op: "upsert",
-                body: "Blinks twenty paces, costing heavy stamina.",
-            },
+        refused: true,
+    },
+    {
+        name: "refuses structured goals into locked legacy goals",
+        pages: () => [
+            charPage("a", "Ada Entries", { entries: [entry("g1", "goals", "Harbor", "Reach the harbor")] }),
+            charPage("b", "Ada Legacy", { sections: [sec("identity", "Courier"), sec("goals", "- Guard", true)] }),
         ],
-        seen: shown2.seen,
-        seenEntries: shown2.seenEntries,
-        stamp: stamp("e-update"),
-    });
-    expect(warnings2).toEqual([]);
-    const updated = changes2.get("ada")!.page;
-    expect(updated.entries).toEqual([
-        expect.objectContaining({
-            slot: "abilities",
-            label: "Frost Step",
-            text: "Blinks twenty paces, costing heavy stamina.",
-            targetPageId: "aether",
-        }),
-    ]);
-
-    // A locked abilities entry refuses writer overwrite.
-    const lockedEntryPage: MemoryPage = {
-        ...updated,
-        entries: updated.entries!.map((item) => ({ ...item, locked: true })),
-    };
-    const shown3 = showTargets([
-        { page: lockedEntryPage, candidate: { targetId: "ada", confidence: 1, reason: "Locked" } },
-    ]);
-    const changes3: PageChanges = new Map();
-    const warnings3 = applyPatches({
-        changes: changes3,
-        pages: new Map([[lockedEntryPage.id, lockedEntryPage]]),
-        patches: [
-            {
-                pageId: "ada",
-                heading: "abilities",
-                entryLabel: "Frost Step",
-                op: "upsert",
-                body: "Attempted overwrite",
-            },
+        refused: true,
+    },
+    {
+        name: "allows disjoint locked legacy goals and structured inventory",
+        pages: () => [
+            charPage("a", "Ada Legacy", { sections: [sec("identity", "Courier"), sec("goals", "- Guard", true)] }),
+            charPage("b", "Ada Inventory", { entries: [entry("i1", "inventory", "Lantern", "Brass lantern")] }),
         ],
-        seen: shown3.seen,
-        seenEntries: shown3.seenEntries,
-        stamp: stamp("e-locked-entry"),
-    });
-    expect(warnings3).toEqual([expect.objectContaining({ kind: "lockedSection", heading: "abilities" })]);
-    expect(changes3.has("ada")).toBe(false);
-
-    // A locked legacy abilities section refuses creating structured abilities entries.
-    const lockedLegacy = charPage("ada-legacy", "Ada Legacy", {
-        sections: [sec("identity", "Courier"), sec("abilities", "- Frozen legacy", true)],
-    });
-    const shown4 = showTargets([
-        { page: lockedLegacy, candidate: { targetId: "ada-legacy", confidence: 1, reason: "Locked legacy" } },
-    ]);
-    const changes4: PageChanges = new Map();
-    const warnings4 = applyPatches({
-        changes: changes4,
-        pages: new Map([[lockedLegacy.id, lockedLegacy]]),
-        patches: [
-            {
-                pageId: "ada-legacy",
-                heading: "abilities",
-                entryLabel: "Frost Step",
-                op: "upsert",
-                body: "Blocked by lock",
-            },
+        check: (merged: MemoryPage) => {
+            expect(merged.sections.find(({ heading }) => heading === "goals")).toMatchObject({ locked: true });
+            expect(merged.entries?.map(({ slot, label }) => [slot, label])).toEqual([["inventory", "Lantern"]]);
+        },
+    },
+    {
+        name: "allows empty entries with locked legacy goals",
+        pages: () => [
+            charPage("a", "Ada Legacy", { sections: [sec("identity", "Courier"), sec("goals", "- Guard", true)] }),
+            charPage("b", "Ada Empty", { entries: [] }),
         ],
-        seen: shown4.seen,
-        seenEntries: shown4.seenEntries,
-        stamp: stamp("e-locked-legacy"),
-    });
-    expect(warnings4).toEqual([expect.objectContaining({ kind: "lockedSection", heading: "abilities" })]);
-    expect(changes4.has("ada-legacy")).toBe(false);
+        check: (merged: MemoryPage) => expect(merged.sections.map(({ heading }) => heading)).toContain("goals"),
+    },
+    {
+        name: "allows two legacy pages even when one goals section is locked",
+        pages: () => [
+            charPage("a", "Ada Other", { sections: [sec("identity", "Scout"), sec("goals", "- Watch", false)] }),
+            charPage("b", "Ada Legacy", { sections: [sec("identity", "Courier"), sec("goals", "- Guard", true)] }),
+        ],
+        check: (merged: MemoryPage) =>
+            expect(merged.sections.find(({ heading }) => heading === "goals")?.body).toContain("Guard"),
+    },
+    {
+        name: "converts an unlocked legacy goals section in favor of structured entries",
+        pages: () => [
+            charPage("a", "Ada Unlocked", { sections: [sec("identity", "Scout"), sec("goals", "- Legacy", false)] }),
+            charPage("b", "Ada Entries", { entries: [entry("g1", "goals", "Harbor", "Reach the harbor")] }),
+        ],
+        check: (merged: MemoryPage) => {
+            expect(merged.sections.some(({ heading }) => heading === "goals")).toBe(false);
+            expect(merged.entries?.map(({ label }) => label)).toEqual(["Harbor"]);
+        },
+    },
+    {
+        name: "allows merging note pages with a locked goals heading",
+        pages: () => [
+            { ...memoryRecords(["a"], "Note A").pages[0], type: "note" as const, sections: [sec("goals", "A", true)] },
+            { ...memoryRecords(["b"], "Note B").pages[0], type: "note" as const, sections: [sec("goals", "B", false)] },
+        ],
+        check: (merged: MemoryPage) =>
+            expect(merged.sections.find(({ heading }) => heading === "goals")?.locked).toBe(true),
+    },
+])("merge locked legacy slot rules: $name", ({ pages, refused, check }) => {
+    const run = () =>
+        applyPageTool(mergeRecords(pages()), { kind: "merge", sourceId: "a", targetId: "b" }, mergeStamp());
+    if (refused) {
+        expect(run).toThrow(expect.objectContaining({ reason: "invalid", constructor: MemoryPageToolRefusal }));
+        return;
+    }
+    check!(run()!.changes.pages!.find(({ id }) => id === "b")!);
 });

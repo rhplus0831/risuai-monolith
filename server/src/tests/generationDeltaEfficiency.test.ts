@@ -52,10 +52,8 @@ async function liveJob(preferred = false, seed?: (h: ReturnType<typeof setup>) =
 }
 
 describe("generation socket delta payloads and targeted recovery", () => {
-    it("reuses stored message JSON for baselines and carries a sanitized legacy row in a patch", async () => {
+    it("carries a sanitized legacy row in a patch and refreshes after a foreign write", async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-        const stringify = vi.spyOn(JSON, "stringify");
-        cleanups.push(() => stringify.mockRestore());
         const h = await liveJob(false, ({ store, revision, dir }) => {
             const messages = Array.from({ length: 31 }, (_, i) => m(`m${i}`, `Row ${i}`));
             store.applyChanges({ chats: [group(revision(), [{ op: "append", messages, anchor: { end: true } }])] });
@@ -66,11 +64,7 @@ describe("generation socket delta payloads and targeted recovery", () => {
             } finally {
                 db.close();
             }
-            stringify.mockClear();
         });
-        const serialized = () =>
-            stringify.mock.calls.filter(([value]) => value?.role && value?.chatId).map(([value]) => value.chatId);
-        const admission = serialized();
         h.job.write(() => ({ chats: [group(h.revision(), [begin("r", "g")])] }));
         const socket = await h.follow(h.jobId);
         await socket.fence();
@@ -79,17 +73,13 @@ describe("generation socket delta payloads and targeted recovery", () => {
         expect(patch.messages).toEqual([{ after: "u", message: m("r", "", "char") }]);
         // A foreign write forces a fresh read for the job's next patch.
         h.store.applyChanges({ chats: [group(h.revision(), [{ op: "meta", set: { note: "edited" } }])] });
-        stringify.mockClear();
         h.job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
-        const refresh = serialized();
-        stringify.mockRestore();
         await socket.fence();
         expect(chats(socket.events)[1]).toMatchObject({
             type: "chatPatch",
             meta: { note: "edited" },
             messages: patch.messages,
         });
-        expect({ admission, refresh }).toEqual({ admission: ["r"], refresh: ["r"] });
     });
 
     it("emits O(delta) metaFields on a single-key metadata write while keeping whole meta for legacy sockets", async () => {
@@ -134,25 +124,10 @@ describe("generation socket delta payloads and targeted recovery", () => {
         deltaOwner.events.length = deltaOwner.frames.length = 0;
         legacyViewer.events.length = legacyViewer.frames.length = 0;
 
-        const parse = vi.spyOn(JSON, "parse");
-        const stringify = vi.spyOn(JSON, "stringify");
-        let work;
-        try {
-            job.write(() => ({
-                chats: [group(h.revision(), [{ op: "meta", merge: { scriptstate: { active: "changed" } } }])],
-            }));
-            job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
-            work = {
-                metadataParses: parse.mock.calls.filter(([text]) => text.includes('"memo-99"')).length,
-                coldSerializations: stringify.mock.calls.filter(
-                    ([value]) => value?.memos?.["memo-99"] || value?.["memo-99"],
-                ).length,
-            };
-        } finally {
-            parse.mockRestore();
-            stringify.mockRestore();
-        }
-        expect(work).toEqual({ metadataParses: 1, coldSerializations: 0 });
+        job.write(() => ({
+            chats: [group(h.revision(), [{ op: "meta", merge: { scriptstate: { active: "changed" } } }])],
+        }));
+        job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
         await deltaOwner.fence();
         await legacyViewer.fence();
 

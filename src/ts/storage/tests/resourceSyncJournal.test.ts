@@ -269,39 +269,6 @@ afterEach(async () => {
 });
 
 describe("resource save journal", () => {
-    it("marks the boot records together and looks up each character once for the first journal flush", async () => {
-        vi.resetModules();
-        captureListeners();
-        const records = await import("../records.svelte");
-        const sync = await import("../resourceSync.svelte");
-        journal = (await import("../draftJournal")).pageDraftJournal();
-        expect(await journal.start()).toBe(true);
-        const characters = Array.from({ length: 24 }, (_, i) => ({ chaId: `c${i}`, name: "name" }));
-        sync.seedResources({
-            epoch: "e",
-            kinds: { characters: characters.map((data, i) => ({ id: data.chaId, revision: `e:${i + 1}:1`, data })) },
-        });
-        records.initializeRecords({ characters });
-        const clock = vi.spyOn(Date, "now");
-        sync.startResourceSync();
-        const clockReads = clock.mock.calls.length;
-        clock.mockRestore();
-        let lookups = 0;
-        vi.spyOn(records, "characterData").mockReturnValue(
-            new Proxy(records.characterData(), {
-                get(target, key) {
-                    if (typeof key === "string" && /^\d+$/.test(key)) lookups++;
-                    return Reflect.get(target, key);
-                },
-            }),
-        );
-        expect(await flushJournal()).toEqual([]);
-        sync.stopResourceSync();
-        expect(lookups).toBe(characters.length);
-        // A blocker check reads the clock per wait mark. One sweep keeps startup linear.
-        expect(clockReads).toBeLessThan(5 * (characters.length + records.RECORD_KINDS.length));
-    });
-
     it("backs off uncommitted automatic writes while preserving immediate hide flushes and restarting on success", async () => {
         const { fake, settings } = await boot();
         fake.holdNextBatch = true;

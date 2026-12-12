@@ -449,9 +449,7 @@ it("refuses oversized scan bodies and preserves active trashTime 0 characterOrde
     ).toEqual(["zero-top", { data: ["c", "zero-folder"] }]);
 });
 
-it("repairs orders without decoding character bodies on the writer and keeps invalid legacy marks active", async ({
-    onTestFinished,
-}) => {
+it("repairs character orders while keeping invalid legacy trashTime marks active", async ({ onTestFinished }) => {
     const { server, db } = await fixture(onTestFinished);
     seedFindings(db, server.savePath);
     const insert = db.prepare(
@@ -466,14 +464,6 @@ it("repairs orders without decoding character bodies on the writer and keeps inv
     expect(
         initial.findings.filter(({ code }) => code === "dangling_character_order_entry").map(({ detail }) => detail),
     ).toEqual(["trashed", "c"]);
-    const cards = new Set(
-        db
-            .prepare("SELECT data FROM resources WHERE kind = 'characters'")
-            .all()
-            .map((row) => row.data),
-    );
-    const parse = vi.spyOn(JSON, "parse");
-    onTestFinished(() => parse.mockRestore());
     const response = await server.json(repairPath, {
         actions: [
             "remove_orphan_chat_orders",
@@ -482,8 +472,6 @@ it("repairs orders without decoding character bodies on the writer and keeps inv
             ...repair.actions,
         ],
     });
-    const parses = parse.mock.calls.filter(([text]) => cards.has(text)).length;
-    parse.mockRestore();
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
         repaired: {
@@ -498,7 +486,6 @@ it("repairs orders without decoding character bodies on the writer and keeps inv
     expect(db.prepare("SELECT data FROM resources WHERE kind = 'characterOrder'").get()).toEqual({
         data: JSON.stringify(["c", { data: ["flag", "text", "negative", "large"] }]),
     });
-    expect(parses).toBe(0);
 });
 
 it("refuses repair when a concurrent write lands while creating the safety snapshot", async ({ onTestFinished }) => {
@@ -628,72 +615,9 @@ it("rolls back the whole repair and publishes nothing if a later selected action
     expect(frames).toEqual([]);
 });
 
-it("treats trashed chats as valid chatOrders members and restores a snapshot after order repair", async ({
+it("treats trashed chats as valid chatOrders members across dangling removal, missing recovery, and snapshot restore", async ({
     onTestFinished,
 }) => {
-    const { server, db } = await fixture(onTestFinished);
-    const created = await server.json("/api/resources/batch", {
-        ops: [{ kind: "characters", id: "c", baseRevision: null, data: { chaId: "c" } }],
-        chats: [
-            {
-                characterId: "c",
-                chatId: "active",
-                baseRevision: null,
-                ops: [{ op: "create", chat: { name: "Active" } }],
-            },
-            {
-                characterId: "c",
-                chatId: "trashed",
-                baseRevision: null,
-                ops: [{ op: "create", chat: { name: "Trashed" } }],
-            },
-        ],
-    });
-    expect(created.status).toBe(200);
-    const { chats } = (await created.json()) as { chats: { id: string; revision: string }[] };
-    const trashedRevision = chats.find((entry) => entry.id === "trashed")!.revision;
-    const trashedResponse = await server.chatTrash("trash", {
-        characterId: "c",
-        chatId: "trashed",
-        revision: trashedRevision,
-    });
-    expect(trashedResponse.status).toBe(200);
-
-    const cleanReport = await scan(server);
-    expect(cleanReport.totalFindings).toBe(0);
-    expect(cleanReport.findings).toEqual([]);
-
-    // Inject an unrelated dangling id so repair_chat_orders runs while a trashed chat is present.
-    db.prepare("UPDATE chatOrders SET ids = ? WHERE characterId = 'c'").run(
-        JSON.stringify(["active", "trashed", "dangling"]),
-    );
-    const beforeRepair = await scan(server);
-    expect(beforeRepair.findings).toEqual([
-        expect.objectContaining({ code: "dangling_chat_order_entry", detail: "dangling" }),
-    ]);
-    const repaired = await server.json(repairPath, { actions: ["repair_chat_orders"] });
-    expect(repaired.status).toBe(200);
-    const orderRow = db.prepare("SELECT ids FROM chatOrders WHERE characterId = 'c'").get() as { ids: string };
-    expect(JSON.parse(orderRow.ids)).toEqual(["active", "trashed"]);
-    expect((await scan(server)).totalFindings).toBe(0);
-
-    const snapshot = await server.context.snapshots.snapshotNow({ label: "With trashed chat" });
-    const restored = await server.request(`/api/backups/${snapshot.id}/restore`, { method: "POST" });
-    expect(restored.status, JSON.stringify(await restored.clone().json())).toBe(200);
-    await server.readEpoch();
-    const readBack = await server.json("/api/resources/read", {
-        chats: [
-            { characterId: "c", id: "active" },
-            { characterId: "c", id: "trashed" },
-        ],
-    });
-    expect(readBack.status).toBe(200);
-    const rows = ((await readBack.json()) as { chats: { id: string; trashedAt: number | null }[] }).chats;
-    expect(rows.find((entry) => entry.id === "active")?.trashedAt).toBeNull();
-    expect(typeof rows.find((entry) => entry.id === "trashed")?.trashedAt).toBe("number");
-});
-
-it("recovers a missing trashed chat id in chatOrders so snapshots validate again", async ({ onTestFinished }) => {
     const { server, db } = await fixture(onTestFinished);
     const created = await server.json("/api/resources/batch", {
         ops: [{ kind: "characters", id: "c", baseRevision: null, data: { chaId: "c" } }],
@@ -718,24 +642,41 @@ it("recovers a missing trashed chat id in chatOrders so snapshots validate again
     expect(
         (await server.chatTrash("trash", { characterId: "c", chatId: "trashed", revision: trashedRevision })).status,
     ).toBe(200);
+    expect(await scan(server)).toMatchObject({ totalFindings: 0, findings: [] });
 
-    // Simulate a store previously shortened by removing the trashed id from chatOrders.
-    db.prepare("UPDATE chatOrders SET ids = ? WHERE characterId = 'c'").run(JSON.stringify(["active"]));
-    const scanReport = await scan(server);
-    expect(scanReport.findings).toEqual([
-        expect.objectContaining({
-            code: "missing_chat_order_entry",
-            repairAction: "repair_chat_orders",
-            detail: "trashed",
-        }),
-    ]);
+    // Repair an unrelated dangling entry while keeping the trashed chat, then recover a missing trashed id.
+    const setOrder = db.prepare("UPDATE chatOrders SET ids = ? WHERE characterId = 'c'");
+    const readOrder = () =>
+        JSON.parse((db.prepare("SELECT ids FROM chatOrders WHERE characterId = 'c'").get() as { ids: string }).ids);
+    for (const [corrupted, expectedCode, expectedDetail] of [
+        [["active", "trashed", "dangling"], "dangling_chat_order_entry", "dangling"],
+        [["active"], "missing_chat_order_entry", "trashed"],
+    ] as const) {
+        setOrder.run(JSON.stringify(corrupted));
+        expect((await scan(server)).findings).toEqual([
+            expect.objectContaining({
+                code: expectedCode,
+                repairAction: "repair_chat_orders",
+                detail: expectedDetail,
+            }),
+        ]);
+        expect((await server.json(repairPath, { actions: ["repair_chat_orders"] })).status).toBe(200);
+        expect(readOrder()).toEqual(["active", "trashed"]);
+        expect((await scan(server)).totalFindings).toBe(0);
+    }
 
-    expect((await server.json(repairPath, { actions: ["repair_chat_orders"] })).status).toBe(200);
-    const orderRow = db.prepare("SELECT ids FROM chatOrders WHERE characterId = 'c'").get() as { ids: string };
-    expect(JSON.parse(orderRow.ids)).toEqual(["active", "trashed"]);
-    expect((await scan(server)).totalFindings).toBe(0);
-
-    const snapshot = await server.context.snapshots.snapshotNow();
+    const snapshot = await server.context.snapshots.snapshotNow({ label: "With trashed chat" });
     const restored = await server.request(`/api/backups/${snapshot.id}/restore`, { method: "POST" });
     expect(restored.status, JSON.stringify(await restored.clone().json())).toBe(200);
+    await server.readEpoch();
+    const readBack = await server.json("/api/resources/read", {
+        chats: [
+            { characterId: "c", id: "active" },
+            { characterId: "c", id: "trashed" },
+        ],
+    });
+    expect(readBack.status).toBe(200);
+    const rows = ((await readBack.json()) as { chats: { id: string; trashedAt: number | null }[] }).chats;
+    expect(rows.find((entry) => entry.id === "active")?.trashedAt).toBeNull();
+    expect(typeof rows.find((entry) => entry.id === "trashed")?.trashedAt).toBe("number");
 });

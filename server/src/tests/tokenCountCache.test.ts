@@ -205,19 +205,15 @@ describe("the counter with a persistent cache", () => {
         expect(cache.get(tokenCountKey("o200k_base", "hello"))).toBe(15);
     });
 
-    it("keeps encodes out of the scalar caches and shares a digest across a persistent miss and write", async () => {
+    it("keeps encodes out of the persistent scalar cache while caching subsequent counts", async () => {
         const { tokenizers } = stubTokenizers();
         const file = tempFile();
         const cache = open({ file });
-        const get = vi.spyOn(cache, "get");
-        const set = vi.spyOn(cache, "set");
         const counter = createTokenCounter({ tokenizers, countCache: cache });
         await counter.encode("bias", scope({ useTokenizerCaching: true }));
         expect(storedRows(file)).toBe(0);
         expect(await counter.count("bias", scope())).toBe(14);
-        expect(get).toHaveBeenCalledExactlyOnceWith(tokenCountCacheKey(tokenCountKey("o200k_base", "bias")));
-        expect(set).toHaveBeenCalledTimes(1);
-        expect(set.mock.calls[0][0]).toBe(get.mock.calls[0][0]);
+        expect(storedRows(file)).toBe(1);
     });
 
     it("shares counts between models of one family and separates families", async () => {

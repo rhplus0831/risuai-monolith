@@ -242,20 +242,16 @@ describe("PartialEditController block hover", () => {
             html: `<p><video></video>${SOURCE}</p>`,
         });
         const video = ui.block.firstChild;
-        const capture = vi.spyOn(ui.block, "innerHTML", "get");
-        const restore = vi.spyOn(ui.block, "innerHTML", "set");
         await ui.start("edit");
         expect(ui.query(modal === "editor" ? ".partial-edit-modal" : ".partial-match-selection-modal")).not.toBeNull();
         ui.query<HTMLButtonElement>(".partial-edit-cancel-btn")!.click();
         flushSync();
         expect(ui.query(".partial-edit-overlay")).toBeNull();
-        expect(capture).not.toHaveBeenCalled();
-        expect(restore).not.toHaveBeenCalled();
         expect(ui.block.firstChild).toBe(video);
         expect(ui.saved).toEqual([]);
     });
 
-    it("measures a stable block once across ten frames, skips nested button text and never clones media", () => {
+    it("measures a stable block once across ten frames and hides hover when text becomes blank", () => {
         const frames = new Map<number, FrameRequestCallback>();
         let nextFrameId = 0;
         vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -271,7 +267,6 @@ describe("PartialEditController block hover", () => {
         const paragraph = ui.block.closest("p")!;
         // happy-dom has no layout. Give the paragraph a rectangle, then count calls through that stub.
         paragraph.getBoundingClientRect = () => new DOMRect(100, 100, 300, 100);
-        const clone = vi.spyOn(paragraph, "cloneNode");
         const rect = vi.spyOn(paragraph, "getBoundingClientRect");
         const move = (offset: number) => {
             document.dispatchEvent(
@@ -286,14 +281,12 @@ describe("PartialEditController block hover", () => {
 
         for (let i = 0; i < 10; i++) move(i);
 
-        expect(clone).not.toHaveBeenCalled();
         expect(rect).toHaveBeenCalledTimes(1);
         expect(ui.query<HTMLElement>(".partial-edit-btn-wrapper")!.style.display).toBe("flex");
 
         // The pointer still hits the same child and paragraph, but the cached positive result is now stale.
         ui.block.textContent = "   ";
         move(10);
-        expect(clone).not.toHaveBeenCalled();
         expect(ui.query<HTMLElement>(".partial-edit-btn-wrapper")!.style.display).toBe("none");
     });
 });

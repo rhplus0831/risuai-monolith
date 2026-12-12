@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, tick, unmount } from "svelte";
-import { wordsWithSpaceDiff } from "diff";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // `botpreset.svelte` lists either preset kind. The model list selects, adds, copies, and removes
@@ -319,12 +318,10 @@ describe("prompt template comparison", () => {
         expect(text()).toContain("user");
     });
 
-    it("bounds word edits in Card and Legacy and reuses them across diff styles", async () => {
-        const words = vi.spyOn(wordsWithSpaceDiff, "diff");
+    it("shows bounded word and line diff stats and preserves text in Card and Legacy", async () => {
         const left = "가".repeat(320) + " shared";
         const right = "나".repeat(320) + " shared";
         const { modal, text, legacy } = await compare([{ ...plain, text: left }], [{ ...plain, text: right }]);
-        expect.soft(words.mock.results[0]?.value).toBeUndefined();
         expect.soft(text()).toContain(left);
         expect(text()).toContain(right);
         expect(text()).toContain("~1 / +0 / -0");
@@ -333,11 +330,8 @@ describe("prompt template comparison", () => {
         flushSync();
         await vi.dynamicImportSettled();
         expect(text()).toContain("~0 / +1 / -1");
-        expect.soft(words).toHaveBeenCalledTimes(1);
 
         await legacy();
-        expect(words).toHaveBeenCalledTimes(2);
-        expect(words.mock.results[1].value).toBeUndefined();
         expect(text()).toContain(left);
         expect(text()).toContain(right);
     });

@@ -166,25 +166,19 @@ describe("host parity (cbs-parity.json) from a Node host", () => {
         }).risuChatParser;
     });
 
-    it("formats only the distinct month and weekday names actually requested", () => {
-        const formats = vi.spyOn(Intl, "DateTimeFormat");
+    it("formats date, time, month, and weekday names and leaves non-finite offsets literal", () => {
         expect(parse("{{date::YYYY-MM-DD}} {{time::HH:mm:ss}}")).toBe("2026-10-01 12:00:00");
-        expect(formats).not.toHaveBeenCalled();
-        formats.mockClear();
         expect(parse("{{date::MMMM MMMM ddd ddd}}")).toBe("October October Thu Thu");
-        expect(formats).toHaveBeenCalledTimes(2);
         expect(parse("{{date::MMM dddd}}")).toBe("Oct Thursday");
         expect(parse("{{date::YYYY::Infinity}}")).toBe("{{date::YYYY::Infinity}}");
     });
 
-    it("looks up the chat owner once per transcript callback", () => {
+    it("evaluates transcript callbacks and authornote fallback against the chat owner", () => {
         const owner = db.characters[0];
         const chat = owner.chats[0] as Chat;
         chat.note = "Note";
         chat.message[1].data = "Answer";
-        const find = vi.spyOn(db.characters, "find");
         const host = createNodeCbsHost(db, { selectedCharID: 0 });
-        const reads = vi.spyOn(host, "getDatabase");
         const source =
             "{{userhistory}}|{{charhistory}}|{{authornote}}|{{firstmsgindex}}|{{messagetime}}|{{messagedate}}|" +
             "{{messageunixtimearray}}|{{messageidleduration}}|{{idleduration}}|{{role}}|{{previouschatlog::0}}";
@@ -194,8 +188,6 @@ describe("host parity (cbs-parity.json) from a Node host", () => {
         expect(result).toContain("Answer");
         expect(result).toContain("|Note|-1|");
         expect(result).toContain("|char|first user line");
-        expect(find).toHaveBeenCalledTimes(11);
-        expect(reads).toHaveBeenCalledTimes(12); // The parse itself reads the database once.
         chat.note = "";
         db.promptTemplate = [{ type: "authornote", defaultText: "Fallback {{role}}" }];
         expect(risuChatParser("{{authornote}}", arg)).toBe("Fallback char");

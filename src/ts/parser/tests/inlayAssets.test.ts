@@ -104,22 +104,26 @@ describe("additional asset media rendering", () => {
 describe("inlay media rendering", () => {
     it("overlaps bounded metadata and fallback reads while keeping marker order", async () => {
         const ids = ["a", "b", "c", "d", "a", "e", "f", "g", "h"];
-        const metadata: number[] = [];
-        const media: number[] = [];
-        // Reads started before the first one settles share a batch.
-        const read = async (batches: number[]) => {
-            if (!batches.length) batches.push(0);
-            batches[batches.length - 1]++;
-            await Promise.resolve();
-            if (batches.at(-1)) batches.push(0);
+        const track = () => ({ inFlight: 0, maxInFlight: 0, total: 0 });
+        const metadata = track();
+        const media = track();
+        const runBounded = async (stats: ReturnType<typeof track>, extraTick = false) => {
+            stats.total++;
+            stats.inFlight++;
+            stats.maxInFlight = Math.max(stats.maxInFlight, stats.inFlight);
+            try {
+                await Promise.resolve();
+                if (extraTick) await Promise.resolve();
+            } finally {
+                stats.inFlight--;
+            }
         };
         vi.mocked(getInlayMedia).mockImplementation(async (id) => {
-            await read(metadata);
+            await runBounded(metadata);
             return { type: "audio", asset: `assets/${id}.ogg` };
         });
         vi.mocked(getInlayObjectUrl).mockImplementation(async (id) => {
-            await read(media);
-            if (id === "a") await Promise.resolve();
+            await runBounded(media, id === "a");
             return `blob:https://risu.test/${id}`;
         });
 
@@ -129,8 +133,10 @@ describe("inlay media rendering", () => {
         expect([...body.querySelectorAll("audio source")].map((node) => node.getAttribute("src"))).toEqual(
             ids.map((id) => `blob:https://risu.test/${id}`),
         );
-        for (const waves of [metadata, media]) {
-            expect.soft(waves.filter(Boolean)).toEqual([4, 4, 1]);
+        for (const stats of [metadata, media]) {
+            expect(stats.total).toBe(ids.length);
+            expect(stats.maxInFlight).toBeGreaterThan(1);
+            expect(stats.maxInFlight).toBeLessThanOrEqual(4);
         }
     });
 

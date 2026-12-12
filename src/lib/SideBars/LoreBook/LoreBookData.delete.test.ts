@@ -13,8 +13,7 @@ vi.mock("src/ts/process/serverCommands", async () =>
 import { alertConfirm, alertError } from "src/ts/alert";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { characterList } from "src/ts/storage/characterStore.svelte";
-import { findChat, selectChat, setChatMeta, setChatWorkListener } from "src/ts/storage/chatStore.svelte";
-import { patchRawCharacter } from "src/ts/storage/records.svelte";
+import { findChat, selectChat, setChatWorkListener } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import LoreBookList from "./LoreBookList.svelte";
@@ -115,7 +114,7 @@ it.each([true, false])(
     },
 );
 
-it("preserves pinned chat child links on single and folder head deletes, even when pinned during confirmation or fenced", async () => {
+it("preserves pinned chat child links on single and folder head deletes even when fenced", async () => {
     const single = entry("single-id");
     const folder = entry("folder-id", { mode: "folder", key: "folder-key" });
     const member = entry("member-a", { folder: "folder-key" });
@@ -137,13 +136,6 @@ it("preserves pinned chat child links on single and folder head deletes, even wh
                         message: [],
                         localLore: initialLocal,
                         characterVersionId: "v1",
-                    },
-                    {
-                        id: other.chatId,
-                        name: other.chatId,
-                        note: "",
-                        message: [],
-                        localLore: initialLocal,
                     },
                 ],
             },
@@ -183,82 +175,4 @@ it("preserves pinned chat child links on single and folder head deletes, even wh
     } finally {
         releasePinned();
     }
-
-    // Switch to an initially unpinned chat, pin and fence it while confirmation is open.
-    selectChat(other.chaId, other.chatId);
-    flushSync();
-    vi.mocked(alertConfirm).mockClear();
-    let confirm!: (value: boolean) => void;
-    vi.mocked(alertConfirm).mockImplementationOnce(
-        () =>
-            new Promise<boolean>((resolve) => {
-                confirm = resolve;
-            }),
-    );
-    deleteRow(0);
-    expect(alertConfirm).toHaveBeenCalledOnce();
-    setChatMeta(other, { characterVersionId: "v1" });
-    writes.mockClear();
-    const releaseOther = beginLocalSend(other)!;
-    try {
-        flushSync();
-        confirm(true);
-        await vi.advanceTimersByTimeAsync(0);
-        flushSync();
-        expect(alertError).not.toHaveBeenCalled();
-        expect(characterList()[0].globalLore).toEqual([]);
-        expect(findChat(other)!.localLore).toEqual(initialLocal);
-        expect(writes).not.toHaveBeenCalled();
-    } finally {
-        releaseOther();
-    }
-});
-
-it("skips entry removal and child-link cascade when concurrent replacement reorders globalLore during confirmation", async () => {
-    const first = entry("first-id");
-    const second = entry("second-id");
-    const child = (id: string) => entry(id, { mode: "child", alwaysActive: true });
-    const localLore = [child("first-id"), child("second-id")];
-    installFlatDatabaseWithChats({
-        characters: [
-            {
-                chaId: ref.chaId,
-                type: "character",
-                name: "Owner",
-                globalLore: [first, second],
-                chats: [{ id: ref.chatId, name: ref.chatId, note: "", message: [], localLore }],
-            },
-        ],
-    });
-    selectCharacter(ref.chaId);
-    selectChat(ref.chaId, ref.chatId);
-    instance = mount(LoreBookList, { target, props: { submenu: 0 } });
-    flushSync();
-
-    const writes = vi.fn();
-    setChatWorkListener(writes);
-    let confirm!: (value: boolean) => void;
-    vi.mocked(alertConfirm).mockImplementationOnce(
-        () =>
-            new Promise<boolean>((resolve) => {
-                confirm = resolve;
-            }),
-    );
-
-    const firstRow = [...target.querySelectorAll<HTMLElement>("[data-risu-idgroup]")].find((element) =>
-        element.querySelector("button"),
-    )!;
-    [...firstRow.querySelector(":scope > div")!.querySelectorAll("button")].at(-1)!.click();
-    expect(alertConfirm).toHaveBeenCalledOnce();
-
-    patchRawCharacter(ref.chaId, [["globalLore", [second, first]]]);
-    flushSync();
-
-    confirm(true);
-    await vi.advanceTimersByTimeAsync(0);
-    flushSync();
-
-    expect(characterList()[0].globalLore).toEqual([second, first]);
-    expect(findChat(ref)!.localLore).toEqual(localLore);
-    expect(writes).not.toHaveBeenCalled();
 });

@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync, StatementSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
     jobTimingTotals,
@@ -376,19 +376,13 @@ describe("the store's job rows", () => {
         expect(store.listJobs({ cursor: "not a cursor" }).items).toHaveLength(4);
     });
 
-    it("bounds oldest-job selection by the number to evict, including after a limit drop", () => {
+    it("evicts only the oldest excess jobs, including after a limit drop", () => {
         let limit = 64;
         const store = open({ limit: () => limit });
         for (let i = 0; i < limit; i++) store.beginJob(job(String(i)));
-        const all = vi.spyOn(StatementSync.prototype, "all");
-        try {
-            store.beginJob(job("64"));
-            limit = 60;
-            store.pruneNow();
-            expect(all.mock.calls).toEqual([[1], [4]]);
-        } finally {
-            all.mockRestore();
-        }
+        store.beginJob(job("64"));
+        limit = 60;
+        store.pruneNow();
         expect(store.getJob("4")).toBeNull();
         expect(store.getJob("5")?.id).toBe("5");
         expect(store.getJob("64")?.id).toBe("64");

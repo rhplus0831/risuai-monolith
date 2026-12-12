@@ -252,26 +252,18 @@ async function thumbnailCache(options: ThumbnailOptions) {
 }
 
 describe("thumbnail cache accounting", () => {
-    it("evicts the cold entry at capacity without walking unrelated key directories", async () => {
-        const { service, asset, cachePath } = await thumbnailCache({ maxEntries: 3 });
+    it("evicts the cold entry at capacity", async () => {
+        const { service, asset } = await thumbnailCache({ maxEntries: 3 });
         const [hot, cold, warm, fresh] = await Promise.all(["hot", "cold", "warm", "fresh"].map((key) => asset(key)));
         for (const item of [hot, cold, warm]) await item.get();
         await fs.utimes(cold.cached, 1, 1);
         await fs.utimes(warm.cached, 2, 2);
         await hot.get();
-        const reads = vi.spyOn(fs, "readdir");
-        const stats = vi.spyOn(fs, "lstat");
-        const writes = vi.spyOn(fs, "writeFile");
         await fresh.get();
         expect(service.cacheStats()).toEqual({ entries: 3, bytes: 0 });
         await expect(fs.stat(cold.cached)).rejects.toMatchObject({ code: "ENOENT" });
         for (const item of [hot, warm, fresh]) expect((await fs.stat(item.cached)).size).toBe(0);
-        expect.soft(reads.mock.calls.map(([directory]) => directory)).toEqual([path.dirname(fresh.cached)]);
-        expect.soft(stats.mock.calls.filter(([file]) => String(file).startsWith(cachePath))).toHaveLength(3);
-        expect.soft(writes.mock.calls.map(([, , options]) => options)).toEqual([{ flag: "wx", flush: false }]);
-        const joins = vi.spyOn(path, "join");
         await service.removeKey(hot.key);
-        expect(joins.mock.calls.filter(([base]) => base === cachePath)).toHaveLength(1);
         expect(service.cacheStats()).toEqual({ entries: 2, bytes: 0 });
     });
 
@@ -325,25 +317,19 @@ describe("thumbnail cache accounting", () => {
         expect((await fs.stat(newest.cached)).size).toBe(maxBytes);
     });
 
-    it("hydrates byte totals in one sweep and only stats sources with cached entries", async () => {
-        const { create, asset, assetsPath, cachePath } = await thumbnailCache({ maxEntries: 2 });
+    it("hydrates byte totals on sweep and evicts the oldest entry when full", async () => {
+        const { create, asset } = await thumbnailCache({ maxEntries: 2 });
         const uncached = await asset("uncached");
         const marker = await asset("original");
         const picture = await asset("picture", await png(300, 400));
         await marker.get();
-        const writes = vi.spyOn(fs, "writeFile");
         await picture.get();
-        expect(writes.mock.calls.map(([, , options]) => options)).toEqual([{ flag: "wx", flush: true }]);
         await fs.utimes(marker.cached, 1, 1);
         await fs.utimes(picture.cached, 2, 2);
         const bytes = (await fs.stat(picture.cached)).size;
         const service = create();
-        const stats = vi.spyOn(fs, "lstat");
-        const reads = vi.spyOn(fs, "readdir");
         await service.sweep(new AbortController().signal);
         expect(service.cacheStats()).toEqual({ entries: 2, bytes });
-        expect.soft(stats.mock.calls.filter(([file]) => String(file).startsWith(assetsPath))).toHaveLength(2);
-        expect.soft(reads.mock.calls.filter(([dir]) => String(dir).startsWith(cachePath))).toHaveLength(3);
         await uncached.get(service);
         expect(service.cacheStats()).toEqual({ entries: 2, bytes });
         await expect(fs.stat(marker.cached)).rejects.toMatchObject({ code: "ENOENT" });

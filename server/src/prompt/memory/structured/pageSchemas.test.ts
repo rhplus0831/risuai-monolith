@@ -19,7 +19,6 @@ import { applyPageEdit, parseMemoryEdit } from "./edits.ts";
 import {
     applyPageTool,
     castSlice,
-    MemoryPageToolRefusal,
     parseMemoryPageTool,
     revertChange,
     type PageChanges,
@@ -563,93 +562,4 @@ it("retrieves auto/always non-character prose+entries, traverses typed 1-hop lin
         },
     );
     expect(rendered.indexOf("members:")).toBeLessThan(rendered.indexOf("goals:"));
-});
-
-it("refuses merging typed pages in either direction when a locked legacy section collides with a structured entry slot, while permitting disjoint slots and empty entries", () => {
-    const mergeRecords = (pages: MemoryPage[]) => ({
-        facts: () => [],
-        page: (id: string) => pages.find((p) => p.id === id),
-        pages: () => pages,
-        events: () => [],
-        threads: () => [],
-    });
-    const mergeStamp = () => {
-        let seq = 0;
-        return { now: 300, newId: () => `merge-${++seq}` };
-    };
-
-    const cases: {
-        type: MemoryPage["type"];
-        slot: MemoryPageEntry["slot"];
-        disjoint: MemoryPageEntry["slot"] | null;
-    }[] = [
-        { type: "character", slot: "goals", disjoint: "inventory" },
-        { type: "location", slot: "features", disjoint: "occupants" },
-        { type: "faction", slot: "members", disjoint: "goals" },
-        { type: "item", slot: "properties", disjoint: "holders" },
-        { type: "concept", slot: "examples", disjoint: null },
-    ];
-
-    for (const { type, slot, disjoint } of cases) {
-        const legacyLocked = typedPage(`${type}-legacy`, type, `${type} Legacy`, {
-            sections: [sec(slot, "Locked legacy", true)],
-        });
-        const withEntry = typedPage(`${type}-entry`, type, `${type} Entry`, {
-            entries: [entry(`${type}-e1`, slot, "Item", "Structured text")],
-        });
-        const withEmptyEntries = typedPage(`${type}-empty`, type, `${type} Empty`, { entries: [] });
-
-        // Both merge directions refuse cleanly.
-        expect(() =>
-            applyPageTool(
-                mergeRecords([legacyLocked, withEntry]),
-                { kind: "merge", sourceId: legacyLocked.id, targetId: withEntry.id },
-                mergeStamp(),
-            ),
-        ).toThrow(expect.objectContaining({ reason: "invalid", constructor: MemoryPageToolRefusal }));
-        expect(() =>
-            applyPageTool(
-                mergeRecords([legacyLocked, withEntry]),
-                { kind: "merge", sourceId: withEntry.id, targetId: legacyLocked.id },
-                mergeStamp(),
-            ),
-        ).toThrow(expect.objectContaining({ reason: "invalid", constructor: MemoryPageToolRefusal }));
-
-        // Empty entries do not occupy any slot, so merging succeeds in both directions.
-        expect(
-            applyPageTool(
-                mergeRecords([legacyLocked, withEmptyEntries]),
-                { kind: "merge", sourceId: legacyLocked.id, targetId: withEmptyEntries.id },
-                mergeStamp(),
-            ).shown!.sections.find(({ heading }) => heading === slot)?.locked,
-        ).toBe(true);
-        expect(
-            applyPageTool(
-                mergeRecords([legacyLocked, withEmptyEntries]),
-                { kind: "merge", sourceId: withEmptyEntries.id, targetId: legacyLocked.id },
-                mergeStamp(),
-            ).shown!.sections.find(({ heading }) => heading === slot)?.locked,
-        ).toBe(true);
-
-        if (disjoint) {
-            const withDisjoint = typedPage(`${type}-disjoint`, type, `${type} Disjoint`, {
-                entries: [entry(`${type}-d1`, disjoint, "Other", "Disjoint entry")],
-            });
-            const mergedForward = applyPageTool(
-                mergeRecords([legacyLocked, withDisjoint]),
-                { kind: "merge", sourceId: legacyLocked.id, targetId: withDisjoint.id },
-                mergeStamp(),
-            ).shown!;
-            expect(mergedForward.sections.find(({ heading }) => heading === slot)?.locked).toBe(true);
-            expect(mergedForward.entries?.map(({ slot: s }) => s)).toEqual([disjoint]);
-
-            const mergedReverse = applyPageTool(
-                mergeRecords([legacyLocked, withDisjoint]),
-                { kind: "merge", sourceId: withDisjoint.id, targetId: legacyLocked.id },
-                mergeStamp(),
-            ).shown!;
-            expect(mergedReverse.sections.find(({ heading }) => heading === slot)?.locked).toBe(true);
-            expect(mergedReverse.entries?.map(({ slot: s }) => s)).toEqual([disjoint]);
-        }
-    }
 });

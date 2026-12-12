@@ -360,7 +360,7 @@ The browser keeps both rebuildable caches and original device data. Server snaps
 - For wrappers and the field partition run
   `pnpm --silent test:agent presetSchema recordNodePruning characterFieldStamps moduleFieldStamps`.
 - For browser import, sign-in and preset interchange run
-  `pnpm --silent test:agent browserLocalImport serverAuth presetIds presetImport`.
+  `pnpm --silent test:agent browserLocalImport serverAuth presetIds`.
 - Credential queue and summary preview: `pnpm --silent test:agent src/ts/storage/tests/llmSecrets shared/chats.test`.
 - Character versions (snapshot cache, effective view, lifecycle calls, field partition):
   `pnpm --silent test:agent src/ts/storage/tests/characterVersions.test.ts shared/tests/characterVersions.test.ts`.

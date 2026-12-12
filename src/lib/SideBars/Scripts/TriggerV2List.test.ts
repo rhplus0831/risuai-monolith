@@ -526,16 +526,8 @@ it("refuses add/insert Save after remote replacement, preserves the pending effe
     ).toBe(true);
 });
 
-it("blocks Delete and Ctrl+C/Ctrl+V of v2EndIndent, allows pasting a valid effect onto v2EndIndent, and supports normal inner delete", () => {
-    vi.useFakeTimers();
-    installFlatDatabase({ characters: [] });
-    const header: triggerscript = {
-        comment: "",
-        type: "manual",
-        conditions: [],
-        effect: [{ type: "v2Header", code: "", indent: 0 }],
-    };
-    const t1: triggerscript = {
+it("blocks Delete and Ctrl+C/Ctrl+V of v2EndIndent, allows pasting onto v2EndIndent, supports inner delete, and clamps selection when deleting the last effect", () => {
+    const props = openTriggerEditor({
         comment: "Block Trigger",
         type: "input",
         conditions: [],
@@ -545,13 +537,7 @@ it("blocks Delete and Ctrl+C/Ctrl+V of v2EndIndent, allows pasting a valid effec
             { type: "v2EndIndent", indent: 1 },
             { type: "v2SetVar", operator: "=", var: "after", valueType: "value", value: "two", indent: 0 },
         ],
-    };
-    const props = reactiveProps({ value: [header, t1], lowLevelAble: true });
-    target = document.createElement("div");
-    document.body.append(target);
-    instance = mount(TriggerV2List, { target, props });
-    flushSync();
-    click(button(language.edit)!);
+    });
 
     const effectButtons = () => [...document.querySelectorAll<HTMLButtonElement>("button.text-purple-500")];
     const pressKey = (key: string, opts: KeyboardEventInit = {}) => {
@@ -586,39 +572,14 @@ it("blocks Delete and Ctrl+C/Ctrl+V of v2EndIndent, allows pasting a valid effec
     pressKey("Delete");
     expect(props.value[1].effect.map((entry) => entry.type)).toEqual(["v2If", "v2SetVar", "v2EndIndent", "v2SetVar"]);
     expect(props.value[1].effect[1]).toMatchObject({ var: "after", indent: 1 });
-});
 
-it("clamps selectedEffectIndex to -1 when deleting the last effect so subsequent keys do not throw", () => {
-    vi.useFakeTimers();
-    installFlatDatabase({ characters: [] });
-    const header: triggerscript = {
-        comment: "",
-        type: "manual",
-        conditions: [],
-        effect: [{ type: "v2Header", code: "", indent: 0 }],
-    };
-    const t1: triggerscript = {
-        comment: "Single Effect",
-        type: "input",
-        conditions: [],
-        effect: [{ type: "v2SetVar", operator: "=", var: "only", valueType: "value", value: "1", indent: 0 }],
-    };
-    const props = reactiveProps({ value: [header, t1], lowLevelAble: true });
-    target = document.createElement("div");
-    document.body.append(target);
-    instance = mount(TriggerV2List, { target, props });
-    flushSync();
-    click(button(language.edit)!);
-
-    const effectBtn = document.querySelector<HTMLButtonElement>("button.text-purple-500")!;
-    click(effectBtn);
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
-    flushSync();
-
+    // Deleting the remaining block and final effects clamps selection to -1 so subsequent keys do not throw.
+    pressKey("Delete");
+    pressKey("Delete");
+    pressKey("Delete");
     expect(props.value[1].effect).toEqual([]);
     expect(() => {
-        window.dispatchEvent(new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true }));
-        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
-        flushSync();
+        pressKey("c", { ctrlKey: true });
+        pressKey("Delete");
     }).not.toThrow();
 });

@@ -452,7 +452,7 @@
     { "match": "src/ts/storage/tests/resourceSyncJournal.test.ts", "guide": "draft-recovery" },
     { "match": "src/ts/storage/tests/resourceSyncDiagnostics.test.ts", "guide": "diagnostics" },
     {
-      "match": "src/ts/storage/tests/resourceSync{FeedPatches,LazyChats,Live,Notices}.test.ts",
+      "match": "src/ts/storage/tests/resourceSync{FeedPatches,LazyChats,Live{,.?*},Notices}.test.ts",
       "guide": "live-updates"
     },
     { "match": "src/ts/storage/tests/resourceSync*{.test,Harness}.ts", "guide": "resource-sync" },

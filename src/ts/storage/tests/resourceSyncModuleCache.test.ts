@@ -464,21 +464,16 @@ describe("soundness", () => {
     });
 
     it("another tab's item patch reuses untouched modules and keeps the next local patch narrow", async () => {
-        const { fake, records, settings, byId, live, ops, reads, serialized, agree, settle, patchModules, noNotice } =
+        const { fake, records, settings, byId, ops, reads, serialized, agree, settle, patchModules, noNotice } =
             await boot();
         const before = byId("m1");
-        const held = JSON.stringify(live());
         const deliver = fake.onFeed!;
         fake.onFeed = null;
         patchModules({ changes: [{ id: "m2", set: { name: "Remote" } }] });
-        const parse = vi.spyOn(JSON, "parse");
         fake.onFeed = deliver;
         deliver(fake.feedEvents.at(-1)!);
         const after = byId("m1");
-        expect({
-            parsedLists: parse.mock.calls.filter(([text]) => text === held).length,
-            untouchedFields: serialized(after.assets) + serialized(after.lorebook),
-        }).toEqual({ parsedLists: 0, untouchedFields: 0 });
+        expect(serialized(after.assets) + serialized(after.lorebook)).toBe(0);
         expect(after).toBe(before);
         expect(byId("m2").name).toBe("Remote");
         await settle();

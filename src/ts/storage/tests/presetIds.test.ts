@@ -847,3 +847,25 @@ describe("importPreset through addPreset", () => {
         expect(selectedPresetIndex()).toBe(0);
     });
 });
+
+describe("compressed preset import budget", () => {
+    it.each([
+        ["gzip", fflate.gzipSync],
+        ["zlib", fflate.zlibSync],
+        ["deflate", fflate.deflateSync],
+    ] as const)("admits exactly the byte limit and rejects one byte over for %s", (_, compress) => {
+        const data = new TextEncoder().encode("Local prompt preset.".repeat(12));
+        const packed = compress(data);
+        expect(presetImport.inflatePreset(packed, data.length)).toEqual(data);
+        expect(presetImport.inflatePreset(packed, data.length - 1)).toBeNull();
+    });
+
+    it("counts output across multiple pushes", () => {
+        const lines = Array.from({ length: 1300 }, (_, i) => `prompt ${i}`);
+        const data = new TextEncoder().encode(lines.join("\n"));
+        const packed = fflate.gzipSync(data);
+        expect(packed.length).toBeGreaterThan(2048);
+        expect(presetImport.inflatePreset(packed, data.length)).toEqual(data);
+        expect(presetImport.inflatePreset(packed, data.length - 1)).toBeNull();
+    });
+});

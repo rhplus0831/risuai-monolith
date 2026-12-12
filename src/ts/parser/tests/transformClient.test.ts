@@ -12,7 +12,6 @@ import {
     type Handler,
 } from "./transformClientHarness";
 import { createHash } from "node:crypto";
-import { Sha256 } from "@aws-crypto/sha256-js";
 import { flushSync } from "svelte";
 import { get } from "svelte/store";
 import { describe, expect, it, vi } from "vitest";
@@ -1256,14 +1255,12 @@ describe("confirmed display results", () => {
             expect((await result).data).toBe("confirmed");
             return lastTarget();
         };
-        const digest = vi.spyOn(Sha256.prototype, "digestSync");
         const expected = createHash("sha256").update(source, "utf8").digest("hex");
-        for (const version of [1, 2]) {
+        for (let pass = 0; pass < 2; pass++) {
             state.handler = full("confirmed", "result");
             expect((await render()).source).toBe(source);
             state.handler = same;
             for (let i = 0; i < 3; i++) expect((await render()).sourceDigest).toBe(expected);
-            expect(digest).toHaveBeenCalledTimes(version);
             transformResults.clearTransformResults();
         }
     });

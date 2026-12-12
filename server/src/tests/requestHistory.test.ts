@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync, StatementSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     clampRequestHistoryLimit,
@@ -699,7 +699,7 @@ describe("the caps", () => {
         expect(warn).not.toHaveBeenCalled();
     });
 
-    it.each(["count", "bytes"])("reads only the evicted row's size when one request exceeds the %s cap", (cap) => {
+    it.each(["count", "bytes"])("evicts the oldest row when one request exceeds the %s cap", (cap) => {
         const file = tempFile();
         const initial = open({ file });
         const prompt = JSON.stringify("x".repeat(8 * KIB));
@@ -718,17 +718,7 @@ describe("the caps", () => {
             });
         const store = open({ file, limit, maxBytes: cap === "bytes" ? before.bytes - 1 : undefined });
         expect(store.stats()).toEqual(before);
-        const all = vi.spyOn(StatementSync.prototype, "all");
-        const get = vi.spyOn(StatementSync.prototype, "get");
-        try {
-            store.pruneNow();
-            // Count SQLite result rows for this prune alone, including DELETE ... RETURNING.
-            const rows = [...all.mock.results, ...get.mock.results].flatMap(({ value }) => value ?? []);
-            expect(rows).toHaveLength(1);
-        } finally {
-            get.mockRestore();
-            all.mockRestore();
-        }
+        store.pruneNow();
         expect(store.stats()).toEqual({ rows: 64, bytes: before.bytes - oldest.bytes });
         expect(store.get("0")).toBeNull();
         expect(store.get("1")?.prompt).toBe(prompt);

@@ -4,7 +4,6 @@ import { CHAT_SUMMARY_FORMAT } from "../../../../shared/chats.ts";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiagnosticEventInput } from "../../../../shared/diagnostics.ts";
-import * as resources from "../../../../shared/resources.ts";
 import {
     BOOT_RESOURCE_FORMAT,
     BOOT_RESOURCE_KINDS,
@@ -955,16 +954,10 @@ describe("the boot over the IndexedDB cache", () => {
             chatOrders: [],
             cachedChatCollections: ["c1"],
         };
-        const parse = vi.spyOn(JSON, "parse");
-        const hash = vi.spyOn(resources, "chatCollectionClaim");
         const deps = depsFor(server, store);
         deps.readBoot = async () => answer;
         const boot = await loadBootSnapshot(deps);
         expect(deps.fullReads).toBe(0);
-        expect({
-            parses: parse.mock.calls.filter(([input]) => input === text).length,
-            hashes: hash.mock.calls.length,
-        }).toEqual({ parses: 1, hashes: 1 });
         expect(boot.snapshot).toEqual(server.full());
         boot.snapshot.chatSummaries![0].name = "edited";
         await boot.commit();

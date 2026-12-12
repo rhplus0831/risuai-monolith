@@ -18,6 +18,8 @@ import {
     serverLuaRequest,
     validateEgressUrl,
 } from "../lua/egress.ts";
+import { createScriptWorkerPool, type LuaTask } from "../scripts/workerPool.ts";
+import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 
 /**
  * The Lua runtime's egress guard (policy in process, the pinned TLS transport against a local
@@ -484,4 +486,46 @@ console.log(JSON.stringify({ engineOptions, net, resumed: { error: resumed.error
             expect(out.concurrent).toBe(1);
         },
     );
+});
+
+describe("the edit hook payload", () => {
+    const LONG_MS = 60_000;
+    const task = (code: string, extra: Partial<LuaTask> = {}): LuaTask => ({ code, mode: "probe", ...extra });
+    const pool = createScriptWorkerPool({
+        rootDir: REPO_ROOT,
+        size: 1,
+        maxSize: 1,
+        bootMs: LONG_MS,
+        luaCpuMs: LONG_MS,
+        watchdogGraceMs: LONG_MS,
+    });
+    beforeAll(() => warmScriptWorkers(pool), LONG_MS);
+    afterAll(() => pool.dispose());
+
+    it("keeps registered listener order, metadata, and a replacement dispatcher", async () => {
+        const code = `listenEdit("editInput", function(id, data, meta) return data .. meta.tag end)
+            listenEdit("editInput", function(id, data) return data .. "!" end)`;
+        const edited = await pool.runLua(task(code, { mode: "editInput", data: "hi", meta: { tag: " there" } }));
+        expect(edited.res).toBe("hi there!");
+        const custom = `function callListenMain(mode, id, data, meta)
+            return json.encode({mode, json.decode(data), meta})
+        end`;
+        const replaced = await pool.runLua(task(custom, { mode: "editOutput", data: "text" }));
+        expect(replaced.res).toEqual(["editOutput", "text", "{}"]);
+    });
+
+    it.each([
+        [{ empty: {} }, { empty: [] }],
+        [{ text: "hi", unset: null }, { text: "hi" }],
+        [{ fraction: 1.234567890123456 }, { fraction: 1.2345678901235 }],
+    ])("keeps json.lua normalization for values it changes without a listener (%#)", async (data, expected) => {
+        const result = await pool.runLua(task("", { mode: "editRequest", data }));
+        expect(result.res).toEqual(expected);
+    });
+
+    it("runs a script's replacement codec even without a listener", async () => {
+        const code = 'json.decode = function(value) return "changed" end';
+        const result = await pool.runLua(task(code, { mode: "editDisplay", data: "original" }));
+        expect(result.res).toEqual("changed");
+    });
 });

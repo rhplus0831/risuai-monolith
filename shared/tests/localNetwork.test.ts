@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { isLocalNetworkHost, isRestrictedNetworkHost, isRestrictedNetworkUrl } from "../localNetwork.ts";
+import {
+    isLocalNetworkHost,
+    isLocalNetworkUrl,
+    isRestrictedNetworkHost,
+    isRestrictedNetworkUrl,
+} from "../localNetwork.ts";
 
 describe("isRestrictedNetworkHost", () => {
     it("blocks loopback, private, CGNAT, link-local, metadata, internal names, and IPv4 shorthand forms", () => {
@@ -97,5 +102,51 @@ describe("isRestrictedNetworkUrl", () => {
     it("permits public HTTP and HTTPS URLs", () => {
         expect(isRestrictedNetworkUrl("https://api.example.com/v1/chat")).toBe(false);
         expect(isRestrictedNetworkUrl("http://93.184.216.34:8080/status")).toBe(false);
+    });
+});
+
+describe("isLocalNetworkHost", () => {
+    it("accepts localhost, loopback, private, link-local, local IPv6, and .local/unqualified hosts", () => {
+        for (const host of [
+            "localhost",
+            "127.0.0.1",
+            "0.0.0.0",
+            "::1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.10.20",
+            "169.254.12.34",
+            "fc00::1",
+            "fd12:3456:789a::1",
+            "fe80::1234",
+            "model-server.local",
+            "litellm",
+        ]) {
+            expect(isLocalNetworkHost(host), host).toBe(true);
+        }
+    });
+
+    it("rejects public hosts", () => {
+        for (const host of ["8.8.8.8", "1.1.1.1", "api.openai.com", "2001:4860:4860::8888"]) {
+            expect(isLocalNetworkHost(host), host).toBe(false);
+        }
+    });
+});
+
+describe("isLocalNetworkUrl", () => {
+    it("accepts local URLs and rejects public or invalid URLs", () => {
+        for (const url of [
+            "http://192.168.0.10:11435/v1",
+            "http://localhost:8080",
+            "http://[fd00::1]:4000/v1",
+            "http://my-box.local/v1/chat/completions",
+            "http://litellm:4000/v1/chat/completions",
+        ]) {
+            expect(isLocalNetworkUrl(url), url).toBe(true);
+        }
+        for (const url of ["https://api.openai.com/v1/chat/completions", "https://example.com", "", "not-a-url"]) {
+            expect(isLocalNetworkUrl(url), url).toBe(false);
+        }
     });
 });

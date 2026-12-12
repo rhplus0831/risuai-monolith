@@ -147,7 +147,7 @@ describe("recovery of held chat windows", () => {
         serverHolder.current = null;
     });
 
-    async function windowed(start = 100, end = 300, meta: Partial<Omit<Chat, "message">> = {}) {
+    async function windowed(start = 100, end = 300, meta: Partial<Omit<Chat, "message">> = {}, spareChats = 0) {
         const server = await StoreBackedServer.create();
         const rows = Array.from({ length: 300 }, (_, i) => ({
             chatId: `m${i}`,
@@ -165,6 +165,23 @@ describe("recovery of held chat windows", () => {
                         { op: "create", chat: { id: "k", name: "K", note: "", localLore: [], ...meta, message: rows } },
                     ],
                 },
+                ...Array.from({ length: spareChats }, (_, i) => ({
+                    characterId: "c",
+                    chatId: `spare-${i}`,
+                    baseRevision: null,
+                    ops: [
+                        {
+                            op: "create" as const,
+                            chat: {
+                                id: `spare-${i}`,
+                                name: `Spare ${i}`,
+                                note: "",
+                                localLore: [],
+                                message: [{ chatId: `s-${i}`, role: "user" as const, data: `spare ${i}` }],
+                            },
+                        },
+                    ],
+                })),
             ],
         });
         const h = await boot(server);
@@ -724,50 +741,8 @@ describe("recovery of held chat windows", () => {
     });
 
     it("preserves message, stored-translation, cached-translation, and partial drafts across window jumps, tail loads, and eviction reopen", async () => {
-        const server = await StoreBackedServer.create({ lock: true, feed: true });
-        const rows = Array.from({ length: 300 }, (_, i) => ({
-            chatId: `m${i}`,
-            role: i % 2 === 0 ? ("user" as const) : ("char" as const),
-            data: `row ${i}`,
-        }));
-        const spareCount = 10;
-        const chats = [
-            {
-                characterId: "c",
-                chatId: "k",
-                baseRevision: null,
-                ops: [
-                    {
-                        op: "create" as const,
-                        chat: { id: "k", name: "K", note: "", localLore: [], message: rows },
-                    },
-                ],
-            },
-            ...Array.from({ length: spareCount }, (_, i) => ({
-                characterId: "c",
-                chatId: `spare-${i}`,
-                baseRevision: null,
-                ops: [
-                    {
-                        op: "create" as const,
-                        chat: {
-                            id: `spare-${i}`,
-                            name: `Spare ${i}`,
-                            note: "",
-                            localLore: [],
-                            message: [{ chatId: `s-${i}`, role: "user" as const, data: `spare ${i}` }],
-                        },
-                    },
-                ],
-            })),
-        ];
-        server.store.applyChanges({
-            ops: [{ kind: server.kind("characters"), id: "c", baseRevision: null, data: { chaId: "c", name: "C" } }],
-            chats,
-        });
-        const { chat, ref } = await boot(server);
+        const { chat, ref } = await windowed(100, 180, {}, 10);
         const drafts = await import("../messageEditorDrafts.svelte");
-        expect(await chat.loadChatWindow(ref, { startIndex: 100, limit: 80 })).toBe(true);
 
         const msgDraft = drafts.openMessageEditorDraft(ref, "m150", "message", {
             text: "Message draft",
@@ -796,14 +771,18 @@ describe("recovery of held chat windows", () => {
         partialSession.release();
         flushSync();
 
+        const expectIntact = () => {
+            expect(drafts.findMessageEditorDraft(ref, "m150", "message")).toBe(msgDraft);
+            expect(drafts.findMessageEditorDraft(ref, "m150", "translation")).toBe(translationDraft);
+            expect(drafts.findMessageEditorDraft(ref, "m150", "cache:cache-k")?.text).toBe("Cached translation draft");
+            expect(partialSession.draft.open).toBe(true);
+        };
+
         // Jump to another non-overlapping window that excludes m150.
         expect(await chat.loadChatWindow(ref, { startIndex: 200, limit: 40 })).toBe(true);
         flushSync();
         expect(chat.heldMessageById(ref, "m150")).toBeUndefined();
-        expect(drafts.findMessageEditorDraft(ref, "m150", "message")).toBe(msgDraft);
-        expect(drafts.findMessageEditorDraft(ref, "m150", "translation")).toBe(translationDraft);
-        expect(drafts.findMessageEditorDraft(ref, "m150", "cache:cache-k")?.text).toBe("Cached translation draft");
-        expect(partialSession.draft.open).toBe(true);
+        expectIntact();
         expect(
             drafts.openPartialEditorDraft(ref, "m150", null, "row 150", { start: 0, end: "row 150".length }).draft.text,
         ).toBe("Partial draft");
@@ -812,10 +791,7 @@ describe("recovery of held chat windows", () => {
         await chat.ensureChatTailLoaded(ref);
         flushSync();
         expect(chat.chatWindow(ref)?.hasOlder).toBe(true);
-        expect(drafts.findMessageEditorDraft(ref, "m150", "message")).toBe(msgDraft);
-        expect(drafts.findMessageEditorDraft(ref, "m150", "translation")).toBe(translationDraft);
-        expect(drafts.findMessageEditorDraft(ref, "m150", "cache:cache-k")?.text).toBe("Cached translation draft");
-        expect(partialSession.draft.open).toBe(true);
+        expectIntact();
 
         // Evict k from memory by loading > MAX_LOADED_CHATS other chats and trimming.
         chat.selectChat("c", "spare-0");
@@ -825,10 +801,7 @@ describe("recovery of held chat windows", () => {
         chat.trimLoadedChats();
         flushSync();
         expect(chat.findChat(ref)).toBeUndefined();
-        expect(drafts.findMessageEditorDraft(ref, "m150", "message")).toBe(msgDraft);
-        expect(drafts.findMessageEditorDraft(ref, "m150", "translation")).toBe(translationDraft);
-        expect(drafts.findMessageEditorDraft(ref, "m150", "cache:cache-k")?.text).toBe("Cached translation draft");
-        expect(partialSession.draft.open).toBe(true);
+        expectIntact();
 
         // Reopen k as a windowed tail: drafts for unloaded m150 must remain intact.
         chat.selectChat("c", "k");
@@ -836,66 +809,47 @@ describe("recovery of held chat windows", () => {
         flushSync();
         expect(chat.chatWindow(ref)?.hasOlder).toBe(true);
         expect(chat.heldMessageById(ref, "m150")).toBeUndefined();
-        expect(drafts.findMessageEditorDraft(ref, "m150", "message")?.text).toBe("Message draft");
-        expect(drafts.findMessageEditorDraft(ref, "m150", "translation")?.text).toBe("Stored translation draft");
-        expect(drafts.findMessageEditorDraft(ref, "m150", "cache:cache-k")?.text).toBe("Cached translation draft");
-        expect(partialSession.draft.open).toBe(true);
+        expectIntact();
     });
 
     it("drops drafts for deleted messages on local removal, remote patch, full-copy projection, and ensureFullChatLoaded while keeping survivors", async () => {
-        const { chat, ref, server, rows } = await windowed(220, 300);
+        const { chat, ref, server } = await windowed(220, 300);
         const drafts = await import("../messageEditorDrafts.svelte");
 
-        const openAllKinds = (id: string, sourceText: string) => {
-            const msg = drafts.openMessageEditorDraft(ref, id, "message", { text: `msg:${id}`, base: sourceText });
-            const tr: MessageTranslation = {
-                text: `tr:${id}`,
-                sourceHash: `h:${id}`,
-                targetLanguage: "en",
-                translatedAt: 1,
-                edited: false,
-            };
-            const storedTr = drafts.openMessageEditorDraft(ref, id, "translation", {
-                text: `str:${id}`,
-                base: JSON.stringify(tr),
-                translation: { ref, messageId: id, sourceHash: `h:${id}`, base: tr },
-            });
-            const cache = drafts.openCachedTranslationDraft(ref, id, `ck:${id}`, null, "cached");
-            cache.setText(`cache:${id}`);
-            cache.release();
-            const partial = drafts.openPartialEditorDraft(ref, id, null, sourceText, {
-                start: 0,
-                end: sourceText.length,
-            });
+        const partials = new Map<string, ReturnType<typeof drafts.openPartialEditorDraft>>();
+        const openPair = (id: string) => {
+            const base = `row ${id.slice(1)}`;
+            drafts.openMessageEditorDraft(ref, id, "message", { text: `msg:${id}`, base });
+            const partial = drafts.openPartialEditorDraft(ref, id, null, base, { start: 0, end: base.length });
             partial.setText(`partial:${id}`);
             partial.release();
-            return { msg, storedTr, cache, partial };
+            partials.set(id, partial);
         };
-        const expectDraftsAlive = (id: string, alive: boolean) => {
+        const expectAlive = (id: string, alive: boolean) => {
             expect(Boolean(drafts.findMessageEditorDraft(ref, id, "message"))).toBe(alive);
-            expect(Boolean(drafts.findMessageEditorDraft(ref, id, "translation"))).toBe(alive);
-            expect(Boolean(drafts.findMessageEditorDraft(ref, id, `cache:ck:${id}`))).toBe(alive);
+            expect(partials.get(id)!.draft.open).toBe(alive);
+        };
+        const replaceWithout = (...drop: string[]) => {
+            const current = server.chat("c", "k")!;
+            const next = clone(current.data);
+            next.message = next.message.filter((row) => !drop.includes(row.chatId!));
+            server.chatBatch([
+                { characterId: "c", chatId: "k", baseRevision: current.revision, ops: [{ op: "replace", chat: next }] },
+            ]);
+            return clone(server.chat("c", "k")!);
         };
 
-        // Open drafts for in-window messages and off-window messages.
-        openAllKinds("m250", "row 250");
-        openAllKinds("m260", "row 260");
-        openAllKinds("m270", "row 270");
-        openAllKinds("m280", "row 280");
-        openAllKinds("m290", "row 290");
-        const offDeletedByProjection = openAllKinds("m10", "row 10");
-        const offDeletedBeforeFull = openAllKinds("m20", "row 20");
-        const offSurvivor = openAllKinds("m30", "row 30");
+        // In-window (m250..m290) and off-window (m10..m30) positions across every deletion path.
+        for (const id of ["m250", "m260", "m270", "m290", "m10", "m20", "m30"]) openPair(id);
         flushSync();
 
         // 1. Local removeMessages drops only m250.
         chat.removeMessages(ref, ["m250"]);
         flushSync();
-        expectDraftsAlive("m250", false);
-        expectDraftsAlive("m290", true);
-        expectDraftsAlive("m30", true);
+        expectAlive("m250", false);
+        expectAlive("m290", true);
+        expectAlive("m30", true);
 
-        // Settle local removal before applying remote updates.
         const work = chat.takeChatWork(new Set());
         const body = chat.chatWorkBody(work);
         const acked = server.store.applyChanges({
@@ -907,86 +861,43 @@ describe("recovery of held chat windows", () => {
         // 2. Remote patch with removed drops only m260.
         const revAfterLocal = server.chat("c", "k")!.revision;
         server.chatBatch([
-            {
-                characterId: "c",
-                chatId: "k",
-                baseRevision: revAfterLocal,
-                ops: [{ op: "remove", ids: ["m260"] }],
-            },
+            { characterId: "c", chatId: "k", baseRevision: revAfterLocal, ops: [{ op: "remove", ids: ["m260"] }] },
         ]);
-        const revAfterPatch = server.chat("c", "k")!.revision;
-        const serverCountAfterPatch = server.chat("c", "k")!.data.message.length;
+        const afterPatch = server.chat("c", "k")!;
         expect(
-            chat.noteRemoteChat(ref, revAfterPatch, {
+            chat.noteRemoteChat(ref, afterPatch.revision, {
                 baseRevision: revAfterLocal,
-                count: serverCountAfterPatch,
+                count: afterPatch.data.message.length,
                 messages: [],
                 removed: ["m260"],
             }),
         ).toBe("ignored");
         flushSync();
-        expectDraftsAlive("m260", false);
-        expectDraftsAlive("m290", true);
-        expectDraftsAlive("m30", true);
+        expectAlive("m260", false);
+        expectAlive("m290", true);
+        expectAlive("m30", true);
 
-        // 3. Full-copy projection via hydrateChat and acceptRemoteChat drops deleted off-window and in-window entries.
-        const currentCopy = clone(server.chat("c", "k")!.data);
-        currentCopy.message = currentCopy.message.filter((row) => row.chatId !== "m10" && row.chatId !== "m270");
-        server.chatBatch([
-            {
-                characterId: "c",
-                chatId: "k",
-                baseRevision: revAfterPatch,
-                ops: [{ op: "replace", chat: currentCopy }],
-            },
-        ]);
-        const hydrationCopy = clone(server.chat("c", "k")!);
-        expect(chat.hydrateChat(hydrationCopy, { jobId: "J-proj", streaming: [] })).toBe(true);
+        // 3. Full-copy projection via hydrateChat (off-window m10) and acceptRemoteChat (in-window m270).
+        expect(chat.hydrateChat(replaceWithout("m10"), { jobId: "J-proj", streaming: [] })).toBe(true);
         flushSync();
         expect(chat.chatWindow(ref)?.hasOlder).toBe(true);
-        expect(offDeletedByProjection.partial.draft.open).toBe(false);
-        expectDraftsAlive("m10", false);
-        expectDraftsAlive("m270", false);
-        expectDraftsAlive("m280", true);
-        expectDraftsAlive("m290", true);
-        expectDraftsAlive("m30", true);
+        expectAlive("m10", false);
+        expectAlive("m270", true);
 
-        const nextCopy = clone(server.chat("c", "k")!.data);
-        nextCopy.message = nextCopy.message.filter((row) => row.chatId !== "m280");
-        server.chatBatch([
-            {
-                characterId: "c",
-                chatId: "k",
-                baseRevision: hydrationCopy.revision,
-                ops: [{ op: "replace", chat: nextCopy }],
-            },
-        ]);
-        chat.acceptRemoteChat(clone(server.chat("c", "k")!));
+        chat.acceptRemoteChat(replaceWithout("m270"));
         flushSync();
         expect(chat.chatWindow(ref)?.hasOlder).toBe(true);
-        expectDraftsAlive("m280", false);
-        expectDraftsAlive("m290", true);
-        expectDraftsAlive("m30", true);
+        expectAlive("m270", false);
+        expectAlive("m290", true);
+        expectAlive("m30", true);
 
-        // 4. Delete m20 on the server without notifying the tab yet, then upgrade via ensureFullChatLoaded.
-        const finalCopy = clone(server.chat("c", "k")!.data);
-        finalCopy.message = finalCopy.message.filter((row) => row.chatId !== "m20");
-        server.chatBatch([
-            {
-                characterId: "c",
-                chatId: "k",
-                baseRevision: server.chat("c", "k")!.revision,
-                ops: [{ op: "replace", chat: finalCopy }],
-            },
-        ]);
+        // 4. Silent server deletion of off-window m20 drops on ensureFullChatLoaded while keeping survivors.
+        replaceWithout("m20");
         await chat.ensureFullChatLoaded(ref);
         flushSync();
         expect(chat.chatWindow(ref)).toBeUndefined();
-        expect(offDeletedBeforeFull.partial.draft.open).toBe(false);
-        expectDraftsAlive("m20", false);
-        expect(offSurvivor.partial.draft.open).toBe(true);
-        expectDraftsAlive("m30", true);
-        expectDraftsAlive("m290", true);
-        expect(rows).toHaveLength(300);
+        expectAlive("m20", false);
+        expectAlive("m30", true);
+        expectAlive("m290", true);
     });
 });

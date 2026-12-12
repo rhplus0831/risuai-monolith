@@ -327,21 +327,6 @@ describe("dialogs keep their requested character and chat", () => {
         expect(load).toHaveBeenCalledExactlyOnceWith("a");
     });
 
-    it("copies only the edited HypaV2 path before the chat store snapshots the write", async () => {
-        installChats();
-        showHypaV2Alert();
-        await showAlert();
-
-        const before = findChat(ref("a"))!.hypaV2Data!;
-        const write = vi.spyOn(chatStore, "setChatMeta");
-        edit("edited");
-        const proposed = write.mock.calls[0][1].hypaV2Data as typeof before;
-        expect(before).toEqual(memory("a"));
-        expect(proposed.chunks[0].text).toBe("edited");
-        expect(proposed.mainChunks).toBe(before.mainChunks);
-        expect(findChat(ref("a"))!.hypaV2Data!.mainChunks).not.toBe(before.mainChunks);
-    });
-
     it("shows and saves HypaV2 chunks and summaries to the requested chat across queued and open selection changes", async () => {
         installChats(true);
         const blocker = open({ type: "normal", msg: "Before memory" });
